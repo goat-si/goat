@@ -570,6 +570,7 @@ fn update_stage_only_publishes_verified_version_without_touching_launchers_or_se
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     };
 
     let staged = stage_and_publish(&opts).unwrap();
@@ -604,6 +605,7 @@ fn update_stage_only_publishes_verified_version_without_touching_launchers_or_se
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     };
     let err = stage_and_publish(&bad_opts).unwrap_err();
     assert!(err.contains("checksum mismatch"), "{err}");
@@ -686,6 +688,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     };
     assert!(stage_and_publish(&missing_key).is_err());
     assert!(
@@ -751,6 +754,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     };
     assert!(stage_and_publish(&unsigned_opts).is_err());
     assert!(
@@ -786,6 +790,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     };
     let err = stage_and_publish(&tampered_archive_opts).unwrap_err();
     assert!(err.contains("checksum mismatch"), "{err}");
@@ -822,6 +827,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     };
     assert!(stage_and_publish(&tampered_sums_opts).is_err());
     assert!(
@@ -848,6 +854,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     };
     let staged = stage_and_publish(&valid_opts).unwrap();
     assert_eq!(staged.version, "9.9.9");
@@ -1025,10 +1032,10 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
 
     let verified = verify_signed_sums_once(
         &sums_path,
-        &sig_path,
+        (&sig_path, None),
         &archive_path,
         None,
-        &pub_key_pem,
+        std::slice::from_ref(&pub_key_pem),
         &pq::Trust {
             key: None,
             policy: pq::Policy::Prefer,
@@ -1059,6 +1066,7 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     })
     .unwrap();
     assert_eq!(staged.version, "1");
@@ -1076,10 +1084,10 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
     .unwrap();
     let err = verify_signed_sums_once(
         &sums_path,
-        &sig_path,
+        (&sig_path, None),
         &archive_path,
         None,
-        &pub_key_pem,
+        std::slice::from_ref(&pub_key_pem),
         &pq::Trust {
             key: None,
             policy: pq::Policy::Prefer,
@@ -1109,6 +1117,7 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
             interrupt_running: false,
             not_after_ms: None,
             go_file: None,
+            target_policy: Default::default(),
         })
         .is_err()
     );
@@ -1298,6 +1307,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     })
     .unwrap();
     assert_eq!(staged.version, release_tag);
@@ -1356,6 +1366,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     })
     .unwrap_err();
     assert!(err.contains("goat2-acp-mcp-bridge"), "{err}");
@@ -1379,6 +1390,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     })
     .unwrap_err();
     assert!(

@@ -9,7 +9,7 @@ import {
   DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
   assertManifestArtifactVersionConsistency,
   assertManifestChannelConsistency,
-  assertManifestNotExpired,
+  assertSignedFeedFields,
   captureBundleSnapshot,
   createCanonicalManifestPayload,
   digestHexEqual,
@@ -517,7 +517,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         throw new UpdateDiagnostic("updateDiagnostic09");
       }
       this.verifyManifestEnvelopeIfRequired(manifestJson);
-      assertManifestNotExpired(manifestJson["expiresAt"], this.options.now?.());
+      assertSignedFeedFields(manifestJson, this.options.now?.(), this.options.requireSignedManifest === true);
 
       const offer = parseOfferFromManifest(
         manifestJson,

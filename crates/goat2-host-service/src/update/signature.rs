@@ -176,12 +176,98 @@ pub fn verify_release_signature(
 /// (release-types.ts requiredServerArchiveEntries), so it sits in the version folder.
 pub const RELEASE_PUBLIC_KEY_FILE: &str = "release-public-key.pem";
 
-pub(super) fn resolve_public_key_bytes(options: &Options) -> Result<Vec<u8>, String> {
+/// The Ed25519 release keys every release build of this commit trusts (issue #4762), compiled in so a
+/// key can be neither replaced beside the binary nor named on the command line or in the environment.
+/// A list so a new key can ship beside the old one before releases are signed with it (rotation):
+/// a signature from any of them verifies. The first is the key Desktop bundles
+/// (`apps/desktop/resources/release-public-key.pem`), the one the release workflow signs with.
+pub const EMBEDDED_RELEASE_ED25519_PUBLIC_KEYS: &[&str] = &[include_str!(
+    "../../../../apps/desktop/resources/release-public-key.pem"
+)];
+
+/// Verifies an Ed25519 detached signature against a key ring: Ok when any key verifies it.
+pub fn verify_release_signature_any(
+    payload: &[u8],
+    signature_raw: &[u8],
+    public_keys: &[Vec<u8>],
+) -> Result<(), String> {
+    if public_keys.is_empty() {
+        return Err("no trusted Ed25519 release public key".into());
+    }
+    let mut last = None;
+    for key in public_keys {
+        match verify_release_signature_bytes(payload, signature_raw, key) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| "release cryptographic signature verification failed".into()))
+}
+
+/// The Ed25519 keys an update verifies with. `ring` is the built-in ring of a release build (Some only
+/// when the running build has a release channel): then those keys alone are trusted, and a key named by
+/// `--public-key`, `GOAT2_RELEASE_PUBLIC_KEY_PATH` or `GOAT2_RELEASE_PUBLIC_KEY` is refused unless it is
+/// one of them. Local and dev builds (`ring` None) keep [resolve_public_key_bytes_from].
+pub(super) fn resolve_public_keys(
+    options: &Options,
+    ring: Option<&[&str]>,
+) -> Result<Vec<Vec<u8>>, String> {
     let exe_dir = std::env::current_exe()
         .and_then(fs::canonicalize)
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    resolve_public_key_bytes_from(options, |name| std::env::var(name).ok(), exe_dir.as_deref())
+    resolve_public_keys_from(
+        options,
+        |name| std::env::var(name).ok(),
+        exe_dir.as_deref(),
+        ring,
+    )
+}
+
+pub(super) fn resolve_public_keys_from(
+    options: &Options,
+    env: impl Fn(&str) -> Option<String>,
+    exe_dir: Option<&Path>,
+    ring: Option<&[&str]>,
+) -> Result<Vec<Vec<u8>>, String> {
+    let Some(ring) = ring else {
+        return Ok(vec![resolve_public_key_bytes_from(options, env, exe_dir)?]);
+    };
+    let mut trusted = Vec::with_capacity(ring.len());
+    for pem in ring {
+        trusted.push(decode_ed25519_public_key(pem.as_bytes())?);
+    }
+    if trusted.is_empty() {
+        return Err("this release build has no built-in Ed25519 release key".into());
+    }
+    // A key given by hand (option, either variable) is refused unless it is one of the built-in keys;
+    // the file beside goat2-host is never read.
+    let given_path = options.public_key.clone().or_else(|| {
+        env("GOAT2_RELEASE_PUBLIC_KEY_PATH")
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+    });
+    let mut given = Vec::new();
+    if let Some(path) = given_path {
+        given.push(read_regular_bounded(
+            &path,
+            MAX_PUBLIC_KEY_BYTES,
+            "trusted release public key file",
+        )?);
+    }
+    if let Some(inline) = env("GOAT2_RELEASE_PUBLIC_KEY").filter(|v| !v.trim().is_empty()) {
+        given.push(inline.into_bytes());
+    }
+    for raw in given {
+        let key = decode_ed25519_public_key(&raw)?;
+        if !trusted.contains(&key) {
+            return Err(
+                "release builds trust only their built-in Ed25519 release keys: drop --public-key / GOAT2_RELEASE_PUBLIC_KEY_PATH / GOAT2_RELEASE_PUBLIC_KEY"
+                    .into(),
+            );
+        }
+    }
+    Ok(trusted.into_iter().map(|key| key.to_vec()).collect())
 }
 
 pub(super) fn resolve_public_key_bytes_from(

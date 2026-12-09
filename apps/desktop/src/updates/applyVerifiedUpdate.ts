@@ -43,6 +43,8 @@ export interface InPlaceUpdateRequest {
   readonly macAppBundlePath?: string | null;
   /** Channel CFBundleIdentifier this build must keep (macOS). */
   readonly expectedBundleId?: string;
+  /** The version the verified feed offered: the staged macOS app must report it (CFBundleShortVersionString). */
+  readonly expectedVersion?: string;
   /** The goat2-host this app started (Windows: the helper also waits for it, it holds files in the install folder). */
   readonly hostProcessId?: number | null;
   /** Windows: how long to wait for the helper's ready marker before refusing (default 30 s). */
@@ -280,6 +282,27 @@ async function readTeamId(deps: InPlaceUpdateDeps, appPath: string): Promise<str
   }
 }
 
+async function readShortVersion(deps: InPlaceUpdateDeps, appPath: string): Promise<string> {
+  let out: ExecFileResult;
+  try {
+    out = await deps.execFile("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", join(appPath, "Contents", "Info.plist")]);
+  } catch {
+    return fail("could not read the version of " + basename(appPath));
+  }
+  return out.stdout.trim();
+}
+
+/** The running app's designated requirement as codesign prints it (`designated => ...`), or null. */
+async function readDesignatedRequirement(deps: InPlaceUpdateDeps, appPath: string): Promise<string | null> {
+  try {
+    const out = await deps.execFile("codesign", ["-d", "-r-", appPath]);
+    const requirement = /^designated => (.+)$/mu.exec(out.stderr + "\n" + out.stdout)?.[1]?.trim();
+    return requirement === undefined || requirement.length === 0 ? null : requirement;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveMacTarget(bundlePath: string | null | undefined): Promise<string> {
   if (typeof bundlePath !== "string" || !bundlePath.endsWith(".app")) {
     fail("GOAT is not running from an .app bundle, so it cannot replace itself");
@@ -359,15 +382,33 @@ async function verifyMacApp(
   if (stagedId !== currentId || (request.expectedBundleId !== undefined && stagedId !== request.expectedBundleId)) {
     fail("the update is for " + stagedId + ", but this app is " + currentId);
   }
+  // The app inside the verified artifact must be the version the signed feed offered (issue #4762).
+  if (request.expectedVersion !== undefined) {
+    const stagedVersion = await readShortVersion(deps, stagedApp);
+    if (stagedVersion !== request.expectedVersion) {
+      fail("the update reports version " + stagedVersion + ", but " + request.expectedVersion + " was offered");
+    }
+  }
   if (!request.isPackaged) return;
   try {
     await deps.execFile("codesign", ["--verify", "--deep", "--strict", stagedApp]);
   } catch {
     fail("the code signature of the update is not valid");
   }
+  // A packaged app is Developer ID signed: without its team there is nothing to hold the update to, so refuse
+  // (an ad-hoc signed update reports no team either). Then the update must meet the running app's designated
+  // requirement, the rule macOS keeps privacy grants under (issue #4762).
   const currentTeam = await readTeamId(deps, targetPath);
-  if (currentTeam !== null && (await readTeamId(deps, stagedApp)) !== currentTeam) {
+  if (currentTeam === null) fail("this app has no signing team, so an update cannot be checked against it");
+  if ((await readTeamId(deps, stagedApp)) !== currentTeam) {
     fail("the update is signed by a different developer than this app");
+  }
+  const requirement = await readDesignatedRequirement(deps, targetPath);
+  if (requirement === null) fail("could not read the designated requirement of this app");
+  try {
+    await deps.execFile("codesign", ["--verify", "--deep", "--strict", "-R=" + requirement, stagedApp]);
+  } catch {
+    fail("the update does not meet the designated requirement of this app");
   }
 }
 
