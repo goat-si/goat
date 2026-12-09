@@ -517,6 +517,44 @@ pub(super) fn refuse_screen_topic_over_cap(
     )
 }
 
+/// A `paths` answer over the caller's tool-result cap (`project.update` and `project.create` with
+/// `includeOutputSchema` on Antigravity's 8 KiB) keeps the entries that fit, whole and in request
+/// order, and names the rest in `deferred`, in place of a truncated preview that drops every entry
+/// and whose "smaller limit" hint `paths` cannot follow. Unchanged when it fits or no entry fits.
+pub(super) fn fit_described_paths_to_cap(result: SurfaceResult, max_bytes: usize) -> SurfaceResult {
+    let fits = |r: &SurfaceResult| serde_json::to_string(r).is_ok_and(|s| s.len() <= max_bytes);
+    let entries = match &result {
+        SurfaceResult::Ok { value, .. } if value["depth"] == "paths" && !fits(&result) => {
+            value["entries"].as_array().cloned().unwrap_or_default()
+        }
+        _ => return result,
+    };
+    let with_kept = |kept: &[bool]| {
+        let mut fitted = result.clone();
+        if let SurfaceResult::Ok { value, .. } = &mut fitted {
+            let (keep, defer): (Vec<_>, Vec<_>) =
+                entries.iter().zip(kept).partition(|(_, keep)| **keep);
+            value["entries"] = keep.into_iter().map(|(e, _)| e.clone()).collect();
+            value["deferred"] = defer.into_iter().map(|(e, _)| e["path"].clone()).collect();
+            value["next"] = json!(format!(
+                "Over this engine's {max_bytes} B tool-result cap: describe the deferred paths in another call."
+            ));
+        }
+        fitted
+    };
+    // Every path starts deferred; keeping an entry only removes its path from `deferred`.
+    let mut kept = vec![false; entries.len()];
+    for i in 0..entries.len() {
+        kept[i] = true;
+        kept[i] = fits(&with_kept(&kept));
+    }
+    if kept.contains(&true) {
+        with_kept(&kept)
+    } else {
+        result
+    }
+}
+
 pub(super) fn describe_with_proposals(
     args: &Value,
     caller: &api::Caller,
@@ -1300,6 +1338,82 @@ mod tests {
             worst.0,
             over_cap
         );
+    }
+
+    /// Wire text an Antigravity caller reads for a describe answer after the outbound cap.
+    fn antigravity_wire(result: SurfaceResult) -> (String, Value) {
+        let cap = super::super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES;
+        let out = super::super::tool_result_with_cap(fit_described_paths_to_cap(result, cap), cap)
+            .expect("tool result");
+        let content = serde_json::to_value(&out.content).expect("content");
+        let text = content[0]["text"].as_str().expect("text").to_owned();
+        let value = serde_json::from_str(&text).expect("json");
+        (text, value)
+    }
+
+    #[test]
+    fn paths_describe_over_the_antigravity_cap_defers_whole_entries_instead_of_truncating() {
+        let caller = test_caller(ThreadKind::Bot);
+        let requested = ["project.update", "project.create", "thread.read"];
+        let raw = describe(
+            &json!({"paths": requested, "detail": "full", "includeOutputSchema": true}),
+            &caller,
+            true,
+            true,
+        );
+        let raw_bytes = serde_json::to_string(&raw).expect("serialize").len();
+        assert!(
+            raw_bytes > super::super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES,
+            "fixture must exceed the 8 KiB cap: {raw_bytes} B"
+        );
+        let (text, wire) = antigravity_wire(raw);
+        assert!(wire.get("truncated").is_none(), "truncated preview: {text}");
+        assert!(text.len() <= super::super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
+        let value = &wire["value"];
+        let kept: Vec<&str> = value["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .map(|e| e["path"].as_str().expect("path"))
+            .collect();
+        let deferred: Vec<&str> = value["deferred"]
+            .as_array()
+            .expect("deferred")
+            .iter()
+            .map(|p| p.as_str().expect("path"))
+            .collect();
+        assert_eq!(kept.first(), Some(&"project.update"), "{text}");
+        assert!(deferred.contains(&"project.create"), "{text}");
+        let mut seen: Vec<&str> = requested
+            .iter()
+            .copied()
+            .filter(|p| kept.contains(p) || deferred.contains(p))
+            .collect();
+        seen.dedup();
+        assert_eq!(seen, requested, "every requested path is kept or deferred");
+        assert_eq!(kept.len() + deferred.len(), requested.len());
+        for entry in value["entries"].as_array().expect("entries") {
+            assert!(entry["outputSchema"].is_object(), "kept entries stay whole");
+        }
+        let next = value["next"].as_str().expect("next hint");
+        assert!(next.contains("deferred"), "{next}");
+    }
+
+    #[test]
+    fn paths_describe_fitting_or_single_oversized_stays_unchanged() {
+        let caller = test_caller(ThreadKind::Bot);
+        let cap = super::super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES;
+        for args in [
+            json!({"paths": ["thread.read", "thread.send"], "detail": "full"}),
+            json!({"paths": ["screen.run"], "detail": "full", "topic": "all"}),
+            json!({"path": "project.update", "detail": "full", "includeOutputSchema": true}),
+        ] {
+            let raw = describe(&args, &caller, true, true);
+            let before = serde_json::to_string(&raw).expect("serialize");
+            let after =
+                serde_json::to_string(&fit_described_paths_to_cap(raw, cap)).expect("serialize");
+            assert_eq!(before, after, "{args}");
+        }
     }
 
     #[test]

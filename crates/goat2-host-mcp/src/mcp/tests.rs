@@ -5080,6 +5080,35 @@ async fn screen_topic_all_over_the_caller_cap_names_the_topics_that_fit() {
     );
 }
 
+/// A `paths` describe over Antigravity's 8 KiB tool-result cap keeps whole entries and defers the
+/// rest instead of a truncated preview; engines with the default cap get every entry.
+#[tokio::test]
+async fn paths_describe_over_the_caller_cap_defers_whole_entries() {
+    let (url, _host) = serve().await;
+    let args = json!({
+        "paths": ["project.update", "project.create", "thread.read"],
+        "detail": "full",
+        "includeOutputSchema": true
+    });
+    let agy = call(&url, "antigravity", "goat_describe", args.clone()).await;
+    assert!(agy.get("truncated").is_none(), "{agy}");
+    assert_eq!(agy["status"], "ok", "{agy}");
+    assert_eq!(
+        agy["value"]["entries"][0]["path"], "project.update",
+        "{agy}"
+    );
+    assert!(agy["value"]["entries"][0]["outputSchema"].is_object());
+    let deferred = agy["value"]["deferred"].as_array().expect("deferred");
+    assert!(deferred.contains(&json!("project.create")), "{agy}");
+    let default = call(&url, "good", "goat_describe", args).await;
+    assert_eq!(default["status"], "ok", "{default}");
+    assert_eq!(
+        default["value"]["entries"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert!(default["value"].get("deferred").is_none(), "{default}");
+}
+
 #[tokio::test]
 async fn control_plane_paths_are_discoverable_via_describe() {
     let (url, _) = serve().await;
