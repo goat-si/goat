@@ -238,6 +238,32 @@ it("Take Photo cancelled in the camera adds nothing and says nothing", async () 
   await view.unmount();
 });
 
+it("Take Photo refused once on Android says the next tap asks again", async () => {
+  setup();
+  native.capture.mockResolvedValue({ attachments: [], error: null, refusal: "permission-dismissed" });
+  const view = await render(null);
+  await view.press("Take Photo");
+  expect(native.alert).toHaveBeenCalledWith(
+    "Camera access needed",
+    "Camera access is off. Tap Take Photo again to allow it.",
+  );
+  await view.unmount();
+});
+
+it("Take Photo refused after its chat has gone shows nothing on the chat that replaced it", async () => {
+  setup();
+  const pick = held();
+  native.capture.mockReturnValue(pick.promise);
+  const view = await render(null);
+  await view.press("Take Photo");
+  view.lifetime.abort();
+  await act(async () =>
+    pick.answer({ attachments: [], error: null, refusal: "permission-denied" } as never),
+  );
+  expect(native.alert).not.toHaveBeenCalled();
+  await view.unmount();
+});
+
 it("Take Photo that fails after capture names the failure", async () => {
   setup();
   native.capture.mockResolvedValue({

@@ -73,13 +73,11 @@ export function QuestionAttachments(props: {
       scope.active = false;
     };
   }, [scopeKey]);
-  const append = (
-    key: string,
-    attachments: Parameters<typeof appendComposerDraftAttachments>[1],
-  ) => {
+  /** Attachments on this request's other questions, which share the message's attachment limit. */
+  const otherQuestionsAttachmentCount = (key: string) => {
     if (!selectedThread) return 0;
     const current = appAtomRegistry.get(composerDraftsAtom);
-    const otherCount = props.questions.reduce((count, question) => {
+    return props.questions.reduce((count, question) => {
       const target = questionAttachmentDraftKey(
         selectedThread.environmentId,
         selectedThread.id,
@@ -88,6 +86,13 @@ export function QuestionAttachments(props: {
       );
       return target === key ? count : count + (current[target]?.attachments.length ?? 0);
     }, 0);
+  };
+  const append = (
+    key: string,
+    attachments: Parameters<typeof appendComposerDraftAttachments>[1],
+  ) => {
+    if (!selectedThread) return 0;
+    const otherCount = otherQuestionsAttachmentCount(key);
     return appendComposerDraftAttachments(key, attachments, {
       maxAttachments: Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - otherCount),
     });
@@ -144,7 +149,13 @@ export function QuestionAttachments(props: {
     changeQuestionAttachmentPreparation(key, 1);
     const picked = await settlePromise(async () => {
       const existingCount = appAtomRegistry.get(composerDraftsAtom)[key]?.attachments.length ?? 0;
-      const captured = kind === "camera" ? await captureComposerPhoto({ existingCount }) : null;
+      // The camera counts every question's attachments, as append's shared limit will.
+      const captured =
+        kind === "camera"
+          ? await captureComposerPhoto({
+              existingCount: existingCount + otherQuestionsAttachmentCount(key),
+            })
+          : null;
       const result =
         captured ??
         (kind === "files"

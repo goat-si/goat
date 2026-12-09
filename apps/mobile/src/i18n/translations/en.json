@@ -2643,5 +2643,6 @@
   "f47273372ba4ed5c": "Choose Files",
   "dff5f171d2cdc1af": "Could not take photo",
   "81cca8276de014a2": "Camera unavailable",
-  "f00d83e300350a9d": "This device has no camera to take a photo with. Choose one from your Photo Library instead."
+  "f00d83e300350a9d": "This device has no camera to take a photo with. Choose one from your Photo Library instead.",
+  "d5919f892e9ae425": "Camera access is off. Tap Take Photo again to allow it."
 }

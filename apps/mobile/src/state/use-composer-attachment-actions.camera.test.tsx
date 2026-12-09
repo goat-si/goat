@@ -30,6 +30,7 @@ vi.mock("./use-composer-drafts", () => ({
 }));
 
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
+import { abortComposerDraftOperations } from "./composerDraftOperations";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -69,7 +70,11 @@ it("a photo taken from the thread composer joins the draft where the cursor is",
   const view = await mount({ draftKey: "draft-1" });
   native.capture.mockResolvedValue({ attachments: [photo], error: null, refusal: null });
   await view.take();
-  expect(native.capture).toHaveBeenCalledWith({ existingCount: 2 });
+  // The draft goes with the capture, so a shot Android recovers after killing the app finds it.
+  expect(native.capture).toHaveBeenCalledWith({
+    existingCount: 2,
+    target: { draftKey: "draft-1", appendReference: true },
+  });
   expect(native.append).toHaveBeenCalledWith("draft-1", [photo], {
     appendReference: true,
     insertion: { text: "", start: 0, end: 0 },
@@ -118,6 +123,23 @@ it("a locked composer never opens the camera", async () => {
   const view = await mount({ draftKey: "draft-1", locked: true });
   await view.take();
   expect(native.capture).not.toHaveBeenCalled();
+  await view.unmount();
+});
+
+it("a draft discarded while the camera was open takes nothing and shows no alert", async () => {
+  const view = await mount({ draftKey: "draft-1" });
+  let answer: (value: unknown) => void = () => {};
+  native.capture.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  const taking = view.take();
+  abortComposerDraftOperations("draft-1");
+  answer({
+    attachments: [],
+    error: "'IMG_1.JPG' exceeds the 10 MB attachment limit.",
+    refusal: "permission-denied",
+  });
+  await taking;
+  expect(native.alert).not.toHaveBeenCalled();
+  expect(native.append).not.toHaveBeenCalled();
   await view.unmount();
 });
 

@@ -396,8 +396,14 @@ function composerImageAttachment(
   };
 }
 
-/** Why the camera did not open: no access to it, or no camera to open. */
-export type ComposerCameraRefusal = "permission-denied" | "camera-unavailable";
+/**
+ * Why the camera did not open: access refused for good (only Settings can grant it), access
+ * refused this once (the next tap asks again), or no camera this app can open.
+ */
+export type ComposerCameraRefusal =
+  | "permission-denied"
+  | "permission-dismissed"
+  | "camera-unavailable";
 
 export interface ComposerCameraCaptureResult {
   readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
@@ -405,24 +411,152 @@ export interface ComposerCameraCaptureResult {
   readonly refusal: ComposerCameraRefusal | null;
 }
 
+/** The thread draft a camera shot belongs to, kept across an Android process death. */
+export interface ComposerCameraTarget {
+  readonly draftKey: string;
+  readonly appendReference: boolean;
+}
+
 // Android rejects the launch when no installed app handles the capture intent.
 const CAMERA_UNAVAILABLE_ERROR_CODES = new Set(["ERR_MISSING_ACTIVITY_TO_HANDLE_INTENT"]);
+// Access withdrawn or refused inside the native launch (iOS camera; Android camera, or storage on API 24-28).
+const CAMERA_PERMISSION_ERROR_CODES = new Set([
+  "ERR_MISSING_CAMERA_PERMISSION",
+  "ERR_USER_REJECTED_PERMISSIONS",
+]);
+const PENDING_CAPTURE_FILE = "composer-camera-pending.json";
 
-async function isIosSimulator(): Promise<boolean> {
+type ImagePickerModule = Awaited<ReturnType<typeof loadImagePicker>>;
+type CameraPickerResult = Awaited<ReturnType<ImagePickerModule["launchCameraAsync"]>>;
+
+/**
+ * iOS raises an uncatchable NSInvalidArgumentException when UIImagePickerController is given a
+ * camera source it lacks (expo-image-picker sets it unchecked), so iOS opens the camera only on a
+ * real iPhone or iPad: never the Simulator, an iPad build on a Mac, or when the device is unknown.
+ */
+async function canOpenCamera(platformOS: string): Promise<boolean> {
+  if (platformOS !== "ios") return true;
   try {
     const Device = await import("expo-device");
-    return Device.isDevice === false && (Device.osName === "iOS" || Device.osName === "iPadOS");
+    return (
+      Device.isDevice === true &&
+      (Device.deviceType === Device.DeviceType.PHONE ||
+        Device.deviceType === Device.DeviceType.TABLET)
+    );
   } catch {
     return false;
   }
 }
 
+async function pendingCaptureFile() {
+  const { File, Paths } = await import("expo-file-system");
+  return new File(Paths.document, PENDING_CAPTURE_FILE);
+}
+
+async function rememberPendingCapture(target: ComposerCameraTarget | null): Promise<void> {
+  try {
+    (await pendingCaptureFile()).write(JSON.stringify({ target }));
+  } catch (error) {
+    console.warn("[composer-images] could not remember the camera's draft", error);
+  }
+}
+
+async function forgetPendingCapture(): Promise<void> {
+  try {
+    const file = await pendingCaptureFile();
+    if (file.exists) file.delete();
+  } catch (error) {
+    console.warn("[composer-images] could not forget the camera's draft", error);
+  }
+}
+
+function isPickedResult(
+  result: Awaited<ReturnType<ImagePickerModule["getPendingResultAsync"]>>,
+): result is CameraPickerResult {
+  return result !== null && !("code" in result);
+}
+
 /**
- * Takes one photo with the device camera for the message being written. The shot goes through the
- * library's render (upright JPEG under the image limit) and the camera's own file is deleted.
+ * Android may destroy the activity while the camera is in front. The native result then goes only
+ * to getPendingResultAsync and the launch promise never settles, so each return to the foreground
+ * also asks for a pending result.
+ */
+async function awaitCameraResult(
+  imagePicker: ImagePickerModule,
+  launch: Promise<CameraPickerResult>,
+  platformOS: string,
+): Promise<CameraPickerResult> {
+  if (platformOS !== "android") return launch;
+  const { AppState } = await import("react-native");
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active") return;
+      imagePicker.getPendingResultAsync().then(
+        (pending) => {
+          if (isPickedResult(pending) && !pending.canceled) finish(() => resolve(pending));
+        },
+        (error: unknown) => console.warn("[composer-images] could not read a pending capture", error),
+      );
+    });
+    function finish(settle: () => void) {
+      if (settled) return;
+      settled = true;
+      subscription.remove();
+      settle();
+    }
+    launch.then(
+      (result) => finish(() => resolve(result)),
+      (error: unknown) => finish(() => reject(error)),
+    );
+  });
+}
+
+/**
+ * Renders a camera shot to an upright JPEG under the image limit and deletes the camera's file and
+ * the render: the attachment keeps its bytes and previews from them, so no file is left to own.
+ */
+async function attachCameraShot(asset: {
+  readonly uri: string;
+  readonly fileName?: string | null;
+}): Promise<{ attachment: DraftComposerImageAttachment | null; error: string | null }> {
+  const name = asset.fileName?.trim() || "photo.jpg";
+  let renderedUri: string | null = null;
+  try {
+    // Always render, even an under-limit JPEG: it applies EXIF orientation and drops location data.
+    let image: Awaited<ReturnType<typeof renderComposerPhoto>>;
+    try {
+      image = await renderComposerPhoto(asset.uri, name);
+    } catch {
+      return { attachment: null, error: `Failed to read '${name}'.` };
+    }
+    renderedUri = image.previewUri;
+    const attachment = composerImageAttachment(name, image);
+    if (typeof attachment === "string") return { attachment: null, error: attachment };
+    return {
+      attachment: { ...attachment, previewUri: attachment.dataUrl ?? image.previewUri },
+      error: null,
+    };
+  } finally {
+    const { File } = await import("expo-file-system");
+    for (const uri of renderedUri === null ? [asset.uri] : [asset.uri, renderedUri]) {
+      try {
+        const file = new File(uri);
+        if (file.exists) file.delete();
+      } catch (error) {
+        console.warn("[composer-images] could not remove a camera file", error);
+      }
+    }
+  }
+}
+
+/**
+ * Takes one photo with the device camera for the message being written. `target` names the thread
+ * draft a shot recovered after an Android process death goes to (recoverPendingComposerCameraPhoto).
  */
 export async function captureComposerPhoto(input: {
   readonly existingCount: number;
+  readonly target?: ComposerCameraTarget | null;
 }): Promise<ComposerCameraCaptureResult> {
   if (PROVIDER_SEND_TURN_MAX_ATTACHMENTS - input.existingCount <= 0) {
     return {
@@ -431,20 +565,20 @@ export async function captureComposerPhoto(input: {
       refusal: null,
     };
   }
-  // UIImagePickerController raises an uncatchable native exception for the Simulator's missing camera.
-  if (await isIosSimulator()) {
+  const { Platform } = await import("react-native");
+  if (!(await canOpenCamera(Platform.OS))) {
     return { attachments: [], error: null, refusal: "camera-unavailable" };
   }
-  let imagePicker: Awaited<ReturnType<typeof loadImagePicker>>;
+  let imagePicker: ImagePickerModule;
   try {
     imagePicker = await loadImagePicker();
   } catch {
     return { attachments: [], error: null, refusal: "camera-unavailable" };
   }
 
-  let granted: boolean;
+  let permission: Awaited<ReturnType<ImagePickerModule["requestCameraPermissionsAsync"]>>;
   try {
-    granted = (await imagePicker.requestCameraPermissionsAsync()).granted;
+    permission = await imagePicker.requestCameraPermissionsAsync();
   } catch (error) {
     return {
       attachments: [],
@@ -452,25 +586,37 @@ export async function captureComposerPhoto(input: {
       refusal: null,
     };
   }
-  if (!granted) {
-    return { attachments: [], error: null, refusal: "permission-denied" };
+  if (!permission.granted) {
+    return {
+      attachments: [],
+      error: null,
+      refusal: permission.canAskAgain ? "permission-dismissed" : "permission-denied",
+    };
   }
 
+  if (Platform.OS === "android") await rememberPendingCapture(input.target ?? null);
   // The camera sends the app to the background; guard against deferred restarts mid-capture.
   const endHandoff = beginForegroundHandoff();
-  let result: Awaited<ReturnType<typeof imagePicker.launchCameraAsync>>;
+  let result: CameraPickerResult;
   try {
-    result = await imagePicker.launchCameraAsync({
-      mediaTypes: ["images"],
-      allowsEditing: false,
-      base64: false,
-      exif: false,
-      quality: 1,
-    });
+    result = await awaitCameraResult(
+      imagePicker,
+      imagePicker.launchCameraAsync({
+        mediaTypes: ["images"],
+        allowsEditing: false,
+        base64: false,
+        exif: false,
+        quality: 1,
+      }),
+      Platform.OS,
+    );
   } catch (error) {
     const code = (error as { readonly code?: unknown } | null)?.code;
     if (typeof code === "string" && CAMERA_UNAVAILABLE_ERROR_CODES.has(code)) {
       return { attachments: [], error: null, refusal: "camera-unavailable" };
+    }
+    if (typeof code === "string" && CAMERA_PERMISSION_ERROR_CODES.has(code)) {
+      return { attachments: [], error: null, refusal: "permission-denied" };
     }
     return {
       attachments: [],
@@ -479,34 +625,61 @@ export async function captureComposerPhoto(input: {
     };
   } finally {
     endHandoff();
+    if (Platform.OS === "android") await forgetPendingCapture();
   }
   const asset = result.canceled ? undefined : result.assets[0];
   if (asset === undefined) {
     return { attachments: [], error: null, refusal: null };
   }
+  const shot = await attachCameraShot(asset);
+  return {
+    attachments: shot.attachment ? [shot.attachment] : [],
+    error: shot.error,
+    refusal: null,
+  };
+}
 
-  const name = asset.fileName?.trim() || "photo.jpg";
+/**
+ * After Android killed the app while its camera was open, takes the shot the camera finished and
+ * the thread draft it was taken for. A shot whose draft is unknown is deleted; null when none.
+ */
+export async function takePendingComposerCameraPhoto(): Promise<{
+  readonly target: ComposerCameraTarget;
+  readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
+  readonly error: string | null;
+} | null> {
+  const { Platform } = await import("react-native");
+  if (Platform.OS !== "android") return null;
+  let target: ComposerCameraTarget | null;
   try {
-    // Always render, even an under-limit JPEG: it applies EXIF orientation and drops location data.
-    let image: Awaited<ReturnType<typeof renderComposerPhoto>>;
-    try {
-      image = await renderComposerPhoto(asset.uri, name);
-    } catch {
-      return { attachments: [], error: `Failed to read '${name}'.`, refusal: null };
-    }
-    const attachment = composerImageAttachment(name, image);
-    return typeof attachment === "string"
-      ? { attachments: [], error: attachment, refusal: null }
-      : { attachments: [attachment], error: null, refusal: null };
+    const file = await pendingCaptureFile();
+    if (!file.exists) return null;
+    const saved: { readonly target?: ComposerCameraTarget | null } = JSON.parse(await file.text());
+    target = saved.target ?? null;
+  } catch {
+    target = null;
   } finally {
-    // The capture is the camera's temporary file; the attachment holds its own bytes.
-    try {
-      const { File } = await import("expo-file-system");
-      const capture = new File(asset.uri);
-      if (capture.exists) capture.delete();
-    } catch (error) {
-      console.warn("[composer-images] could not remove the camera capture", error);
-    }
+    await forgetPendingCapture();
+  }
+  const imagePicker = await loadImagePicker();
+  const pending = await imagePicker.getPendingResultAsync();
+  const asset = isPickedResult(pending) && !pending.canceled ? pending.assets[0] : undefined;
+  if (asset === undefined) return null;
+  if (target === null) {
+    await removeCameraFile(asset.uri);
+    return null;
+  }
+  const shot = await attachCameraShot(asset);
+  return { target, attachments: shot.attachment ? [shot.attachment] : [], error: shot.error };
+}
+
+async function removeCameraFile(uri: string): Promise<void> {
+  try {
+    const { File } = await import("expo-file-system");
+    const file = new File(uri);
+    if (file.exists) file.delete();
+  } catch (error) {
+    console.warn("[composer-images] could not remove a camera file", error);
   }
 }
 

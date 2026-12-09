@@ -108,15 +108,13 @@ export function useComposerAttachmentActions(props: {
     await withDraftOperation(key, async (signal) => {
       const result = await captureComposerPhoto({
         existingCount: countComposerDraftAttachmentsAfterSelection(key, insertion),
+        target: { draftKey: key, appendReference: true },
       });
-      if (result.refusal !== null && !signal.aborted) {
-        showComposerCameraRefusal(gt, result.refusal);
-      }
-      report(
-        gt("Could not take photo"),
-        result.error,
-        await append(key, signal, result.attachments, insertion),
-      );
+      const rejected = await append(key, signal, result.attachments, insertion);
+      // A draft discarded while the camera was open takes nothing and hears nothing.
+      if (signal.aborted) return;
+      if (result.refusal !== null) showComposerCameraRefusal(gt, result.refusal);
+      report(gt("Could not take photo"), result.error, rejected);
     });
   };
   const onNativePasteImages = async (uris: ReadonlyArray<string>) => {

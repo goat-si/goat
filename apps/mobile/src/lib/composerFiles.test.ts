@@ -11,7 +11,11 @@ const mocks = vi.hoisted(() => ({
   pickMedia: vi.fn(),
   requestCamera: vi.fn(),
   launchCamera: vi.fn(),
-  device: { isDevice: true as boolean | null, osName: "iOS" as string | null },
+  pendingResult: vi.fn(),
+  platform: { OS: "ios" },
+  appStateListeners: new Set<(state: string) => void>(),
+  written: new Map<string, string>(),
+  device: { isDevice: true as boolean, deviceType: 1 as number | null },
   copy: vi.fn(),
   delete: vi.fn(),
   open: vi.fn(),
@@ -35,12 +39,13 @@ vi.mock("expo-file-system", () => {
   class File {
     readonly uri: string;
 
-    constructor(source: string | Directory, name?: string) {
-      this.uri = source instanceof Directory ? `${source.uri}/${name}` : source;
+    constructor(source: string | { readonly uri: string }, name?: string) {
+      this.uri = typeof source === "string" ? source : `${source.uri}/${name}`;
     }
 
     get exists(): boolean {
-      return true;
+      // Picked and copied files are there; the camera's draft note is there only once written.
+      return !this.uri.endsWith("/composer-camera-pending.json") || mocks.written.has(this.uri);
     }
 
     get size(): number | null {
@@ -69,8 +74,19 @@ vi.mock("expo-file-system", () => {
       return mocks.readBase64(this.uri);
     }
 
+    write(content: string): void {
+      mocks.written.set(this.uri, content);
+    }
+
+    async text(): Promise<string> {
+      const content = mocks.written.get(this.uri);
+      if (content === undefined) throw new Error("missing file");
+      return content;
+    }
+
     delete(): void {
       mocks.delete(this.uri);
+      mocks.written.delete(this.uri);
     }
   }
 
@@ -90,13 +106,24 @@ vi.mock("expo-image-picker", () => ({
   launchImageLibraryAsync: mocks.pickMedia,
   requestCameraPermissionsAsync: mocks.requestCamera,
   launchCameraAsync: mocks.launchCamera,
+  getPendingResultAsync: mocks.pendingResult,
 }));
 vi.mock("expo-device", () => ({
+  DeviceType: { UNKNOWN: 0, PHONE: 1, TABLET: 2, TV: 3, DESKTOP: 4 },
   get isDevice() {
     return mocks.device.isDevice;
   },
-  get osName() {
-    return mocks.device.osName;
+  get deviceType() {
+    return mocks.device.deviceType;
+  },
+}));
+vi.mock("react-native", () => ({
+  Platform: mocks.platform,
+  AppState: {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      mocks.appStateListeners.add(listener);
+      return { remove: () => mocks.appStateListeners.delete(listener) };
+    },
   },
 }));
 vi.mock("expo-document-picker", () => ({ getDocumentAsync: mocks.pickFile }));
@@ -114,6 +141,7 @@ import {
   pickComposerImages,
   pickComposerMedia,
   removePersistedComposerAttachmentFile,
+  takePendingComposerCameraPhoto,
 } from "./composerImages";
 import { isForegroundHandoffActive } from "./foreground-handoff";
 import { retainComposerAttachmentFile } from "./composerAttachmentFiles";
@@ -359,16 +387,33 @@ describe("composer file attachments", () => {
         width: 4032,
         height: 3024,
       };
+      const marker = "file:///documents/composer-camera-pending.json";
+      const target = { draftKey: "thread-draft", appendReference: true };
+      const attached = {
+        id: "attachment-id",
+        type: "image",
+        name: "IMG_0042.JPG",
+        mimeType: "image/jpeg",
+        sizeBytes: 4,
+        dataUrl: `data:image/jpeg;base64,${rendered.base64}`,
+        // The preview reads the kept bytes, so neither the capture nor the render outlives the call.
+        previewUri: `data:image/jpeg;base64,${rendered.base64}`,
+      };
 
       beforeEach(() => {
         mocks.requestCamera.mockReset();
         mocks.launchCamera.mockReset();
+        mocks.pendingResult.mockReset();
+        mocks.appStateListeners.clear();
+        mocks.written.clear();
+        mocks.platform.OS = "ios";
         mocks.device.isDevice = true;
-        mocks.device.osName = "iOS";
+        mocks.device.deviceType = 1;
         mocks.requestCamera.mockResolvedValue({ granted: true, status: "granted", canAskAgain: true });
+        mocks.pendingResult.mockResolvedValue(null);
       });
 
-      it("asks for the camera, renders the shot to an upright JPEG and deletes the capture", async () => {
+      it("asks for the camera, renders the shot to an upright JPEG and deletes both files", async () => {
         let handoffDuringCapture = false;
         mocks.launchCamera.mockImplementation(async () => {
           handoffDuringCapture = isForegroundHandoffActive();
@@ -388,29 +433,12 @@ describe("composer file attachments", () => {
         expect(mocks.manipulate).toHaveBeenCalledWith(capture.uri);
         expect(mocks.readBase64).not.toHaveBeenCalled();
         expect(mocks.delete).toHaveBeenCalledWith(capture.uri);
-        expect(result).toEqual({
-          attachments: [
-            {
-              id: "attachment-id",
-              type: "image",
-              name: "IMG_0042.JPG",
-              mimeType: "image/jpeg",
-              sizeBytes: 4,
-              dataUrl: `data:image/jpeg;base64,${rendered.base64}`,
-              previewUri: rendered.uri,
-            },
-          ],
-          error: null,
-          refusal: null,
-        });
+        expect(mocks.delete).toHaveBeenCalledWith(rendered.uri);
+        expect(result).toEqual({ attachments: [attached], error: null, refusal: null });
       });
 
-      it("refuses with the Settings recovery when camera access is denied", async () => {
-        mocks.requestCamera.mockResolvedValue({
-          granted: false,
-          status: "denied",
-          canAskAgain: false,
-        });
+      it("refuses with the Settings recovery when camera access is denied for good", async () => {
+        mocks.requestCamera.mockResolvedValue({ granted: false, status: "denied", canAskAgain: false });
 
         await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
           attachments: [],
@@ -419,6 +447,31 @@ describe("composer file attachments", () => {
         });
         expect(mocks.launchCamera).not.toHaveBeenCalled();
       });
+
+      it("tells a once-refused Android prompt apart, since the next tap asks again", async () => {
+        mocks.platform.OS = "android";
+        mocks.requestCamera.mockResolvedValue({ granted: false, status: "denied", canAskAgain: true });
+
+        await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
+          attachments: [],
+          error: null,
+          refusal: "permission-dismissed",
+        });
+        expect(mocks.launchCamera).not.toHaveBeenCalled();
+      });
+
+      it.each(["ERR_USER_REJECTED_PERMISSIONS", "ERR_MISSING_CAMERA_PERMISSION"])(
+        "treats a native %s from the launch as denied access",
+        async (code) => {
+          mocks.launchCamera.mockRejectedValue(Object.assign(new Error("rejected"), { code }));
+
+          await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
+            attachments: [],
+            error: null,
+            refusal: "permission-denied",
+          });
+        },
+      );
 
       it("is a clean no-op when the person cancels the camera", async () => {
         mocks.launchCamera.mockResolvedValue({ canceled: true, assets: null });
@@ -433,9 +486,15 @@ describe("composer file attachments", () => {
         expect(isForegroundHandoffActive()).toBe(false);
       });
 
-      // UIImagePickerController raises a native exception for a camera source the Simulator lacks.
-      it("never opens the camera on the iOS Simulator", async () => {
-        mocks.device.isDevice = false;
+      // UIImagePickerController raises an uncatchable native exception for a camera source it lacks.
+      it.each([
+        { where: "the iOS Simulator", isDevice: false, deviceType: 1 },
+        { where: "an iPad build running on a Mac", isDevice: true, deviceType: 4 },
+        { where: "a device of unknown kind", isDevice: true, deviceType: 0 },
+        { where: "a build without expo-device's native module", isDevice: true, deviceType: null },
+      ])("never opens the camera on $where", async ({ isDevice, deviceType }) => {
+        mocks.device.isDevice = isDevice;
+        mocks.device.deviceType = deviceType;
 
         await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
           attachments: [],
@@ -446,8 +505,18 @@ describe("composer file attachments", () => {
         expect(mocks.launchCamera).not.toHaveBeenCalled();
       });
 
+      it("opens the camera on an iPad and on an Android emulator", async () => {
+        mocks.launchCamera.mockResolvedValue({ canceled: true, assets: null });
+        mocks.device.deviceType = 2;
+        await captureComposerPhoto({ existingCount: 0 });
+        mocks.platform.OS = "android";
+        mocks.device.isDevice = false;
+        await captureComposerPhoto({ existingCount: 0 });
+        expect(mocks.launchCamera).toHaveBeenCalledTimes(2);
+      });
+
       it("reports an Android device with no camera app as camera unavailable", async () => {
-        mocks.device.osName = "Android";
+        mocks.platform.OS = "android";
         mocks.launchCamera.mockRejectedValue(
           Object.assign(new Error("Failed to resolve activity to handle the intent"), {
             code: "ERR_MISSING_ACTIVITY_TO_HANDLE_INTENT",
@@ -484,7 +553,7 @@ describe("composer file attachments", () => {
         expect(mocks.launchCamera).not.toHaveBeenCalled();
       });
 
-      it("checks the rendered shot against the image limit and still deletes the capture", async () => {
+      it("checks the rendered shot against the image limit and deletes the capture and render", async () => {
         native.saved = {
           uri: rendered.uri,
           base64:
@@ -499,6 +568,7 @@ describe("composer file attachments", () => {
           refusal: null,
         });
         expect(mocks.delete).toHaveBeenCalledWith(capture.uri);
+        expect(mocks.delete).toHaveBeenCalledWith(rendered.uri);
       });
 
       it("reports a shot the renderer cannot decode and deletes the capture", async () => {
@@ -516,6 +586,75 @@ describe("composer file attachments", () => {
           refusal: null,
         });
         expect(mocks.delete).toHaveBeenCalledWith(capture.uri);
+      });
+
+      describe("Android activity destruction", () => {
+        beforeEach(() => {
+          mocks.platform.OS = "android";
+        });
+
+        it("takes the shot from the pending result when the launch never answers", async () => {
+          mocks.launchCamera.mockReturnValue(new Promise(() => {}));
+          mocks.pendingResult.mockResolvedValue({ canceled: false, assets: [capture] });
+
+          const capturing = captureComposerPhoto({ existingCount: 0, target });
+          await vi.waitFor(() => expect(mocks.appStateListeners.size).toBe(1));
+          // The draft is remembered on disk for as long as the camera is open.
+          expect(JSON.parse(mocks.written.get(marker) ?? "null")).toEqual({ target });
+          for (const listener of mocks.appStateListeners) listener("active");
+
+          await expect(capturing).resolves.toEqual({
+            attachments: [attached],
+            error: null,
+            refusal: null,
+          });
+          expect(mocks.appStateListeners.size).toBe(0);
+          expect(mocks.delete).toHaveBeenCalledWith(marker);
+          expect(isForegroundHandoffActive()).toBe(false);
+        });
+
+        it("keeps waiting for the launch when a return to the app finds no pending result", async () => {
+          let answer: (value: unknown) => void = () => {};
+          mocks.launchCamera.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+
+          const capturing = captureComposerPhoto({ existingCount: 0 });
+          await vi.waitFor(() => expect(mocks.appStateListeners.size).toBe(1));
+          for (const listener of mocks.appStateListeners) listener("active");
+          await vi.waitFor(() => expect(mocks.pendingResult).toHaveBeenCalledTimes(1));
+          answer({ canceled: false, assets: [capture] });
+
+          await expect(capturing).resolves.toEqual({
+            attachments: [attached],
+            error: null,
+            refusal: null,
+          });
+        });
+
+        it("gives a new process the shot and the thread draft it was taken for", async () => {
+          mocks.written.set(marker, JSON.stringify({ target }));
+          mocks.pendingResult.mockResolvedValue({ canceled: false, assets: [capture] });
+
+          await expect(takePendingComposerCameraPhoto()).resolves.toEqual({
+            target,
+            attachments: [attached],
+            error: null,
+          });
+          expect(mocks.delete).toHaveBeenCalledWith(marker);
+        });
+
+        it("deletes a recovered shot whose draft is unknown and adds it nowhere", async () => {
+          mocks.written.set(marker, JSON.stringify({ target: null }));
+          mocks.pendingResult.mockResolvedValue({ canceled: false, assets: [capture] });
+
+          await expect(takePendingComposerCameraPhoto()).resolves.toBeNull();
+          expect(mocks.delete).toHaveBeenCalledWith(capture.uri);
+          expect(mocks.manipulate).not.toHaveBeenCalled();
+        });
+
+        it("does nothing at start when no camera was open", async () => {
+          await expect(takePendingComposerCameraPhoto()).resolves.toBeNull();
+          expect(mocks.pendingResult).not.toHaveBeenCalled();
+        });
       });
     });
   });

@@ -65,7 +65,7 @@ export interface GoatBotAttachmentPickTarget {
 async function takeIn(
   target: GoatBotAttachmentPickTarget,
   failureTitle: string,
-  read: () => Promise<{
+  read: (lifetime: AbortSignal) => Promise<{
     readonly picked: ReadonlyArray<DraftComposerAttachment>;
     readonly error: string | null | undefined;
   }>,
@@ -74,7 +74,7 @@ async function takeIn(
   if (!signal || signal.aborted) return;
   // Until the files are read, a photo may still be converted: the box is not empty.
   target.onIntake?.(1);
-  await read()
+  await read(signal)
     .then(
       ({ picked, error }) => {
         if (signal.aborted) {
@@ -99,9 +99,10 @@ async function takeIn(
 export function goatBotAttachmentPick(target: GoatBotAttachmentPickTarget, gt: SafeGTFn) {
   return (kind: "media" | "files" | "camera") =>
     kind === "camera"
-      ? takeIn(target, gt("Could not take photo"), async () => {
+      ? takeIn(target, gt("Could not take photo"), async (lifetime) => {
           const result = await captureComposerPhoto({ existingCount: target.existingCount });
-          if (result.refusal !== null && target.getLifetime()?.aborted === false) {
+          // The chat the camera was opened from; a later chat's lifetime is not this one.
+          if (result.refusal !== null && !lifetime.aborted) {
             showComposerCameraRefusal(gt, result.refusal);
           }
           return { picked: result.attachments, error: result.error };
