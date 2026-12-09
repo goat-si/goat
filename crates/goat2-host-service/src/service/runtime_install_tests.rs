@@ -12,6 +12,45 @@ use super::*;
 #[cfg(unix)]
 const TOKEN: &str = "tok_0123456789abcdef";
 
+/// A reader holding the runtime record without delete sharing (a scanner, an indexer, a backup
+/// tool) makes Windows refuse the rename over it with ERROR_ACCESS_DENIED; the write waits it out
+/// and leaves no temporary behind (docs/design/windows-landmine-audit.md
+/// atomic-rename-loses-to-scanner).
+#[cfg(windows)]
+#[test]
+fn write_record_waits_out_a_reader_without_delete_sharing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let record = |path: &str| RuntimeLocations {
+        login_path: path.to_owned(),
+        binaries: Vec::new(),
+    };
+    write_record(dir.path(), &record(r"C:\Windows")).unwrap();
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE.
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2)
+        .open(dir.path().join(RECORD_FILE))
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(reader);
+    });
+    let written = write_record(dir.path(), &record(r"C:\Windows\System32"));
+    release.join().unwrap();
+    written.unwrap();
+    let text = std::fs::read_to_string(dir.path().join(RECORD_FILE)).unwrap();
+    assert_eq!(
+        parse_record(&text).unwrap().login_path,
+        r"C:\Windows\System32"
+    );
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, [std::ffi::OsString::from(RECORD_FILE)]);
+}
+
 #[cfg(unix)]
 pub(crate) fn exe(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
