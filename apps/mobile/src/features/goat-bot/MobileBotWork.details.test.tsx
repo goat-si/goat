@@ -536,6 +536,27 @@ it("names each coding thread of an expanded task, so two threads can be told apa
   expect(state.openThread).toHaveBeenLastCalledWith({ environmentId: "env", id: "thread-b" });
 });
 
+it("returns from a hidden finished task past the 2-row cutoff by revealing and scrolling to its row", async () => {
+  state.rows = Array.from({ length: 3 }, (_, i) =>
+    decode({
+      kind: "task",
+      task: { taskId: `t${i}`, title: `Task ${i}`, status: "completed", updatedAt: at },
+      view: { taskId: `t${i}`, pinnedAt: null, doneAt: null, readThrough: null },
+      lastActivityAt: at,
+      unread: false,
+      mainMessagesSinceQuiet: 0,
+    }),
+  );
+  await open();
+  expect(button("Task 2")).toBeUndefined();
+  await press("Show more");
+  await press("Task 2");
+  await press("Show less");
+  await press("Back to home. Task 2");
+  expect(button("Task 2")).toBeDefined();
+  expect(state.scrolled).toContain(JSON.stringify(["task", "t2"]));
+});
+
 it("returns from a hidden finished task by revealing and scrolling to its row", async () => {
   state.rows = Array.from({ length: 6 }, (_, i) =>
     decode({
