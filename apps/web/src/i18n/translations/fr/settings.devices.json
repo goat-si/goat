@@ -21,7 +21,6 @@
   "settings.devices.pairDevice": "Appairer un appareil",
   "settings.devices.pairedAgo": "Appairé {time}",
   "settings.devices.pairingCodeAria": "Code d’appairage",
-  "settings.devices.plannedLine": "L’appairage des téléphones et ordinateurs arrivera dans une prochaine mise à jour de GOAT 2.",
   "settings.devices.qrTitle": "QR code d’appairage",
   "settings.devices.reading": "Lecture des appareils appairés…",
   "settings.devices.removeAction": "Supprimer…",

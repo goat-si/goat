@@ -1,8 +1,7 @@
 // Bot inspector > Suggested (PRD v3 A1): at most two next connection steps, each one a flow the app really has
 // (Settings > Channels > Slack, the Routines page), chosen only from states the app has read. A state still loading or
-// out of reach suggests nothing, so a card never claims a gap that is not there. Adding a computer is not offered:
-// Settings > Machines still marks adding a machine and pairing as Planned (planned/registry.ts machines-add,
-// machines-pairing), so there is no flow to send the person to yet.
+// out of reach suggests nothing, so a card never claims a gap that is not there. Adding a computer or pairing a phone
+// is not offered here; those flows live in Settings > Machines and Settings > System > Devices.
 import type { SlackHubState } from "./connectStatus.ts";
 
 export type SuggestionId = "connect-slack" | "create-routine";

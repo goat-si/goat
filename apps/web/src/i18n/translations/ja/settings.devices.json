@@ -21,7 +21,6 @@
   "settings.devices.pairDevice": "デバイスをペアリング",
   "settings.devices.pairedAgo": "{time} にペアリング",
   "settings.devices.pairingCodeAria": "ペアリングコード",
-  "settings.devices.plannedLine": "スマートフォンやコンピューターのペアリングは、GOAT 2 の今後のアップデートで利用できます。",
   "settings.devices.qrTitle": "ペアリング用 QR コード",
   "settings.devices.reading": "ペアリング済みのデバイスを読み込み中…",
   "settings.devices.removeAction": "削除…",

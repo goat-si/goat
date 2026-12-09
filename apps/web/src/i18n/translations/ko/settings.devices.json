@@ -21,7 +21,6 @@
   "settings.devices.pairDevice": "기기 연결",
   "settings.devices.pairedAgo": "연결됨 · {time}",
   "settings.devices.pairingCodeAria": "페어링 코드",
-  "settings.devices.plannedLine": "휴대폰 및 컴퓨터 페어링은 다음 GOAT 2 업데이트에서 지원해요.",
   "settings.devices.qrTitle": "페어링 QR 코드",
   "settings.devices.reading": "연결된 기기를 불러오는 중…",
   "settings.devices.removeAction": "제거…",

@@ -4,8 +4,6 @@ import type { FleetMachine } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useLanConnections } from "./lanConnectionsStore.ts";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
-import { Planned, plannedProps } from "../../planned/Planned.tsx";
-import type { PlannedId } from "../../planned/registry.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 
 export const FONT = '"SF Pro", system-ui, sans-serif';
@@ -146,87 +144,18 @@ export function MachineSwitch({
   );
 }
 
-export function PlannedToggle({ id, on }: { readonly id: PlannedId; readonly on: boolean }) {
-  return (
-    <div
-      role="switch"
-      aria-checked={on}
-      {...plannedProps(id)}
-      style={{
-        backgroundColor: on ? INK : "var(--goat2-toggle-off, #D9D9D9)",
-        borderRadius: 999,
-        boxSizing: "border-box",
-        cursor: "default",
-        display: "flex",
-        flexShrink: 0,
-        height: 20,
-        justifyContent: on ? "end" : "start",
-        opacity: 0.5,
-        padding: 2,
-        width: 32,
-      }}
-    >
-      <div
-        style={{
-          backgroundColor: "var(--goat2-primary-ink, #FFFFFF)",
-          borderRadius: 999,
-          flexShrink: 0,
-          height: 16,
-          width: 16,
-        }}
-      />
-    </div>
-  );
-}
-
-export function PlannedButton({
-  id,
-  children,
-  framed = true,
-}: {
-  readonly id: PlannedId;
-  readonly children: ReactNode;
-  readonly framed?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      disabled
-      {...plannedProps(id)}
-      style={{
-        all: "unset",
-        alignItems: "center",
-        borderRadius: 8,
-        boxShadow: framed ? "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" : undefined,
-        boxSizing: "border-box",
-        cursor: "default",
-        display: "flex",
-        flexShrink: 0,
-        gap: 6,
-        height: framed ? 30 : 28,
-        opacity: 0.5,
-        paddingInline: framed ? 12 : 8,
-      }}
-    >
-      {children}
-    </button>
-  );
-}
-
 export function Row({
   title,
   line,
   control,
   extra,
   last,
-  planned,
 }: {
   readonly title: string;
   readonly line: string;
   readonly control: ReactNode;
   readonly extra?: ReactNode;
   readonly last?: boolean;
-  readonly planned?: PlannedId;
 }) {
   return (
     <div
@@ -244,7 +173,6 @@ export function Row({
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
             <div style={mText(13, 18, INK, 500)}>{title}</div>
-            {planned === undefined ? null : <Planned id={planned} />}
           </div>
           <div style={mText(12, 16, MUTED)}>{line}</div>
         </div>
@@ -255,36 +183,16 @@ export function Row({
   );
 }
 
-export function Chip({ children, faint = false }: { readonly children: string; readonly faint?: boolean }) {
-  return (
-    <div
-      style={{
-        alignItems: "center",
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-        borderRadius: 6,
-        display: "flex",
-        flexShrink: 0,
-        height: 22,
-        paddingInline: 8,
-        ...mText(12, 16, faint ? FAINT : MUTED),
-        whiteSpace: "pre",
-      }}
-    >
-      {children}
-    </div>
-  );
-}
+type LanClient = NonNullable<ReturnType<typeof useOptionalHostClient>>;
+type LanState = NonNullable<ReturnType<typeof useLanConnections>>;
 
 /** Settings › Machines › On this computer: "Connections on this network" (docs/design/pen-lan-off.md, owner decision
  * 2026-12-07): other machines and phones on this network connect to this one directly, off until the person turns it
  * on, never on Windows (relay only). Shown only on a host that reports host_status.lanConnections. */
-export function LanConnectionsRow() {
+function LanConnectionsSwitchRow({ client, lan }: { readonly client: LanClient; readonly lan: LanState }) {
   const webT = useWebT();
-  const client = useOptionalHostClient();
-  const lan = useLanConnections(client);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  if (client === null || lan === null) return null;
   const on = !lan.relayOnly && (lan.setting ?? lan.enabled);
   const change = async (next: boolean) => {
     setSaving(true);
@@ -307,6 +215,7 @@ export function LanConnectionsRow() {
     <Row
       title={title}
       line={webT("settings.machines.lan.line")}
+      last
       control={
         <MachineSwitch
           on={on}
@@ -331,8 +240,13 @@ export function LanConnectionsRow() {
   );
 }
 
+/** Settings › Machines › On this computer: the switches this host serves (today only connections on this network), absent
+ * on a host that serves none. */
 export function OnThisMachineSection() {
   const webT = useWebT();
+  const client = useOptionalHostClient();
+  const lan = useLanConnections(client);
+  if (client === null || lan === null) return null;
 
   return (
     <section aria-label={webT("settings.machines.onThisMac")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -348,35 +262,7 @@ export function OnThisMachineSection() {
           overflow: "clip",
         }}
       >
-        <LanConnectionsRow />
-        <Row
-          title={webT("settings.machines.runAgentsTitle")}
-          line={webT("settings.machines.runAgentsLine")}
-          planned="machines-run-agents"
-          control={<PlannedToggle id="machines-run-agents" on />}
-        />
-        <Row
-          title={webT("settings.machines.letConnectTitle")}
-          line={webT("settings.machines.letConnectLine")}
-          planned="machines-connect"
-          control={<PlannedToggle id="machines-connect" on={false} />}
-          extra={
-            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
-              <div style={mText(12, 16, MUTED)}>{webT("settings.machines.reachableFrom")}</div>
-              <Chip>{webT("settings.machines.sameNetwork")}</Chip>
-              <Chip>{webT("settings.machines.yourTailnet")}</Chip>
-              <Chip>{webT("settings.machines.directRoute")}</Chip>
-              <div style={mText(12, 16, MUTED)}>{webT("settings.machines.notAvailableYet")}</div>
-            </div>
-          }
-        />
-        <Row
-          title={webT("settings.machines.phoneNotificationsTitle")}
-          line={webT("settings.machines.phoneNotificationsLine")}
-          last
-          planned="machines-phone-notifications"
-          control={<PlannedToggle id="machines-phone-notifications" on={false} />}
-        />
+        <LanConnectionsSwitchRow client={client} lan={lan} />
       </div>
     </section>
   );

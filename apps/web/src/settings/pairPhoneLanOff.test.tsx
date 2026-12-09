@@ -54,7 +54,7 @@ async function mount(identity: MachineIdentity | null, setup: (fake: FakeHost) =
   act(() => {
     root.render(
       <HostProvider value={{ client, now: () => new Date(NOW), desktop: true, build: null }}>
-        <DevicesSection planned={<div>planned</div>} />
+        <DevicesSection unavailable={<div>unavailable</div>} />
       </HostProvider>,
     );
   });

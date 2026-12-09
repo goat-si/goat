@@ -9,9 +9,6 @@ const plannedKeys = {
   activity: "planned.activity",
   "pull-requests": "planned.pull-requests", "files-office": "planned.files-office",
   "files-archive": "planned.files-archive", "panel-pull-requests": "planned.panel-pull-requests",
-  "machines-run-agents": "planned.machines-run-agents", "machines-connect": "planned.machines-connect",
-  "machines-phone-notifications": "planned.machines-phone-notifications", "machines-pairing": "planned.machines-pairing",
-  "machines-add": "planned.machines-add",
 } as const satisfies Record<PlannedId, Parameters<typeof webT>[0]>;
 
 const translatedTooltip = (id: PlannedId) => webT("planned.tooltip", { what: webT(plannedKeys[id]) });

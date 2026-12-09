@@ -66,7 +66,7 @@ export function FleetDevicesTab() {
             {tr("fleet.devices.pairedSectionTitle")}
           </h2>
           <DevicesSection
-            planned={
+            unavailable={
               <div style={PLANNED_BOX}>
                 {tr("fleet.devices.pairedUnavailable")}
               </div>

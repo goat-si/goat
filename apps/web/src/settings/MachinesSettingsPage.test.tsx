@@ -266,9 +266,10 @@ describe("Settings › Machines", () => {
 
   it("turns Add a machine on when the host can add machines over SSH and opens the dialog", () => {
     const { container, emitHostStatusPhones } = mountMachines({ machines: [makeMachine("local-0", "Studio Box")] });
-    expect(container.querySelector('[data-planned="machines-add"]')).not.toBeNull();
+    // No disabled "Planned" shell while the host has not said it adds machines over SSH: the button is simply absent.
+    expect(container.querySelector("[data-machines-add]")).toBeNull();
+    expect(container.querySelector("[data-planned]")).toBeNull();
     emitHostStatusPhones(null, { sshConnect: true });
-    expect(container.querySelector('[data-planned="machines-add"]')).toBeNull();
     const add = container.querySelector<HTMLButtonElement>("[data-machines-add]");
     expect(add?.textContent).toContain("Add a machine");
     act(() => add?.click());
@@ -277,28 +278,18 @@ describe("Settings › Machines", () => {
   });
 
 
-  it("keeps genuinely live controls un-planned and gates unimplemented host controls honestly as Planned", () => {
-    const keys = Object.keys(PLANNED);
-    expect(keys).not.toContain("machines-details");
-    expect(keys).toContain("machines-run-agents");
-    expect(keys).toContain("machines-connect");
-    expect(keys).toContain("machines-phone-notifications");
-    expect(keys).toContain("machines-pairing");
-    expect(keys).toContain("machines-add");
+  it("shows no Planned shells: only live controls, and Devices once the host serves a phone list", () => {
+    expect(Object.keys(PLANNED).filter((key) => key.startsWith("machines-"))).toEqual([]);
 
     const { container, emitHostStatusPhones } = mountMachines({
       machines: [makeMachine("local-0", "Studio Box")],
     });
-    expect(container.querySelector('[data-planned="machines-run-agents"]')).not.toBeNull();
-    expect(container.querySelector('[data-planned="machines-connect"]')).not.toBeNull();
-    expect(container.querySelector('[data-planned="machines-phone-notifications"]')).not.toBeNull();
-    expect(container.querySelector('[data-planned="machines-add"]')).not.toBeNull();
-    expect(container.querySelector('[data-planned-tag="machines-pairing"]')).not.toBeNull();
+    expect(container.querySelector("[data-planned], [data-planned-tag]")).toBeNull();
+    expect(container.querySelector("[data-phones]")).toBeNull();
     expect(container.querySelector('[data-machine-details]')).not.toBeNull();
 
-    // Once host_status.phones arrives, DevicesSection flips cleanly to live pairing.
+    // Once host_status.phones arrives, DevicesSection shows live pairing.
     emitHostStatusPhones(8);
-    expect(container.querySelector('[data-planned-tag="machines-pairing"]')).toBeNull();
     expect(container.querySelector('[data-phones]')).not.toBeNull();
     expect(container.querySelector('[data-devices-pair]')).not.toBeNull();
   });
