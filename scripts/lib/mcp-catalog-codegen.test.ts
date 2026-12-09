@@ -7,6 +7,7 @@ import {
   CATALOG_DIR,
   CATALOG_RS,
   GENERATED_TARGETS,
+  HOST_ARGUMENTS,
   INSTRUCTIONS_RS,
   REGISTRY_JSON,
   V1_LEGACY_SPELLINGS,
@@ -39,6 +40,7 @@ function fixture(): Map<string, string> {
     [CATALOG_RS, sources(["registry.json", "catalog/box.json"])],
     [INSTRUCTIONS_RS, groups(["surface.call", "thread.read", "thread.send", "box.list"])],
     [V1_LEGACY_SPELLINGS, JSON.stringify({ toolNames: ["old_tool"], readTargets: ["old.read"] })],
+    [HOST_ARGUMENTS, "{}"],
     [antigravity, rustTarget("antigravity-tool-names", "GOAT_MCP_TOOL_NAMES")],
     [claude, rustTarget("claude-read-targets", "GOAT_READ_ONLY_TARGETS")],
     [pi, "const A = 1;\n// @generated begin pi-read-targets\n// @generated end pi-read-targets\nconst B = 2;\n"],
@@ -223,6 +225,57 @@ test("a commented-out Source or prompt-group path does not count as listed", () 
   tree.set(CATALOG_RS, sources(["registry.json", "catalog/box.json"]));
   tree.set(INSTRUCTIONS_RS, groups(["surface.call", "thread.read", "thread.send"]).replace('"thread.send"', '"thread.send",\n            // "box.list",\n'));
   assert.deepEqual(problems(tree), [INSTRUCTIONS_RS + ": MCP_CATALOG_GROUPS is missing catalog path box.list (add it to a group)"]);
+});
+
+const withHost = (extra: Record<string, unknown>): Record<string, unknown> => ({
+  path: "box.ship",
+  name: "goat_box_ship",
+  effect: "write",
+  inputSchema: { type: "object", properties: { host: { type: "string" } } },
+  ...extra,
+});
+const shipTree = (entry: Record<string, unknown>, hostArguments: Record<string, unknown> = {}): Map<string, string> => {
+  const tree = synced();
+  tree.set(CATALOG_DIR + "/box.json", JSON.stringify([...extra, entry]));
+  tree.set(INSTRUCTIONS_RS, groups(["surface.call", "thread.read", "thread.send", "box.list", "box.ship"]));
+  tree.set(HOST_ARGUMENTS, JSON.stringify(hostArguments));
+  for (const [file, text] of runCodegen(tree, "write").writes) tree.set(file, text);
+  return tree;
+};
+const hostProblems = (tree: Map<string, string>): string[] => problems(tree).filter((p) => p.includes("host") || p.includes(HOST_ARGUMENTS));
+
+test("MCP-D21: host in the input schema without hostRoutable or a listed meaning fails", () => {
+  const tree = synced();
+  tree.set(CATALOG_DIR + "/box.json", JSON.stringify([...extra, withHost({})]));
+  tree.set(INSTRUCTIONS_RS, groups(["surface.call", "thread.read", "thread.send", "box.list", "box.ship"]));
+  assert.ok(problems(tree).some((p) => p.startsWith("box.ship (" + CATALOG_DIR + "/box.json): takes host but is not hostRoutable")));
+  assert.equal(runCodegen(tree, "write").writes.size, 0);
+  assert.deepEqual(hostProblems(shipTree(withHost({ hostRoutable: true }))), []);
+  assert.deepEqual(hostProblems(shipTree(withHost({}), { "box.ship": "the SSH alias to prepare" })), []);
+});
+
+test("MCP-D21: hostRoutable without host, a listed routable path, stale or empty list entries, and a local reconcile fail", () => {
+  const tree = synced();
+  tree.set(CATALOG_DIR + "/box.json", JSON.stringify([{ ...extra[0], hostRoutable: true }]));
+  assert.ok(problems(tree).includes("box.list (" + CATALOG_DIR + "/box.json): hostRoutable but its inputSchema has no host property; add host or set hostRoutable false"));
+  tree.set(CATALOG_DIR + "/box.json", JSON.stringify([{ ...extra[0], hostRoutable: "yes" }]));
+  assert.ok(problems(tree).includes("box.list: hostRoutable must be true or false"));
+  tree.set(CATALOG_DIR + "/box.json", JSON.stringify([...extra, withHost({ hostRoutable: true })]));
+  tree.set(INSTRUCTIONS_RS, groups(["surface.call", "thread.read", "thread.send", "box.list", "box.ship"]));
+  tree.set(HOST_ARGUMENTS, JSON.stringify({ "box.ship": "a forge", "box.gone": "x", "box.list": "y", "thread.read": "" }));
+  const found = problems(tree);
+  for (const expected of [
+    HOST_ARGUMENTS + ": box.ship is hostRoutable, so its host routes the call; remove it from the list or set hostRoutable false",
+    HOST_ARGUMENTS + ": box.gone is not a catalog path; remove it",
+    HOST_ARGUMENTS + ": box.list has no host in its inputSchema; remove it",
+    HOST_ARGUMENTS + ": thread.read must say what its host names (a nonempty string)",
+  ]) {
+    assert.ok(found.includes(expected), expected + " in " + JSON.stringify(found));
+  }
+  const local = shipTree(withHost({ hostRoutable: true, reconcile: "box.list" }));
+  assert.deepEqual(hostProblems(local), ["box.ship (" + CATALOG_DIR + "/box.json): hostRoutable, but its reconcile box.list is not"]);
+  tree.delete(HOST_ARGUMENTS);
+  assert.ok(problems(tree).includes(HOST_ARGUMENTS + ": missing"));
 });
 
 test("the repository's catalog, generated allowlists, SOURCES and prompt groups are in sync", () => {

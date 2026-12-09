@@ -46,9 +46,6 @@
         "cursor": {
           "type": "string"
         },
-        "host": {
-          "type": "string"
-        },
         "includeOutputSchema": {
           "type": "boolean"
         },
@@ -65,7 +62,7 @@
         "args": {}
       }
     ],
-    "guide": "Find paths with goat_describe. Pass path (or aliases name, tool, resource, resource+verb), paths, or query; limit is 1-50, default 10. A path that names no path or resource is searched as a query. With query, path must be a resource name and narrows the search to it. detail is names, summary or full (outputSchema is omitted by default; pass includeOutputSchema:true to include it); path and paths default to summary in a GOAT thread and to full for an outside client. For screen.run, pass topic (core, tab, app, errors, all) to read topic-specific API docs. Pass nextCursor with the same query and path for the next page. Remote host queries are refused until remote describe routing is available.",
+    "guide": "Find paths with goat_describe. Pass path (or aliases name, tool, resource, resource+verb), paths, or query; limit is 1-50, default 10. A path that names no path or resource is searched as a query. With query, path must be a resource name and narrows the search to it. detail is names, summary or full (outputSchema is omitted by default; pass includeOutputSchema:true to include it); path and paths default to summary in a GOAT thread and to full for an outside client. For screen.run, pass topic (core, tab, app, errors, all) to read topic-specific API docs. Pass nextCursor with the same query and path for the next page.",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false
@@ -1062,6 +1059,7 @@
   },
   {
     "path": "thread.wait",
+    "hostRoutable": true,
     "name": "goat_thread_wait",
     "summary": "Wait for a GOAT thread",
     "description": "Wait for a thread's run to end, or with afterSeq, inputId or returnReply for the reply to a message you sent, here or with host on another machine. This only reads state: timeout leaves work running.",
@@ -2323,6 +2321,7 @@
   },
   {
     "path": "decision.list",
+    "hostRoutable": true,
     "name": "goat_decision_list",
     "summary": "List open decisions and questions of this thread and its workers.",
     "description": "List the decisions and questions asked in this thread and in the worker threads it started, here or on another machine, as inbox items with their asking thread (from.threadId), parent (from.parentThreadId) and machine: open ones by default, or history with status answered, expired or withdrawn. Example: goat_decision_list {status: \"open\"}.",
@@ -2374,6 +2373,7 @@
   },
   {
     "path": "decision.read",
+    "hostRoutable": true,
     "name": "goat_decision_get",
     "summary": "Read one open decision or question by id.",
     "description": "Read one open durable decision or projected pending question by id, with its asking thread and parent. Example: goat_decision_get {id: \"pending:thr_…:ask_…\"}.",
@@ -2414,6 +2414,7 @@
   },
   {
     "path": "decision.answer",
+    "hostRoutable": true,
     "name": "goat_decision_answer",
     "summary": "Answer a worker's open decision with optionId or your own text, or its question with answers, plus reason.",
     "description": "Answer an open decision or question asked by a worker thread you started, here or on another machine. Example: goat_decision_answer {id: \"decision:thr_…:ask_…\", optionId: \"sqlite\", reason: \"The task says no new servers\"}.",
@@ -2543,6 +2544,7 @@
   },
   {
     "path": "pending_request.list",
+    "hostRoutable": true,
     "name": "goat_pending_request_list",
     "summary": "List open user-input questions of this thread, a worker thread, or every thread you launched.",
     "description": "List the open user-input questions of this thread or of a worker thread you started (requestIds), or with scope launched the questions of every thread you launched, here and on machines you launched on. Reads only; approvals and sign-ins are left out (they need the person). Example: goat_pending_request_list {scope: \"launched\"}.",
@@ -2588,6 +2590,7 @@
   },
   {
     "path": "pending_request.read",
+    "hostRoutable": true,
     "name": "goat_pending_request_read",
     "summary": "Read one open or resolved question by thread and request id, with its status and who answered it.",
     "description": "Read one user-input question of this thread or of a worker thread you started: its questions with their ids and options, status (open, answered, expired, withdrawn), humanRequired, and for a resolved one who answered it and when. Reads only. Example: goat_pending_request_read {threadId: \"thr_…\", requestId: \"ask_…\"}.",
@@ -2633,6 +2636,7 @@
   },
   {
     "path": "pending_request.respond",
+    "hostRoutable": true,
     "name": "goat_pending_request_respond",
     "summary": "Answer a worker's open question with answers keyed by question id and a required reason.",
     "description": "Answer an open question asked by a worker thread you started, here or on another machine, with answers and a reason shown to the person. The asker cannot answer itself; approvals, sign-ins and humanRequired questions need the person. Example: goat_pending_request_respond {threadId: \"thr_…\", requestId: \"ask_…\", answers: {database: \"Postgres\"}, reason: \"The project already runs Postgres\"}.",

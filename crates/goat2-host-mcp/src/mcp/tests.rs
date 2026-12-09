@@ -1,6 +1,7 @@
 use super::*;
 
 mod code_mode;
+mod host_parity;
 mod operation;
 mod registry_contract;
 mod tool_listing;
@@ -5601,9 +5602,12 @@ async fn goat_describe_parity_stop_words_tfidf_multi_tier_nearest_availability_c
         json!({"query": "thread", "host": "mac-studio"}),
     )
     .await;
+    // goat_describe takes no host until remote describe is routed (MCP-D21).
     assert_eq!(remote_host["status"], "error");
-    assert_eq!(remote_host["error"]["code"], "unavailable");
-    assert_eq!(remote_host["error"]["reason"], "not_available");
+    assert_eq!(
+        remote_host["error"]["reason"], "invalid_params",
+        "{remote_host}"
+    );
 
     for invalid_req in [
         json!({"host": ""}),

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::api::{self, ErrorCode, SurfaceResult};
+use crate::api::{self, SurfaceResult};
 
 use super::{entry, invalid, registry, signature, version};
 
@@ -27,7 +27,6 @@ const ALLOWED_DESCRIBE_KEYS: &[&str] = &[
     "detail",
     "limit",
     "cursor",
-    "host",
     "includeOutputSchema",
     "topic",
 ];
@@ -599,13 +598,6 @@ pub(super) fn describe_with_proposals(
             return invalid(describe_entry, "topic must be a non-empty string".into());
         }
     };
-    let host = match args.get("host") {
-        None => None,
-        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
-        _ => {
-            return invalid(describe_entry, "host must be a non-empty string".into());
-        }
-    };
     let resolved_path = match resolve_describe_path(obj) {
         Ok(p) => p,
         Err(msg) => return invalid(describe_entry, msg),
@@ -630,16 +622,6 @@ pub(super) fn describe_with_proposals(
         && limit_val.as_u64().is_none_or(|n| !(1..=50).contains(&n))
     {
         return invalid(describe_entry, "limit must be 1 to 50".into());
-    }
-    if let Some(remote_host) = host {
-        return SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "not_available",
-            format!(
-                "Remote goat_describe for host \"{remote_host}\" is not available on this host yet."
-            ),
-            false,
-        );
     }
 
     let entries = registry();
@@ -1279,7 +1261,8 @@ mod tests {
             assert_eq!(res["error"]["reason"], "invalid_params", "{bad}: {res}");
         }
 
-        // Non-local host is refused honestly instead of echoing local catalog as remote.
+        // Remote describe is not routed yet, so goat_describe takes no host (MCP-D21): one is an
+        // unknown argument instead of the local catalog answered as the remote one.
         let remote = serde_json::to_value(describe(
             &json!({"query": "thread", "host": "mac-studio"}),
             &caller,
@@ -1287,9 +1270,12 @@ mod tests {
             false,
         ))
         .unwrap();
-        assert_eq!(remote["status"], "error");
-        assert_eq!(remote["error"]["code"], "unavailable");
-        assert_eq!(remote["error"]["reason"], "not_available");
+        assert_eq!(remote["error"]["reason"], "invalid_params", "{remote}");
+        assert!(
+            entry("surface.describe").unwrap()["inputSchema"]["properties"]
+                .get("host")
+                .is_none()
+        );
     }
 
     #[test]

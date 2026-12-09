@@ -76,6 +76,19 @@ impl Service {
             );
         }
         // Decode before reserving: invalid calls must never hold a key.
+        // MCP-D21: a path whose catalog schema has no `host` refuses one here. Some argument structs
+        // accept unknown fields, so a dropped `host` would run the call on this machine while the
+        // caller believes it reached another one (tests/host_parity.rs).
+        if args.get("host").is_some() && e["inputSchema"]["properties"].get("host").is_none() {
+            let message = match path {
+                "project.create" | "project.update" => {
+                    "host is not supported: projects are created and changed on their own machine"
+                        .to_owned()
+                }
+                _ => format!("host is not supported: {path} runs on this machine only"),
+            };
+            return invalid(e, message);
+        }
         let valid = match path {
             "screen.run" => {
                 serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args.clone())
@@ -156,15 +169,6 @@ impl Service {
             }
             "worktree.cleanup" => {
                 serde_json::from_value::<api::WorktreeCleanupArgs>(args.clone()).map(|_| ())
-            }
-            // project.list and project.read reach another machine with host (its peer decides);
-            // creating and changing a project stay on this machine.
-            "project.create" | "project.update" if args.get("host").is_some() => {
-                return invalid(
-                    e,
-                    "host is not supported: projects are created and changed on their own machine"
-                        .into(),
-                );
             }
             "project.list" => {
                 serde_json::from_value::<api::ProjectListArgs>(args.clone()).map(|_| ())

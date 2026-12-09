@@ -1,0 +1,10 @@
+{
+  "artifact.pull": "the linked machine the file is pulled from; the transfer runs from this machine",
+  "artifact.push": "the linked machine the file is pushed to; the transfer runs from this machine",
+  "machine.decommission": "the machine to retire; this machine runs the decommission",
+  "machine.decommission_status": "the machine whose decommission records this machine keeps",
+  "pull_request.list": "the forge to search (default github.com); the machine argument is machine",
+  "ssh.host_add": "the SSH alias or address to prepare and join to the mesh",
+  "ssh.host_prepare": "the SSH alias to prepare over key-only SSH",
+  "ssh.host_status": "the machine (device id or name) whose reachability this machine reports"
+}

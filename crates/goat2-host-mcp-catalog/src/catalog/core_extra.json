@@ -105,6 +105,7 @@
   },
   {
     "path": "task.cancel",
+    "hostRoutable": true,
     "name": "goat_task_cancel",
     "summary": "Cancel a delegated child task",
     "description": "Stop an active run on a child task or locally launched thread owned by this caller.",
@@ -144,6 +145,7 @@
   },
   {
     "path": "thread.search",
+    "hostRoutable": true,
     "name": "goat_thread_search",
     "summary": "Search chat history by keyword in one thread, a subtree, a project or every thread",
     "description": "Exact chat history search (recall layer 2; memory.search holds curated facts) over titles and indexed messages. scope: thread, subtree (children, launches, forks), project or all; since/until/role filters; several hits per thread with neighbouring messages; budget-aware pages. Without scope, bot and unbound threads search all projects and repo-bound threads their own project.",
