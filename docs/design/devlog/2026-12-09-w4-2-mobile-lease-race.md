@@ -61,3 +61,40 @@ opens more than one extra socket, leaks a socket, or delivers frames twice.
 Out of scope (other lanes): `packages/goat2-client/`, `apps/mobile/src/screens/SettingsEnvironmentDetailRouteScreen.tsx`,
 `apps/mobile/src/hermesRuntimeSafety.test.ts`, host `pen/` Windows direct defaults.
 
+## Audit (A-Gate, codex xai/grok-4.7 xhigh)
+
+CHANGES, folded in before the build was committed:
+
+- P1: a resume race already in flight when the device goes offline could still end the lease with `resetRetry: true`
+  (`replaced` or `dead`), which sets `replacing` and so `ignoreOffline`, and dials while offline. Fix: the offline
+  arm interrupts and awaits the race (its release closes a replacement not yet handed off; one already handed off is
+  adopted, so that outcome still resets and no new socket is dialed), and `dead` while offline returns false.
+- P2: a probe that failed because the socket is closing must not park (the close event and its code decide): the offline
+  probe now reports answered / failed / silent and only silent parks.
+- P2: a focus wakeup while offline started a second in-band probe whose failure is ignored: no generic probe starts while
+  the offline probe runs.
+- P2: prove the loser's frames are not processed: `goat2/wire.test.ts` delivers a ping and a subscription frame on a
+  socket after its wire's scope closed and checks neither is counted nor answered.
+- Confirmed: excluding only `PrimaryConnectionTarget` is right; GOAT 1 (`origin/dev`
+  `packages/client-runtime/src/connection/connectedLease.ts:186`) also ignores the failed probe and has no Pen race.
+
+## Build
+
+- `4c5208c945` red tests (`packages/v1/client-runtime/src/connection/leaseRecovery.test.ts`).
+- `3ee4016370` fix in `packages/v1/client-runtime/src/connection/connectedLease.ts` plus the A-Gate test and the wire
+  test; `360b7e0b16` routes the TestClock delays through one `virtualDelay` helper with a `discipline-allow` reason.
+
+## Check (observed on this branch)
+
+- Red first: at `4c5208c945` (no fix) 6 of the 10 new tests failed: offline cases stayed `connected`, stale-request
+  cases dialed no replacement, the silent-socket case never ended its lease, the flap test failed at cycle 0 offline.
+  The A-Gate race test fails (2 open sessions instead of 1) with the race interrupt removed, passes with it.
+- `packages/v1/client-runtime`: `vp test run` 465 files, 5186 tests passed; `tsc --noEmit` exit 0.
+- `apps/mobile`: `tsc --noEmit` exit 0.
+- `apps/mobile`: `vp test run --project unit --project react` 842 files, 8087 passed, 1 skipped (existing skip; no mobile
+  file changed).
+- `pnpm check:ratchets` exit 0; `scripts/v1-lift.py --check` 0 problems; `node scripts/check-discipline.ts origin/goat2 HEAD`
+  0 findings.
+- Hermes: the change adds no Intl, structuredClone or other API missing on Hermes (plain Effect fibers and refs).
+
+
