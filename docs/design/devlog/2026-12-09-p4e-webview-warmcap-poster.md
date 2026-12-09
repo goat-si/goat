@@ -69,3 +69,65 @@ On 7ae1304620 (observed now; earlier runs on 80e915f51e/c39cc1f061 agreed):
 1. Measure renderer/GPU memory with 6+ idle tabs on macOS before/after (packaged Dev app) and attach numbers.
 2. Confirm on macOS that the quiet poster capture of a hidden guest paints (renderer paint flag) and is not
    frozen mid-capture; a failure only means no poster (null), never a stuck hibernation.
+
+## Wave 2 (2026-12-09): GPU surfaces, close cleanup, PERF-P1-05 launch paging
+
+Baseline `origin/goat2` fa78adffd9. Branch `goat2_p4e-gpu-webview-paging`.
+
+### Audit (observed now unless marked)
+
+- Warm cap 3, idle TTL 90 s and the redacted poster are on the baseline (#4701, memory tiers #4810); their tests are
+  in `browserWarmSet.test.ts`. Not changed again.
+- Close cleanup: `forgetShown` (`Goat2BrowserHost.tsx`) is the only path that drops a tab from `shown`; it forgets
+  the poster, show request, hibernated flag, scroll and hibernation defaults. No leak found; no test covered it.
+- PERF-P1-05: host card frames carry `children: ChildCounts` (counts only) and are per-card deltas with cursor
+  resume; the wire launch fold was retired in #4637 because no client used it. The unbounded step was the web
+  sidebar's "+N more", which switched a launch group from 5 rows to every launched thread in one click (a 500-thread
+  launch mounted 500 rows). Children are already sorted needs-you, running, then finished
+  (`sortLaunchGroupChildren`), and children that need attention are shown on top of any cap. The phone list
+  (`apps/mobile`) flattens each launched thread into its own row of a virtualized list, so "+N more" there mounts only
+  visible rows (inferred from `threadListV2LaunchFold.ts`); not changed.
+- GPU surfaces: `vmmap` cannot read any process from a GOAT shell on the lane Mac (Developer mode off, no sudo; it
+  hangs even on a `sleep` child). Measured instead in Chrome 157 headless with `--enable-gpu --use-angle=metal`
+  (the same browser as the PERF-P0-04 measurement), on the `threadsScreenSurfaces` world (140 cards, open running
+  thread streaming one append per frame, 1440 x 900), after 120 frames: CDP `LayerTree` layers and compositing
+  reasons, and a browser-level `Tracing.requestMemoryDump` (memory-infra): the GPU process's
+  `gpu/shared_images` mailboxes (IOSurface-backed on macOS Metal) and the page renderer's `cc/tile_memory` tiles.
+  A local probe (temporary vitest config and test, not committed), each sample a fresh browser:
+
+  | Page (one CSS change each) | GPU shared images | Raster tiles | Layers (drawing) |
+  |---|---:|---:|---:|
+  | blank page (app hidden) | 48 | 28 | 4 (2) |
+  | threads screen, baseline (3 runs) | 81 / 81 / 82 | 54 | 23 (16) |
+  | sidebar running spinners removed | 69 | 44 | 16 (9) |
+  | thread details card hidden | 68 | 47 | 17 (12) |
+  | sidebar list hidden | 70 | 45 | 16 (9) |
+  | timeline hidden | 61 | 39 | 16 (11) |
+  | popup root 0 x 0 (composer layer 1440x900 -> 911x111) | 81 | 54 | 23 (16) |
+  | scroll-area masks off | 80 | 53 | 21 (15) |
+  | **this branch** (3 runs) | **73 / 74 / 74** | **50** | **19 (14)** |
+
+  The composer's z-30 layer covers the viewport because Chrome merges the viewport-sized popup root
+  (`popupRoot.ts`, fixed, z-index 1000) into it; its empty tiles are not allocated, so shrinking it saves nothing
+  and was not changed. The six 14 px running spinners each hold a composited layer (12 shared images); removing them
+  changes the sidebar, so they stay.
+
+### Decisions
+
+- The inline thread details card's scroll viewport does not scroll until Base UI marks it as overflowing
+  (`data-has-overflow-x/-y`): Chrome composited it as a scroller over the timeline although nothing overflowed
+  (scroll size = client size, 278 x 212). Seam CSS in `apps/web/src/v1/seam/v1-entry.css`, `!important` because Base
+  UI sets `overflow: scroll` inline. Scoped to the inline card: menus and popovers keep their scroll container, so a
+  wheel over a short menu never scrolls the page behind it. No visual change (nothing overflows while it applies).
+- "+N more" on a launch group adds 50 launched threads per press (`LAUNCH_GROUP_PAGE_COUNT`, the sidebar sections'
+  page size) instead of all of them; pages last while the group stays open, a collapse resets it (owner rule
+  2026-12-05 unchanged). GOAT 1 shows every child at once (`useLaunchGroups.ts:118-119` @ 916b5ccc1b2).
+- No host, contract or client change for PERF-P1-05; `host-core-src-lines` net 0.
+
+### Verification Proofs (Wave 2)
+
+- Red first: `sidebarShowMoreReset.test.tsx` "pages its launched threads 50 at a time" failed on the baseline (one
+  click listed 130, expected 55); `threadsScreenSurfaces` "details card scrolls only while its content overflows"
+  failed on the baseline (`overflow-y: scroll`, expected `hidden`); its overflow half passes on the baseline too,
+  so it is a valid guard. `Goat2BrowserHost.test.tsx` close test passes on the baseline (no bug) and fails when
+  `forgetBrowserTabPoster` is removed from `forgetShown`.

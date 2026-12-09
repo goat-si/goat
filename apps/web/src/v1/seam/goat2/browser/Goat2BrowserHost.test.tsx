@@ -50,6 +50,8 @@ const {
 } = await import("./personHold.ts");
 const { HostProvider } = await import("../../../../host/HostProvider.tsx");
 const { emptyState, emptyThread } = await import("../../../../host/store.ts");
+const { useShownBrowserTabs } = await import("./shownBrowserTabs.ts");
+const { readBrowserTabPoster, rememberBrowserTabPoster } = await import("./browserTabPosters.ts");
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -147,6 +149,55 @@ it("evicts a browser tab on a host closed-owner event without affecting other ta
   } finally {
     await act(async () => root.unmount());
     container.remove();
+  }
+});
+
+// P4-E: closing a hibernated Browser tab leaves nothing of it in this window: no poster (a JPEG data URL of up to
+// 360 KiB), no warm-set show request, no hibernated or shown entry. The other tab keeps its poster.
+it("closing a hibernated browser tab forgets its poster and warm-set entries, and only its own", async () => {
+  const state = emptyState();
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => ({ state, connection: "open" }),
+    subscribe: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+    subscribeBrowserOwners: () => () => {},
+    watchSettings: () => () => {},
+  };
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-poster"));
+  const closedId = goat2RuntimeTabId(threadRef, "tab-1");
+  const keptId = goat2RuntimeTabId(threadRef, "tab-2");
+  const poster = { dataUrl: "data:image/jpeg;base64,AAAA", width: 64, height: 40 };
+  useRightPanelStore.getState().openBrowser(threadRef, "tab-1");
+  useRightPanelStore.getState().openBrowser(threadRef, "tab-2");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null } as never}><Goat2BrowserHost /></HostProvider>));
+    const request = { version: 1, at: Date.now() };
+    useShownBrowserTabs.setState({
+      shown: new Set([closedId, keptId]),
+      requests: new Map([[closedId, request], [keptId, request]]),
+      hibernated: new Set([closedId, keptId]),
+    });
+    rememberBrowserTabPoster(closedId, poster);
+    rememberBrowserTabPoster(keptId, poster);
+
+    const surface = useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey)[0]!]!.surfaces
+      .find((entry) => entry.kind === "preview" && entry.resourceId === "tab-1")!;
+    await act(async () => useRightPanelStore.getState().closeSurface(threadRef, surface.id));
+
+    const shown = useShownBrowserTabs.getState();
+    expect(readBrowserTabPoster(closedId)).toBeNull();
+    expect([shown.shown.has(closedId), shown.requests.has(closedId), shown.hibernated.has(closedId)]).toEqual([false, false, false]);
+    expect(readBrowserTabPoster(keptId)).toBe(poster);
+    expect([shown.shown.has(keptId), shown.requests.has(keptId), shown.hibernated.has(keptId)]).toEqual([true, true, true]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    useShownBrowserTabs.setState({ shown: new Set(), requests: new Map(), hibernated: new Set() });
   }
 });
 

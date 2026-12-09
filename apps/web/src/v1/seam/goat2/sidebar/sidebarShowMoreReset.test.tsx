@@ -219,6 +219,28 @@ describe("sidebar Show more resets when its group is collapsed", () => {
     expect(moreButton(container)).toBeUndefined();
   });
 
+  // PERF-P1-05: "+N more" on a large launch reveals the next page of finished threads, not every launched thread at
+  // once (needs-you and running threads sort first and are never paged away).
+  it("a large launch group pages its launched threads 50 at a time", async () => {
+    const { container } = mount(launchCards(130));
+    await click(groupToggle(container));
+    expect(listed(container, "Worker", 130)).toBe(5);
+    expect(moreButton(container)?.textContent).toBe("+125 more");
+
+    await click(moreButton(container));
+    expect(listed(container, "Worker", 130)).toBe(55);
+    expect(moreButton(container)?.textContent).toBe("+75 more");
+    await click(moreButton(container));
+    expect(listed(container, "Worker", 130)).toBe(105);
+    await click(moreButton(container));
+    expect(listed(container, "Worker", 130)).toBe(130);
+    expect(moreButton(container)).toBeUndefined();
+
+    await click(groupToggle(container));
+    await click(groupToggle(container));
+    expect(listed(container, "Worker", 130)).toBe(5);
+  });
+
   const settledCards = (count: number): Record<string, ThreadCard> =>
     Object.fromEntries(
       Array.from({ length: count }, (_, k) => {
