@@ -165,23 +165,34 @@ async function sampleBusyCores(windowMs: number): Promise<number> {
   return total === 0 ? 0 : (busy / total) * b.length;
 }
 
-/** goat2-host process ids, by exact process name only (never command lines). */
+/** goat2-host pids from `ps -A -o pid=,comm=` (executable path only, never arguments): basename match. */
+export function parseHostPids(psOutput: string): number[] {
+  const pids: number[] = [];
+  for (const line of psOutput.split("\n")) {
+    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    if (m === null) continue;
+    if ((m[2] ?? "").split("/").pop() === "goat2-host") pids.push(Number(m[1]));
+  }
+  return pids;
+}
+
+/** goat2-host process ids, by executable name only (never command lines). pgrep -x misses some macOS hosts. */
 function listHostPids(): number[] | null {
   if (platform() === "win32") {
     const out = spawnSync("tasklist", ["/FI", "IMAGENAME eq goat2-host.exe", "/FO", "CSV", "/NH"], { encoding: "utf8" });
     if (out.status !== 0) return null;
     return [...out.stdout.matchAll(/^"goat2-host\.exe","(\d+)"/gm)].map((m) => Number(m[1]));
   }
-  const out = spawnSync("pgrep", ["-x", "goat2-host"], { encoding: "utf8" });
-  if (out.status === 1) return [];
+  const out = spawnSync("ps", ["-A", "-o", "pid=,comm="], { encoding: "utf8" });
   if (out.status !== 0) return null;
-  return out.stdout.split(/\s+/).filter(Boolean).map(Number);
+  return parseHostPids(out.stdout);
 }
 
 export async function runPreflight(path: string, limits: PreflightLimits, cpuWindowMs: number): Promise<PreflightReport> {
   const fs = statfsSync(path);
   const readings: PreflightReadings = {
-    freeGb: (fs.bavail * fs.bsize) / 1024 ** 3,
+    // Decimal GB, as scripts/disk-preflight.sh counts.
+    freeGb: (fs.bavail * fs.bsize) / 1e9,
     swapUsedMb: readSwapUsedMb(),
     backgroundCores: await sampleBusyCores(cpuWindowMs),
     leftoverHostPids: listHostPids(),
@@ -244,7 +255,24 @@ async function freePort(): Promise<number> {
   });
 }
 
-/** One cold boot in a fresh scratch data dir and HOME. Only PATH and the scratch locations reach the host. */
+/** Kills the host and everything it started (its process group; Windows: the tree). Already gone is fine. */
+function killTree(pid: number): void {
+  if (platform() === "win32") {
+    spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // ESRCH: the group already left.
+  }
+}
+
+/**
+ * One cold boot in a fresh scratch data dir and HOME, started as the desktop app starts it (main.ts: an app-owned
+ * host with GOAT2_SHELL_ENV=desktop, so no login-shell probe). Only PATH, the scratch locations and, on Windows, the
+ * variables CreateProcess needs reach the host: no GOAT2_*, GOAT_* or ELECTRON_RUN_AS_NODE from this shell.
+ */
 export async function bootOnce(hostBinary: string, timeoutMs: number, engine: string | null): Promise<BootSample> {
   const scratch = mkdtempSync(join(tmpdir(), "goat2-ademark-host-"));
   const dataDir = join(scratch, "data");
@@ -258,15 +286,29 @@ export async function bootOnce(hostBinary: string, timeoutMs: number, engine: st
     TMPDIR: scratch,
     GOAT2_DATA_DIR: dataDir,
     GOAT2_HOST_PORT: String(port),
+    GOAT2_HOST_OWNER: "app",
+    GOAT2_SHELL_ENV: "desktop",
     ...(engine !== null ? { GOAT2_ENGINE: engine } : {}),
   };
-  if (platform() === "win32") env.USERPROFILE = home;
+  if (platform() === "win32") {
+    env.USERPROFILE = home;
+    env.TEMP = scratch;
+    env.TMP = scratch;
+    for (const name of ["SYSTEMROOT", "COMSPEC", "PATHEXT"]) {
+      const value = process.env[name];
+      if (value !== undefined) env[name] = value;
+    }
+  }
   const started = performance.now();
   const child = spawn(hostBinary, ["--data-dir", dataDir, "--port", String(port)], {
     env,
     stdio: ["pipe", "pipe", "pipe"],
+    // Own process group on POSIX, so a stuck host is killed with everything it started.
+    detached: platform() !== "win32",
     windowsHide: true,
   });
+  // A host that already left makes the stdin close below fail with EPIPE: not an error here.
+  child.stdin.on("error", () => {});
   let stderrTail = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk: string) => {
@@ -329,10 +371,10 @@ export async function bootOnce(hostBinary: string, timeoutMs: number, engine: st
     // The app's way to stop a host it owns: close stdin. Kill only if it does not leave in 15 s.
     child.stdin.end();
     const left = await Promise.race([exitPromise.then(() => true), new Promise<boolean>((done) => setTimeout(() => done(false), 15_000))]);
+    if (child.pid !== undefined) killTree(child.pid);
     if (!left) {
-      child.kill("SIGKILL");
       await exitPromise;
-      process.stderr.write("ademark: goat2-host ignored stdin close for 15 s and was killed\n");
+      process.stderr.write("ademark: goat2-host ignored stdin close for 15 s and was killed with its process group\n");
     }
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -436,11 +478,12 @@ async function main(argv: readonly string[]): Promise<number> {
     const hostBinary = flags.values.get("--host-binary");
     const sha = flags.values.get("--sha");
     if (hostBinary === undefined || sha === undefined) throw new Error("host-boot needs --host-binary and --sha");
-    const engine = flags.values.get("--engine") ?? null;
+    const official = flags.switches.has("--official");
+    // Official runs default to the fake engine so a Codex install (or its absence) stays out of the numbers.
+    const engine = flags.values.get("--engine") ?? (official ? "fake" : null);
     if (engine !== null && engine !== "fake" && engine !== "codex") throw new Error("--engine must be fake or codex");
     const runs = positive(flags, "--runs", 5);
     if (!Number.isInteger(runs)) throw new Error("--runs must be a whole number");
-    const official = flags.switches.has("--official");
     const dropCaches = flags.switches.has("--drop-caches");
     if (official) {
       if (!dropCaches) throw new Error("--official needs --drop-caches: every official sample starts with a cold file cache");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { bootRun, evaluatePreflight, mergeRuns, parseLinuxSwapUsage, parseMacSwapUsage, parseStartLine } from "./run.ts";
+import { bootRun, evaluatePreflight, mergeRuns, parseHostPids, parseLinuxSwapUsage, parseMacSwapUsage, parseStartLine } from "./run.ts";
 import { parseBenchRun } from "./schema.ts";
 
 const SHA = "3333333333333333333333333333333333333333";
@@ -26,6 +26,10 @@ describe("preflight", () => {
     assert.deepEqual(failing({ leftoverHostPids: null }), ["leftover-hosts"]);
   });
   test("swap figures from macOS sysctl and Linux meminfo", () => {
+    assert.deepEqual(
+      parseHostPids("  101 /opt/goat/bin/goat2-host\n  102 goat2-host\n  103 /Applications/GOAT 2.app/Contents/MacOS/GOAT 2\n  104 goat2-host-helper\n"),
+      [101, 102],
+    );
     assert.equal(parseMacSwapUsage("total = 2048.00M  used = 1024.50M  free = 1023.50M  (encrypted)"), 1024.5);
     assert.equal(parseMacSwapUsage("total = 4.00G  used = 1.50G  free = 2.50G"), 1536);
     assert.equal(parseMacSwapUsage("garbage"), null);

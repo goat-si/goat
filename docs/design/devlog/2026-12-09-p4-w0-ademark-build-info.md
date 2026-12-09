@@ -14,8 +14,8 @@ contract shared by the macOS and Linux/Windows packagers, plus a new script fold
 ## Baseline (read from code at `2f6f6a79e6ac`)
 
 - Two producers wrote `build-info.json` by hand: `scripts/build-dev-app.sh` (a heredoc) and
-  `scripts/release/package-platform-release.ts` (Linux, Windows). The one consumer is `readBuildInfo` in
-  `apps/desktop/src/main.ts`.
+  `scripts/release/package-platform-release.ts` (Linux, Windows). `readBuildInfo` in `apps/desktop/src/main.ts`
+  reads the file; it does not read `hostVersion` yet (P4-A does, in Wave 1).
 - goat2-host prints `{"version": ...}` for `goat2-host version`. The version is `GOAT2_BUILD_VERSION` when set
   (the release tag) and otherwise `<crate version>+<sha12>` (`crates/goat2-host/src/server.rs` `version()`).
 - Release Linux/Windows hosts are cross-compiled with `GOAT2_BUILD_VERSION="$TAG"`
@@ -49,3 +49,13 @@ contract shared by the macOS and Linux/Windows packagers, plus a new script fold
 
 NOT RUN: a full `scripts/build-dev-app.sh` build (heavy release cargo build on this laptop); the release workflow
 change runs at the next release. NOT RUN: an official clean-machine baseline (needs a dedicated machine per the README).
+
+## Review (Grok 4.7, read-only, round 1)
+
+- P1 fixed: the release workflow passes `--build-version` only when the checked-out packager knows it, so a
+  `workflow_dispatch` of an older SHA still packages.
+- P2 fixed: `host-boot` sets `GOAT2_SHELL_ENV=desktop` and `GOAT2_HOST_OWNER=app` like the app, `--official` defaults
+  to the fake engine, the host runs in its own process group and is killed with it, stdin EPIPE is ignored, Windows
+  keeps `SYSTEMROOT`/`COMSPEC`/`PATHEXT`/`TEMP`, and free disk is counted in decimal GB like `disk-preflight.sh`.
+- P3 left open: `hostVersion` is not read until P4-A; the scan is a substring match (release verification still runs
+  `goat2-host version` on the target runner); a gated metric measured only after is reported as `new`.

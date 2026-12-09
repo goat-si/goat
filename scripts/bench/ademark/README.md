@@ -88,8 +88,10 @@ node scripts/bench/ademark/run.ts --mode host-boot --official --drop-caches --ru
 node scripts/bench/ademark/run.ts --mode diff --before before.json --after after.json --json diff.json
 ```
 
-`host-boot` starts the host the way the desktop app does (`apps/desktop/src/hostSupervisor.ts`): it waits for
-the JSON start line on stdout (H1), then for the first `/health` 200 on the announced port (H2), then stops the
-host by closing its stdin, so the host shuts down as it would when the app quits. `--engine fake` keeps a
-missing Codex install out of the numbers. To measure a remote machine, copy this folder and the host build there
+`host-boot` starts the host the way the desktop app does (`apps/desktop/src/main.ts`, `hostSupervisor.ts`): an
+app-owned host with `GOAT2_SHELL_ENV=desktop` (no login-shell probe). It waits for the JSON start line on stdout
+(H1), then for the first `/health` 200 on the announced port (H2), then stops the host by closing its stdin, as when
+the app quits, and kills its process group if it is still there after 15 s. `--official` defaults to
+`--engine fake`, which keeps a Codex install (or its absence) out of the numbers; `--engine codex` overrides it.
+To measure a remote machine, copy this folder and the host build there
 and run the same commands on it: runs record no host name or user name, only OS, architecture, CPU and memory.

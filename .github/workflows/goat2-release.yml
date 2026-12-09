@@ -1168,8 +1168,11 @@ jobs:
             --bin-dir "target/${RUST_TARGET}/release"
             --output-dir release-platform
             --server-runtime-dir "$RUNNER_TEMP/server-runtime"
-            --build-version "$TAG"
           )
+          # build-info.json hostVersion: older commits' packagers predate --build-version (dispatch of an older SHA).
+          if grep -q -- '--build-version' scripts/release/package-platform-release.ts; then
+            pkg_args+=(--build-version "$TAG")
+          fi
           [ "$PLATFORM" != "windows" ] || pkg_args+=(--cua-driver-dir "$RUNNER_TEMP/cua-driver")
           if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
             pkg_args+=(--public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")
