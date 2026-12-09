@@ -542,6 +542,7 @@ function makeDetailProps(): ThreadDetailScreenProps {
     onChangeDraftMessage: vi.fn(),
     onPickDraftMedia: async () => {},
     onPickDraftFiles: async () => {},
+    onCaptureDraftPhoto: async () => {},
     onNativePasteImages: async () => {},
     onNativePasteText: async () => {},
     onRemoveDraftImage: vi.fn(),

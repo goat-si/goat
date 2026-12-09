@@ -5,9 +5,12 @@ import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties }
 import type { FleetMachine } from "@goat2/contracts-rs";
 import { confirmDialog } from "@v1/surfaces";
 import { LaptopIcon, SmartphoneIcon } from "@v1/solar";
+import { AccountMeshJoinPanel } from "../auth/AccountMeshJoinPanel.tsx";
 import {
   beginCloudSignIn,
+  cancelCloudMeshJoin,
   cancelCloudSignIn,
+  isBlockingMeshJoinState,
   refreshCloudAccountStatus,
   signOutCloudAccount,
   submitCloudInviteRedeem,
@@ -681,6 +684,18 @@ export function AccountSettingsMain({
             onRetry={effectiveOnRetry ? handleRetry : undefined}
             onContinueLocalOnly={hasLocalOnlyControl ? handleContinueLocalOnly : undefined}
             onOpenExternalUrl={onOpenExternalUrl}
+          />
+        ) : null}
+
+        {useLiveCloudAccount &&
+        cloudAccount.data?.meshJoin &&
+        isBlockingMeshJoinState(cloudAccount.data.meshJoin.state) ? (
+          <AccountMeshJoinPanel
+            meshJoin={cloudAccount.data.meshJoin}
+            busy={cloudAccount.busyAction !== null}
+            onRetryStatus={() => void refreshCloudAccountStatus({ silent: false })}
+            onRetrySignIn={(provider) => void beginCloudSignIn(provider)}
+            onCancel={() => void cancelCloudMeshJoin()}
           />
         ) : null}
 

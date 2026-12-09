@@ -830,7 +830,7 @@ export function useThreadComposerState() {
     [selectedThreadEnvironmentId, selectedThreadId],
   );
 
-  const { onPickDraftMedia, onPickDraftFiles, onNativePasteImages, onNativePasteText } =
+  const { onPickDraftMedia, onPickDraftFiles, onCaptureDraftPhoto, onNativePasteImages, onNativePasteText } =
     useComposerAttachmentActions({
       draftKey: selectedThreadShell ? activeComposerDraftKey(selectedThreadShell) : null,
       serverConfig: selectedEnvironmentRuntime?.serverConfig,
@@ -1039,6 +1039,7 @@ export function useThreadComposerState() {
     onChangeDraftMessage,
     onPickDraftMedia,
     onPickDraftFiles,
+    onCaptureDraftPhoto,
     onPasteIntoDraft,
     onNativePasteImages,
     onNativePasteText,

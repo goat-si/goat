@@ -407,6 +407,7 @@ function makeProps(
     onChangeDraftMessage: () => {},
     onPickDraftMedia: async () => {},
     onPickDraftFiles: async () => {},
+    onCaptureDraftPhoto: async () => {},
     onNativePasteImages: async () => {},
     onNativePasteText: async () => {},
     onRemoveDraftImage: () => {},

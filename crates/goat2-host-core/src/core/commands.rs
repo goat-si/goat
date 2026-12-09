@@ -1290,6 +1290,7 @@ async fn locked_admission<'a>(
             | Command::CodeJoinStart { .. }
             | Command::CodeJoinFinish { .. }
             | Command::CodeJoinAnswer { .. }
+            | Command::AccountJoinAnswer { .. }
             | Command::MachineJoinInvite { .. }
             // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
             // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
@@ -1968,6 +1969,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CodeJoinStart { .. }
         | Command::CodeJoinFinish { .. }
         | Command::CodeJoinAnswer { .. }
+        | Command::AccountJoinAnswer { .. }
         | Command::MachineInviteCreate { .. }
         | Command::MachineJoinInvite { .. }
         | Command::LanLease { .. }
@@ -2177,6 +2179,12 @@ impl WsHost for Host {
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
         let sched = self.inner.sched.clone();
         self.code_join_state()
+            .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
+    }
+    fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
+        let sched = self.inner.sched.clone();
+        self.code_join_state()
+            .account_joins()
             .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {

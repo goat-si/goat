@@ -68,7 +68,7 @@ it("offers photos, files and New routine from the chat's +, and New routine fill
   const chat = await open();
   try {
     expect(chat.button("Add to message")).toBeDefined();
-    expect(chat.menu()).toEqual(["Photo Library", "Choose Files", "New routine"]);
+    expect(chat.menu()).toEqual(["Photo Library", "Take Photo", "Choose Files", "New routine"]);
     await chat.press("Add to message: New routine");
     expect(chat.typed()).toBe(ROUTINE);
     expect(composer.alert).not.toHaveBeenCalled();
@@ -88,13 +88,16 @@ it("on a server that takes no attachments, the + still offers New routine", asyn
   }
 });
 
-it("on a server that takes photos only, the + offers Photo Library and New routine", async () => {
+it("on a server that takes photos only, the + offers Photo Library, Take Photo and New routine", async () => {
   setupComposer();
   const chat = await open();
   try {
-    expect(chat.menu()).toEqual(["Photo Library", "New routine"]);
+    expect(chat.menu()).toEqual(["Photo Library", "Take Photo", "New routine"]);
     await chat.press("Add to message: Photo Library");
     expect(picker.picks).toEqual(["media"]);
+    await act(async () => picker.settle?.([]));
+    await chat.press("Add to message: Take Photo");
+    expect(picker.picks).toEqual(["media", "camera"]);
   } finally {
     await chat.close();
   }
@@ -257,14 +260,14 @@ it("the chat's + menu is taken down while Home covers the chat, the chat loses f
   setupComposer();
   const chat = await open();
   try {
-    expect(chat.menu()).toEqual(["Photo Library", "New routine"]);
+    expect(chat.menu()).toEqual(["Photo Library", "Take Photo", "New routine"]);
     await chat.view.rerender(<GoatBotScreen visible foreground={false} />);
     expect(chat.menu()).toEqual([]);
     expect(chat.button("Add to message")).toBeDefined();
     await chat.view.rerender(<GoatBotScreen visible={false} />);
     expect(chat.menu()).toEqual([]);
     await chat.view.rerender(<GoatBotScreen visible />);
-    expect(chat.menu()).toEqual(["Photo Library", "New routine"]);
+    expect(chat.menu()).toEqual(["Photo Library", "Take Photo", "New routine"]);
     await chat.press("Chip GOAT Bot");
     expect(screenSession.homeOpen).toBe(true);
     expect(chat.menu()).toEqual([]);

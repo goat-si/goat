@@ -12,6 +12,7 @@ mod open_enum;
 pub(crate) use open_enum::open_enum;
 
 pub mod account;
+pub mod account_join;
 pub mod appearance;
 pub mod artifact;
 pub mod attachment_upload;
@@ -113,6 +114,7 @@ pub mod worktree_inventory;
 pub mod worktrees_directory;
 
 pub use account::*;
+pub use account_join::*;
 pub use appearance::*;
 pub use artifact::*;
 pub use attachment_upload::{

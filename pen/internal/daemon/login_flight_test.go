@@ -123,8 +123,9 @@ func TestDeviceLoginCompletionAfterRedeemedReturnsSameOutcome(t *testing.T) {
 	}
 }
 
-// The second machine of an account whose first machine registered another mesh: the redemption that took the
-// token fails at register, and every caller must see that failure, never "the sign-in code expired".
+// The second machine of an account whose first machine registered another mesh in the race between
+// /v1/device/token (mesh: null) and /v1/mesh/register: the redemption that took the token fails at
+// register, and every caller must see that failure, never "the sign-in code expired".
 func TestDeviceLoginConcurrentCompletionsShareTheRealFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -133,6 +134,7 @@ func TestDeviceLoginConcurrentCompletionsShareTheRealFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.OmitOfferedMesh = true
 	f.RegisterNode(googleAcct.AccountID, "mesh_of_the_first_mac_000", other, "mac")
 
 	for i, o := range completeBoth(t, n, f, s, googleAcct) {
@@ -144,6 +146,28 @@ func TestDeviceLoginConcurrentCompletionsShareTheRealFailure(t *testing.T) {
 		}
 		if !strings.Contains(o.err.Error(), login.ErrOtherMesh.Error()) {
 			t.Fatalf("completion %d error = %v, want %v", i, o.err, login.ErrOtherMesh)
+		}
+	}
+}
+
+// When /v1/device/token offers another mesh for this account and this node is an unbound solo mesh,
+// concurrent completions share the single auto-join outcome (never "the sign-in code expired").
+func TestDeviceLoginConcurrentCompletionsShareAutoJoinOutcome(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	n, f, s := newDeviceLoginRig(t, ctx, "pc1")
+	other, err := ident.Generate(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.RegisterNode(googleAcct.AccountID, "mesh_of_the_first_mac_000", other, "mac")
+
+	for i, o := range completeBoth(t, n, f, s, googleAcct) {
+		if o.err != nil {
+			t.Fatalf("completion %d failed: %v", i, o.err)
+		}
+		if o.res.MeshJoin == nil || o.res.MeshJoin.State != "waiting_for_online_member" {
+			t.Fatalf("completion %d meshJoin = %+v, want waiting_for_online_member", i, o.res.MeshJoin)
 		}
 	}
 }

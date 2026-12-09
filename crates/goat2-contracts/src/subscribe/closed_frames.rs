@@ -520,6 +520,12 @@ closed_frame!(closed_code_join_answer, (String, String, String, bool), {
     #[serde(deserialize_with = "crate::code_join::request_id")] id: String,
     accept: bool,
 }, |r: Raw| (r.req_id, r.client_request_id, r.id, r.accept));
+closed_frame!(closed_account_join_answer, (String, String, String, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::account_join::approval_subject")] id: String,
+    accept: bool,
+}, |r: Raw| (r.req_id, r.client_request_id, r.id, r.accept));
 closed_frame!(closed_machine_invite_create, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
