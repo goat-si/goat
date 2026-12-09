@@ -242,6 +242,7 @@ function mapDomStatus(
 
 export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "probeDraggable" | "fillSecret" | "fillLogin" | "fillCard"> & {
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
+  scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
 } {
   const refreshSecrets = async (ref: AgentTabRef): Promise<AutomationRefusal | null> => {
     const sources = await ctx.tabs.observeSources(ref.tabId);
@@ -982,6 +983,14 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       if (status === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
       if (status !== "ok") return refusal("unavailable", "Fallback scroll failed; try again.");
       return { scrolled: true };
+    },
+    async scrollOffsetsAtPoint(ref, point) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      if (!ctx.tabs.scrollOffsetsAt) return refusal("unavailable", "Scroll offsets are not wired on this desktop build.");
+      const offsets = await ctx.tabs.scrollOffsetsAt(ref.tabId, point);
+      if (typeof offsets === "object" && offsets !== null) return offsets;
+      return mapDomStatus(offsets, ref.tabId) ?? refusal("unavailable", "Scroll offsets could not be read.");
     },
 
     ...createSecretFillActions(ctx),

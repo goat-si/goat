@@ -6,6 +6,7 @@ import {
   isUnfocusedWebviewGuest,
   planGuestKeyboardEvents,
   scrollAtPointViaCdp,
+  scrollOffsetsAtPointViaCdp,
   type DirectKeyWebContents,
 } from "./GuestDirectKeyInput.ts";
 
@@ -145,5 +146,24 @@ describe("scrollAtPointViaCdp (BD-215)", () => {
     assert.ok(seenExpr.includes("elementFromPoint(450, 770)"));
     assert.ok(seenExpr.includes("const dx = 0, dy = 360;"));
     assert.ok(seenExpr.includes("window.scrollBy"));
+  });
+});
+
+describe("scrollOffsetsAtPointViaCdp", () => {
+  it("reads the container offsets at the rounded point and keeps only two finite numbers", async () => {
+    let seenExpr = "";
+    const offsets = await scrollOffsetsAtPointViaCdp(
+      async (method, params) => {
+        assert.equal(method, "Runtime.evaluate");
+        seenExpr = String(params["expression"]);
+        return { result: { value: [0, 1200] } };
+      },
+      { x: 500.6, y: 400.2 },
+    );
+    assert.deepEqual(offsets, { left: 0, top: 1200 });
+    assert.ok(seenExpr.includes("elementFromPoint(501, 400)"));
+    for (const value of [["x", 1], [1], [Number.NaN, 0], "1,2", null, { left: 1, top: 2 }]) {
+      assert.equal(await scrollOffsetsAtPointViaCdp(async () => ({ result: { value } }), { x: 1, y: 1 }), null);
+    }
   });
 });

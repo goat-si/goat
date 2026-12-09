@@ -258,3 +258,35 @@ export async function scrollAtPointViaCdp(
   })) as { readonly result?: { readonly value?: unknown } } | null;
   return reply?.result?.value === true;
 }
+
+/**
+ * Scroll offsets of the nearest scrollable container under `(x, y)` (the one `scrollAtPointViaCdp` would scroll),
+ * or `{ left: 0, top: 0 }` when only the window scrolls there. Lets a wheel scroll be judged by what actually moved,
+ * including inner containers such as virtualized tables. Only two finite numbers come back.
+ */
+export async function scrollOffsetsAtPointViaCdp(
+  sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  input: { readonly x: number; readonly y: number },
+): Promise<{ readonly left: number; readonly top: number } | null> {
+  const x = Math.round(input.x);
+  const y = Math.round(input.y);
+  const expression = `(() => {
+    const scrollable = (el) => {
+      if (!el || el === document.documentElement || el === document.body) return false;
+      const st = getComputedStyle(el);
+      const ok = (v) => v === "auto" || v === "scroll" || v === "overlay";
+      return (ok(st.overflowY) && el.scrollHeight > el.clientHeight + 1) || (ok(st.overflowX) && el.scrollWidth > el.clientWidth + 1);
+    };
+    let el = typeof document.elementFromPoint === "function" ? document.elementFromPoint(${x}, ${y}) : null;
+    while (el && !scrollable(el)) el = el.parentElement;
+    return el ? [Number(el.scrollLeft), Number(el.scrollTop)] : [0, 0];
+  })()`;
+  const reply = (await sendCdp("Runtime.evaluate", { expression, returnByValue: true })) as {
+    readonly result?: { readonly value?: unknown };
+  } | null;
+  const value = reply?.result?.value;
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const [left, top] = value as [unknown, unknown];
+  if (typeof left !== "number" || typeof top !== "number" || !Number.isFinite(left) || !Number.isFinite(top)) return null;
+  return { left, top };
+}
