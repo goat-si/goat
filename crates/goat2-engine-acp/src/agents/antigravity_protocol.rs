@@ -1200,12 +1200,14 @@ pub fn normalize_tool_command(mut params: Value) -> Value {
     }
     // T3Code #48973: agy reports `run_command` as `completed` even when the shell exits non-zero.
     // An MCP tool's result is not a shell exit status, even under agy's `execute` proxy kind.
-    // `normalize_session_update` may already have renamed GOAT's proxied calls.
+    // `normalize_session_update` may already have renamed GOAT's proxied calls (it always leaves a
+    // rawInput). A bare result update with neither is judged as before.
     let mcp_proxy = is_structured_mcp_proxy(update)
         || (matches!(
             update.get("name").and_then(Value::as_str),
             Some("call_mcp_tool" | "goat_screen_run" | "goat_run" | "goat_call")
-        ) && !has_shell_command_input(update.get("rawInput").filter(|v| !v.is_null())));
+        ) && update.get("rawInput").is_some_and(Value::is_object)
+            && !has_shell_command_input(update.get("rawInput")));
     if update.get("kind").and_then(Value::as_str) == Some("execute")
         && !mcp_proxy
         && update.get("status").and_then(Value::as_str) == Some("completed")
@@ -2297,6 +2299,9 @@ mod tests {
                 "ToolName":"goat_call"}}),
             json!({"name":"goat_run", "rawInput":{"CommandLine":"false"}}),
             json!({"title":"run_command", "rawInput":{"ServerName":"goat", "ToolName":"goat_call"}}),
+            // A bare result update named like a proxy but carrying no input.
+            json!({"name":"goat_run"}),
+            json!({"name":"call_mcp_tool"}),
         ] {
             let mut update = update;
             update["sessionUpdate"] = json!("tool_call_update");

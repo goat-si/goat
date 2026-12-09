@@ -1470,18 +1470,22 @@ fn screen_class(name: Option<&str>, input: &serde_json::Value) -> ScreenClass {
             ScreenClass::No
         };
     }
+    if [get("server"), get("ServerName")]
+        .iter()
+        .flatten()
+        .any(|v| v.as_str() != Some("goat"))
+    {
+        // Names another server: not known to be GOAT's dispatcher, so it keeps the generic
+        // fail-closed screen class.
+        return ScreenClass::Screen;
+    }
     if identities
         .iter()
         .flatten()
         .any(|v| !v.as_str().is_some_and(is_dispatcher_identity))
-        || [get("server"), get("ServerName")]
-            .iter()
-            .flatten()
-            .any(|v| v.as_str() != Some("goat"))
     {
-        // Names another tool or server: not known to be GOAT's dispatcher, so it keeps the
-        // generic fail-closed screen class.
-        return ScreenClass::Screen;
+        // GOAT's dispatcher with an alias naming another tool: which one runs is unknown.
+        return ScreenClass::Unresolved;
     }
     // From here on the call is GOAT's dispatcher: anything that keeps its target from resolving is
     // an unresolved goat_call (still fail closed), never GOAT's screen tool.
@@ -1680,7 +1684,7 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
     if proxy && embedded_direct {
         return true;
     }
-    let embedded_dispatcher = identities.iter().flatten().any(|v| {
+    let embedded_id = |v: &&Value| {
         v.as_str().map(str::trim).is_some_and(|id| {
             if has_server {
                 is_dispatcher_id(id)
@@ -1688,7 +1692,11 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
                 is_qualified_dispatcher_id(id)
             }
         })
-    });
+    };
+    // Every identity alias must name the dispatcher: one foreign alias makes the route unresolved
+    // (C-gate review), never Code Mode.
+    let embedded_dispatcher = identities.iter().flatten().any(embedded_id)
+        && identities.iter().flatten().all(embedded_id);
     let own_dispatcher = dispatcher(own)
         && !identities
             .iter()

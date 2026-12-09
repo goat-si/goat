@@ -195,3 +195,22 @@ fn a_nested_route_naming_another_server_or_tool_is_unresolved_never_code_mode() 
         json!({"path": "surface.call", "args": {"path": "code.run", "args": {"code": "x"}}});
     assert!(is_code_run_tool_call(Some("mcp__goat__goat_call"), &clean));
 }
+
+#[test]
+fn one_foreign_identity_alias_makes_a_route_unresolved_never_code_mode() {
+    for arguments in [
+        json!({"path": "code.run", "args": {"code": "x"}}),
+        json!({"path": "thread.read"}),
+    ] {
+        let input = json!({"ServerName": "goat", "ToolName": "goat_call",
+            "tool_name": "foreign_tool", "Arguments": arguments});
+        for name in PROXY_NAMES {
+            assert!(!is_code_run_tool_call(name, &input), "{name:?} {input}");
+            assert!(is_unresolved_goat_call(name, &input), "{name:?} {input}");
+        }
+    }
+    // A foreign server keeps the generic screen class: it is not GOAT's goat_call.
+    let foreign = json!({"ServerName": "other", "ToolName": "goat_call", "Arguments": {}});
+    assert!(is_screen_tool_call(Some("goat_call"), &foreign));
+    assert!(!is_unresolved_goat_call(Some("goat_call"), &foreign));
+}

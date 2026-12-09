@@ -1336,6 +1336,11 @@ mod tests {
                 "Arguments":{"path":"surface.call", "args":{"path":"code.run", "server":"foreign", "args":{"code":"x"}}}}),
             json!({"ServerName":"goat", "ToolName":"goat_call",
                 "Arguments":{"path":"surface.call", "args":{"path":"code.run", "ToolName":"other", "args":{"code":"x"}}}}),
+            // C-gate review: one identity alias names another tool.
+            json!({"ServerName":"goat", "ToolName":"goat_call", "tool_name":"foreign_tool",
+                "Arguments":{"path":"code.run", "args":{"code":"x"}}}),
+            json!({"ServerName":"goat", "ToolName":"goat_call", "tool_name":"foreign_tool",
+                "Arguments":{"path":"surface.describe"}}),
         ] {
             for (kind, title) in AGY_SPELLINGS {
                 let mut call = agy_call(kind, title, Value::Null);
