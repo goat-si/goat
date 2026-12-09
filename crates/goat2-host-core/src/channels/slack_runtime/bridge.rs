@@ -1,5 +1,6 @@
 //! The bridge: lease, helper sidecar, flush loop (the settings command is [super::command]).
 
+// discipline-allow: suppression-reason split out of slack_runtime.rs, it shares that module's imports and private items
 #[allow(clippy::wildcard_imports)]
 use super::*;
 

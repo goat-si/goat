@@ -1,6 +1,7 @@
 //! Request cards: posting a card for each open request, settling it, and resolving a click (the
 //! card text and buttons come from [cards]).
 
+// discipline-allow: suppression-reason split out of agent.rs, it shares that module's imports and private items
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::core::actor::Resolution;
@@ -242,7 +243,7 @@ pub(crate) enum CardPost {
     Settled,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: one call's fields, as its callers hold them (moved unchanged)
 pub(crate) async fn post_card(
     host: &Host,
     rt: &SlackRuntime,

@@ -1,17 +1,20 @@
 //! The Slack bridge's transport side, moved out of goat2-host-core (`channels::slack_runtime`,
 //! host-core Wave C): the slot that starts the engine-helper on first use, the token check through
-//! it, and the outbox post with its delivery result. The host owns the bridges, leases and loops.
+//! it, the outbox post with its delivery result, and the helper's envelopes and answers read into
+//! channel types. The host owns the bridges, leases and loops.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use goat2_contracts::{ReplyAddress, SlackChannelSummary};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::slack::{
-    SlackChannelError, SlackDeliveryResult, SlackManagerError, SlackTokenVerifier,
-    VerifiedSlackIdentity,
+    SlackChannelError, SlackDeliveryResult, SlackInboundEvent, SlackManagerError,
+    SlackTokenVerifier, VerifiedSlackIdentity,
 };
 use crate::slack_agent::{AgentState, GOAT_ICON};
 use crate::slack_helper::{
@@ -258,4 +261,110 @@ pub fn delivery_of(answer: Result<Value, SlackTransportError>) -> SlackDeliveryR
             message: format!("unknown post outcome: {}", text("message")),
         },
     }
+}
+
+/// The helper's `slack_inbound` envelope as the inbound event the manager admits, under this host's
+/// holder id.
+pub fn inbound_event(
+    holder_machine_id: &str,
+    connection_id: &str,
+    envelope: &Value,
+) -> Result<SlackInboundEvent, String> {
+    let dedup = envelope.get("dedup").cloned().unwrap_or(Value::Null);
+    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+    let required = |v: &Value, key: &str| {
+        text(v, key)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("the Slack envelope has no {key}"))
+    };
+    Ok(SlackInboundEvent {
+        connection_id: connection_id.to_owned(),
+        holder_machine_id: holder_machine_id.to_owned(),
+        lease_seq: envelope
+            .get("leaseSeq")
+            .and_then(Value::as_u64)
+            .ok_or("the Slack envelope has no leaseSeq")?,
+        event_id: text(&dedup, "eventId"),
+        client_msg_id: text(&dedup, "clientMsgId"),
+        team_id: required(&dedup, "teamId")?,
+        channel_id: required(&dedup, "channelId")?,
+        is_direct_message: envelope
+            .get("isDirectMessage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        user_id: required(&dedup, "userId")?,
+        bot_id: text(envelope, "botId"),
+        app_id: text(envelope, "appId"),
+        thread_ts: text(&dedup, "threadTs"),
+        message_ts: required(&dedup, "messageTs")?,
+        reply_broadcast: false,
+        text: text(envelope, "text").unwrap_or_default(),
+        requested_runtime_mode: None,
+    })
+}
+
+/// `teamId:channelId:rootTs` in a channel; a direct message (threaded or not) is one conversation
+/// per DM channel, answered in the DM itself.
+pub fn conversation_of(event: &SlackInboundEvent) -> (String, ReplyAddress) {
+    let team = &event.team_id;
+    let channel = &event.channel_id;
+    let (key, thread_ts) = if event.is_direct_message {
+        (format!("{team}:{channel}:dm"), None)
+    } else {
+        let root = event.thread_ts.as_ref().unwrap_or(&event.message_ts);
+        (format!("{team}:{channel}:{root}"), Some(root.clone()))
+    };
+    let address = ReplyAddress {
+        channel_id: channel.clone(),
+        thread_ts,
+        team_id: Some(team.clone()),
+        reply_broadcast: false,
+    };
+    (key, address)
+}
+
+pub fn short_hash(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update([0u8]);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The channels in the helper's `slack/list_channels` answer (an entry without an id is skipped).
+pub fn channel_summaries(answer: &Value) -> Vec<SlackChannelSummary> {
+    let channels = answer
+        .get("channels")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    channels
+        .iter()
+        .filter_map(|channel| {
+            let id = channel.get("id").and_then(Value::as_str)?.to_owned();
+            Some(SlackChannelSummary {
+                name: channel
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_owned(),
+                is_private: channel.get("isPrivate").and_then(Value::as_bool) == Some(true),
+                is_member: channel.get("isMember").and_then(Value::as_bool) == Some(true),
+                id,
+            })
+        })
+        .collect()
+}
+
+/// Epoch milliseconds as RFC 3339 (empty when out of range).
+pub fn rfc3339(ms: u64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms as i64)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_default()
 }

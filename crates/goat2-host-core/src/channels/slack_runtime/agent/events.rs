@@ -1,6 +1,7 @@
 //! Slack events: Stop pressed on an agent session, surfaces opened, and the auth check they share
 //! with button clicks.
 
+// discipline-allow: suppression-reason split out of agent.rs, it shares that module's imports and private items
 #[allow(clippy::wildcard_imports)]
 use super::*;
 

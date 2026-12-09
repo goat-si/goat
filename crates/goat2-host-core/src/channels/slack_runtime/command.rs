@@ -1,7 +1,9 @@
 //! The `slack_channel` settings command (the flow half is [super::flow], the bridge [super::bridge]).
 
+// discipline-allow: suppression-reason split out of slack_runtime.rs, it shares that module's imports and private items
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use goat2_host_channels::slack_bridge::{channel_summaries, rfc3339};
 
 pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> CommandReply {
     let Some(rt) = runtime(host) else {
@@ -191,27 +193,7 @@ pub(super) async fn list_channels(
                 rt.manager.redact_error(connection_id, &err.to_string()),
             )
         })?;
-    let channels = answer
-        .get("channels")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    Ok(channels
-        .iter()
-        .filter_map(|channel| {
-            let id = channel.get("id").and_then(Value::as_str)?.to_owned();
-            Some(goat2_contracts::SlackChannelSummary {
-                name: channel
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&id)
-                    .to_owned(),
-                is_private: channel.get("isPrivate").and_then(Value::as_bool) == Some(true),
-                is_member: channel.get("isMember").and_then(Value::as_bool) == Some(true),
-                id,
-            })
-        })
-        .collect())
+    Ok(channel_summaries(&answer))
 }
 
 pub(super) async fn ping(
@@ -305,10 +287,4 @@ pub(super) fn manager_error(
         _ => Reason::Internal,
     };
     command_error(reason, message)
-}
-
-pub(super) fn rfc3339(ms: u64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms as i64)
-        .map(|dt| dt.to_rfc3339())
-        .unwrap_or_default()
 }

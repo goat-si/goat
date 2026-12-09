@@ -31,7 +31,6 @@ use goat2_host_channels::slack::{
     SlackInboundEvent, SlackIngestOutcome, SlackLeaseRenewOutcome, SlackManagerError,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 

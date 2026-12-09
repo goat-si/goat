@@ -19,11 +19,14 @@ use goat2_contracts::{
     ContentStreamKind, RequestKind, RequestOpened, StoppedBy, TurnItem, UserInputQuestion,
 };
 use goat2_host_channels::slack::auth::{SlackAuthDecision, SlackAuthRequest, cap_runtime_mode};
+// discipline-allow: suppression-reason the card builders moved to goat2-host-channels keep their names here
 #[allow(clippy::wildcard_imports)]
 use goat2_host_channels::slack_agent::cards::*;
+// discipline-allow: suppression-reason the agent state moved to goat2-host-channels keeps its agent::<item> paths
 #[allow(clippy::wildcard_imports)]
 pub(crate) use goat2_host_channels::slack_agent::*;
 
+// discipline-allow: suppression-reason agent is a part of slack_runtime and shares its imports and private items
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::api::ThreadLive;
@@ -33,10 +36,13 @@ mod events;
 mod requests;
 mod stream;
 
+// discipline-allow: suppression-reason callers keep their agent::<item> paths into the split submodules
 #[allow(clippy::wildcard_imports)]
 pub(crate) use events::*;
+// discipline-allow: suppression-reason callers keep their agent::<item> paths into the split submodules
 #[allow(clippy::wildcard_imports)]
 pub(crate) use requests::*;
+// discipline-allow: suppression-reason callers keep their agent::<item> paths into the split submodules
 #[allow(clippy::wildcard_imports)]
 use stream::*;
 

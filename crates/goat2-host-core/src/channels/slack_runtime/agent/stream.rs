@@ -1,6 +1,7 @@
 //! Native streaming: a watcher per conversation follows the thread's live text and streams each
 //! assistant message into Slack.
 
+// discipline-allow: suppression-reason split out of agent.rs, it shares that module's imports and private items
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
