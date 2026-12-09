@@ -533,8 +533,10 @@ export function RowDotSelected() {
 
 /** 2R-1 0.0.1.1.1.0.0 */
 export function ChatColumn({ transcript, composer }: { transcript: ReactNode; composer: ReactNode }) {
+  // minHeight 0: in Workspace's column wrapper (data-bot-chat-column) overflow clip is no scroll container, so an auto
+  // min-height would grow the column to the whole transcript and leave the timeline nothing to scroll.
   return (
-    <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
+    <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
       {transcript}
       {composer}
     </div>
