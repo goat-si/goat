@@ -78,6 +78,7 @@ impl CheckpointService {
 
     /// `latest_run`: the thread's latest `run.started` from its durable log; a run there with no
     /// turn entry (the host stopped before reserving it) reads unavailable as itself (final review r2).
+    // discipline-allow: suppression-reason moved unchanged from checkpoint/mod.rs; the arguments are the call inputs.
     #[allow(clippy::too_many_arguments)]
     pub async fn diff_list_with(
         &self,
@@ -113,6 +114,7 @@ impl CheckpointService {
         }
     }
 
+    // discipline-allow: suppression-reason moved unchanged from checkpoint/mod.rs; the arguments are the call inputs.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn diff_list_once(
         &self,
@@ -244,6 +246,7 @@ impl CheckpointService {
         list
     }
 
+    // discipline-allow: suppression-reason moved unchanged from checkpoint/mod.rs; the arguments are the call inputs.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn turn_list(
         &self,

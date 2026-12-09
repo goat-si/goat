@@ -196,6 +196,7 @@ impl CheckpointService {
         .await
     }
 
+    // discipline-allow: suppression-reason moved unchanged from checkpoint/mod.rs; the arguments are the call inputs.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn restore_ref(
         &self,

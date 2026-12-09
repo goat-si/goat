@@ -225,6 +225,7 @@ impl CheckpointService {
     /// Full old/new text blobs for one diff file between two commits a list named
     /// (v1 `GitVcsDriverCore.ts:3129-3247` `getReviewDiffFileContents`, read from the immutable
     /// snapshot commits `(from, to)` so every diff scope expands without working-tree races).
+    // discipline-allow: suppression-reason moved unchanged from checkpoint/mod.rs; the arguments are the call inputs.
     #[allow(clippy::too_many_arguments)]
     pub async fn file_contents(
         &self,
@@ -326,6 +327,7 @@ pub async fn serve_patch_in_cwd(
 }
 
 /// `vcs_diff_file_contents` executed against an already-validated canonical workspace directory.
+// discipline-allow: suppression-reason moved unchanged from checkpoint/mod.rs; the arguments are the call inputs.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve_diff_file_contents_in_cwd(
     svc: &CheckpointService,
