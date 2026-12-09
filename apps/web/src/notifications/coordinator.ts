@@ -100,8 +100,10 @@ export interface NotificationDeps {
   readonly botAlerts: () => BotAlerts;
   /** Per-kind sound presets; defaults to the browser's notificationPrefs store. */
   readonly soundPresets?: () => NotificationSoundPresets;
-  /** Threads on screen now: the thread in thread mode, a bot's chat, the worker in the right panel. */
+  /** Threads on screen now: the thread in thread mode, a bot's chat, the worker in the right panel, split thread, or selected inbox item. */
   readonly openThreadIds: () => ReadonlyArray<string>;
+  /** Whether the workspace is currently in Inbox mode (suppresses OS banners and completion sounds while focused). */
+  readonly inboxFocused?: () => boolean;
   /** Opens a thread where its asks are answered (docs/structure/71: the inbox's rule). */
   readonly open: (threadId: string) => void;
   /** Speaks a background thread's status change (polite live region). */
@@ -273,6 +275,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   let gapPending = false;
 
   const viewing = (threadId: string) => env.focused() && deps.openThreadIds().includes(threadId);
+  const viewingInbox = () => env.focused() && (deps.inboxFocused?.() ?? false);
 
   const show = (title: string, options: Parameters<NotificationEnv["show"]>[1], threadId: string, tracked: boolean) => {
     const handle = env.show(title, options, () => {
@@ -288,9 +291,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
 
   // Whether a thread banner may show now: banners on, the window not in front, permission (v1 :476-482).
   const threadBannerOk = () => kit.hasDesktopNotifications(kit.mode()) && !env.focused() && env.permission() === "granted";
-  // Whether a bot banner may show now: permission only; the "on that thread" rule is in the allowance (v1
-  // GoatBotAttentionNotifier.tsx:35-43, 71).
-  const botBannerOk = () => env.permission() === "granted";
+  // Owner exception 1 (docs/design/os-side-effects.md): bot banners still show when thread notifications are off,
+  // silent, unless the person is already viewing that thread or actively triaging Inbox.
+  const botBannerOk = () => !viewingInbox() && env.permission() === "granted";
 
   const readSoundPresets = deps.soundPresets ?? (() => notificationPrefs.soundPresets());
   const playSound = (kind: "input" | "completion") => {
@@ -313,7 +316,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const { status } = state;
     if (!allowsThreadAlert(deps.threadAlerts(), kind, status) || viewing(state.key)) return;
     const mode: V1NotificationMode = kit.mode();
-    if (kit.hasNotificationSound(mode)) {
+    if (kit.hasNotificationSound(mode) && !(kind === "completion" && viewingInbox())) {
       playSound(kind);
     }
     if (threadBannerOk()) threadBanner(state, kind);
@@ -329,7 +332,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         body: summary ? summary + " · " + card.title : card.title,
         tag,
         silent: true,
-        requireInteraction: kind === "completion" && env.windows(),
+        requireInteraction: env.windows(),
       },
       state.key,
       true,
@@ -337,8 +340,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (kind === "input" && asking(state)) rememberAsk(state.key, tag, handle);
   };
 
-  // v1 createGoatBotAttentionPresenter (GoatBotAttentionNotifier.tsx:23-58): no sound setting, shown unless the person is
-  // on that thread, only with permission; one tag per event.
+  // v1 createGoatBotAttentionPresenter (GoatBotAttentionNotifier.tsx:23-58): silent OS banner under botAlerts,
+  // hashed 16-hex tag so Windows never drops long tags, tracked for window-focus cleanup.
   const presentBot = (state: State, kind: "input" | "completion") => {
     const { card, status, route } = state;
     if (route.kind !== "bot") return;
@@ -346,7 +349,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (event === null || !allowsBotAlert(deps.botAlerts(), event) || viewing(state.key)) return;
     // v1 let the OS play its default sound on bot banners; GOAT plays its own sound under the person's sound mode instead,
     // and the banner stays silent (OS-SOUND, docs/design/os-side-effects.md).
-    if (kit.hasNotificationSound(kit.mode())) playSound(kind);
+    if (kit.hasNotificationSound(kit.mode()) && !(kind === "completion" && viewingInbox())) playSound(kind);
     if (botBannerOk()) botBanner(state, kind);
   };
   const botBanner = (state: State, kind: "input" | "completion") => {
@@ -355,10 +358,15 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const event = botAttentionKind(route, card, kind, status);
     if (event === null) return;
     const identity = kind === "completion" ? String(state.completedAt) : (state.attention ?? "");
-    const tag = "goat2:" + state.key + ":" + event + ":" + identity;
+    const tag = kit.tag("goat2:" + state.key + ":" + event + ":" + identity);
     // silent: the OS sound would bypass the person's sound setting (OS-SOUND); presentBot plays GOAT's own sound.
     // v1 apps/web/src/components/goatBot/GoatBotAttentionNotifier.tsx:36-39 left the OS sound on.
-    const handle = show(botAttentionTitle(route.botName, event), { tag, silent: true }, state.key, false);
+    const handle = show(
+      botAttentionTitle(route.botName, event),
+      { tag, silent: true, requireInteraction: env.windows() },
+      state.key,
+      true,
+    );
     if (kind === "input" && asking(state)) rememberAsk(state.key, tag, handle);
   };
 
@@ -382,8 +390,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   const flushResults = (held: ReadonlyArray<{ readonly state: State; readonly kind: "input" | "completion" }>) => {
     const allowed = held.filter(resultAllowed);
     // Sound: one completion sound for the results allowed (thread or bot), as one result would play (review P1 on fa50473:
-    // sound and banners are decided separately).
-    if (allowed.length > 0 && kit.hasNotificationSound(kit.mode())) {
+    // sound and banners are decided separately). Suppressed while triaging Inbox.
+    if (allowed.length > 0 && !viewingInbox() && kit.hasNotificationSound(kit.mode())) {
       playSound("completion");
     }
     // Banners: each result by its own rule (thread: banners on, window not in front; bot: permission); the summary
@@ -473,16 +481,25 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       flushDeferred();
     }
     if (asks.length > 0 && kit.hasNotificationSound(kit.mode())) playSound("input");
-    if (results.length > 0 && kit.hasNotificationSound(kit.mode())) playSound("completion");
+    if (results.length > 0 && !viewingInbox() && kit.hasNotificationSound(kit.mode())) playSound("completion");
     if (!botBannerOk()) return;
     for (const { event, kind } of asks) {
-      const tag = "goat2:attention:" + event.eventId;
-      rememberAsk(event.threadId, tag, show(botAttentionTitle(event.botName, kind), { tag, silent: true }, event.threadId, false));
+      const tag = kit.tag("goat2:attention:" + event.eventId);
+      rememberAsk(
+        event.threadId,
+        tag,
+        show(botAttentionTitle(event.botName, kind), { tag, silent: true, requireInteraction: env.windows() }, event.threadId, true),
+      );
     }
     const first = results[0];
     if (first === undefined) return;
     if (results.length === 1) {
-      show(botAttentionTitle(first.event.botName, first.kind), { tag: "goat2:attention:" + first.event.eventId, silent: true }, first.event.threadId, false);
+      show(
+        botAttentionTitle(first.event.botName, first.kind),
+        { tag: kit.tag("goat2:attention:" + first.event.eventId), silent: true, requireInteraction: env.windows() },
+        first.event.threadId,
+        true,
+      );
       return;
     }
     const finished = results.filter((r) => r.kind === "finished").length;
@@ -496,7 +513,12 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const shown = titles.slice(0, 3).join(", ");
     show(
       title,
-      { body: titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown, tag: "goat2:attention:results:" + env.now(), silent: true },
+      {
+        body: titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown,
+        tag: kit.tag("goat2:attention:results:" + env.now()),
+        silent: true,
+        requireInteraction: env.windows(),
+      },
       first.event.threadId,
       true,
     );

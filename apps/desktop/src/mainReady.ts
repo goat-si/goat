@@ -1,8 +1,24 @@
-import { app, dialog, Menu, nativeImage, Tray, type BrowserWindow } from "electron";
+import { existsSync } from "node:fs";
+import { app, dialog, Menu, nativeImage, shell, Tray, type BrowserWindow } from "electron";
+import type { DesktopChannelIdentity } from "./app/desktopChannel.ts";
 import { restartAttachedHost } from "./app/restartAttachedHost.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
+import {
+  applyWindowsAppUserModelId,
+  safeInstallDesktopTray,
+  syncWindowsStartMenuShortcutAumid,
+} from "./notifications/desktopPlatformIdentity.ts";
 import type { MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
+
+export function configurePreReadyDesktopIdentity(runtimeAppName: string, identity: DesktopChannelIdentity): void {
+  app.setName(runtimeAppName);
+  applyWindowsAppUserModelId({
+    platform: process.platform,
+    identity,
+    setAppUserModelId: (id) => app.setAppUserModelId(id),
+  });
+}
 
 type Subsystems = typeof import("./mainSubsystems.ts");
 
@@ -160,7 +176,7 @@ export function desktopMenuActions(input: {
   return applicationMenuActions;
 }
 
-export function desktopTrayOptions(input: {
+function desktopTrayOptions(input: {
   readonly DISPLAY_NAME: string;
   readonly pickTrayAction: (action: import("./tray/trayMenuPayload.ts").TrayAction) => void;
   readonly liveAppWindows: () => BrowserWindow[];
@@ -197,5 +213,33 @@ export function desktopTrayOptions(input: {
       },
       openApp: activateTrayWindow, newThread: () => pickTrayAction({ kind: 'new-thread' }), quit: () => app.quit() },
   };
+}
+
+export function installDesktopTraySafe(
+  input: Parameters<typeof desktopTrayOptions>[0] & {
+    readonly identity: DesktopChannelIdentity;
+    readonly lazy: Subsystems;
+    readonly log: (line: string) => void;
+  },
+): ReturnType<Subsystems["installDesktopTray"]> | undefined {
+  syncWindowsStartMenuShortcutAumid({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    identity: input.identity,
+    execPath: process.execPath,
+    appDataDir: process.env.APPDATA,
+    existsSync,
+    readShortcutLink: (shortcutPath) => shell.readShortcutLink(shortcutPath),
+    writeShortcutLink: (shortcutPath, operation, options) => shell.writeShortcutLink(shortcutPath, operation, options),
+    log: input.log,
+  });
+  return (
+    safeInstallDesktopTray(
+      process.platform,
+      process.env,
+      () => input.lazy.installDesktopTray(desktopTrayOptions(input)),
+      input.log,
+    ) ?? undefined
+  );
 }
 

@@ -16,6 +16,7 @@ import { useLinkTo, type NavigationState } from "@react-navigation/native";
 import { AppState, Platform } from "react-native";
 
 import { useFormattingLocale } from "../../i18n/safeGT";
+import { isHomeInboxTabActive } from "../workspace/connection-surface";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
@@ -43,24 +44,37 @@ export function useAgentNotificationNavigation(
   const linkTo = useLinkTo();
   const handledResponseIds = useRef(new Set<string>());
   const deepLinkOnScreen = useRef<string | null>(null);
+  const routeKindRef = useRef<"decisions" | "home" | "other">("other");
   const locale = useFormattingLocale();
   useLayoutEffect(() => {
     activeTask.current = screenTask(navigationState);
     const thread = threadDeepLinkOnScreen(pathname);
     deepLinkOnScreen.current = thread;
+    const activeRoute = navigationState.routes[navigationState.index];
+    routeKindRef.current =
+      pathname === "/decisions" || activeRoute?.name === "Decisions"
+        ? "decisions"
+        : activeRoute?.name === "Home"
+          ? "home"
+          : "other";
     setAndroidThreadOnScreen(thread);
   }, [pathname, navigationState]);
 
   useEffect(() => {
     Notifications.setNotificationHandler({
-      handleNotification: (notification) =>
-        Promise.resolve(
+      handleNotification: (notification) => {
+        const onInboxScreen =
+          routeKindRef.current === "decisions" ||
+          (routeKindRef.current === "home" && isHomeInboxTabActive());
+        return Promise.resolve(
           foregroundNotificationBehavior(
             notification,
             deepLinkOnScreen.current,
             AppState.currentState === "active",
+            onInboxScreen,
           ),
-        ),
+        );
+      },
     });
     return () => {
       Notifications.setNotificationHandler(null);

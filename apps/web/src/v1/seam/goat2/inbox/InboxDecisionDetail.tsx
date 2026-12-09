@@ -16,6 +16,7 @@ import {
 } from "../../../../host/HostProvider.tsx";
 import type { HostClient } from "../../../../host/client.ts";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
+import { setActiveInboxThreadId } from "../../../../inbox/inboxSelection.ts";
 import type { ThreadCard } from "../../../../host/wire.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
@@ -439,6 +440,17 @@ export function InboxDetail({
     entries.find((entry) => entry.kind === "item" || !entry.row.outdated) ??
     null;
   const activeSelectedKeyRef = useLatestRef<string | null>(selectedEntry?.key ?? null);
+  const selectedInboxThreadId =
+    selectedEntry === null
+      ? null
+      : selectedEntry.kind === "item"
+        ? resolveInboxItemMeta(selectedEntry.item, source).threadId
+        : selectedEntry.row.key;
+  // ratchet-allow react-effect-hooks -- Publish the visible Inbox detail thread to the notification coordinator and clear on unmount.
+  useEffect(() => {
+    setActiveInboxThreadId(selectedInboxThreadId);
+    return () => setActiveInboxThreadId(null);
+  }, [selectedInboxThreadId]);
 
   const hasUnfilteredItems = items.length + cardRows.length > 0;
   const hasActiveFilter = filter !== "all" || query.trim().length > 0;

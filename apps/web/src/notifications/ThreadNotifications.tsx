@@ -8,37 +8,28 @@ import { useClient } from "../host/HostProvider.tsx";
 import { botRows, type HostState } from "../host/store.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { startThreadNotifications, type NotificationEnv } from "./coordinator.ts";
+import { activeInboxThreadId } from "../inbox/inboxSelection.ts";
 import { notificationPrefs } from "./prefs.ts";
 import { setNotificationBadge } from "./badge.ts";
 import { watchNeedsYouCount } from "./needsYouBadge.ts";
-import { notificationRoute } from "./cards.ts";
+import { openThreadPatch } from "./openThreadPatch.ts";
+export { openThreadPatch };
 
-/** Threads on screen: thread mode's thread; in bot mode the bot's chat and the worker open in the right panel. */
+/** Threads on screen: thread mode's thread; in inbox mode the selected detail thread; in bot mode the bot's chat, worker panel, and split thread. */
 export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "bots">): string[] {
   if (ui.mode === "threads") return ui.threadId ? [ui.threadId] : [];
+  if (ui.mode === "inbox") {
+    const selected = activeInboxThreadId();
+    return selected ? [selected] : [];
+  }
   if (ui.mode !== "bots") return [];
   const rows = botRows(state as HostState);
   const bot = rows.find((r) => r.botId === ui.botId) ?? rows.find((r) => r.role === "main");
-  const ids = bot?.threadId ? [bot.threadId] : [];
-  if (ui.panelOpen && ui.panelThreadId) ids.push(ui.panelThreadId);
+  const ids: string[] = [];
+  if (bot?.threadId) ids.push(bot.threadId);
+  if (ui.panelOpen && ui.panelThreadId && !ids.includes(ui.panelThreadId)) ids.push(ui.panelThreadId);
+  if (ui.splitThreadId && !ids.includes(ui.splitThreadId)) ids.push(ui.splitThreadId);
   return ids;
-}
-
-/** Where a notification opens a thread: a bot's own thread in bot home; work under a bot in that bot's home with the
- * worker in the right panel (v1 opens the bot with that task, GoatBotAttentionNotifier.tsx:108-125); any other thread in
- * thread mode (the inbox's rule, App.tsx V1InboxScreen onOpenThread; docs/structure/71: it lands where the dock answers it). */
-export function openThreadPatch(threadId: string, state: Pick<HostState, "cards" | "bots">): Partial<UiState> {
-  const card = state.cards[threadId];
-  // Bot profiles are local. A relayed worker or bot opens in its owning thread view.
-  if (card?.machine) return { mode: "threads", threadId };
-  const route = card ? notificationRoute(card, state.cards, state.bots) : null;
-  if (route?.kind === "bot") {
-    return route.own
-      ? { mode: "bots", botId: route.botId, panelThreadId: null }
-      : { mode: "bots", botId: route.botId, panelThreadId: threadId, panelOpen: true };
-  }
-  const bot = botRows(state as HostState).find((r) => r.threadId === threadId);
-  return bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId };
 }
 
 function domEnv(): NotificationEnv {
@@ -90,6 +81,7 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
         threadAlerts: notificationPrefs.threadAlerts,
         botAlerts: notificationPrefs.botAlerts,
         openThreadIds: () => threadsOnScreen(ui.get(), client.getSnapshot().state),
+        inboxFocused: () => ui.get().mode === "inbox",
         open: (threadId) => ui.set(openThreadPatch(threadId, client.getSnapshot().state)),
         announce: region.announce,
       }),
