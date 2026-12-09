@@ -4,7 +4,9 @@
 // media and a reset restores the preview's own theme.
 import { emulationPlan, type CdpStep, type PreviewColorScheme, type TabEmulationState } from "../../screen/ScreenTabEmulate.ts";
 import { setAgentMedia } from "../EmulatedMedia.ts";
-import type { AutomationCdpSession } from "./AutomationPortsContract.ts";
+import type { AutomationController } from "./AutomationPort.ts";
+import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPortsContract.ts";
+import type { NetworkRecorder } from "./AutomationNetworkRecorder.ts";
 
 export { mediaFeaturesFor, setAgentMedia } from "../EmulatedMedia.ts";
 
@@ -77,4 +79,78 @@ export async function clearTabEmulation(input: {
     if (!closed) return "dialog_open";
   }
   return runEmulationPlan(input.session, steps, input.dialogOpen);
+}
+
+/** The tab.emulate and network-record fields an agent tab carries (AutomationPorts.ts AgentTab extends this). */
+export interface AgentEmulationFields {
+  /** HTTP/WebSocket record for tab.network/wsFrames/analyze, fed by the logs collector; reset with a new guest. */
+  network?: NetworkRecorder | undefined;
+  /** What tab.emulate set on this guest; cleared at the cell end (host) or when a person takes the tab. */
+  emulation?: TabEmulationState | null;
+  /** The emulation must be cleared; retried on every state event until the clear lands. */
+  emulationMustClear?: boolean;
+  emulationClearing?: boolean;
+}
+
+interface EmulatedTab extends AgentEmulationFields {
+  readonly webContentsId: number | null;
+  readonly closed: boolean;
+  readonly controller: AutomationController;
+  readonly incidentalHumanGesture?: boolean;
+}
+
+/**
+ * Keeps an agent tab's emulation from outliving the agent's hold: a person taking the tab (not an incidental click,
+ * which returns it) or a reset marks it for clearing, and the clear runs through the guest's own session (the lease
+ * is gone once a person holds it). The record is dropped only once the clear landed; otherwise every later state event
+ * tries again (debugger busy, a dialog that outlived the wait).
+ */
+export function createAgentEmulationKeeper(deps: {
+  readonly tabs: Pick<AutomationTabSource, "cdp" | "state" | "hasOpenDialog">;
+  readonly tabOf: (runtimeTabId: string) => EmulatedTab | undefined;
+}) {
+  /** Forget a guest's emulation without sending anything (closed, or replaced by a new guest). */
+  const drop = (tab: EmulatedTab): void => {
+    setAgentMedia(tab.webContentsId, null);
+    tab.emulation = null;
+    tab.emulationMustClear = false;
+  };
+  /** True when nothing is left to clear. */
+  const tryClear = async (runtimeTabId: string, tab: EmulatedTab): Promise<boolean> => {
+    const previous = tab.emulation;
+    if (!previous) {
+      tab.emulationMustClear = false;
+      return true;
+    }
+    if (!tab.emulationMustClear || tab.emulationClearing || tab.closed) return false;
+    tab.emulationClearing = true;
+    try {
+      const session = await deps.tabs.cdp(runtimeTabId);
+      if (session === null || typeof session === "string") return false;
+      const preview = deps.tabs.state(runtimeTabId)?.colorScheme ?? "system";
+      const ran = await clearTabEmulation({ session, previous, preview, webContentsId: tab.webContentsId, dialogOpen: () => deps.tabs.hasOpenDialog?.(runtimeTabId) === true });
+      if (ran !== "ok") return false;
+      if (tab.emulation === previous) drop(tab);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      tab.emulationClearing = false;
+    }
+  };
+  return {
+    drop,
+    /** After every state event of the tab: mark a real takeover, and (re)try a pending clear. */
+    afterState(runtimeTabId: string, tab: EmulatedTab): void {
+      if (tab.emulation && tab.controller === "human" && tab.incidentalHumanGesture !== true) tab.emulationMustClear = true;
+      if (tab.emulationMustClear) void tryClear(runtimeTabId, tab);
+    },
+    /** Marks the tab's emulation for clearing and tries now; false while it is still pending. */
+    requestClear(runtimeTabId: string): Promise<boolean> {
+      const tab = deps.tabOf(runtimeTabId);
+      if (!tab?.emulation) return Promise.resolve(true);
+      tab.emulationMustClear = true;
+      return tryClear(runtimeTabId, tab);
+    },
+  };
 }

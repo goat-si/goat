@@ -10,10 +10,9 @@ import { createDeliverySessions } from "./DeliverySession.ts";
 import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, observationSlots, type LogEntry, type LogKind, type ObservationLimits } from "./Observation.ts";
 import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
-import { clearTabEmulation, setAgentMedia } from "./AutomationEmulation.ts";
+import { createAgentEmulationKeeper, type AgentEmulationFields } from "./AutomationEmulation.ts";
 import { createInspectActions } from "./AutomationInspectActions.ts";
-import { createNetworkRecorder, type NetworkRecorder } from "./AutomationNetworkRecorder.ts";
-import type { TabEmulationState } from "../../screen/ScreenTabEmulate.ts";
+import { createNetworkRecorder } from "./AutomationNetworkRecorder.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
@@ -25,18 +24,11 @@ import { CONSOLE_KINDS, consoleText, cut, LOG_TIMESTAMP_THRESHOLD_MS, MAX_TRACKE
 
 export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
-interface AgentTab {
+interface AgentTab extends AgentEmulationFields {
   readonly threadKey: string;
   readonly tabId: string;
   logs?: LogCollector | undefined;
   logsStarting?: boolean;
-  /** HTTP/WebSocket record for tab.network/wsFrames/analyze, fed by the logs collector; reset with a new guest. */
-  network?: NetworkRecorder | undefined;
-  /** What tab.emulate set on this guest; cleared at the cell end (host) or when a person takes the tab. */
-  emulation?: TabEmulationState | null;
-  /** The emulation must be cleared; retried on every state event until the clear lands. */
-  emulationMustClear?: boolean;
-  emulationClearing?: boolean;
   /** The renderer created the desktop tab (any state seen). */
   seen: boolean;
   generation: number;
@@ -173,6 +165,7 @@ export function createAutomationPorts(deps: {
   const pendingLogs = new Map<string, LogCollector>();
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
+  const emulation = createAgentEmulationKeeper({ tabs: deps.tabs, tabOf: (id) => agentTabs.get(id) });
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
@@ -201,58 +194,17 @@ export function createAutomationPorts(deps: {
       ...(reset ? { reset } : {}),
     };
     for (const listener of [...listeners]) listener(event, tab.threadKey);
-    // A person took the tab (not an incidental click, which returns it): the agent's emulation must not stay on it.
-    if (tab.emulation && tab.controller === "human" && tab.incidentalHumanGesture !== true) tab.emulationMustClear = true;
-    if (tab.emulationMustClear) void tryClearAgentEmulation(runtimeTabId, tab);
+    emulation.afterState(runtimeTabId, tab);
 
   };
 
-  /** Forget a guest's emulation without sending anything (closed, or replaced by a new guest). */
-  const dropAgentEmulation = (tab: AgentTab) => {
-    if (tab.webContentsId !== null) setAgentMedia(tab.webContentsId, null);
-    tab.emulation = null;
-    tab.emulationMustClear = false;
-  };
-  /**
-   * Clear the agent's emulation through the guest's own session (the lease is gone once a person holds it). The
-   * record is dropped only once the clear landed; otherwise the next state event tries again (debugger busy, a dialog
-   * that outlived the wait). True when nothing is left to clear.
-   */
-  const tryClearAgentEmulation = async (runtimeTabId: string, tab: AgentTab): Promise<boolean> => {
-    const previous = tab.emulation;
-    if (!previous) {
-      tab.emulationMustClear = false;
-      return true;
-    }
-    if (!tab.emulationMustClear || tab.emulationClearing || tab.closed) return false;
-    tab.emulationClearing = true;
-    try {
-      const session = await deps.tabs.cdp(runtimeTabId);
-      if (session === null || typeof session === "string") return false;
-      const preview = deps.tabs.state(runtimeTabId)?.colorScheme ?? "system";
-      const ran = await clearTabEmulation({ session, previous, preview, webContentsId: tab.webContentsId, dialogOpen: () => deps.tabs.hasOpenDialog?.(runtimeTabId) === true });
-      if (ran !== "ok") return false;
-      if (tab.emulation === previous) dropAgentEmulation(tab);
-      return true;
-    } catch {
-      return false;
-    } finally {
-      tab.emulationClearing = false;
-    }
-  };
-  const requestAgentEmulationClear = (runtimeTabId: string): Promise<boolean> => {
-    const tab = agentTabs.get(runtimeTabId);
-    if (!tab?.emulation) return Promise.resolve(true);
-    tab.emulationMustClear = true;
-    return tryClearAgentEmulation(runtimeTabId, tab);
-  };
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null) => {
     if (tab.closed) return;
     tab.closed = true;
     const cleanupPopup = popupCleanups.get(runtimeTabId);
     if (cleanupPopup) { popupCleanups.delete(runtimeTabId); cleanupPopup(); }
     tab.remoteHumanTakeover = false;
-    dropAgentEmulation(tab);
+    emulation.drop(tab);
     clearLiveControlTab(runtimeTabId);
     fence.onTabClosed(runtimeTabId);
     collabGuards.clearTab(runtimeTabId);
@@ -320,7 +272,7 @@ export function createAutomationPorts(deps: {
         tab.logs?.stop();
         tab.logs = undefined;
         tab.network = undefined;
-        dropAgentEmulation(tab);
+        emulation.drop(tab);
         pendingLogs.delete(runtimeTabId);
       } else reset = "opened";
       tab.webContentsId = state.webContentsId;
@@ -836,7 +788,7 @@ export function createAutomationPorts(deps: {
       },
       ...actions,
       ...createInspectActions({
-        threadKey, tabs: deps.tabs, sessions, fence, effect, live, requestEmulationClear: requestAgentEmulationClear,
+        threadKey, tabs: deps.tabs, sessions, fence, effect, live, requestEmulationClear: emulation.requestClear,
         startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); },
         consoleErrorsOf: (id) => agentTabs.get(id)?.logs?.entries.filter((e) => e.kind === "console.error" || e.kind === "exception").length ?? 0,
       }),
