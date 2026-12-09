@@ -25,6 +25,10 @@ Baseline `origin/goat2` `e3cb83e359` (2026-12-09).
 
 - Reuse the engine-api check (`path_env::runnable`, now `pub(crate)`) instead of a third copy;
   Windows keeps `is_file`, as before.
+- Review (codex gpt-6.1-terra xhigh, A+C gate, one round on `83dedd61492`): PASS, no P0/P1. P3 fixed
+  forward: `access` checks the real ids while exec checks the effective ones, so `runnable` now
+  calls `faccessat(AT_FDCWD, path, X_OK, AT_EACCESS)`; this also moves `path_env::resolve_program`
+  to the effective ids. The reviewer found no GOAT 1 guard this slice lacks.
 - The renamed-copy residual stays accepted: telling a copied Node binary apart needs running it.
 
 ## Active Branches/SHAs
@@ -39,7 +43,7 @@ Baseline `origin/goat2` `e3cb83e359` (2026-12-09).
   -> `an_earlier_entry_this_user_cannot_run_does_not_hide_a_renamed_node` FAILED
   (`runs_as_node` false).
 - After the fix: `cargo test -p goat2-engine-api` -> 85 lib tests and all integration tests pass.
-- The new test skips itself as root (`access(X_OK)` passes root on any execute bit).
+- The new test skips itself as root (an X_OK check passes root on any execute bit).
 
 NOT RUN: macOS and Windows runs of the test (the change is Unix-only; Windows code is unchanged).
 
@@ -47,3 +51,5 @@ NOT RUN: macOS and Windows runs of the test (the change is Unix-only; Windows co
 
 - Renamed copy of the Node binary: not identified by path (accepted residual, NODE_OPTIONS still
   stripped).
+- `crates/goat2-engine-acp/src/process.rs` `executable` keeps its own `access(X_OK)` copy (real
+  ids); it only differs for a set-ID host, which GOAT does not ship. Next: call the engine-api check.

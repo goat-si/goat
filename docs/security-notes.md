@@ -27,7 +27,7 @@ Dev app for such a build alone; a child's or a provider instance's environment c
   in its argv stay; it still gets an inspector-free `NODE_OPTIONS`. In a recognised Node child, a
   post-script argument that reads exactly like an inspector flag, or is exactly `inspect`, is removed
   too; no Node child the host starts passes one.
-  The PATH search takes the first file this user may execute (`access(X_OK)`, as execvp decides; the
+  The PATH search takes the first file this user may execute (`X_OK` with the effective ids, as exec decides; the
   check `path_env::resolve_program` uses), so an earlier entry that only another user may run no
   longer hides a differently named Node symlink behind it (G-INSPECT, closed 2026-12-09).
 - **Tests:** `crates/goat2-engine-sdk/tests/no_inspector.rs` and `crates/goat2-engine-acp/tests/no_inspector.rs`

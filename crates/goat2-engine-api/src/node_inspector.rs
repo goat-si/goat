@@ -106,8 +106,8 @@ pub fn runs_as_node(
         .any(is_node_name)
 }
 
-/// What exec's PATH search accepts: a regular file this process may execute, by access(X_OK) with
-/// its own ids as execvp decides (a file on Windows). An earlier match this user cannot run is
+/// What exec's PATH search accepts: a regular file this process may execute, by X_OK with
+/// its effective ids as exec decides (a file on Windows). An earlier match this user cannot run is
 /// skipped even when another user's execute bit is set, so the one that would really run is found.
 /// Same check as [crate::path_env::resolve_program].
 fn executable(path: &std::path::Path) -> bool {
@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn an_earlier_entry_this_user_cannot_run_does_not_hide_a_renamed_node() {
         use std::os::unix::fs::PermissionsExt;
-        // access(X_OK) succeeds for root on any execute bit, so the case cannot be built as root.
+        // An X_OK check succeeds for root on any execute bit, so the case cannot be built as root.
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } == 0 {
             return;
