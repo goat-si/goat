@@ -633,7 +633,7 @@ use models::{
     preferred_default,
 };
 pub use models::{format_model_name, model_from_codex};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use version::cli_version;
 pub use version::version_from_cli_output;
 use version::{could_not_start, failed, failure_after_version};
