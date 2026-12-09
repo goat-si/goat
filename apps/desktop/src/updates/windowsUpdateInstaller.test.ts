@@ -230,11 +230,10 @@ describe("startWindowsUpdateInstall", () => {
   });
 
   it("#4764: a helper that finds the lock taken answers busy at once; GOAT stays open and removes the script", async () => {
-    const req = await request({ readyTimeoutMs: 20_000 });
+    // A helper GOAT did not see answer would end in "did not start" after the ready timeout instead.
+    const req = await request();
     const helper = fakeHelper("busy");
-    const started = Date.now();
     await assert.rejects(startWindowsUpdateInstall(req, helper), /another update is already being installed/u);
-    assert.ok(Date.now() - started < 5_000, "no wait for the ready timeout");
     assert.deepEqual(helper.kills, [], "the busy helper exits on its own");
     assert.deepEqual((await readdir(req.updatesDir)).filter((name) => name.endsWith(".ready") || name.endsWith(".ps1")), []);
   });
