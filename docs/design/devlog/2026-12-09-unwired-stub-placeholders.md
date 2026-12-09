@@ -96,3 +96,8 @@ menu, fork palette; a disconnected client keeps its not-connected reason). P2: a
 whose span lies inside one occurrence of the sentence in the text the detector reads (masked Rust, or the one TS
 string), so a comment or an earlier stub on the line never borrows it; the stale check uses the same test. P3: the
 right panel's unavailable reasons end in an exhaustive check.
+
+C-Gate round 2 (final): one P1, folded: the command-palette thread menu (`useThreadActionMenu.ts`) still collapsed the
+flags to `false`; it now passes them as the host said them, and while away from the host every operate item says
+"Not connected to GOAT host." instead of a reason chosen from flags it can no longer vouch for. Red test committed
+before the fix (it failed on the wait sentence; the disconnected assertion runs after it).
