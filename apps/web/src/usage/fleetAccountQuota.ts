@@ -277,11 +277,20 @@ function likelySameAccountSignature(bucket: AccountBucket): string | null {
   const { winner } = bucket;
   const { attribution } = winner.identity;
   if (attribution !== "unattributed" && attribution !== "local") return null;
-  // A fleet usage reading names no route or plan, so it is never evidence that two readings share an account.
-  if (winner.source.entriesFrom === "fleetUsage") return null;
-  const auth = winner.entry.probe.auth;
-  const route = trimmedNonEmpty(auth.endpoint) !== null ? "custom" : "native";
-  const plan = trimmedNonEmpty(auth.label)?.toLowerCase() ?? "";
+  // A fleet usage reading carries the route and plan the host read from the probe (Track C-2); one from an older host
+  // names no route, so it is never evidence that two readings share an account.
+  let route: string;
+  let plan: string;
+  if (winner.source.entriesFrom === "fleetUsage") {
+    const usage = winner.entry.usage;
+    if (usage?.route === undefined) return null;
+    route = usage.route;
+    plan = usage.plan?.toLowerCase() ?? "";
+  } else {
+    const auth = winner.entry.probe.auth;
+    route = trimmedNonEmpty(auth.endpoint) !== null ? "custom" : "native";
+    plan = trimmedNonEmpty(auth.label)?.toLowerCase() ?? "";
+  }
   const windows: string[] = [];
   let rollingResets = 0;
   for (const item of winner.section.windows) {

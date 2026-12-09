@@ -24,6 +24,8 @@ fn provider(instance: &str, used: f64, checked_at: &str) -> FleetProviderUsage {
             status_detail: None,
             account_key: None,
             account_label: None,
+            route: None,
+            plan: None,
         },
     }
 }

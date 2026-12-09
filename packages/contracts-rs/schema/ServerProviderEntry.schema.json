@@ -1018,6 +1018,21 @@
       ],
       "type": "object"
     },
+    "ProviderUsageRoute": {
+      "description": "[ProviderWireUsage::route].",
+      "oneOf": [
+        {
+          "const": "native",
+          "description": "The provider's own login on this machine.",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "A custom endpoint (`auth.endpoint`): the limits are its upstream account's.",
+          "type": "string"
+        }
+      ]
+    },
     "ProviderUsageStatus": {
       "anyOf": [
         {
@@ -1116,8 +1131,25 @@
         "checkedAt": {
           "type": "string"
         },
+        "plan": {
+          "description": "The plan the provider names for this login (`ChatGPT Pro`), as Settings > Providers shows\nit ([is_usage_plan]: never an email). Absent when the provider names none, from older hosts,\nor when the value is not of that shape.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
         "providerInstanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderUsageRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the instance reached its provider when these limits were read (Track C-2): its own\nlogin, or a custom endpoint whose limits belong to an upstream account the host cannot name\n(Codex through OpenCodex). With [Self::plan] and the window resets, a UI may say two\nreadings without an account key are likely one account; it never merges them on this alone.\nAbsent from older hosts; a value this build cannot read reads as absent."
         },
         "status": {
           "$ref": "#/$defs/ProviderUsageStatus",

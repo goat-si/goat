@@ -363,6 +363,47 @@ pub struct ProviderWireUsage {
     #[ts(optional)]
     #[schemars(with = "String", length(min = 1, max = 96))]
     pub account_label: Option<String>,
+    /// How the instance reached its provider when these limits were read (Track C-2): its own
+    /// login, or a custom endpoint whose limits belong to an upstream account the host cannot name
+    /// (Codex through OpenCodex). With [Self::plan] and the window resets, a UI may say two
+    /// readings without an account key are likely one account; it never merges them on this alone.
+    /// Absent from older hosts; a value this build cannot read reads as absent.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_route")]
+    #[ts(optional)]
+    pub route: Option<ProviderUsageRoute>,
+    /// The plan the provider names for this login (`ChatGPT Pro`), as Settings > Providers shows
+    /// it ([is_usage_plan]: never an email). Absent when the provider names none, from older hosts,
+    /// or when the value is not of that shape.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_plan")]
+    #[ts(optional)]
+    #[schemars(with = "String", length(min = 1, max = 64))]
+    pub plan: Option<String>,
+}
+
+/// [ProviderWireUsage::route].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderUsageRoute {
+    /// The provider's own login on this machine.
+    Native,
+    /// A custom endpoint (`auth.endpoint`): the limits are its upstream account's.
+    Custom,
+}
+
+/// Longest [ProviderWireUsage::plan], in characters.
+pub const MAX_USAGE_PLAN_CHARS: usize = 64;
+
+/// A plan name safe to carry on a reading: 1..=[MAX_USAGE_PLAN_CHARS] characters, no leading or
+/// trailing whitespace, no control or hidden format characters, and no `@` (an email is an
+/// account identifier, which only [ProviderWireUsage::account_label] carries, masked).
+pub fn is_usage_plan(plan: &str) -> bool {
+    let count = plan.chars().count();
+    count >= 1
+        && count <= MAX_USAGE_PLAN_CHARS
+        && plan.trim() == plan
+        && !plan
+            .chars()
+            .any(|c| c == '@' || c.is_control() || is_hidden_format_char(c))
 }
 
 impl From<ProviderUsageSnapshot> for ProviderWireUsage {
@@ -375,6 +416,8 @@ impl From<ProviderUsageSnapshot> for ProviderWireUsage {
             status_detail: sanitize_usage_status_detail(value.status_detail),
             account_key: None,
             account_label: None,
+            route: None,
+            plan: None,
         }
     }
 }
@@ -517,6 +560,20 @@ fn read_account_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Str
 
 fn read_account_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(read_lenient(d)?.filter(|label| is_usage_account_label(label)))
+}
+
+fn read_route<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ProviderUsageRoute>, D::Error> {
+    Ok(match read_lenient(d)?.as_deref() {
+        Some("native") => Some(ProviderUsageRoute::Native),
+        Some("custom") => Some(ProviderUsageRoute::Custom),
+        _ => None,
+    })
+}
+
+fn read_plan<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(read_lenient(d)?.filter(|plan| is_usage_plan(plan)))
 }
 
 mod non_neg_f64 {
