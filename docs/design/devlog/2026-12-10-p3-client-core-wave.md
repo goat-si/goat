@@ -12,7 +12,7 @@ Shrink the web host client (`host-client-lines`, 156 after #4954 and #4968) by m
 ## Decisions
 - New `packages/goat2-client/src/sendTrace.ts`: `SendTraceEvent`, `SendTraceInput`, `sanitizeSendTraceEvent` and `createSendTraceLog` (digest and clocks injected, capacity 200), exported via `exports/connection.ts`. Web `sendTrace.ts` keeps its five exports and binds SHA-256, `Date.now` and `performance.now`.
 - `remoteThreadContextMachineNames` joins `hasRemoteThreadContextRecord` in `composerContext.ts`, exported via `exports/settings.ts`; the web refusal keeps its signature and copy.
-- The facade keeps only `HostClient`, `localStorageCache`, `newId` and the 13 types that `apps/web/src/v1/` still imports through it (that tree is untouched). The other dropped names are imported from `@goat2/client` at their 19 Web call sites; the cache file drops its unused constant re-exports.
+- The facade keeps only `HostClient`, `localStorageCache`, `newId` and the 13 types that `apps/web/src/v1/` still imports through it (that tree is untouched). Names with Web importers outside `v1/` are now imported from `@goat2/client` at those 19 files; names with no importer are dropped, as are the cache file's unused constant re-exports.
 - `scripts/ratchets.json` stays untouched; `host-client-lines` reports LOWERABLE until the ratchet owner lowers it.
 - A-Gate and C-Gate: codex gpt-6.1-terra at xhigh.
 
@@ -23,7 +23,7 @@ Shrink the web host client (`host-client-lines`, 156 after #4954 and #4968) by m
 
 ## Verification Proofs
 - `host-client-lines`: 91 / 156 (client.ts 21, client/cache.ts 21, client/hostClient.ts 12, client/platform.ts 37).
-- `pnpm --filter @goat2/client test` (Node 26.12.1): 87 files passed. `pnpm -r typecheck`: exit 0.
+- `pnpm --filter @goat2/client test` (Node 26.12.1): 86 files, 712 tests passed. `pnpm -r typecheck`: exit 0.
 - `apps/web` Vitest over `src/host`, `src/notifications`, `src/inbox`, `src/agents`, `src/desktop` and the provider port tests: all passed.
 - `pnpm check:ratchets`: pass, impure imports 0/0, React Compiler bailouts 0/0. `pnpm check:i18n`: 0 problems. `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 - NOT RUN: full CI suite (manual batch only); packaged app run (no visual or runtime change).

@@ -93,11 +93,12 @@ export interface SendTraceLog {
 export interface SendTraceLogOptions {
   readonly digest: (id: string) => string;
   readonly clock: SendTraceClock;
-  /** Events kept; the oldest is dropped past it (default SEND_TRACE_CAPACITY). */
+  /** Events kept, a positive integer; the oldest is dropped past it (default SEND_TRACE_CAPACITY). */
   readonly capacity?: number;
 }
 
 export function createSendTraceLog({ digest, clock, capacity = SEND_TRACE_CAPACITY }: SendTraceLogOptions): SendTraceLog {
+  if (!Number.isSafeInteger(capacity) || capacity < 1) throw new RangeError(`send trace capacity must be a positive integer, got ${capacity}`);
   const events: SendTraceEvent[] = [];
   const append = (event: SendTraceEvent): void => {
     events.push(event);

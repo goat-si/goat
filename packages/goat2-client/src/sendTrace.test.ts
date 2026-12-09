@@ -23,7 +23,13 @@ describe("sanitizeSendTraceEvent", () => {
       connectionOpen: true,
       machinesReplayingCount: -1,
       machinesReplayingDigests: [hex(1), "not-a-digest", ...Array.from({ length: 120 }, (_, i) => hex(i + 2))],
-    }, digest, clock)).toMatchObject({ connectionOpen: true, cardsCaughtUp: false, machinesReplayingCount: 0, machinesReplayingDigests: expect.any(Array) });
+    }, digest, clock)).toMatchObject({ connectionOpen: true, cardsCaughtUp: false, machinesReplayingCount: 0 });
+    // The first 100 entries are kept, then the non-digests among them dropped: hex(1), then hex(2) to hex(99).
+    expect(sanitizeSendTraceEvent({
+      clientRequestId: "r1",
+      stage: "flush_gate",
+      machinesReplayingDigests: [hex(1), "not-a-digest", ...Array.from({ length: 120 }, (_, i) => hex(i + 2))],
+    }, digest, clock)?.machinesReplayingDigests).toEqual(Array.from({ length: 99 }, (_, i) => hex(i + 1)));
     const flush = sanitizeSendTraceEvent({ clientRequestId: "r1", stage: "flush_gate", machinesReplayingCount: 3, machinesReplayingDigests: [hex(1), "x"] }, digest, clock);
     expect(flush?.machinesReplayingCount).toBe(3);
     expect(flush?.machinesReplayingDigests).toEqual([hex(1)]);
@@ -53,6 +59,13 @@ describe("createSendTraceLog", () => {
     }
     expect(log.read().map((event) => [event.requestDigest, event.monotonicMs])).toEqual([["d:b", 1], ["d:c", 2], ["d:d", 3]]);
     expect(SEND_TRACE_CAPACITY).toBe(200);
+  });
+
+  it("refuses a capacity that would not bound the ring", () => {
+    const clock = fakeClock();
+    for (const capacity of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => createSendTraceLog({ digest, clock, capacity })).toThrow(RangeError);
+    }
   });
 
   it("records card resets with a hashed machine and hands out copies", () => {
