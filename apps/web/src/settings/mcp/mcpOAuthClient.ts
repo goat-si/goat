@@ -8,7 +8,13 @@ import type {
   McpOAuthLoginResponse,
   McpOAuthStatusResponse,
 } from "@goat2/contracts-rs";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../../fleet/fleetControlClient.ts";
+import { hostAuthToken, hostHttpBase } from "../../host/hostHttpBase.ts";
+
+/** Host HTTP origin and UI bearer token. */
+export interface McpOAuthHostConfig {
+  readonly baseUrl: string;
+  readonly token: string;
+}
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -31,7 +37,7 @@ export interface McpOAuthStore {
 }
 
 export interface McpOAuthStoreDeps {
-  readonly config: () => FleetHostHttpConfig | null;
+  readonly config: () => McpOAuthHostConfig | null;
   readonly fetch: FetchLike;
   readonly openUrl: (url: string) => void;
   readonly pollMs?: number;
@@ -231,7 +237,10 @@ function openInBrowser(url: string): void {
 /** The page-wide store, talking to this window's host. */
 export function sharedMcpOAuthStore(openUrl: (url: string) => void = openInBrowser): McpOAuthStore {
   shared ??= createMcpOAuthStore({
-    config: () => resolveHostHttpConfig(),
+    config: () => {
+      const baseUrl = hostHttpBase();
+      return baseUrl === null ? null : { baseUrl, token: hostAuthToken() ?? "" };
+    },
     fetch: (input, init) => globalThis.fetch(input, init),
     openUrl: (url) => openUrl(url),
   });

@@ -110,3 +110,15 @@ hosts is a follow-up (it needs no secret and could ride the existing remote sett
   `cargo test -p goat2-contracts --test generated` blessed and re-checked.
 - `pnpm -C apps/web typecheck` exit 0; `vitest run src/settings/mcp/mcpOAuthClient.test.ts src/i18n/catalogLayout.test.ts`: 17 passed.
 - `python3 scripts/v1-lift.py --check`: 0 problems; `scripts/check-layers.py`: 0 violations; `node scripts/check-discipline.ts`: 0 findings.
+
+## Live sign-in (observed 2026-12-09 on this branch)
+A scratch host (`target/debug/goat2-host serve`, data dir under `~/.cache/goat2/scratch/w45`, fake engine), a
+loopback fake OAuth authorization server + MCP server, and the Vite dev web app: Settings > Skills & MCP shows the
+Sign-in row as signed out, Sign in opens the authorization page in a new tab, Allow redirects to
+`/api/mcp/oauth/callback` which answers "Signed in", and the row turns to "Signed in with 127.0.0.1:47811" without a
+reload; `GET /api/mcp/oauth/status` then reports `connected`, a dynamic client and the `issues:read` scope. The same
+run with the fake server down shows the `discovery` error code. Every process started for it was stopped afterwards.
+
+NOT RUN: a live engine turn through the gateway (Codex/Claude/ACP binaries are not on this VM); the gateway, scope and
+injection paths are covered by the goat2-host-mcp and goat2-engine-acp tests above.
+NOT RUN: macOS and Windows builds and the full CI suite (owner dispatches `scripts/ci-full.sh` per batch).
