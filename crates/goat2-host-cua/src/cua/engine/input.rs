@@ -710,10 +710,7 @@ impl CuaAppEngine {
                             if self
                                 .dispatch_embedded_daemon_signals_for_driver(driver, &env.envelope)
                             {
-                                return Err(fail(
-                                    "stopped_by_person",
-                                    "Stopped computer use (Esc).",
-                                ));
+                                return Err(fail("stopped_by_person", "Stopped computer use."));
                             }
                             env.envelope
                         }

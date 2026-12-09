@@ -12,43 +12,50 @@ vi.mock("../../../components/ui/toast.tsx", () => ({ toastManager: { add: s.toas
 const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
 const session = { threadId: "t", hostId: "local", deviceId: "phone", platform: "ios" };
 const device = { hostId: "local", id: "phone", platform: "ios", physical: true, allowControl: true, paused: false };
-const escape = async () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+const bareEscape = async () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+const panicChord = async () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true })); });
 afterEach(() => { act(() => root.render(null)); s.desktop = false; s.devices = []; s.sessions = []; vi.resetAllMocks(); });
-it("pauses a controlled physical iOS session on Escape", async () => {
+it("ignores bare Escape and pauses a controlled physical iOS session on panic chord", async () => {
   s.sessions = [session]; s.devices = [device]; s.pause.mockResolvedValue({ ok: true });
-  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await escape();
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
+  await bareEscape();
+  expect(s.pause).not.toHaveBeenCalled();
+  await panicChord();
   expect(s.pause).toHaveBeenCalledWith({ udid: "phone" }, expect.anything());
 });
 it("arms while device summaries are loading", async () => {
   s.sessions = [session]; s.list.mockResolvedValue([{ udid: "phone", allowControl: true, paused: false }]); s.pause.mockResolvedValue({ ok: true });
-  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await escape();
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await panicChord();
   expect(s.pause).toHaveBeenCalledWith({ udid: "phone" }, expect.anything());
 });
 it("does not pause a device whose control permission is off", async () => {
   s.sessions = [session]; s.devices = [{ ...device, allowControl: false }];
-  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await escape();
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await panicChord();
   expect(s.pause).not.toHaveBeenCalled();
 });
 it.each(["reject", "failure"])("reports physical pause %s", async (mode) => {
   s.sessions = [session]; s.devices = [device];
   if (mode === "reject") s.pause.mockRejectedValue(new Error("failed")); else s.pause.mockResolvedValue({ ok: false });
-  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await escape();
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await panicChord();
   expect(s.toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
 });
 it.each(["reject", "failure"])("reports desktop stop %s", async (mode) => {
   s.desktop = true;
   if (mode === "reject") s.stop.mockRejectedValue(new Error("failed")); else s.stop.mockResolvedValue({ ok: false });
-  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await escape();
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
+  await bareEscape();
+  expect(s.stop).not.toHaveBeenCalled();
+  await panicChord();
   expect(s.toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
 });
 
 it("never pauses a simulator when summaries have not loaded", async () => {
   s.sessions = [session]; s.list.mockResolvedValue([]);
-  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await escape();
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />)); await panicChord();
   expect(s.pause).not.toHaveBeenCalled();
 });
 
-it("pauses active iOS simulator, Android emulator, and physical Android sessions on Escape", async () => {
+it("pauses active iOS simulator, Android emulator, and physical Android sessions on panic chord", async () => {
   const simSession = { threadId: "t1", hostId: "local", deviceId: "SIM-IOS-1", platform: "ios" };
   const emuSession = { threadId: "t2", hostId: "local", deviceId: "emulator-5554", platform: "android" };
   const androidPhysSession = { threadId: "t3", hostId: "local", deviceId: "R5CT1234", platform: "android" };
@@ -62,7 +69,9 @@ it("pauses active iOS simulator, Android emulator, and physical Android sessions
   ];
   s.devicePause.mockResolvedValue({ ok: true });
   await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
-  await escape();
+  await bareEscape();
+  expect(s.devicePause).not.toHaveBeenCalled();
+  await panicChord();
   expect(s.pause).not.toHaveBeenCalled();
   expect(s.devicePause).toHaveBeenCalledTimes(3);
   expect(s.devicePause).toHaveBeenCalledWith({ deviceId: "SIM-IOS-1", hostId: "local" }, expect.anything());
@@ -75,6 +84,6 @@ it.each(["reject", "failure"])("reports generic device pause %s", async (mode) =
   s.devices = [{ hostId: "local", id: "SIM-IOS-1", platform: "ios", physical: false, paused: false }];
   if (mode === "reject") s.devicePause.mockRejectedValue(new Error("failed")); else s.devicePause.mockResolvedValue({ ok: false });
   await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
-  await escape();
+  await panicChord();
   expect(s.toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
 });

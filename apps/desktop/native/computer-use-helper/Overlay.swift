@@ -410,9 +410,7 @@ final class AgentOverlay {
     let app =
       plan.pid.flatMap { NSRunningApplication(processIdentifier: pid_t($0))?.localizedName }
       ?? "an app"
-    let stopHint =
-      escapeAvailable && plan.escEnabled
-      ? "press Esc to stop" : "use Stop in GOAT"
+    let stopHint = "use Stop in GOAT"
     if !plan.showBorder {
       view.statusText = ""
     } else if let customStatus = plan.customStatus {
@@ -690,7 +688,7 @@ final class OverlayChannel: SessionOverlay {
     }, isActive: { [weak self] in
       self.map { !$0.isEnded } ?? false
     }, isDriverPid: isDriverPid, onEscape: { [weak self] in
-      self?.write { "{\"personStop\":\"person_esc\"}\n" }
+      self?.write { "{\"personStop\":\"person_panic_chord\"}\n" }
     }, onEscapeAvailability: { [weak self] live in
       self?.reportEscapeTap()
       DispatchQueue.main.async { [weak self] in self?.overlay.escapeAvailable = live }

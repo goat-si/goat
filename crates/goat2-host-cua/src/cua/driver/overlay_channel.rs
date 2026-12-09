@@ -66,12 +66,17 @@ impl Drop for EscapeTapGoneOnClose {
     }
 }
 
-/// The live tap state in an overlay channel frame: `{"escapeTap": true}` once the helper's
-/// listen-only tap that tells a person's physical Esc from the driver's is running, `false`
-/// when it could not be made or was lost.
+/// The live tap state in an overlay channel frame: `{"escapeTap": true, "panicChord": true}` once
+/// a chord-aware helper's listen-only panic-chord tap (`Cmd/Ctrl+Shift+Esc`) is running, or
+/// `false` when it could not be made, was lost, or comes from a legacy bare-Escape helper without
+/// `"panicChord": true`.
 #[cfg(unix)]
 pub(super) fn parse_escape_tap_frame(msg: &Value) -> Option<bool> {
-    msg.get("escapeTap").and_then(Value::as_bool)
+    let live = msg.get("escapeTap").and_then(Value::as_bool)?;
+    if !live {
+        return Some(false);
+    }
+    Some(msg.get("panicChord").and_then(Value::as_bool) == Some(true))
 }
 
 #[cfg(unix)]
@@ -110,10 +115,18 @@ pub(super) fn attach_overlay_tokio_stream(
             let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if msg.get("personStop").is_some_and(|v| !v.is_null())
-                && let Some(cb) = on_emergency_stop.as_ref()
+            if let Some(person_stop) = msg
+                .get("personStop")
+                .filter(|v| !v.is_null() && v.as_bool() != Some(false))
             {
-                cb(crate::cua::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
+                if person_stop.as_str() == Some("person_esc") {
+                    tracing::debug!(
+                        target: "goat2_host::cua::driver",
+                        "ignoring legacy bare-Escape personStop from helper"
+                    );
+                } else if let Some(cb) = on_emergency_stop.as_ref() {
+                    cb(crate::cua::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
+                }
             }
             if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
                 let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(false);

@@ -204,7 +204,7 @@
   "desktop.startHost": "Start Host",
   "desktop.toggleDevTools": "Toggle Developer Tools",
   "desktop.trayBots": "Bots",
-  "desktop.trayEscapeUnavailableWayland": "Esc stop unavailable on Wayland — use tray Stop",
+  "desktop.trayEscapeUnavailableWayland": "Global stop shortcut unavailable on Wayland — use tray Stop",
   "desktop.trayMainBot": "Main bot",
   "desktop.trayMore": "More",
   "desktop.trayNeedsYouOne": "Needs you {count}",

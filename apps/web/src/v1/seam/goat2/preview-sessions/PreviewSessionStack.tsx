@@ -334,7 +334,7 @@ const FROSTED_BASE =
 const FROSTED_CIRCLE = `${FROSTED_BASE} size-6`;
 const FROSTED_PILL = `${FROSTED_BASE} h-6 gap-1 px-2 text-xs leading-none`;
 
-export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
+export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
   const t = useWebT();
   const machineName = useLocalMachineName();
   const explicitTakeovers = useExplicitTakeoverTabs();
@@ -387,20 +387,17 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
   const storedPinned = usePreviewSessionStack((state) => (threadId ? state.pinned[threadId] ?? EMPTY_PINNED : EMPTY_PINNED));
   const toggleStoredPin = usePreviewSessionStack((state) => state.togglePin);
   const syncStoredPinned = usePreviewSessionStack((state) => state.syncPinned);
-  const hasActiveDesktop = !stopped && (desktopActive ?? cards.some((item) => item.kind === "desktop" && item.status !== "stopped"));
   useEffect(() => {
     if (!expanded || dockedHidden) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (!hasActiveDesktop) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
+      event.preventDefault();
+      event.stopPropagation();
       setExpanded(null);
     };
     window.addEventListener("keydown", onEscape, true);
     return () => window.removeEventListener("keydown", onEscape, true);
-  }, [dockedHidden, expanded, hasActiveDesktop, threadId, setStoredExpanded]);
+  }, [dockedHidden, expanded, threadId, setStoredExpanded]);
   useEffect(() => {
     if (threadId) {
       syncStoredPinned(threadId, cards);
@@ -614,27 +611,11 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
             aria-label={`${target}: ${t(`previewSessions.${status}`)}`}
             onKeyDown={(event) => {
               if (event.key !== "Escape" || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              // Bare Escape collapses an expanded preview card without stopping automation.
               if (large) {
-                if (!hasActiveDesktop) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }
+                event.preventDefault();
+                event.stopPropagation();
                 setExpanded(null);
-                return;
-              }
-              // A remote desktop card stops its own machine on Escape, also while this host's desktop is active: the
-              // global Esc (capture phase) has already stopped this host's desktop then, never the other machine's.
-              if (card.kind === "desktop" && card.machine && status !== "stopped" && status !== "paused") {
-                event.preventDefault();
-                event.stopPropagation();
-                onStop(card);
-                return;
-              }
-              // Host-wide desktop emergency stop always takes priority over per-card browser/device Escape.
-              if ((card.kind === "browser" || card.kind === "device") && status !== "stopped" && status !== "paused" && !hasActiveDesktop) {
-                event.preventDefault();
-                event.stopPropagation();
-                onStop(card);
               }
             }}
             className={`group/card pointer-events-auto shrink-0 overflow-hidden rounded-xl border bg-popover/95 p-0 text-popover-foreground shadow-md backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none ${isAutoDismissing ? "opacity-60" : ""}`}

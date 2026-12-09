@@ -204,7 +204,7 @@
   "desktop.startHost": "Iniciar host",
   "desktop.toggleDevTools": "Alternar herramientas de desarrollo",
   "desktop.trayBots": "Bots",
-  "desktop.trayEscapeUnavailableWayland": "La detención con Esc no está disponible en Wayland: usa Detener en la bandeja",
+  "desktop.trayEscapeUnavailableWayland": "El atajo global de detención no está disponible en Wayland: usa Detener en la bandeja",
   "desktop.trayMainBot": "Bot principal",
   "desktop.trayMore": "Más",
   "desktop.trayNeedsYouOne": "Te necesitan {count}",

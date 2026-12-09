@@ -27,7 +27,7 @@ export type ComputerUseHistoryEntry =
 export const CUA_HISTORY_ATTACHMENT_PREFIX = "cua-history:";
 
 const ESC_STOP_REASON_PATTERN =
-  /stopped\s+computer\s+use\s*\(esc\)|computer\s+use\s+emergency\s+stop|esc\s+emergency\s+stop/i;
+  /stopped\s+computer\s+use(?:\s*\(esc\))?|computer\s+use\s+emergency\s+stop|esc\s+emergency\s+stop/i;
 const ALLOW_TARGET_PATTERN =
   /^allow\s+.+?\s+to\s+(?:use|bring)\s+(.+?)(?:\s+on\s+your\s+computer|\s+in\s+your\s+browser|\s+to\s+the\s+front)?\??$/i;
 const HUMAN_PAUSED_PATTERN = /paused,\s*you\s+used\s+the\s+screen/i;
@@ -63,8 +63,8 @@ export function isComputerUseHistoryAttachmentId(attachmentId: string): boolean 
 export function cuaHistoryEntryTitle(entry: ComputerUseHistoryEntry): string {
   if (entry.kind === "esc_stop") {
     return entry.targetSummary && entry.targetSummary.trim().length > 0
-      ? `Stopped computer use (Esc) · ${entry.targetSummary.trim()}`
-      : "Stopped computer use (Esc)";
+      ? `Stopped computer use · ${entry.targetSummary.trim()}`
+      : "Stopped computer use";
   }
   switch (entry.decision) {
     case "allowed_once":
