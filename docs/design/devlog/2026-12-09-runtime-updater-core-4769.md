@@ -16,7 +16,7 @@ untouched; the only edits there are named below.
    rule (`runtime_install::absolute_field`, renamed `is_absolute_record_path`, made pub) and use it.
    Test: Windows drive and UNC paths survive `record_from` and `render_record` -> `parse_record`.
 2. **One package manager per prefix (P1).** Applies run up to 4 at once and `running_updates` keys by
-   (target, row), so two npm CLIs in one prefix run `npm install -g` together. New module
+   (target, row), so two npm CLIs in one prefix run two global npm installs together. New module
    `fleet_updater/live_backend_guard.rs`: a process-wide map of async mutexes keyed by
    (machine, package root) for `NpmGlobal`, `NpmMigrate`, `WindowsNpm` (prefix, Windows-normalized)
    and `BunGlobal` (root). The apply waits for it (bounded by the apply budget, item 5), and the owned
