@@ -34,3 +34,25 @@ Base `19bec1be90f` (origin/goat2). Branch `goat/00f33dbd`.
   `FreshSessionRemote`; P2 detector holes (variant import folding, `REASON`) fixed and pinned in
   `scripts/lib/ratchets.test.ts` (red first).
 
+- C-Gate (xai/grok-4.7 xhigh) on `0a1f13ae84d`: PASS, no P0/P1; all 33 sites byte-identical with unchanged envelopes.
+  Fix forward (P2): the detector does not see `Self::Variant` uses inside the home, `use Unshipped as U` aliases,
+  `Unshipped::*` globs, a variant bound to a local, or a helper that wraps one refusal for several callers; none of
+  these shapes exists today. (P3) only `StopCascade`'s text is pinned by a Rust unit test in `unshipped.rs`; the
+  other texts are pinned by the existing per-path tests that assert them.
+
+## Verification (on `0a1f13ae84d`, this machine, Linux)
+
+- `cargo fmt --all --check` and `cargo check --workspace --all-targets --locked`: exit 0.
+- `cargo clippy --no-deps -p goat2-host-ports -p goat2-host-mcp -p goat2-host-ws -p goat2-host-core --all-targets -- -D warnings`:
+  exit 0. Without `--no-deps` clippy stops on an existing `type_complexity` in goat2-fleet `naming.rs:385`
+  (untouched, also on origin/goat2).
+- `cargo test -p goat2-host-ports -p goat2-host-mcp -p goat2-host-ws` and `cargo test -p goat2-host-core`
+  (`RUST_TEST_THREADS=4`): exit 0, no failures.
+- `node --test scripts/lib/ratchets.test.ts`: 19/19 (new Unshipped case red first, twice).
+- `pnpm check:ratchets`: exit 0, `unwired-stub-placeholders 38 / 38`, `host-core-src-lines 159011 / 159252`.
+- `pnpm -r typecheck`: exit 0. `python3 scripts/v1-lift.py --check`: 0 problems.
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+
+NOT RUN: full CI suite (`scripts/ci-full.sh`), macOS/Windows builds.
+
+
