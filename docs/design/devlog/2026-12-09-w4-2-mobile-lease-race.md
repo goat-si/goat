@@ -111,4 +111,9 @@ Round 1 on `e7f08a838b`: CHANGES.
 - Confirmed: no leak around the race interrupt and handoff; the A-Gate items are in place.
 - After the fix: `packages/v1/client-runtime` 465 files, 5187 tests passed, `tsc` exit 0; `apps/mobile` `tsc` exit 0.
 
+Round 2 on `e862a28c6b`: APPROVE, no new P0/P1 (the startup offline probe covers adopted winners and long resumes,
+a second `NetworkChanged offline` does not start another, primary targets are skipped).
+
+NOT RUN: physical device or simulator run with real network loss.
+
 
