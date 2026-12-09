@@ -1,7 +1,5 @@
 import { lazy } from "react";
-import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
-import { StorageSettingsScreen as StorageScreen } from "./StorageSettingsScreen";
-import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
+import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 // @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck
@@ -91,7 +89,7 @@ export {
 } from "./timeline/openThreadFind.ts";
 import { V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
 import { openArtifactInThreadPanel as openArtifactInPanel, useThreadPanelArtifact as usePanelArtifact } from "./rightPanel/artifactPanel.ts";
-import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
+import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/rightPanelControls.ts";
 import { hasClosedRightPanelViews as hasClosedViews, reopenClosedRightPanelView as reopenClosedView } from "./rightPanel/reopenClosedTab.ts";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
@@ -128,7 +126,7 @@ import {
 import { useThreadComposerState } from "./composer/useThreadComposerState.ts";
 import { useComposerTriggers } from "./composer/useComposerTriggers.ts";
 import { V1BotFaceForCards as BotFaceForCards, BotFaceDrawing } from "./face/BotFaceV1.tsx";
-import { InboxDetail, InboxScreen, InboxSidebar, useInboxSummary } from "./inbox/InboxScreen.tsx";
+import { useInboxSummary } from "./inbox/inboxSummary.ts";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
 import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
@@ -146,6 +144,24 @@ import { V1StartedThreadCanvas as StartedThreadCanvas, V1StartedThreadDetailsPro
 import { V1AppRootOverlay as AppRootOverlay } from "./V1AppRootOverlay.tsx";
 import { confirmWithDialogFallback as confirmDialogFn, isConfirmDialogActive as isConfirmActiveFn } from "./confirmDialog.ts";
 import { getClientSettings, useClientSettings } from "../hooks/useSettings.ts";
+
+// P4-C entry split: surfaces the first frame does not need load as their own chunks (deferredSurface.ts), each inside
+// its own Suspense; preloadDeferredSurfaces fetches them once the page is idle after the first frame.
+const ThreadRightPanel = deferredSurface(() => import("./rightPanel/V1ThreadRightPanel.tsx").then((m) => m.V1ThreadRightPanel));
+const FleetScreen = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetScreen));
+const FleetSidebar = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetSidebar));
+const InboxScreen = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxScreen));
+const InboxSidebar = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxSidebar));
+const InboxDetail = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxDetail));
+const GeneralScreen = deferredSurface(() => import("./GeneralSettingsScreen").then((m) => m.GeneralSettingsScreen));
+const StorageScreen = deferredSurface(() => import("./StorageSettingsScreen").then((m) => m.StorageSettingsScreen));
+const DiskUsageSection = deferredSurface(() => import("./DiskUsageSection").then((m) => m.V1DiskUsageSection));
+const WorktreeTableSection = deferredSurface(() => import("./WorktreeTableSection").then((m) => m.V1WorktreeTableSection));
+const WorktreeSettingsSection = deferredSurface(() => import("./WorktreeSettingsSection").then((m) => m.V1WorktreeSettingsSection));
+const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection];
+export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
+/** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */
+export const loadDeferredSurfaces: typeof Api.loadDeferredSurfaces = async () => { await Promise.all(DEFERRED_SURFACES.map((surface) => surface.preload())); };
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1AppRootOverlay: typeof Api.V1AppRootOverlay = AppRootOverlay;
@@ -221,9 +237,9 @@ export const useV1ProviderCommands: typeof Api.useV1ProviderCommands = (entry, c
 };
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
-export const V1InboxScreen: typeof Api.V1InboxScreen = InboxScreen;
-export const V1InboxSidebar: typeof Api.V1InboxSidebar = InboxSidebar;
-export const V1InboxDetail: typeof Api.V1InboxDetail = InboxDetail;
+export const V1InboxScreen: typeof Api.V1InboxScreen = InboxScreen as typeof Api.V1InboxScreen;
+export const V1InboxSidebar: typeof Api.V1InboxSidebar = InboxSidebar as typeof Api.V1InboxSidebar;
+export const V1InboxDetail: typeof Api.V1InboxDetail = InboxDetail as typeof Api.V1InboxDetail;
 export type { InboxFilter as V1InboxFilter } from "./inbox/InboxScreen.tsx";
 export const V1BotMarkdown: typeof Api.V1BotMarkdown = BotMarkdown;
 export const useV1InboxSummary: typeof Api.useV1InboxSummary = useInboxSummary;
@@ -260,8 +276,8 @@ export const previewAnnotations: typeof Api.previewAnnotations = {
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
 export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = lazy(() => import("./NotificationSettingsScreen.tsx").then((m) => ({ default: m.NotificationSettingsScreen })));
 export const AboutSettingsScreen: typeof Api.AboutSettingsScreen = lazy(() => import("./AboutSettingsScreen.tsx").then((m) => ({ default: m.AboutSettingsScreen })));
-export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen;
-export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar;
+export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen as typeof Api.V1FleetScreen;
+export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar as typeof Api.V1FleetSidebar;
 export const V1UsageScreen: typeof Api.V1UsageScreen = lazy(() => import("./usage/V1UsageScreen.tsx").then((m) => ({ default: m.V1UsageScreen })));
 export const V1PullRequestsScreen: typeof Api.V1PullRequestsScreen = lazy(() => import("./forge/V1PullRequestsScreen.tsx").then((m) => ({ default: m.V1PullRequestsScreen })));
 export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
@@ -311,14 +327,14 @@ export const V1SettingsSwitch: typeof Api.V1SettingsSwitch = SettingsSwitchComp;
 export const V1SettingsSelect: typeof Api.V1SettingsSelect = SettingsSelectComp;
 export const V1SettingsInput: typeof Api.V1SettingsInput = SettingsInputComp;
 export const V1SettingsButton: typeof Api.V1SettingsButton = SettingsButtonComp;
-export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
+export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen as typeof Api.GeneralSettingsScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = lazy(() => import("./SkillsMcpSettingsScreen").then((m) => ({ default: m.SkillsMcpSettingsScreen })));
 export const DeviceSettingsScreen: typeof Api.DeviceSettingsScreen = lazy(() => import("./device/DeviceSettingsScreen").then((m) => ({ default: m.DeviceSettingsScreen })));
-export const StorageSettingsScreen: typeof Api.StorageSettingsScreen = StorageScreen;
+export const StorageSettingsScreen: typeof Api.StorageSettingsScreen = StorageScreen as typeof Api.StorageSettingsScreen;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
 export const useThreadTerminalDrawer: typeof Api.useThreadTerminalDrawer = useTerminalDrawer;
-export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel;
+export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel as typeof Api.V1ThreadRightPanel;
 export const V1StartedThreadCanvas: typeof Api.V1StartedThreadCanvas = StartedThreadCanvas;
 export const V1StartedThreadDetailsProvider: typeof Api.V1StartedThreadDetailsProvider = StartedThreadDetailsProvider;
 export const V1ThreadDetailsPopover: typeof Api.V1ThreadDetailsPopover = ThreadDetailsPopover;
@@ -355,12 +371,12 @@ export { installWorkspaceRestorePort } from "./workspaceRestore";
 export { WorkspaceRestoreBanner } from "./WorkspaceRestoreBanner";
 export { Goat2WorktreeCleanupPreviewPanel as V1WorktreeCleanupPreviewPanel } from "./worktreeCleanup";
 export { WorktreeCleanupNotice as V1WorktreeCleanupNotice } from "../../components/WorktreeCleanupNotice";
-export { V1WorktreeSettingsSection } from "./WorktreeSettingsSection";
+export const V1WorktreeSettingsSection = WorktreeSettingsSection;
 
 export { installDiskUsagePort } from "./diskUsage";
-export { V1DiskUsageSection } from "./DiskUsageSection";
+export const V1DiskUsageSection = DiskUsageSection;
 export { DiskPressureNotificationCoordinator as V1DiskPressureNotificationCoordinator } from "../../components/DiskPressureNotificationCoordinator";
-export { V1WorktreeTableSection } from "./WorktreeTableSection";
+export const V1WorktreeTableSection = WorktreeTableSection;
 
 // P3-G / S12: Forge GitActionsControl, Thread PR chip, and Pull Requests panel tabs.
 export { installForgePort, useForgeCapability } from "./forge/forgePort.ts";
@@ -406,7 +422,7 @@ export const stopParentBackgroundWork: typeof Api.stopParentBackgroundWork = sto
 export const cardActiveRun: typeof Api.cardActiveRun = cardActiveRunFn;
 
 export { startWorkspaceFocus, moveWorkspaceFocus, workspaceAreaProps } from "../../lib/workspaceFocus";
-export { toggleThreadRightPanelMaximized } from "./rightPanel/V1ThreadRightPanel";
+export { toggleThreadRightPanelMaximized } from "./rightPanel/rightPanelControls.ts";
 export { requestThreadRename } from "./RenameThreadDialog";
 
 // PART_HOT W4 §6 W3-W6: what single GOAT 2 callers and their tests took from seam files by path.

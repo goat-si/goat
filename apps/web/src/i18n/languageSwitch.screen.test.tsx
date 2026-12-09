@@ -5,7 +5,8 @@
 // switches the same way and waits for GOAT 2's own catalog to load.
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadDeferredSurfaces } from "@v1/surfaces";
 import { App } from "../App.tsx";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -165,6 +166,9 @@ const decision: V1DockRequest = {
     { id: "hold", label: "Hold", consequence: "Waits" },
   ],
 };
+
+// The surfaces these tests render are deferred chunks (P4-C); production preloads them after the first frame.
+beforeAll(loadDeferredSurfaces);
 
 describe("switching the language translates the rail, inbox, settings and decision dock", () => {
   it.each(SWITCHED_LOCALES)("rail destinations follow the language (%s)", async (locale) => {

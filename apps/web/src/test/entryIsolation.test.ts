@@ -1,0 +1,66 @@
+// P4-C entry split: the production entry chunk is everything main.tsx reaches through static imports. The fake host and
+// its demo world, and the deferred v1 surfaces (Settings screens, Fleet, Inbox, the thread right panel), must only be
+// reachable through dynamic import() so a page talking to a real host neither downloads nor evaluates them on start.
+// The build checks the same on the real bundle (vite-plugin-entry-isolation.ts); this test is the fast, build-free proof.
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { ENTRY_FORBIDDEN_MODULES } from "../../entryIsolation.ts";
+
+const src = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const ALIASES: Record<string, string> = { "@v1/surfaces": join(src, "v1/seam/goat2/surfaces.ts") };
+
+// Static value imports and re-exports; "import type" / "export type" lines carry no runtime edge.
+const STATIC_IMPORT = /^\s*(?:import|export)\s+(?!type\s)(?:[^"';]*?\sfrom\s+)?["']([^"']+)["']/gm;
+
+function resolveSpecifier(from: string, spec: string): string | null {
+  const base = ALIASES[spec] ?? (spec.startsWith(".") ? resolve(dirname(from), spec) : null);
+  if (!base) return null;
+  for (const candidate of [base, base + ".ts", base + ".tsx", join(base, "index.ts"), join(base, "index.tsx")]) {
+    if (/\.(ts|tsx)$/.test(candidate) && existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function staticGraph(entry: string): Map<string, string> {
+  const parent = new Map<string, string>([[entry, ""]]);
+  const stack = [entry];
+  while (stack.length > 0) {
+    const file = stack.pop()!;
+    const code = readFileSync(file, "utf8");
+    for (const match of code.matchAll(STATIC_IMPORT)) {
+      const next = resolveSpecifier(file, match[1]!);
+      if (next && !parent.has(next)) {
+        parent.set(next, file);
+        stack.push(next);
+      }
+    }
+  }
+  return parent;
+}
+
+function chain(parent: Map<string, string>, file: string): string {
+  const path: string[] = [];
+  for (let at: string | undefined = file; at; at = parent.get(at)) path.unshift(at.slice(src.length + 1));
+  return path.join(" -> ");
+}
+
+describe("web entry chunk isolation", () => {
+  const graph = staticGraph(join(src, "main.tsx"));
+
+  it("walks the real graph (sanity: the composer and HostClient are in the entry)", () => {
+    const files = [...graph.keys()].map((file) => file.slice(src.length + 1));
+    expect(files).toContain("host/client/hostClient.ts");
+    expect(files).toContain("v1/seam/goat2/composer/V1ThreadComposer.tsx");
+    expect(files).toContain("v1/seam/goat2/rightPanel/rightPanelControls.ts");
+    expect(graph.size).toBeGreaterThan(1000);
+  });
+
+  it("keeps the fake host, demo fixtures and deferred surfaces out of the static entry graph", () => {
+    const leaks = [...graph.keys()]
+      .filter((file) => ENTRY_FORBIDDEN_MODULES.some((pattern) => pattern.test(file)))
+      .map((file) => chain(graph, file));
+    expect(leaks).toEqual([]);
+  });
+});

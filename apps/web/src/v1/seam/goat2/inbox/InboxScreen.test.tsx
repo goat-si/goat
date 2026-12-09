@@ -5,7 +5,8 @@
 // inline Questions, search/filter, auto-advance, empty state, and InboxMode shell integration.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import { loadDeferredSurfaces } from "../surfaces.ts";
 import { blankCard, FakeHost } from "../../../../host/fakeHost.ts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { HostClient } from "../../../../host/client.ts";
@@ -49,6 +50,9 @@ function setNativeInputValue(input: HTMLInputElement, value: string) {
   setter?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
+
+// The surfaces these tests render are deferred chunks (P4-C); production preloads them after the first frame.
+beforeAll(loadDeferredSurfaces);
 
 describe("InboxScreen at fleet scale", () => {
   it("shows update guidance for an outdated remote peer without clickable row button", () => {

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadDeferredSurfaces } from "@v1/surfaces";
 import { V1Boundary, V1FleetScreen, V1FleetSidebar } from "@v1/surfaces";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { buildFakeAccountSnapshot } from "../auth/cloudAccountClient.ts";
@@ -66,6 +67,9 @@ function makeRuntimeSnap(variant: "ready" | "unavailable" | "blocked"): FleetRun
     fakeMode: true,
   };
 }
+
+// The surfaces these tests render are deferred chunks (P4-C); production preloads them after the first frame.
+beforeAll(loadDeferredSurfaces);
 
 describe("validateCliProxyEndpoint fail-closed security rules", () => {
   it("allows loopback endpoints regardless of Tailscale state", () => {
