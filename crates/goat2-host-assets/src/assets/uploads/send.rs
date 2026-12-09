@@ -315,6 +315,7 @@ impl AttachmentUploads {
     /// The tentative binding of [Self::resolve_for_send]: the draft record (binding), then each
     /// draft's bytes into the thread's blobs under the same name (same blob ref), its asset
     /// index, and the thread record (sent; the token and key stay with the draft).
+    // discipline-allow: suppression-reason moved unchanged out of assets/uploads.rs (PART_HOT W3-2); bind takes the whole binding.
     #[allow(clippy::too_many_arguments)]
     fn bind(
         &self,
