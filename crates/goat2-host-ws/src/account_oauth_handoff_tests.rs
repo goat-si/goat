@@ -15,6 +15,41 @@ use crate::account_http::{
 };
 use crate::http_guard::HttpGuard;
 
+/// Answers /v1/device/complete-handoff with 503 for the first `failures` calls, then 200.
+async fn spawn_flaky_auth_server(
+    failures: usize,
+) -> (String, Arc<Mutex<usize>>, tokio::task::JoinHandle<()>) {
+    let calls = Arc::new(Mutex::new(0usize));
+    let app = Router::new()
+        .route(
+            "/v1/device/complete-handoff",
+            post(
+                move |AxumState(calls): AxumState<Arc<Mutex<usize>>>| async move {
+                    let n = {
+                        let mut guard = calls.lock().unwrap();
+                        *guard += 1;
+                        *guard
+                    };
+                    if n <= failures {
+                        (
+                            AxumStatus::SERVICE_UNAVAILABLE,
+                            axum::Json(json!({ "error": "unavailable" })),
+                        )
+                    } else {
+                        (AxumStatus::OK, axum::Json(json!({ "ok": true })))
+                    }
+                },
+            ),
+        )
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr: SocketAddr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://127.0.0.1:{}", addr.port()), calls, handle)
+}
+
 type MockAuthState = (Arc<Mutex<Vec<Value>>>, Option<&'static str>);
 
 struct RecordingPenClient {
@@ -458,6 +493,70 @@ async fn manual_paste_handoff_requires_auth_redeems_code_and_returns_authenticat
             "handoffCode": "GOAT-HANDOFF-42"
         })
     );
+
+    app_handle.abort();
+    auth_handle.abort();
+}
+
+// The auth service was briefly unreachable when the browser came back: the handoff code is still unused there, so
+// reloading the callback tab must retry with the same single-use state instead of saying the link expired.
+#[tokio::test]
+async fn oauth_callback_keeps_state_after_a_transient_auth_failure_so_a_reload_retries() {
+    let (auth_base, auth_calls, auth_handle) = spawn_flaky_auth_server(1).await;
+    let pen = Arc::new(RecordingPenClient {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        complete_notify: Arc::new(Notify::new()),
+        device_code: "dev-flaky-1".to_owned(),
+        user_code: "FLKY-2345".to_owned(),
+    });
+    let (base, app_handle) = spawn_guarded_app(
+        pen.clone(),
+        AccountHttpEnv::for_test(false, false, auth_base),
+        "tok",
+    )
+    .await;
+    let http = test_http();
+    let start_body: Value = http
+        .post(format!("{base}/api/account/login"))
+        .bearer_auth("tok")
+        .json(&json!({ "provider": "google", "localCallbackOrigin": base }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let direct_url = url::Url::parse(start_body["directOAuthUrl"].as_str().unwrap()).unwrap();
+    let state = direct_url
+        .query_pairs()
+        .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+        .unwrap();
+    let callback = |handoff: &'static str| {
+        http.get(format!(
+            "{base}/api/account/oauth/callback?state={state}&handoff={handoff}"
+        ))
+        .header("sec-fetch-site", "cross-site")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document")
+        .send()
+    };
+
+    let first = callback("g2h_flaky_handoff").await.unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::BAD_GATEWAY);
+    assert_eq!(*auth_calls.lock().unwrap(), 1);
+
+    let notified = pen.complete_notify.notified();
+    let reload = callback("g2h_flaky_handoff").await.unwrap();
+    assert_eq!(reload.status(), reqwest::StatusCode::OK);
+    assert_eq!(*auth_calls.lock().unwrap(), 2);
+    tokio::time::timeout(std::time::Duration::from_secs(2), notified)
+        .await
+        .expect("Pen completion must start after the retried redemption");
+
+    // Once redeemed, the state is single-use again.
+    let replay = callback("g2h_flaky_handoff").await.unwrap();
+    assert_eq!(replay.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(*auth_calls.lock().unwrap(), 2);
 
     app_handle.abort();
     auth_handle.abort();
