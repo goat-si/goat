@@ -28,8 +28,11 @@ No P0 is shown by the code.
 `apps/desktop/src/shell/openExternal.ts` swallowed the `shell.openExternal` error without a log. On `false`,
 `apps/web/src/v1/seam/localApi.ts` fell back to `window.open`, which `main.ts` `setWindowOpenHandler` sends to the same
 `shell.openExternal`. `signInTab.ts` returned `"opened"` without awaiting the result. In the direct OAuth flow the
-waiting card hides the URL and the code. A machine whose OS opener fails (no default-browser association, policy,
-missing `xdg-open`) was stuck with no error, no link and no log line. When `shell.openExternal` rejects after it did
+waiting card hides the URL and the code. A machine whose OS opener rejects was stuck with no error, no link and no log
+line. That covers Windows `ShellExecuteEx` and macOS `NSWorkspace` failures, such as no association or a policy, and
+a missing `xdg-open` on Linux. On Linux, Electron counts `xdg-open` as success once it starts, so a missing default
+browser there still looks opened, and the alert cannot show; the reverse-paste fallback remains. When
+`shell.openExternal` rejects after it did
 open a page, the fallback opens a second `/v1/oauth/<provider>/start`. That start replaces the cloud's
 `__Host-goat_oauth_state` cookie (`goat-cloud oauth.ts:299-301,1317-1339`), so the first tab fails at the Google callback.
 The live Windows repro should check this failure mode.
