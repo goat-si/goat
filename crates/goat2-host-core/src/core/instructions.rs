@@ -541,6 +541,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "worktree.list",
             "worktree.status",
             "worktree.handoff",
+            "worktree.restore",
             "worktree.inventory",
             "worktree.remove",
             "worktree.cleanup",
