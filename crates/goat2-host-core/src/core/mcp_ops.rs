@@ -328,6 +328,9 @@ struct RemoteMailboxWatchTarget<'a> {
 
 #[async_trait]
 impl McpHost for Host {
+    fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        Some(Box::new(self.inner.stall.busy()))
+    }
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
     }
@@ -551,15 +554,24 @@ impl McpHost for Host {
 
     async fn project_read(
         &self,
-        _: &Caller,
+        caller: &Caller,
         args: goat2_contracts::ProjectReadInput,
     ) -> SurfaceResult {
-        if args.host.is_some() {
-            return err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "host is not supported",
-            );
+        match crate::mcp::remote_dispatch::resolve_target_host(
+            self,
+            args.host.as_ref().map(|h| h.as_str()),
+        ) {
+            Ok(Some(peer)) => {
+                let args = serde_json::to_value(&args).unwrap_or_default();
+                let args = goat2_host_ports::remote_symmetry::without_host(args);
+                let path = "project.read";
+                return crate::mcp::remote_dispatch::project_remote(
+                    self, caller, &peer, path, args,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(refused) => return refused,
         }
         let projects = match self.inner.forge.projects() {
             Ok(projects) => projects,
@@ -1579,12 +1591,26 @@ impl McpHost for Host {
         caller: &Caller,
         args: &QueuedRunStartArgs,
     ) -> Result<(), SurfaceError> {
+        // A thread on another machine is authorized there (queue_with_host).
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+            Err(SurfaceResult::Error { error }) => return Err(error),
+            Err(_) => {}
+        }
         self.own_child(caller, &args.thread_id)
             .map(|_| ())
             .map_err(refusal)
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
+        let raw = serde_json::to_value(&args).unwrap_or_default();
+        let path = "queued_run.start";
+        if let Some(remote) =
+            crate::mcp::extra_dispatch::queue_with_host(self, caller, path, &raw).await
+        {
+            return remote;
+        }
         match self.own_child(caller, &args.thread_id) {
             Ok(_) => self.probe_queued_start_plan(&args.thread_id).await,
             Err(e) => return *e,

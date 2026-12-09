@@ -363,7 +363,11 @@ func (s *Store) ensureIdentityLocked() (id *ident.Identity, created bool, err er
 type Config struct {
 	Relay  string   `json:"relay"`
 	Relays []string `json:"relays,omitempty"`
-	Name   string   `json:"name"`
+	// RelaysOff records that a person removed every relay on purpose (goat2-pen relay rm of the last one, op relays
+	// with an empty list): a start with goat2-pen up --default-relays keeps such a node without relays. Setting any
+	// relay clears it.
+	RelaysOff bool   `json:"relaysOff,omitempty"`
+	Name      string `json:"name"`
 	// DownloadRelay serves install.sh and the binaries (install.sh sets it); invites name it.
 	DownloadRelay string `json:"downloadRelay,omitempty"`
 }
@@ -376,12 +380,13 @@ func (c Config) RelayList() []string {
 	return c.Relays
 }
 
-// SetRelays replaces the relay list.
+// SetRelays replaces the relay list. A non-empty list clears RelaysOff.
 func (c *Config) SetRelays(relays []string) {
 	c.Relays = append([]string(nil), relays...)
 	c.Relay = ""
 	if len(relays) > 0 {
 		c.Relay = relays[0]
+		c.RelaysOff = false
 	}
 }
 

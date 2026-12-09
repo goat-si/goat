@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import type { FleetSnapshot, MachineRef } from "@goat2/contracts-rs";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { machineOnline } from "../fleet/machineState.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 
 /** Every other machine the fleet lists, by name then node id (never by state, so answers never reorder it). */
@@ -68,7 +69,7 @@ export function useArtifactMachineOffline(machine: MachineRef | null): boolean {
     if (!client || nodeId === null) { setOffline(false); return; }
     return client.watchFleet((feed) => {
       const listed = feed.snapshot?.machines.find((m) => m.status.machine.nodeId === nodeId);
-      setOffline(listed !== undefined && listed.status.state !== "online");
+      setOffline(listed !== undefined && !machineOnline(listed.status));
     });
   }, [client, nodeId]);
   return offline;

@@ -898,6 +898,7 @@ async fn the_pooled_main_bot_sends_nothing_it_cannot_fence() {
     let body = PeerRpcBody::StopThread {
         caller_thread_id: p.bot.thread_id.clone(),
         thread_id: ThreadId::new("thr_any"),
+        caller_runtime_mode: None,
     };
     let unstamped = rpc_round_trip(&mut client, body, deadline).await;
     let Err(error) = unstamped else {

@@ -90,7 +90,8 @@ function disableOperateItems(
     return {
       ...item,
       disabled: true,
-      detail: item.detail ?? NOT_CONNECTED_DETAIL,
+      // Away from the host its reason wins over one the menu chose from flags it can no longer vouch for.
+      detail: NOT_CONNECTED_DETAIL,
       ...(children ? { children } : {}),
     };
   });
@@ -175,8 +176,9 @@ export function useThreadActionMenu(input: {
       allowRename: true,
       presets: snoozeSettings.snoozePresets,
       timestampFormat,
-      remoteThreadCommands: client?.remoteThreadCommands() === true,
-      remoteSideChatFork: client?.remoteSideChatFork() === true,
+      // As the host said them: null until its host status arrives (threadMenu.ts picks the wait sentence then).
+      remoteThreadCommands: client ? client.remoteThreadCommands() : null,
+      remoteSideChatFork: client ? client.remoteSideChatFork() : null,
     };
     // The machine-scoped key for a remote card: HostClient sends forwarded commands to that machine.
     const cmdThreadId = card.machine ? threadKey(card.id, card.machine) : card.id;

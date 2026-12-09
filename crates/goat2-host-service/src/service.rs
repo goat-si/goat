@@ -20,6 +20,7 @@ pub mod stable_install;
 pub mod systemd;
 pub mod task;
 pub mod updater;
+pub mod updater_fence;
 pub mod windows;
 #[cfg(windows)]
 pub mod windows_console;

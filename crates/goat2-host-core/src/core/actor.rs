@@ -665,6 +665,9 @@ pub enum Msg {
     /// wraps it): handled inside that call's brain deadline, and dropped unanswered (the asker then
     /// refuses it as fenced) when it is dequeued after the deadline.
     Fenced(goat2_host_ports::brain_deadline::BrainDeadline, Box<Msg>),
+    /// A message of another machine's write ([goat2_host_ports::remote_symmetry::with_call_ceiling]
+    /// wraps it): refused unhandled when the thread's live runtime mode is above the ceiling.
+    Ceiling(goat2_contracts::RuntimeMode, Box<Msg>),
     AcquireForkHead {
         id: String,
         expected_engine_ref: goat2_contracts::EngineRef,
@@ -933,6 +936,7 @@ impl std::fmt::Debug for Msg {
             | Msg::ApprovedInput(..)
             | Msg::TracedInput(..) => "input",
             Msg::Fenced(_, inner) => return std::fmt::Debug::fmt(inner.as_ref(), f),
+            Msg::Ceiling(_, inner) => return std::fmt::Debug::fmt(inner.as_ref(), f),
             Msg::Wake(..) => "wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
             Msg::OpenTui(..) => "open_tui",
@@ -1735,6 +1739,7 @@ type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 
 fn msg_part(msg: &Msg) -> u8 {
     match msg {
         Msg::Fenced(..)
+        | Msg::Ceiling(..)
         | Msg::Delete(..)
         | Msg::Forget
         | Msg::AcquireForkHead { .. }
@@ -1908,6 +1913,18 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             if deadline.is_some_and(|d| d.passed()) {
                 continue;
             }
+            // Another machine's write (owner directive 2026-12-09): refused here, in the same step
+            // as its effect, when this thread's live runtime mode is above the caller's.
+            let msg = match msg {
+                Msg::Ceiling(ceiling, inner) => match actor.ceiling_refusal(&ceiling) {
+                    Some(refusal) => {
+                        refuse(*inner, &|| refusal.clone());
+                        continue;
+                    }
+                    None => *inner,
+                },
+                msg => msg,
+            };
             let label = format!("{msg:?}");
             // P4-D: an idle timer of the current generation with no engine may end this actor.
             let idle_check = matches!(&msg, Msg::IdleCheck(g) if *g == actor.idle_gen)
@@ -2016,9 +2033,34 @@ fn brain_refusal() -> Option<Refusal> {
 }
 
 fn refuse_deleted(msg: Msg) {
-    let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
+    refuse(msg, &|| {
+        Refusal::new(Reason::ThreadNotFound, "thread not found")
+    });
+}
+
+impl Actor {
+    /// Why a write of another machine's caller under `ceiling` is refused here: this thread's live
+    /// runtime mode is above it ([Msg::Ceiling]). Nothing was done, so a repeat may run again.
+    fn ceiling_refusal(&self, ceiling: &goat2_contracts::RuntimeMode) -> Option<Refusal> {
+        let card = self.host.inner.store.card(&self.id)?;
+        crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode).then(|| {
+            Refusal::passing(
+                Reason::RuntimeModeEscalationDenied,
+                format!(
+                    "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
+                    card.id,
+                    card.engine.runtime_mode.as_str(),
+                    ceiling.as_str()
+                ),
+            )
+        })
+    }
+}
+
+/// Answers the request in `msg` with `gone`; engine and timer messages are dropped.
+fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
     match msg {
-        Msg::Fenced(_, inner) => refuse_deleted(*inner),
+        Msg::Fenced(_, inner) | Msg::Ceiling(_, inner) => refuse(*inner, gone),
         Msg::Input(_, reply)
         | Msg::InputWithCeiling(_, _, reply)
         | Msg::ApprovedInput(_, reply)

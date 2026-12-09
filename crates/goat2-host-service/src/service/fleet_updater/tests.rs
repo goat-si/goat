@@ -31,8 +31,12 @@ fn failure_detail_is_redacted_and_bounded() {
 fn probed_runtime_versions_are_checked() {
     let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
     let long = "z".repeat(10_000);
-    let kept = extract_version_token(&format!("Authorization: Bearer {token} {long}")).unwrap();
-    assert!(!kept.contains(token), "version kept a token");
+    // #4769: text without a version is no version at all; a version found is bounded.
+    assert_eq!(
+        extract_version_token(&format!("Authorization: Bearer {token} {long}")),
+        None
+    );
+    let kept = extract_version_token(&format!("{{\"version\":\"{long}\"}}")).unwrap();
     assert!(kept.len() <= MAX_VERSION_TEXT_BYTES, "{} bytes", kept.len());
     assert_eq!(
         extract_version_token("2.1.3 (Claude Code)").as_deref(),
@@ -43,6 +47,28 @@ fn probed_runtime_versions_are_checked() {
             .expect("version")
             .contains(token)
     );
+}
+
+/// #4769: a version is a version token on any line; warnings and error text are never versions.
+#[test]
+fn version_text_is_a_token_from_any_line_and_never_other_text() {
+    assert_eq!(
+        extract_version_token(
+            "(node:4242) ExperimentalWarning: SQLite is an experimental feature\n0.174.0\n"
+        )
+        .as_deref(),
+        Some("0.174.0")
+    );
+    assert_eq!(
+        extract_version_token("codex-cli v0.174.0").as_deref(),
+        Some("0.174.0")
+    );
+    assert_eq!(
+        extract_version_token("(node:4242) DeprecationWarning: punycode is deprecated"),
+        None
+    );
+    assert_eq!(extract_version_token("sh: 1: codex: not found"), None);
+    assert_eq!(extract_version_token(""), None);
 }
 
 #[tokio::test]
@@ -2503,6 +2529,10 @@ impl ActivityReader for ActivityFake {
             Box::new(HoldToken(Arc::clone(&self.holds_alive))) as Box<dyn Send + Sync>
         })
     }
+    fn hold_local_now(&self) -> Option<Box<dyn Send + Sync>> {
+        self.holds_alive.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(HoldToken(Arc::clone(&self.holds_alive))))
+    }
     fn local_busy(&self) -> Option<u32> {
         self.local_busy
     }
@@ -2661,6 +2691,59 @@ async fn this_machines_rows_run_under_the_admission_hold() {
     );
 }
 
+/// #4768: a person's forced apply waits for no thread, but no new run starts on this machine while
+/// its rows run and settle (a forced server restart would cut it); the hold needs no idle machine.
+#[tokio::test]
+async fn a_forced_apply_still_closes_admission_while_this_machines_rows_run() {
+    let holds_alive = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fake = Arc::new(ActivityFake {
+        local_idle: false,
+        local_busy: Some(4),
+        remote: HashMap::new(),
+        holds_alive: Arc::clone(&holds_alive),
+        reads: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let backend = Arc::new(MockFleetBackend::new(four_machines()));
+    backend.set_runtime_delay("local:codex", Duration::from_millis(300));
+    let updater = Arc::new(FleetUpdater::new(
+        Arc::clone(&backend) as Arc<dyn FleetBackend>
+    ));
+    updater.set_activity_reader(Arc::clone(&fake) as Arc<dyn ActivityReader>);
+    let running = {
+        let updater = Arc::clone(&updater);
+        tokio::spawn(async move {
+            updater
+                .apply_with(vec![], vec!["local:codex".to_owned()], true)
+                .await
+        })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while holds_alive.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        1,
+        "no hold under the forced apply"
+    );
+    let result = running.await.unwrap();
+    assert_eq!(result.runtimes[0].status, FleetApplyItemStatus::Updated);
+    assert_eq!(
+        fake.reads.load(Ordering::SeqCst),
+        0,
+        "a forced apply reads no activity"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while holds_alive.load(Ordering::SeqCst) != 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        0,
+        "the hold was never released"
+    );
+}
+
 /// #4750 review: the admission hold outlives an apply that is cancelled after its update started (or an update GOAT
 /// stopped waiting for), and is released only once the backend says this machine's own updates ended.
 #[tokio::test]
@@ -2714,4 +2797,144 @@ async fn a_cancelled_apply_keeps_admission_closed_until_its_updates_end() {
         0,
         "the hold outlived this machine's updates"
     );
+}
+
+/// #4768: a Hub restarting onto its new server records the Child servers it skipped, before the
+/// restart; once it runs the new version, the restarted host applies them (and never the Hub again),
+/// and removes the journal. A Hub that came back on its old version drops the journal instead.
+#[tokio::test]
+async fn child_servers_skipped_for_a_hub_restart_are_applied_once_the_hub_is_back() {
+    const OLD: &str = "goat2-v0.1.0-nightly.20261205.3";
+    const NEW: &str = "goat2-v0.1.0-nightly.20261205.6";
+    let machines = |hub_current: &str| {
+        vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "hub", true, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    hub_current,
+                    NEW,
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+                servers: Ok(vec![mk_server(FleetServerKind::HostServer, OLD, NEW)]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("mac-studio", "mac-studio", "mac-studio", false, &[]),
+                servers: Ok(vec![mk_server(FleetServerKind::HostServer, OLD, NEW)]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ]
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("fleet-rollout.json");
+    let selected = || {
+        vec![
+            "cc-01:server".to_owned(),
+            "mac-studio:server".to_owned(),
+            "local:server".to_owned(),
+        ]
+    };
+
+    let before = Arc::new(MockFleetBackend::new(machines(OLD)));
+    let hub = FleetUpdater::new(Arc::clone(&before) as Arc<dyn FleetBackend>);
+    hub.set_rollout_journal(journal.clone());
+    let res = hub.apply(selected(), vec![]).await;
+    assert_eq!(res.servers[2].status, FleetApplyItemStatus::Updated);
+    assert_eq!(res.servers[0].status, FleetApplyItemStatus::Skipped);
+    assert_eq!(res.servers[1].status, FleetApplyItemStatus::Skipped);
+    assert_eq!(before.trace(), vec!["server:local:server"]);
+    let recorded = rollout::load(&journal).unwrap().unwrap();
+    assert_eq!(recorded.hub_version, NEW);
+    assert_eq!(
+        recorded
+            .children
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["cc-01:server", "mac-studio:server"]
+    );
+
+    // The Hub restarted onto NEW: a new updater on the same data dir finishes the rollout.
+    let after = Arc::new(MockFleetBackend::new(machines(NEW)));
+    let restarted = FleetUpdater::new(Arc::clone(&after) as Arc<dyn FleetBackend>);
+    restarted.set_rollout_journal(journal.clone());
+    assert_eq!(restarted.resume_rollout().await, RolloutStep::Finished);
+    let mut trace = after.trace();
+    trace.sort();
+    assert_eq!(
+        trace,
+        vec!["server:cc-01:server", "server:mac-studio:server"]
+    );
+    assert!(!journal.exists());
+    assert_eq!(restarted.resume_rollout().await, RolloutStep::Nothing);
+
+    // A Hub still on its old version (this process was not replaced yet): its Children wait and the
+    // journal stays (C-Gate R1 P1); only its expiry drops it.
+    let again =
+        FleetUpdater::new(Arc::new(MockFleetBackend::new(machines(OLD))) as Arc<dyn FleetBackend>);
+    again.set_rollout_journal(journal.clone());
+    let _ = again.apply(selected(), vec![]).await;
+    assert!(journal.exists());
+    let stuck = Arc::new(MockFleetBackend::new(machines(OLD)));
+    let restarted = FleetUpdater::new(Arc::clone(&stuck) as Arc<dyn FleetBackend>);
+    restarted.set_rollout_journal(journal.clone());
+    assert_eq!(restarted.resume_rollout().await, RolloutStep::Pending);
+    assert!(stuck.trace().is_empty());
+    assert!(journal.exists());
+    let mut expired = rollout::load(&journal).unwrap().unwrap();
+    expired.created_ms = 1;
+    rollout::save(&journal, &expired).unwrap();
+    assert!(matches!(
+        restarted.resume_rollout().await,
+        RolloutStep::Dropped(_)
+    ));
+    assert!(stuck.trace().is_empty());
+    assert!(!journal.exists());
+
+    // A Child whose apply failed (a timeout, a member's unknown answer) is tried again, and left to a
+    // person only after MAX_CHILD_FAILURES failed answers (C-Gate R1 P1).
+    let flaky = Arc::new(MockFleetBackend::new(machines(NEW)));
+    flaky.set_server_outcome("cc-01:server", Err("member answer unknown".to_owned()));
+    rollout::save(
+        &journal,
+        &Rollout {
+            created_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64,
+            hub_version: NEW.to_owned(),
+            forced: false,
+            children: vec![RolloutChild {
+                id: "cc-01:server".to_owned(),
+                done: false,
+                detail: None,
+                failures: 0,
+            }],
+        },
+    )
+    .unwrap();
+    let retrying = FleetUpdater::new(Arc::clone(&flaky) as Arc<dyn FleetBackend>);
+    retrying.set_rollout_journal(journal.clone());
+    for attempt in 1..rollout::MAX_CHILD_FAILURES {
+        assert_eq!(
+            retrying.resume_rollout().await,
+            RolloutStep::Pending,
+            "{attempt}"
+        );
+        let left = rollout::load(&journal).unwrap().unwrap();
+        assert_eq!(left.children[0].failures, attempt);
+        assert!(!left.children[0].done);
+    }
+    assert_eq!(retrying.resume_rollout().await, RolloutStep::Finished);
+    assert!(!journal.exists());
 }

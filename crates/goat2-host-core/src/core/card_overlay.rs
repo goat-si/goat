@@ -2,12 +2,15 @@
 
 use super::*;
 
+/// The card's linked pull requests, newest link first. The forge keeps links in link order (its primary lookups read
+/// from the end), so the projection walks it backwards before `limit` (the wire cap): with more links than the cap,
+/// the oldest fall off and a new link is never dropped.
 pub(super) fn project_card_pull_requests(
     linked: &[crate::forge::host::LinkedPullRequest],
     watches: &[pr_watch::WatchCardState],
     limit: Option<usize>,
 ) -> Vec<goat2_contracts::ThreadCardPullRequest> {
-    let iter = linked.iter().take(limit.unwrap_or(usize::MAX));
+    let iter = linked.iter().rev().take(limit.unwrap_or(usize::MAX));
     iter.map(|entry| {
         let s = &entry.summary;
         let watch = watches.iter().find(|w| {

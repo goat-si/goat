@@ -39,14 +39,19 @@ use super::runtime_install::{self, ProbeFacts, RuntimeInstall};
 
 mod entries;
 mod live_backend;
+mod live_backend_feed;
+mod live_backend_guard;
 mod live_backend_ops;
 mod live_backend_runtime;
 mod members;
+mod rollout;
+pub use rollout::{AbortOnDrop, Rollout, RolloutChild, RolloutStep};
 mod targets;
 mod versions;
 
 use entries::*;
 use live_backend::*;
+use live_backend_guard::*;
 use live_backend_runtime::*;
 use members::*;
 pub use targets::*;
@@ -204,6 +209,9 @@ pub trait FleetBackend: Send + Sync + 'static {
         None
     }
 
+    /// Forgets feed reads that failed, so a forced check reads them again (#4769).
+    fn forget_failed_feeds(&self) {}
+
     /// Starts replacing this machine's own server with the release [FleetBackend::apply_server_update]
     /// staged for it, detached so it outlives the restart it causes. [FleetUpdater] calls it once an
     /// apply has finished every other item, right before the apply answers, so that answer (to this
@@ -327,6 +335,11 @@ pub trait ActivityReader: Send + Sync {
     /// Closes admission of new runs on this machine and answers the hold while no thread works under
     /// it (dropping it reopens admission); None while threads are working.
     fn hold_local(&self) -> Option<Box<dyn Send + Sync>>;
+    /// Closes admission of new runs on this machine whatever runs now (a person's forced apply);
+    /// dropping it reopens admission. None when this machine cannot be held (no host).
+    fn hold_local_now(&self) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
     /// Threads working on this machine now; None when it cannot tell.
     fn local_busy(&self) -> Option<u32>;
     /// Threads working on another fleet machine, read live; None when that cannot be read (no Pen
@@ -357,6 +370,8 @@ pub struct FleetUpdater {
     apply_flight: tokio::sync::Mutex<()>,
     /// One fenced Child sync at a time on this machine; a second request meanwhile is deferred as busy.
     child_flight: Arc<tokio::sync::Mutex<()>>,
+    /// `<dataDir>/fleet-rollout.json` (#4768): Child servers to update once this Hub is back.
+    rollout: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 impl FleetUpdater {
@@ -384,6 +399,7 @@ impl FleetUpdater {
             sync_flight: tokio::sync::Mutex::new(()),
             apply_flight: tokio::sync::Mutex::new(()),
             child_flight: Arc::new(tokio::sync::Mutex::new(())),
+            rollout: std::sync::OnceLock::new(),
         }
     }
 
@@ -549,6 +565,9 @@ impl FleetUpdater {
         hosts: Option<Vec<String>>,
         force: bool,
     ) -> FleetUpdateCheckResult {
+        if force {
+            self.backend.forget_failed_feeds();
+        }
         self.check_within(
             include_runtimes,
             hosts,
@@ -1213,6 +1232,12 @@ impl FleetUpdater {
                 }
             }
         }
+        let local_restart_version = executed_hub_servers
+            .iter()
+            .find(|(_, res)| {
+                res.id == "local:server" && res.status == FleetApplyItemStatus::Updated
+            })
+            .and_then(|(_, res)| res.to_version.clone());
         server_results.extend(executed_hub_servers);
 
         let hub_block = |entry: &FleetServerUpdateEntry| {
@@ -1236,8 +1261,14 @@ impl FleetUpdater {
         };
         let mut allowed_child_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> =
             Vec::new();
+        // Children skipped only because this Hub restarts onto its new server: recorded before that
+        // restart, then applied once it is back (#4768, fleet_updater/rollout.rs).
+        let mut after_restart: Vec<String> = Vec::new();
         for (idx, entry, target) in child_servers {
             if let Some(reason) = hub_block(&entry) {
+                if local_restart_version.is_some() {
+                    after_restart.push(entry.id.clone());
+                }
                 server_results.push((
                     idx,
                     FleetApplyItemResult {
@@ -1258,6 +1289,9 @@ impl FleetUpdater {
         }
 
         for batch in &mut phased.child_servers {
+            if local_restart_version.is_some() {
+                after_restart.extend(batch.server_ids_blocked_by(hub_block));
+            }
             batch.gate_servers(hub_block);
         }
         let (executed_child_servers, child_server_members) = tokio::join!(
@@ -1406,6 +1440,12 @@ impl FleetUpdater {
         server_results.sort_by_key(|(idx, _)| *idx);
         let mut servers: Vec<FleetApplyItemResult> =
             server_results.into_iter().map(|(_, item)| item).collect();
+
+        if mode == ApplyMode::Fleet
+            && let Some(version) = &local_restart_version
+        {
+            self.record_rollout(version, gate == Gate::Forced, &after_restart);
+        }
 
         // This machine's own server restarts last, once everything else is done and right before
         // this answer goes out (to this machine's client, or to the machine that asked over Pen).
@@ -1590,7 +1630,11 @@ impl FleetUpdater {
         for home in homes {
             let outcome = tokio::time::timeout(
                 self.config.sync_timeout,
-                self.backend.sync_opencodex(&home, OpenCodexRole::Home),
+                // Its steps share a budget inside this limit, so they answer first (#4769).
+                within(
+                    self.config.sync_timeout,
+                    self.backend.sync_opencodex(&home, OpenCodexRole::Home),
+                ),
             )
             .await;
             match outcome {

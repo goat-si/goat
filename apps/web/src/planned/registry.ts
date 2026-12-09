@@ -3,13 +3,9 @@
 export type PlannedState = "planned" | "undecided";
 export const PLANNED = {
   activity: { state: "planned" as PlannedState, what: "What every bot did, as a feed" },
-  // Dynamically bypassed when host_status.forge === true; delete once forge host is always active.
-  "pull-requests": { state: "planned", what: "Pull requests your bots opened or reviewed" },
   // File viewers not yet wired (office documents; archives and SQLite need jszip and sql.js).
   "files-office": { state: "planned", what: "Preview Word, Excel and PowerPoint files" },
   "files-archive": { state: "planned", what: "List what is inside zip archives and SQLite files" },
-  // Right panel tabs whose pages have not landed yet (panel-pull-requests is dynamically live when host_status.forge === true).
-  "panel-pull-requests": { state: "planned", what: "The thread's pull requests" },
 } as const satisfies Record<string, { state: PlannedState; what: string }>;
 export type PlannedId = keyof typeof PLANNED;
 export const plannedTooltip = (id: PlannedId) => `${PLANNED[id].what} · not built yet`;

@@ -113,6 +113,9 @@ func runRelayEdit(verb string, args []string, stdout, stderr io.Writer) int {
 			}
 			if list, already, editErr = edit(c); editErr == nil && !already {
 				c.SetRelays(list)
+				if len(list) == 0 {
+					c.RelaysOff = true // removed on purpose: goat2-pen up --default-relays leaves it so
+				}
 				return st.SaveConfig(c)
 			}
 			return nil

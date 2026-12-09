@@ -20,6 +20,7 @@ use goat2_fleet::auto_update::{
 use serde::{Deserialize, Serialize};
 
 use super::fleet_updater::FleetUpdater;
+use super::updater_fence::{Containment, containment, unix_ms_now};
 
 /// A round's updates may run this long before the round reports them failed and backs off.
 pub const ROUND_APPLY_DEADLINE: Duration = Duration::from_secs(15 * 60);
@@ -57,10 +58,14 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
 
 /// A detached server updater this host started.
 pub struct UpdaterWatch {
-    /// Resolves (Ok) once the updater has ended, confirmed: its process exited, or its systemd
-    /// unit is no longer active. It may never resolve when the replacement restarts this host
-    /// first; a lost watcher drops its sender (Err), which never counts as an end.
+    /// Resolves (Ok) once the updater can no longer stop this server: it ended (its process exited,
+    /// its systemd unit or task is no longer active) or its fence was revoked
+    /// ([super::updater_fence::watch]). A lost watcher drops its sender (Err), which never counts as
+    /// an end.
     pub done: tokio::sync::oneshot::Receiver<()>,
+    /// The wall-clock bound (unix ms): past it the host stops waiting for this updater, whatever
+    /// the watcher said (its deadline plus [super::updater_fence::UPDATER_GRACE]).
+    pub release_after_ms: u64,
 }
 
 /// After this long the detached updater never begins stopping or restarting a server
@@ -108,6 +113,16 @@ struct Record {
     /// round reads only the feed and ends the quiet when it names another release.
     #[serde(default)]
     server_feed: Option<String>,
+    /// Since when this Child's server has waited for its Home's server to take a release (#4768).
+    #[serde(default)]
+    home_server_wait: Option<HomeServerWait>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeServerWait {
+    to: String,
+    since_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +205,30 @@ impl AutoUpdateRunner {
         }
     }
 
+    /// Whether this Child's server stops waiting for its Home (#4768): the Home does not update its
+    /// own server, or the wait for this release began [policy::MAX_HOME_SERVER_WAIT_MS] ago.
+    fn home_server_wait_over(&self, local: &[Candidate], home: Option<Switches>, now: u64) -> bool {
+        if home.is_some_and(|switches| !switches.servers) {
+            return true;
+        }
+        let Some(to) = local
+            .iter()
+            .find(|c| c.kind == ItemKind::Server)
+            .map(|c| c.to_version.clone())
+        else {
+            return false;
+        };
+        let mut record = self.lock();
+        let since = match &record.home_server_wait {
+            Some(wait) if wait.to == to => wait.since_ms,
+            _ => {
+                record.home_server_wait = Some(HomeServerWait { to, since_ms: now });
+                now
+            }
+        };
+        now.saturating_sub(since) >= policy::MAX_HOME_SERVER_WAIT_MS
+    }
+
     /// The last round's state, as peers and the Update dialog show it.
     pub fn state(&self) -> Option<FleetAutoUpdateState> {
         self.lock().last.clone()
@@ -206,9 +245,9 @@ impl AutoUpdateRunner {
         let Ok(bytes) = serde_json::to_vec_pretty(record) else {
             return;
         };
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        // Flushed before it replaces the record: a crash leaves the old or the new one (#4768).
+        if let Err(e) = crate::update::activation::write_atomic(path, &bytes) {
+            tracing::warn!(error = %e, "auto-update: could not save the record");
         }
     }
 
@@ -224,6 +263,11 @@ impl AutoUpdateRunner {
     /// Wakes every [policy::ACTIVATION_INTERVAL_MS] until `stop` turns true. The first round runs
     /// one interval after start, as GOAT 1 waits before its first activation (autoUpdate.ts:120).
     pub async fn run(self: Arc<Self>, mut stop: tokio::sync::watch::Receiver<bool>) {
+        // Child server updates a restart of this Hub deferred (#4768), resumed once Pen links are up;
+        // it ends with this loop, also when the host aborts it.
+        let _rollout = super::fleet_updater::AbortOnDrop(tokio::spawn(
+            Arc::clone(&self.updater).run_rollout(Duration::from_secs(60)),
+        ));
         loop {
             let wait = tokio::time::sleep(Duration::from_millis(policy::ACTIVATION_INTERVAL_MS));
             tokio::select! {
@@ -288,7 +332,11 @@ impl AutoUpdateRunner {
         // again; a Home does it before it restarts OpenCodex, to see that every Child is idle.
         let local = self.local_candidates(&check);
         if role == Some(Role::Child) {
-            let gated = local.iter().any(|c| c.kind == ItemKind::OpenCodex);
+            // OpenCodex and the server (#4768: it waits, bounded, for a Home that is behind) read
+            // their Home's rows now.
+            let gated = local
+                .iter()
+                .any(|c| matches!(c.kind, ItemKind::OpenCodex | ItemKind::Server));
             let cached = self
                 .lock()
                 .home
@@ -312,6 +360,9 @@ impl AutoUpdateRunner {
                 follows_home = home_switches.map(|_| label.clone());
                 home_label = Some(label);
                 home_view = view;
+                if let Some(view) = home_view.as_mut() {
+                    view.server_wait_over = self.home_server_wait_over(&local, home_switches, now);
+                }
             }
         } else if role == Some(Role::Home) && local.iter().any(|c| c.kind == ItemKind::OpenCodex) {
             check = self.updater.check_with_force(true, None, true).await;
@@ -743,7 +794,10 @@ impl AutoUpdateRunner {
                 Some(now + policy::ACTIVATION_INTERVAL_MS),
             )));
         };
-        let came_back = current.trim() == pending.to.trim();
+        // On the target or past it (a later release, or the same one spelled `v0.5.0`): confirmed
+        // (#4768: an exact string never confirmed a server that came back newer).
+        let came_back =
+            current.trim() == pending.to.trim() || policy::version_at_least(&current, &pending.to);
         if !came_back && now.saturating_sub(pending.started_ms) < SERVER_CONFIRM_MS {
             return Some(state(
                 switches,
@@ -873,6 +927,12 @@ fn find_home(check: &FleetUpdateCheckResult) -> Option<(String, String, HomeView
         row.machine_label.clone(),
         HomeView {
             opencodex_version: row.current_version.clone(),
+            server_version: check
+                .app_and_servers
+                .iter()
+                .find(|e| e.host == row.host && e.kind == FleetServerKind::HostServer)
+                .and_then(|e| e.current_version.clone()),
+            server_wait_over: false,
         },
     ))
 }
@@ -979,25 +1039,36 @@ fn held_state(
     )
 }
 
-/// Keeps admission closed (`hold`) while a detached server updater may still stop this server: it
-/// reopens only once the updater's end is confirmed and this host is not stopping (a stop the
-/// updater got accepted keeps it closed until this process exits). No timer reopens it and the
-/// updater is never ended by force; an end that cannot be confirmed (a lost watcher) keeps
-/// admission closed until this host restarts. GOAT 1 never lets its replacement stop a server with
-/// work either (sshRuntimeAutoUpdate.ts:667-700).
+/// Keeps admission closed (`hold`) while a detached server updater may still stop this server, and
+/// never longer than its bound (#4768): it reopens once the watcher says the updater can no longer
+/// stop this server (it ended, or its fence was revoked: [super::updater_fence]), or at the latest at
+/// [UpdaterWatch::release_after_ms] when the watcher was lost. A host that is stopping keeps it closed
+/// until it exits (a stop is final). The updater is never ended by force. GOAT 1 never lets its
+/// replacement stop a server with work either (sshRuntimeAutoUpdate.ts:667-700).
 pub async fn hold_until_updater_ends(
     watch: UpdaterWatch,
     host: Arc<dyn AutoUpdateHost>,
     hold: Box<dyn Send + Sync>,
 ) {
-    if watch.done.await.is_ok() && !host.stopping() {
-        drop(hold);
+    let left = watch.release_after_ms.saturating_sub(host.now_ms());
+    let ceiling = tokio::time::Instant::now() + Duration::from_millis(left);
+    match tokio::time::timeout_at(ceiling, watch.done).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => {
+            tracing::warn!(
+                "auto-update: the server updater's watcher was lost; new runs stay held until its deadline and grace have passed"
+            );
+            tokio::time::sleep_until(ceiling).await;
+        }
+        Err(_) => tracing::warn!(
+            "auto-update: the server updater's end was not confirmed within its deadline and grace; new runs are admitted again"
+        ),
+    }
+    if host.stopping() {
+        // A stop was accepted: this process exits; admission never reopens before that.
+        std::mem::forget(hold);
         return;
     }
-    tracing::warn!(
-        "auto-update: the server updater's end is not confirmed or this host is stopping; new runs stay held"
-    );
-    std::future::pending::<()>().await;
     drop(hold);
 }
 
@@ -1053,8 +1124,9 @@ pub(crate) enum UpdaterPlacement {
 /// then SIGKILL to everything left in the unit's cgroup, so the engines and tools it started end
 /// with it. A detached updater is the one child that must outlive that stop (it triggers it), so
 /// it runs in a transient unit of its own. A process group does not leave the cgroup: it is only
-/// safe when this process is not inside a systemd service (a plain `serve` in a login session, a
-/// container keepalive). Inside one, or when that cannot be read, the update is refused.
+/// safe when restarting this host does not stop the unit around it ([Containment]: no service, or
+/// a service whose main process is not this host). Otherwise, or when that cannot be read, the
+/// update is refused.
 ///
 /// On Windows a host that runs as a scheduled task (`windows_task`) is inside the task's Job Object,
 /// which refuses breakaway: the updater runs as a one-shot task of its own (the counterpart of the
@@ -1065,7 +1137,7 @@ pub(crate) fn updater_placement(
     windows_task: bool,
     user_manager: bool,
     systemd_run: bool,
-    cgroup: Option<&str>,
+    containment: impl FnOnce() -> Containment,
 ) -> UpdaterPlacement {
     if windows_task {
         return UpdaterPlacement::TransientTask;
@@ -1076,20 +1148,57 @@ pub(crate) fn updater_placement(
     if user_manager && systemd_run {
         return UpdaterPlacement::TransientUnit;
     }
-    match cgroup {
-        Some(text) if !in_service_cgroup(text) => UpdaterPlacement::ProcessGroup,
-        _ => UpdaterPlacement::Refuse,
+    match containment() {
+        Containment::Free | Containment::Foreign => UpdaterPlacement::ProcessGroup,
+        Containment::Bound => UpdaterPlacement::Refuse,
     }
 }
 
-/// Whether a `/proc/self/cgroup` text puts this process inside a systemd service (any `.service`
-/// in its path except the user manager `user@<uid>.service` that holds every user unit).
-pub(crate) fn in_service_cgroup(cgroup: &str) -> bool {
-    cgroup
-        .lines()
-        .filter_map(|line| line.splitn(3, ':').nth(2))
-        .flat_map(|path| path.split('/'))
-        .any(|part| part.ends_with(".service") && !part.starts_with("user@"))
+/// [updater_placement] for this process, with the user manager answering on `bus_env`.
+fn placement_here(bus_env: Option<&super::systemd::ManagerEnv>) -> UpdaterPlacement {
+    updater_placement(
+        cfg!(target_os = "linux"),
+        in_windows_service_task(),
+        bus_env.is_some(),
+        which("systemd-run").is_some(),
+        || {
+            let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok();
+            #[cfg(unix)]
+            let bound = vec![std::process::id(), std::os::unix::process::parent_id()];
+            #[cfg(not(unix))]
+            let bound = vec![std::process::id()];
+            containment(cgroup.as_deref(), &bound, |unit, user| {
+                unit_main_pid(unit, user.then_some(bus_env).flatten())
+            })
+        },
+    )
+}
+
+/// The `MainPID` of systemd unit `unit` (a user unit through `user_env`, else the system manager);
+/// None when it cannot be read (a user unit without a reachable user manager included).
+fn unit_main_pid(unit: &str, user_env: Option<&super::systemd::ManagerEnv>) -> Option<u32> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("systemctl");
+    {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        cmd.no_console_window();
+    }
+    if let Some(env) = user_env {
+        with_manager_env(&mut cmd, env);
+        cmd.arg("--user");
+    } else if unit.contains('@') && unit.starts_with("user") {
+        return None;
+    }
+    cmd.args(["show", "-p", "MainPID", unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let out = bounded_output(cmd).filter(|out| out.status.success())?;
+    super::systemd::property_value(&String::from_utf8_lossy(&out.stdout), "MainPID")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Whether this host runs as a Windows scheduled task: the task passes `--service-unit`, which
@@ -1098,26 +1207,38 @@ fn in_windows_service_task() -> bool {
     cfg!(windows) && std::env::var_os("GOAT2_SERVICE_UNIT").is_some_and(|unit| !unit.is_empty())
 }
 
-/// Milliseconds since the Unix epoch now.
-fn unix_ms_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-/// The environment that reaches this user's systemd manager, when its session bus is there: the
+/// The environment that reaches this user's systemd manager, when that manager answers: the
 /// process's own `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`, completed from `/run/user/<uid>`
-/// for a host started without them (SSH, cron).
+/// for a host started without them (SSH, cron). A session bus without a user manager behind it
+/// (WSL2, containers, non-systemd desktops) is not enough: `systemctl --user show-environment` must
+/// answer (#4768).
 fn user_bus_env() -> Option<super::systemd::ManagerEnv> {
     let env = super::systemd::user_manager_env();
     let runtime = match env.iter().find(|(key, _)| *key == "XDG_RUNTIME_DIR") {
         Some((_, value)) => value.clone()?,
         None => std::env::var_os("XDG_RUNTIME_DIR")?,
     };
-    std::path::Path::new(&runtime)
-        .join("bus")
-        .exists()
-        .then_some(env)
+    let bus = std::path::Path::new(&runtime).join("bus").exists();
+    user_manager_answers(bus, || {
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new("systemctl");
+        {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            cmd.no_console_window();
+        }
+        with_manager_env(&mut cmd, &env);
+        cmd.args(["--user", "show-environment"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        bounded_output(cmd).is_some_and(|out| out.status.success())
+    })
+    .then_some(env)
+}
+
+/// A user manager is reachable only when its bus exists and it answers `probe`.
+pub(crate) fn user_manager_answers(bus_exists: bool, probe: impl FnOnce() -> bool) -> bool {
+    bus_exists && probe()
 }
 
 /// Applies [super::systemd::ManagerEnv] to a command: sets or removes each variable.
@@ -1134,10 +1255,11 @@ fn with_manager_env(cmd: &mut std::process::Command, env: &super::systemd::Manag
 /// own transient systemd user unit when `systemd-run` and the user manager are there (see
 /// [updater_placement]; the unit is confirmed created before this returns), else in its own
 /// process group where that is safe; on Windows, from a host running as a scheduled task, as a
-/// one-shot task of its own, else as a detached process. Output goes to `log`. The receiver
-/// resolves when the updater has ended: the process itself, its systemd unit (read with
-/// `systemctl --user show`) or its task (read through the Task Scheduler COM API); a read that
-/// fails never counts as ended.
+/// one-shot task of its own, else as a detached process. Output goes to `log`. The updater carries
+/// a fence (`--fence-file`, [super::updater_fence]); the receiver resolves once it can no longer stop
+/// this server: it ended (the process itself, its systemd unit read with `systemctl --user show`, or
+/// its task read through the Task Scheduler COM API), or its fence was revoked (an unconfirmed start
+/// at once, a confirmed one at its deadline). A read that fails never counts as ended.
 pub fn start_detached_server_update(
     exe: &std::path::Path,
     data_dir: &std::path::Path,
@@ -1148,48 +1270,56 @@ pub fn start_detached_server_update(
     start_detached_server_update_from(exe, data_dir, version, None, log, not_after_ms, None)
 }
 
-/// One server updater on this machine at a time, whoever starts it (automatic updates or the Update
-/// dialog's apply): claimed before it starts and released only once its end is confirmed; an end that
-/// cannot be confirmed keeps it claimed until this host restarts. While it is claimed no other server
-/// updater starts and the fleet updater starts no other update here.
-static SERVER_UPDATER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether a server updater this host started may still be running (see [SERVER_UPDATER]).
+/// Whether a server updater this host started may still be running ([super::updater_fence::running]).
+/// While it does no other server updater starts and the fleet updater starts no other update here.
 #[must_use]
 pub fn server_updater_running() -> bool {
-    SERVER_UPDATER.load(std::sync::atomic::Ordering::SeqCst)
+    super::updater_fence::running(unix_ms_now())
 }
 
-/// The claim of [SERVER_UPDATER]; dropped while `armed` (the updater never started), it is released.
+/// Whether a server updater this host started may still stop or restart this server: admission
+/// stays closed while it does ([super::updater_fence::may_stop]).
+#[must_use]
+pub fn server_stop_possible() -> bool {
+    super::updater_fence::may_stop(unix_ms_now())
+}
+
+/// The claim of the server updater lease; dropped while `armed` (the updater never started), it is
+/// released.
 pub(crate) struct UpdaterClaim {
+    generation: u64,
     armed: bool,
 }
 
 impl Drop for UpdaterClaim {
     fn drop(&mut self) {
         if self.armed {
-            SERVER_UPDATER.store(false, std::sync::atomic::Ordering::SeqCst);
+            super::updater_fence::release(self.generation);
         }
     }
 }
 
-/// Claims [SERVER_UPDATER], or says another server update runs here.
+/// Claims the server updater lease until the deadline and grace from now, or says another server
+/// update runs here.
+#[cfg(test)]
 pub(crate) fn claim_server_updater() -> Result<UpdaterClaim, String> {
-    SERVER_UPDATER
-        .compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-        )
-        .map(|_| UpdaterClaim { armed: true })
-        .map_err(|_| {
-            "another GOAT 2 server update is still running on this machine; check again when it ends"
-                .to_owned()
-        })
+    let now = unix_ms_now();
+    let deadline = u64::try_from(UPDATER_DEADLINE.as_millis()).unwrap_or(u64::MAX);
+    claim_server_updater_until(now, now.saturating_add(deadline))
 }
 
-/// Tests that claim [SERVER_UPDATER] take this first (one process-wide claim).
+/// [claim_server_updater] for an updater with deadline `not_after_ms` (never earlier than `now`).
+fn claim_server_updater_until(now: u64, not_after_ms: u64) -> Result<UpdaterClaim, String> {
+    let until = not_after_ms
+        .max(now)
+        .saturating_add(super::updater_fence::grace_ms());
+    super::updater_fence::claim(now, until).map(|generation| UpdaterClaim {
+        generation,
+        armed: true,
+    })
+}
+
+/// Tests that claim the server updater lease take this first (one process-wide claim).
 #[cfg(test)]
 pub(crate) static CLAIM_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -1216,13 +1346,53 @@ pub fn start_detached_server_update_from(
     not_after_ms: u64,
     dialog: Option<DialogRelease<'_>>,
 ) -> Result<UpdaterWatch, String> {
+    start_detached_server_update_with(
+        exe,
+        data_dir,
+        version,
+        base_url.map(UpdateSource::BaseUrl),
+        log,
+        not_after_ms,
+        dialog,
+    )
+}
+
+/// Where the detached updater takes its release from.
+#[derive(Debug, Clone, Copy)]
+pub enum UpdateSource<'a> {
+    /// `--base-url`: download and verify it there.
+    BaseUrl(&'a str),
+    /// `--archive`: a release archive kept beside its signed checksums by `update --stage-only`
+    /// (`crate::update::kept_release`), verified again offline.
+    Archive(&'a std::path::Path),
+}
+
+/// [start_detached_server_update_from] with an explicit [UpdateSource] (None: this build's own).
+pub fn start_detached_server_update_with(
+    exe: &std::path::Path,
+    data_dir: &std::path::Path,
+    version: &str,
+    source: Option<UpdateSource<'_>>,
+    log: &std::path::Path,
+    not_after_ms: u64,
+    dialog: Option<DialogRelease<'_>>,
+) -> Result<UpdaterWatch, String> {
     use std::process::{Command, Stdio};
-    let mut claim = claim_server_updater()?;
+    let mut claim = claim_server_updater_until(unix_ms_now(), not_after_ms)?;
     // A malformed policy variable stops the update here instead of reaching the updater as "unset".
     let mldsa65_policy = crate::update::pq::policy_from_env()?;
     let mut argv = server_update_argv(exe, data_dir, version, not_after_ms, mldsa65_policy);
-    if let Some(base_url) = base_url {
-        argv.extend(["--base-url".to_owned(), base_url.to_owned()]);
+    match source {
+        Some(UpdateSource::BaseUrl(base_url)) => {
+            argv.extend(["--base-url".to_owned(), base_url.to_owned()]);
+        }
+        Some(UpdateSource::Archive(archive)) => {
+            argv.extend([
+                "--archive".to_owned(),
+                archive.to_string_lossy().into_owned(),
+            ]);
+        }
+        None => {}
     }
     if let Some(dialog) = dialog {
         argv.extend([
@@ -1233,44 +1403,47 @@ pub fn start_detached_server_update_from(
             argv.push("--interrupt-running".to_owned());
         }
     }
+    super::updater_fence::sweep_fences(data_dir, std::time::SystemTime::now());
+    let fence = super::updater_fence::fence_path(data_dir, claim.generation);
+    argv.extend([
+        "--fence-file".to_owned(),
+        fence.to_string_lossy().into_owned(),
+    ]);
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(log)
         .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
-    // `systemd-run --user` needs a running user manager: its session bus under XDG_RUNTIME_DIR.
+    // `systemd-run --user` needs a running user manager that answers on its session bus.
     let bus_env = user_bus_env();
-    let placement = updater_placement(
-        cfg!(target_os = "linux"),
-        in_windows_service_task(),
-        bus_env.is_some(),
-        which("systemd-run").is_some(),
-        std::fs::read_to_string("/proc/self/cgroup").ok().as_deref(),
-    );
+    let placement = placement_here(bus_env.as_ref());
     if placement == UpdaterPlacement::Refuse {
         return Err("cannot start the server update outside this service: no reachable systemd user manager or systemd-run, and an updater left in the service would be killed by the restart it triggers".into());
     }
+    let generation = claim.generation;
+    let plan = |confirmed| super::updater_fence::WatchPlan {
+        generation,
+        fence: Some(fence.clone()),
+        confirmed,
+        not_after_ms,
+    };
     if placement == UpdaterPlacement::TransientTask {
-        return start_server_update_task(&argv, log, not_after_ms, claim);
+        return start_server_update_task(&argv, log, plan, claim);
     }
     let in_unit = placement == UpdaterPlacement::TransientUnit;
     let bus_env = bus_env.unwrap_or_default();
     // A new name per start: a unit from an earlier attempt is never mistaken for this one.
-    let unit = format!(
-        "goat2-auto-update-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis())
-    );
+    let unit = format!("goat2-auto-update-{}-{}", std::process::id(), unix_ms_now());
     let mut cmd = Command::new(if in_unit { "systemd-run" } else { &argv[0] });
     if in_unit {
         with_manager_env(&mut cmd, &bus_env);
-        cmd.args(["--user", "--collect", "--quiet", "--unit"])
-            .arg(&unit)
-            .arg("--")
-            .args(&argv);
+        cmd.args(super::updater_fence::systemd_run_args(
+            &unit,
+            log,
+            |name| std::env::var_os(name).is_some(),
+            &argv,
+        ));
     } else {
         cmd.args(&argv[1..]);
     }
@@ -1296,9 +1469,8 @@ pub fn start_detached_server_update_from(
     if in_unit {
         // systemd-run exits 0 once the manager has created and started the unit. Any other end
         // (a nonzero exit: a refusal, or an accepted start whose reply was lost; or no answer) is
-        // uncertain: the unit is asked to stop and is watched, and new work stays held until the
-        // updater's own deadline has passed (past it, no late start can stop or restart this
-        // host) and the unit reads ended. An Err here would release that hold at once.
+        // uncertain: the unit is asked to stop, its fence is revoked at once (a late start can then
+        // stop or restart nothing) and it is watched until it reads ended.
         let stop_env = bus_env.clone();
         let stop_unit = unit.clone();
         confirmed = confirm_unit_started(&mut child, Duration::from_secs(15), move || {
@@ -1319,46 +1491,51 @@ pub fn start_detached_server_update_from(
             if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(log) {
                 let _ = writeln!(
                     file,
-                    "systemd-run did not confirm the server update unit {unit}; new runs stay held until its deadline ({not_after_ms} ms) has passed and the unit has ended"
+                    "systemd-run did not confirm the server update unit {unit}; its fence is revoked, so it restarts nothing if it starts late"
                 );
             }
             tracing::warn!(
                 unit,
-                "auto-update: systemd-run did not confirm the updater unit; holding new runs until its deadline"
+                "auto-update: systemd-run did not confirm the updater unit; revoking its fence"
             );
         }
     }
     // Watch it from a thread (never wait on it here). Under systemd-run the client returns at once
-    // while the update runs on in its own unit: then the unit is what is watched and ended.
+    // while the update runs on in its own unit: then the unit is what is watched.
     let (ended, done) = tokio::sync::oneshot::channel();
+    let plan = plan(confirmed);
+    let release_after_ms = plan.release_after_ms();
     let watched = std::sync::Mutex::new(Some(child));
-    let watched_unit = unit.clone();
-    // From here the watcher owns the claim: it is released only on a confirmed end.
+    // From here the watcher owns the claim: it releases it on the updater's end or at its bound.
     claim.armed = false;
     std::thread::spawn(move || {
-        let unit_ended = || {
-            wait_for_unit_end(&watched_unit, &bus_env)
-                && (confirmed || {
-                    wait_until_unix_ms(not_after_ms);
-                    wait_for_unit_end(&watched_unit, &bus_env)
-                })
-        };
-        if wait_for_child_exit(&watched) && (!in_unit || unit_ended()) {
-            SERVER_UPDATER.store(false, std::sync::atomic::Ordering::SeqCst);
-            let _ = ended.send(());
-        }
+        // A confirmed unit exists; an unconfirmed one counts only once it was seen loaded.
+        let mut seen = confirmed;
+        super::updater_fence::watch(
+            &plan,
+            |until| {
+                wait_for_child_exit(&watched, until)
+                    && (!in_unit || wait_for_unit_end(&unit, &bus_env, until, &mut seen))
+            },
+            move || {
+                let _ = ended.send(());
+            },
+        );
     });
-    Ok(UpdaterWatch { done })
+    Ok(UpdaterWatch {
+        done,
+        release_after_ms,
+    })
 }
 
-/// [start_detached_server_update_from] from a host that runs as a Windows scheduled task: the
-/// updater runs as a one-shot task of its own. A start Task Scheduler did not confirm may still
-/// come up, so new runs stay held until the updater's deadline has passed and the task reads ended
-/// or never started. The task is removed once it is over.
+/// [start_detached_server_update_with] from a host that runs as a Windows scheduled task: the
+/// updater runs as a one-shot task of its own. A start Task Scheduler did not confirm has its fence
+/// revoked at once (if it comes up late it restarts nothing). The task is removed once it is over or
+/// the watch's bound passed.
 fn start_server_update_task(
     argv: &[String],
     log: &std::path::Path,
-    not_after_ms: u64,
+    plan: impl FnOnce(bool) -> super::updater_fence::WatchPlan,
     mut claim: UpdaterClaim,
 ) -> Result<UpdaterWatch, String> {
     use super::windows_detached as detached;
@@ -1372,45 +1549,63 @@ fn start_server_update_task(
         if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(log) {
             let _ = writeln!(
                 file,
-                "Task Scheduler did not confirm the server update task {name}; new runs stay held until its deadline ({not_after_ms} ms) has passed and the task has ended"
+                "Task Scheduler did not confirm the server update task {name}; its fence is revoked, so it restarts nothing if it starts late"
             );
         }
         tracing::warn!(
             task = name,
-            "auto-update: Task Scheduler did not confirm the updater task; holding new runs until its deadline"
+            "auto-update: Task Scheduler did not confirm the updater task; revoking its fence"
         );
     }
+    let plan = plan(task.confirmed);
+    let release_after_ms = plan.release_after_ms();
     let (ended, done) = tokio::sync::oneshot::channel();
-    // From here the watcher owns the claim: it is released only once the task is over.
+    // From here the watcher owns the claim: it releases it once the task is over or at its bound.
     claim.armed = false;
     std::thread::spawn(move || {
         let runner = super::task::ProcessRunner;
-        loop {
-            if let Ok(end) = detached::task_end(&runner, &task.name)
-                && detached::task_is_over(end, task.confirmed, unix_ms_now(), not_after_ms)
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_secs(5));
-        }
+        let not_after_ms = plan.not_after_ms;
+        super::updater_fence::watch(
+            &plan,
+            |until| {
+                task_over_by(
+                    &runner,
+                    &task.name,
+                    task.confirmed,
+                    not_after_ms,
+                    until,
+                    unix_ms_now,
+                    Duration::from_secs(5),
+                )
+            },
+            move || {
+                let _ = ended.send(());
+            },
+        );
         detached::delete_task(&runner, &task.name);
-        SERVER_UPDATER.store(false, std::sync::atomic::Ordering::SeqCst);
-        let _ = ended.send(());
     });
-    Ok(UpdaterWatch { done })
+    Ok(UpdaterWatch {
+        done,
+        release_after_ms,
+    })
 }
 
-/// Sleeps until the wall clock is past `unix_ms` (`update/run.rs` still restarts at that exact ms).
-fn wait_until_unix_ms(unix_ms: u64) {
-    loop {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        if now > unix_ms {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis((unix_ms - now + 1).min(60_000)));
-    }
+/// Polls a one-shot task until it is over ([super::windows_detached::task_is_over]): true, or false
+/// once `until_ms` passed first. A read that fails is retried, never read as an end.
+pub(crate) fn task_over_by(
+    runner: &dyn super::task::Runner,
+    name: &str,
+    confirmed: bool,
+    not_after_ms: u64,
+    until_ms: u64,
+    now_ms: impl Fn() -> u64 + Copy,
+    step: Duration,
+) -> bool {
+    use super::windows_detached as detached;
+    super::updater_fence::poll_until(until_ms, step, now_ms, || {
+        detached::task_end(runner, name)
+            .is_ok_and(|end| detached::task_is_over(end, confirmed, now_ms(), not_after_ms))
+    })
 }
 
 /// Waits up to `timeout` for the `systemd-run` client. `true`: it exited 0, the manager created
@@ -1443,21 +1638,23 @@ fn confirm_unit_started(
     }
 }
 
-/// Polls the child until it has exited (then reaps it). Errors are retried, never read as an end.
-fn wait_for_child_exit(child: &std::sync::Mutex<Option<std::process::Child>>) -> bool {
-    loop {
-        {
-            let mut slot = child.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(running) = slot.as_mut() else {
-                return true;
-            };
-            if let Ok(Some(_)) = running.try_wait() {
-                *slot = None;
-                return true;
-            }
+/// Polls the child until it has exited (then reaps it): true, or false once the wall clock passed
+/// `until_ms` first. Errors are retried, never read as an end.
+fn wait_for_child_exit(
+    child: &std::sync::Mutex<Option<std::process::Child>>,
+    until_ms: u64,
+) -> bool {
+    super::updater_fence::poll_until(until_ms, Duration::from_millis(500), unix_ms_now, || {
+        let mut slot = child.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(running) = slot.as_mut() else {
+            return true;
+        };
+        if let Ok(Some(_)) = running.try_wait() {
+            *slot = None;
+            return true;
         }
-        std::thread::sleep(Duration::from_millis(500));
-    }
+        false
+    })
 }
 
 /// Runs a short `systemctl` command under the spawn lock and gives it 10 s; a hung one is killed
@@ -1480,31 +1677,59 @@ fn bounded_output(mut cmd: std::process::Command) -> Option<std::process::Output
     }
 }
 
-/// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`).
-/// A failed or hung read is never an end; the host's forced end stops the unit, which then reads
-/// inactive.
-fn wait_for_unit_end(unit: &str, bus_env: &super::systemd::ManagerEnv) -> bool {
+/// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`):
+/// true, or false once `until_ms` passed first. A failed or hung read is never an end, and neither is
+/// a unit systemd does not know (`LoadState=not-found`) unless it was confirmed started or `seen`
+/// loaded before: an unconfirmed start whose unit never appeared may still come up (#4768).
+fn wait_for_unit_end(
+    unit: &str,
+    bus_env: &super::systemd::ManagerEnv,
+    until_ms: u64,
+    seen: &mut bool,
+) -> bool {
     use std::process::{Command, Stdio};
-    loop {
+    super::updater_fence::poll_until(until_ms, Duration::from_secs(5), unix_ms_now, || {
         let mut cmd = Command::new("systemctl");
         // No --value: systemd before 230 rejects it (see systemd::property_value).
         with_manager_env(&mut cmd, bus_env);
-        cmd.args(["--user", "show", "-p", "ActiveState", unit])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let state = bounded_output(cmd)
+        cmd.args([
+            "--user",
+            "show",
+            "-p",
+            "ActiveState",
+            "-p",
+            "LoadState",
+            unit,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        let Some(text) = bounded_output(cmd)
             .filter(|out| out.status.success())
-            .and_then(|out| {
-                super::systemd::property_value(&String::from_utf8_lossy(&out.stdout), "ActiveState")
-                    .ok()
-            })
-            .map(|state| state.trim().to_owned());
-        if matches!(state.as_deref(), Some("inactive" | "failed")) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_secs(5));
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        else {
+            return false;
+        };
+        let read = |key| {
+            super::systemd::property_value(&text, key)
+                .ok()
+                .map(|v| v.trim().to_owned())
+        };
+        unit_reads_ended(
+            read("ActiveState").as_deref(),
+            read("LoadState").as_deref(),
+            seen,
+        )
+    })
+}
+
+/// One `systemctl show` read of a transient unit: whether it has ended. `seen` records that the unit
+/// was confirmed started or once read loaded; until then `not-found` is no end.
+pub(crate) fn unit_reads_ended(active: Option<&str>, load: Option<&str>, seen: &mut bool) -> bool {
+    if load.is_some_and(|load| load != "not-found") {
+        *seen = true;
     }
+    matches!(active, Some("inactive" | "failed")) && *seen
 }
 
 fn which(program: &str) -> Option<std::path::PathBuf> {
@@ -1539,13 +1764,7 @@ pub fn start_detached_command(
         .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
     let bus_env = user_bus_env();
-    let placement = updater_placement(
-        cfg!(target_os = "linux"),
-        in_windows_service_task(),
-        bus_env.is_some(),
-        which("systemd-run").is_some(),
-        std::fs::read_to_string("/proc/self/cgroup").ok().as_deref(),
-    );
+    let placement = placement_here(bus_env.as_ref());
     if placement == UpdaterPlacement::Refuse {
         return Err("cannot start a process that outlives this service: no reachable systemd user manager or systemd-run, and a process left in the service would be killed when it stops".into());
     }

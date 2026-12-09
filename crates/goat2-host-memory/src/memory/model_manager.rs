@@ -492,7 +492,7 @@ impl BekkoModelManager {
             status_state: Mutex::new(initial_status),
             vector_build_lock: Mutex::new(()),
             backend: Mutex::new(None),
-            embedder: Mutex::new(BekkoOnnxEmbedder::new(embedder_config)),
+            embedder: Mutex::new(BekkoOnnxEmbedder::unverified(embedder_config, None)),
             search_waiters: AtomicUsize::new(0),
         })
     }
@@ -510,7 +510,7 @@ impl BekkoModelManager {
         };
         let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
         guard.unload();
-        *guard = BekkoOnnxEmbedder::with_backend(config, backend);
+        *guard = BekkoOnnxEmbedder::unverified(config, Some(backend));
         drop(guard);
         self.loaded.store(false, Ordering::SeqCst);
     }
@@ -692,10 +692,7 @@ impl BekkoModelManager {
                         enabled: true,
                         model_id: self.manifest.model_id.clone(),
                     };
-                    *guard = match backend {
-                        Some(b) => BekkoOnnxEmbedder::with_backend(config, b),
-                        None => BekkoOnnxEmbedder::new(config),
-                    };
+                    *guard = BekkoOnnxEmbedder::unverified(config, backend);
                 }
             }
             let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
@@ -2700,6 +2697,56 @@ mod tests {
                 "not loaded".to_owned(),
             ))
         }
+    }
+
+    /// SB-03: opening the manager and attaching a backend never read the model file (a host
+    /// restart used to hash the ~130 MB model twice before serving); prewarm still verifies its
+    /// SHA-256 before loading, so a model that does not match is refused at load.
+    #[test]
+    fn opening_never_hashes_the_model_and_prewarm_still_refuses_a_mismatch() {
+        let dir = tempdir().unwrap();
+        let manifest = build_test_manifest(b"fake-onnx-model-bytes", b"{}", b"MIT");
+        let model_dir = dir
+            .path()
+            .join("models")
+            .join(BEKKO_MODELS_SUBDIR)
+            .join(BEKKO_DEFAULT_REVISION);
+        std::fs::create_dir_all(&model_dir).unwrap();
+        // The manifest's sizes, other model bytes: installed by metadata, wrong by hash.
+        std::fs::write(
+            model_dir.join("model_quantized.onnx"),
+            b"FAKE-ONNX-MODEL-BYTES",
+        )
+        .unwrap();
+        std::fs::write(model_dir.join("tokenizer.json"), b"{}").unwrap();
+        std::fs::write(model_dir.join("NOTICE.txt"), b"MIT").unwrap();
+        let mgr = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            Arc::new(MockByteSource::new(HashMap::new())),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
+        );
+        let opened = || mgr.embedder.lock().unwrap().semantic_state();
+        assert_eq!(
+            opened(),
+            MemorySemanticState::FallbackFtsOnly,
+            "not hashed at open"
+        );
+        let backend = Arc::new(FakeInferenceBackend::default());
+        mgr.set_inference_backend(backend.clone());
+        assert_eq!(
+            opened(),
+            MemorySemanticState::ReadyUnloaded,
+            "not hashed on attach"
+        );
+        mgr.set_enabled(true);
+        assert_eq!(mgr.status().state, MemorySemanticState::ReadyUnloaded);
+
+        let refused = mgr.prewarm();
+        assert_eq!(refused.state, MemorySemanticState::Error, "{refused:?}");
+        assert!(!backend.is_loaded(), "a mismatched model is never loaded");
+        assert!(!mgr.is_vector_ready());
     }
 
     #[tokio::test]

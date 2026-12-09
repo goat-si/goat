@@ -791,7 +791,15 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         }
         "control-mode" => match parse::<ModeInput>(&bytes) {
             Ok(v) => {
-                let res = service.set_control_mode(&id, v.allow_control).await;
+                // Through the device service a person's Disable is also saved (it survives restart and
+                // replug, plan 2026-12-09 S12); a standalone proxy only changes the running policy.
+                let res = match &state.mode {
+                    ProxyMode::DeviceService(svc) => {
+                        svc.set_physical_ios_control(&service, &id, v.allow_control)
+                            .await
+                    }
+                    _ => service.set_control_mode(&id, v.allow_control).await,
+                };
                 if res.is_ok()
                     && let ProxyMode::DeviceService(svc) = &state.mode
                 {

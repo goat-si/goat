@@ -114,6 +114,13 @@ fn read_block<'a>(
     Err("unterminated launchctl block".into())
 }
 
+/// The folder of this user's launchd agents under `home`: the host's LaunchAgent is written there
+/// only by the explicit service install; the updater only reads it (update::activation).
+#[must_use]
+pub fn agents_dir(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("Library/LaunchAgents")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,7 +228,7 @@ mod tests {
 
 #[cfg(target_os = "macos")]
 mod manager {
-    use super::{Job, parse_job, verify_loaded};
+    use super::{Job, agents_dir, parse_job, verify_loaded};
     use crate::service::{
         self, Spec, stable_install,
         systemd::{self, ManagerRunner, ProcessRunner, RunError, ServiceCommand},
@@ -756,7 +763,7 @@ mod manager {
             &ProcessRunner,
             command,
             dir,
-            &home.join("Library/LaunchAgents"),
+            &agents_dir(&home),
             &exe,
             &std::env::var("PATH").unwrap_or_default(),
             uid,
@@ -843,7 +850,7 @@ mod manager {
         update_checked(
             &ProcessRunner,
             dir,
-            &home.join("Library/LaunchAgents"),
+            &agents_dir(&home),
             prefix,
             exe,
             version,

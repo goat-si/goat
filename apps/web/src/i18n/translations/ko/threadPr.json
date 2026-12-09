@@ -36,6 +36,7 @@
   "threadPr.state.merged": "병합됨",
   "threadPr.state.open": "열림",
   "threadPr.switcherAria": "연결된 풀 리퀘스트",
+  "threadPr.systemBrowserClickHint": "{modifier}+클릭하면 브라우저에서 열립니다",
   "threadPr.tab.code": "코드",
   "threadPr.tab.summary": "요약",
   "threadPr.tab.timeline": "타임라인",

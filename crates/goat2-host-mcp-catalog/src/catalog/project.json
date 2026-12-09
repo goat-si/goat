@@ -4,15 +4,16 @@
     "name": "goat_project_list",
     "summary": "List registered projects in this environment with budget-aware pagination.",
     "description": "Read a budget-packed page of registered projects in this environment. Defaults to compact detail:\"summary\" records; pass detail:\"full\" for scripts and complete metadata. Pages stay strictly under the 8 KB MCP reply limit with a working nextCursor.",
-    "guide": "Pages use the current project snapshot rather than a snapshot pinned across calls. Defaults to detail:\"summary\" (id, title, workspaceRoot, defaultModel, scriptCount, pinnedAt, archivedAt, updatedAt); pass detail:\"full\" for complete project records on smaller pages. Follow nextCursor while hasMore is true.",
+    "guide": "Pages use the current project snapshot rather than a snapshot pinned across calls. Defaults to detail:\"summary\" (id, title, workspaceRoot, defaultModel, scriptCount, pinnedAt, archivedAt, updatedAt); pass detail:\"full\" for complete project records on smaller pages. Follow nextCursor while hasMore is true. With host, reads that machine's projects: summary fields only (id, title, folder, default model, dates, script count; script commands stay on that machine), for a full peer of the mesh (not_authorized otherwise). A machine running an older GOAT 2 answers remote_outdated.",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "description": "`project.list` parameters (tools.ts:74-78) plus optional detail level.",
       "properties": {
+        "host": { "type": "string" },
         "cursor": {
           "description": "Offset into the current project snapshot (v1 NonNegativeInt).",
           "format": "uint64",
@@ -105,10 +106,10 @@
     "name": "goat_project_read",
     "summary": "Read a registered project in this environment, including its workspace and saved scripts.",
     "description": "Read a registered project, including its workspace and saved scripts, in this environment.",
-    "guide": "Read a registered project in this environment.",
+    "guide": "Read a registered project in this environment. With host, reads that machine's projects: summary fields only (id, title, folder, default model, dates, script count; script commands stay on that machine), for a full peer of the mesh (not_authorized otherwise). A machine running an older GOAT 2 answers remote_outdated.",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "$defs": {
         "ProjectId": {
@@ -120,6 +121,7 @@
       "additionalProperties": false,
       "description": "`project.read` parameters (tools.ts:89).",
       "properties": {
+        "host": { "type": "string" },
         "projectId": {
           "$ref": "#/$defs/ProjectId"
         }

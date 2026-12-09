@@ -34,6 +34,60 @@ pub(super) fn map_secret_error(err: &crate::secrets::SecretRequestError) -> Valu
     refused(code, &err.to_string(), next_step)
 }
 
+/// Refusals that always come before the page is touched: the host never sent the request, or the
+/// desktop refused it before setting any field (its live checks, the origin and taint fences, the
+/// deadline, the parameters, and the in-page frame-origin check that runs before the setter). Only
+/// these put a one-use ref back. Any other refusal (`field_mismatch`, `devtools_open`, `tab_closed`,
+/// `unavailable`, `disconnected`, an unknown code) can follow a field that already holds the value,
+/// so the ref is spent.
+const REFUSED_BEFORE_TYPING: &[&str] = &[
+    "not_sent",
+    "browser_unavailable",
+    "browser_not_installed",
+    "helper_unavailable",
+    "user_in_control",
+    "not_in_control",
+    "not_owner",
+    "lease_lost",
+    "stale_generation",
+    "origin_mismatch",
+    "expired",
+    "redaction_refused",
+    "redaction_history_lost",
+    "params_not_allowed",
+    "method_not_allowed",
+    "request_id_required",
+    "unsupported_op",
+    "version_unsupported",
+    "not_authorized",
+];
+
+/// The delivery a refused fill counts as: [crate::secrets::LoginDelivery::None] (the ref goes back)
+/// only for a refusal in [REFUSED_BEFORE_TYPING], otherwise uncertain (the ref is spent).
+pub(super) fn delivery_after_refusal(body: &Value) -> crate::secrets::LoginDelivery {
+    let code = body
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str);
+    if code.is_some_and(|code| REFUSED_BEFORE_TYPING.contains(&code)) {
+        crate::secrets::LoginDelivery::None
+    } else {
+        crate::secrets::LoginDelivery::Uncertain
+    }
+}
+
+/// A login or card fill the desktop answered with `delivery: "none"` is still settled as uncertain,
+/// so the ref is spent: the desktop gives that same answer when a page listener threw after a field
+/// was set, and the page may hold the value. The receipt keeps what the desktop reported.
+pub(super) fn spent_unless_sent_nothing(
+    delivery: crate::secrets::LoginDelivery,
+) -> crate::secrets::LoginDelivery {
+    match delivery {
+        crate::secrets::LoginDelivery::None => crate::secrets::LoginDelivery::Uncertain,
+        other => other,
+    }
+}
+
 pub(super) fn parse_delivery(value: &Value) -> crate::secrets::LoginDelivery {
     match value.get("delivery").and_then(Value::as_str) {
         Some("none") => crate::secrets::LoginDelivery::None,
@@ -196,46 +250,58 @@ pub(super) async fn handle_secret_fill(
 
     match method {
         TabMethod::FillSecret => {
-            let value = match secrets
-                .consume_for_origin_if(&secret_ref, thread, &origin, |raw| {
-                    ScreenRelaySecretValue::new(raw).ok_or(())
+            // Reserved like a login: a value that cannot be sent, or a desktop refusal before
+            // anything was typed, puts the one-use ref back; a fill that may have typed spends it.
+            let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let outcome = secrets
+                .use_secret(fill_target, |secret| {
+                    let refused_slot = &refused_before_send;
+                    async move {
+                        let Some(value) = ScreenRelaySecretValue::new(secret.into_inner()) else {
+                            *refused_slot.lock().unwrap() = Some((
+                                invalid_arg(
+                                    "Stored secret cannot be sent to the browser (empty, over 8192 characters, or contains disallowed control characters); nothing was sent.",
+                                    "Use a valid credential value or enter it manually.",
+                                ),
+                                false,
+                            ));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        };
+                        let req = ScreenTabRequest::FillSecret {
+                            tab_ref,
+                            target,
+                            origin: origin_url,
+                            kind: ScreenTabSecretFillKind::Secret,
+                            value,
+                        };
+                        match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Err((err_body, false)) => {
+                                let delivery = delivery_after_refusal(&err_body);
+                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                Ok(delivery)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
                 })
-                .await
-            {
-                Ok(value) => value,
-                Err(crate::secrets::UseError::Secret(err)) => {
-                    return (map_secret_error(&err), false);
-                }
-                Err(crate::secrets::UseError::Fill(())) => {
-                    return (
-                        invalid_arg(
-                            "Stored secret cannot be sent to the browser (empty, over 8192 characters, or contains disallowed control characters); nothing was sent.",
-                            "Use a valid credential value or enter it manually.",
-                        ),
-                        false,
-                    );
-                }
-            };
-            let req = ScreenTabRequest::FillSecret {
-                tab_ref,
-                target,
-                origin: origin_url,
-                kind: ScreenTabSecretFillKind::Secret,
-                value,
-            };
-            match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
-                Ok(ok) => {
-                    let delivery = parse_delivery(&ok.value);
-                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
-                }
-                Err(err) => err,
+                .await;
+            if let Some(err) = refused_before_send.into_inner().unwrap() {
+                return err;
+            }
+            match outcome {
+                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
+                Err(crate::secrets::UseError::Fill(err)) => err,
             }
         }
         TabMethod::FillLogin => {
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let reported: Mutex<Option<crate::secrets::LoginDelivery>> = Mutex::new(None);
             let outcome = secrets
                 .use_login(fill_target, |login| {
                     let refused_slot = &refused_before_send;
+                    let reported_slot = &reported;
                     async move {
                         let (Some(username), Some(password)) = (
                             ScreenRelaySecretValue::new(login.username),
@@ -259,10 +325,15 @@ pub(super) async fn handle_secret_fill(
                             password,
                         };
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
-                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Ok(ok) => {
+                                let delivery = parse_delivery(&ok.value);
+                                *reported_slot.lock().unwrap() = Some(delivery);
+                                Ok(spent_unless_sent_nothing(delivery))
+                            }
                             Err((err_body, false)) => {
+                                let delivery = delivery_after_refusal(&err_body);
                                 *refused_slot.lock().unwrap() = Some((err_body, false));
-                                Ok(crate::secrets::LoginDelivery::None)
+                                Ok(delivery)
                             }
                             Err(err) => Err(err),
                         }
@@ -273,16 +344,21 @@ pub(super) async fn handle_secret_fill(
                 return err;
             }
             match outcome {
-                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Ok(delivery) => {
+                    let delivery = reported.into_inner().unwrap().unwrap_or(delivery);
+                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
+                }
                 Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
                 Err(crate::secrets::UseError::Fill(err)) => err,
             }
         }
         TabMethod::FillCard => {
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let reported: Mutex<Option<crate::secrets::LoginDelivery>> = Mutex::new(None);
             let outcome = secrets
                 .use_card(fill_target, |card| {
                     let refused_slot = &refused_before_send;
+                    let reported_slot = &reported;
                     async move {
                         let (
                             Some(number),
@@ -319,10 +395,15 @@ pub(super) async fn handle_secret_fill(
                             name,
                         };
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
-                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Ok(ok) => {
+                                let delivery = parse_delivery(&ok.value);
+                                *reported_slot.lock().unwrap() = Some(delivery);
+                                Ok(spent_unless_sent_nothing(delivery))
+                            }
                             Err((err_body, false)) => {
+                                let delivery = delivery_after_refusal(&err_body);
                                 *refused_slot.lock().unwrap() = Some((err_body, false));
-                                Ok(crate::secrets::LoginDelivery::None)
+                                Ok(delivery)
                             }
                             Err(err) => Err(err),
                         }
@@ -333,7 +414,10 @@ pub(super) async fn handle_secret_fill(
                 return err;
             }
             match outcome {
-                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Ok(delivery) => {
+                    let delivery = reported.into_inner().unwrap().unwrap_or(delivery);
+                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
+                }
                 Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
                 Err(crate::secrets::UseError::Fill(err)) => err,
             }
@@ -369,8 +453,9 @@ pub(super) async fn handle_secret_fill(
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
                             Ok(ok) => Ok(parse_delivery(&ok.value)),
                             Err((err_body, false)) => {
+                                let delivery = delivery_after_refusal(&err_body);
                                 *refused_slot.lock().unwrap() = Some((err_body, false));
-                                Ok(crate::secrets::LoginDelivery::None)
+                                Ok(delivery)
                             }
                             Err(err) => Err(err),
                         }

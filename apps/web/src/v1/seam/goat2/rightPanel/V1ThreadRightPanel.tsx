@@ -55,8 +55,6 @@ import { shortcutLabelForCommand } from "../../../keybindings";
 import { focusActivePanelTerminal, focusTerminal, getTerminalFocusOwner } from "../../../lib/terminalFocus";
 import { randomUUID } from "../../../lib/utils";
 import { isElectron } from "../../../env";
-import { Planned } from "../../../../planned/Planned.tsx";
-import { PLANNED, type PlannedId } from "../../../../planned/registry.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardShell } from "../sidebar/cardShell";
 import { sideChatParentStatus } from "../../../components/sideChat/sideChat.logic";
@@ -102,15 +100,11 @@ const V1DeviceTab = lazy(() => import("../device/V1DeviceTab").then((module) => 
 
 const NO_PENDING: ReadonlySet<string> = new Set();
 
-type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents" | "files" | "file" | "diff" | "device" | "artifact">;
-const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
-  "pull-request": "panel-pull-requests",
-  "pull-requests": "panel-pull-requests",
-};
+type UnavailableKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "agents" | "device" | "artifact">;
 
-function PlannedSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: PlannedKind | "terminal" | "files" | "file" | "diff" }> }) {
+function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: UnavailableKind }> }) {
   // P3-T / P3-F / P3-D: terminal, files, and diff tabs are live; one kept from a thread that lacks a workspace folder or
-  // thread id shows v1's disabled reason instead of a stale Planned shell.
+  // thread id shows v1's disabled reason. A Pull Requests tab kept on a host without forge says so, as the Pulls screen does.
   if (surface.kind === "terminal") {
     return <p data-unavailable-surface="terminal" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.terminal}</p>;
   }
@@ -120,13 +114,12 @@ function PlannedSurface({ surface }: { surface: Extract<RightPanelSurface, { kin
   if (surface.kind === "diff") {
     return <p data-unavailable-surface="diff" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.diff}</p>;
   }
-  const id = PLANNED_BY_KIND[surface.kind];
-  return (
-    <div data-planned-surface={surface.kind} className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-      <Planned id={id} />
-      <p className="max-w-xs text-muted-foreground text-sm">{PLANNED[id].what}</p>
-    </div>
-  );
+  if (surface.kind !== "pull-request" && surface.kind !== "pull-requests") {
+    // A new right-panel kind must say its own reason here instead of inheriting the forge sentence.
+    const unhandled: never = surface;
+    return unhandled;
+  }
+  return <p data-unavailable-surface="pull-requests" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{webT("pulls.unavailableDescription")}</p>;
 }
 
 export interface V1ThreadRightPanelProps {
@@ -656,7 +649,7 @@ function PresentRightPanel(
       onOpenThread={props.onOpenThread}
     />
   ) : (
-    <PlannedSurface surface={activeSurface} />
+    <UnavailableSurface surface={activeSurface} />
   );
   // P3-T: side chat tabs among the closed ones are archived (onCloseSideChats removes each tab once its side chat is);
   // the others close through terminalSurfaceCloses (terminal tabs close their host terminals; other kinds use v1's own

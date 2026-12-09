@@ -31,7 +31,7 @@ impl DeviceService {
             return Err("device support unavailable".into());
         }
         let phys = self.resolve_physical_ios().map_err(|e| e.to_string())?;
-        phys.set_control_mode(udid, allow_control)
+        self.set_physical_ios_control(&phys, udid, allow_control)
             .await
             .map_err(|e| e.to_string())?;
         self.update_physical_ios_policy(udid, None, Some(allow_control));

@@ -7,8 +7,7 @@ import { HintTooltip } from "@v1/hint-tooltip";
 
 const plannedKeys = {
   activity: "planned.activity",
-  "pull-requests": "planned.pull-requests", "files-office": "planned.files-office",
-  "files-archive": "planned.files-archive", "panel-pull-requests": "planned.panel-pull-requests",
+  "files-office": "planned.files-office", "files-archive": "planned.files-archive",
 } as const satisfies Record<PlannedId, Parameters<typeof webT>[0]>;
 
 const translatedTooltip = (id: PlannedId) => webT("planned.tooltip", { what: webT(plannedKeys[id]) });

@@ -121,6 +121,7 @@ pub(super) async fn open_and_handshake_peer_rpc(
         socket,
         peer_node_id,
         peer_device_id: hello.machine.node_id.clone(),
+        capabilities: hello.hello.capabilities.clone(),
         peer_machine: hello.machine,
         peer_name,
         supports_lineage,

@@ -1,6 +1,7 @@
 [
   {
     "path": "queue.list",
+    "hostRoutable": true,
     "name": "goat_queue_list",
     "summary": "List queued inputs and queue hold state for a thread",
     "description": "Read the ordered list of queued inputs and whether the queue is currently held for this thread or an owned child thread.",
@@ -9,6 +10,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string" }
       },
       "required": [],
@@ -20,7 +22,7 @@
         "args": {}
       }
     ],
-    "guide": "Inspect queued inputs waiting to run on your own thread, a child thread, or a locally launched thread.",
+    "guide": "Inspect queued inputs waiting to run on your own thread, a child thread, or a locally launched thread. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "annotations": {
       "title": "List queued thread inputs",
       "idempotentHint": true,
@@ -29,6 +31,7 @@
   },
   {
     "path": "queue.read",
+    "hostRoutable": true,
     "name": "goat_queue_read",
     "summary": "Read one queued input by its id",
     "description": "Read a single queued input entry on this thread or an owned child thread by queuedRunId.",
@@ -37,6 +40,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string" },
         "queuedRunId": { "type": "string", "minLength": 1 }
       },
@@ -51,7 +55,7 @@
         }
       }
     ],
-    "guide": "Inspect one queued input returned by queue.list using its queuedRunId.",
+    "guide": "Inspect one queued input returned by queue.list using its queuedRunId. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "annotations": {
       "title": "Read a queued thread input",
       "idempotentHint": true,
@@ -60,6 +64,7 @@
   },
   {
     "path": "queue.edit",
+    "hostRoutable": true,
     "name": "goat_queue_edit",
     "summary": "Edit the text of a queued input",
     "description": "Replace the text of a queued input on this thread or an owned child thread before it is delivered.",
@@ -71,6 +76,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string" },
         "queuedRunId": { "type": "string", "minLength": 1 },
         "text": { "type": "string", "minLength": 1 },
@@ -89,7 +95,7 @@
         }
       }
     ],
-    "guide": "Update the text of a queued input identified by queuedRunId. Reuse clientRequestId for idempotent retries and reconcile with queue.list.",
+    "guide": "Update the text of a queued input identified by queuedRunId. Reuse clientRequestId for idempotent retries and reconcile with queue.list. With host, threadId names a thread on that machine: the one this thread launched there, or any thread there whose runtime mode is not above yours (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read the queue with queue.list and host before trying again.",
     "annotations": {
       "title": "Edit a queued thread input",
       "idempotentHint": true,
@@ -98,6 +104,7 @@
   },
   {
     "path": "queue.cancel",
+    "hostRoutable": true,
     "name": "goat_queue_cancel",
     "summary": "Cancel a queued input on a thread",
     "description": "Remove a pending queued input from this thread or an owned child thread before delivery.",
@@ -108,6 +115,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string" },
         "queuedRunId": { "type": "string", "minLength": 1 },
         "clientRequestId": { "type": "string" }
@@ -123,7 +131,7 @@
         }
       }
     ],
-    "guide": "Remove a queued input before it starts running. Use queue.list to find queuedRunId values.",
+    "guide": "Remove a queued input before it starts running. Use queue.list to find queuedRunId values. With host, threadId names a thread on that machine: the one this thread launched there, or any thread there whose runtime mode is not above yours (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read the queue with queue.list and host before trying again.",
     "annotations": {
       "title": "Cancel a queued thread input",
       "idempotentHint": true,
@@ -132,6 +140,7 @@
   },
   {
     "path": "queue.reorder",
+    "hostRoutable": true,
     "name": "goat_queue_reorder",
     "summary": "Reorder queued inputs on a thread",
     "description": "Move a queued input before another queued input (or to the end when beforeRunId is null), or supply the full ordered queuedRunIds list.",
@@ -143,6 +152,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string" },
         "queuedRunId": { "type": "string", "minLength": 1 },
         "beforeRunId": { "type": ["string", "null"], "minLength": 1 },
@@ -166,7 +176,7 @@
         }
       }
     ],
-    "guide": "Pass queuedRunId with beforeRunId (or beforeRunId: null to move to the end), or supply every currently queued input id in queuedRunIds in the new execution order. Reconcile with queue.list.",
+    "guide": "Pass queuedRunId with beforeRunId (or beforeRunId: null to move to the end), or supply every currently queued input id in queuedRunIds in the new execution order. Reconcile with queue.list. With host, threadId names a thread on that machine: the one this thread launched there, or any thread there whose runtime mode is not above yours (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read the queue with queue.list and host before trying again.",
     "annotations": {
       "title": "Reorder queued thread inputs",
       "idempotentHint": true,
@@ -175,6 +185,7 @@
   },
   {
     "path": "queue.resume",
+    "hostRoutable": true,
     "name": "goat_queue_resume",
     "summary": "Resume a held thread input queue",
     "description": "Release a post-stop queue hold on this thread or an owned child thread so queued inputs can resume running.",
@@ -185,6 +196,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string" },
         "clientRequestId": { "type": "string" }
       },
@@ -197,7 +209,7 @@
         "args": {}
       }
     ],
-    "guide": "Release a queue hold on your thread or an owned child thread so pending queued runs start executing.",
+    "guide": "Release a queue hold on your thread or an owned child thread so pending queued runs start executing. With host, threadId names a thread on that machine: the one this thread launched there, or any thread there whose runtime mode is not above yours (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read the queue with queue.list and host before trying again.",
     "annotations": {
       "title": "Resume a held thread queue",
       "idempotentHint": true,

@@ -34,6 +34,9 @@ pub const RUNTIME_PROGRAMS: &[(&str, &str)] = &[
     ("cursor", "agent"),
     ("opencode", "opencode"),
     ("pi", "pi"),
+    // xAI's Grok CLI and OmO (GOAT 1 ProviderHostSyncRecipes.ts:66-140, install_recipes.rs).
+    ("grok", "grok"),
+    ("omo", "omo"),
     (OPENCODEX, "ocx"),
 ];
 
@@ -67,6 +70,8 @@ pub fn runtime_for_driver(driver: &str) -> Option<&'static str> {
         "cursor" => Some("cursor"),
         "opencode" => Some("opencode"),
         "pi" => Some("pi"),
+        "grok" => Some("grok"),
+        "omo" => Some("omo"),
         _ => None,
     }
 }
@@ -85,6 +90,9 @@ pub(crate) fn npm_package(runtime: &str) -> Option<&'static str> {
         "opencode" => Some("opencode-ai"),
         // GOAT 1 provider-pi profile.ts; GOAT 2's Pi extension imports it from the person's install.
         "pi" => Some("@earendil-works/pi-coding-agent"),
+        // The npm packages GOAT's own install recipes use (install_recipes.rs).
+        "grok" => Some("@xai-official/grok"),
+        "omo" => Some("omo-ai"),
         OPENCODEX => Some(OPENCODEX_PACKAGE),
         _ => None,
     }
@@ -112,7 +120,8 @@ fn plain_field(value: &str) -> bool {
 
 /// An absolute path as a record keeps it: POSIX, or Windows (a Windows host records its
 /// provider binaries as `C:\...`).
-fn absolute_field(value: &str) -> bool {
+#[must_use]
+pub fn is_absolute_record_path(value: &str) -> bool {
     value.starts_with('/') || super::runtime_install_windows::is_windows_absolute(value)
 }
 
@@ -123,7 +132,7 @@ pub fn render_record(record: &RuntimeLocations) -> Result<String, String> {
     }
     let mut out = format!("{RECORD_HEADER}\nPATH\t{}\n", record.login_path);
     for (runtime, path) in &record.binaries {
-        if program_of(runtime).is_none() || !plain_field(path) || !absolute_field(path) {
+        if program_of(runtime).is_none() || !plain_field(path) || !is_absolute_record_path(path) {
             continue;
         }
         out.push_str(&format!("BIN\t{runtime}\t{path}\n"));
@@ -143,7 +152,9 @@ pub fn parse_record(text: &str) -> Option<RuntimeLocations> {
                 record.login_path = path.to_owned();
             }
             (Some("BIN"), Some(runtime), Some(path))
-                if program_of(runtime).is_some() && plain_field(path) && absolute_field(path) =>
+                if program_of(runtime).is_some()
+                    && plain_field(path)
+                    && is_absolute_record_path(path) =>
             {
                 record.binaries.push((runtime.to_owned(), path.to_owned()));
             }
@@ -191,8 +202,25 @@ pub fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// awk reading a `#!/bin/sh` wrapper cmd-shim writes (pnpm `add -g` puts one per program in
+/// `PNPM_HOME`, @zkochan/cmd-shim `generateShShim`). The wrapper counts only in cmd-shim's own shape:
+/// `basedir` set only by cmd-shim's lines (`dirname "$0"`, or `$link` then `${basedir%/*}`), and
+/// every `exec <prog> [args] "<target>" [progArgs] "$@"` naming the same `"$basedir/<rel>"`,
+/// `"$basedir_win/<rel>"` or absolute target. Prints that target; nothing for any other script, an
+/// `exec` without such a target or anywhere but at the start of a line, another `basedir=`,
+/// `eval`/`source`/`.`, or branches that disagree. Comments are skipped. (`\047` is a single quote.)
+const CMD_SHIM_AWK: &str = r#"'NR==1 && $0 !~ /^#!\/bin\/sh/ {exit}
+/^[ \t]*#/ {next}
+/basedir=/ && $0 !~ /^[ \t]*basedir=/ && index($0, "basedir=`cygpath -w \"$basedir\"`;;") == 0 {bad=1}
+/(^|[^A-Za-z0-9_.\/-])exec([ \t;]|$)/ && $0 !~ /^[ \t]*exec[ \t]/ {bad=1}
+/(^|[ \t;&|(])(eval|source|\.)([ \t]|$)/ {bad=1}
+/^[ \t]*basedir=/ {if ($0 == "basedir=$(dirname \"$(echo \"$0\" | sed -e \047s,\\\\,/,g\047)\")" || $0 == "basedir=$(echo \"$link\" | command -p sed -e \047s,\\\\,/,g\047)") b=1; else if ($0 != "basedir=\"${basedir%/*}\"") bad=1}
+/^[ \t]*exec[ \t]/ {l=$0; sub(/^[ \t]*exec[ \t]+/, "", l); n=split(l, q, "\""); s=2; if (substr(l, 1, 1) == "\"") s=4; t=""; for (i=s; i<=n; i+=2) if (q[i] != "$@") {t=q[i]; break}; if (t !~ /^(\$basedir\/|\$basedir_win\/|\/)/ || q[n-1] != "$@") {bad=1; next}; sub(/^\$basedir_win\//, "$basedir/", t); if (seen == "") seen=t; else if (seen != t) bad=1}
+END {if (b && seen != "" && !bad) print seen}'"#;
+
 /// The probe script. `record` names the record file (this machine); `None` finds it through
-/// `goat2-host status` on the machine the script runs on. Without a record, this host's own
+/// `goat2-host status` on the machine the script runs on (on PATH, else in `~/.local/bin` or
+/// Homebrew's `/opt/homebrew/bin` and `/usr/local/bin`). Without a record, this host's own
 /// (`local`) PATH already is its login-shell PATH and is kept; a remote machine's gets the user
 /// bin dirs so its rows still show versions, but nothing there is offered for update.
 /// `app_dirs` are the folders searched for `OpenCodex.app`; `None` means `/Applications` and
@@ -220,8 +248,9 @@ pub fn probe_script(
         Some(path) => format!("rec_file={}\n", sh_quote(&path.to_string_lossy())),
         None => "rec_file=\n\
 gh=$(command -v goat2-host 2>/dev/null || true)\n\
-[ -n \"$gh\" ] || gh=\"$HOME/.local/bin/goat2-host\"\n\
-dd=$(\"$gh\" status </dev/null 2>/dev/null | sed -n 's/.*\"dataDir\":\"\\([^\"\\\\]*\\)\".*/\\1/p' | head -n 1)\n\
+if [ -z \"$gh\" ]; then for c in \"$HOME/.local/bin/goat2-host\" /opt/homebrew/bin/goat2-host /usr/local/bin/goat2-host; do [ -x \"$c\" ] && { gh=$c; break; }; done; fi\n\
+dd=\n\
+[ -n \"$gh\" ] && dd=$(\"$gh\" status </dev/null 2>/dev/null | sed -n 's/.*\"dataDir\":\"\\([^\"\\\\]*\\)\".*/\\1/p' | head -n 1)\n\
 [ -n \"$dd\" ] && rec_file=\"$dd/runtime-locations\"\n"
             .to_owned(),
     };
@@ -255,10 +284,21 @@ emit() {{\n\
   case \"$cmd\" in /*) ;; *) return 0 ;; esac\n\
   [ -f \"$cmd\" ] || return 0\n\
   real=$(resolve \"$cmd\") || real=\n\
+  if [ -n \"$real\" ] && [ -f \"$real\" ] && [ \"$(head -c 2 \"$real\" 2>/dev/null)\" = '#!' ]; then\n\
+    pt=$(head -c 16384 \"$real\" 2>/dev/null | awk {CMD_SHIM_AWK})\n\
+    case \"$pt\" in\n\
+      '$basedir/'*) pt=\"${{real%/*}}/${{pt#\\$basedir/}}\" ;;\n\
+      /*) ;;\n\
+      *) pt= ;;\n\
+    esac\n\
+    if [ -n \"$pt\" ] && pr=$(resolve \"$pt\") && [ -f \"$pr\" ]; then\n\
+      case \"$pr\" in */node_modules/*) real=$pr ;; esac\n\
+    fi\n\
+  fi\n\
   v=\n\
   base=${{cmd##*/}}\n\
   case \",$prog,\" in\n\
-    *\",$base,\"*) [ -x \"$cmd\" ] && v=$(\"$cmd\" --version </dev/null 2>&1 | head -n 1 | tr '\\t\\r\\n' '   ') ;;\n\
+    *\",$base,\"*) if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>/dev/null); then v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
   esac\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
   case \"$real\" in\n\
@@ -337,12 +377,15 @@ for app in {apps}; do\n\
 done\n\
 npm_cmd=$(command -v npm 2>/dev/null || true)\n\
 if [ -n \"$npm_cmd\" ]; then\n\
-  nreal=$(resolve \"$npm_cmd\") || nreal=\n\
-  npre=\n\
-  case \"$nreal\" in\n\
-    */lib/node_modules/npm/bin/npm-cli.js) npre=${{nreal%/lib/node_modules/npm/bin/npm-cli.js}} ;;\n\
-    */bin/npm) npre=${{nreal%/bin/npm}} ;;\n\
-  esac\n\
+  npre=$(\"$npm_cmd\" prefix -g </dev/null 2>/dev/null | head -n 1)\n\
+  case \"$npre\" in /*) ;; *) npre= ;; esac\n\
+  if [ -z \"$npre\" ]; then\n\
+    nreal=$(resolve \"$npm_cmd\") || nreal=\n\
+    case \"$nreal\" in\n\
+      */lib/node_modules/npm/bin/npm-cli.js) npre=${{nreal%/lib/node_modules/npm/bin/npm-cli.js}} ;;\n\
+      */bin/npm) npre=${{nreal%/bin/npm}} ;;\n\
+    esac\n\
+  fi\n\
   if [ -n \"$npre\" ] && [ -f \"$npre/lib/node_modules/{OPENCODEX_PACKAGE}/package.json\" ]; then\n\
     emit {OPENCODEX} npm \"$npre/bin/ocx\" ocx\n\
   fi\n\
@@ -714,15 +757,38 @@ pub fn npm_global_prefix(real: &str, package: &str) -> Option<String> {
     Some(prefix.to_owned())
 }
 
-fn managed_elsewhere(name: &str, command: &str, real: &str) -> Option<String> {
+/// A manager that owns the install even where its layout looks like a global npm prefix (Homebrew
+/// formulae under `Cellar/<f>/<v>/libexec/lib/node_modules`, Nix's `buildNpmPackage`, Volta's
+/// package images, an app's bundled `lib/node_modules`), so it is checked before the npm kinds.
+/// mise's and asdf's own Node keep their npm globals (`npm install -g` into that Node).
+fn foreign_manager(name: &str, command: &str, real: &str) -> Option<String> {
     if real.starts_with("/nix/store/") {
         return Some(format!(
             "{name} at {command} lives in the Nix store; update it through Nix."
         ));
     }
-    if real.contains("/mise/installs/") || real.contains("/mise/shims/") {
+    if real.contains("/mise/shims/")
+        || (real.contains("/mise/installs/") && !real.contains("/mise/installs/node/"))
+    {
         return Some(format!(
             "{name} at {command} is managed by mise; update it with mise."
+        ));
+    }
+    if real.contains("/.asdf/shims/")
+        || (real.contains("/.asdf/installs/") && !real.contains("/.asdf/installs/nodejs/"))
+    {
+        return Some(format!(
+            "{name} at {command} is managed by asdf; update it with asdf."
+        ));
+    }
+    if real.contains("/.nodenv/shims/") {
+        return Some(format!(
+            "{name} at {command} is a nodenv shim; GOAT cannot tell which Node's install it runs."
+        ));
+    }
+    if real.contains("/.vite-plus/") {
+        return Some(format!(
+            "{name} at {command} is managed by Vite+; update it with vp."
         ));
     }
     if real.ends_with("/volta-shim") || real.contains("/.volta/") {
@@ -735,19 +801,53 @@ fn managed_elsewhere(name: &str, command: &str, real: &str) -> Option<String> {
             "{name} at {command} is managed by Homebrew; update it with brew upgrade."
         ));
     }
-    if real.contains("/.bun/install/global/") {
+    if real.contains("/yarn/global/") {
         return Some(format!(
-            "{name} at {command} was installed with bun; update it with bun."
+            "{name} at {command} was installed with yarn global; update it with yarn global upgrade."
         ));
     }
-    if real.contains("/pnpm/global/") || real.contains("/.pnpm/") {
+    if real.contains("/.cargo/bin/") {
         return Some(format!(
-            "{name} at {command} was installed with pnpm; update it with pnpm."
+            "{name} at {command} was installed with cargo; update it with cargo install."
+        ));
+    }
+    if real.contains("/uv/tools/") {
+        return Some(format!(
+            "{name} at {command} was installed with uv tool; update it with uv tool upgrade."
+        ));
+    }
+    if real.contains("/pipx/venvs/") {
+        return Some(format!(
+            "{name} at {command} was installed with pipx; update it with pipx upgrade."
         ));
     }
     if let Some(app) = app_bundle(real) {
         return Some(format!(
             "{name} at {command} is bundled inside {app}; update that app."
+        ));
+    }
+    None
+}
+
+/// [foreign_manager], then the bun and pnpm layouts GOAT updates only for OpenCodex (or through
+/// [bun_kind]), checked after those kinds.
+fn managed_elsewhere(name: &str, command: &str, real: &str) -> Option<String> {
+    if let Some(reason) = foreign_manager(name, command, real) {
+        return Some(reason);
+    }
+    if real.contains("/.bun/install/global/") {
+        return Some(format!(
+            "{name} at {command} was installed with bun; update it with bun."
+        ));
+    }
+    // pnpm's global store, or a `PNPM_HOME` wrapper the probe could not follow.
+    if real.contains("/pnpm/global/")
+        || real.contains("/.pnpm/")
+        || real.contains("/Library/pnpm/")
+        || real.contains("/.local/share/pnpm/")
+    {
+        return Some(format!(
+            "{name} at {command} was installed with pnpm; update it with pnpm."
         ));
     }
     None
@@ -901,6 +1001,9 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
             "agy is not installed as a CLI here: Antigravity runs GOAT's own managed ACP runtime. Install the standalone agy CLI to update it directly.".into(),
         );
     }
+    if let Some(reason) = foreign_manager(name, &cand.command, real) {
+        return InstallKind::Refused(reason);
+    }
     if runtime == "pi"
         && let Some(prefix) = npm_global_prefix(real, DEPRECATED_PI_PACKAGE)
     {
@@ -958,6 +1061,19 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         // ~/.local/share/cursor-agent/versions/<v>/ and links agent and cursor-agent to it;
         // `agent update` installs the latest release the same way (#4749).
         "cursor" if real.contains("/cursor-agent/versions/") => InstallKind::native(&["update"]),
+        // xAI's installer links grok and agent to its download in ~/.grok.
+        "cursor" if real.contains("/.grok/") => InstallKind::Refused(format!(
+            "agent at {} is Grok's CLI (xAI's installer links grok and agent to it), not Cursor Agent.",
+            cand.command
+        )),
+        "grok" if real.contains("/.grok/") => InstallKind::Refused(format!(
+            "grok at {} was installed with xAI's installer (x.ai/cli/install.sh); run that installer again to update it.",
+            cand.command
+        )),
+        "omo" if base == "omo" && real.contains("/.local/bin/") => InstallKind::Refused(format!(
+            "omo at {} was installed with omo's installer (get.omo.dev); run that installer again to update it.",
+            cand.command
+        )),
         "agy" if base != "agy" => InstallKind::Refused(format!(
             "agy is not installed as a CLI here: Antigravity runs {}.",
             cand.command
@@ -981,6 +1097,9 @@ fn classify_opencodex(cand: &Candidate) -> InstallKind {
         return InstallKind::OpenCodexDesktop;
     }
     let real = cand.real.as_str();
+    if let Some(reason) = foreign_manager("OpenCodex", &cand.command, real) {
+        return InstallKind::Refused(reason);
+    }
     // OpenCodex's own `ocx update` runs the npm of its prefix, so that npm must be there.
     if let Some(prefix) = npm_global_prefix(real, OPENCODEX_PACKAGE) {
         return match npm_for_prefix("OpenCodex", cand, &prefix, false) {
@@ -1362,7 +1481,7 @@ pub fn update_command(
 #[must_use]
 pub fn version_command(install: &RuntimeInstall, login_path: &str) -> String {
     format!(
-        "{}exec {} --version </dev/null 2>&1\n",
+        "{}exec {} --version </dev/null\n",
         path_line(bin_dir(&install.kind).as_deref(), login_path),
         sh_quote(&install.command)
     )

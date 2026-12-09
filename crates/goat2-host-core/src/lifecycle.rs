@@ -292,7 +292,7 @@ async fn stop_if_idle(State(app): State<App>, headers: HeaderMap) -> Response {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let host = app.host.clone();
-    match app.lifecycle.stop_if_owned_and_idle(|| host.busy_threads()) {
+    match stop_if_idle_fenced(&app.lifecycle, &host) {
         Ok(()) => axum::Json(json!({ "stopping": true })).into_response(),
         Err(Refused::Busy(n)) => (
             StatusCode::CONFLICT,
@@ -311,6 +311,19 @@ async fn stop_if_idle(State(app): State<App>, headers: HeaderMap) -> Response {
             .into_response(),
         Err(Refused::Failed(err)) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
     }
+}
+
+/// `/lifecycle/stop-if-idle` without a race (#4768): admission of new runs closes first, then idle is
+/// read (threads with work, runs, engine starts not settled yet), so no run is admitted between the
+/// read and the stop. An accepted stop keeps admission closed until this process exits (a stop is
+/// final); a refused one reopens it.
+pub(crate) fn stop_if_idle_fenced(lifecycle: &Lifecycle, host: &Host) -> Result<(), Refused> {
+    let hold = host.inner.sched.hold_new_runs();
+    let decided = lifecycle.stop_if_owned_and_idle(|| crate::auto_update::work_in_flight(host));
+    if decided.is_ok() {
+        std::mem::forget(hold);
+    }
+    decided
 }
 
 #[derive(serde::Deserialize)]
@@ -548,6 +561,49 @@ mod tests {
         l.stop_if_owned_and_idle(|| 0).unwrap();
         assert_eq!(l.detach(), Err(Refused::Stopping));
         assert_eq!(l.stop_if_owned_and_idle(|| 0), Err(Refused::Stopping));
+    }
+
+    /// #4768: `/lifecycle/stop-if-idle` closes admission before it reads idle, counts an engine
+    /// start admitted but not settled yet, reopens admission when it refuses, and keeps it closed
+    /// once the stop is accepted (no run is admitted between the read and the stop).
+    #[tokio::test]
+    async fn stop_if_idle_closes_admission_before_it_reads_idle_and_keeps_it_closed() {
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        let dir = crate::server::test_support::private_tempdir();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let l = lifecycle(dir.path());
+
+        // An engine start admitted before the check: busy, and the hold it took is gone again.
+        let start = host.admit_start().unwrap();
+        assert_eq!(stop_if_idle_fenced(&l, &host), Err(Refused::Busy(1)));
+        assert!(
+            !host.inner.sched.holds_new_runs(),
+            "a refused stop reopens admission"
+        );
+        // The automatic update's idle hold counts it too.
+        assert!(crate::auto_update::hold_new_work(&host).is_none());
+        assert!(!host.inner.sched.holds_new_runs());
+        host.settle_start(start);
+
+        assert!(crate::auto_update::hold_new_work(&host).is_some());
+        assert!(
+            !host.inner.sched.holds_new_runs(),
+            "the dropped hold reopened admission"
+        );
+        stop_if_idle_fenced(&l, &host).unwrap();
+        assert!(
+            host.inner.sched.holds_new_runs(),
+            "an accepted stop keeps new runs out until this process exits"
+        );
     }
 
     #[tokio::test]

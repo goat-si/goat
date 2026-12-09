@@ -4021,3 +4021,102 @@ async fn input_ws_cancel_in_flight_touch_begin_and_end_releases_hid_and_isolates
     drop(ws3);
     server_task.abort();
 }
+
+/// Plan 2026-12-09 S12 (with the CU audit's five cases): the USB default grants agent control on
+/// discovery only; one UDID on USB and Wi-Fi counts as USB; leaving USB ends the automatic control and its
+/// leases at once; a poll that misses a device never undoes a person's Disable or pause.
+#[tokio::test]
+async fn usb_control_default_follows_discovery_and_never_undoes_a_person() {
+    const USB_UDID: &str = "00008140-001A2B3C4D5E6F7A";
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::new(backend.clone());
+    service.set_usb_control_default(Arc::new(|_: &str| true));
+
+    // 1. Before the first discovery pass nothing is granted: control stays refused.
+    assert!(!service.device_policy(USB_UDID).allow_control);
+    assert!(matches!(
+        service.ensure(USB_UDID, true),
+        Err(PhysicalIosError::ControlDisabled)
+    ));
+
+    // 2. The same UDID reported on Wi-Fi first and USB second is one USB device with control.
+    let mut usb = backend.state.lock().unwrap().devices[0].clone();
+    let mut wifi = usb.clone();
+    wifi.transport = TransportKind::Wifi;
+    usb.wifi_host = None;
+    backend.state.lock().unwrap().devices = vec![wifi.clone(), usb.clone()];
+    let listed = service.list_devices().await.unwrap();
+    let mine: Vec<_> = listed.iter().filter(|d| d.udid == USB_UDID).collect();
+    assert_eq!(mine.len(), 1, "{listed:?}");
+    assert_eq!(mine[0].transport, TransportKind::Usb);
+    assert!(mine[0].allow_control);
+    assert!(service.ensure(USB_UDID, true).is_ok());
+    let epoch = service.control_epoch(USB_UDID);
+
+    // 3. Now on Wi-Fi only: the automatic control ends at once (epoch bumped, sidecar revoked, HID released).
+    backend.clear_calls();
+    backend.state.lock().unwrap().devices = vec![wifi.clone()];
+    let listed = service.list_devices().await.unwrap();
+    assert!(
+        !listed
+            .iter()
+            .find(|d| d.udid == USB_UDID)
+            .unwrap()
+            .allow_control
+    );
+    assert!(service.control_epoch(USB_UDID) > epoch);
+    let calls = backend.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, BackendCall::RevokeControl { udid, .. } if udid == USB_UDID)),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, BackendCall::ReleaseHid(udid) if udid == USB_UDID)),
+        "{calls:?}"
+    );
+    // Back on USB: the automatic control returns; unplugged entirely: it ends again.
+    backend.state.lock().unwrap().devices = vec![usb.clone()];
+    service.list_devices().await.unwrap();
+    assert!(service.device_policy(USB_UDID).allow_control);
+    backend.state.lock().unwrap().devices = vec![];
+    service.list_devices().await.unwrap();
+    assert!(!service.device_policy(USB_UDID).allow_control);
+
+    // 4. A person's Disable and a pause survive polls that miss the device and its return on USB.
+    backend.state.lock().unwrap().devices = vec![usb.clone()];
+    service.list_devices().await.unwrap();
+    service.set_control_mode(USB_UDID, false).await.unwrap();
+    service.pause(USB_UDID).await.unwrap();
+    backend.state.lock().unwrap().devices = vec![];
+    service.list_devices().await.unwrap();
+    backend.state.lock().unwrap().devices = vec![usb.clone()];
+    let listed = service.list_devices().await.unwrap();
+    let phone = listed.iter().find(|d| d.udid == USB_UDID).unwrap();
+    assert!(
+        !phone.allow_control,
+        "a person's Disable is never undone by the USB default"
+    );
+    assert!(
+        phone.paused,
+        "a pause survives a poll that missed the device"
+    );
+    // A person's Enable is theirs too: leaving USB does not end it.
+    service.resume(USB_UDID).await.unwrap();
+    service.set_control_mode(USB_UDID, true).await.unwrap();
+    backend.state.lock().unwrap().devices = vec![wifi];
+    service.list_devices().await.unwrap();
+    assert!(service.device_policy(USB_UDID).allow_control);
+}
+
+/// Without the device service's default (a standalone proxy, older wiring) devices still start read-only.
+#[tokio::test]
+async fn without_a_usb_default_devices_start_read_only() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::new(backend);
+    let listed = service.list_devices().await.unwrap();
+    assert!(listed.iter().all(|d| !d.allow_control), "{listed:?}");
+}

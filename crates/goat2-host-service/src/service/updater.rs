@@ -2793,11 +2793,8 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&keyring_path, fs::Permissions::from_mode(0o600)).unwrap();
-        }
+        // Owner-only on every OS: a temp folder may let other accounts write (Windows ACL inheritance).
+        goat2_engine_api::private_fs::restrict_file(&keyring_path).unwrap();
 
         let args = vec![
             "--data-dir".into(),

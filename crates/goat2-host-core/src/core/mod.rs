@@ -8,7 +8,7 @@
 pub mod actor;
 pub mod card_forward;
 pub(crate) mod child_preparation;
-pub(crate) mod command_lock;
+pub(crate) use goat2_host_ports::core::command_lock;
 pub mod presence;
 pub(crate) use goat2_host_ports::core::command_receipts;
 #[cfg(test)]
@@ -18,13 +18,13 @@ mod child_model_inherit_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
-mod disk_reader;
 pub use disk_reader::DiskReader;
+use goat2_host_ports::core::disk_reader;
 mod card_overlay;
 mod child_plan;
 #[cfg(test)]
 mod command_tail_tests;
-mod disk_schedule;
+use goat2_host_ports::core::disk_schedule;
 pub mod external_mailbox;
 #[cfg(test)]
 mod external_mailbox_tests;
@@ -41,6 +41,7 @@ mod host_lifecycle;
 mod host_maintenance;
 mod host_mcp;
 mod host_mesh;
+pub use host_mesh::PenServiceTask;
 mod host_open;
 mod host_options;
 mod host_pressure;
@@ -71,9 +72,9 @@ mod memory_withdraw_tests;
 pub mod phone_policy;
 pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
-mod pressure_schedule;
+use goat2_host_ports::core::pressure_schedule;
 pub mod production;
-pub mod provider_wait;
+pub use goat2_host_ports::core::provider_wait;
 mod providers_host;
 pub(crate) mod queue_policy;
 mod queued_start;
@@ -950,6 +951,8 @@ impl ToolOutput {
     }
 }
 
+#[cfg(test)]
+mod pen_shutdown_tests;
 #[cfg(test)]
 mod tool_output_seal_tests;
 

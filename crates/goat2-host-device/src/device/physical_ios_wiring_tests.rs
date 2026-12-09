@@ -12,6 +12,7 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 use super::test_support::{
     FakeDeviceHost, FakeHubDevice, disable_device_support, enable_device_support,
+    usb_control_default_off,
 };
 use super::{DeviceIdleConfig, DeviceService, PhysicalIosFactory, proxy, proxy_tests};
 use crate::physical_ios::*;
@@ -550,7 +551,24 @@ impl Fixture {
         .await
     }
     async fn with_host(ui_token: &str, host: Arc<FakeDeviceHost>) -> Self {
+        Self::with_host_and_dir(ui_token, host, tempfile::tempdir().unwrap()).await
+    }
+    /// The phone starts read-only (USB control default off): tests of a person's grant and revoke.
+    async fn read_only(ui_token: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        usb_control_default_off(dir.path());
+        Self::with_host_and_dir(
+            ui_token,
+            FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
+            dir,
+        )
+        .await
+    }
+    async fn with_host_and_dir(
+        ui_token: &str,
+        host: Arc<FakeDeviceHost>,
+        dir: tempfile::TempDir,
+    ) -> Self {
         let backend = FakePhysicalIosBackend::new();
         let factory_calls = Arc::new(AtomicUsize::new(0));
         let factory: PhysicalIosFactory = {
@@ -689,7 +707,7 @@ async fn physical_ios_wiring_authentication_and_zero_eager_initialization() {
 
 #[tokio::test]
 async fn physical_ios_wiring_agent_access_control_and_project_revocation() {
-    let f = Fixture::new(UI).await;
+    let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, true).await;
     let agent = f
         .service
@@ -1119,8 +1137,41 @@ async fn physical_ios_wiring_lists_without_simulator_availability() {
 #[tokio::test]
 async fn physical_ios_wiring_sidecar_scrubs_inherited_host_environment() {
     const CHILD_MARKER: &str = "PHYSICAL_IOS_SCRUB_TEST_CHILD";
+    const PYTHON_MARKER: &str = "PHYSICAL_IOS_SCRUB_TEST_PYTHON";
     const SENTINEL: &str = "physical-ios-test-sentinel";
     if std::env::var_os(CHILD_MARKER).is_none() {
+        // Like the other live sidecar tests, skip when no Python runs here (for example a Windows
+        // machine that has only the Microsoft Store `python.exe` alias). Probe in the parent so a
+        // missing Python is a skip and never an opaque failure of the re-executed child. Windows
+        // tries the same names as the sidecar installer, which includes the `py` launcher.
+        let candidates = if cfg!(windows) {
+            ["python", "py"]
+        } else {
+            ["python3", "python"]
+        };
+        let mut python = None;
+        for name in candidates {
+            let mut cmd = tokio::process::Command::new(name);
+            goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+            cmd.arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if goat2_engine_api::spawn_guard::tokio_status(&mut cmd)
+                .await
+                .is_ok_and(|s| s.success())
+            {
+                python = Some(name);
+                break;
+            }
+        }
+        let Some(python) = python else {
+            eprintln!(
+                "skipped: no runnable Python ({}) found",
+                candidates.join(" or ")
+            );
+            return;
+        };
         // Re-exec just this test with artificial host credentials, without mutating the
         // environment shared by other tests or inheriting the live host identity.
         let proof_dir = tempfile::tempdir().unwrap();
@@ -1135,6 +1186,7 @@ async fn physical_ios_wiring_sidecar_scrubs_inherited_host_environment() {
                 test_module
             ))
             .env(CHILD_MARKER, &proof)
+            .env(PYTHON_MARKER, python)
             .env("GOAT2_HOST_TOKEN", SENTINEL)
             .env("ELECTRON_RUN_AS_NODE", SENTINEL)
             .stdin(std::process::Stdio::null())
@@ -1173,25 +1225,11 @@ print('{}', flush=True)
 "#,
     )
     .unwrap();
-    let mut python = None;
-    for name in ["python3", "python"] {
-        let mut cmd = tokio::process::Command::new(name);
-        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
-        cmd.arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        if goat2_engine_api::spawn_guard::tokio_status(&mut cmd)
-            .await
-            .is_ok_and(|s| s.success())
-        {
-            python = Some(name);
-            break;
-        }
-    }
+    let python = std::env::var(PYTHON_MARKER).expect("parent passes the probed Python");
     let backend = SidecarBackend::new(SidecarConfig {
         data_dir: dir.path().join("sidecar"),
         install_mjpeg_fallback: false,
-        python_override: Some(python.expect("Python required").into()),
+        python_override: Some(python.into()),
         script_override: Some(script),
         extra_env: vec![(
             "PHYSICAL_IOS_SCRUB_RESULT".into(),
@@ -1801,7 +1839,7 @@ async fn device_service_routes_physical_ios_open_screenshot_and_sensitive_policy
 
 #[tokio::test]
 async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_routing() {
-    let f = Fixture::new(UI).await;
+    let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, true).await;
     let _ = f.service.list(false, None).await.unwrap();
 
@@ -2272,7 +2310,7 @@ fn physical_summary(service: &DeviceService) -> super::DeviceSummary {
 /// and SSE right away (no extra list), including after a partial failure.
 #[tokio::test]
 async fn physical_ios_policy_changes_publish_to_state_and_events_immediately() {
-    let f = Fixture::new(UI).await;
+    let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, true).await;
     let listed = f
         .client
@@ -2680,7 +2718,7 @@ async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_d
 #[tokio::test]
 async fn phone_relay_withholds_a_locked_iphone_and_relays_its_input() {
     use goat2_contracts::PhoneRelayInput;
-    let f = Fixture::new(UI).await;
+    let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, false).await;
     f.backend.state.lock().unwrap().screenshot_bytes =
         Some(super::test_support::real_png(30, 60, "lock-screen-note"));
@@ -2762,4 +2800,95 @@ async fn phone_relay_withholds_a_locked_iphone_and_relays_its_input() {
     assert!(err.message.contains("device_locked"), "{err:?}");
     assert_eq!(sent(&f), 1, "{:?}", f.backend.calls());
     f.finish().await;
+}
+
+/// Plan 2026-12-09 S12: a USB iPhone is listed with agent control; a person's Disable through the
+/// control-mode route is saved, so a restart and rediscovery keep it read-only until the person enables it.
+#[tokio::test]
+async fn physical_ios_usb_default_and_saved_disable_survive_restart() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let _ = f.service.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&f.service).allow_control, Some(true));
+
+    let res = f
+        .post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": false}),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let _ = f.service.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&f.service).allow_control, Some(false));
+
+    // Restart: a new device service over the same data folder and phone.
+    let data_dir = f._dir.path().to_path_buf();
+    let backend = f.backend.clone();
+    f.service.shutdown_all().await;
+    let factory: PhysicalIosFactory =
+        Arc::new(move || Ok(Arc::new(PhysicalIosService::new(backend.clone()))));
+    let restarted = DeviceService::with_host_and_physical_ios(
+        data_dir,
+        UI.into(),
+        FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
+        DeviceIdleConfig::default(),
+        factory,
+    );
+    enable_device_support(&restarted, true).await;
+    let _ = restarted.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&restarted).allow_control, Some(false));
+    let phys = restarted.resolve_physical_ios().unwrap();
+    restarted
+        .set_physical_ios_control(&phys, UDID, true)
+        .await
+        .unwrap();
+    let _ = restarted.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&restarted).allow_control, Some(true));
+    restarted.shutdown_all().await;
+    f.server.abort();
+}
+
+/// C-gate R1 #1 (iOS): after a restart a revoked iPhone's Enable whose save fails changes nothing, and
+/// discovery meanwhile never grants it.
+#[tokio::test]
+async fn physical_ios_enable_whose_save_fails_keeps_a_revoked_phone_read_only() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let _ = f.service.list(false, None).await.unwrap();
+    let res = f
+        .post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": false}),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let data_dir = f._dir.path().to_path_buf();
+    let backend = f.backend.clone();
+    f.service.shutdown_all().await;
+    let factory: PhysicalIosFactory =
+        Arc::new(move || Ok(Arc::new(PhysicalIosService::new(backend.clone()))));
+    let restarted = DeviceService::with_host_and_physical_ios(
+        data_dir.clone(),
+        UI.into(),
+        FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
+        DeviceIdleConfig::default(),
+        factory,
+    );
+    enable_device_support(&restarted, true).await;
+    let config = data_dir.join("device").join("config.json");
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let phys = restarted.resolve_physical_ios().unwrap();
+    let err = restarted
+        .set_physical_ios_control(&phys, UDID, true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "settings_failed");
+    let _ = restarted.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&restarted).allow_control, Some(false));
+    restarted.shutdown_all().await;
+    f.server.abort();
 }

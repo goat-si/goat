@@ -508,6 +508,139 @@ async fn two_concurrent_uses_of_one_ref_hand_the_value_out_once() {
 }
 
 #[tokio::test]
+async fn a_plain_sign_in_fill_holds_its_ref_and_puts_it_back_only_when_nothing_was_delivered() {
+    let h = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    h.answer(save("test-password")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    // A wrong destination leaves the ref on its own site.
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_secret(target(&secret_ref, &me, "https://other.example"), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::OriginMismatch
+    );
+    // While a fill holds the ref, no other use can take it; a fill that delivered nothing
+    // (refused before typing) puts it back.
+    let (service, held, me_ref) = (&h.service, &secret_ref, &me);
+    let delivered = h
+        .service
+        .use_secret(target(&secret_ref, &me, ORIGIN), |value| async move {
+            assert_eq!(value.expose(), "test-password");
+            assert_eq!(
+                reason(service.consume_for_origin(held, me_ref, ORIGIN).await),
+                Reason::RefUnavailable
+            );
+            assert_eq!(
+                use_reason(
+                    service
+                        .consume_for_device_if(held, me_ref, |v| Ok::<_, ()>(v.to_owned()))
+                        .await
+                ),
+                Reason::RefUnavailable
+            );
+            assert_eq!(
+                use_reason(
+                    service
+                        .use_secret(target(held, me_ref, ORIGIN), |_| done(
+                            LoginDelivery::Complete
+                        ))
+                        .await
+                ),
+                Reason::RefUnavailable
+            );
+            Ok::<_, ()>(LoginDelivery::None)
+        })
+        .await
+        .unwrap();
+    assert_eq!(delivered, LoginDelivery::None);
+    // Delivered (or possibly delivered): spent, once.
+    assert_eq!(
+        h.service
+            .use_secret(target(&secret_ref, &me, ORIGIN), |_| done(
+                LoginDelivery::Partial
+            ))
+            .await
+            .unwrap(),
+        LoginDelivery::Partial
+    );
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_secret(target(&secret_ref, &me, ORIGIN), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+    assert!(h.store.values().is_empty());
+}
+
+#[tokio::test]
+async fn a_plain_sign_in_fill_that_fails_spends_its_ref_and_refuses_login_card_and_unbound_refs() {
+    let h = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    h.answer(save("test-password")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    // A fill that failed may have typed: fail closed.
+    assert!(matches!(
+        h.service
+            .use_secret(target(&secret_ref, &me, ORIGIN), |_| async {
+                Err::<LoginDelivery, _>("lost")
+            })
+            .await,
+        Err(UseError::Fill("lost"))
+    ));
+    assert!(h.store.values().is_empty());
+
+    let unbound = Harness::new(Options::default());
+    unbound.answer(save("test-password")).await.unwrap();
+    let unbound_ref = unbound.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            unbound
+                .service
+                .use_secret(target(&unbound_ref, &me, ORIGIN), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::OriginRequired
+    );
+    assert_eq!(unbound.store.values().len(), 1);
+
+    let login_h = Harness::new(login_options());
+    login_h
+        .answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let login_ref = login_h.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            login_h
+                .service
+                .use_secret(target(&login_ref, &me, ORIGIN), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::LoginRef
+    );
+    assert_eq!(login_h.store.values().len(), 1);
+}
+
+#[tokio::test]
 async fn a_save_that_loses_to_the_card_closing_deletes_the_value_and_says_so() {
     let h = Harness::new(Options {
         closed_first: true,
@@ -3148,4 +3281,71 @@ fn set_mode_maps_owner_only_modes_to_the_acl_on_windows() {
     assert!(is_private(&dir).unwrap());
     assert!(is_private(&file).unwrap());
     assert!(set_mode(&file, 0o644).is_err());
+}
+
+#[tokio::test]
+async fn a_device_fill_holds_a_plain_ref_and_refuses_site_and_login_refs_without_spending_them() {
+    let h = Harness::new(Options::default());
+    h.answer(save("test-password")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let (service, held, me_ref) = (&h.service, &secret_ref, &me);
+    let delivered = h
+        .service
+        .use_device_secret(&secret_ref, &me, |value| async move {
+            assert_eq!(value.expose(), "test-password");
+            assert_eq!(
+                use_reason(
+                    service
+                        .consume_for_device_if(held, me_ref, |v| Ok::<_, ()>(v.to_owned()))
+                        .await
+                ),
+                Reason::RefUnavailable
+            );
+            Ok::<_, ()>(LoginDelivery::None)
+        })
+        .await
+        .unwrap();
+    assert_eq!(delivered, LoginDelivery::None);
+    assert_eq!(
+        h.service
+            .use_device_secret(&secret_ref, &me, |_| done(LoginDelivery::Uncertain))
+            .await
+            .unwrap(),
+        LoginDelivery::Uncertain
+    );
+    assert!(h.store.values().is_empty());
+
+    let site = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    site.answer(save("test-password")).await.unwrap();
+    let site_ref = site.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            site.service
+                .use_device_secret(&site_ref, &me, |_| done(LoginDelivery::Complete))
+                .await
+        ),
+        Reason::OriginBound
+    );
+    assert_eq!(site.store.values().len(), 1);
+
+    let login_h = Harness::new(login_options());
+    login_h
+        .answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let login_ref = login_h.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            login_h
+                .service
+                .use_device_secret(&login_ref, &me, |_| done(LoginDelivery::Complete))
+                .await
+        ),
+        Reason::LoginRef
+    );
+    assert_eq!(login_h.store.values().len(), 1);
 }

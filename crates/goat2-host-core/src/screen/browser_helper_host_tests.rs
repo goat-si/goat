@@ -435,6 +435,163 @@ async fn helper_only_host(
     (host, caller, client)
 }
 
+/// A thread of `project_id` (or none) on `host`, as an agent caller.
+fn device_caller(
+    host: &crate::core::Host,
+    project_id: Option<&str>,
+    cwd: &str,
+) -> crate::api::Caller {
+    use goat2_contracts::{
+        EngineConfig, ModelSelection, ProjectId, RunId, RuntimeMode, ThreadKind,
+    };
+    let card = crate::core::commands::create_thread(
+        host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: project_id.map(ProjectId::new),
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "Device caller".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine: EngineConfig {
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5.3-codex".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: cwd.to_owned(),
+                interaction_mode: None,
+            },
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+    crate::api::Caller {
+        process_generation: 1,
+        thread_id: card.id,
+        run_id: RunId::new("run-device-caller"),
+        kind: ThreadKind::User,
+    }
+}
+
+/// Plan 2026-12-09 S13: a thread with no project follows the host's agent device access
+/// setting (as `screen.phone()` already does) instead of a blanket `device_access_disabled`;
+/// archived threads, unknown callers and threads whose project this machine does not have are
+/// refused with their own reason, never the "turn the switch on" text.
+#[tokio::test]
+async fn device_access_follows_the_caller_outcome() {
+    use crate::device::DeviceConfigureInput;
+    let dir = TempDir::new().unwrap();
+    let (host, projectless, _client) = helper_only_host(&dir).await;
+    let cwd = dir.path().display().to_string();
+    let authorize = |caller: crate::api::Caller| {
+        let host = host.clone();
+        async move {
+            crate::mcp::device_dispatch::authorize_device_access(&host, &caller)
+                .await
+                .err()
+                .map(|e| e.error().expect("refusal").reason.clone())
+        }
+    };
+    let screenshot_reason = |caller: crate::api::Caller| {
+        let host = host.clone();
+        async move {
+            let res = crate::mcp::device_dispatch::handle_host(
+                &host,
+                &caller,
+                "device.screenshot",
+                json!({}),
+            )
+            .await
+            .expect("device path handled");
+            res.error().map(|e| e.reason.clone())
+        }
+    };
+    let set_agent_access = |on: bool| {
+        let host = host.clone();
+        async move {
+            host.devices()
+                .configure(DeviceConfigureInput {
+                    agent_access_enabled: Some(on),
+                    ..DeviceConfigureInput::default()
+                })
+                .await
+                .expect("configure");
+        }
+    };
+
+    // Host default on (fresh install): a project-less thread passes both access checks.
+    assert_eq!(authorize(projectless.clone()).await, None);
+    let reason = screenshot_reason(projectless.clone()).await;
+    assert_ne!(
+        reason.as_deref(),
+        Some("device_access_disabled"),
+        "{reason:?}"
+    );
+
+    // Host default off: the same thread is refused with the switch message.
+    set_agent_access(false).await;
+    assert_eq!(
+        authorize(projectless.clone()).await.as_deref(),
+        Some("device_access_disabled")
+    );
+    assert_eq!(
+        screenshot_reason(projectless.clone()).await.as_deref(),
+        Some("device_access_disabled")
+    );
+    set_agent_access(true).await;
+
+    // A project this machine does not have: refused, with its own reason, even with access on.
+    let missing = device_caller(&host, Some("prj-not-on-this-machine"), &cwd);
+    assert_eq!(
+        authorize(missing.clone()).await.as_deref(),
+        Some("project_missing")
+    );
+    assert_eq!(
+        screenshot_reason(missing).await.as_deref(),
+        Some("project_missing")
+    );
+
+    // No card for the caller at all.
+    let unknown = crate::api::Caller {
+        thread_id: goat2_contracts::ThreadId::new("thr-not-here"),
+        ..projectless.clone()
+    };
+    assert_eq!(
+        authorize(unknown.clone()).await.as_deref(),
+        Some("caller_unknown")
+    );
+    assert_eq!(
+        screenshot_reason(unknown).await.as_deref(),
+        Some("caller_unknown")
+    );
+
+    // Archived: refused with its own reason.
+    host.append(
+        &projectless.thread_id,
+        vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+            goat2_contracts::ThreadChanged {
+                archived_at: Some(Some(crate::util::now_rfc3339())),
+                ..Default::default()
+            },
+        ))],
+    )
+    .unwrap();
+    assert_eq!(
+        authorize(projectless.clone()).await.as_deref(),
+        Some("thread_archived")
+    );
+    assert_eq!(
+        screenshot_reason(projectless).await.as_deref(),
+        Some("thread_archived")
+    );
+    host.shutdown().await;
+}
+
 fn set_disabled_built_in(host: &crate::core::Host, disabled: &[&str]) {
     let disabled: Vec<String> = disabled.iter().map(|s| (*s).to_owned()).collect();
     host.inner
@@ -584,14 +741,21 @@ async fn disabled_phone_use_skill_refuses_agent_device_paths_and_reenables() {
         .expect_err("device open pre-check refuses");
     assert_eq!(reason(pre), "skill_disabled");
 
-    // Back on: the phone-use gate no longer answers (this project-less thread then meets the
-    // agent device access check as before).
+    // Back on: the phone-use gate no longer answers (this project-less thread then follows the
+    // host's agent device access setting, on by default, so neither refusal answers).
     set_disabled_built_in(&host, &[]);
     let res =
         crate::mcp::device_dispatch::handle_host(&host, &caller, "device.screenshot", json!({}))
             .await
             .expect("device path handled");
-    assert_eq!(reason(res), "device_access_disabled");
+    let after = res.error().map(|e| e.reason.clone());
+    assert!(
+        !matches!(
+            after.as_deref(),
+            Some("skill_disabled" | "device_access_disabled")
+        ),
+        "{after:?}"
+    );
     host.shutdown().await;
 }
 

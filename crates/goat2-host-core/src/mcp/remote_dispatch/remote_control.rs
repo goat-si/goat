@@ -355,6 +355,7 @@ pub async fn thread_stop_remote(
     let body = PeerRpcBody::StopThread {
         caller_thread_id: caller.thread_id.clone(),
         thread_id,
+        caller_runtime_mode: None,
     };
     stop_remote(host, caller, peer_host, body).await
 }
@@ -391,20 +392,13 @@ pub async fn thread_interrupt_remote(
             }
         },
     };
-    let Some(run_id) = args.run_id else {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "runId is required when interrupting a thread on a remote host",
-            false,
-        );
-    };
     let body = PeerRpcBody::InterruptThread {
         caller_thread_id: caller.thread_id.clone(),
         thread_id: args.thread_id,
-        run_id,
+        run_id: args.run_id,
         reason: args.reason,
         ceiling,
+        caller_runtime_mode: None,
     };
     stop_remote(host, caller, peer_host, body).await
 }
@@ -503,6 +497,7 @@ pub(crate) async fn cancel_dispatched(
     let body = PeerRpcBody::StopThread {
         caller_thread_id: d.origin_thread_id.clone(),
         thread_id,
+        caller_runtime_mode: None,
     };
     match send_peer_rpc(client, body).await {
         Ok((resp, _, _)) if resp.ok => Ok(CancelAttempt::StoppedOnly),
@@ -561,12 +556,16 @@ pub(super) async fn stop_remote(
     host: &Host,
     caller: &Caller,
     peer_host: &str,
-    body: PeerRpcBody,
+    mut body: PeerRpcBody,
 ) -> SurfaceResult {
     // Check caller run liveness and drop fence_lock BEFORE network I/O (as thread_send_remote).
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
+    let mode = match remote_send_ceiling(host, caller) {
+        Ok(mode) => mode,
+        Err(e) => return e,
+    };
     let mut client =
         match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
             Ok(client) => client,
@@ -584,6 +583,37 @@ pub(super) async fn stop_remote(
             false,
         );
     }
+    // A peer that decides stops as remote sends gets the caller's mode (its full peers may then
+    // stop any thread there not above it); an older one only the thread's launcher, by run.
+    let any = client.supports(goat2_host_peer::peer::MESH_CAP_REMOTE_STOP_ANY);
+    match &mut body {
+        PeerRpcBody::StopThread {
+            caller_runtime_mode,
+            ..
+        }
+        | PeerRpcBody::InterruptThread {
+            caller_runtime_mode,
+            ..
+        } if any => {
+            // The mode widens what the peer lets this caller stop: it must still hold right now.
+            if let Err(e) = super::remote_queue::recheck_caller(host, caller, &mode).await {
+                return e;
+            }
+            *caller_runtime_mode = Some(mode);
+        }
+        PeerRpcBody::InterruptThread { run_id: None, .. } => {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "remote_outdated",
+                format!(
+                    "Update GOAT 2 on {} to interrupt its threads without a runId; nothing was sent there",
+                    client.peer_name
+                ),
+                false,
+            );
+        }
+        _ => {}
+    }
     // After the handshake: the permit the fence recorded must still be good now.
     let stamp = match caller_brain_stamp(host, caller) {
         Ok(stamp) => stamp,
@@ -594,8 +624,14 @@ pub(super) async fn stop_remote(
     }
     // thread.stop has no run fence: a repeat after a lost answer could stop a later run, so a
     // failure after sending is an unknown outcome to check, never a plain retry. An interrupt
-    // names its run, so its retry is safe.
-    let fenced = matches!(body, PeerRpcBody::InterruptThread { .. });
+    // that names its run can be retried; one without a runId is a stop.
+    let fenced = matches!(
+        body,
+        PeerRpcBody::InterruptThread {
+            run_id: Some(_),
+            ..
+        }
+    );
     match send_peer_rpc(client, body).await {
         Ok((resp, _, peer_name)) => {
             if resp.ok {
