@@ -1889,3 +1889,303 @@ async fn paths_that_never_start_a_core_never_restart_one() {
     assert_eq!(core.hellos().len(), 1);
     assert!(terminals.daemon_diagnostics().stale);
 }
+
+/// #4756: an update replaced the `hc` file the core runs from, so it refuses every new holder
+/// ("holder build .. is not current for core build .."). The open restarts the core onto this
+/// host's hc (herdr-core's own hand-over) and runs once more; whatever runs in the core (here a
+/// person's own terminal) keeps running.
+#[tokio::test]
+async fn an_open_refused_for_a_replaced_hc_restarts_the_core_and_runs_again() {
+    for preload in [vec![], vec![fake_core::record("t1", json!({}), "live")]] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = FakeCore::start_with_version(preload, Some(HC_PINNED_VERSION.to_owned())).await;
+        core.refuse_holders_until(dir.path().join("version"));
+        let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+        let terminals = TerminalService::new(config_with_hc(&core, hc));
+
+        let info = terminals
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        assert_eq!(info.thread_id, "thr_1");
+        assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+        let log = core.log();
+        let refused = log.iter().filter(|l| *l == "run refused: holder build");
+        assert_eq!(refused.count(), 1, "{log:?}");
+        assert!(
+            log.iter().any(|l| l == &format!("run {}", info.address)),
+            "{log:?}"
+        );
+        assert!(!log.iter().any(|l| l.starts_with("kill")), "{log:?}");
+        assert_eq!(
+            core.hellos().len(),
+            2,
+            "one connection before the restart, one after"
+        );
+        assert!(terminals.daemon_diagnostics().connected);
+    }
+}
+
+/// A restart that does not help leaves the core's refusal (with hc's hint), and a refused open
+/// inside the window does not restart again; after the window (a later update) it does.
+#[tokio::test]
+async fn a_refused_holder_restarts_the_core_at_most_once_per_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = FakeCore::start_with_version(vec![], Some(HC_PINNED_VERSION.to_owned())).await;
+    // The fake restart writes <dir>/version; the core keeps refusing until <dir>/never exists.
+    core.refuse_holders_until(dir.path().join("never"));
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let mut terminals = TerminalService::new(config_with_hc(&core, hc.clone()));
+    terminals.set_holder_restart_window(Duration::from_secs(3600));
+
+    for _ in 0..2 {
+        let error = terminals
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("is not current for core build"),
+            "{error}"
+        );
+    }
+    assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+    let refused = core
+        .log()
+        .into_iter()
+        .filter(|l| l == "run refused: holder build");
+    assert_eq!(refused.count(), 3, "first open twice, second once");
+
+    let mut terminals = TerminalService::new(config_with_hc(&core, hc));
+    terminals.set_holder_restart_window(Duration::ZERO);
+    for _ in 0..2 {
+        terminals
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap_err();
+    }
+    assert_eq!(
+        hc_calls(dir.path()).len(),
+        3,
+        "a restart per open once the window passed"
+    );
+}
+
+/// Two opens refused at once restart the core once; both run again and succeed.
+#[tokio::test]
+async fn concurrent_refused_opens_restart_the_core_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = FakeCore::start_with_version(vec![], Some(HC_PINNED_VERSION.to_owned())).await;
+    core.refuse_holders_until(dir.path().join("version"));
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let terminals = TerminalService::new(config_with_hc(&core, hc));
+    // Both opens share the first connection.
+    terminals.list("thr_1").await.unwrap();
+
+    let (a, b) = tokio::join!(
+        terminals.open("thr_1", "/work", vec![], 80, 24),
+        terminals.open("thr_2", "/work", vec![], 80, 24),
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_ne!(a.address, b.address);
+    assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+}
+
+/// A session's terminal hand-off refused the same way launches on the restarted core through a
+/// relay bound for that attempt.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_tui_open_launches_after_the_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(data.join("threads").join("thr_1")).unwrap();
+    let core = FakeCore::start_with_version(vec![], Some(HC_PINNED_VERSION.to_owned())).await;
+    core.refuse_holders_until(dir.path().join("version"));
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let terminals = TerminalService::new(TerminalConfig {
+        data_dir: data,
+        ..config_with_hc(&core, hc)
+    });
+
+    let launch = crate::engine::TerminalLaunch {
+        program: PathBuf::from("/bin/codex"),
+        args: vec!["resume".into(), "s1".into()],
+        env: Default::default(),
+        display_args: vec!["resume".into(), "s1".into()],
+    };
+    let info = terminals
+        .open_tui("thr_1", "/work", (80, 24), launch)
+        .await
+        .unwrap();
+    assert_eq!(info.thread_id, "thr_1");
+    assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+    let runs = core.tui_runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].args,
+        vec![std::ffi::OsString::from("resume"), "s1".into()]
+    );
+}
+
+/// After an update the host's first contact restarts an idle core that started before this host
+/// and has no current holder (the next open would start one from the replaced file), also when a
+/// close connected first. A current holder, a running terminal, a newer core, a core younger
+/// than this host, or a status that does not say keeps the core.
+#[tokio::test]
+async fn an_idle_core_from_before_this_host_without_a_holder_moves_to_this_hosts_hc() {
+    let old = json!({"live": 0, "holders": [], "holder": null, "uptime_ms": 3_600_000u64});
+    for close_first in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = FakeCore::start_with_version(vec![], Some(HC_PINNED_VERSION.to_owned())).await;
+        core.status_result(old.clone());
+        let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+        let terminals = TerminalService::new(config_with_hc(&core, hc));
+        if close_first {
+            terminals.close_thread("thr_1").await.unwrap();
+            assert_eq!(hc_calls(dir.path()), Vec::<String>::new());
+        }
+        terminals.list("thr_1").await.unwrap();
+        // Once per host start: a reconnect does not restart again.
+        core.drop_clients();
+        until_disconnected(&terminals).await;
+        terminals.list("thr_1").await.unwrap();
+        assert_eq!(
+            hc_calls(dir.path()),
+            vec!["server restart"],
+            "{close_first}"
+        );
+    }
+
+    let holder = json!({"current": true, "pid": 7, "terminals": 0});
+    for (version, status) in [
+        (
+            HC_PINNED_VERSION,
+            json!({"live": 0, "holders": [holder], "holder": holder, "uptime_ms": 3_600_000u64}),
+        ),
+        (
+            HC_PINNED_VERSION,
+            json!({"live": 1, "holders": [], "holder": null, "uptime_ms": 3_600_000u64}),
+        ),
+        ("0.2.0", old.clone()),
+        (
+            HC_PINNED_VERSION,
+            json!({"live": 0, "holders": [], "holder": null, "uptime_ms": 0}),
+        ),
+        (
+            HC_PINNED_VERSION,
+            json!({"live": 0, "holders": [], "holder": null}),
+        ),
+        (
+            HC_PINNED_VERSION,
+            json!({"live": 0, "holders": [], "uptime_ms": 3_600_000u64}),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = FakeCore::start_with_version(vec![], Some(version.to_owned())).await;
+        core.status_result(status.clone());
+        let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+        let terminals = TerminalService::new(config_with_hc(&core, hc));
+        terminals.list("thr_1").await.unwrap();
+        assert_eq!(
+            hc_calls(dir.path()),
+            Vec::<String>::new(),
+            "{version} {status}"
+        );
+    }
+}
+
+/// Real herdr-core, #4756 on Linux: `GOAT2_HC_SMOKE_BIN=<hc> cargo test -p goat2-host-terminal --lib
+/// terminal::tests::real_hc_replaced -- --ignored` (needs `objcopy`). Linux names a
+/// build by its ELF build id; without one hc uses the file identity, as on macOS and Windows. An
+/// isolated core starts from such a copy, an update replaces the file, and the host's first open
+/// (refused by hc) restarts the core and opens the terminal.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "needs a herdr-core binary in GOAT2_HC_SMOKE_BIN and objcopy"]
+async fn real_hc_replaced_file_open_restarts_the_core_and_opens() {
+    let hc = PathBuf::from(std::env::var("GOAT2_HC_SMOKE_BIN").expect("GOAT2_HC_SMOKE_BIN"));
+    let root = tempfile::Builder::new()
+        .prefix("hcr")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = root.path().join("c.sock");
+    let plain = root.path().join("hc.nobid");
+    let status = std::process::Command::new("objcopy")
+        .args(["--remove-section", ".note.gnu.build-id"])
+        .arg(&hc)
+        .arg(&plain)
+        .status()
+        .expect("objcopy");
+    assert!(status.success());
+    std::fs::create_dir_all(root.path().join("bin")).unwrap();
+    let bin = root.path().join("bin").join("hc");
+    let install = || {
+        let staged = root.path().join("bin").join(".hc.new");
+        std::fs::copy(&plain, &staged).unwrap();
+        std::fs::rename(&staged, &bin).unwrap();
+    };
+    install();
+    let session_env = format!(
+        "XDG_STATE_HOME='{}' XDG_CONFIG_HOME='{}' HC_SOCKET='{}' HC_SESSION=s",
+        root.path().join("state").display(),
+        root.path().join("config").display(),
+        socket.display()
+    );
+    let wrapper = root.path().join("hc");
+    write_test_script(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\nexec env {session_env} '{}' \"$@\"\n",
+            bin.display()
+        ),
+    );
+    let run = |args: &[&str]| {
+        std::process::Command::new(&bin)
+            .args(args)
+            .current_dir("/tmp")
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env("HC_SOCKET", &socket)
+            .env("HC_SESSION", "s")
+            .output()
+            .unwrap()
+    };
+    struct StopCore<'a>(&'a dyn Fn(&[&str]) -> std::process::Output);
+    impl Drop for StopCore<'_> {
+        fn drop(&mut self) {
+            (self.0)(&["server", "stop"]);
+        }
+    }
+    assert!(run(&["server", "start"]).status.success());
+    let _stop = StopCore(&run);
+    // The update: a new file (inode, mtime) where the core's hc was.
+    std::thread::sleep(Duration::from_millis(1_100));
+    install();
+    let refused = run(&["run", "--bg", "true"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        said.contains("is not current for core build"),
+        "the reproduction ({}): {said}",
+        refused.status
+    );
+
+    let terminals = TerminalService::new(TerminalConfig {
+        data_dir: PathBuf::from(DATA),
+        socket: socket.clone(),
+        hc_program: Some(wrapper),
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    });
+    let info = terminals
+        .open("thr_1", "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    assert!(info.live, "{info:?}");
+    let status: serde_json::Value =
+        serde_json::from_slice(&run(&["server", "status", "--json"]).stdout).unwrap();
+    assert_eq!(status["holder"]["current"], true, "{status}");
+    terminals.close(&info.address).await.unwrap();
+}

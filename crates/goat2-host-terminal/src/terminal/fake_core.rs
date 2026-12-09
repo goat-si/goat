@@ -384,7 +384,17 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
         let id = msg["id"].clone();
         let params = &msg["params"];
         let method = msg["method"].as_str().unwrap_or_default();
+        // hc refuses a run it has no holder for before anything starts, so the launcher never
+        // reaches the relay.
+        let refused_holder = method == "terminal.run"
+            && state
+                .lock()
+                .unwrap()
+                .holder_mismatch_until
+                .as_ref()
+                .is_some_and(|path| !path.exists());
         let tui_run = if method == "terminal.run"
+            && !refused_holder
             && let Some(path) = params["env"][super::tui::LAUNCH_SOCKET].as_str()
         {
             let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
@@ -409,12 +419,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                     st.log.push("run refused".into());
                     error(&id, "spawn_failed", "cannot start".into())
                 }
-                "terminal.run"
-                    if st
-                        .holder_mismatch_until
-                        .as_ref()
-                        .is_some_and(|path| !path.exists()) =>
-                {
+                "terminal.run" if refused_holder => {
                     st.log.push("run refused: holder build".into());
                     error(
                         &id,

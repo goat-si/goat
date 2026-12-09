@@ -50,6 +50,18 @@ impl HcVersionStatus {
         }
     }
 
+    /// The running `hc` is this release or an older one (numeric, as [Self::is_older]); a newer
+    /// or unparsable version, or none, is not.
+    pub fn is_not_newer(&self) -> bool {
+        match self {
+            Self::Matched { .. } => true,
+            Self::Stale { running, expected } => {
+                matches!((release_triple(running), release_triple(expected)), (Some(r), Some(e)) if r <= e)
+            }
+            Self::Unknown { .. } => false,
+        }
+    }
+
     pub fn running_version(&self) -> Option<&str> {
         match self {
             Self::Matched { version } => Some(version.as_str()),
@@ -515,6 +527,11 @@ impl HcClient {
     /// count). One means nobody else is using the connection.
     pub fn handles(&self) -> usize {
         Arc::strong_count(&self._tasks)
+    }
+
+    /// Whether both handles are the same connection.
+    pub fn same_connection(&self, other: &HcClient) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// One JSON-RPC call on channel 0.
