@@ -2,7 +2,7 @@
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag. The fake host lives in ./demoHost.ts and is loaded
 // with a dynamic import only for those last two (loadHostFromLocation), so it stays out of the production entry chunk.
-import { createContext, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot, type MachineOpenState } from "./client.ts";
@@ -119,15 +119,12 @@ export function HostProvider({ value, children }: { value: HostContextValue; chi
   // Set synchronously so first-render readers and immediate event handlers see the mounted client.
   // A call (not an assignment) so React Compiler compiles the provider; it runs on every render as before.
   publishActiveHostClient(value.client);
-  useSyncExternalStore(
-    () => {
-      activeHostClient = value.client;
-      return () => {
-        if (activeHostClient === value.client) activeHostClient = null;
-      };
-    },
-    () => value.client,
-  );
+  useLayoutEffect(() => {
+    activeHostClient = value.client;
+    return () => {
+      if (activeHostClient === value.client) activeHostClient = null;
+    };
+  }, [value.client]);
   useEffect(() => {
     const bridge = window.goat2Desktop;
     const transport = value.transport;
@@ -337,32 +334,10 @@ export function withThreadMeta(derived: DerivedThread, caughtUp: boolean, hasOld
   return hit;
 }
 
-const threadSubscribes = new WeakMap<object, Map<string, (notify: () => void) => () => void>>();
-const noThreadSubscribe = () => () => {};
-const noThreadSnapshot = () => null;
-
-/** Stable subscribe per (client, thread): watchThread is ref-counted, so each mounted reader acquires one watch. */
-function subscribeThreadWatch(client: { watchThread(threadId: string): () => void }, threadId: string) {
-  let byThread = threadSubscribes.get(client);
-  if (!byThread) {
-    byThread = new Map();
-    threadSubscribes.set(client, byThread);
-  }
-  let subscribe = byThread.get(threadId);
-  if (!subscribe) {
-    subscribe = () => {
-      const stop = client.watchThread(threadId);
-      return () => stop();
-    };
-    byThread.set(threadId, subscribe);
-  }
-  return subscribe;
-}
-
 /** Subscribe to a thread while mounted; returns its derived view. */
 export function useThread(threadId: string | null): ThreadResult {
   const { client } = useHostContext();
-  useSyncExternalStore(threadId ? subscribeThreadWatch(client, threadId) : noThreadSubscribe, noThreadSnapshot, noThreadSnapshot);
+  useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
   // A machine-scoped key whose card has not arrived (a child or link of a thread on another machine) still names its
   // machine: hold interest in it so the host links that machine and the card can arrive (owner bug 2026-12-04).
   const remoteMachine = useHostSelector(

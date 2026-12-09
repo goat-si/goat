@@ -1,6 +1,6 @@
 // Settings › Developer (#6D): live client & host diagnostics inside the [data-v1] boundary,
 // fed exclusively from live GOAT 2 host selectors, host context, projects feed, and provider entries.
-import { useMemo, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { DeveloperSettingsScreen, setV1Location, V1Boundary, type DeveloperDiagnosticsData } from "@v1/surfaces";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -26,13 +26,10 @@ export function DeveloperSettingsMain() {
   const providerEntries = useProviderEntries();
   const providersRefused = useProvidersRefused();
 
-  useSyncExternalStore(
-    () => {
-      setV1Location({ pathname: SETTINGS_DEVELOPER_PATH });
-      return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
-    },
-    () => null,
-  );
+  useLayoutEffect(() => {
+    setV1Location({ pathname: SETTINGS_DEVELOPER_PATH });
+    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
+  }, []);
 
   const data = useMemo<DeveloperDiagnosticsData>(() => {
     const cards = Object.values(snapshot.cards);

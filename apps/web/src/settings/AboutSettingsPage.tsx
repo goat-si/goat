@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect } from "react";
 import { AboutSettingsScreen, setV1Location, V1Boundary } from "@v1/surfaces";
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { SETTINGS_ABOUT_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
@@ -7,13 +7,10 @@ export { SETTINGS_ABOUT_PATH };
 
 export function AboutSettingsMain() {
   const updates = useDesktopUpdates();
-  useSyncExternalStore(
-    () => {
-      setV1Location({ pathname: SETTINGS_ABOUT_PATH });
-      return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
-    },
-    () => null,
-  );
+  useLayoutEffect(() => {
+    setV1Location({ pathname: SETTINGS_ABOUT_PATH });
+    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
+  }, []);
 
   const onAction =
     updates.summary.actionKind === "check"
