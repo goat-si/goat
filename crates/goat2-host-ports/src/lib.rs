@@ -15,6 +15,7 @@ pub mod control;
 pub mod core;
 pub mod forge;
 pub mod mcp;
+pub mod mcp_oauth;
 pub mod phone_policy;
 pub mod push;
 pub mod remote_phone;

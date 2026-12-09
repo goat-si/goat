@@ -2031,6 +2031,9 @@ impl WsHost for Host {
     async fn remote_mcp_status(&self) -> Result<Value, crate::api::RemoteMcpHttpError> {
         self.inner.mcp.remote_mcp().status().await
     }
+    fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
+        Some(self.inner.mcp.oauth()?.clone())
+    }
     async fn remote_mcp_update_settings(
         &self,
         body: Value,
