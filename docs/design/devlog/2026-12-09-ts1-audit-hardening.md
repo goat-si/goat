@@ -33,20 +33,31 @@ lan-mode flap signed twice, no backoff, three foreign fd7a addresses bound).
   reconciles and when the watcher applies a settled change. `closeDirectLocked` clears it, and `advertisedEndpoints`
   reads it (still filtered by what a listener serves).
 - The tailnet watcher also runs in lan mode and compares against the settled set there.
-- Storm guard (`tailnetWatch`): a change that appears within 10 minutes of the last applied one waits twice as long as
-  that one did, up to 5 minutes. The fast 2 s withdrawal applies only outside a storm.
+- Storm guard (`tailnetWatch`): each applied change doubles the settle time the next one needs, up to 24 hours. Only a
+  calm spell resets it: the interfaces must match the applied set for 10 minutes and at least the current hold. The
+  share keeps records by hash, not by age, so the bound has to cover a whole storm. Once the hold outgrows the flap
+  period nothing settles any more, so a day of 3-minute flaps applies at most 8 changes (it was 267 with a 5-minute
+  cap). The fast 2 s withdrawal applies only outside a storm.
+- The watcher hands the set that settled to the reconcile (`reconcileTailnetLocked(ctx, want)`, also on the Windows
+  serve path), so a second interface read taken at apply time is never applied unsettled.
 - `tailscaleAddr` requires a Tailscale interface for IPv6 too.
 - Contract "Modes (v1.16)" and [pen-lan-off.md](../pen-lan-off.md) describe the settled set and the guard (no wire
   change).
 - Older tests that changed interfaces only to change the list now apply the settled set first (`settledNow`), and
   bare-daemon fixtures set it as a lan open does.
 
+## Review
+
+- Round 1 (codex `gpt-6.1-terra` xhigh): REQUEST_CHANGES. P1: the 5-minute cap still let a sustained flap pass the 144
+  places of a lineage share in about 12 hours. P2: the watcher settled one interface read and applied another. Both
+  fixed red first (`TestTailnetSustainedFlapSignsABoundedNumberOfRecords`, `TestTailnetStepAppliesTheSettledSnapshot`).
+
 ## Verification (fresh, Linux)
 
 - `go test ./...` in `pen/`: exit 0. `go test -race -count=3 ./internal/daemon -run 'Tailnet|LAN|DirectMode|DirectSet|Addrs|Serve|Candidates'`: ok.
 - `gofmt -l pen/`: only `pen/internal/daemon/account.go`, which is unformatted on `origin/goat2` too and belongs to another lane.
 - `cargo fmt --all --check`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`: pass.
-- No Rust change. `cargo test --locked -p goat2-host-mesh` and `cargo clippy --locked -p goat2-host-mesh --tests -- -D warnings`: see the lane report.
+- No Rust change. `cargo test --locked -p goat2-host-mesh`: 203 passed, 0 failed. `cargo clippy --locked -p goat2-host-mesh --tests -- -D warnings`: ok.
 
 NOT RUN: a live check on a machine running Tailscale (flap, sleep and wake), macOS and Windows runs of the Go tests,
 full `cargo test --workspace`.
