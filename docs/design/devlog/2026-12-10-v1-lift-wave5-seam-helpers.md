@@ -1,7 +1,8 @@
 # v1-lift wave 5: model short names, path link targets and theme CSS refusals off packages/v1 (2026-12-10)
 
 Part 3 `v1-lift`, after #4990 (search ranking, video MIME). Base `origin/goat2` @ `f521c5a696`. #4992 (voice WAV,
-terminal labels, agent durations) is open and none of its files are touched here.
+terminal labels, agent durations) is open; none of its code files are touched here, and both PRs add to
+`docs/PROVENANCE.md` (this one only at the bottom; `git merge-tree` against #4992's head is clean).
 
 ## What
 
@@ -16,7 +17,8 @@ Seven GOAT 2 seam files stop importing three packages/v1 modules and import seam
 All paths are under `apps/web/src/v1/seam/goat2/`. The four v1 files are byte-identical to GOAT 1 at `916b5ccc1b2`
 (checked with `cmp`). The copied line ranges are unchanged apart from dropped `export` keywords on helpers the seam
 does not call; `stripModelQualifier`, `parseFileUrlHref` and the file link label helpers are left out. Non-test
-seam files now import 79 distinct v1 shared/client-runtime modules, down from 82.
+seam files now import 75 distinct v1 shared/client-runtime modules, down from 78 (each module counted once whether
+reached through `@goat/...` or a relative `packages/v1` path); the three removed are exactly these.
 
 ## Why these domains
 
@@ -30,7 +32,10 @@ settings or Schema, have no packages/v1 imports left after the copy, and none of
 
 ## Audit
 
-A-Gate and C-Gate (Codex gpt-6.1-terra, xhigh): see the PR description for the reviewed head and result.
+A-Gate and C-Gate (Codex gpt-6.1-terra, xhigh) on `e732d94b5a`: pass, no P0/P1/P2. A-Gate compared every copied body
+with the v1 source and GOAT 1 blobs and found no issue. C-Gate's two P3s are fixed: the PROVENANCE range for
+`fileLinks.ts` now ends at line 105, where `resolvePathLinkTarget` ends, and this entry says how it relates to #4992.
+C-Gate could not reproduce the module count, so it is now defined above.
 
 ## Verification
 
