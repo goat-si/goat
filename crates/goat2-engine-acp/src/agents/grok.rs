@@ -296,6 +296,11 @@ impl AcpFlavor for Grok {
     fn screen_approval_identity(&self) -> bool {
         true
     }
+    /// Grok's `search_tool` finds GOAT's MCP tools by name (v1 `GOAT_ACP_TOOL_FALLBACK`,
+    /// provider-core orchestrationInstructions.ts:60).
+    fn tool_search(&self) -> bool {
+        true
+    }
     /// v1 `GrokProviderCapabilitiesV2` (adapter.ts:98-127).
     fn capabilities(&self) -> ProviderCapabilities {
         let mut c = acp_base_capabilities();

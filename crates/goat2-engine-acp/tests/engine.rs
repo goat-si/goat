@@ -30,6 +30,8 @@ struct MockFlavor {
     stderr_seen: Arc<std::sync::Mutex<(usize, usize)>>,
     /// When true, `permission_disposition` explicitly returns `Disposition::Deny`.
     deny_permissions: bool,
+    /// Answer [AcpFlavor::tool_search] like Grok.
+    tool_search: bool,
 }
 
 impl MockFlavor {
@@ -46,6 +48,7 @@ impl MockFlavor {
             stderr_url: false,
             stderr_seen: Arc::default(),
             deny_permissions: false,
+            tool_search: false,
         }
     }
 }
@@ -58,6 +61,9 @@ impl AcpFlavor for MockFlavor {
         EngineDriver::AcpRegistry {
             agent_id: "mock".into(),
         }
+    }
+    fn tool_search(&self) -> bool {
+        self.tool_search
     }
     fn launch(&self, _spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
         let mut command = LaunchCommand::new(
@@ -3230,8 +3236,12 @@ async fn acp_tool_fallback_hint_and_env_follow_active_mcp_session() {
             .as_str()
             .unwrap();
     assert!(
-        sp_text.contains(goat2_engine_acp::GOAT_ACP_TOOL_FALLBACK),
-        "expected ACP fallback hint in systemPrompt: {sp_text}"
+        sp_text.contains(goat2_engine_acp::GOAT_ACP_BRIDGE_CALL_HINT),
+        "expected ACP bridge call hint in systemPrompt: {sp_text}"
+    );
+    assert!(
+        !sp_text.contains("search_tool"),
+        "an agent without tool search must not be told about search_tool: {sp_text}"
     );
     let seen_env: Value =
         serde_json::from_str(&std::fs::read_to_string(&env_log).unwrap()).unwrap();
@@ -3242,10 +3252,14 @@ async fn acp_tool_fallback_hint_and_env_follow_active_mcp_session() {
         "/goat2-test/bin/goat2-acp-mcp-bridge"
     );
 
-    // 2. Active MCP without systemPrompt capability -> delivered in first-message preamble
+    // 2. Active MCP without systemPrompt capability -> delivered in first-message preamble; an
+    // agent with tool search (Grok) also hears of `search_tool`.
     let log2 = dir.path().join("preamble.jsonl");
     let mut handle = start(
-        MockFlavor::new(&[("GOAT_ACP_REQUEST_LOG_PATH", log2.to_str().unwrap())]),
+        MockFlavor {
+            tool_search: true,
+            ..MockFlavor::new(&[("GOAT_ACP_REQUEST_LOG_PATH", log2.to_str().unwrap())])
+        },
         active,
     )
     .await;
@@ -3267,8 +3281,8 @@ async fn acp_tool_fallback_hint_and_env_follow_active_mcp_session() {
         "expected Grok search_tool hint in preamble: {preamble_text}"
     );
     assert!(
-        preamble_text.contains("acp-mcp-call"),
-        "expected acp-mcp-call hint in preamble: {preamble_text}"
+        preamble_text.contains(goat2_engine_acp::GOAT_ACP_TOOL_FALLBACK),
+        "expected the full ACP fallback in preamble: {preamble_text}"
     );
 
     // 3. Empty MCP URL -> hint omitted and MCP fallback env not injected

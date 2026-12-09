@@ -374,6 +374,11 @@ impl AcpFlavor for Antigravity {
     fn engine_driver(&self) -> EngineDriver {
         EngineDriver::Antigravity
     }
+    fn text_generation_prompt(&self, prompt: String) -> String {
+        format!(
+            "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\nReturn only the requested JSON object.\n\n{prompt}"
+        )
+    }
     /// Antigravity names GOAT tools in its approvals as `Run mcp_goat_<tool>?` or `MCP Tool <tool>`
     /// with `rawInput.ServerName/ToolName` (v1 AntigravityAcpSupport.ts:213-233, here
     /// antigravity_protocol::is_goat_mcp_request), both read by crate::mcp_tool::mcp_call.

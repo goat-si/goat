@@ -223,6 +223,7 @@ impl AcpEngineFactory {
                 .clone()
                 .filter(|s| !s.trim().is_empty()),
             !self.probe && !self.text_generation && !spec.mcp.url.is_empty(),
+            flavor.tool_search(),
             has_bridge_call,
         );
         let via_meta = append.is_some() && flavor.instructions_in_session_meta(&init);

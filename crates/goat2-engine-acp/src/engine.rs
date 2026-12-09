@@ -630,9 +630,9 @@ mod test_support;
 mod turn;
 
 use idle::*;
-pub use launch::GOAT_ACP_TOOL_FALLBACK;
 use launch::*;
 pub(crate) use launch::{AUTH_REQUIRED_PREFIX, StartFailure, launch_for};
+pub use launch::{GOAT_ACP_BRIDGE_CALL_HINT, GOAT_ACP_TOOL_FALLBACK};
 use signin::*;
 pub use support::prompt_id_of;
 pub(crate) use support::read_frame;
