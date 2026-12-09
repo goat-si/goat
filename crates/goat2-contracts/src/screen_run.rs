@@ -328,7 +328,6 @@ pub struct ScreenRunRequest {
     #[ts(as = "Option<String>", optional)]
     #[schemars(
         with = "String",
-        description = "Omit: this host refuses every invocation token (screen_invocation_token_unvalidated).",
         length(min = 50, max = 50),
         regex(pattern = "^scrnv1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$")
     )]

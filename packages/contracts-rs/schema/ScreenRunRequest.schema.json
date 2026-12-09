@@ -96,7 +96,6 @@
       "type": "string"
     },
     "invocationToken": {
-      "description": "Omit: this host refuses every invocation token (screen_invocation_token_unvalidated).",
       "maxLength": 50,
       "minLength": 50,
       "pattern": "^scrnv1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",

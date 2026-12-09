@@ -33,13 +33,17 @@ Baseline `origin/goat2` `e02c13d8e7` (2026-12-09). Read on that commit:
 - `BrowserNotInstalled => "browser_not_installed"` added to the open enum; `packages/contracts-rs`
   regenerated. `packages/v1/contracts/src/screenCode.ts` stays a verbatim v1 lift.
 - The guide now says to omit `invocationToken`. The input schema still lists the field (contract unchanged).
+  A-Gate P2 asked for a schemars description on the field too; it was built and dropped: the description
+  goes into every session's `goat_screen_run` listing and took the `prompt-budget` ratchet to 15456 over its
+  15403 ceiling. The guide reaches agents through `goat_describe`.
+- A-Gate P3 taken: the `SessionCapabilityMask.browser_capable` doc names agent browser access.
 - `host-core-src-lines` net 0: the app availability match in `screen_run.rs` uses a short alias.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_track-6a1-browser-capable-skill-gate` | Track 6A-1 | this entry | code `58462c803f` on base `e02c13d8e7` (2026-12-09) |
+| `goat2_track-6a1-browser-capable-skill-gate` | Track 6A-1 | this entry | code `58462c803f` + review follow-ups (tip in the report) on base `e02c13d8e7` (2026-12-09) |
 
 ## Verification Proofs
 
@@ -52,7 +56,23 @@ Red first on base plus the new tests (2026-12-09, Linux):
 - `screen_run_guide_matches_a_host_that_refuses_every_invocation_token` (goat2-host-mcp-catalog): the guide
   contained "runtime-supplied".
 
-Green on the branch head: recorded below once the runs finish.
+Gates: A-Gate (xai/grok-4.7 xhigh) on `58462c803f` PASS, no P0/P1 (P2 declined above, P3 taken). C-Gate
+(xai/grok-4.7 xhigh) on `a1cd1c118c` APPROVE, no P0/P1/P2; its two P3s (devlog SHA and results) are taken here.
+
+Green on `58462c803f` (Linux, `RUST_TEST_THREADS=4`): `cargo test` for goat2-contracts, goat2-host-mcp-catalog,
+goat2-host-screen (379), goat2-host-mcp (189) and goat2-host-core (lib 1414): 146 test binaries, 0 failed.
+On `a1cd1c118c`: `cargo clippy` on goat2-contracts, goat2-host-mcp-catalog, goat2-host-skills,
+goat2-host-screen and goat2-host-core `--all-targets -- -D warnings` clean; `cargo check --workspace
+--all-targets` clean; `cargo fmt --all --check` clean; `python3 scripts/v1-lift.py --check` 0 problems;
+`node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+On the final head (schema description dropped): `cargo test --no-fail-fast` for goat2-contracts,
+goat2-host-mcp-catalog, goat2-host-skills and goat2-host-core 0 failed; clippy on the first three `-D warnings`
+clean; `cargo fmt --all --check` clean; `pnpm check:ratchets` pass (`prompt-budget` 15403 / 15403,
+`host-core-src-lines` net 0 for this change); `v1-lift --check` 0 problems.
+
+NOT RUN: macOS and Windows builds/tests (Linux machine only); `cargo test -p goat2-host` integration suites
+(the crate is not touched); `cargo check --workspace --all-targets` re-run after the schema description was
+dropped (ran clean on `a1cd1c118c`, the drop removes one attribute line).
 
 ## Open Gaps
 
