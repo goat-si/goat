@@ -225,3 +225,30 @@ fn a_screen_alias_beside_goat_call_is_unresolved_never_code_mode() {
         assert!(is_unresolved_goat_call(name, &input), "{name:?}");
     }
 }
+
+#[test]
+fn the_servers_dispatcher_names_classify_like_goat_call() {
+    // GOAT's MCP server runs goat_call as surface.call and goat_surface_call too.
+    for tool in ["surface.call", "goat_surface_call"] {
+        let call = |arguments: Value| json!({"ServerName": "goat", "ToolName": tool, "Arguments": arguments});
+        let screen = call(json!({"path": "screen.run", "args": {"code": "x"}}));
+        let read = call(json!({"path": "thread.read", "args": {"threadId": "t"}}));
+        let missing = call(json!({"limit": 15}));
+        for name in [Some("call_mcp_tool"), None] {
+            assert!(is_screen_tool_call(name, &screen), "{tool}");
+            assert!(!is_unresolved_goat_call(name, &screen), "{tool}");
+            assert!(!is_screen_tool_call(name, &read), "{tool}");
+            assert!(is_unresolved_goat_call(name, &missing), "{tool}");
+        }
+        // Named directly (Antigravity's eager title) with its own route.
+        let direct = json!({"path": "screen.run", "args": {"code": "x"}});
+        assert!(is_screen_tool_call(Some(tool), &direct), "{tool}");
+        assert!(
+            is_code_run_tool_call(
+                Some(tool),
+                &json!({"path": "code.run", "args": {"code": "x"}})
+            ),
+            "{tool}"
+        );
+    }
+}

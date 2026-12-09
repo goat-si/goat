@@ -1128,7 +1128,11 @@ fn canonical_tool_token(raw: &str) -> Option<&str> {
         .get(..12)
         .filter(|prefix| prefix.eq_ignore_ascii_case("default_api:"))
         .map_or(inner, |_| &inner[12..]);
-    (!inner.is_empty()).then_some(inner)
+    // GOAT's MCP server also runs goat_call under its path and goat_<path> names.
+    match inner {
+        "surface.call" | "goat_surface_call" => Some("goat_call"),
+        _ => (!inner.is_empty()).then_some(inner),
+    }
 }
 
 fn is_prefixed_goat_id(id: &str, suffix: &str) -> bool {
@@ -1359,6 +1363,7 @@ fn is_dispatcher_identity(name: &str) -> bool {
             | "mcp__goat__goat_call"
             | "mcp_goat_goat_call"
     ) || is_prefixed_goat_id(name, "_goat_call")
+        || matches!(name, "surface.call" | "goat_surface_call")
 }
 
 /// True when any level of a (possibly nested) goat_call route names another tool or server: such a
@@ -1626,6 +1631,8 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
                 | "goat.goat_call"
                 | "goat:goat_call"
                 | "@goat/goat_call"
+                | "surface.call"
+                | "goat_surface_call"
         ) || is_prefixed_goat_id(id, "_goat_call")
     }
 
