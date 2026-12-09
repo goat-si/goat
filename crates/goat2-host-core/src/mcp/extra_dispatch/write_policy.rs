@@ -577,14 +577,22 @@ pub(crate) async fn authorize_extra_write(
             if decoded.text.trim().is_empty() {
                 return Err(invalid_params("text must not be empty."));
             }
-            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
-                .map_err(|err| SurfaceResult::from(*err))?;
+            check_queue_target(
+                host,
+                caller,
+                decoded.thread_id.as_ref(),
+                decoded.host.as_deref(),
+            )?;
         }
         "queue.cancel" => {
             let decoded: QueueCancelArgs = serde_json::from_value(args.clone())
                 .map_err(|err| invalid_params(err.to_string()))?;
-            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
-                .map_err(|err| SurfaceResult::from(*err))?;
+            check_queue_target(
+                host,
+                caller,
+                decoded.thread_id.as_ref(),
+                decoded.host.as_deref(),
+            )?;
         }
         "queue.reorder" => {
             let decoded: QueueReorderArgs = serde_json::from_value(args.clone())
@@ -599,15 +607,23 @@ pub(crate) async fn authorize_extra_write(
                     "beforeRunId can only be used with queuedRunId.",
                 ));
             }
-            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
-                .map_err(|err| SurfaceResult::from(*err))?;
+            check_queue_target(
+                host,
+                caller,
+                decoded.thread_id.as_ref(),
+                decoded.host.as_deref(),
+            )?;
             validate_queue_reorder_args(&decoded)?;
         }
         "queue.resume" => {
             let decoded: QueueResumeArgs = serde_json::from_value(args.clone())
                 .map_err(|err| invalid_params(err.to_string()))?;
-            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
-                .map_err(|err| SurfaceResult::from(*err))?;
+            check_queue_target(
+                host,
+                caller,
+                decoded.thread_id.as_ref(),
+                decoded.host.as_deref(),
+            )?;
         }
         "review_findings.record" => {
             let decoded: ReviewFindingsRecordMcpInput = serde_json::from_value(args.clone())

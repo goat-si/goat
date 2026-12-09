@@ -2,18 +2,18 @@
 use std::sync::Mutex;
 
 #[derive(Default)]
-pub(crate) struct CommandLock {
+pub struct CommandLock {
     lock: tokio::sync::Mutex<()>,
     holder: Mutex<Option<(&'static str, std::time::Instant)>>,
 }
 
-pub(crate) struct CommandGuard<'a> {
+pub struct CommandGuard<'a> {
     owner: &'a CommandLock,
     guard: Option<tokio::sync::MutexGuard<'a, ()>>,
 }
 
 impl CommandLock {
-    pub(crate) async fn lock(&self, label: &'static str) -> CommandGuard<'_> {
+    pub async fn lock(&self, label: &'static str) -> CommandGuard<'_> {
         let guard = self.lock.lock().await;
         *self.holder.lock().unwrap_or_else(|e| e.into_inner()) =
             Some((label, std::time::Instant::now()));
@@ -24,7 +24,7 @@ impl CommandLock {
     }
 
     /// A point-in-time observation, not a claim about the full duration of a wait.
-    pub(crate) fn holder(&self) -> Option<&'static str> {
+    pub fn holder(&self) -> Option<&'static str> {
         self.holder
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -32,7 +32,7 @@ impl CommandLock {
     }
 
     /// Holder and its age at the time this snapshot is taken.
-    pub(crate) fn holder_snapshot(&self) -> Option<(&'static str, u64)> {
+    pub fn holder_snapshot(&self) -> Option<(&'static str, u64)> {
         self.holder
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -55,7 +55,7 @@ impl Drop for CommandGuard<'_> {
 }
 
 /// Match variants without formatting or serializing their arguments.
-pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
+pub fn command_label(frame: &crate::api::Command) -> &'static str {
     match frame {
         crate::api::Command::GetMachineNewThreadOptions { .. } => "GetMachineNewThreadOptions",
         crate::api::Command::OpenMachine { .. } => "OpenMachine",

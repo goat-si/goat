@@ -2511,16 +2511,12 @@ async fn thread_send_refuses_an_unknown_mode_before_dispatch() {
     );
 }
 
-/// Local-only project reads refuse host and out-of-range pages before the host runs.
+/// Project reads refuse out-of-range pages before the host runs, and reach the host with host
+/// (another machine answers them, owner directive 2026-12-09); creating a project stays local.
 #[tokio::test]
-async fn project_reads_refuse_host_and_bad_pages_before_dispatch() {
+async fn project_reads_refuse_bad_pages_before_dispatch_and_route_host() {
     let (url, host) = serve().await;
     for (path, args) in [
-        ("project.list", json!({"host": "mac-studio"})),
-        (
-            "project.read",
-            json!({"projectId": "p", "host": "mac-studio"}),
-        ),
         ("project.list", json!({"limit": 0})),
         ("project.list", json!({"limit": 101})),
         ("project.list", json!({"detail": "bogus"})),
@@ -2547,20 +2543,35 @@ async fn project_reads_refuse_host_and_bad_pages_before_dispatch() {
             "{path} {args} reached the host"
         );
     }
+    for (path, args) in [
+        ("project.list", json!({"host": "mac-studio"})),
+        (
+            "project.read",
+            json!({"projectId": "p", "host": "mac-studio"}),
+        ),
+    ] {
+        let before = host.routes.lock().unwrap().len();
+        let _ = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": path, "args": args}),
+        )
+        .await;
+        assert_eq!(
+            host.routes.lock().unwrap().len(),
+            before + 1,
+            "{path} {args} must reach the host, which routes it to that machine"
+        );
+    }
     let result = call(
         &url,
         "good",
         "goat_call",
-        json!({"path": "project.list", "args": {"host": "mac-studio"}}),
+        json!({"path": "project.create", "args": {"workspaceRoot": "/tmp/x", "clientRequestId": "k", "host": "mac-studio"}}),
     )
     .await;
-    assert!(
-        result["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("host is not supported"),
-        "{result}"
-    );
+    assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
 }
 
 #[test]
@@ -2609,6 +2620,12 @@ fn registry_schema_fields_match_structs() {
     }
     fn fields<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value) {
         fields_of::<T>(e, e["examples"][0]["args"].clone());
+    }
+    /// Like [fields] with host set (a path that reaches another machine; an absent host is skipped).
+    fn fields_host<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value) {
+        let mut args = e["examples"][0]["args"].clone();
+        args["host"] = json!("m-b");
+        fields_of::<T>(e, args);
     }
     /// Like [fields] for args that set every optional field a struct skips when absent.
     fn fields_of<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value, args: Value) {
@@ -2711,7 +2728,7 @@ fn registry_schema_fields_match_structs() {
             "workspace.write" => fields::<api::WorkspaceWriteArgs>(e),
             "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
             "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
-            "project.list" => fields::<api::ProjectListArgs>(e),
+            "project.list" => fields_host::<api::ProjectListArgs>(e),
             "provider.list" => fields::<api::ProviderListArgs>(e),
             "provider.diagnose" => fields::<api::ProviderDiagnoseArgs>(e),
             "provider.addable_list" => fields::<api::ProviderAddableListArgs>(e),
@@ -2722,7 +2739,7 @@ fn registry_schema_fields_match_structs() {
             "terminal.clear" | "terminal.restart" | "terminal.close" => {
                 fields::<api::TerminalHandleKeyedArgs>(e)
             }
-            "project.read" => fields::<goat2_contracts::ProjectReadInput>(e),
+            "project.read" => fields_host::<goat2_contracts::ProjectReadInput>(e),
             "project.create" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["defaultModelSelection"] =
@@ -2780,7 +2797,7 @@ fn registry_schema_fields_match_structs() {
             "thread.resend" => {
                 fields_of::<api::ThreadResendArgs>(e, e["examples"][1]["args"].clone())
             }
-            "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
+            "queued_run.start" => fields_host::<api::QueuedRunStartArgs>(e),
             "host.status" => fields::<api::HostStatusArgs>(e),
             "host.diagnostics" => fields::<api::HostDiagnosticsArgs>(e),
             "environment.settings_read" => fields::<api::EnvironmentSettingsReadArgs>(e),
@@ -2938,12 +2955,12 @@ fn registry_schema_fields_match_structs() {
             "review_findings.export" => fields::<extra_dispatch::ReviewFindingsExportArgs>(e),
             "computer_use.request" => fields::<extra_dispatch::ComputerUseRequestArgs>(e),
             "computer_use.update" => fields::<extra_dispatch::ComputerUseUpdateArgs>(e),
-            "queue.list" => fields::<extra_dispatch::QueueListArgs>(e),
-            "queue.read" => fields::<extra_dispatch::QueueReadArgs>(e),
-            "queue.edit" => fields::<extra_dispatch::QueueEditArgs>(e),
-            "queue.cancel" => fields::<extra_dispatch::QueueCancelArgs>(e),
-            "queue.reorder" => fields::<extra_dispatch::QueueReorderArgs>(e),
-            "queue.resume" => fields::<extra_dispatch::QueueResumeArgs>(e),
+            "queue.list" => fields_host::<extra_dispatch::QueueListArgs>(e),
+            "queue.read" => fields_host::<extra_dispatch::QueueReadArgs>(e),
+            "queue.edit" => fields_host::<extra_dispatch::QueueEditArgs>(e),
+            "queue.cancel" => fields_host::<extra_dispatch::QueueCancelArgs>(e),
+            "queue.reorder" => fields_host::<extra_dispatch::QueueReorderArgs>(e),
+            "queue.resume" => fields_host::<extra_dispatch::QueueResumeArgs>(e),
             "ssh.thread_launch" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
@@ -3016,7 +3033,7 @@ fn registry_schema_fields_match_structs() {
             "project.clone" => fields::<part5_ops::ProjectCloneArgs>(e),
             "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
             "thread.diff" => fields::<part5_ops::ThreadDiffArgs>(e),
-            "queue.promote_to_steer" => fields::<part5_ops::QueuePromoteToSteerArgs>(e),
+            "queue.promote_to_steer" => fields_host::<part5_ops::QueuePromoteToSteerArgs>(e),
             "device.list" => fields::<device_dispatch::DeviceListArgs>(e),
             "device.open" => fields::<device_dispatch::DeviceOpenArgs>(e),
             "device.screenshot" => fields::<device_dispatch::DeviceScreenshotArgs>(e),

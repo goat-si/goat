@@ -225,9 +225,15 @@ impl Host {
         };
         let (reply, slot) = ReplySlot::channel();
         let follow_up = Msg::Stop { hold, reply: None };
-        let request = match self.admit_stop(id, cause, follow_up, slot.clone()) {
-            StopAdmission::Done(stopped) => return stopped.map(Some),
-            StopAdmission::Ask(request) => request,
+        // Another machine's stop under its caller's ceiling is decided in the actor alone, where the
+        // ceiling is checked: a start in flight is not stopped here past that check.
+        let request = if goat2_host_ports::remote_symmetry::call_ceiling().is_some() {
+            None
+        } else {
+            match self.admit_stop(id, cause, follow_up, slot.clone()) {
+                StopAdmission::Done(stopped) => return stopped.map(Some),
+                StopAdmission::Ask(request) => request,
+            }
         };
         self.stop_request_armed(id).await;
         let message = Msg::Stop {

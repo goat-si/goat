@@ -64,7 +64,7 @@ pub(super) async fn handle_remote_read_options(
 
 /// The one rule of a remote `thread.read`, `thread.status` and `thread.wait`: the thread's launcher,
 /// else any thread here for a full peer (`RemoteThreads`), as GOAT 1 (OrchestratorMcpService.ts:3604-3612 @9a305e95e5b).
-fn peer_readable_card(
+pub(super) fn peer_readable_card(
     host: &Host,
     peer: &Peer,
     caller_thread_id: &ThreadId,
@@ -138,27 +138,45 @@ pub(super) fn handle_remote_status(
     }
 }
 
-/// Peer side of `thread_stop_remote`: only the thread's launcher (the bound origin thread on
-/// the calling peer, as for status and launcher sends) may stop it; the stop is the local
-/// `thread.stop` (queue not held, no input sent).
+/// Peer side of `thread_stop_remote`: the thread's launcher (the bound origin thread on the
+/// calling peer) stops it as before; with `callerRuntimeMode` (a [goat2_host_peer::peer::MESH_CAP_REMOTE_STOP_ANY]
+/// sender) a full peer stops any thread here not above that mode, checked in the thread's actor.
+/// The stop is the local `thread.stop` (queue not held, no input sent).
 pub(super) async fn handle_remote_stop(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,
     thread_id: ThreadId,
+    caller_runtime_mode: Option<RuntimeMode>,
+    access: Option<&PeerAccess>,
 ) -> SurfaceResult {
-    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
-        return e;
-    }
-    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
-        Ok(c) => c,
+    let (card, ceiling) = match peer_control_target(
+        host,
+        peer,
+        &caller_thread_id,
+        &thread_id,
+        caller_runtime_mode,
+        access,
+    ) {
+        Ok(target) => target,
         Err(e) => return *e,
     };
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    // Never queued behind a start in flight (Host::stop_thread).
-    match host.stop_thread(&card.id, false).await {
+    // Never queued behind a start in flight (Host::stop_thread), except under a caller's ceiling,
+    // which only the thread's actor can check.
+    let stopped = match ceiling {
+        Some(ceiling) => {
+            goat2_host_ports::remote_symmetry::with_call_ceiling(
+                ceiling,
+                host.stop_thread(&card.id, false),
+            )
+            .await
+        }
+        None => host.stop_thread(&card.id, false).await,
+    };
+    match stopped {
         Ok(run) => SurfaceResult::ok(json!({ "threadId": card.id, "stoppedRunId": run })),
         // The actor took the stop and ended before it answered (`ask`: "the thread's actor
         // stopped"): the run may have stopped, so the caller checks before stopping again (an
@@ -177,6 +195,28 @@ pub(super) async fn handle_remote_stop(
             SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
         }
     }
+}
+
+/// The thread a peer's stop or interrupt reaches here. Without a caller mode (an older sender):
+/// only a thread it launched here, no ceiling (as before). With one: the thread a remote send
+/// reaches ([remote_write_target]) and its ceiling (the launch binding's and the caller's, or the
+/// caller's for a full peer), checked again in the thread's actor.
+#[allow(clippy::type_complexity)] // reason: one target and its optional ceiling, as the two handlers use them
+fn peer_control_target(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: &ThreadId,
+    thread_id: &ThreadId,
+    caller_runtime_mode: Option<RuntimeMode>,
+    access: Option<&PeerAccess>,
+) -> Result<(ThreadCard, Option<RuntimeMode>), Box<SurfaceResult>> {
+    authorize_bound_peer(host, peer, caller_thread_id).map_err(Box::new)?;
+    let Some(mode) = caller_runtime_mode else {
+        return authorize_peer_thread(host, peer, caller_thread_id, thread_id).map(|c| (c, None));
+    };
+    let (card, ceiling, _) =
+        remote_write_target(host, peer, caller_thread_id, Some(mode), thread_id, access)?;
+    Ok((card, Some(ceiling)))
 }
 
 /// Peer side of [cancel_dispatched]: the launcher cancels a thread it launched here as
@@ -326,22 +366,27 @@ pub(super) fn descendants_here(host: &Host, root: &ThreadId) -> Vec<ThreadId> {
     out
 }
 
-/// Peer side of `thread_interrupt_remote`: the launcher interrupts one run (the local
-/// `thread.interrupt`; a run that already ended answers `already_finished`).
+/// Peer side of `thread_interrupt_remote`: interrupts `run_id` (or, from a
+/// [goat2_host_peer::peer::MESH_CAP_REMOTE_STOP_ANY] sender, the active run) of the thread
+/// [peer_control_target] reaches (the local `thread.interrupt`; a run that already ended answers
+/// `already_finished`). An outside client's ceiling and a full peer's caller mode are both checked
+/// in the thread's actor.
+#[allow(clippy::too_many_arguments)] // reason: one wire op's fields, as the other peer handlers
 pub(super) async fn handle_remote_interrupt(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,
     thread_id: ThreadId,
-    run_id: RunId,
+    run_id: Option<RunId>,
     reason: Option<String>,
     ceiling: Option<RuntimeMode>,
+    caller_runtime_mode: Option<RuntimeMode>,
+    access: Option<&PeerAccess>,
 ) -> SurfaceResult {
-    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
-        return e;
-    }
-    if !valid_id_token(run_id.as_str()) || reason.as_ref().is_some_and(|r| r.chars().count() > 2000)
-    {
+    let named_run_ok = run_id.as_ref().map_or(caller_runtime_mode.is_some(), |r| {
+        valid_id_token(r.as_str())
+    });
+    if !named_run_ok || reason.as_ref().is_some_and(|r| r.chars().count() > 2000) {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "invalid_params",
@@ -349,13 +394,20 @@ pub(super) async fn handle_remote_interrupt(
             false,
         );
     }
-    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
-        Ok(c) => c,
+    let (card, peer_ceiling) = match peer_control_target(
+        host,
+        peer,
+        &caller_thread_id,
+        &thread_id,
+        caller_runtime_mode,
+        access,
+    ) {
+        Ok(target) => target,
         Err(e) => return *e,
     };
     let args = crate::api::InterruptArgs {
         thread_id: card.id.clone(),
-        run_id: Some(run_id),
+        run_id,
         reason,
         stopped_by: None,
         stop_cascade: false,
@@ -364,6 +416,10 @@ pub(super) async fn handle_remote_interrupt(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
+    let ceiling = match (ceiling, peer_ceiling) {
+        (Some(client), Some(peer)) => Some(strictest_runtime_mode(client, Some(peer))),
+        (one, other) => one.or(other),
+    };
     let interrupted = match ceiling {
         Some(ceiling) => {
             host.interrupt_thread_with_ceiling(args, false, ceiling)
