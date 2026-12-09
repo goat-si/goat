@@ -3733,3 +3733,74 @@ async fn after_run_racing_with_shutdown_never_spawns_an_untracked_seal() {
         "a seal ran after shutdown() returned: {refs}"
     );
 }
+
+/// run.finished is on disk (latest run, no active run) while the read's index snapshot predates the
+/// run's reservation and its seal is still alive in this host: the turn reads as waiting, never as
+/// "no checkpoint" (the sticky "Checkpoints didn't load" banner after a turn ended).
+#[tokio::test]
+async fn an_unindexed_latest_run_whose_seal_is_pending_reads_as_waiting() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "one\n"))
+        .await;
+    let run2 = RunId::new("run-2");
+    let (sealed, _) = tokio::sync::watch::channel(false);
+    let seal = tokio::spawn(std::future::pending::<()>());
+    fx.svc.pending.lock().unwrap().insert(
+        fx.thread.clone(),
+        Pending {
+            run_id: run2.clone(),
+            sealed,
+            abort: seal.abort_handle(),
+        },
+    );
+    let list = fx
+        .svc
+        .diff_list_with(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            None,
+            false,
+            None,
+            Some(&run2),
+            None,
+        )
+        .await;
+    assert_eq!(list.state, DiffListState::WaitingForCheckpoint, "{list:?}");
+    assert_eq!(list.run_id, Some(run2.clone()));
+    assert!(list.turns.iter().any(|t| t.turn == 1), "{list:?}");
+    let asked = fx
+        .svc
+        .diff_list_with(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&run2),
+            false,
+            None,
+            Some(&run2),
+            None,
+        )
+        .await;
+    assert_eq!(
+        asked.state,
+        DiffListState::WaitingForCheckpoint,
+        "{asked:?}"
+    );
+    fx.svc.pending.lock().unwrap().remove(&fx.thread);
+    seal.abort();
+    let gone = fx
+        .svc
+        .diff_list_with(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            None,
+            false,
+            None,
+            Some(&run2),
+            None,
+        )
+        .await;
+    assert_eq!(gone.state, DiffListState::Unavailable, "{gone:?}");
+}
