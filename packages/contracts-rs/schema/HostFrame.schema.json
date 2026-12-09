@@ -13712,6 +13712,21 @@
         }
       ]
     },
+    "NotificationDismissReason": {
+      "description": "Why the host tells every surface to drop a notification (`HostFrame::NotificationDismissed`).",
+      "oneOf": [
+        {
+          "const": "request_resolved",
+          "description": "A pending request was answered, settled or cancelled (on any surface or by the agent).",
+          "type": "string"
+        },
+        {
+          "const": "thread_read",
+          "description": "The person read the thread on some surface (its read mark moved forward).",
+          "type": "string"
+        }
+      ]
+    },
     "NotificationSource": {
       "anyOf": [
         {
@@ -30985,6 +31000,60 @@
         "subId",
         "pairingId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A notification became stale on every surface (N-2): a request resolved or a thread was read\nsomewhere. Host-wide and unsolicited (no subId), sent only to connections that sent\n`set_client_presence`; older clients drop the unknown frame type. `requestId` is set for\n`request_resolved`. `threadOpenAsks` is the thread's open asks after the change: a client\ncloses the thread's ask banners only at 0, and on `thread_read` only its non-ask banners.\n`badgeCount` is the host's needs-you count now, when known. `sequence` grows per host run.",
+      "properties": {
+        "badgeCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/NotificationDismissReason"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sequence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "threadOpenAsks": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "notification_dismissed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sequence",
+        "threadId",
+        "reason",
+        "threadOpenAsks"
       ],
       "type": "object"
     },

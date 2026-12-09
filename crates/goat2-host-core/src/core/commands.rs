@@ -2477,6 +2477,10 @@ impl WsHost for Host {
         }
     }
 
+    fn notification_dismissals(&self) -> Option<crate::api::DismissReceiver> {
+        Some(self.inner.bot.presence().dismissals().subscribe())
+    }
+
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         self.providers_subscribe()
     }

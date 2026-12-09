@@ -570,6 +570,7 @@ export type * from "./NativeRefStrength.ts";
 export type * from "./NeedsYou.ts";
 export type * from "./NothingSent.ts";
 export type * from "./NoticeSeverity.ts";
+export type * from "./NotificationDismissReason.ts";
 export type * from "./NotificationSource.ts";
 export type * from "./NotifyKind.ts";
 export type * from "./OpenCodexHostSyncDeferral.ts";

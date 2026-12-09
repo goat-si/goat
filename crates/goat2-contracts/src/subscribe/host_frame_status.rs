@@ -663,6 +663,24 @@ macro_rules! host_frame_status {
                 pairing_id: String,
                 outcome: crate::PhonePairingOutcome,
             },
+            /// A notification became stale on every surface (N-2): a request resolved or a thread was read
+            /// somewhere. Host-wide and unsolicited (no subId), sent only to connections that sent
+            /// `set_client_presence`; older clients drop the unknown frame type. `requestId` is set for
+            /// `request_resolved`. `threadOpenAsks` is the thread's open asks after the change: a client
+            /// closes the thread's ask banners only at 0, and on `thread_read` only its non-ask banners.
+            /// `badgeCount` is the host's needs-you count now, when known. `sequence` grows per host run.
+            NotificationDismissed {
+                sequence: u64,
+                thread_id: crate::ThreadId,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                request_id: Option<crate::RequestId>,
+                reason: crate::NotificationDismissReason,
+                thread_open_asks: u32,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                badge_count: Option<u32>,
+            },
         }
     };
 }

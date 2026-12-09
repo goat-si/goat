@@ -390,6 +390,10 @@ func (s *Server) handlePushNotify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad notify request", http.StatusBadRequest)
 		return
 	}
+	if q.Kind == PushKindDismiss && (q.ThreadID == "" || q.BadgeHint == nil) {
+		http.Error(w, "dismiss needs threadId and badgeHint", http.StatusBadRequest)
+		return
+	}
 	if q.TargetDeviceIDs != nil {
 		if len(q.TargetDeviceIDs) == 0 || len(q.TargetDeviceIDs) > maxPushTargets {
 			http.Error(w, "bad targetDeviceIds", http.StatusBadRequest)

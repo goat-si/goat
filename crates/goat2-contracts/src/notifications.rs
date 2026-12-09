@@ -157,3 +157,13 @@ pub enum ClientSurfaceKind {
     Web,
     Mobile,
 }
+
+/// Why the host tells every surface to drop a notification (`HostFrame::NotificationDismissed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationDismissReason {
+    /// A pending request was answered, settled or cancelled (on any surface or by the agent).
+    RequestResolved,
+    /// The person read the thread on some surface (its read mark moved forward).
+    ThreadRead,
+}

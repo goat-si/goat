@@ -75,11 +75,18 @@ impl PresenceEntry {
 #[derive(Debug, Default)]
 pub struct PresenceRegistry {
     entries: Mutex<HashMap<u64, PresenceEntry>>,
+    /// Cross-device dismissals for the connections that registered presence (N-2).
+    dismissals: crate::notification_dismiss::DismissHub,
 }
 
 impl PresenceRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The host-wide `notification_dismissed` broadcast.
+    pub fn dismissals(&self) -> &crate::notification_dismiss::DismissHub {
+        &self.dismissals
     }
 
     /// Records a presence update for `conn_id` at `now`.

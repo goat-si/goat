@@ -211,7 +211,8 @@ reading code at `9036d9bec1c` unless noted as observed.
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat/fc84501b` (PR #4856) | Cross-surface notifications lane | Slice N-0 landed on `goat2` | Merged on `origin/goat2` (2026-12-10) |
-| `goat/fc84501b-n1` | Cross-surface notifications lane | Slice N-1 Phase P design & A-Gate | Base `daa25c34dd3` (2026-12-10) |
+| `goat/fc84501b-n1` (PR #4885) | Cross-surface notifications lane | Slice N-1 landed on `goat2` | Merged on `origin/goat2` (2026-12-10) |
+| `goat/0e15d9f4` | Cross-surface notifications lane | Slice N-2 dismiss & badge sync | Base `5d3a917e1ae` (2026-12-10) |
 
 ## Verification Proofs
 
@@ -249,6 +250,26 @@ reading code at `9036d9bec1c` unless noted as observed.
   - Post-review merge with `origin/goat2 @ 32c2eb4c6e8`: closed `blocked_browser_hosts` in `ws/phone.rs`, reconciled `control/settings.rs` key array lengths (`28`/`47`/`47`), resolved `packages/goat2-client/src/index.ts` (`993` lines <= 1000), synced 14 mobile catalog hash entries across all 9 locales (`src/i18n/catalogs.test.ts` 8/8 passed), updated `SettingsNotificationsRouteScreen.test.tsx` (`src/features/settings/` 53/53 files, 464/464 tests passed), and added canonical `set_client_presence` + `HostSettings.notifications` fixtures in `goat2-contracts` (`generated` 6/6, `roundtrip` 45/45).
 - `NOT RUN:` full cross-platform CI matrix (`scripts/ci-full.sh`, deferred to coordinator wave after PR fast CI).
 
+### Slice N-2 (cross-device dismiss & badge sync, branch `goat/0e15d9f4`, base `5d3a917e1ae`)
+
+Decisions (A-Gate R1 Grok 4.7 xhigh FAIL 4 P1; R2 Grok hit "usage balance exhausted", R2 gpt-6.1-terra xhigh FAIL 4 P1; all eight folded, two-round cap reached):
+- Contract: unsolicited `HostFrame::NotificationDismissed {sequence, threadId, requestId?, reason: request_resolved|thread_read, threadOpenAsks, badgeCount?}` (`crates/goat2-contracts/src/subscribe/host_frame_status.rs`), sent only to connections that sent `set_client_presence` (older clients never see it; the TS client ignores unknown types anyway).
+- Host: `DismissHub` (`crates/goat2-host-kit/src/notification_dismiss.rs`) lives inside `PresenceRegistry` (0 new `Inner` fields). `crates/goat2-host-ports/src/push/dismiss.rs` `Settle` runs on live `RequestResolved` lines (`publish_inner`, ring only) and on `mark_read` (frame only when the read mark moved). The doorbell ring block moved to `crates/goat2-host-ports/src/push/ring.rs` unchanged, so `host-core-src-lines` went 158979 -> 158945.
+- Phone dismiss: `PushKind::Dismiss`; `crates/goat2-host-kit/src/push/phone_threads.rs` tracks per thread delivered / in-flight / pending / queued / generation. Registration shares the doorbell's last cancel-check lock; an alert queued before its thread settled is skipped; a settle during an in-flight send queues the dismiss after delivery; a newer alert supersedes a queued dismiss; a dismiss retires the thread only when the relay's `PushNotifyResult` shows no rate-limited or unavailable device (else retried with the same event id). Overflow eviction and `cancel_thread_read` never drop a dismiss. One dismiss per delivered alert bounds APNs use.
+- Relay (`pen/internal/relayserver`): `dismiss` needs `threadId` + `badgeHint`; APNs badge-only (`aps: {badge}`, push-type alert, priority 5, `apns-expiration: 0`, collapse `goat-badge`); alerts carry `interruption-level` (needs_you `time-sensitive`, others `active`; iOS treats time-sensitive as active without the entitlement); FCM dismiss is data-only, priority NORMAL, collapse `goat-dismiss:<thread>`.
+- Desktop: `apps/desktop/src/notifications/desktopNotificationService.ts` + `desktopNotificationIpc.ts` (retain by id, macOS same-content redraw guard, Windows `timedOut` retainer, dismiss by thread and kind, clicks queued until the renderer sends `NOTIFICATION_CLICK_READY`, routed to another live window when the owner is gone). Loaded as its own chunk from `mainIpcHandlers.ts`; `main.ts` stays 999 lines, `preload.cts` 976. Tray tooltip appends "Needs you N".
+- Web: `watchNotificationDismissed` in `@goat2/client`; `apps/web/src/notifications/coordinator.ts` closes reply/completion banners on `thread_read` and ask banners when `threadOpenAsks` is 0, and forwards to the desktop service; `ThreadNotifications.tsx` routes desktop banners through `goat2Desktop`.
+- Mobile production code split to N-2b (needs a Mac simulator screenshot): background silent push that removes delivered notifications, foreground `notification_dismissed` handling, two-count badge (`SilentBadgeSync`).
+
+Verification (this machine, Linux):
+- `cargo test -p goat2-contracts --test generated --test roundtrip --test n2_notification_dismissed` -> 6/6, 45/45, 3/3 (roundtrip also needed three client_frame fixtures missing on base: `account_join_answer`, `screen_tab_favicon`, `surface_icon_url`).
+- `cargo test -p goat2-host-ports --lib push::` (doorbell 15/15 incl. 4 dismiss tests, dismiss 2/2); `cargo test -p goat2-host-kit --lib push notification_dismiss`; `cargo test -p goat2-host-ws --lib notification_dismissed` 1/1 (red with the forwarder disabled); `cargo test -p goat2-host-core --lib -- bot::routing bot::attention bot::work_ledger bot::pool_brain push::` 105/105.
+- `cargo clippy -p goat2-contracts -p goat2-host-kit -p goat2-host-ports -p goat2-host-ws -p goat2-host-core --all-targets --no-deps -- -D warnings`, `cargo fmt --all --check` -> exit 0.
+- `(cd pen && go vet ./internal/relayserver/... && go test ./internal/relayserver/...)` -> ok.
+- `pnpm -r typecheck`, `pnpm check:i18n`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, `python3 scripts/check-layers.py --manifests` -> exit 0.
+- Desktop `node --test "src/**/*.test.ts"`: 1343 pass, 2 fail, both failing on base too (`bootBundle.test.ts` budget: base 203744 B, this branch 205287 B; `ScreenRelay.test.ts` favicon). Web `vitest run src/notifications/`: `prefs.test.ts` defaults case fails on base too.
+- NOT RUN: macOS/Windows desktop OS notification smoke (Linux machine), APNs/FCM against real gateways, mobile simulator (no mobile code), full CI matrix.
+
 ## Open Gaps
 
-1. Follow-up slices N-2 through N-5 (cross-device dismiss & badge sync, 5-OS native hardening, alert-storm/incident inbox, E2EE NSE & inline actions).
+1. N-2b mobile dismiss (background silent push removing delivered notifications, foreground notification_dismissed, two-count badge) with simulator evidence; N-3 through N-5 (5-OS native hardening, alert-storm/incident inbox, E2EE NSE & inline actions).
