@@ -12,6 +12,7 @@ use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host::ws::phone::phone_frame_allowed;
+use goat2_host_testkit as _;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 fn open_test_host(dir: &Path) -> Host {

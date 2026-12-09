@@ -120,7 +120,6 @@ import { hostEndpointOf } from "./app/hostEndpoint.ts";
 import { appOwnerId } from "./app/appOwnerId.ts";
 import { readBuildInfo, versionLabelOf } from "./app/readBuildInfo.ts";
 import { hostReady, windowTitle } from "./app/hostWindowTitle.ts";
-import { restartAttachedHost } from "./app/restartAttachedHost.ts";
 import { createScreenRelayTargetLookup } from "./app/screenRelayTarget.ts";
 import {
   attachMacSwipe,
