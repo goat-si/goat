@@ -31,7 +31,12 @@ Object, handle list and creation-time mitigations its parent sets.
 
 ## Branch & commits
 - Branch `goat2_part6_screen_cell_windows_isolation`: `65c1e03e05` (implementation, tests, gap doc),
-  `41b5ae6ad8` (file split, no code change), then this entry.
+  `41b5ae6ad8` (file split, no code change), `ad37298d79` (this entry), `268a5fa67e` (review fixes).
+
+## Review
+- Grok 4.7 read-only review of `65c1e03e05`: no P0/P1. Fixed forward in `268a5fa67e`: require
+  `KILL_ON_JOB_CLOSE` (P2), prove the spawn refusal comes from the job (P2), refuse an
+  active-process limit of 0 (P3), scope the gap doc intro's Unix-only wording (P3).
 
 ## Verification
 - Observed: `cargo fmt --check` exit 0; `cargo clippy -p goat2-screen-cell --all-targets --locked -- -D warnings`
