@@ -84,6 +84,7 @@ JSON body `{frameGeneration, key?, value?}`:
 | value over 256 KiB (UTF-8 bytes) | 400 `value_too_large` |
 | more than 1,000 keys or 10 MiB (keys + values) for the artifact | 400 `quota_exceeded` |
 | more than 30 writes (set, delete) per minute for the artifact | 429 `rate_limited` |
+| `set` while the data volume has less than the store's free-space floor (512 MiB, P1-A section 6) or its free space cannot be read; `get`, `keys` and `delete` still answer | 507 `disk_space_low` |
 
 CORS on this route answers only allowed shell origins (exact echo, `Vary: Origin`), never `*`.
 

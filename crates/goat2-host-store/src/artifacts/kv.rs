@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_contracts::{
     ARTIFACT_KV_MAX_KEY_BYTES, ARTIFACT_KV_MAX_KEYS, ARTIFACT_KV_MAX_TOTAL_BYTES,
-    ARTIFACT_KV_MAX_VALUE_BYTES, ARTIFACT_KV_MAX_WRITES_PER_MINUTE, ArtifactId,
+    ARTIFACT_KV_MAX_VALUE_BYTES, ARTIFACT_KV_MAX_WRITES_PER_MINUTE, ARTIFACT_MIN_FREE_DISK_BYTES,
+    ArtifactId,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -14,7 +15,7 @@ const WINDOW_MS: u64 = 60_000;
 /// Folder of the per-artifact files under the store root.
 pub const KV_DIR: &str = "kv";
 
-/// Limits applied independently to each artifact.
+/// Limits applied independently to each artifact, plus the volume's free-space floor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KvLimits {
     pub max_key_bytes: u64,
@@ -22,6 +23,10 @@ pub struct KvLimits {
     pub max_keys: u64,
     pub max_total_bytes: u64,
     pub max_writes_per_minute: u32,
+    /// Free bytes the volume must keep before a `set` (the store's 512 MiB floor, P1-A section 6).
+    /// [super::ArtifactStore::open] sets it from `ArtifactLimits::min_free_disk_bytes`, so one
+    /// floor guards every write into the store.
+    pub min_free_disk_bytes: u64,
 }
 
 impl Default for KvLimits {
@@ -32,6 +37,7 @@ impl Default for KvLimits {
             max_keys: ARTIFACT_KV_MAX_KEYS,
             max_total_bytes: ARTIFACT_KV_MAX_TOTAL_BYTES,
             max_writes_per_minute: ARTIFACT_KV_MAX_WRITES_PER_MINUTE,
+            min_free_disk_bytes: ARTIFACT_MIN_FREE_DISK_BYTES,
         }
     }
 }
@@ -45,6 +51,8 @@ pub enum KvErrorCode {
     RateLimited,
     /// The caller's guard refused the write once the writer lock was held (P1-C review r2).
     Refused,
+    /// The volume is below the free-space floor, or its free space could not be read.
+    DiskSpaceLow,
     Io,
     Corrupt,
     Sqlite,
@@ -58,6 +66,7 @@ impl KvErrorCode {
             Self::QuotaExceeded => "quota_exceeded",
             Self::RateLimited => "rate_limited",
             Self::Refused => "refused",
+            Self::DiskSpaceLow => "disk_space_low",
             Self::Io => "io_error",
             Self::Corrupt => "corrupt",
             Self::Sqlite => "sqlite_error",
@@ -283,6 +292,25 @@ impl ArtifactKv {
         .map_err(sql)
     }
 
+    /// The store's free-space floor before a write, failing closed when the volume's free space
+    /// cannot be read. Measured on the store root (the kv folder's parent, on the same volume),
+    /// which exists before the first write creates the folder.
+    fn check_free_space(&self) -> Result<(), KvError> {
+        let dir = &self.inner.dir;
+        let volume = dir.parent().unwrap_or(dir);
+        match super::disk::available_bytes(volume) {
+            Some(free) if free >= self.inner.limits.min_free_disk_bytes => Ok(()),
+            Some(_) => Err(error(
+                KvErrorCode::DiskSpaceLow,
+                "the data volume is low on free space",
+            )),
+            None => Err(error(
+                KvErrorCode::DiskSpaceLow,
+                "free disk space could not be read",
+            )),
+        }
+    }
+
     pub fn set(&self, id: &ArtifactId, key: &str, value: &str) -> Result<(), KvError> {
         self.set_guarded(id, key, value, &|| true)
     }
@@ -305,6 +333,7 @@ impl ArtifactKv {
         if !guard() {
             return Err(error(KvErrorCode::Refused, "storage write refused"));
         }
+        self.check_free_space()?;
         let now = (self.inner.clock)();
         self.rate_check(&mut rates, id, now)?;
         let mut conn = self
@@ -465,13 +494,28 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use tempfile::TempDir;
 
+    /// Limits without the free-space floor, so these tests never depend on the machine's disk.
+    fn free(limits: KvLimits) -> KvLimits {
+        KvLimits {
+            min_free_disk_bytes: 0,
+            ..limits
+        }
+    }
+
+    fn full_volume() -> KvLimits {
+        KvLimits {
+            min_free_disk_bytes: u64::MAX,
+            ..KvLimits::default()
+        }
+    }
+
     fn fixture(limits: KvLimits) -> (TempDir, ArtifactKv, Arc<AtomicU64>, ArtifactId) {
         let dir = tempfile::tempdir().unwrap();
         let now = Arc::new(AtomicU64::new(1));
         let clock_now = Arc::clone(&now);
         let kv = ArtifactKv::new(
             dir.path().join("kv"),
-            limits,
+            free(limits),
             Arc::new(move || clock_now.load(Ordering::SeqCst)),
         );
         (dir, kv, now, id('a'))
@@ -492,11 +536,59 @@ mod tests {
         kv.set(&id, "a", "one").unwrap();
         assert_eq!(kv.keys(&id).unwrap(), ["a", "é"]);
         assert_eq!(kv.usage(&id).unwrap(), KvUsage { keys: 2, bytes: 10 });
-        let reopened =
-            ArtifactKv::new(dir.path().join("kv"), KvLimits::default(), Arc::new(|| 100));
+        let reopened = ArtifactKv::new(
+            dir.path().join("kv"),
+            free(KvLimits::default()),
+            Arc::new(|| 100),
+        );
         assert_eq!(reopened.get(&id, "é").unwrap().as_deref(), Some("🌟"));
         assert!(reopened.delete(&id, "é").unwrap());
         assert!(!reopened.delete(&id, "é").unwrap());
+    }
+
+    /// The store's free-space floor (P1-A section 6) guards storage writes too: below it a set
+    /// writes nothing, while reads and deletes still run so a full volume can be freed.
+    #[test]
+    fn a_set_below_the_free_space_floor_writes_nothing_and_a_delete_still_runs() {
+        let (dir, kv, _, id) = fixture(KvLimits::default());
+        kv.set(&id, "k", "v").unwrap();
+        let full = ArtifactKv::new(dir.path().join("kv"), full_volume(), Arc::new(|| 1));
+        let code = |e: KvError| e.code;
+        assert_eq!(
+            full.set(&id, "k", "w").map_err(code),
+            Err(KvErrorCode::DiskSpaceLow)
+        );
+        assert_eq!(
+            full.set(&id, "n", "w").map_err(code),
+            Err(KvErrorCode::DiskSpaceLow)
+        );
+        assert_eq!(full.get(&id, "k").unwrap().as_deref(), Some("v"));
+        assert_eq!(full.usage(&id).unwrap(), KvUsage { keys: 1, bytes: 2 });
+        assert!(full.delete(&id, "k").unwrap());
+
+        // A refused first write creates no folder and no file.
+        let fresh = tempfile::tempdir().unwrap();
+        let empty = ArtifactKv::new(fresh.path().join("kv"), full_volume(), Arc::new(|| 1));
+        assert_eq!(
+            empty.set(&id, "k", "v").map_err(code),
+            Err(KvErrorCode::DiskSpaceLow)
+        );
+        assert!(!fresh.path().join("kv").exists());
+    }
+
+    /// Free space that cannot be read fails closed, as it does for the blob writer.
+    #[test]
+    fn unreadable_free_space_refuses_a_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let kv = ArtifactKv::new(
+            dir.path().join("gone").join("kv"),
+            free(KvLimits::default()),
+            Arc::new(|| 1),
+        );
+        assert_eq!(
+            kv.set(&id('a'), "k", "v").unwrap_err().code,
+            KvErrorCode::DiskSpaceLow
+        );
     }
 
     /// P1-C review r2: a writer whose right ended while it waited for the lock writes nothing and
@@ -524,7 +616,7 @@ mod tests {
 
     #[test]
     fn validates_keys_and_artifact_ids() {
-        let (_, kv, _, id) = fixture(KvLimits::default());
+        let (_dir, kv, _, id) = fixture(KvLimits::default());
         for key in [
             "".to_owned(),
             "x".repeat(513),
@@ -550,7 +642,7 @@ mod tests {
 
     #[test]
     fn value_size_boundary() {
-        let (_, kv, _, id) = fixture(KvLimits::default());
+        let (_dir, kv, _, id) = fixture(KvLimits::default());
         kv.set(&id, "k", &"v".repeat(256 * 1024)).unwrap();
         assert_eq!(
             kv.set(&id, "k", &"v".repeat(256 * 1024 + 1))
@@ -567,7 +659,7 @@ mod tests {
             max_writes_per_minute: 2000,
             ..KvLimits::default()
         };
-        let (_, kv, _, id) = fixture(limits);
+        let (_dir, kv, _, id) = fixture(limits);
         for i in 0..1000 {
             kv.set(&id, &format!("k{i}"), "v").unwrap();
         }
@@ -586,7 +678,7 @@ mod tests {
             max_total_bytes: 7,
             ..KvLimits::default()
         };
-        let (_, kv, _, id) = fixture(limits);
+        let (_dir, kv, _, id) = fixture(limits);
         kv.set(&id, "é", "12345").unwrap();
         assert_eq!(
             kv.set(&id, "é", "123456").unwrap_err().code,
@@ -604,7 +696,7 @@ mod tests {
             max_total_bytes: 2,
             ..KvLimits::default()
         };
-        let (_, kv, now, id) = fixture(limits);
+        let (_dir, kv, now, id) = fixture(limits);
         assert_eq!(
             kv.set(&id, "k", "xx").unwrap_err().code,
             KvErrorCode::QuotaExceeded
@@ -705,7 +797,7 @@ mod tests {
         std::fs::create_dir(&real).unwrap();
         let link = dir.path().join("var");
         symlink(&real, &link).unwrap();
-        let kv = ArtifactKv::new(link.join("kv"), KvLimits::default(), Arc::new(|| 1));
+        let kv = ArtifactKv::new(link.join("kv"), free(KvLimits::default()), Arc::new(|| 1));
         let id = id('b');
         kv.set(&id, "k", "v").unwrap();
         assert_eq!(kv.get(&id, "k").unwrap().as_deref(), Some("v"));
