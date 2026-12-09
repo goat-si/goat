@@ -111,7 +111,7 @@ it("blocks remote pin and settle shortcuts with an explanation", () => {
     const event = makeEvent(key!, { metaKey: true, shiftKey: true });
     expect(dispatchDailyShortcut(event, { ...deps, client: { command } as never, state: { ...deps.state, ui: { ...deps.state.ui, threadId: card.id }, cards: { [card.id]: card } }, notifyError })).toBe(true);
     expect(event.prevented()).toBe(true);
-    expect(notifyError).toHaveBeenCalledWith(`${label} on Mac Studio isn't available yet · Local threads only for now`);
+    expect(notifyError).toHaveBeenCalledWith(`${label} on Mac Studio needs a newer GOAT 2 on this machine`);
   }
   expect(command).not.toHaveBeenCalled();
 });

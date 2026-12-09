@@ -84,7 +84,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       const item = byId(items, id);
       expect(item, id).toBeDefined();
       expect(item?.disabled, id).toBe(true);
-      expect(item?.detail).toBe(`${item?.label} on Remote Mac isn't available yet · Local threads only for now`);
+      expect(item?.detail).toBe(`${item?.label} on Remote Mac needs a newer GOAT 2 on this machine`);
     }
     for (const item of byId(items, "snooze")!.children!) expect(item.disabled).toBe(true);
     // Archive and delete run on the thread's machine (host_status.remoteDeleteArchive; HostClient refuses an older host).
@@ -295,7 +295,7 @@ describe("the menu of a thread on another machine", () => {
     const remote = card({ machine, projectId: "proj-remote" });
     const forwarding = { remoteThreadCommands: true, remoteSideChatFork: true };
     const { items, snoozePresets } = threadMenuItems(remote, NOW, forwarding);
-    expect(byId(items, "project-settings")).toMatchObject({ disabled: true, detail: "Project settings on Mac Studio isn't available yet · Local threads only for now" });
+    expect(byId(items, "project-settings")).toMatchObject({ disabled: true, detail: "Project settings on Mac Studio isn't available yet · Settings > Projects lists this machine's projects only" });
     const { calls, actions } = recorder();
     runThreadMenuPick("project-settings", remote, snoozePresets, NOW, actions, forwarding);
     expect(calls).toEqual([]);

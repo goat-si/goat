@@ -153,7 +153,7 @@ describe("useThreadActionMenu Command Palette actions & remote thread support", 
     expect(ids).toContain("archive");
     for (const item of menu!.items.filter((entry) => ["pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle"].includes(entry.id))) {
       expect(item.disabled, item.id).toBe(true);
-      expect(item.detail).toBe(`${item.label} on Mac Studio isn't available yet · Local threads only for now`);
+      expect(item.detail).toBe(`${item.label} on Mac Studio needs a newer GOAT 2 on this machine`);
     }
     expect(menu!.items.find((item) => item.id === "mark-unread")?.disabled).not.toBe(true);
     // Archive and delete run on the thread's machine (HostClient sends them with it; remoteThreadOps.test.ts).
