@@ -20,6 +20,7 @@ import (
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/login"
+	"github.com/goat-si/goat/apps/pen/internal/logintest"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relayserver"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
@@ -251,9 +252,15 @@ func TestZeroRelayAnonymousBootGateSignInLogoutAndDeleteLifecycle(t *testing.T) 
 	}
 	waitOffline()
 
-	// 4. Sign in again, then DeleteAccountCascade tears down uplinks cleanly.
+	// 4. Sign in again, then DeleteAccountCascade tears down uplinks cleanly. A sign-in records the login service it
+	// came from, and a node holding an entitlement must delete the account there before wiping it locally (#4819).
+	f := logintest.New()
+	f.Start()
+	defer f.Close()
+	f.RegisterNode("acct_boot_gate_01", n.d.view().MeshID, id, "anon-node")
 	n.d.SetLocalAccountState(&LocalAccountState{
 		AccountID:      "acct_boot_gate_01",
+		LoginURL:       f.URL,
 		Provider:       login.ProviderGoogle,
 		EntitlementRaw: []byte(tok),
 	})
@@ -269,6 +276,14 @@ func TestZeroRelayAnonymousBootGateSignInLogoutAndDeleteLifecycle(t *testing.T) 
 		},
 	}, &delRes); err != nil || !delRes.Completed || !delRes.Deleted {
 		t.Fatalf("account.delete: res=%+v err=%v", delRes, err)
+	}
+	select {
+	case got := <-f.DeletedAccounts():
+		if got != "acct_boot_gate_01" {
+			t.Fatalf("login service deleted %q, want acct_boot_gate_01", got)
+		}
+	default:
+		t.Fatal("account.delete completed without deleting the account at the login service")
 	}
 	if n.d.uplinkState() != "account-deleted" {
 		t.Fatalf("uplinkState after delete = %q, want account-deleted", n.d.uplinkState())
