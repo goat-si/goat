@@ -15,10 +15,10 @@ import android.widget.EditText
 /**
  * Keeps the PTY in step with the hidden field the software keyboard types into.
  *
- * Korean, Japanese and Chinese keyboards compose in place: Gboard rewrites its composing region
- * (ㅎ, then 하, then 한) before it commits. Each edit reaches the PTY as one DEL per code point it
- * must lose followed by the new tail, so the shell line always matches the field. Mirrors iOS
- * `TerminalTextInputMirror` in `TerminalTextInputMirror.swift`.
+ * Korean, Japanese and Chinese keyboards compose in place: Gboard rewrites its composing
+ * region (ㅎ, then 하, then 한) before it commits. Each edit reaches the PTY as one DEL per
+ * code point it must lose followed by the new tail, so the shell line always matches the
+ * field. Mirrors iOS `TerminalTextInputMirror` in `TerminalTextInputMirror.swift`.
  */
 internal class TerminalTextInputMirror {
   /** Field text the PTY already holds. */
@@ -66,7 +66,14 @@ internal class TerminalTextInputWatcher(
   private val spanWatcher = object : SpanWatcher {
     override fun onSpanAdded(text: Spannable, what: Any, start: Int, end: Int) = Unit
 
-    override fun onSpanChanged(text: Spannable, what: Any, ostart: Int, oend: Int, nstart: Int, nend: Int) = Unit
+    override fun onSpanChanged(
+      text: Spannable,
+      what: Any,
+      ostart: Int,
+      oend: Int,
+      nstart: Int,
+      nend: Int,
+    ) = Unit
 
     override fun onSpanRemoved(text: Spannable, what: Any, start: Int, end: Int) {
       if (!resetting) scheduleClear()
@@ -106,7 +113,10 @@ internal class TerminalTextInputWatcher(
     editable.setSpan(spanWatcher, 0, editable.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
   }
 
-  /** Clears the field without sending anything: Return, a hardware key or a new terminal moved the shell line. */
+  /**
+   * Clears the field without sending anything: Return, a hardware key or a new terminal moved
+   * the shell line.
+   */
   fun reset() {
     val editable = field.text ?: return
     val wasComposing = isComposing(editable)
@@ -125,9 +135,9 @@ internal class TerminalTextInputWatcher(
   }
 
   /**
-   * Committed text leaves the field once the keyboard is done with it, so a soft Backspace may ask to
-   * delete text the field no longer holds; that part is sent as DEL. Text still in the field is
-   * deleted normally and reaches the PTY through the mirror.
+   * Committed text leaves the field once the keyboard is done with it, so a soft Backspace may
+   * ask to delete text the field no longer holds; that part is sent as DEL. Text still in the
+   * field is deleted normally and reaches the PTY through the mirror.
    */
   fun wrap(connection: InputConnection): InputConnection =
     object : InputConnectionWrapper(connection, true) {

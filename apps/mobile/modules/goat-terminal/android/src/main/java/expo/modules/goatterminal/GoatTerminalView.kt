@@ -62,9 +62,8 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private var rows = 0
   private var measuredCols = 0
   private var measuredRows = 0
-  private val textInput: TerminalTextInputWatcher = TerminalTextInputWatcher(inputView, { readOnly }) { data ->
-    onInput(mapOf("data" to data))
-  }
+  private val textInput: TerminalTextInputWatcher =
+    TerminalTextInputWatcher(inputView, { readOnly }) { data -> onInput(mapOf("data" to data)) }
   private var isCleanedUp = false
   private var backgroundColorValue = Color.parseColor("#24292E")
   private var foregroundColorValue = Color.parseColor("#D1D5DA")
@@ -277,7 +276,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     )
     inputView.setOnKeyListener(
       createTerminalHardwareKeyListener({ readOnly }) { sequence ->
-        // A hardware key moves the shell's cursor or line, so the keyboard's context no longer matches it.
+        // A hardware key moves the shell's cursor or line, past the keyboard's context.
         textInput.reset()
         onInput(mapOf("data" to sequence))
       },
