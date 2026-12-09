@@ -803,3 +803,60 @@ async fn an_incapable_desktop_has_its_agent_tabs_closed_when_the_policy_turns_re
         } if closed.tab_id.as_str() == "tab-1"
     ));
 }
+
+/// An incapable desktop that attaches after the policy turned restrictive (a reconnect) also has its agent tabs closed:
+/// a missing attachment is never treated as enforced.
+#[tokio::test]
+async fn an_incapable_desktop_attaching_under_a_restrictive_policy_has_its_agent_tabs_closed() {
+    let (relay, seq, _frames) = policy_relay(false);
+    let key = goat2_contracts::screen_relay::ScreenRelayThreadKey::new("env:t".to_owned()).unwrap();
+    let tab_ref = goat2_contracts::screen_relay::ScreenTabRef {
+        thread_id: goat2_contracts::ThreadId::new("env:t"),
+        tab_id: ScreenRelayTabId::new("tab-2").unwrap(),
+        generation: 1,
+    };
+    assert!(relay.event(
+        seq,
+        &key,
+        &tab_ref,
+        &goat2_contracts::screen_relay::ScreenTabEventKind::State,
+        None
+    ));
+    relay.detach(seq);
+    let port = Arc::new(FallbackTabPort::new(relay.clone(), None));
+    let (_tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings {
+        blocked_browser_hosts: vec!["example.com".to_owned()],
+        ..Default::default()
+    });
+    port.set_browser_policy(
+        Arc::new(crate::screen::browser_policy::SettingsBrowserPolicy::new(
+            rx.clone(),
+        )),
+        rx,
+    );
+    settle_policy().await;
+    let again: HeldFrames = Arc::default();
+    let held = again.clone();
+    relay.attach_with_caps(
+        goat2_contracts::screen_relay::ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef")
+            .unwrap(),
+        Arc::new(move |frame, _gate| {
+            held.lock().unwrap().push(frame);
+            true
+        }),
+        false,
+        false,
+    );
+    settle_policy().await;
+    let sent = again.lock().unwrap().clone();
+    assert!(
+        sent.iter().any(|frame| matches!(
+            frame,
+            goat2_contracts::subscribe::HostFrame::ScreenTabRequest {
+                request: ScreenTabRequest::Close { tab_ref: closed },
+                ..
+            } if closed.tab_id.as_str() == "tab-2"
+        )),
+        "{sent:?}"
+    );
+}

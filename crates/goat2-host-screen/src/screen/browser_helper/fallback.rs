@@ -186,18 +186,35 @@ impl FallbackTabPort {
         if self.browser_policy.set(policy).is_err() {
             return;
         }
+        // A host opened outside a Tokio runtime (sync tests) gets no watcher; every send still applies the live policy
+        // first ([Self::apply_browser_policy]), so no request ever carries an older one. Hosts run inside a runtime.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
         let port = Arc::downgrade(self);
-        tokio::spawn(async move {
+        let attached = self.desktop.attach_signal();
+        runtime.spawn(async move {
             loop {
                 let Some(live) = port.upgrade() else { return };
                 live.apply_browser_policy().await;
                 drop(live);
-                if changes.changed().await.is_err() {
-                    // The settings store is gone: the source now denies; apply that once more and stop.
-                    if let Some(live) = port.upgrade() {
-                        live.apply_browser_policy().await;
+                tokio::select! {
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            // The settings store is gone: the source now denies; apply that once more and stop.
+                            if let Some(live) = port.upgrade() {
+                                live.apply_browser_policy().await;
+                            }
+                            return;
+                        }
                     }
-                    return;
+                    () = attached.notified() => {
+                        // A desktop attached: one that cannot enforce a restrictive policy loses its agent tabs now.
+                        let Some(live) = port.upgrade() else { return };
+                        if !live.desktop.enforces_policy() {
+                            live.close_desktop_agent_tabs().await;
+                        }
+                    }
                 }
             }
         });
@@ -239,26 +256,23 @@ impl FallbackTabPort {
         };
         *sent = Some(policy.clone());
         if !self.desktop.set_browser_policy(policy.clone()) {
-            // An older desktop cannot enforce it: close every agent tab it has shown (Close is still served).
-            let deadline = Instant::now() + std::time::Duration::from_secs(5);
-            let thread_of = |tab: &goat2_contracts::screen_relay::ScreenTabRef| {
-                // A relay thread key is "<environmentId>:<threadId>".
-                tab.thread_id
-                    .as_str()
-                    .rsplit_once(':')
-                    .map(|(_, t)| ThreadId::new(t))
-            };
-            for tab_ref in self.desktop.open_tabs() {
-                if let Some(thread) = thread_of(&tab_ref) {
-                    let _ = self
-                        .desktop
-                        .send(&thread, ScreenTabRequest::Close { tab_ref }, deadline)
-                        .await;
-                }
-            }
+            self.close_desktop_agent_tabs().await;
         }
         if let Some(helper) = &self.helper {
             helper.set_browser_policy(policy).await;
+        }
+    }
+
+    /// An older desktop cannot enforce the policy: close every agent tab it has shown (Close is still served to it).
+    async fn close_desktop_agent_tabs(&self) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        for tab_ref in self.desktop.open_tabs() {
+            if let Some(thread) = self.desktop.thread_of(tab_ref.thread_id.as_str()) {
+                let _ = self
+                    .desktop
+                    .send(&thread, ScreenTabRequest::Close { tab_ref }, deadline)
+                    .await;
+            }
         }
     }
 

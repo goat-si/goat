@@ -432,6 +432,9 @@ pub struct TabRelay {
     /// every request and pushed to a capable attachment on each change and on attach. Permissive until set: the
     /// supervisor's tab gate denies until the host installs its policy.
     browser_policy: Mutex<goat2_contracts::screen_relay::ScreenBrowserPolicy>,
+    /// Signalled on every attach (Track 6A-2): the policy watcher tears down an incapable desktop that attaches while
+    /// the policy is restrictive, not only one that is attached when the policy changes.
+    attach_signal: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for TabRelay {
@@ -640,6 +643,28 @@ impl TabRelay {
             .collect()
     }
 
+    /// Wakes on every attach ([Self::attach_with_caps]); a permit is kept when nobody waits.
+    pub fn attach_signal(&self) -> Arc<tokio::sync::Notify> {
+        self.attach_signal.clone()
+    }
+
+    /// False while the attached desktop did not list [BLOCKED_HOSTS_CAPABILITY] and the policy is restrictive: its
+    /// agent tabs must be closed. No attachment, a capable one or a permissive policy is true.
+    pub fn enforces_policy(&self) -> bool {
+        let restrictive = self.browser_policy().is_restrictive();
+        let state = self.state.lock().unwrap();
+        !restrictive || state.current.as_ref().is_none_or(|a| a.blocked_hosts)
+    }
+
+    /// The thread a relay thread key ("<environmentId>:<threadId>") names on this host.
+    pub fn thread_of(&self, thread_key: &str) -> Option<ThreadId> {
+        let environment = self.environment.get()?;
+        thread_key
+            .strip_prefix(environment.as_str())?
+            .strip_prefix(':')
+            .map(ThreadId::new)
+    }
+
     /// Queues one ScreenBrowserPolicy frame for the attachment (called under the state lock).
     fn queue_policy(
         &self,
@@ -676,6 +701,7 @@ impl TabRelay {
                 agent_access: true,
                 blocked_browser_hosts: Vec::new(),
             }),
+            attach_signal: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -799,6 +825,7 @@ impl TabRelay {
             self.unknown_owners(&mut state);
         }
         drop(state);
+        self.attach_signal.notify_one();
         self.changed();
         seq
     }
