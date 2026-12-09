@@ -49,8 +49,9 @@ runs only after the person installs it, so plugins stay out of this slice.
    - the Claude home's `settings.json` (`enabledMcpjsonServers`, or `enableAllProjectMcpServers: true`);
    - `.claude.json` `projects[<session folder or its git root>]` (never a parent folder's record, which a nested
      repository could reuse by name);
-   - an **untracked** `<session folder>/.claude/settings.local.json` (`git ls-files --error-unmatch` exits 1;
-     tracked, no repository or no git counts as tracked);
+   - an **untracked** `.claude/settings.local.json` in the session folder or its git root, where neither the file
+     nor `.claude` is a link (`git -C <folder> ls-files --error-unmatch -- .claude/settings.local.json` with
+     literal pathspecs exits 1, within 2 s; tracked, no repository, no git or no answer counts as tracked);
    - the instance's `--settings` launch argument, unless it was read from a file inside the project.
 
    `.claude/settings.json` never approves. Every other name goes into the flag-tier `disabledMcpjsonServers`
@@ -84,8 +85,10 @@ the capabilities probe (`apps/server/src/provider/ClaudeProvider.ts:296`) does.
   approvals the person owns, enable-all in the Claude home, strict fallback (bad JSON, non-object, over 2 MiB),
   no `.mcp.json`, the interactive resume launch, a parent's approval not reaching a nested repository, untracked
   versus tracked `settings.local.json`, a `--settings` file inside versus outside the project, a linked
-  `.mcp.json`, a 1.5 MiB `.mcp.json`. Red: 10 of 12 fail without the gate (the two that pass assert an
-  unchanged launch). Live (`GOAT2_REAL_CLAUDE=1 ... -- --ignored`): with Claude Code 2.1.337 the same GOAT
+  `.mcp.json`, a 1.5 MiB `.mcp.json`, a committed link to a `settings.local.json` (folder or file), a tracked
+  file under a folder name with glob characters, the git root's `settings.local.json` for a subfolder session.
+  Red: 10 of the first 12 fail without the gate (the two that pass assert an unchanged launch); the link and
+  git-root tests failed before the C-Gate fix; the glob-name test passed before it too (kept as a guard). Live (`GOAT2_REAL_CLAUDE=1 ... -- --ignored`): with Claude Code 2.1.337 the same GOAT
   launch without the disable list spawns the repository's server and with it does not.
 - `crates/goat2-engine-acp/src/engine/workspace_trust_tests.rs`: inherited switch removed (red without the fix),
   instance switch kept, grok arguments.
@@ -99,6 +102,9 @@ the capabilities probe (`apps/server/src/provider/ClaudeProvider.ts:296`) does.
   `settings.local.json`, project-owned `--settings` file, 1 MiB cap: all fixed as in the design, each with a test.
   P2 ACP / Codex: as specified; Codex verified live above.
 - [x] Build (red first)
-- [ ] C-Gate
+- [x] C-Gate round 1 (codex xai/grok-4.7 xhigh) on `75149559742`: FAIL, 1 P0 (a committed `.claude` link to a
+  tracked folder made its `settings.local.json` look untracked and approve), 2 P2 (glob characters in the
+  folder name; Claude keeps the approval at the git root for subfolder sessions). All fixed with tests.
+- [ ] C-Gate round 2
 - [ ] Check
 - [ ] PR

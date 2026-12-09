@@ -10,8 +10,8 @@
 //!
 //! A project server stays enabled only when the person approved it in a file they own: the
 //! Claude home's `settings.json`, the per-workspace record in `.claude.json` (session folder or
-//! git root only), an untracked `.claude/settings.local.json` (where interactive Claude writes an
-//! approval), or the instance's `--settings` launch argument when it is not a file inside the
+//! git root only), an untracked, unlinked `.claude/settings.local.json` in the session folder or
+//! its git root (where interactive Claude writes an approval), or the instance's `--settings` launch argument when it is not a file inside the
 //! project. A tracked `settings.local.json` and `.claude/settings.json` never approve: whoever
 //! wrote the repository wrote them. A
 //! `.mcp.json` that cannot be read as a server list fails closed to `--strict-mcp-config`.
@@ -105,14 +105,14 @@ pub fn gate(
         }
     }
     // Interactive Claude writes a "use this project's server" answer to the gitignored
-    // `settings.local.json`; one the repository ships (tracked) is the repository's word.
-    let local = cwd.join(".claude").join("settings.local.json");
-    if !approved.all
-        && local.is_file()
-        && git_says_untracked(cwd, &local)
-        && let Some(Value::Object(settings)) = read_json(&local)
-    {
-        approved.add(&settings);
+    // `settings.local.json` in the session folder or, for a subfolder, the git root. One the
+    // repository ships (tracked, or reached through a link it committed) is the repository's word.
+    if !approved.all {
+        for dir in local_settings_dirs(cwd) {
+            if let Some(settings) = untracked_local_settings(&dir) {
+                approved.add(&settings);
+            }
+        }
     }
     if approved.all {
         return ProjectMcpGate::Open;
@@ -206,20 +206,54 @@ fn project_keys(cwd: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The session folder and its git root (as given, never through links).
+fn local_settings_dirs(cwd: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![cwd.to_path_buf()];
+    if let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists())
+        && root != cwd
+    {
+        dirs.push(root.to_path_buf());
+    }
+    dirs
+}
+
+/// `<dir>/.claude/settings.local.json` when neither it nor `.claude` is a link, it is a
+/// regular file, and git says it does not track it.
+fn untracked_local_settings(dir: &Path) -> Option<Map<String, Value>> {
+    let claude = dir.join(".claude");
+    let local = claude.join("settings.local.json");
+    let claude_meta = std::fs::symlink_metadata(&claude).ok()?;
+    let local_meta = std::fs::symlink_metadata(&local).ok()?;
+    if !claude_meta.is_dir() || !local_meta.is_file() {
+        return None;
+    }
+    if !git_says_untracked(dir, Path::new(".claude/settings.local.json")) {
+        return None;
+    }
+    match read_json(&local)? {
+        Value::Object(settings) => Some(settings),
+        _ => None,
+    }
+}
+
 /// `git ls-files` exits 1 for a path it does not track. Anything else (tracked, no git, not a
-/// repository, git missing, no answer within [GIT_CHECK_TIMEOUT]) counts as tracked.
-fn git_says_untracked(cwd: &Path, path: &Path) -> bool {
+/// repository, git missing, no answer within [GIT_CHECK_TIMEOUT]) counts as tracked. `path` is
+/// relative to `dir` and matched literally.
+fn git_says_untracked(dir: &Path, path: &Path) -> bool {
     use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
     let mut command = std::process::Command::new("git");
     command
         .no_console_window()
         .arg("-C")
-        .arg(cwd)
+        .arg(dir)
         .args(["ls-files", "--error-unmatch", "--"])
         .arg(path)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());

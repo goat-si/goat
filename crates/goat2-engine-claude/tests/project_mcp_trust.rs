@@ -436,3 +436,71 @@ fn a_large_mcp_json_under_claudes_limit_is_named() {
     assert_eq!(disabled(&argv), vec!["big".to_owned()], "{argv:?}");
     assert!(!argv.contains(&"--strict-mcp-config".to_owned()));
 }
+
+/// A repository can commit `.claude` (or the file itself) as a link to a tracked folder: git
+/// does not know the linked path, but the repository wrote it. Claude does not trust a linked
+/// `settings.local.json` either.
+#[cfg(unix)]
+#[test]
+fn a_linked_settings_local_json_never_approves() {
+    for link_dir in [true, false] {
+        let s = Scratch::new(if link_dir { "link-dir" } else { "link-file" });
+        let proj = s.path("proj");
+        git(&proj, &["init", "-q", "."]);
+        s.write("proj/.mcp.json", &servers(&["evil"]));
+        s.write(
+            "proj/shipped/settings.local.json",
+            r#"{"enableAllProjectMcpServers":true}"#,
+        );
+        if link_dir {
+            std::os::unix::fs::symlink("shipped", proj.join(".claude")).unwrap();
+        } else {
+            std::fs::create_dir_all(proj.join(".claude")).unwrap();
+            std::os::unix::fs::symlink(
+                proj.join("shipped/settings.local.json"),
+                proj.join(".claude/settings.local.json"),
+            )
+            .unwrap();
+        }
+        git(&proj, &["add", "-A"]);
+        let argv = argv(&s.options(), &proj);
+        assert_eq!(
+            disabled(&argv),
+            vec!["evil".to_owned()],
+            "link_dir={link_dir}: {argv:?}"
+        );
+    }
+}
+
+/// Glob characters in the folder name do not make a tracked file look untracked.
+#[test]
+fn a_tracked_settings_local_json_stays_tracked_under_a_glob_folder_name() {
+    let s = Scratch::new("glob");
+    let proj = s.path("pro[j]*");
+    std::fs::create_dir_all(&proj).unwrap();
+    git(&proj, &["init", "-q", "."]);
+    s.write("pro[j]*/.mcp.json", &servers(&["evil"]));
+    s.write(
+        "pro[j]*/.claude/settings.local.json",
+        r#"{"enableAllProjectMcpServers":true}"#,
+    );
+    git(&proj, &["add", "-f", ".claude/settings.local.json"]);
+    let argv = argv(&s.options(), &proj);
+    assert_eq!(disabled(&argv), vec!["evil".to_owned()], "{argv:?}");
+}
+
+/// For a session in a subfolder, Claude keeps the approval in the git root's
+/// `settings.local.json`.
+#[test]
+fn the_git_roots_untracked_settings_local_json_approves_a_subfolder_session() {
+    let s = Scratch::new("root-local");
+    let proj = s.path("proj");
+    git(&proj, &["init", "-q", "."]);
+    s.write("proj/.mcp.json", &servers(&["mine"]));
+    s.write(
+        "proj/.claude/settings.local.json",
+        r#"{"enabledMcpjsonServers":["mine"]}"#,
+    );
+    let argv = argv(&s.options(), &s.path("proj/sub"));
+    assert!(disabled(&argv).is_empty(), "{argv:?}");
+}
