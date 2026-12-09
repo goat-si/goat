@@ -18,6 +18,7 @@ import type { ProviderAdapter } from "./types.ts";
 import { failClosedPermissions, isAdmittedGitLabReviewMutation, isMutationMethod, pullRequestHoldReason } from "../pr-writes.ts";
 import { gitLabDirectAction, gitLabDirectRequest } from "./gitlab-direct.ts";
 import { binaryFingerprint, credentialFreeEnvironment, probeGitLabRedirects, resolveGitLabBinary, type GitLabBinary } from "./gitlabRedirectProbe.ts";
+import { pagedPath, readSplitPage } from "./gitlab-paging.ts";
 
 const RAW_LIMIT = 8_000_000;
 const CLI_PREFIX = "glab-cli:";
@@ -310,16 +311,20 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
             return !destination || destination.host !== host || destination.repository !== key.repository;
           })) return yield* refuse("bad_request");
         }
-        const validBinary = yield* Effect.tryPromise({ try: async () => await binaryFingerprint(binary.path) === binary.fingerprint, catch: () => safeSpawnFailure() }).pipe(
-          Effect.catch(() => Effect.succeed(false)),
-        );
-        if (!validBinary) return yield* refuse("unavailable");
-        if (credential.sourceFingerprint.startsWith(CLI_PREFIX)) {
-          const current = yield* Effect.tryPromise({ try: () => cliToken(hostProcess, binary, host, place.cwd, signal, place.fence), catch: () => safeSpawnFailure() }).pipe(
-            Effect.catch(() => refuse("unavailable")),
+        // Re-proves the binary and re-reads a glab-cli token immediately before each glab child.
+        const preLaunch = Effect.gen(function* () {
+          const validBinary = yield* Effect.tryPromise({ try: async () => await binaryFingerprint(binary.path) === binary.fingerprint, catch: () => safeSpawnFailure() }).pipe(
+            Effect.catch(() => Effect.succeed(false)),
           );
-          if (cliFingerprint(binary, host, current) !== credential.sourceFingerprint || current !== credential.value) return yield* refuse("unavailable");
-        }
+          if (!validBinary) return yield* refuse("unavailable");
+          if (credential.sourceFingerprint.startsWith(CLI_PREFIX)) {
+            const current = yield* Effect.tryPromise({ try: () => cliToken(hostProcess, binary, host, place.cwd, signal, place.fence), catch: () => safeSpawnFailure() }).pipe(
+              Effect.catch(() => refuse("unavailable")),
+            );
+            if (cliFingerprint(binary, host, current) !== credential.sourceFingerprint || current !== credential.value) return yield* refuse("unavailable");
+          }
+        });
+        yield* preLaunch;
         // Override v1's default-host scrubbing only after the admitted destination is proven.
         const env = { ...credentialFreeEnvironment(), ...processInput.env, ...scrub, ...isolated, ...place.fence, GITLAB_HOST: host, GITLAB_TOKEN: credential.value };
         if (pipeline) {
@@ -359,10 +364,27 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
           });
           return { exitCode: 0 as SourceControlHost.SourceControlProcessOutput["exitCode"], stdout: output, stderr: "", stdoutTruncated: false, stderrTruncated: false, stdoutInvalidUtf8: false, stderrInvalidUtf8: false };
         }
-        const output = yield* hostProcess.run({ ...processInput, cwd: place.cwd, command: binary.path,
-          args: [...input.args, "--hostname", host], env,
-          maxOutputBytes: Math.min(processInput.maxOutputBytes ?? RAW_LIMIT, RAW_LIMIT), outputMode: "error",
-        }).pipe(Effect.tapError((error) => {
+        const cap = Math.min(processInput.maxOutputBytes ?? RAW_LIMIT, RAW_LIMIT);
+        const launch = (args: readonly string[], maxOutputBytes: number) => hostProcess.run({ ...processInput, cwd: place.cwd, command: binary.path,
+          args: [...args, "--hostname", host], env, maxOutputBytes, outputMode: "error" });
+        const overflow = (error: { readonly _tag: string; readonly stream?: unknown }) => error._tag === "VcsProcessOutputLimitError" && error.stream === "stdout";
+        // A list page only a smaller page size can carry is read again as aligned sub-pages (P3G-PAGING).
+        // A read v1 itself capped below RAW_LIMIT keeps v1's limit.
+        const paged = cap === RAW_LIMIT && !pipeline ? pagedPath(input.args, input.stdin) : null;
+        const subPage = (path: string) => Effect.gen(function* () {
+          const args = ["api", path];
+          if (!validCommand(args, undefined, key, host, write) || (unbound && !literalApiPath(args))) return yield* refuse("unavailable");
+          yield* preLaunch;
+          return yield* launch(args, RAW_LIMIT).pipe(
+            Effect.map((result): string | null => result.stdout),
+            Effect.catchIf(overflow, () => Effect.succeed(null)),
+          );
+        });
+        const output = yield* launch(input.args, cap).pipe(Effect.catchIf(overflow, (error) => paged === null ? Effect.fail(error)
+          : readSplitPage(paged, subPage).pipe(Effect.flatMap((split) => split.kind === "ok"
+            ? Effect.succeed({ exitCode: 0 as SourceControlHost.SourceControlProcessOutput["exitCode"], stdout: split.stdout, stderr: "", stdoutTruncated: false, stderrTruncated: false, stdoutInvalidUtf8: false, stderrInvalidUtf8: false })
+            : split.kind === "too_large" ? Effect.fail(error) : refuse("transport")))),
+        Effect.tapError((error) => {
           if (error._tag === "VcsProcessOutputLimitError" && error.stream === "stdout") fault = "payload_too_large";
           return Effect.void;
         }));

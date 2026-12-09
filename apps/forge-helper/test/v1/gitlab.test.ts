@@ -252,6 +252,47 @@ test("raw provider output accepts exactly 8,000,000 bytes and rejects the next b
   await assert.rejects(adapter.getPullRequest(key(f.repo), credential("synthetic-A"), signal()), code("payload_too_large"));
 });
 
+const diffCalls = async (f: { calls: () => Promise<Array<{ args: string[] }>> }) =>
+  (await f.calls()).map((c) => c.args[1] ?? "").filter((path) => path.includes("/merge_requests/7/diffs?")).map((path) => path.split("?")[1]);
+
+test("a GitLab diff page above 8,000,000 bytes is re-read as aligned smaller pages, nothing dropped", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  // 45 files of 400 kB: page 1 (30 files, about 12 MB) overflows; page 2 (15 files, about 6 MB) fits.
+  await f.configure({ mode: "pass", cliToken: "synthetic-cli", diffFiles: 45, diffBytes: 400_000 });
+  const first = await adapter.getPullRequestDiff!(key(f.repo), credential("synthetic-A"), signal());
+  const names = (patch: string) => [...patch.matchAll(/^diff --git a\/src\/file-(\d+)\.ts /gmu)].map((m) => Number(m[1]));
+  assert.deepEqual(names(first.patch), Array.from({ length: 30 }, (_, i) => i));
+  assert.equal(first.nextCursor, "2");
+  assert.deepEqual(await diffCalls(f), ["per_page=30&page=1", "per_page=15&page=1", "per_page=15&page=2"]);
+  const second = await adapter.getPullRequestDiff!({ ...key(f.repo), cursor: "2" }, credential("synthetic-A"), signal());
+  assert.deepEqual(names(second.patch), Array.from({ length: 15 }, (_, i) => 30 + i));
+  assert.equal(second.nextCursor, null);
+});
+
+test("a single GitLab diff file above 8,000,000 bytes stays payload_too_large", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  await f.configure({ mode: "pass", cliToken: "synthetic-cli", diffFiles: 2, diffBytes: 8_100_000 });
+  await assert.rejects(adapter.getPullRequestDiff!(key(f.repo), credential("synthetic-A"), signal()), code("payload_too_large"));
+  // 30 -> 15 -> 5 -> 1 item per page, stopping at the first single item that cannot fit.
+  assert.deepEqual(await diffCalls(f), ["per_page=30&page=1", "per_page=15&page=1", "per_page=5&page=1", "per_page=1&page=1"]);
+});
+
+test("a reassembled GitLab page above the 16 MiB budget is refused, never truncated", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  // 30 files of 600 kB: every 5-file sub-page fits, but the whole page is about 18 MB.
+  await f.configure({ mode: "pass", cliToken: "synthetic-cli", diffFiles: 30, diffBytes: 600_000 });
+  await assert.rejects(adapter.getPullRequestDiff!(key(f.repo), credential("synthetic-A"), signal()), code("payload_too_large"));
+});
+
 test("missing CLI and failed activation remain unavailable", async (t) => {
   const f = await setup(t);
   const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) }); t.after(() => runtime.dispose());
