@@ -10,7 +10,7 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) enum Phase {
+pub enum Phase {
     Planned,
     Prepared {
         source_seq: u64,
@@ -48,7 +48,7 @@ struct Stored {
     phase: Phase,
 }
 
-pub(crate) struct Receipt {
+pub struct Receipt {
     path: PathBuf,
     stored: Stored,
 }
@@ -68,11 +68,7 @@ fn invalid(message: &str) -> io::Error {
 
 impl Receipt {
     /// The request key and frame are hashed; only the top-level transport reqId is excluded.
-    pub(crate) fn load_or_reserve(
-        data: &Path,
-        key: &str,
-        frame: &serde_json::Value,
-    ) -> io::Result<Self> {
+    pub fn load_or_reserve(data: &Path, key: &str, frame: &serde_json::Value) -> io::Result<Self> {
         let mut frame = frame.clone();
         frame
             .as_object_mut()
@@ -111,18 +107,18 @@ impl Receipt {
             Err(error) => Err(error),
         }
     }
-    pub(crate) fn phase(&self) -> &Phase {
+    pub fn phase(&self) -> &Phase {
         &self.stored.phase
     }
-    pub(crate) fn marker(&self) -> Option<&str> {
+    pub fn marker(&self) -> Option<&str> {
         self.stored.marker.as_deref()
     }
-    pub(crate) fn managed_record_digest(&self) -> Option<&str> {
+    pub fn managed_record_digest(&self) -> Option<&str> {
         self.stored.managed_record_digest.as_deref()
     }
 
     /// Only prepare, setup and finish are accepted here. Binding requires `bind`.
-    pub(crate) fn transition(&mut self, next: Phase) -> io::Result<()> {
+    pub fn transition(&mut self, next: Phase) -> io::Result<()> {
         let mut stored = self.stored.clone();
         let allowed = match (&stored.phase, &next) {
             (
@@ -197,7 +193,7 @@ impl Receipt {
         self.save(stored)
     }
     /// Call only after observing this exact marker in the persisted binding event.
-    pub(crate) fn bind(&mut self, marker: &str) -> io::Result<()> {
+    pub fn bind(&mut self, marker: &str) -> io::Result<()> {
         let Phase::Prepared {
             workspace,
             started_from_origin,

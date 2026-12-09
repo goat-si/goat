@@ -86,8 +86,53 @@ fn folder_id(path: &Path) -> io::Result<(u64, u64, Option<u64>)> {
     if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::other("worktree is not a real directory"));
     }
-    let (volume, index) = crate::mcp::remote_dispatch::artifact_transfer::windows_file_id(&opened)?;
+    let (volume, index) = windows_file_id(&opened)?;
     Ok((u64::from(volume), index, born_ns(&metadata)))
+}
+
+/// Volume serial number and file index of an open file (`GetFileInformationByHandle`), the same
+/// reading as goat2-host-core's `mcp::artifact_transfer::windows_file_id` (this crate sits below it).
+#[cfg(windows)]
+fn windows_file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    #[allow(dead_code)] // reason: the documented BY_HANDLE_FILE_INFORMATION layout; two fields are read
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[allow(dead_code)] // reason: the documented BY_HANDLE_FILE_INFORMATION layout; two fields are read
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            handle: *mut std::ffi::c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+    // SAFETY: a valid open handle and a writable out-structure of the documented layout.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded and filled the structure.
+    let info = unsafe { info.assume_init() };
+    Ok((
+        info.volume_serial_number,
+        (u64::from(info.file_index_high) << 32) | u64::from(info.file_index_low),
+    ))
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -152,9 +197,9 @@ pub fn moved_check(record: &ManagedRecord) -> Option<super::removal::MovedFolder
     )))
 }
 
-pub(crate) fn matches_path(record: &ManagedRecord, path: &Path) -> bool {
+pub fn matches_path(record: &ManagedRecord, path: &Path) -> bool {
     record.worktree_path == path
-        || super::inventory::real(&record.worktree_path) == super::inventory::real(path)
+        || super::inventory_core::real(&record.worktree_path) == super::inventory_core::real(path)
 }
 
 /// Resolve ancestors consistently, but check the recorded folder itself without following a symlink.
