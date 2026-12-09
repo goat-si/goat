@@ -429,6 +429,8 @@ async fn a_windows_upgrade_switches_the_service_to_the_new_version() {
     // The old task still answers first; the upgrade waits for the installed version.
     remote.ok("HTTP_STATUS=200\r\nHEALTH_BODY={\"version\":\"0.4.0\"}\r\nVERSION=0.5.0\r\n");
     remote.ok("HTTP_STATUS=200\r\nHEALTH_BODY={\"version\":\"0.5.0\"}\r\nVERSION=0.5.0\r\n");
+    // The activation's receipt is read and removed (#4763).
+    remote.ok("ACTIVATION_CODE=0\r\n");
     remote.ok(&diag());
     let req = SshHostPrepareRequest {
         base_url: Some(BASE_URL.into()),
@@ -443,35 +445,91 @@ async fn a_windows_upgrade_switches_the_service_to_the_new_version() {
     assert!(script(&calls[3]).contains(r"-DataDir 'D:\goat2 data'"));
     assert!(script(&calls[3]).contains("-NoService"));
     let service = script(&calls[5]);
+    // The detached activation (#4763) writes activate.ps1 with the data dir as a PowerShell literal
+    // (its quotes doubled inside the literal that holds the script).
     assert!(
-        service.contains(r"service install --data-dir 'D:\goat2 data'"),
+        service.contains("service install --data-dir $d")
+            && service.contains(r"$d=''D:\goat2 data''"),
         "{service}"
     );
     assert!(script(&calls[6]).contains("HEALTH_BODY="));
 }
 
-/// Windows runs its activation in the session and keeps no receipt: a session that closes during it
-/// leaves the outcome unknown, so the update fails saying so even when a host answers.
+/// #4763: through the goat2-host.cmd shim cmd.exe splits an & in an argument (C:\Users\R&D); the service
+/// commands run the goat2-host.exe a marked shim names, and a foreign shim is reported, not bypassed.
+#[test]
+fn service_commands_run_the_exe_the_marked_shim_names() {
+    // The detached activation fits cmd.exe's command line with a long non-ASCII data dir (84
+    // characters; about 260 fit, MAX_PATH).
+    let long = format!(r"D:\{}", "데이터 폴더 ".repeat(12));
+    let activation = super::Platform::Windows
+        .activation_command(&long, &"ab".repeat(16))
+        .unwrap();
+    assert!(activation.len() < 8000, "{}", activation.len());
+    let cmd = super::Platform::Windows
+        .service_command("status", r"C:\Users\R&D\.goat2")
+        .unwrap();
+    let service = script(&cmd);
+    assert!(
+        service.contains(r"--data-dir 'C:\Users\R&D\.goat2'"),
+        "{service}"
+    );
+    assert!(
+        service.contains("@rem GOAT2-HOST INSTALLER SHIM v1"),
+        "{service}"
+    );
+    assert!(service.contains(r"\goat2-host\.exe"), "{service}");
+    assert!(service.contains("is not a GOAT 2 launcher"), "{service}");
+    assert!(
+        service.contains("Get-Command goat2-host.exe -CommandType Application "),
+        "{service}"
+    );
+    assert!(!service.contains("ExternalScript"), "{service}");
+}
+
+/// #4763: the Windows activation runs outside the SSH session and leaves a receipt, as on POSIX: a
+/// session that closes when the host restarts is proven by the receipt (exit 0 succeeds, any other
+/// code fails with it), never assumed.
 #[tokio::test]
-async fn a_closed_session_during_the_windows_activation_is_an_unknown_outcome() {
-    let remote = Remote::default();
-    remote.answer(1, "", CMD_ERROR);
-    remote.ok(&windows_probe("AMD64", SHIM, "0.4.0", "yes"));
-    remote.stage();
-    remote.ok("Installed 0.5.0\r\n");
-    remote.ok("");
-    remote.answer(255, "", "Connection to win closed by remote host.\r\n");
-    remote.ok("HTTP_STATUS=200\r\nHEALTH_BODY={\"version\":\"0.5.0\"}\r\nVERSION=0.5.0\r\n");
-    let req = SshHostPrepareRequest {
-        base_url: Some(BASE_URL.into()),
-        version: Some("0.5.0".into()),
-        ..request()
-    };
-    let res = prepare_host_with_config(&remote, &req, &config()).await;
-    assert_eq!(res.status, SshHostPrepareStatus::Failed, "{res:?}");
-    assert_eq!(res.stage, SshHostPrepareStage::ServiceStart);
-    assert!(res.error.unwrap().contains("outcome is unknown"));
-    assert!(!res.server_healthy);
+async fn a_closed_session_during_the_windows_activation_is_proven_by_its_receipt() {
+    for (receipt, ready) in [
+        ("ACTIVATION_CODE=0\r\n", true),
+        ("ACTIVATION_CODE=1\r\n", false),
+    ] {
+        let remote = Remote::default();
+        remote.answer(1, "", CMD_ERROR);
+        remote.ok(&windows_probe("AMD64", SHIM, "0.4.0", "yes"));
+        remote.stage();
+        remote.ok("Installed 0.5.0\r\n");
+        remote.ok("");
+        remote.answer(255, "", "Connection to win closed by remote host.\r\n");
+        remote.ok("HTTP_STATUS=200\r\nHEALTH_BODY={\"version\":\"0.5.0\"}\r\nVERSION=0.5.0\r\n");
+        remote.ok(receipt);
+        remote.ok(&diag());
+        let req = SshHostPrepareRequest {
+            base_url: Some(BASE_URL.into()),
+            version: Some("0.5.0".into()),
+            ..request()
+        };
+        let res = prepare_host_with_config(&remote, &req, &config()).await;
+        if ready {
+            assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+        } else {
+            assert_eq!(res.status, SshHostPrepareStatus::Failed, "{res:?}");
+            assert_eq!(res.stage, SshHostPrepareStage::ServiceStart);
+            assert!(res.error.unwrap().contains("exit 1"));
+        }
+        let calls = remote.calls();
+        let activation = script(&calls[5]);
+        for needle in ["Win32_Process", "activate.ps1", "activation", "code.tmp"] {
+            assert!(
+                activation.contains(needle),
+                "activation lacks {needle}: {activation}"
+            );
+        }
+        let read = script(&calls[7]);
+        assert!(read.contains("ACTIVATION_CODE="), "{read}");
+    }
 }
 
 #[tokio::test]

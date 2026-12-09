@@ -53,7 +53,7 @@ fi
 printf '%s\n' "$code" > "$run/code.tmp" && mv "$run/code.tmp" "$run/code""#;
 
 /// Whether a run id is safe to put in a remote path unquoted (it is generated, hex only).
-fn valid_run_id(run_id: &str) -> bool {
+pub(super) fn valid_run_id(run_id: &str) -> bool {
     !run_id.is_empty() && run_id.len() <= 64 && run_id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
