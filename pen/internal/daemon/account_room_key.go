@@ -146,15 +146,21 @@ func (s *roomKeyState) toWire(t string) roomKeyWire {
 	}
 }
 
-// toState validates a wire record; (nil, nil) means it carries no key.
-func (w roomKeyWire) toState() (*roomKeyState, error) {
+// toState validates a peer's wire record; (nil, nil) means it carries no key.
+func (w roomKeyWire) toState() (*roomKeyState, error) { return w.parse(true) }
+
+// parse validates a record; bounded applies the revocation set bounds, which hold for what a peer
+// sends but never for this node's own state file (its tombstones are never dropped on a restart).
+func (w roomKeyWire) parse(bounded bool) (*roomKeyState, error) {
 	if w.Key == "" {
 		return nil, nil
 	}
 	if w.Epoch == 0 || w.AccountID == "" || w.MeshID == "" || len(w.AccountID) > maxRoomKeyIDLen ||
-		len(w.MeshID) > maxRoomKeyIDLen || len(w.CreatedBy) > maxRoomKeyIDLen ||
-		len(w.RevokedPhones) > maxRoomKeyRevokedPhones || len(w.RevokedMembers) > maxRoomKeyRevokedMembers {
+		len(w.MeshID) > maxRoomKeyIDLen || len(w.CreatedBy) > maxRoomKeyIDLen {
 		return nil, errors.New("invalid room key record")
+	}
+	if bounded && (len(w.RevokedPhones) > maxRoomKeyRevokedPhones || len(w.RevokedMembers) > maxRoomKeyRevokedMembers) {
+		return nil, errors.New("room key record past the revocation bounds")
 	}
 	for k := range w.RevokedPhones {
 		if _, err := ident.DecodeKey(k); err != nil {
@@ -189,11 +195,15 @@ type roomKeyBook struct {
 	st         *state.Store
 	cur        *roomKeyState
 	peerSyncAt map[string]time.Time
+	// broken: the state file exists but cannot be read. Its tombstones may matter, so nothing is
+	// minted, merged or served until sign-out, deletion or a mesh change clears it.
+	broken bool
 }
 
+var errRoomKeyStateUnreadable = errors.New("this machine's account room state is unreadable; sign out and in again")
+
 // loadRoomKeyBook reads account-room-state.json, migrating a single-node account-room-key.json key
-// as epoch 1. An unreadable state file is moved aside: peers carry the revocations, and this node
-// mints or adopts a fresh key on the next request.
+// as epoch 1. An unreadable state file leaves the book broken (fail closed) and stays in place.
 func loadRoomKeyBook(st *state.Store, selfNodeID string, logf func(string, ...any)) *roomKeyBook {
 	b := &roomKeyBook{st: st, peerSyncAt: map[string]time.Time{}}
 	if st == nil {
@@ -202,7 +212,7 @@ func loadRoomKeyBook(st *state.Store, selfNodeID string, logf func(string, ...an
 	var disk roomKeyWire
 	ok, err := st.ReadJSON(accountRoomStateFile, &disk)
 	if err == nil && ok {
-		cur, verr := disk.toState()
+		cur, verr := disk.parse(false)
 		if verr == nil && cur != nil {
 			b.cur = cur
 			_ = os.Remove(st.Path(legacyAccountRoomKeyFile))
@@ -211,12 +221,9 @@ func loadRoomKeyBook(st *state.Store, selfNodeID string, logf func(string, ...an
 		err = errors.Join(verr, errors.New("no key"))
 	}
 	if err != nil {
-		aside := st.Path(fmt.Sprintf("%s.unreadable-%d", accountRoomStateFile, time.Now().UnixMilli()))
-		if rerr := os.Rename(st.Path(accountRoomStateFile), aside); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			logf("%s: unreadable and not moved aside: %v", accountRoomStateFile, rerr)
-		} else {
-			logf("%s: unreadable, moved aside: %v", accountRoomStateFile, err)
-		}
+		logf("%s: unreadable, account room key refused until sign-out: %v", accountRoomStateFile, err)
+		b.broken = true
+		return b
 	}
 	var legacy struct {
 		AccountID string `json:"accountId"`
@@ -269,7 +276,11 @@ func (b *roomKeyBook) clear() error {
 	b.cur.zero()
 	b.cur = nil
 	clear(b.peerSyncAt)
-	return b.saveLocked()
+	if err := b.saveLocked(); err != nil {
+		return err
+	}
+	b.broken = false
+	return nil
 }
 
 // swapLocked installs next, persisting it first; on a save error cur is kept and next is zeroed.
@@ -498,6 +509,9 @@ func (d *Daemon) commitRoomKey(sc roomKeyScope, change func(cur *roomKeyState, v
 	b := d.roomKeys
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.broken {
+		return errRoomKeyStateUnreadable
+	}
 	cur := b.cur
 	if !cur.matches(sc.accountID, sc.meshID) {
 		cur = nil
@@ -618,21 +632,31 @@ func (d *Daemon) markRoomKeyPeerSynced(nodeID string) {
 	b.mu.Unlock()
 }
 
-func (d *Daemon) roomKeyFrame(t string, sc roomKeyScope) ([]byte, error) {
+var errRoomKeyPeerRevoked = errors.New("room key peer is revoked")
+
+// roomKeyFrameFor snapshots the key for peer in the same hold that checks the peer is not revoked,
+// so a revocation installed concurrently never lets the rotated key reach the revoked member. has
+// reports whether a key for sc went into the frame.
+func (d *Daemon) roomKeyFrameFor(t string, sc roomKeyScope, peer mesh.Member) (frame []byte, has bool, err error) {
 	b := d.roomKeys
 	b.mu.Lock()
-	var w roomKeyWire
-	if b.cur.matches(sc.accountID, sc.meshID) {
-		w = b.cur.toWire(t)
-	} else {
-		w = roomKeyWire{T: t, AccountID: sc.accountID, MeshID: sc.meshID}
+	defer b.mu.Unlock()
+	if b.memberRevokedLocked(d.view(), peer) {
+		return nil, false, errRoomKeyPeerRevoked
 	}
-	b.mu.Unlock()
-	return json.Marshal(w)
+	w := roomKeyWire{T: t, AccountID: sc.accountID, MeshID: sc.meshID}
+	if !b.broken && b.cur.matches(sc.accountID, sc.meshID) {
+		w = b.cur.toWire(t)
+		has = true
+	}
+	frame, err = json.Marshal(w)
+	return frame, has, err
 }
 
-// mergeRemoteRoomKey merges a peer's frame into the book (fenced by commitRoomKey).
-func (d *Daemon) mergeRemoteRoomKey(sc roomKeyScope, w roomKeyWire) error {
+// mergeRemoteRoomKey merges a peer's frame into the book (fenced by commitRoomKey). The peer is
+// checked against both revocation sources in the same hold that installs the merge, so a member
+// revoked concurrently never feeds its key in.
+func (d *Daemon) mergeRemoteRoomKey(sc roomKeyScope, w roomKeyWire, from mesh.Member) error {
 	if w.AccountID != sc.accountID || w.MeshID != sc.meshID {
 		return errors.New("room key record for another account or mesh")
 	}
@@ -644,7 +668,10 @@ func (d *Daemon) mergeRemoteRoomKey(sc roomKeyScope, w roomKeyWire) error {
 		return nil
 	}
 	defer remote.zero()
-	return d.commitRoomKey(sc, func(cur *roomKeyState, _ *mesh.View) (*roomKeyState, error) {
+	return d.commitRoomKey(sc, func(cur *roomKeyState, v *mesh.View) (*roomKeyState, error) {
+		if d.roomKeys.memberRevokedLocked(v, from) {
+			return nil, errRoomKeyPeerRevoked
+		}
 		next, changed, err := mergeRoomKeyState(cur, remote, d.nodeID, d.now().UnixMilli())
 		if err != nil || !changed {
 			return nil, err
@@ -666,7 +693,7 @@ func (d *Daemon) syncRoomKeyWithPeer(ctx context.Context, sc roomKeyScope, peer 
 		return false
 	}
 	defer sec.Close(wire.CodeNormal)
-	frame, err := d.roomKeyFrame(roomKeySyncType, sc)
+	frame, _, err := d.roomKeyFrameFor(roomKeySyncType, sc, peer)
 	if err != nil {
 		return false
 	}
@@ -689,13 +716,7 @@ func (d *Daemon) syncRoomKeyWithPeer(ctx context.Context, sc roomKeyScope, peer 
 	case roomKeyNoneType:
 		// The peer holds no account room (signed out, or deleting): it has no key to hand out.
 	case roomKeyReplyType:
-		d.roomKeys.mu.Lock()
-		revoked := d.roomKeys.memberRevokedLocked(d.view(), peer)
-		d.roomKeys.mu.Unlock()
-		if revoked {
-			return false
-		}
-		if err := d.mergeRemoteRoomKey(sc, rep); err != nil {
+		if err := d.mergeRemoteRoomKey(sc, rep, peer); err != nil {
 			return false
 		}
 	default:
@@ -730,6 +751,14 @@ func (d *Daemon) serveAccountRoomKey(ctx context.Context, sec *session.Secure) {
 		none()
 		return
 	}
+	d.roomKeys.mu.Lock()
+	broken := d.roomKeys.broken
+	d.roomKeys.mu.Unlock()
+	if broken {
+		// it can hand out nothing; the peer's own tombstones keep it safe
+		none()
+		return
+	}
 	peer, ok := sc.view.MemberByNoise(sec.RemoteStatic)
 	if !ok {
 		return
@@ -737,32 +766,19 @@ func (d *Daemon) serveAccountRoomKey(ctx context.Context, sec *session.Secure) {
 	if err := d.ensureRoomKeyMemberRevocations(sc); err != nil {
 		return
 	}
-	b := d.roomKeys
-	revoked := func() bool {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return b.memberRevokedLocked(d.view(), peer)
-	}
-	// A member revoked anywhere in the mesh neither feeds a key in nor gets one back.
-	if revoked() {
+	// A member revoked anywhere in the mesh neither feeds a key in (checked in the merge's commit)
+	// nor gets one back (checked in the frame's snapshot).
+	if err := d.mergeRemoteRoomKey(sc, req, peer); err != nil {
 		return
 	}
-	if err := d.mergeRemoteRoomKey(sc, req); err != nil {
-		return
-	}
-	if revoked() {
+	frame, has, err := d.roomKeyFrameFor(roomKeyReplyType, sc, peer)
+	if err != nil {
 		return
 	}
 	d.markRoomKeyPeerSynced(peer.NodeID)
-	b.mu.Lock()
-	has := b.cur.matches(sc.accountID, sc.meshID)
-	b.mu.Unlock()
 	if !has {
+		zeroSecretBytes(frame)
 		none()
-		return
-	}
-	frame, err := d.roomKeyFrame(roomKeyReplyType, sc)
-	if err != nil {
 		return
 	}
 	_ = sec.Send(frame)
@@ -790,6 +806,12 @@ func (d *Daemon) AccountRoomKeyForPhone(ctx context.Context, callerNoisePub, cal
 	sc, err := d.roomKeyScope()
 	if err != nil {
 		return AccountRoomKeyResult{}, err
+	}
+	d.roomKeys.mu.Lock()
+	broken := d.roomKeys.broken
+	d.roomKeys.mu.Unlock()
+	if broken {
+		return AccountRoomKeyResult{}, errRoomKeyStateUnreadable
 	}
 	if err := d.ensureRoomKeyMemberRevocations(sc); err != nil {
 		return AccountRoomKeyResult{}, err

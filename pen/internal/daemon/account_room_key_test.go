@@ -205,15 +205,38 @@ func TestAccountRoomKeyPerPeerFreshnessAndDurableState(t *testing.T) {
 		t.Fatalf("legacy file left after migration: %v", err)
 	}
 
-	// An unreadable state file is moved aside and never stops the daemon from starting.
+	// An unreadable state file never stops the daemon from starting, stays in place and leaves the
+	// book broken (no key minted, merged or served) until a sign-out clears it.
 	if err := os.WriteFile(st.Path(accountRoomStateFile), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if broken := loadRoomKeyBook(st, "nodeA", logf); broken.cur != nil {
-		t.Fatal("corrupt state produced a key")
+	broken := loadRoomKeyBook(st, "nodeA", logf)
+	if broken.cur != nil || !broken.broken {
+		t.Fatal("corrupt state did not leave the book broken")
 	}
-	if _, err := os.Stat(st.Path(accountRoomStateFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("corrupt state not moved aside: %v", err)
+	if _, err := os.Stat(st.Path(accountRoomStateFile)); err != nil {
+		t.Fatalf("corrupt state removed: %v", err)
+	}
+	if err := broken.clear(); err != nil || broken.broken {
+		t.Fatalf("clear did not recover the broken book: %v", err)
+	}
+
+	// The own state file keeps tombstones past the peer bounds across a restart; a peer record past
+	// them is refused (so peers fail closed rather than drop revocations).
+	many := map[string]int64{}
+	for range maxRoomKeyRevokedPhones + 1 {
+		many[testPhonePub(t)] = 1
+	}
+	book.cur = testRoomState(9, "nodeA", many, nil, testRoomKey(t, 5))
+	if err := book.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	big := loadRoomKeyBook(st, "nodeA", logf)
+	if big.broken || big.cur == nil || len(big.cur.RevokedPhones) != maxRoomKeyRevokedPhones+1 {
+		t.Fatalf("over-bound own state lost on restart: broken=%v", big.broken)
+	}
+	if _, err := big.cur.toWire(roomKeySyncType).toState(); err == nil {
+		t.Fatal("over-bound peer record accepted")
 	}
 }
 
@@ -240,7 +263,7 @@ func TestAccountRoomKeyCommitIsFencedBySignOut(t *testing.T) {
 	}
 	remote := testRoomState(5, "node_peer", nil, nil, testRoomKey(t, 9))
 	remote.AccountID, remote.MeshID = sc.accountID, sc.meshID
-	if err := a.d.mergeRemoteRoomKey(sc, remote.toWire(roomKeyReplyType)); err == nil {
+	if err := a.d.mergeRemoteRoomKey(sc, remote.toWire(roomKeyReplyType), mesh.Member{NodeID: "node_peer", SignPub: "sPeer"}); err == nil {
 		t.Fatal("merge after sign-out succeeded")
 	}
 	if _, err := a.d.rotateRoomKeyIn(sc, map[string]int64{testPhonePub(t): time.Now().UnixMilli()}); err == nil {
@@ -317,5 +340,53 @@ func TestAccountRoomKeyTwoDesktopReplicationAndMeshWidePhoneRevocation(t *testin
 	b.d.Stop()
 	if _, err := a.d.AccountRoomKeyForPhone(ctx, phone2, paired); !errors.Is(err, ErrRevocationSyncRequired) {
 		t.Fatalf("partitioned A did not fail closed: %v", err)
+	}
+}
+
+// A member revoked in the replicated state (its mesh-view revocation not arrived yet) can neither feed
+// its key in nor be handed the current key, on either sync direction.
+func TestAccountRoomKeyRevokedMemberNeitherFeedsNorReceivesTheKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	f := loginFake(t)
+	f.Interval = 1
+	acct := login.Account{AccountID: "acct_roomkey_member_01", Sub: "google-sub-member-01", Email: "member@trygoat.ai", Provider: login.ProviderGoogle}
+	f.AutoApprove = &acct
+	a := founder(t, ctx, rs, "desktop-member", nil)
+	if _, err := a.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if _, err := a.d.AccountRoomKeyForPhone(ctx, testPhonePub(t), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	sc, err := a.d.roomKeyScope()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := mesh.Member{NodeID: "node_gone", SignPub: "sGone"}
+	a.d.roomKeys.mu.Lock()
+	a.d.roomKeys.cur.RevokedMembers["sGone"] = true
+	before := a.d.roomKeys.cur.Epoch
+	a.d.roomKeys.mu.Unlock()
+
+	if _, _, err := a.d.roomKeyFrameFor(roomKeyReplyType, sc, peer); !errors.Is(err, errRoomKeyPeerRevoked) {
+		t.Fatalf("revoked member got a key frame: %v", err)
+	}
+	injected := testRoomState(before+5, "a_lower_node", nil, map[string]bool{"sGone": true}, testRoomKey(t, 7))
+	injected.AccountID, injected.MeshID = sc.accountID, sc.meshID
+	if err := a.d.mergeRemoteRoomKey(sc, injected.toWire(roomKeyReplyType), peer); !errors.Is(err, errRoomKeyPeerRevoked) {
+		t.Fatalf("revoked member fed a key in: %v", err)
+	}
+	a.d.roomKeys.mu.Lock()
+	after := a.d.roomKeys.cur.Epoch
+	a.d.roomKeys.mu.Unlock()
+	if after != before {
+		t.Fatalf("epoch moved from %d to %d on a revoked member's record", before, after)
+	}
+	// a live member still gets the frame
+	if _, has, err := a.d.roomKeyFrameFor(roomKeyReplyType, sc, mesh.Member{NodeID: "node_ok", SignPub: "sOK"}); err != nil || !has {
+		t.Fatalf("live member frame: has=%v err=%v", has, err)
 	}
 }

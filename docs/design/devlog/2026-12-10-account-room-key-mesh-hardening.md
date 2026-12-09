@@ -13,8 +13,8 @@
 
 - `pen/internal/daemon/account_room_key.go`: one replicated state per (account, mesh): epoch, key, revoked phones
   (Noise key -> latest revocation time) and revoked members, stored as a single atomic 0600 `account-room-state.json`.
-  A #4929 `account-room-key.json` key migrates as epoch 1, and an unreadable state file is moved aside so the daemon
-  still starts. Members exchange state over a member-only Noise_IK stream (`account-room-key`, KindSession). The
+  A #4929 single-node key migrates as epoch 1. An unreadable state file leaves the room key refused on this
+  machine until sign-out clears it; the daemon still starts, and the file is kept in place, never moved aside. Members exchange state over a member-only Noise_IK stream (`account-room-key`, KindSession). The
   merge unions revocations and never keeps a key that predates one: if neither side covers the union, or the covering
   side has the lower epoch, it mints a fresh key at max(epoch)+1. Otherwise the higher epoch wins, then the lower
   CreatedBy, then the lower key bytes.
@@ -54,7 +54,8 @@
   with no account room (signed out) counts as answered. This replaces #4948's 2-minute cache, which let a partitioned
   member serve the old key after a removal elsewhere (C-Gate R1).
 - **Known limits**: revocation times from different machines are compared across their clocks. Revocations are never
-  pruned; past 4096 phones or members, peers refuse the state and issuance fails closed. Removing a phone on one
+  pruned. A machine's own state file keeps any number across restarts; past 4096 phones or members, peers refuse
+  the state, so issuance fails closed on a multi-member mesh. Removing a phone on one
   machine does not remove it from another machine's `phones.json`; that machine only stops giving it the room key.
   A revocation held only in memory, because the journal could not be written, is lost if the host stops before Pen
   takes it; that removal reports `NotSaved`.
@@ -64,6 +65,12 @@
 - C-Gate R1 (`codex / gpt-6.1-terra / xhigh`): five P1s and one P2: a revoked member served from a stale view, signed-out
   rotation dropping the journal, the cached freshness window, pruned revocations, a lost revocation after a journal
   write failure, and a late replay refusing a re-pairing. All fixed as described above.
+- C-Gate R2 (same reviewer): two P1s and one P2. Tombstones past the peer bound were discarded on restart; the
+  own state file now loads without the bound, and an unreadable file fails closed. A member revocation could land
+  between the peer check and the key snapshot; the check now runs in the same hold as the frame snapshot, and in the
+  merge's fenced commit, on both sync directions. A journal read error ended the replay loop; it now keeps retrying,
+  and revocations held in memory still reach Pen. The fixes are covered by targeted tests; there was no third round,
+  per the two-round cap.
 
 ## Verification
 

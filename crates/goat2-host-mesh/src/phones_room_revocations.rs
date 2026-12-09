@@ -106,16 +106,21 @@ impl Phones {
         written
     }
 
-    /// The revocations Pen has not taken yet (journal plus any held in memory).
+    /// The revocations Pen has not taken yet (journal plus any held in memory); an unreadable journal
+    /// counts as pending (empty only after a successful read).
     pub fn pending_room_revocations(&self) -> RoomRevocations {
+        self.try_pending_room_revocations().unwrap_or_default()
+    }
+
+    fn try_pending_room_revocations(&self) -> std::io::Result<RoomRevocations> {
         let Some(path) = self.room_revocations_path() else {
-            return RoomRevocations::new();
+            return Ok(RoomRevocations::new());
         };
         let _journal = self
             .room_revocations
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let mut map = Self::read_room_revocations(&path).unwrap_or_default();
+        let mut map = Self::read_room_revocations(&path)?;
         for (k, at) in self
             .room_unjournaled
             .lock()
@@ -125,7 +130,7 @@ impl Phones {
             let e = map.entry(k.clone()).or_insert(*at);
             *e = (*e).max(*at);
         }
-        map
+        Ok(map)
     }
 
     /// Hands the pending revocations to rotate in chunks, dropping each chunk (from the journal and
@@ -140,13 +145,24 @@ impl Phones {
         };
         let _flush = self.room_flush.lock().await;
         loop {
-            let chunk: RoomRevocations = self
-                .pending_room_revocations()
-                .into_iter()
-                .take(ROTATE_CHUNK)
-                .collect();
+            // An unreadable journal still lets the revocations held in memory through; the flush then
+            // reports incomplete so the retry loop keeps going.
+            let (chunk, journal_ok): (RoomRevocations, bool) = match self
+                .try_pending_room_revocations()
+            {
+                Ok(pending) => (pending.into_iter().take(ROTATE_CHUNK).collect(), true),
+                Err(e) => {
+                    tracing::warn!(%e, "the pending phone revocations could not be read; retrying");
+                    let held = self
+                        .room_unjournaled
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clone();
+                    (held.into_iter().take(ROTATE_CHUNK).collect(), false)
+                }
+            };
             if chunk.is_empty() {
-                return true;
+                return journal_ok;
             }
             if !rotate(chunk.clone()).await {
                 return false;
@@ -161,6 +177,9 @@ impl Phones {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
                 held.retain(|k, at| chunk.get(k).is_none_or(|taken| *at > *taken));
+            }
+            if !journal_ok {
+                continue;
             }
             let written = Self::read_room_revocations(&path).and_then(|mut map| {
                 // a removal journaled again meanwhile with a later time stays for the next round
@@ -220,7 +239,9 @@ impl Phones {
                 if done {
                     phones.room_rotating.store(false, Ordering::SeqCst);
                     // A removal journaled after the last read found the flag still set: take it now.
-                    if phones.pending_room_revocations().is_empty()
+                    if phones
+                        .try_pending_room_revocations()
+                        .is_ok_and(|p| p.is_empty())
                         || phones.room_rotating.swap(true, Ordering::SeqCst)
                     {
                         return;
