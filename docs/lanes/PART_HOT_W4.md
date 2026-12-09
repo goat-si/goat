@@ -325,7 +325,7 @@ so **W1 adds every new entry in one PR** and the rest only change call sites:
 | W5 | forge port types | declare `PrActionScope` and `MilestoneCandidates` beside the host forge types and let `v1/seam/goat2/forge/forgePrActionsPort.ts` import them (`host/client/forge.ts:209`, `:214`, `host/demoPullRequests.ts:49`, `host/fake-host/types.ts:61`) |
 | W6 | single callers | re-export through `@v1/surfaces` or a narrow entry: `app/Workspace.tsx:6`, `threads/ThreadMode.tsx:53`, `threads/thread-mode/ThreadColumn.tsx:47`, `threads/settledLines.tsx:5`, `threads/PressureHoldBanner.tsx:6`, `bot-home/BotModelDock.tsx:35`, `settings/ComputerUseCursorSettingsCard.tsx:18-19`, `settings/ComputerUseSettingsPage.tsx:19`, `settings/projects/AddProjectCard.tsx:6`; `agents/AgentDetail.tsx:11` takes navigation from GOAT 2 instead of the v1 `tanstack-react-router` shim |
 | W7 | outward, lift side | `v1/components/pullRequest/PullRequestCodeTab.tsx:45` and `PullRequestMarkdown.tsx:13` switch their `useWebT` import from `../../../i18n/index` to `~/seam/goat2/forge/webI18n`, which already re-exports it (pins `scripts/v1-lift.d/pr_panel.txt:5`, `:18`); move `v1/components/PublishRepositoryDialog.tsx` (not a lift: no `v1-lift.d` line) under `v1/seam/goat2/forge/`; move the six lift-tree tests that import `host/`, `i18n`, `env.d.ts` or `ProjectIconBadge` under `seam/` |
-| allow-list | — | `main.tsx:5-6` (the v1 stylesheets), `v1/i18n/locales.ts:1` (`gt.config.json` mirror, `scripts/v1-lift.d/i18n.txt:3`), `v1/components/files/pdf/pdfEngine.ts:11-21` (pdfjs globs) |
+| allow-list | — | the v1 stylesheets `v1/index.css` and `v1/seam/v1-entry.css` as import targets (`main.tsx:5-6` and the browser tests that render v1 surfaces load them), `v1/i18n/locales.ts:1` (`gt.config.json` mirror, `scripts/v1-lift.d/i18n.txt:3`), `v1/components/files/pdf/pdfEngine.ts:11-21` (pdfjs globs) |
 
 Found on the way: `v1/terminal/ghostty/keyCodes.test.ts:2` and `runtimeAbi.test.ts:5` import
 `../../../../../native/libghostty-vt/...`, which resolves to `apps/native/`, a folder that does not exist (the file is at
@@ -346,7 +346,7 @@ slices never edit `ratchets.json` and never conflict on it.
 | `host-core-internal-deps` | `goat2-*` keys under `[dependencies]` of `crates/goat2-host-core/Cargo.toml` | 40 | 36 |
 | `host-core-src-lines` | production lines in `crates/goat2-host-core/src` (the W2 `goat2-host-src-lines` rule, one crate down) | 171,232 (recount with the ratchet's own rule) | about 164k |
 | `forge-helper-v1-files` | files under `apps/forge-helper/v1` | 315 | 0 |
-| `web-v1-inward-imports` | GOAT 2 files under `apps/web/src` importing `src/v1` by path, minus the allow-list (`main.tsx`) | 52 | 0 |
+| `web-v1-inward-imports` | GOAT 2 files under `apps/web/src` importing `src/v1` by path, minus imports of the two v1 stylesheets | 52 | 0 |
 | `web-v1-lift-outward-imports` | non-seam `src/v1` files importing `apps/web/src` outside v1, minus the allow-list (`v1/i18n/locales.ts`) | 9 | 0 |
 
 The ratchet code must use one counting rule and the PR states the value it measured; if it differs from this table the PR

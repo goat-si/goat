@@ -134,8 +134,8 @@
       "description": "Files under apps/forge-helper/v1, the second v1 copy (PART_HOT_W4.md §5)"
     },
     "web-v1-inward-imports": {
-      "max": 3,
-      "description": "GOAT 2 files under apps/web/src importing src/v1 by path instead of an @v1/* entry, main.tsx allowed (PART_HOT_W4.md §6)"
+      "max": 0,
+      "description": "GOAT 2 files under apps/web/src importing src/v1 by path instead of an @v1/* entry, the v1 stylesheets allowed (PART_HOT_W4.md §6)"
     },
     "web-v1-lift-outward-imports": {
       "max": 0,

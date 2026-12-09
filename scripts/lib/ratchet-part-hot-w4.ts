@@ -29,7 +29,7 @@ export const PART_HOT_W4_DESCRIPTIONS: Readonly<Record<PartHotW4RatchetId, strin
     "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)",
   "forge-helper-v1-files": "Files under apps/forge-helper/v1, the second v1 copy (PART_HOT_W4.md §5)",
   "web-v1-inward-imports":
-    "GOAT 2 files under apps/web/src importing src/v1 by path instead of an @v1/* entry, main.tsx allowed (PART_HOT_W4.md §6)",
+    "GOAT 2 files under apps/web/src importing src/v1 by path instead of an @v1/* entry, the v1 stylesheets allowed (PART_HOT_W4.md §6)",
   "web-v1-lift-outward-imports":
     "Lifted non-seam apps/web/src/v1 files importing GOAT 2 code in apps/web/src, v1/i18n/locales.ts allowed (PART_HOT_W4.md §6)",
 };
@@ -41,8 +41,11 @@ const FORGE_V1 = "apps/forge-helper/v1";
 const WEB_SRC = "apps/web/src";
 const WEB_V1 = `${WEB_SRC}/v1`;
 const WEB_V1_SEAM = `${WEB_V1}/seam`;
-/** The v1 stylesheet entry (PART_HOT_W4.md §6 allow-list). */
-export const WEB_V1_INWARD_ALLOWLIST: ReadonlySet<string> = new Set([`${WEB_SRC}/main.tsx`]);
+/**
+ * The v1 stylesheets main.tsx loads (PART_HOT_W4.md §6 allow-list): any GOAT 2 file may import them by path, so the
+ * browser tests that render v1 surfaces load the same CSS as the app. The rule names import targets, not importers.
+ */
+export const WEB_V1_INWARD_ALLOWED_TARGETS: ReadonlySet<string> = new Set([`${WEB_V1}/index.css`, `${WEB_V1_SEAM}/v1-entry.css`]);
 /** The gt.config.json mirror pinned by scripts/v1-lift.d/i18n.txt (PART_HOT_W4.md §6 allow-list). */
 export const WEB_V1_OUTWARD_ALLOWLIST: ReadonlySet<string> = new Set([`${WEB_V1}/i18n/locales.ts`]);
 
@@ -127,6 +130,8 @@ const IMPORT_PATTERN =
 export interface SeamImport {
   readonly line: number;
   readonly specifier: string;
+  /** The repository path the specifier resolves to. */
+  readonly target: string;
   readonly direction: "inward" | "outward";
 }
 
@@ -143,8 +148,8 @@ export function v1SeamImports(file: string, text: string): SeamImport[] {
     else continue;
     const line = countChar(text.slice(0, match.index), "\n") + 1;
     const targetInV1 = target === WEB_V1 || target.startsWith(`${WEB_V1}/`);
-    if (!inV1 && targetInV1) out.push({ line, specifier, direction: "inward" });
-    if (inV1 && !inSeam && !targetInV1 && target.startsWith(`${WEB_SRC}/`)) out.push({ line, specifier, direction: "outward" });
+    if (!inV1 && targetInV1) out.push({ line, specifier, target, direction: "inward" });
+    if (inV1 && !inSeam && !targetInV1 && target.startsWith(`${WEB_SRC}/`)) out.push({ line, specifier, target, direction: "outward" });
   }
   return out;
 }
@@ -187,13 +192,14 @@ export function measurePartHotW4(repoRoot: string): Record<PartHotW4RatchetId, R
   for (const file of listFiles(repoRoot, WEB_SRC)) {
     if (!/\.tsx?$/u.test(file)) continue;
     const imports = v1SeamImports(file, read(repoRoot, file));
-    for (const [direction, allow, sink, ratchet] of [
-      ["inward", WEB_V1_INWARD_ALLOWLIST, inward, "web-v1-inward-imports"],
-      ["outward", WEB_V1_OUTWARD_ALLOWLIST, outward, "web-v1-lift-outward-imports"],
+    const inwardHits = imports.filter((item) => item.direction === "inward" && !WEB_V1_INWARD_ALLOWED_TARGETS.has(item.target));
+    const outwardHits = WEB_V1_OUTWARD_ALLOWLIST.has(file) ? [] : imports.filter((item) => item.direction === "outward");
+    for (const [hits, sink, ratchet] of [
+      [inwardHits, inward, "web-v1-inward-imports"],
+      [outwardHits, outward, "web-v1-lift-outward-imports"],
     ] as const) {
-      const hits = imports.filter((item) => item.direction === direction);
       const first = hits[0];
-      if (first && !allow.has(file)) sink.push(finding(ratchet, file, first.line, hits.map((item) => item.specifier).join(", ")));
+      if (first) sink.push(finding(ratchet, file, first.line, hits.map((item) => item.specifier).join(", ")));
     }
   }
 
