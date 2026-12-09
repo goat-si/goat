@@ -6,11 +6,11 @@ describe("machineSlug", () => {
     const slug = derivePenMachineSlug("운동박스");
     expect(slug).toBe("undongbakseu");
     expect(isValidPenMachineName(slug!)).toBe(true);
-    expect(derivePenMachineSlug("주니의 맥미니")).toBe("juniui-maekmini");
+    expect(derivePenMachineSlug("작업실 맥미니")).toBe("jakeopsil-maekmini");
   });
 
   it("normalizes spaces, uppercase, apostrophes, accents, and .local suffixes", () => {
-    expect(derivePenMachineSlug("Jun's MacBook Pro")).toBe("juns-macbook-pro");
+    expect(derivePenMachineSlug("Alex's MacBook Pro")).toBe("alexs-macbook-pro");
     expect(derivePenMachineSlug("Café Studio.local")).toBe("cafe-studio");
     expect(derivePenMachineSlug("  ---Work_01---  ")).toBe("work_01");
   });

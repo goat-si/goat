@@ -24,7 +24,7 @@ import { CloseIcon } from "./addMachine/icons.tsx";
 import {
   canUseCodeJoin,
   classifyJoinInput,
-  linkedMember,
+  resolveLinkedMembers,
   sshCandidate,
   type AddMachineAnswer,
   type AddMachineFleet,
@@ -122,7 +122,7 @@ export function AddMachineDialog({
   const sshInFlight = useRef(false);
   const hasPenTab = Boolean(port.createInvite || port.joinInvite || port.codeJoinStart);
   const hasTailscaleTab = Boolean(port.listTailnetPeers);
-  const canCodeJoin = canUseCodeJoin(port, identity, fleet);
+  const canCodeJoin = canUseCodeJoin(port, identity);
   const sshBusy = sshPhase.kind === "connecting";
   const busy = sshBusy || joinBusy || codeJoin.kind === "starting";
 
@@ -132,7 +132,8 @@ export function AddMachineDialog({
     "ssh",
   ];
   const activeTab: AddMachineTab = tabs.includes(tab) ? tab : (tabs[0] ?? "ssh");
-  const unlinkedTailnetCount = tailnetPeers.filter((p) => linkedMember(p, fleet) === null).length;
+  const linkedByAddress = resolveLinkedMembers(tailnetPeers, fleet, Boolean(port.createInvite));
+  const unlinkedTailnetCount = tailnetPeers.filter((p) => !linkedByAddress.has(p.address)).length;
 
   // oxlint-disable-next-line goat/react-effect-budget -- Keep connections on this network open while the dialog is open (lan_lease): take on open, renew every minute, end on close.
   useEffect(() => {
@@ -315,7 +316,7 @@ export function AddMachineDialog({
     }
     setJoinError(null);
     if (parsed.kind === "token") {
-      if (!port.joinInvite || joinBusy) return;
+      if (!port.joinInvite || joinBusy || !identity || identity.machines > 1) return;
       setJoinBusy(true);
       const answer = await port
         .joinInvite({ token: parsed.token, ...(trimmedName !== "" ? { name: trimmedName } : {}) })

@@ -209,7 +209,9 @@ fn match_single_device(
             .map(|m| m.device_id.clone()),
     );
 
-    // Tier 2: MagicDNS name match (exact FQDN or first label vs member's MagicDNS / Pen name).
+    // Tier 2: MagicDNS name match. When a member already reports its own authoritative
+    // Tailscale DNS name (or Tailscale IPs), never fall back to a heuristic `pen_name` match
+    // against a different peer's MagicDNS label.
     let tier_dns = match device.dns_name.as_deref() {
         Some(dns) => {
             let dns_label = name_key(first_label(dns));
@@ -217,11 +219,24 @@ fn match_single_device(
                 remote_members
                     .iter()
                     .filter(|m| {
-                        m.tailscale_dns_name.as_deref().is_some_and(|m_dns| {
-                            m_dns == dns
-                                || (!dns_label.is_empty()
-                                    && name_key(first_label(m_dns)) == dns_label)
-                        }) || (!dns_label.is_empty() && name_key(&m.pen_name) == dns_label)
+                        let ip_ok = m.tailscale_ips.is_empty()
+                            || device.ips.is_empty()
+                            || device.ips.iter().any(|ip| m.tailscale_ips.contains(ip));
+                        if !ip_ok {
+                            return false;
+                        }
+                        match m.tailscale_dns_name.as_deref() {
+                            Some(m_dns) => {
+                                m_dns == dns
+                                    || (!dns_label.is_empty()
+                                        && name_key(first_label(m_dns)) == dns_label)
+                            }
+                            None => {
+                                m.tailscale_ips.is_empty()
+                                    && !dns_label.is_empty()
+                                    && name_key(&m.pen_name) == dns_label
+                            }
+                        }
                     })
                     .map(|m| m.device_id.clone()),
             )
@@ -247,7 +262,8 @@ fn match_single_device(
             .map(|m| m.device_id.clone()),
     );
 
-    // Tier 4: Unambiguous normalized HostName first-label match.
+    // Tier 4: Unambiguous normalized HostName first-label match (only for members lacking
+    // authoritative Tailscale IP / MagicDNS identity so a known different peer is never mis-tagged).
     let host_key = name_key(first_label(&device.host_name));
     let tier_host = if host_key.is_empty() {
         TierOutcome::None
@@ -255,7 +271,11 @@ fn match_single_device(
         collapse_ids(
             remote_members
                 .iter()
-                .filter(|m| name_key(&m.pen_name) == host_key)
+                .filter(|m| {
+                    m.tailscale_ips.is_empty()
+                        && m.tailscale_dns_name.is_none()
+                        && name_key(&m.pen_name) == host_key
+                })
                 .map(|m| m.device_id.clone()),
         )
     };

@@ -88,7 +88,11 @@ export function CodeJoinGate() {
   const activeJoinIdRef = useRef<string | null>(null);
   const welcomeOpen = useSyncExternalStore(subscribeEditor, readWelcomeOpen, readWelcomeOpen);
   const alone =
-    state.status === "ready" && !state.identity.needsConfirmation && state.identity.machines <= 1 && state.identity.machineName != null;
+    state.status === "ready" &&
+    !state.identity.needsConfirmation &&
+    state.identity.account === "anonymous" &&
+    state.identity.machines <= 1 &&
+    state.identity.machineName != null;
   const eligible = client !== null && codeJoin && tailnet && alone && !dismissed && !joined && !welcomeOpen;
   // ratchet-allow react-effect-hooks -- Reads the tailnet when this machine becomes eligible to join another and on every rescan (a host command, not render state); the last list stays on screen meanwhile (slice 2b review r1).
   useEffect(() => {
@@ -199,7 +203,7 @@ export function CodeJoinGate() {
         alignItems: "center",
         justifyContent: "center",
         padding: 24,
-        backgroundColor: "var(--goat2-backdrop-scrim, rgba(16, 16, 18, 0.32))",
+        backgroundColor: "var(--goat2-backdrop-scrim)",
       }}
     >
       {phase.kind === "list" ? (

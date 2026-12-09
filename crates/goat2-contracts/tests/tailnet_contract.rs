@@ -116,4 +116,33 @@ fn bad_peers_are_refused_by_serde_and_the_schema() {
 fn host_status_names_the_tailnet_peers_switch() {
     let schema = serde_json::to_string(&schemars::schema_for!(HostFrame)).unwrap();
     assert!(schema.contains("\"tailnetPeers\""));
+    assert!(schema.contains("\"machineInvite\""));
+}
+
+#[test]
+fn machine_join_invite_validates_optional_name_without_echoing() {
+    let ok_frame = json!({
+        "type": "machine_join_invite",
+        "reqId": "r1",
+        "clientRequestId": "c1",
+        "token": "goat2pen1_validToken1234",
+        "name": "workout-box_01"
+    });
+    let parsed: ClientFrame = serde_json::from_value(ok_frame).unwrap();
+    assert_eq!(parsed.client_request_id(), Some("c1"));
+
+    for bad_name in [json!(""), json!("운동박스"), json!("BadName"), json!("-lead"), json!(null)] {
+        let bad = json!({
+            "type": "machine_join_invite",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "token": "goat2pen1_validToken1234",
+            "name": bad_name
+        });
+        let err = serde_json::from_value::<ClientFrame>(bad)
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("운동박스"), "error must not echo raw name: {err}");
+        assert!(!err.contains("BadName"), "error must not echo raw name: {err}");
+    }
 }

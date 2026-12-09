@@ -76,7 +76,7 @@ async function seedAddMachineScene(page: Page) {
       { name: "Workstation Pro (2)", dnsName: "pro-two.tail1.ts.net", fleetNodeId: "node-pro2", address: "100.107.184.60", goat: false, os: "macos" },
       { name: "Team MacBook Air", dnsName: "air-book.tail1.ts.net", fleetNodeId: "node-air", address: "100.113.119.52", goat: false, os: "macos" },
       { name: "Desk Mac mini", dnsName: "mini-box.tail1.ts.net", fleetNodeId: "node-mini", address: "100.119.28.16", goat: false, os: "macos" },
-      { name: "DESKTOP-WIN01", address: "100.98.40.1", goat: false, os: "windows" },
+      { name: "DESKTOP-WIN01", fleetNodeId: "node-win", address: "100.98.40.1", goat: false, os: "windows" },
       // 16 unlinked tailnet computers (including running GOAT macOS, Windows PC, and headless Linux hosts)
       { name: "Studio-New", address: "100.85.168.63", goat: true, os: "macos" },
       { name: "DESKTOP-WIN02", address: "100.88.192.37", goat: false, os: "windows" },

@@ -54,8 +54,10 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
   const webT = useWebT();
   const [copiedField, setCopiedField] = useState<"token" | "command" | null>(null);
   const [commandOs, setCommandOs] = useState<"unix" | "windows">("unix");
-  const isMultiMember = (props.identity?.machines ?? 0) > 1;
+  const identityLoaded = props.identity !== undefined;
+  const isMultiMember = identityLoaded && props.identity.machines > 1;
   const isAccountBound = props.identity?.account === "account";
+  const showJoinSection = identityLoaded && (Boolean(props.port.joinInvite) || props.canCodeJoin);
   const detected = classifyJoinInput(props.joinInput);
   const joinNameTrimmed = props.joinName.trim();
   const joinNameInvalid = joinNameTrimmed !== "" && !isValidPenMachineName(joinNameTrimmed);
@@ -228,10 +230,10 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
         </section>
       ) : null}
 
-      {(props.port.createInvite && (props.port.joinInvite || props.canCodeJoin)) ? <hr className="add-machine-divider" /> : null}
+      {(props.port.createInvite && showJoinSection) ? <hr className="add-machine-divider" /> : null}
 
       {/* Section 2: Join another computer */}
-      {(props.port.joinInvite || props.canCodeJoin) ? (
+      {showJoinSection ? (
         <section className="add-machine-section" data-add-machine-join-section="">
           <span className="add-machine-section-title">{webT("fleet.add.pen.joinTitle")}</span>
           {isMultiMember ? (

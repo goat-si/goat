@@ -70,6 +70,26 @@ pub(crate) fn invite_token<'de, D: Deserializer<'de>>(d: D) -> Result<String, D:
     }
 }
 
+/// Optional Pen machine name (`^[a-z0-9][a-z0-9._-]{0,31}$`); rejects `null` and malformed values
+/// without echoing the raw string.
+pub(crate) fn optional_machine_name<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let s = String::deserialize(d)?;
+    let bytes = s.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= 32
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        });
+    if valid {
+        Ok(Some(s))
+    } else {
+        Err(serde::de::Error::custom("invalid machine name"))
+    }
+}
+
 fn timestamp<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let s = String::deserialize(d)?;
     if crate::serde_util::is_rfc3339(&s) {

@@ -9,7 +9,7 @@ import { Button, INK, MUTED, FAINT, text } from "../../providers/ui.tsx";
 import { ChevronIcon, CopyIcon, LaptopIcon, SearchIcon } from "./icons.tsx";
 import {
   OS_LABEL,
-  linkedMember,
+  resolveLinkedMembers,
   type AddMachineFleet,
   type AddMachineFleetMember,
 } from "./types.ts";
@@ -55,8 +55,9 @@ export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
   const [linkedExpanded, setLinkedExpanded] = useState<boolean | null>(null);
   const [copiedField, setCopiedField] = useState<"token" | "command" | null>(null);
 
+  const linkedByAddress = resolveLinkedMembers(props.peers, props.fleet, props.canCreateInvite);
   const rows: ReadonlyArray<{ readonly peer: TailnetPeer; readonly member: AddMachineFleetMember | null }> =
-    props.peers.map((peer) => ({ peer, member: linkedMember(peer, props.fleet) }));
+    props.peers.map((peer) => ({ peer, member: linkedByAddress.get(peer.address) ?? null }));
   const q = query.trim().toLowerCase();
   const matchesQuery = (row: { readonly peer: TailnetPeer; readonly member: AddMachineFleetMember | null }) => {
     if (q === "") return true;

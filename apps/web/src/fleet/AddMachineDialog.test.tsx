@@ -555,4 +555,106 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     expect(joinInvite).toHaveBeenCalledWith({ token: "goat2pen1_validToken123", name: "undongbakseu" });
     act(() => root.unmount());
   });
+
+  it("fails closed on code-join and join form while identity is still loading", async () => {
+    const codeJoinStart = vi.fn();
+    const joinInvite = vi.fn();
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <AddMachineDialog
+          port={{
+            listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+            listTailnetPeers: async () => ({
+              ok: true,
+              value: {
+                tailscale: "running",
+                peers: [{ name: "studio", address: "100.64.0.20", goat: true, os: "macos" }],
+              },
+            }),
+            connect: async () => ({ ok: false, message: "unused" }),
+            createInvite: async () => ({
+              ok: true,
+              value: { token: "goat2pen1_invite", relay: "https://relay.example", expiresAt: "2030-01-01T00:00:00Z" },
+            }),
+            joinInvite,
+            codeJoinStart,
+            codeJoinFinish: async () => ({ ok: false, message: "unused" }),
+          }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    expect(container.querySelector("[data-add-machine-join-section]")).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tab="tailscale"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-peer="100.64.0.20"]')!.click());
+    await flush();
+    expect(codeJoinStart).not.toHaveBeenCalled();
+    expect(joinInvite).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  it("never suppresses Connect when two tailnet peers collide on a fleet name or when host cleared fleetNodeId", async () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    // Case A: legacy port (no createInvite) with 2-to-1 peer collision -> neither peer is linked.
+    act(() =>
+      root.render(
+        <AddMachineDialog
+          port={{
+            listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+            listTailnetPeers: async () => ({
+              ok: true,
+              value: {
+                tailscale: "running",
+                peers: [
+                  { name: "dup-node", address: "100.64.0.16", goat: false, os: "linux" },
+                  { name: "dup-node", address: "100.64.0.17", goat: false, os: "linux" },
+                ],
+              },
+            }),
+            connect: async () => ({ ok: false, message: "unused" }),
+          }}
+          fleet={{ machines: [{ nodeId: "dev-dup", name: "dup-node", online: true }], open: vi.fn() }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    expect(container.querySelectorAll('[data-add-machine-tailnet-ready] [data-add-machine-tailnet-peer]').length).toBe(2);
+    expect(container.querySelector("[data-add-machine-tailnet-linked-toggle]")).toBeNull();
+
+    // Case B: modern host (createInvite present) intentionally cleared fleetNodeId -> client does not guess by name.
+    act(() =>
+      root.render(
+        <AddMachineDialog
+          port={{
+            listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+            listTailnetPeers: async () => ({
+              ok: true,
+              value: {
+                tailscale: "running",
+                peers: [{ name: "lab", dnsName: "lab.tail1.ts.net", address: "100.64.0.18", goat: false, os: "linux" }],
+              },
+            }),
+            createInvite: async () => ({ ok: false, message: "unused" }),
+            connect: async () => ({ ok: false, message: "unused" }),
+          }}
+          fleet={{ machines: [{ nodeId: "dev-lab", name: "lab", online: true }], open: vi.fn() }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tab="tailscale"]')!.click());
+    expect(container.querySelector('[data-add-machine-tailnet-ready] [data-add-machine-tailnet-peer="100.64.0.18"]')).not.toBeNull();
+    expect(container.querySelector("[data-add-machine-tailnet-linked-toggle]")).toBeNull();
+    act(() => root.unmount());
+  });
 });

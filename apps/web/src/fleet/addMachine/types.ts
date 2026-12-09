@@ -122,18 +122,48 @@ function uniqueMemberByKey(key: string, fleet: AddMachineFleet): AddMachineFleet
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-/** Resolve whether a tailnet peer is already in this fleet. Prefers authoritative host-matched `fleetNodeId`,
- * then checks unambiguous MagicDNS first-label and HostName matches (failing closed if they disagree). */
-export function linkedMember(peer: TailnetPeer, fleet: AddMachineFleet | undefined): AddMachineFleetMember | null {
-  if (!fleet) return null;
-  if (peer.fleetNodeId) {
+/** Resolve which tailnet peers are already in this fleet.
+ * - Authoritative `peer.fleetNodeId` (produced by the host's fail-closed 1:1 4-tier matcher) is always respected.
+ * - When `authoritativeOnly` is true (host advertises `machineInvite`, meaning it already ran the host matcher),
+ *   never guess by name on the client so host-cleared collisions/disagreements stay unlinked.
+ * - For legacy hosts without `machineInvite`, fall back to strict 1:1 MagicDNS/HostName matching across BOTH
+ *   fleet members and tailnet peers (clearing any 2-to-1 peer collision or already-claimed member). */
+export function resolveLinkedMembers(
+  peers: ReadonlyArray<TailnetPeer>,
+  fleet: AddMachineFleet | undefined,
+  authoritativeOnly = false,
+): ReadonlyMap<string, AddMachineFleetMember> {
+  const resolved = new Map<string, AddMachineFleetMember>();
+  if (!fleet) return resolved;
+  const claimedNodeIds = new Set<string>();
+  for (const peer of peers) {
+    if (!peer.fleetNodeId) continue;
     const exact = fleet.machines.find((machine) => machine.nodeId === peer.fleetNodeId);
-    if (exact) return exact;
+    if (exact) {
+      resolved.set(peer.address, exact);
+      claimedNodeIds.add(exact.nodeId);
+    }
   }
-  const byDns = peer.dnsName ? uniqueMemberByKey(nameKey(firstLabel(peer.dnsName)), fleet) : null;
-  const byName = uniqueMemberByKey(nameKey(firstLabel(peer.name)), fleet);
-  if (byDns && byName && byDns.nodeId !== byName.nodeId) return null;
-  return byDns ?? byName;
+  if (authoritativeOnly) return resolved;
+
+  const candidates = new Map<string, AddMachineFleetMember>();
+  const peerCountsByNodeId = new Map<string, number>();
+  for (const peer of peers) {
+    if (resolved.has(peer.address)) continue;
+    const byDns = peer.dnsName ? uniqueMemberByKey(nameKey(firstLabel(peer.dnsName)), fleet) : null;
+    const byName = uniqueMemberByKey(nameKey(firstLabel(peer.name)), fleet);
+    if (byDns && byName && byDns.nodeId !== byName.nodeId) continue;
+    const chosen = byDns ?? byName;
+    if (!chosen || claimedNodeIds.has(chosen.nodeId)) continue;
+    candidates.set(peer.address, chosen);
+    peerCountsByNodeId.set(chosen.nodeId, (peerCountsByNodeId.get(chosen.nodeId) ?? 0) + 1);
+  }
+  for (const [address, member] of candidates) {
+    if (peerCountsByNodeId.get(member.nodeId) === 1) {
+      resolved.set(address, member);
+    }
+  }
+  return resolved;
 }
 
 export type JoinInputKind =
@@ -153,15 +183,13 @@ export function classifyJoinInput(raw: string): JoinInputKind {
   return { kind: "address", address: trimmed };
 }
 
-/** True only when this machine is standalone AND not bound to an account (Pen refuses join.code otherwise). */
+/** True only when identity is loaded AND this machine is standalone and not bound to an account
+ * (Pen refuses op: "join.code" otherwise). Fails closed while identity is still loading. */
 export function canUseCodeJoin(
   port: AddMachinePort,
   identity: AddMachineIdentityInfo | undefined,
-  fleet: AddMachineFleet | undefined,
 ): boolean {
   if (!port.codeJoinStart || !port.codeJoinFinish) return false;
-  if (identity) {
-    return identity.machines <= 1 && identity.account === "anonymous";
-  }
-  return (fleet?.machines.length ?? 0) === 0;
+  if (!identity) return false;
+  return identity.machines <= 1 && identity.account === "anonymous";
 }

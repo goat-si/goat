@@ -528,7 +528,7 @@ closed_frame!(closed_machine_join_invite, (String, String, String, Option<String
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::machine_invite::invite_token")] token: String,
-    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] name: Option<String>,
+    #[serde(default, deserialize_with = "crate::machine_invite::optional_machine_name")] name: Option<String>,
 }, |r: Raw| (r.req_id, r.client_request_id, r.token, r.name));
 closed_frame!(closed_tailnet_peers_list, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
