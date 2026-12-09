@@ -164,4 +164,21 @@ describe("adding a second Mac without an account", () => {
     expect(dialog(container)?.textContent).toContain("Connect another machine over SSH.");
     expect(dialog(container)?.querySelector('[role="note"]')).toBeNull();
   });
+
+  it("lists the computers Tailscale found and adds one with a click", async () => {
+    const { fake, container } = await mount({ ...homeMac, tailscale: "running" });
+    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "office-mac", address: "100.64.0.20", goat: true, os: "macos" }] });
+    fake.serveSshConnect([], { "100.64.0.20": { nodeId: "office-mac-node", name: "office-mac" } });
+    await settle();
+    await click(container, "Add a machine");
+    const peer = dialog(container)?.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-peer="100.64.0.20"]');
+    expect(peer?.textContent).toContain("office-mac");
+    act(() => peer?.click());
+    await settle();
+    expect(dialog(container)?.textContent).toContain("Trust this SSH host?");
+    await click(container, "Approve");
+    expect(dialog(container)?.textContent).toContain("office-mac joined your fleet.");
+    await click(container, "Done");
+    expect(machines(container)).toEqual(["This device", "office-mac"]);
+  });
 });

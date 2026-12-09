@@ -50,6 +50,8 @@
   "onboarding.j2.peerTailnetTag": "Tailscale",
   "onboarding.j2.rescan": "다시 검색",
   "onboarding.j2.scanning": "로컬 네트워크에서 기기를 찾는 중…",
+  "onboarding.j2.sshAction": "SSH로 연결",
+  "onboarding.j2.sshHint": "그 컴퓨터의 GOAT는 아직 코드 참여를 받지 않습니다. tailnet 주소로 SSH를 통해 추가하세요.",
   "onboarding.j2.standalone": "이 {machineNoun}만 따로 쓰기",
   "onboarding.j2.subtitle": "같은 로컬 네트워크나 로그인한 기기 목록에서 홈 기기를 선택하세요.",
   "onboarding.j2.tailnetSection": "내 tailnet",

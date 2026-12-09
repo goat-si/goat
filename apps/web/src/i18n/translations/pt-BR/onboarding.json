@@ -50,6 +50,8 @@
   "onboarding.j2.peerTailnetTag": "Tailscale",
   "onboarding.j2.rescan": "Verificar novamente",
   "onboarding.j2.scanning": "Procurando máquinas na sua rede local…",
+  "onboarding.j2.sshAction": "Conectar por SSH",
+  "onboarding.j2.sshHint": "O GOAT nesse computador ainda não aceita entrada por código. Adicione-o por SSH no endereço da tailnet.",
   "onboarding.j2.standalone": "Usar este {machineNoun} sozinho",
   "onboarding.j2.subtitle": "Selecione sua máquina Home nesta rede local ou entre as máquinas da sua conta.",
   "onboarding.j2.tailnetSection": "Na sua tailnet",

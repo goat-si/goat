@@ -5,7 +5,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 1 parity @ 916b5ccc1b2: ConnectionEnvironmentsSection.tsx:1496-1751 (fields, "Connect"), HandoffReview.tsx:19-92
 // (the trust review copy), SshPreflightChecklist / preflight.ts copy for failures, PendingSshAddRow toasts.
 import { useEffect, useId, useRef, useState } from "react";
-import type { LanConnectionsStatus, SshConnectResult, SshForgetResult, SshHostList, SshHostSource } from "@goat2/contracts-rs";
+import type { LanConnectionsStatus, SshConnectResult, SshForgetResult, SshHostList, SshHostSource, TailnetPeer, TailnetPeerList } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import type { TailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { Button, INK, MUTED, FAINT, text } from "../providers/ui.tsx";
@@ -18,6 +18,9 @@ export type AddMachineAnswer<T> =
 /** What the dialog needs from the host (HostClient.sshHostsList / sshConnect in the app; fakes in tests). */
 export interface AddMachinePort {
   readonly listHosts: () => Promise<AddMachineAnswer<SshHostList>>;
+  /** The computers Tailscale sees that are not in this fleet yet (tailnet_peers_list). Absent on a host without
+   * host_status.tailnetPeers; each one connects over SSH to its tailnet address in one click. */
+  readonly listTailnetPeers?: () => Promise<AddMachineAnswer<TailnetPeerList>>;
   readonly connect: (input: {
     readonly target: string;
     readonly user?: string;
@@ -54,7 +57,13 @@ const SOURCE_KEY: Record<SshHostSource, "fleet.add.source.sshConfig" | "fleet.ad
   known_hosts: "fleet.add.source.knownHosts",
 };
 
-const OS_LABEL: Record<string, string> = { linux: "Linux", darwin: "macOS", windows: "Windows" };
+const OS_LABEL: Record<string, string> = { linux: "Linux", darwin: "macOS", macos: "macOS", windows: "Windows" };
+
+/** A tailnet device SSH can add: a computer, or any device whose GOAT answers. Phones, other devices and ones of unknown
+ * kind are left out (as the code join list does). */
+function sshCandidate(peer: TailnetPeer): boolean {
+  return peer.goat || peer.os === "macos" || peer.os === "linux" || peer.os === "windows";
+}
 
 const field = {
   boxSizing: "border-box",
@@ -70,18 +79,25 @@ export function AddMachineDialog({
   port,
   onClose,
   tailscaleOff = null,
+  initialTarget = "",
+  onJoined,
 }: {
   readonly port: AddMachinePort;
   readonly onClose: () => void;
   /** Set while this machine has no account and Tailscale is off (PRD part10 done condition 2): said above the form. */
   readonly tailscaleOff?: TailscaleOffKey | null;
+  /** The host field filled in on open (a tailnet computer the code join list handed over). */
+  readonly initialTarget?: string;
+  /** Called once a machine joined this fleet (before the person closes the dialog). */
+  readonly onJoined?: (result: SshConnectResult) => void;
 }) {
   const webT = useWebT();
   const titleId = useId();
   const listId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const [hosts, setHosts] = useState<SshHostList["hosts"]>([]);
-  const [target, setTarget] = useState("");
+  const [tailnetPeers, setTailnetPeers] = useState<ReadonlyArray<TailnetPeer>>([]);
+  const [target, setTarget] = useState(initialTarget);
   const [user, setUser] = useState("");
   const [portText, setPortText] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
@@ -91,6 +107,8 @@ export function AddMachineDialog({
   // The lease function as the dialog opened with it: the port object is rebuilt on every parent render.
   const [lease] = useState(() => port.lease);
   const [leased, setLeased] = useState(false);
+  // A second click before React shows the connecting state must not start a second ssh_connect.
+  const inFlight = useRef(false);
   const busy = phase.kind === "connecting";
 
   // oxlint-disable-next-line goat/react-effect-budget -- Keep connections on this network open while the dialog is open (lan_lease): take on open, renew every minute, end on close.
@@ -120,11 +138,14 @@ export function AddMachineDialog({
     };
   }, [lease]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Load the host's ssh host list once when the dialog opens.
+  // oxlint-disable-next-line goat/react-effect-budget -- Load the host's ssh host list and the computers on its tailnet once when the dialog opens.
   useEffect(() => {
     let live = true;
     void port.listHosts().then((answer) => {
       if (live && answer.ok) setHosts(answer.value.hosts);
+    });
+    void port.listTailnetPeers?.().then((answer) => {
+      if (live && answer.ok) setTailnetPeers(answer.value.peers.filter(sshCandidate));
     });
     return () => {
       live = false;
@@ -147,8 +168,9 @@ export function AddMachineDialog({
     };
   }, [busy, onClose]);
 
-  const run = async (trustToken?: string) => {
-    const t = target.trim();
+  const run = async (trustToken?: string, targetOverride?: string) => {
+    if (inFlight.current) return;
+    const t = (targetOverride ?? target).trim();
     if (t.length === 0) {
       setPhase({ kind: "form", error: webT("fleet.add.error.emptyHost") });
       return;
@@ -159,20 +181,33 @@ export function AddMachineDialog({
       return;
     }
     setPhase({ kind: "connecting", approving: trustToken !== undefined });
-    const answer = await port.connect({
-      target: t,
-      ...(user.trim() ? { user: user.trim() } : {}),
-      ...(portNumber !== undefined ? { port: portNumber } : {}),
-      ...(trustToken !== undefined ? { trustToken } : {}),
-    });
+    inFlight.current = true;
+    const answer = await port
+      .connect({
+        target: t,
+        ...(user.trim() ? { user: user.trim() } : {}),
+        ...(portNumber !== undefined ? { port: portNumber } : {}),
+        ...(trustToken !== undefined ? { trustToken } : {}),
+      })
+      .finally(() => {
+        inFlight.current = false;
+      });
     if (!answer.ok) {
       setPhase({ kind: "form", error: answer.message });
       return;
     }
     const result = answer.value;
     if (result.outcome === "needs_trust") setPhase({ kind: "review", result });
-    else if (result.outcome === "connected") setPhase({ kind: "connected", result });
-    else setPhase({ kind: "failed", result });
+    else if (result.outcome === "connected") {
+      setPhase({ kind: "connected", result });
+      onJoined?.(result);
+    } else setPhase({ kind: "failed", result });
+  };
+
+  /** One click on a tailnet computer: its address goes in the host field and the SSH connect starts. */
+  const connectTailnetPeer = (peer: TailnetPeer) => {
+    setTarget(peer.address);
+    void run(undefined, peer.address);
   };
 
   const saved = hosts.filter((h) => h.source === "goat");
@@ -276,6 +311,45 @@ export function AddMachineDialog({
               </label>
             </div>
             <div style={text(12, FAINT)}>{webT("fleet.add.keysOnly")}</div>
+            {tailnetPeers.length > 0 ? (
+              <div data-add-machine-tailnet="" style={{ borderTop: "1px solid var(--goat2-line)", display: "flex", flexDirection: "column", gap: 6, paddingTop: 10 }}>
+                <span style={text(12, MUTED, 500)}>{webT("fleet.add.tailnetTitle")}</span>
+                {tailnetPeers.map((peer) => (
+                  <button
+                    key={peer.address}
+                    type="button"
+                    data-add-machine-tailnet-peer={peer.address}
+                    disabled={busy}
+                    onClick={() => connectTailnetPeer(peer)}
+                    style={{
+                      alignItems: "center",
+                      appearance: "none",
+                      backgroundColor: "var(--goat2-surface-subtle)",
+                      border: "1px solid var(--goat2-border)",
+                      borderRadius: 8,
+                      boxSizing: "border-box",
+                      cursor: busy ? "default" : "pointer",
+                      display: "flex",
+                      font: "inherit",
+                      gap: 8,
+                      justifyContent: "space-between",
+                      opacity: busy ? 0.6 : 1,
+                      padding: "7px 10px",
+                      textAlign: "start",
+                      width: "100%",
+                    }}
+                  >
+                    <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                      <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{peer.name}</span>
+                      <span style={text(12, FAINT)}>
+                        {[peer.address, peer.os ? OS_LABEL[peer.os] : null, peer.goat ? webT("fleet.add.tailnetGoat") : null].filter(Boolean).join(" · ")}
+                      </span>
+                    </span>
+                    <span style={{ ...text(12, INK, 500), flexShrink: 0 }}>{webT("fleet.add.connect")}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
             {phase.kind === "form" && phase.error ? (
               <div role="alert" style={text(13, "var(--goat2-danger-text, #b42318)")}><HostErrorText message={phase.error} /></div>
             ) : null}

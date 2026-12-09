@@ -1,6 +1,6 @@
 // First-run onboarding J2: Join an existing Home machine via LAN mDNS or signed-in account peers,
 // with a manual invite-code fallback when no peer is discovered yet.
-import { useState, type FormEvent } from "react";
+import { useState, type CSSProperties, type FormEvent } from "react";
 import { useWebT } from "../i18n/index.ts";
 import {
   cardSurfaceStyle,
@@ -36,6 +36,33 @@ export interface UnreachablePeer {
   readonly windows: boolean;
 }
 
+/** A peer row is one button (the whole row is the click target, no button nested in it): it fills the list width and
+ * reads as the row it was before, the action shown as a pill at its end. */
+const peerRowButtonStyle: CSSProperties = {
+  boxSizing: "border-box",
+  appearance: "none",
+  width: "100%",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 12,
+  padding: "11px 12px",
+  borderRadius: 10,
+  border: "1px solid var(--goat2-border)",
+  backgroundColor: "var(--goat2-surface-subtle)",
+  color: "inherit",
+  font: "inherit",
+  textAlign: "start",
+  cursor: "pointer",
+};
+
+const peerRowPillStyle: CSSProperties = {
+  ...secondaryButtonStyle,
+  ...compactButtonStyle,
+  flexShrink: 0,
+  pointerEvents: "none",
+};
+
 export interface OnboardingJoinPeerProps {
   readonly peers: ReadonlyArray<DiscoveredPeer>;
   /** Computers on the tailnet whose GOAT does not answer yet (docs/design/pen-lan-off.md rule 4): its person opens Add
@@ -47,6 +74,9 @@ export interface OnboardingJoinPeerProps {
   readonly stepTotal?: number | undefined;
   readonly onConnectPeer: (peer: DiscoveredPeer) => void;
   readonly onRescan?: (() => void) | undefined;
+  /** Offered on a computer that does not answer a code join yet, where this host adds machines over SSH: hands its
+   * tailnet address to Add a machine. Without it such a row scans again (onRescan). */
+  readonly onSshPeer?: ((peer: UnreachablePeer) => void) | undefined;
   readonly onSubmitInviteCode?: ((inviteCode: string) => void) | undefined;
   readonly onBack?: (() => void) | undefined;
   /** Replaces the subtitle (the tailnet join says why it shows up). */
@@ -66,6 +96,7 @@ export function OnboardingJoinPeer({
   stepTotal,
   onConnectPeer,
   onRescan,
+  onSshPeer,
   onSubmitInviteCode,
   onBack,
   subtitle,
@@ -141,96 +172,82 @@ export function OnboardingJoinPeer({
                 key={peer.id}
                 data-peer-id={peer.id}
                 data-peer-source={peer.source}
-                style={{
-                  boxSizing: "border-box",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  padding: "11px 12px",
-                  borderRadius: 10,
-                  border: "1px solid var(--goat2-border)",
-                  backgroundColor: "var(--goat2-surface-subtle)",
-                }}
               >
-                <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: 999,
-                        flexShrink: 0,
-                        backgroundColor: peer.online
-                          ? "var(--goat2-status-ready)"
-                          : "var(--goat2-status-idle)",
-                      }}
-                    />
-                    <span
-                      style={{
-                        fontSize: 13.5,
-                        lineHeight: "18px",
-                        fontWeight: 550,
-                        color: "var(--goat2-ink)",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {peer.name}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: 11,
-                        lineHeight: "16px",
-                        fontWeight: 500,
-                        color: "var(--goat2-muted)",
-                        backgroundColor: "var(--goat2-surface-muted)",
-                        border: "1px solid var(--goat2-border)",
-                        borderRadius: 999,
-                        paddingInline: 7,
-                        flexShrink: 0,
-                      }}
-                    >
-                      {tagLabel}
-                    </span>
-                  </div>
-
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                      fontSize: 12,
-                      lineHeight: "16px",
-                      color: "var(--goat2-faint)",
-                    }}
-                  >
-                    <span>{statusLabel}</span>
-                    {peer.platform ? <span aria-hidden="true">·</span> : null}
-                    {peer.platform ? <span>{peer.platform}</span> : null}
-                    {peer.addressHint ? <span aria-hidden="true">·</span> : null}
-                    {peer.addressHint ? <span>{peer.addressHint}</span> : null}
-                  </div>
-                </div>
-
                 <button
                   type="button"
-                  data-onboarding-btn="secondary"
+                  data-peer-row=""
                   data-peer-connect={peer.id}
                   disabled={connectDisabled}
                   onClick={() => onConnectPeer(peer)}
-                  style={{
-                    ...secondaryButtonStyle,
-                    ...compactButtonStyle,
-                    flexShrink: 0,
-                    ...disabledStyle(connectDisabled),
-                  }}
+                  style={{ ...peerRowButtonStyle, ...disabledStyle(connectDisabled) }}
                 >
-                  {isPeerConnecting
-                    ? webT("onboarding.j2.connectingAction")
-                    : webT("onboarding.j2.connectAction")}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 999,
+                          flexShrink: 0,
+                          backgroundColor: peer.online
+                            ? "var(--goat2-status-ready)"
+                            : "var(--goat2-status-idle)",
+                        }}
+                      />
+                      <span
+                        style={{
+                          fontSize: 13.5,
+                          lineHeight: "18px",
+                          fontWeight: 550,
+                          color: "var(--goat2-ink)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {peer.name}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          lineHeight: "16px",
+                          fontWeight: 500,
+                          color: "var(--goat2-muted)",
+                          backgroundColor: "var(--goat2-surface-muted)",
+                          border: "1px solid var(--goat2-border)",
+                          borderRadius: 999,
+                          paddingInline: 7,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {tagLabel}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        fontSize: 12,
+                        lineHeight: "16px",
+                        color: "var(--goat2-faint)",
+                      }}
+                    >
+                      <span>{statusLabel}</span>
+                      {peer.platform ? <span aria-hidden="true">·</span> : null}
+                      {peer.platform ? <span>{peer.platform}</span> : null}
+                      {peer.addressHint ? <span aria-hidden="true">·</span> : null}
+                      {peer.addressHint ? <span>{peer.addressHint}</span> : null}
+                    </div>
+                  </div>
+
+                  <span style={peerRowPillStyle}>
+                    {isPeerConnecting
+                      ? webT("onboarding.j2.connectingAction")
+                      : webT("onboarding.j2.connectAction")}
+                  </span>
                 </button>
               </li>
             );
@@ -336,39 +353,65 @@ export function OnboardingJoinPeer({
                 {webT("onboarding.j2.unreachableSection")}
               </h2>
               <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
-                {unreachable.map((peer) => (
-                  <li
-                    key={peer.id}
-                    data-peer-unreachable={peer.id}
-                    style={{
-                      boxSizing: "border-box",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 3,
-                      padding: "11px 12px",
-                      borderRadius: 10,
-                      border: "1px solid var(--goat2-border)",
-                      backgroundColor: "var(--goat2-surface-subtle)",
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontSize: 13.5,
-                        lineHeight: "18px",
-                        fontWeight: 550,
-                        color: "var(--goat2-ink)",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {peer.name}
-                    </span>
-                    <span style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
-                      {peer.windows ? webT("onboarding.j2.windowsHint") : webT("onboarding.j2.unreachableHint")}
-                    </span>
-                  </li>
-                ))}
+                {unreachable.map((peer) => {
+                  const hint = onSshPeer
+                    ? webT("onboarding.j2.sshHint")
+                    : peer.windows
+                      ? webT("onboarding.j2.windowsHint")
+                      : webT("onboarding.j2.unreachableHint");
+                  const details = (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                      <span
+                        style={{
+                          fontSize: 13.5,
+                          lineHeight: "18px",
+                          fontWeight: 550,
+                          color: "var(--goat2-ink)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {peer.name}
+                      </span>
+                      <span style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+                        {hint}
+                      </span>
+                    </div>
+                  );
+                  const recheckDisabled = scanning || isConnecting;
+                  return (
+                    <li key={peer.id} data-peer-unreachable={peer.id}>
+                      {onSshPeer ? (
+                        <button
+                          type="button"
+                          data-peer-row=""
+                          data-peer-ssh={peer.id}
+                          disabled={isConnecting}
+                          onClick={() => onSshPeer(peer)}
+                          style={{ ...peerRowButtonStyle, ...disabledStyle(isConnecting) }}
+                        >
+                          {details}
+                          <span style={peerRowPillStyle}>{webT("onboarding.j2.sshAction")}</span>
+                        </button>
+                      ) : onRescan ? (
+                        <button
+                          type="button"
+                          data-peer-row=""
+                          data-peer-recheck={peer.id}
+                          disabled={recheckDisabled}
+                          onClick={onRescan}
+                          style={{ ...peerRowButtonStyle, ...disabledStyle(recheckDisabled) }}
+                        >
+                          {details}
+                          <span style={peerRowPillStyle}>{webT("onboarding.j2.rescan")}</span>
+                        </button>
+                      ) : (
+                        <div style={{ ...peerRowButtonStyle, cursor: "default" }}>{details}</div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           ) : null}
