@@ -17,13 +17,13 @@ const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
 // a remote row says why instead, like rename (the host forwards none of these; REMOTE_THREAD_OPS). A host with
 // remoteThreadCommands forwards these to the row's machine (HostClient adds it): only an older host refuses.
 function refusedRemote(
-  remoteCommandsRef: { readonly current: boolean },
+  remoteCommandsRef: { readonly current: boolean | null },
   cardByKeyRef: { readonly current: ReadonlyMap<string, Goat2SidebarCard> },
   ref: ScopedThreadRef,
   action: string,
 ): boolean {
-  const machine = remoteCommandsRef.current ? undefined : cardByKeyRef.current.get(scopedThreadKey(ref))?.machine;
-  if (machine) toastManager.add({ type: "error", title: remoteActionDetail(action, machine) });
+  const machine = remoteCommandsRef.current === true ? undefined : cardByKeyRef.current.get(scopedThreadKey(ref))?.machine;
+  if (machine) toastManager.add({ type: "error", title: remoteActionDetail(action, machine, remoteCommandsRef.current) });
   return Boolean(machine);
 }
 
@@ -39,7 +39,7 @@ export function useSidebarRowActions(
   actions: RowActions,
   { cardByKeyRef, remoteCommandsRef, openMenuRef, setRenaming }: {
     readonly cardByKeyRef: { readonly current: ReadonlyMap<string, Goat2SidebarCard> };
-    readonly remoteCommandsRef: { readonly current: boolean };
+    readonly remoteCommandsRef: { readonly current: boolean | null };
     readonly openMenuRef: { readonly current: (key: string, position: { x: number; y: number }) => void };
     readonly setRenaming: (renaming: { key: string; title: string } | null) => void;
   },
@@ -58,7 +58,7 @@ export function useSidebarRowActions(
     },
     handleStartRename: (ref: ScopedThreadRef, title: string) => {
       const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-      if (card?.machine && !remoteCommandsRef.current) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
+      if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine, remoteCommandsRef.current) }); return; }
       setRenaming({ key: scopedThreadKey(ref), title });
     },
     // A remote row renames on its machine when this host forwards rename_thread (remoteThreadCommands), by its
@@ -67,7 +67,7 @@ export function useSidebarRowActions(
       setRenaming(null);
       const next = title.trim();
       const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-      if (card?.machine && !remoteCommandsRef.current) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
+      if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine, remoteCommandsRef.current) }); return; }
       if (next && next !== card?.title) latestRowActions.current.onRename(threadKey(threadIdOf(ref), card?.machine), next);
     },
     handleRowContextMenu: (ref: ScopedThreadRef, position: { x: number; y: number }) => {

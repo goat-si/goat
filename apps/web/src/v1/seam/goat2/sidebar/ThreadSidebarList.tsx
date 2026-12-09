@@ -54,7 +54,7 @@ import { TooltipProvider } from "../../../components/ui/tooltip.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
-import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.ts";
+import { useRemoteThreadCommandsFlag } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import { ThreadSidebarArchivedView, ThreadSidebarFlatView, ThreadSidebarStatusView } from "./ThreadSidebarGroupedViews.tsx";
@@ -526,8 +526,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   };
 
   const cardByKeyRef = useRef(cardByKey);
-  const remoteCommandsRef = useRef(false);
-  const remoteCommands = useRemoteThreadCommands();
+  const remoteCommandsRef = useRef<boolean | null>(null);
+  const remoteCommands = useRemoteThreadCommandsFlag();
   const openMenuRef = useRef(openMenu);
   // Latest values for the stable row callbacks, written during render as before this component compiled.
   useRenderPhase(() => {

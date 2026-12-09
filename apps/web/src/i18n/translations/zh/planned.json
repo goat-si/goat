@@ -3,8 +3,6 @@
   "planned.aria": "计划：{what}",
   "planned.files-archive": "列出 zip 存档和 SQLite 文件内的内容",
   "planned.files-office": "预览 Word、Excel 和 PowerPoint 文件",
-  "planned.panel-pull-requests": "线程的拉取请求",
-  "planned.pull-requests": "机器人创建或审核的拉取请求",
   "planned.tooltip": "{what} · 尚未开放",
   "planned.undecided": "未定"
 }

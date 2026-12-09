@@ -940,6 +940,10 @@ pub trait PhoneDriver: Send + Sync {
         Ok(())
     }
 
+    /// Types `secret` into the focused secure field. Contract the host relies on to keep or spend
+    /// a one-use secret ref: `Err` (other than [PhoneError::Transport]) and
+    /// `Ok(ActionEffect::NotSent)` mean no character was committed to the device; a driver that may
+    /// have committed any input returns `Ok(ActionEffect::Unknown)` or a transport error instead.
     async fn fill_secret(
         &self,
         _device_id: &str,

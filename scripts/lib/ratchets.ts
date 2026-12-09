@@ -20,7 +20,7 @@ import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
 import { measurePartHotW4, PART_HOT_W4_DESCRIPTIONS, PART_HOT_W4_RATCHET_IDS } from "./ratchet-part-hot-w4.ts";
 import { CLIENT_CORE_DESCRIPTIONS, CLIENT_CORE_RATCHET_IDS, measureClientCoreRatchets } from "./ratchet-client-core.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
-  isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings } from "./ratchet-source.ts";
+  isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from "./ratchet-source.ts";
 
 export const RATCHET_IDS = [
   "rust-file-lines-over-1000",

@@ -100,8 +100,9 @@ export function useForkPaletteItems(
   const forkLabel = card.workspace?.worktreePath ? t("fork.sameWorktree") : t("fork.thread");
   // A thread on another machine forks there when this host forwards fork_thread (host_status remoteSideChatFork).
   const remoteBlocked = card.machine != null && remoteSideChatFork !== true;
-  const disabled = remoteBlocked && card.machine
-    ? { disabled: true as const, description: remoteActionDetail(forkLabel, card.machine) }
+  // Not connected says so first; a connected host that has not sent its status yet is waited for, not called old.
+  const disabled = remoteBlocked && card.machine && connected && client !== null
+    ? { disabled: true as const, description: remoteActionDetail(forkLabel, card.machine, remoteSideChatFork ?? null) }
     : forking
     ? { disabled: true as const, description: t("fork.forking") }
     : !connected || client === null

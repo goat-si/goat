@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// How long [Host::shutdown] waits for the Pen service to stop its `goat2-pen` (the supervisor's 5 s
+/// SIGTERM grace and the reap) before it aborts the task.
+const PEN_STOP_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+
 impl Host {
     /// Settle runs, wake parents, load bots (creating GOAT on first start), resume queues, start
     /// the memory sampler. Must run inside a tokio runtime.
@@ -29,6 +33,9 @@ impl Host {
             .set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
         self.fleet_updater()
             .set_activity_reader(crate::auto_update::fleet_activity(self));
+        // Child server updates a Hub restart deferred are kept here and resumed (#4768).
+        self.fleet_updater()
+            .set_rollout_journal(self.inner.opts.data_dir.join("fleet-rollout.json"));
         // Restore completion watchers BEFORE queued runs resume (P1-NEW-2).
         self.inner.mesh.remote_dispatch().restore_watchers(self);
         crate::mcp::remote_dispatch::start_cancel_retries(self);
@@ -290,7 +297,7 @@ impl Host {
             links.stop_all();
         }
         if let Some(service) = self.inner.mesh.pen_service().get() {
-            service.abort();
+            service.stop(PEN_STOP_BUDGET).await;
         }
         if let Some(control_plane) = self.inner.mesh.control_plane().get() {
             Box::pin(control_plane.shutdown()).await;

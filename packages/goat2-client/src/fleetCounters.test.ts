@@ -7,6 +7,7 @@ import {
   applyMachineCounterUpdate,
   counterFreshness,
   createMachineCounterStore,
+  hostCountedRemoteMachines,
   machineCountsOfWork,
   orderFleetMachines,
   resolveAuthoritativeMachineCounts,
@@ -330,6 +331,39 @@ describe("orderFleetMachines", () => {
     orderFleetMachines(store, [machine("a", { running: 1, attention: 0 }), machine("b", { running: 1, attention: 0 })], 0);
     orderFleetMachines(store, [machine("a", { running: 1, attention: 0 })], 1);
     expect([...store.entries()].map(([key]) => key)).toEqual(["a"]);
+  });
+
+  it("holds a machine switched Off here (#4778) as offline, so its counts read stale", () => {
+    const store = createMachineCounterStore();
+    const off = machine("a", { running: 2, attention: 1 });
+    orderFleetMachines(store, [{ ...off, status: { ...off.status, enabled: false } }], 0);
+    expect(store.get("a")?.offline).toBe(true);
+    orderFleetMachines(store, [{ ...off, status: { ...off.status, enabled: true } }], 1);
+    expect(store.get("a")?.offline).toBe(false);
+  });
+});
+
+describe("hostCountedRemoteMachines", () => {
+  const counted = (enabled?: boolean) =>
+    hostCountedRemoteMachines(
+      [
+        {
+          status: { machine: { nodeId: "peer", name: "Peer" }, state: "online", ...(enabled !== undefined ? { enabled } : {}) },
+          work: {
+            running: 2,
+            attention: 1,
+            agents: [],
+            counters: { storeEpoch: "e", counterSeq: 1, running: 2, attention: 1, completed: 0, completedUnread: 0, failed: 0, total: 3 },
+          },
+        } as FleetMachine,
+      ],
+      "local",
+    );
+
+  it("leaves out a peer switched Off here (#4778): its tally is from before the switch", () => {
+    expect([...counted(false).keys()]).toEqual([]);
+    expect([...counted(true).keys()]).toEqual(["peer"]);
+    expect([...counted().keys()]).toEqual(["peer"]);
   });
 });
 

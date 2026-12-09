@@ -5,6 +5,19 @@ use super::*;
 /// With `--stage-only`, verifies and publishes into `<prefix>/versions/<version>` without
 /// touching launchers or restarting any running service.
 pub fn run(options: &Options) -> Result<String, String> {
+    #[cfg(unix)]
+    let bin = crate::config::home_dir()
+        .ok_or("no HOME for launchers")?
+        .join(".local/bin");
+    #[cfg(not(unix))]
+    let bin = options.prefix.join("bin");
+    // An update that died part way through a launcher switch is settled first (#4768).
+    let recovered = activation::recover(
+        &options.prefix,
+        now_unix_ms(),
+        |pid| crate::host_process::process_gone(pid) != Some(true),
+        |target| switch_launchers(&options.prefix, &bin, target),
+    )?;
     let StagedRelease { version, target } = stage_and_publish(options)?;
     if options.stage_only {
         return Ok(format!(
@@ -15,20 +28,87 @@ pub fn run(options: &Options) -> Result<String, String> {
     if let Some(go) = &options.go_file {
         wait_for_go(|| go.exists(), std::thread::sleep);
     }
-    #[cfg(unix)]
-    let bin = crate::config::home_dir()
-        .ok_or("no HOME for launchers")?
-        .join(".local/bin");
-    #[cfg(not(unix))]
-    let bin = options.prefix.join("bin");
+    let mut previous = None;
+    let result = activate(options, &bin, &version, &target, &mut previous);
+    if result.is_ok() {
+        collect_versions(options, &bin, &version, &target, previous.as_ref());
+    }
+    match recovered {
+        Some(note) => result.map(|done| format!("{done} (Earlier: {note}.)")),
+        None => result,
+    }
+}
+
+/// After a successful activation: the release kept for it goes, and old versions and stale staging
+/// folders are collected ([activation::collect_garbage]). Windows keeps every version: a scheduled
+/// task's definition, which may name one, cannot be read here.
+fn collect_versions(
+    options: &Options,
+    bin: &Path,
+    version: &str,
+    target: &Path,
+    previous: Option<&activation::LauncherSnapshot>,
+) {
+    let kept = activation::kept_dir(&options.prefix, version);
+    if options
+        .archive
+        .as_deref()
+        .and_then(Path::parent)
+        .is_some_and(|dir| dir == kept)
+    {
+        let _ = fs::remove_dir_all(&kept);
+    }
+    let versions = options.prefix.join("versions");
+    let exe = std::env::current_exe().ok();
+    let mut paths: Vec<&Path> = vec![target];
+    paths.extend(exe.as_deref());
+    let protected = activation::Protected::gather(
+        &versions,
+        bin,
+        previous,
+        &paths,
+        &activation::service_definition_texts(),
+    );
+    let keep = if cfg!(windows) {
+        usize::MAX
+    } else {
+        activation::KEEP_NEWEST
+    };
+    for removed in
+        activation::collect_garbage(&versions, &protected, keep, std::time::SystemTime::now())
+    {
+        tracing::info!(path = %removed.display(), "update: removed an old version or staging folder");
+    }
+}
+
+/// Undoes a launcher switch whose server was not moved onto the new version, and says so.
+fn undo(activation: activation::Activation, why: String) -> String {
+    match activation.roll_back() {
+        Ok(()) => format!("{why} The launchers were switched back to the previous version."),
+        Err(e) => format!("{why} {e}"),
+    }
+}
+
+/// Switches launchers and, when approved, the running service onto `target` (`version`).
+fn activate(
+    options: &Options,
+    bin: &Path,
+    version: &str,
+    target: &Path,
+    previous: &mut Option<activation::LauncherSnapshot>,
+) -> Result<String, String> {
+    let bin = bin.to_path_buf();
     let installed = format!(
         "Installed {version} at {}; launchers unchanged.",
         target.display()
     );
     check_launchers(&options.prefix, &bin).map_err(|e| format!("{installed} {e}"))?;
-    let switch = || {
-        switch_launchers(&options.prefix, &bin, &target)
-            .map_err(|e| format!("{installed} Launcher switch did not finish: {e}"))
+    let switch = |on_crash, previous: &mut Option<activation::LauncherSnapshot>| {
+        activation::Activation::switch(&options.prefix, &bin, target, on_crash, || {
+            switch_launchers(&options.prefix, &bin, target)
+        })
+        .inspect(|done| *previous = Some(done.previous().clone()))
+        .map_err(|e| format!("{installed} Launcher switch did not finish: {e}"))
     };
     let status = crate::service::status_for_update(&options.data_dir, &options.prefix)
         .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
@@ -42,14 +122,22 @@ pub fn run(options: &Options) -> Result<String, String> {
             crate::service::windows_detached::breakaway_preflight()
                 .map_err(|e| format!("{installed} Not restarting the running server: {e}."))?;
         }
-        switch()?;
+        // Until the server runs the new version, a crash or a failed restart brings the previous
+        // launchers back (#4768).
+        let mut switched = switch(activation::OnCrash::Restore, previous)?;
         if restarts {
-            refuse_past_deadline(options.not_after_ms, now_unix_ms())
-                .map_err(|e| format!("{installed} {e}"))?;
-            let pid = server["pid"]
+            if let Err(e) = commit_to_restart(options, now_unix_ms()) {
+                return Err(undo(switched, format!("{installed} {e}")));
+            }
+            let Some(pid) = server["pid"]
                 .as_u64()
                 .and_then(|pid| u32::try_from(pid).ok())
-                .ok_or_else(|| format!("{installed} The running server has no pid."))?;
+            else {
+                return Err(undo(
+                    switched,
+                    format!("{installed} The running server has no pid."),
+                ));
+            };
             let exe = target.join(if cfg!(windows) {
                 "goat2-host.exe"
             } else {
@@ -60,34 +148,41 @@ pub fn run(options: &Options) -> Result<String, String> {
                 port: crate::host_process::read_host_json(&options.data_dir.join("host.json"))
                     .map(|record| record.port),
             };
-            let previous = std::env::current_exe().ok();
-            restart_unmanaged_with(
+            let previous_exe = std::env::current_exe().ok();
+            // The old server may be stopped and the new one started from here: a crash now must not
+            // put the old launchers back under a new server (the explicit roll back below still does
+            // when the restart fails).
+            if let Err(e) = switched.now_complete_on_crash() {
+                return Err(undo(switched, format!("{installed} {e}")));
+            }
+            if let Err(e) = restart_unmanaged_with(
                 &live,
                 pid,
                 &exe,
-                previous.as_deref(),
-                &version,
+                previous_exe.as_deref(),
+                version,
                 UNMANAGED_COME_BACK,
                 options.interrupt_running,
-            )
-            .map_err(|e| {
-                format!(
-                    "Installed {version} at {}; launchers updated. {e}",
-                    target.display()
-                )
-            })?;
+            ) {
+                return Err(undo(
+                    switched,
+                    format!("Installed {version} at {}. {e}", target.display()),
+                ));
+            }
+            switched.commit();
             return Ok(format!(
                 "Installed {version} at {}; launchers updated; restarted the running server (no service manager).",
                 target.display()
             ));
         }
+        switched.commit();
         return Ok(format!(
             "Installed {version} at {}; launchers updated. No service is installed for this data directory.",
             target.display()
         ));
     }
-    if service_is_current(&status, &options.prefix, &target, &version) {
-        switch()?;
+    if service_is_current(&status, &options.prefix, target, version) {
+        switch(activation::OnCrash::Complete, previous)?.commit();
         return Ok(format!(
             "Installed {version} at {}; service already current; launchers updated.",
             target.display()
@@ -117,8 +212,7 @@ pub fn run(options: &Options) -> Result<String, String> {
         "goat2-host"
     });
     if options.yes {
-        refuse_past_deadline(options.not_after_ms, now_unix_ms())
-            .map_err(|e| format!("{pending} {e}"))?;
+        commit_to_restart(options, now_unix_ms()).map_err(|e| format!("{pending} {e}"))?;
     }
     // Warnings the service update reports (a replaced copy not kept, an earlier interrupted
     // update settled) reach the caller with the result.
@@ -147,21 +241,64 @@ pub fn run(options: &Options) -> Result<String, String> {
             ))
         },
         || {
-            crate::service::update(&options.data_dir, &options.prefix, &exe, &version)
-                .map(|report| {
-                    for warning in report["warnings"].as_array().into_iter().flatten() {
-                        if let Some(text) = warning.as_str() {
-                            warnings.push_str(&format!(" Warning: {text}."));
+            let mut update = || {
+                crate::service::update(&options.data_dir, &options.prefix, &exe, version)
+                    .map(|report| {
+                        for warning in report["warnings"].as_array().into_iter().flatten() {
+                            if let Some(text) = warning.as_str() {
+                                warnings.push_str(&format!(" Warning: {text}."));
+                            }
                         }
+                    })
+                    .map_err(|(_, e)| format!("{installed} Service update failed: {e}"))
+            };
+            // The restarted host checks its Pen node at once and points the Pen unit at
+            // ~/.local/bin/goat2-pen only when that link already names this version (#4766):
+            // launchers move first, and back when the service update fails. The activation
+            // journal (#4768) covers a crash in between: the previous launchers come back until
+            // the service restart begins, the new ones stay from then on.
+            #[cfg(unix)]
+            {
+                let switched = std::cell::RefCell::new(None);
+                let result = switch_then_update(
+                    &bin,
+                    || {
+                        *switched.borrow_mut() =
+                            Some(switch(activation::OnCrash::Restore, &mut *previous)?);
+                        Ok(())
+                    },
+                    || {
+                        if let Some(done) = switched.borrow_mut().as_mut() {
+                            done.now_complete_on_crash()
+                                .map_err(|e| format!("{installed} {e}"))?;
+                        }
+                        update()
+                    },
+                );
+                match (result, switched.into_inner()) {
+                    (Ok(()), Some(done)) => {
+                        done.commit();
+                        Ok(())
                     }
-                })
-                .map_err(|(_, e)| format!("{installed} Service update failed: {e}"))
+                    // switch_then_update put the launchers back; this clears the journal.
+                    (Err(e), Some(done)) => Err(match done.roll_back() {
+                        Ok(()) => e,
+                        Err(r) => format!("{e} {r}"),
+                    }),
+                    (result, None) => result,
+                }
+            }
+            #[cfg(not(unix))]
+            update()
         },
     )?;
     if !restarted {
         return Ok(pending);
     }
-    switch().map_err(|e| format!("Service restarted on {version}.{warnings} {e}"))?;
+    #[cfg(not(unix))]
+    switch(activation::OnCrash::Complete, previous)
+        .map_err(|e| format!("Service restarted on {version}.{warnings} {e}"))?
+        .commit();
     Ok(format!(
         "Installed {version} at {}; service restarted and launchers updated.{warnings}",
         target.display()
@@ -222,6 +359,51 @@ pub(super) fn restart_if_approved(
     }
 }
 
+/// Switches the launchers in `bin`, then runs `update` (the service update and restart); when the
+/// switch (part way) or the update fails the launcher links are put back as they were, so they keep
+/// naming the version the service still runs. A switch that fails stops before the update.
+#[cfg(unix)]
+pub(super) fn switch_then_update(
+    bin: &Path,
+    switch: impl FnOnce() -> Result<(), String>,
+    update: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let before: Vec<(PathBuf, Option<PathBuf>)> = ["goat2-host", "goat2", "goat2-pen"]
+        .iter()
+        .map(|name| {
+            let path = bin.join(name);
+            let target = fs::read_link(&path).ok();
+            (path, target)
+        })
+        .collect();
+    let result = switch().and_then(|()| update());
+    if result.is_err() {
+        for (path, target) in &before {
+            let put_back = match target {
+                Some(target) => {
+                    let staged = bin.join(format!(".goat2-link.{}", uuid::Uuid::new_v4().simple()));
+                    let done = std::os::unix::fs::symlink(target, &staged)
+                        .and_then(|()| fs::rename(&staged, path));
+                    let _ = fs::remove_file(&staged);
+                    done
+                }
+                // A link the switch added: only a link is removed.
+                None if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) => {
+                    fs::remove_file(path)
+                }
+                None => Ok(()),
+            };
+            if let Err(e) = put_back {
+                return result.map_err(|error| {
+                    format!("{error} Launcher {} was not put back: {e}", path.display())
+                });
+            }
+        }
+        return result.map_err(|error| format!("{error} Launchers were put back."));
+    }
+    result
+}
+
 pub(super) fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -235,6 +417,17 @@ pub(super) fn refuse_past_deadline(not_after_ms: Option<u64>, now_ms: u64) -> Re
             "The automatic update ran past its deadline; the server was not restarted.".to_owned(),
         ),
         _ => Ok(()),
+    }
+}
+
+/// The last step before an update may stop or restart a server: refused past its deadline, then
+/// committed to its fence when it has one (the host may have revoked it first: then nothing is
+/// stopped or restarted, #4768).
+pub(super) fn commit_to_restart(options: &Options, now_ms: u64) -> Result<(), String> {
+    refuse_past_deadline(options.not_after_ms, now_ms)?;
+    match &options.fence_file {
+        Some(fence) => crate::service::updater_fence::commit(fence),
+        None => Ok(()),
     }
 }
 
@@ -451,5 +644,86 @@ impl UnmanagedHost for LiveUnmanaged {
 
     fn pause(&self, wait: std::time::Duration) {
         std::thread::sleep(wait);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod switch_order_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn links(bin: &Path) -> Vec<(String, Option<PathBuf>)> {
+        ["goat2-host", "goat2", "goat2-pen"]
+            .iter()
+            .map(|n| (n.to_string(), fs::read_link(bin.join(n)).ok()))
+            .collect()
+    }
+
+    /// #4766: launchers move before the service restarts (the new host must see
+    /// ~/.local/bin/goat2-pen on its version), and move back when the service update fails.
+    #[test]
+    fn launchers_switch_before_the_update_and_back_when_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let (v1, v2) = (dir.path().join("v1"), dir.path().join("v2"));
+        symlink(v1.join("goat2-host"), bin.join("goat2-host")).unwrap();
+        symlink(v1.join("goat2-host"), bin.join("goat2")).unwrap();
+        let before = links(&bin);
+        let switch = || {
+            for (name, file) in [
+                ("goat2-host", "goat2-host"),
+                ("goat2", "goat2-host"),
+                ("goat2-pen", "goat2-pen"),
+            ] {
+                let staged = bin.join(".s");
+                symlink(v2.join(file), &staged).map_err(|e| e.to_string())?;
+                fs::rename(&staged, bin.join(name)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+
+        let seen = std::cell::RefCell::new(None);
+        let ok = switch_then_update(&bin, switch, || {
+            *seen.borrow_mut() = fs::read_link(bin.join("goat2-pen")).ok();
+            Ok(())
+        });
+        assert_eq!(ok, Ok(()));
+        assert_eq!(
+            seen.borrow().as_deref(),
+            Some(v2.join("goat2-pen").as_path())
+        );
+        assert_eq!(
+            fs::read_link(bin.join("goat2")).unwrap(),
+            v2.join("goat2-host")
+        );
+
+        // Back to v1, then a failed update puts every link back (an added one goes).
+        fs::remove_file(bin.join("goat2-pen")).unwrap();
+        symlink(v1.join("goat2-host"), bin.join(".s")).unwrap();
+        fs::rename(bin.join(".s"), bin.join("goat2-host")).unwrap();
+        symlink(v1.join("goat2-host"), bin.join(".s")).unwrap();
+        fs::rename(bin.join(".s"), bin.join("goat2")).unwrap();
+        let failed = switch_then_update(&bin, switch, || Err("Service update failed: x".into()));
+        assert!(failed.unwrap_err().contains("Launchers were put back"));
+        assert_eq!(links(&bin), before);
+
+        // A switch that fails part way never runs the update and puts back what it moved.
+        let ran = std::cell::Cell::new(false);
+        let refused = switch_then_update(
+            &bin,
+            || {
+                symlink(v2.join("goat2-host"), bin.join(".s")).unwrap();
+                fs::rename(bin.join(".s"), bin.join("goat2-host")).unwrap();
+                Err("another launcher".into())
+            },
+            || {
+                ran.set(true);
+                Ok(())
+            },
+        );
+        assert!(refused.unwrap_err().contains("Launchers were put back"));
+        assert!(!ran.get());
+        assert_eq!(links(&bin), before);
     }
 }

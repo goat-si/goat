@@ -1,0 +1,507 @@
+//! Launcher activation journal, rollback and version GC (#4768).
+//!
+//! Switching launchers changes up to three files (`goat2-host`, `goat2`, `goat2-pen`) one after the
+//! other. Before the first change an activation journal (`<prefix>/versions/.activation.json`, flushed
+//! to disk) records what the launchers pointed at; a switch that fails part way restores them, an
+//! unmanaged restart that fails restores them, and an update that died part way is settled by the next
+//! `update` ([recover]): back to the previous launchers when no server was restarted yet, forward to
+//! the new version once its server was. Old versions and stale staging folders are then collected
+//! ([collect_garbage]), never one a launcher, a GOAT service definition, this process or the
+//! activation still names.
+
+use super::*;
+use serde::{Deserialize, Serialize};
+
+/// The launcher names an update may switch.
+pub const LAUNCHERS: [&str; 3] = ["goat2-host", "goat2", "goat2-pen"];
+/// The journal's file name in `<prefix>/versions`.
+pub const JOURNAL: &str = ".activation.json";
+/// The prefix of the folder in `<prefix>/versions` where `update --stage-only` keeps a verified
+/// release's archive and signed checksums for its offline activation ([keep_release]).
+pub const KEPT_PREFIX: &str = ".kept-";
+/// A journal whose updater may still be running is never settled by another before this age.
+pub const JOURNAL_STALE: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+/// Staging (`.update.*`) and kept (`.kept-*`) folders older than this belong to no running update.
+pub const STAGING_STALE: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+/// Published versions kept besides every protected one ([collect_garbage]).
+pub const KEEP_NEWEST: usize = 3;
+
+/// One launcher file before a switch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LauncherState {
+    Absent,
+    /// A symlink (Unix launchers) to `target`.
+    Link {
+        target: PathBuf,
+    },
+    /// A file (Windows `.cmd` shims) with these contents.
+    File {
+        contents: String,
+    },
+}
+
+/// The launchers in `bin` before a switch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LauncherSnapshot {
+    pub bin: PathBuf,
+    pub entries: Vec<(String, LauncherState)>,
+}
+
+/// The file of launcher `name` in `bin`.
+#[must_use]
+pub fn launcher_file(bin: &Path, name: &str) -> PathBuf {
+    if cfg!(windows) {
+        bin.join(format!("{name}.cmd"))
+    } else {
+        bin.join(name)
+    }
+}
+
+fn read_state(path: &Path) -> Result<LauncherState, String> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LauncherState::Absent),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        Ok(meta) if meta.file_type().is_symlink() => Ok(LauncherState::Link {
+            target: fs::read_link(path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+        }),
+        Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 => Ok(LauncherState::File {
+            contents: fs::read_to_string(path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+        }),
+        Ok(_) => Err(format!("{} is not a launcher", path.display())),
+    }
+}
+
+/// Reads the launchers in `bin`.
+pub fn snapshot_launchers(bin: &Path) -> Result<LauncherSnapshot, String> {
+    let entries = LAUNCHERS
+        .iter()
+        .map(|name| Ok(((*name).to_owned(), read_state(&launcher_file(bin, name))?)))
+        .collect::<Result<_, String>>()?;
+    Ok(LauncherSnapshot {
+        bin: bin.to_path_buf(),
+        entries,
+    })
+}
+
+/// Puts every launcher back as `snapshot` recorded it (each one replaced atomically).
+pub fn restore_launchers(snapshot: &LauncherSnapshot) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for (name, want) in &snapshot.entries {
+        let path = launcher_file(&snapshot.bin, name);
+        if read_state(&path).as_ref() == Ok(want) {
+            continue;
+        }
+        let tmp = snapshot
+            .bin
+            .join(format!(".goat2-restore.{}", uuid::Uuid::new_v4().simple()));
+        let result = match want {
+            LauncherState::Absent => match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            },
+            LauncherState::Link { target } => {
+                #[cfg(unix)]
+                let made = std::os::unix::fs::symlink(target, &tmp);
+                #[cfg(not(unix))]
+                let made: io::Result<()> = Err(io::Error::other(format!(
+                    "cannot link to {}",
+                    target.display()
+                )));
+                made.and_then(|()| fs::rename(&tmp, &path))
+                    .map_err(|e| e.to_string())
+            }
+            LauncherState::File { contents } => fs::File::create(&tmp)
+                .and_then(|mut f| f.write_all(contents.as_bytes()).and_then(|()| f.sync_all()))
+                .and_then(|()| fs::rename(&tmp, &path))
+                .map_err(|e| e.to_string()),
+        };
+        let _ = fs::remove_file(&tmp);
+        if let Err(e) = result {
+            failures.push(format!("{}: {e}", path.display()));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "could not restore launchers ({})",
+            failures.join("; ")
+        ))
+    }
+}
+
+/// What the next `update` does with a journal its updater left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnCrash {
+    /// No server was restarted onto the new version yet: the previous launchers come back.
+    Restore,
+    /// The server already runs the new version: the switch is finished.
+    Complete,
+}
+
+/// `<prefix>/versions/.activation.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Journal {
+    pub pid: u32,
+    pub started_ms: u64,
+    pub target: PathBuf,
+    pub previous: LauncherSnapshot,
+    pub on_crash: OnCrash,
+}
+
+fn journal_path(prefix: &Path) -> PathBuf {
+    prefix.join("versions").join(JOURNAL)
+}
+
+/// Writes `path` atomically: a flushed temporary file renamed over it, then its folder flushed
+/// (Unix), so a crash leaves the old or the new contents, never a torn file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("no parent folder")?;
+    let tmp = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let written = fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| fs::rename(&tmp, path));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", path.display()));
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// A launcher switch in progress: the journal is on disk until [Activation::commit] or
+/// [Activation::roll_back]. Dropped without either (a panic), it stays for [recover].
+#[derive(Debug)]
+pub struct Activation {
+    prefix: PathBuf,
+    journal: Journal,
+}
+
+impl Activation {
+    /// Records the launchers, writes the journal, then runs `switch`. A switch that fails part way
+    /// restores every launcher it already changed.
+    pub fn switch(
+        prefix: &Path,
+        bin: &Path,
+        target: &Path,
+        on_crash: OnCrash,
+        switch: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let journal = Journal {
+            pid: std::process::id(),
+            started_ms: now_ms(),
+            target: target.to_path_buf(),
+            previous: snapshot_launchers(bin)?,
+            on_crash,
+        };
+        let bytes = serde_json::to_vec_pretty(&journal).map_err(|e| e.to_string())?;
+        write_atomic(&journal_path(prefix), &bytes)?;
+        let activation = Self {
+            prefix: prefix.to_path_buf(),
+            journal,
+        };
+        if let Err(e) = switch() {
+            return Err(match activation.roll_back() {
+                Ok(()) => format!("{e}; the previous launchers were restored"),
+                Err(r) => format!("{e}; {r}"),
+            });
+        }
+        Ok(activation)
+    }
+
+    /// From now on a crash leaves the launchers on the new version ([OnCrash::Complete]): called right
+    /// before the old server is stopped, since a server may then already run the new version.
+    pub fn now_complete_on_crash(&mut self) -> Result<(), String> {
+        self.journal.on_crash = OnCrash::Complete;
+        let bytes = serde_json::to_vec_pretty(&self.journal).map_err(|e| e.to_string())?;
+        write_atomic(&journal_path(&self.prefix), &bytes)
+    }
+
+    /// The previous launchers, as recorded before the switch.
+    #[must_use]
+    pub fn previous(&self) -> &LauncherSnapshot {
+        &self.journal.previous
+    }
+
+    /// The activation is final: the journal goes.
+    pub fn commit(self) {
+        let _ = fs::remove_file(journal_path(&self.prefix));
+    }
+
+    /// Restores the previous launchers, then the journal goes (it stays when they cannot be restored,
+    /// so the next update tries again).
+    pub fn roll_back(self) -> Result<(), String> {
+        restore_launchers(&self.journal.previous)?;
+        let _ = fs::remove_file(journal_path(&self.prefix));
+        Ok(())
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Settles an activation journal an earlier update left: unless its updater may still run (`alive`
+/// says its pid runs and it is younger than [JOURNAL_STALE]), the launchers go back to the previous
+/// version ([OnCrash::Restore]) or on to the new one when it is still there ([OnCrash::Complete],
+/// through `complete(target)`). Answers what it did; None when there was nothing to settle.
+pub fn recover(
+    prefix: &Path,
+    now_ms: u64,
+    alive: impl Fn(u32) -> bool,
+    complete: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let path = journal_path(prefix);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let Ok(journal) = serde_json::from_slice::<Journal>(&bytes) else {
+        // A torn or foreign file names nothing to restore.
+        let _ = fs::remove_file(&path);
+        return Ok(Some("removed an unreadable activation journal".to_owned()));
+    };
+    let young = now_ms.saturating_sub(journal.started_ms)
+        < u64::try_from(JOURNAL_STALE.as_millis()).unwrap_or(u64::MAX);
+    if journal.pid != std::process::id() && young && alive(journal.pid) {
+        return Err("another update is switching launchers now; try again when it ends".into());
+    }
+    let done = match journal.on_crash {
+        OnCrash::Complete if journal.target.is_dir() => complete(&journal.target).map(|()| {
+            format!(
+                "finished switching launchers to {}",
+                journal.target.display()
+            )
+        }),
+        _ => restore_launchers(&journal.previous)
+            .map(|()| "restored the launchers an interrupted update had changed".to_owned()),
+    }?;
+    let _ = fs::remove_file(&path);
+    Ok(Some(done))
+}
+
+/// The version folder a launcher state points into (`versions/<v>/...`), when it does.
+fn version_named_by(state: &LauncherState, versions: &Path) -> Option<String> {
+    let text = match state {
+        LauncherState::Absent => return None,
+        LauncherState::Link { target } => target.to_string_lossy().into_owned(),
+        LauncherState::File { contents } => contents.clone(),
+    };
+    versions_named_in(&text, versions).into_iter().next()
+}
+
+/// Every `versions/<v>` (either separator) `text` names, `<v>` being a folder in `versions`.
+fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(versions) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .filter(|name| {
+            ["/", "\\"].iter().any(|sep| {
+                ["/", "\\"].iter().any(|end| {
+                    text.contains(&format!("versions{sep}{name}{end}"))
+                        || text.ends_with(&format!("versions{sep}{name}"))
+                })
+            })
+        })
+        .collect()
+}
+
+/// The texts of this user's GOAT service definitions that may name a version folder: systemd user
+/// units and launchd agents whose file name holds `goat2`.
+#[must_use]
+pub fn service_definition_texts() -> Vec<String> {
+    let Some(home) = crate::config::home_dir() else {
+        return Vec::new();
+    };
+    let dirs = [
+        home.join(".config/systemd/user"),
+        crate::service::launchd::agents_dir(&home),
+    ];
+    dirs.iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains("goat2"))
+        .filter_map(|e| fs::read_to_string(e.path()).ok())
+        .collect()
+}
+
+/// What [collect_garbage] must never remove.
+#[derive(Debug, Default)]
+pub struct Protected {
+    /// Version folder names.
+    pub versions: std::collections::BTreeSet<String>,
+}
+
+impl Protected {
+    /// Protects the versions named by the launchers in `bin` now, by `previous` (the launchers before
+    /// this update), by `paths` (this process, the new target, the service's registered binary) and by
+    /// every text in `definitions`.
+    #[must_use]
+    pub fn gather(
+        versions: &Path,
+        bin: &Path,
+        previous: Option<&LauncherSnapshot>,
+        paths: &[&Path],
+        definitions: &[String],
+    ) -> Self {
+        let mut protect = Self::default();
+        let current = snapshot_launchers(bin).ok();
+        for snapshot in current.iter().chain(previous) {
+            for (_, state) in &snapshot.entries {
+                protect.versions.extend(version_named_by(state, versions));
+            }
+        }
+        for path in paths {
+            protect
+                .versions
+                .extend(versions_named_in(&path.to_string_lossy(), versions));
+            if let Ok(real) = fs::canonicalize(path) {
+                protect
+                    .versions
+                    .extend(versions_named_in(&real.to_string_lossy(), versions));
+            }
+        }
+        for text in definitions {
+            protect.versions.extend(versions_named_in(text, versions));
+        }
+        protect
+    }
+}
+
+/// Removes stale staging (`.update.*`) and kept (`.kept-*`) folders older than [STAGING_STALE], and
+/// every published version beyond the `keep_newest` most recent that `protected` does not name.
+/// Answers what it removed; a folder that cannot be removed (a running binary on Windows) is left.
+pub fn collect_garbage(
+    versions: &Path,
+    protected: &Protected,
+    keep_newest: usize,
+    now: std::time::SystemTime,
+) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(versions) else {
+        return Vec::new();
+    };
+    let age = |meta: &fs::Metadata| {
+        meta.modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .unwrap_or_default()
+    };
+    let mut removed = Vec::new();
+    let mut published: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        if name.starts_with(".update.") || name.starts_with(KEPT_PREFIX) {
+            if age(&meta) > STAGING_STALE && fs::remove_dir_all(&path).is_ok() {
+                removed.push(path);
+            }
+            continue;
+        }
+        if name.starts_with('.') || !valid_version(&name) {
+            continue;
+        }
+        published.push((meta.modified().unwrap_or(now), name, path));
+    }
+    published.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, name, path) in published.into_iter().skip(keep_newest) {
+        if protected.versions.contains(&name) {
+            continue;
+        }
+        if fs::remove_dir_all(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+    removed
+}
+
+/// The folder where `update --stage-only` keeps release `version`'s archive and signed checksums.
+#[must_use]
+pub fn kept_dir(prefix: &Path, version: &str) -> PathBuf {
+    prefix
+        .join("versions")
+        .join(format!("{KEPT_PREFIX}{version}"))
+}
+
+/// Moves a downloaded, verified release's files into [kept_dir] under the names `update --archive`
+/// verifies offline (`SHA256SUMS`, `SHA256SUMS.sig` and the ML-DSA-65 signature beside the archive).
+pub fn keep_release(
+    prefix: &Path,
+    version: &str,
+    archive: &Path,
+    sums: &Path,
+    sig: &Path,
+    mldsa_sig: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let dir = kept_dir(prefix, version);
+    match fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            return Err(format!("cannot clear {}: {e}", dir.display()));
+        }
+        _ => {}
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let name = archive.file_name().ok_or("archive has no name")?;
+    let kept = dir.join(name);
+    let mut moves = vec![
+        (archive, kept.clone()),
+        (sums, dir.join("SHA256SUMS")),
+        (sig, dir.join("SHA256SUMS.sig")),
+    ];
+    if let Some(mldsa) = mldsa_sig {
+        moves.push((mldsa, dir.join(pq::SIGNATURE_FILE)));
+    }
+    for (from, to) in moves {
+        if let Err(e) = fs::rename(from, &to) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(format!("cannot keep {}: {e}", from.display()));
+        }
+    }
+    Ok(kept)
+}
+
+/// The archive [keep_release] kept for `version`, when it is there.
+#[must_use]
+pub fn kept_release(prefix: &Path, version: &str) -> Option<PathBuf> {
+    let dir = kept_dir(prefix, version);
+    fs::read_dir(&dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("goat2-host-"))
+        })
+        .filter(|_| dir.join("SHA256SUMS").is_file() && dir.join("SHA256SUMS.sig").is_file())
+}
+
+#[cfg(test)]
+#[path = "activation_tests.rs"]
+mod tests;

@@ -162,8 +162,8 @@ pub fn with_exec_start(unit: &str, program: &Path) -> Option<String> {
 }
 
 /// The executable the definition should start: the one it names when that is the bundled file already (an updated
-/// link keeps working across updates), else `~/.local/bin/<name>` when that links to the bundled file, else the
-/// bundled file itself.
+/// link keeps working across updates), else `~/.local/bin/<name>` when that links to the bundled file or to a file
+/// of the same bytes, else the bundled file itself.
 pub fn service_target(current: &Path, bundled: &Path, home: &Path) -> PathBuf {
     let same = |p: &Path| match (std::fs::canonicalize(p), std::fs::canonicalize(bundled)) {
         (Ok(a), Ok(b)) => a == b,
@@ -174,11 +174,23 @@ pub fn service_target(current: &Path, bundled: &Path, home: &Path) -> PathBuf {
     }
     if let Some(name) = bundled.file_name() {
         let link = home.join(".local").join("bin").join(name);
-        if same(&link) {
+        // A macOS host runs from its stable install copy, a file of its own with the bytes of the
+        // version the link names (#4766): the link counts when it reaches a file of the same bytes.
+        if same(&link) || same_bytes(&link, bundled) {
             return link;
         }
     }
     bundled.to_path_buf()
+}
+
+/// Whether `a` and `b` (links followed) are regular files with the same bytes.
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) if x.is_file() && y.is_file() && x.len() == y.len() => {
+            matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+        }
+        _ => false,
+    }
 }
 
 /// Runs one service manager command and answers its stdout (tests answer for it).

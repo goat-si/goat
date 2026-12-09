@@ -124,6 +124,8 @@ export abstract class FakeHostState {
   protected fleetRows: ReadonlyArray<{ name: string; loadPerCore: number; memoryShare: number }> | null = null;
   /** Screen tests and e2e (composer machine picker): serve this exact fleet snapshot from now on. */
   protected fleetOverride: FleetSnapshot | null = null;
+  /** Demo preset phone-scan (#4675): a phone that scans each new pairing QR shortly after it is shown. */
+  protected phoneAutoScan: { readonly name: string; readonly platform: string; readonly code: string } | null = null;
   /** E2E (usage fleet): each machine's own provider list by node id, as goat2-host relays a remote machine's
    * subscribe_providers; `local` replaces this host's own list. Serves host_status.remoteSettings so the client opens
    * per-machine provider feeds. Off until serveFleetProviders(). */

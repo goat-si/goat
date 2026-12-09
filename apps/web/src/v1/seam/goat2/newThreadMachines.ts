@@ -6,7 +6,8 @@
 // (online/offline, busy, health) and recent picks; those follow the phone's shared Fleet Switcher Sheet
 // (apps/mobile/src/features/fleet/fleetModel.ts: search on name and id, Recent capped at 5, a list sorted by reachability).
 // Status comes from the host's fleet feed only (FleetMachine: state, the host's work counters, its HostSample).
-import type { FleetMachine, FleetSnapshot, MachineRef, MachineState, Project as WireProject } from "@goat2/contracts-rs";
+import type { FleetMachine, FleetSnapshot, MachineRef, Project as WireProject } from "@goat2/contracts-rs";
+import { fleetMachineState, type FleetMachineState } from "../../../fleet/machineState.ts";
 
 /** The phone's Recent cap (fleetModel.ts MAX_RECENT_MACHINES). */
 export const MAX_RECENT_NEW_THREAD_MACHINES = 5;
@@ -22,7 +23,8 @@ export interface NewThreadMachineRow {
   /** null for this machine (start_thread without a machine). */
   readonly machine: MachineRef | null;
   readonly name: string;
-  readonly state: MachineState;
+  /** "switched_off" when its connection switch is Off here (#4778): no link, so it cannot take a thread. */
+  readonly state: FleetMachineState;
   /** The fleet feed is down: every other machine is last known. */
   readonly reconnecting: boolean;
   /** The host keeps only a last-known record of it. */
@@ -46,7 +48,7 @@ function healthOf(machine: FleetMachine | null): NewThreadMachineHealth {
 function rowOf(key: string, machine: FleetMachine | null, ref: MachineRef | null, name: string, live: boolean): NewThreadMachineRow {
   const local = ref === null;
   const lastKnown = !local && machine?.cached === true;
-  const state: MachineState = machine?.status.state ?? "online";
+  const state: FleetMachineState = machine === null ? "online" : fleetMachineState(machine.status);
   return {
     key,
     machine: ref,

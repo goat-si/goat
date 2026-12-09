@@ -17,6 +17,11 @@
 //! - Excluded apps (GOAT itself, GOAT's Computer Use helper / CUAService, credential stores,
 //!   System Settings) are strictly filtered out via [super::approvals::is_excluded] and
 //!   [is_excluded_desktop_app].
+//! - Windows (`start_menu`, `win_windows`) lists Start Menu shortcuts to an `.exe` and the
+//!   processes behind visible top-level windows, with titles and the foreground app; Linux
+//!   (`xdg`) lists XDG desktop entries and marks the ones this user's processes run. Their IDs
+//!   are the ones goat-cu's driver launches on that OS (`.exe` path, desktop file id). Neither
+//!   OS has a permission prompt this could raise.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -36,6 +41,14 @@ use goat2_contracts::{
 use super::approvals::is_excluded;
 use super::manifest::app_key;
 
+#[cfg(any(windows, test))]
+mod start_menu;
+#[cfg(any(windows, test))]
+mod win_windows;
+// XDG paths are POSIX paths: the module and its tests build only where those hold.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod xdg;
+
 /// Cache TTL for Spotlight + `/Applications` installed-app scans.
 pub const INSTALLED_APPS_CACHE_TTL: Duration = Duration::from_secs(30);
 /// Maximum bytes read from any single `Info.plist` file during fallback filesystem scans.
@@ -48,7 +61,11 @@ const MAX_MDLS_BATCH: usize = 300;
 
 /// True on platforms where this host serves `list_desktop_apps` (`host_status.desktopApps`).
 pub fn serves() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    ))
 }
 
 /// Current host platform enum for [DesktopAppsListing::platform].
@@ -74,7 +91,10 @@ pub struct DesktopAppsSnapshot {
     pub running: Vec<RunningAppInfo>,
     pub installed: Vec<InstalledAppInfo>,
     pub windows_by_pid: HashMap<u32, Vec<DesktopAppWindow>>,
+    /// Whether window titles may be listed: macOS answers `CGPreflightScreenCaptureAccess`;
+    /// Windows reads titles without any grant (true); Linux reads none (false).
     pub screen_recording_granted: bool,
+    /// macOS `AXIsProcessTrusted`; unused on Windows and Linux, which have no such grant.
     pub accessibility_granted: bool,
 }
 
@@ -127,16 +147,15 @@ pub fn resolve_unavailable_reason(
     if computer_use_disabled_by_setting {
         return Some(DesktopAppsUnavailableReason::ComputerUseDisabled);
     }
-    if *platform != ComputerUsePlatform::Macos {
-        // Live zero-prompt desktop app enumeration is currently implemented only on macOS
-        // (`serves() == cfg!(target_os = "macos")`, `collect_live_snapshot` returns empty on
-        // Windows/Linux). Never silently return `None` with an empty app picker on unsupported OSes.
-        return Some(DesktopAppsUnavailableReason::UnsupportedPlatform);
-    }
     if !has_app_engine {
         return Some(DesktopAppsUnavailableReason::HelperUnavailable);
     }
-    if !screen_recording_granted || !accessibility_granted {
+    // Only macOS has grants (Screen Recording, Accessibility) the listing reads without a
+    // prompt. Windows and Linux session readiness (secure desktop, display, D-Bus) is answered
+    // by computer use status, where it has its own next step.
+    if *platform == ComputerUsePlatform::Macos
+        && (!screen_recording_granted || !accessibility_granted)
+    {
         return Some(DesktopAppsUnavailableReason::PermissionsNeeded);
     }
     None
@@ -1244,10 +1263,135 @@ fn collect_live_snapshot(home_dir: Option<&Path>) -> DesktopAppsSnapshot {
     {
         macos::collect_snapshot(home_dir)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_live::collect_snapshot(home_dir)
+    }
+    #[cfg(windows)]
+    {
+        let _ = home_dir;
+        windows_live::collect_snapshot()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = home_dir;
         DesktopAppsSnapshot::default()
+    }
+}
+
+/// Linux: XDG desktop entries (cached like the macOS scan) and this user's `/proc` entries.
+#[cfg(target_os = "linux")]
+mod linux_live {
+    use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    struct Cache {
+        fetched_at: Instant,
+        dirs: Vec<PathBuf>,
+        locale: Option<String>,
+        current_desktop: Option<String>,
+        apps: Vec<xdg::XdgApp>,
+    }
+
+    fn cache() -> &'static Mutex<Option<Cache>> {
+        static CACHE: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(None))
+    }
+
+    fn installed(env: &xdg::XdgEnv) -> Vec<xdg::XdgApp> {
+        let dirs = xdg::application_dirs(env);
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = guard.as_ref()
+            && c.fetched_at.elapsed() < INSTALLED_APPS_CACHE_TTL
+            && c.dirs == dirs
+            && c.locale == env.locale
+            && c.current_desktop == env.current_desktop
+        {
+            return c.apps.clone();
+        }
+        let apps = xdg::scan_applications(&dirs, env);
+        *guard = Some(Cache {
+            fetched_at: Instant::now(),
+            dirs,
+            locale: env.locale.clone(),
+            current_desktop: env.current_desktop.clone(),
+            apps: apps.clone(),
+        });
+        apps
+    }
+
+    pub fn collect_snapshot(home_dir: Option<&Path>) -> DesktopAppsSnapshot {
+        let env = xdg::XdgEnv::from_process(home_dir);
+        let apps = installed(&env);
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let running = xdg::running_apps(Path::new("/proc"), uid, &apps);
+        DesktopAppsSnapshot {
+            running,
+            installed: apps.into_iter().map(|a| a.info).collect(),
+            windows_by_pid: HashMap::new(),
+            screen_recording_granted: false,
+            accessibility_granted: false,
+        }
+    }
+}
+
+/// Windows: Start Menu shortcuts (cached like the macOS scan) and visible top-level windows.
+#[cfg(windows)]
+mod windows_live {
+    use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    struct Cache {
+        fetched_at: Instant,
+        roots: Vec<PathBuf>,
+        apps: Vec<InstalledAppInfo>,
+    }
+
+    fn cache() -> &'static Mutex<Option<Cache>> {
+        static CACHE: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(None))
+    }
+
+    fn installed() -> Vec<InstalledAppInfo> {
+        let var = |k: &str| {
+            std::env::var_os(k)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let roots =
+            start_menu::start_menu_roots(var("ProgramData").as_deref(), var("APPDATA").as_deref());
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = guard.as_ref()
+            && c.fetched_at.elapsed() < INSTALLED_APPS_CACHE_TTL
+            && c.roots == roots
+        {
+            return c.apps.clone();
+        }
+        let apps = start_menu::scan_start_menu(&roots, &|name| std::env::var(name).ok());
+        *guard = Some(Cache {
+            fetched_at: Instant::now(),
+            roots,
+            apps: apps.clone(),
+        });
+        apps
+    }
+
+    pub fn collect_snapshot() -> DesktopAppsSnapshot {
+        let installed = installed();
+        let windows = win_windows::visible_windows();
+        let (running, windows_by_pid) = win_windows::group_windows(
+            &windows,
+            &win_windows::image_path,
+            win_windows::foreground_pid(),
+        );
+        DesktopAppsSnapshot {
+            running,
+            installed,
+            windows_by_pid,
+            screen_recording_granted: true,
+            accessibility_granted: true,
+        }
     }
 }
 
@@ -1827,19 +1971,29 @@ mod tests {
         );
         assert_eq!(
             resolve_unavailable_reason(&ComputerUsePlatform::Linux, false, false, false, false),
-            Some(DesktopAppsUnavailableReason::UnsupportedPlatform)
+            Some(DesktopAppsUnavailableReason::HelperUnavailable)
         );
+        // Windows and Linux have no grant the listing could read without prompting: with the
+        // engine present the listing is available whatever the macOS-only grant flags say.
         assert_eq!(
             resolve_unavailable_reason(&ComputerUsePlatform::Linux, false, true, true, true),
-            Some(DesktopAppsUnavailableReason::UnsupportedPlatform)
+            None
+        );
+        assert_eq!(
+            resolve_unavailable_reason(&ComputerUsePlatform::Linux, false, true, false, false),
+            None
         );
         assert_eq!(
             resolve_unavailable_reason(&ComputerUsePlatform::Windows, false, false, false, false),
-            Some(DesktopAppsUnavailableReason::UnsupportedPlatform)
+            Some(DesktopAppsUnavailableReason::HelperUnavailable)
         );
         assert_eq!(
             resolve_unavailable_reason(&ComputerUsePlatform::Windows, false, true, true, true),
-            Some(DesktopAppsUnavailableReason::UnsupportedPlatform)
+            None
+        );
+        assert_eq!(
+            resolve_unavailable_reason(&ComputerUsePlatform::Windows, false, true, false, false),
+            None
         );
         assert_eq!(
             resolve_unavailable_reason(&ComputerUsePlatform::Windows, true, true, true, true),
@@ -1868,6 +2022,49 @@ mod tests {
         fn snapshot(&self, _home_dir: Option<&Path>) -> DesktopAppsSnapshot {
             self.0.clone()
         }
+    }
+
+    /// Reads this machine's live desktop (run on purpose on a Windows or Linux desktop:
+    /// `cargo test -p goat2-host-cua --lib live_desktop_apps -- --ignored --nocapture`).
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    #[ignore = "reads the live desktop"]
+    fn live_desktop_apps_listing_on_windows_and_linux() {
+        assert!(serves());
+        let ctx = ListDesktopAppsContext {
+            thread_id: None,
+            always_allowed_apps: &[],
+            computer_use_enabled: true,
+            computer_use_disabled_by_setting: false,
+            has_app_engine: true,
+            home_dir: None,
+        };
+        let started = Instant::now();
+        let listing = list_desktop_apps(&ctx, None);
+        let elapsed = started.elapsed();
+        assert_eq!(listing.unavailable_reason, None);
+        let running = listing.apps.iter().filter(|a| a.running).count();
+        let windows: usize = listing.apps.iter().map(|a| a.windows.len()).sum();
+        println!(
+            "platform={:?} apps={} running={} windows={} titles={} elapsed={elapsed:?}",
+            listing.platform,
+            listing.apps.len(),
+            running,
+            windows,
+            listing.window_titles_available
+        );
+        for app in listing.apps.iter().take(8) {
+            println!(
+                "  {} | id={} running={} frontmost={} installed={} windows={}",
+                app.name,
+                app.id,
+                app.running,
+                app.frontmost,
+                app.installed,
+                app.windows.len()
+            );
+        }
+        assert!(!listing.apps.is_empty(), "no apps found on this desktop");
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub(crate) struct MeshState {
     /// Remote machines' card links (R-D); unset = this host holds no remote cards.
     remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
     /// This host's Pen service goat2 (R-D S14): stopped on shutdown.
-    pen_service: OnceLock<tokio::task::JoinHandle<()>>,
+    pen_service: OnceLock<PenServiceTask>,
     /// This host's embedded Raft control plane (`goat2-control`): stopped on shutdown.
     control_plane: OnceLock<Arc<crate::control_plane::ControlPlaneHandle>>,
     /// The test-only overflow trigger (set only under the mesh test switch).
@@ -116,7 +116,7 @@ impl MeshState {
     }
 
     /// This host's Pen service task.
-    pub(super) fn pen_service(&self) -> &OnceLock<tokio::task::JoinHandle<()>> {
+    pub(super) fn pen_service(&self) -> &OnceLock<PenServiceTask> {
         &self.pen_service
     }
 
@@ -225,5 +225,36 @@ impl MeshState {
     /// The LAN switch the Pen service applies.
     pub(super) fn lan(&self) -> &Arc<goat2_host_kit::lan_switch::LanSwitch> {
         &self.lan
+    }
+}
+
+/// This host's Pen service task (goat2-host's `pen_service::spawn_managed`) and the signal that asks
+/// it to end on its own: it then stops its managed `goat2-pen` (SIGTERM, the supervisor's grace,
+/// reaped) before it returns (#4766: aborting it dropped the supervisor and returned at once, so the
+/// process exited before `goat2-pen` had its grace).
+pub struct PenServiceTask {
+    task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    stop: tokio::sync::watch::Sender<bool>,
+}
+
+impl PenServiceTask {
+    pub fn new(task: tokio::task::JoinHandle<()>, stop: tokio::sync::watch::Sender<bool>) -> Self {
+        Self {
+            task: std::sync::Mutex::new(Some(task)),
+            stop,
+        }
+    }
+
+    /// Asks the task to end and waits for it up to `budget`, then aborts it.
+    pub(super) async fn stop(&self, budget: std::time::Duration) {
+        let _ = self.stop.send(true);
+        let task = self.task.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(mut task) = task
+            && tokio::time::timeout(budget, &mut task).await.is_err()
+        {
+            tracing::warn!("the Pen service did not stop in time; aborting it");
+            task.abort();
+            let _ = task.await;
+        }
     }
 }

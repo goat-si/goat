@@ -53,3 +53,13 @@ export function useRemoteThreadCommands(): boolean {
   );
 }
 
+/** host status remoteThreadCommands as the host said it: null until a host status arrives (remoteActionDetail's wording). */
+export function useRemoteThreadCommandsFlag(): boolean | null {
+  const client = useClient();
+  return useSyncExternalStore(
+    (onChange) => client.watchHostStatus(() => onChange()),
+    () => client.remoteThreadCommands(),
+    () => null,
+  );
+}
+
