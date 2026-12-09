@@ -261,8 +261,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     else forgetInferredThreadKey(resolved.key);
     open(resolved.key);
   };
-  // A store key a surface already resolved (a space's own thread, spaceThreadKey): opened as it is. A local space's raw
-  // id seen from a remote thread stays on this machine, where openFromThread would place it on the remote one.
+  // A store key a surface already resolved (a space's thread, the breadcrumb's launcher, an agents lineage row, a
+  // banner's child): opened as it is. A local thread's key (its raw id) seen from a remote thread stays on this machine,
+  // where openFromThread would place it on the remote one.
   const openThreadKey = (key: string) => {
     forgetInferredThreadKey(key);
     open(key);
@@ -672,7 +673,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             project={threadProjectLabel(selected, hostProjects.projects)}
             title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : webT("agents.fallbackName", undefined, modeLocale)) : selected.title}
             parent={breadcrumbParent}
-            onOpenThread={openFromThread}
+            onOpenThread={openThreadKey}
           />
         );
       })() : null}
@@ -699,8 +700,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           : selected === null || selectedKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} stamp={stamp}
-              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={threadCards} onOpenThread={openFromThread} />}>
-            <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} />}>
+            <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onOpenThreadKey={openThreadKey} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => {
               // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
               if (prompt === "") { sideChats.showSideChat(); return true; }
