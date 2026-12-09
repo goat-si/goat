@@ -10,6 +10,7 @@
 // one that was already in the banner (a queued message promoted to steer, a steer kept from an earlier run), stays in
 // the banner until its input.steering line moves it.
 import { useEffect, useReducer, useRef } from "react";
+import { useRenderPhase } from "../lib/renderPhase.ts";
 import type { QueuedInput } from "@goat2/contracts-rs";
 import type { SteeringInput } from "./deriveThread.ts";
 
@@ -97,7 +98,8 @@ export function useSteerHandoff(params: {
 }): SteerHandoff {
   const seen = useRef<Seen>(newSteerHandoffSeen());
   const [, rerender] = useReducer((n: number) => n + 1, 0);
-  const split = splitSteerHandoff(seen.current, params.threadKey, params.queued, params.steering, params.caughtUp, Date.now());
+  // The seen-steer bookkeeping and the clock are read and updated on every render, as before this hook compiled.
+  const split = useRenderPhase(() => splitSteerHandoff(seen.current, params.threadKey, params.queued, params.steering, params.caughtUp, Date.now()));
   const { nextExpiry } = split;
   useEffect(() => {
     if (nextExpiry === null) return;

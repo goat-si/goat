@@ -5,6 +5,7 @@
 // Uses ONLY semantic theme tokens (`--goat2-popover`, `--goat2-ink`, `--goat2-muted`, `--goat2-border`, etc.)
 // so it adapts cleanly to Light, Dark, and High Contrast themes.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { createPortal } from "react-dom";
 import type { Goat2RailDestinationId } from "./railPrefs.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
@@ -94,7 +95,13 @@ export function RailMorePopover({
   const [query, setQuery] = useState("");
   const t = useWebT();
   const ref = useRef<HTMLDivElement>(null);
-  const [geometry, setGeometry] = useState<PopoverGeometry>(() => computePopoverGeometry(anchorRef?.current ?? null));
+  // Measured once, on the first render (the useState initializer's timing), and kept in a ref.
+  const initialGeometryRef = useRef<PopoverGeometry | null>(null);
+  const initialGeometry = useRenderPhase(() => {
+    if (initialGeometryRef.current === null) initialGeometryRef.current = computePopoverGeometry(anchorRef?.current ?? null);
+    return initialGeometryRef.current;
+  });
+  const [geometry, setGeometry] = useState<PopoverGeometry>(initialGeometry);
 
   useLayoutEffect(() => {
     const update = () => setGeometry(computePopoverGeometry(anchorRef?.current ?? null));

@@ -1,12 +1,15 @@
 // GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
+import { useSidebarRowActions } from "./useSidebarRowActions.ts";
 export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
 import { DndContext, closestCenter, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -47,13 +50,11 @@ import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResul
 import { resolveSidebarRowVariant, useSidebarRowLayout } from "./sidebarRowLayout.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
-import { toastManager } from "../../../components/ui/toast.tsx";
 import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog.tsx";
 import { TooltipProvider } from "../../../components/ui/tooltip.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
-import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { useRemoteThreadCommandsFlag } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
@@ -158,10 +159,13 @@ function projectOf(card: Goat2SidebarCard): EnvironmentProject {
 }
 
 let sidebarCommits = 0;
+// A module counter bumped in a module function: React Compiler cannot compile an update of a global.
+const nextSidebarCommit = () => ++sidebarCommits;
 const noop = () => {};
 const returnFalse = () => false;
 const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
 const NO_PROJECTS: ReadonlyArray<WireProject> = [];
+
 
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
   return <ThreadSidebarListShown {...useListProps(props)} />;
@@ -180,7 +184,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // thread it lists, as a row or inside a fold's or the settled shelf's count (its shells; side chats live in their main
   // thread), so the gate can time cards on screen (host/perfHook.ts; nothing runs without the measuring page's hook).
   useLayoutEffect(() => {
-    goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: ++sidebarCommits });
+    goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: nextSidebarCommit() });
   }, [cards]);
   const routeOwnerId = openedChild?.ownerId ?? activeThreadId;
   const activeCard = routeOwnerId ? cards[routeOwnerId] : undefined;
@@ -225,13 +229,14 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   };
   // History, links and the inbox can open a thread the scope hides: a route change widens the scope so the open
   // thread is listed (v1 Sidebar.tsx:936-955 resolveSidebarRouteReveal), and the widening is written back.
-  const { widensScope } = resolveSidebarRouteReveal({
+  // The route reveal is module state written outside React: resolved on every render.
+  const { widensScope } = useRenderPhase(() => resolveSidebarRouteReveal({
     reveal: threadSidebarRouteReveal,
     routeKey: activeKey,
     isSearching,
     scopedProjectKeys: chosenKeys,
     findThread: (key) => shellByKey.get(key),
-  });
+  }));
   const scopedKeys = widensScope ? null : chosenKeys;
   // FLEET-WIRE-1/3 (#4495, #4502): the status view's host counts and other machines' live head rows, over the whole list
   // only: a project scope narrows the rows, the host counts its whole machine and a live head carries no project.
@@ -257,20 +262,25 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const [releaseVersion, setReleaseVersion] = useState(0);
   const partitionCacheRef = useRef<SidebarPartitionResult | null>(null);
 
-  const partition = deriveSidebarPartition({
-    previous: partitionCacheRef.current,
-    shellsData,
-    scopedKeys,
-    projectScopeKey,
-    sidebarThreadSortOrder,
-    releaseVersion,
-    holds,
-    releasedKeys,
-    releasingKeys,
-    keyOf,
-    ownRank,
+  // The partition reuses the previous one and the hold refs, and reads the clock: derived on every render, as before
+  // this component compiled.
+  const partition = useRenderPhase(() => {
+    const next = deriveSidebarPartition({
+      previous: partitionCacheRef.current,
+      shellsData,
+      scopedKeys,
+      projectScopeKey,
+      sidebarThreadSortOrder,
+      releaseVersion,
+      holds,
+      releasedKeys,
+      releasingKeys,
+      keyOf,
+      ownRank,
+    });
+    partitionCacheRef.current = next;
+    return next;
   });
-  partitionCacheRef.current = partition;
 
   const {
     now,
@@ -389,13 +399,15 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   useEffect(() => {
     if (pinDropLanded) setPinDrop(null);
   }, [pinDropLanded]);
+  // One motion instance for the list's lifetime (declared before finishPinDrag, which releases it).
+  const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // v1 Sidebar.tsx:1479-1492 (pointerSensorOptions without the context drag) and 1428-1431 (modifiers).
   const finishPinDrag = useCallback((started: boolean) => {
     if (started) motion.current?.release();
   }, []);
   // One options object (finishPinDrag never changes): useSensor memoizes on it, and new sensors give DndContext new
   // activators, which re-rendered every row.
-  const pointerSensorOptions = useRef({ distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }).current;
+  const [pointerSensorOptions] = useState(() => ({ distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }));
   const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
   // The same keys keep the same array and collision function (PERF-P0-05): dnd-kit's SortableContext and DndContext
   // hand every row a new context value when either changes, which re-rendered every row on each card frame.
@@ -481,8 +493,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       else if (picked === "archive") props.onArchive(childOpenKey);
     });
   };
-  const delegatedHandlersRef = useRef({ stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu });
-  delegatedHandlersRef.current = { stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu };
+  const delegatedHandlersRef = useLatestRef({ stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu });
   const [delegatedHandlers] = useState(() => ({
     stop: (ref: ScopedThreadRef) => delegatedHandlersRef.current.stop(ref),
     contextMenu: (ref: ScopedThreadRef, position: { x: number; y: number }) =>
@@ -511,67 +522,20 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     });
   };
 
-  const cardByKeyRef = useRef(cardByKey);
-  cardByKeyRef.current = cardByKey;
-  const remoteCommandsRef = useRef<boolean | null>(null);
-  remoteCommandsRef.current = useRemoteThreadCommandsFlag();
-  const openMenuRef = useRef(openMenu);
-  openMenuRef.current = openMenu;
+  // Committed values for the stable row callbacks (handlers read them, never render).
+  const cardByKeyRef = useLatestRef(cardByKey);
+  const remoteCommandsRef = useLatestRef<boolean | null>(useRemoteThreadCommandsFlag());
+  const openMenuRef = useLatestRef(openMenu);
+  const { onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin } = props;
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
   // instances keep referential equality across unrelated row updates instead of re-rendering every row per card frame.
   const handleOpenThreadRef = useCallback((ref: ScopedThreadRef) => {
-    props.onOpenThread(threadKey(threadIdOf(ref), ref.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: ref.environmentId }));
-  }, [props.onOpenThread]);
-  const handleThreadClick = useCallback((_event: unknown, ref: ScopedThreadRef) => {
-    const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    const fallbackMachine = ref.environmentId === GOAT2_ENVIRONMENT_ID ? undefined : { nodeId: ref.environmentId };
-    props.onOpenThread(threadKey(threadIdOf(ref), card?.machine ?? fallbackMachine));
-  }, [props.onOpenThread]);
-  const handleStartRename = useCallback((ref: ScopedThreadRef, title: string) => {
-    const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine, remoteCommandsRef.current) }); return; }
-    setRenaming({ key: scopedThreadKey(ref), title });
-  }, []);
+    onOpenThread(threadKey(threadIdOf(ref), ref.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: ref.environmentId }));
+  }, [onOpenThread]);
+  const { handleThreadClick, handleStartRename, handleCommitRename, handleRowContextMenu, handleSettle, handleUnsettle, handleSnooze, handleUnsnooze, handleUnpin } =
+    useSidebarRowActions({ onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin }, { cardByKeyRef, remoteCommandsRef, openMenuRef, setRenaming });
   const handleRenameTitleChange = useCallback((title: string) => setRenaming((r) => (r ? { ...r, title } : r)), []);
-  // A remote row renames on its machine when this host forwards rename_thread (remoteThreadCommands), by its
-  // machine-scoped key so a local thread with the same id is never renamed instead.
-  const handleCommitRename = useCallback((ref: ScopedThreadRef, title: string) => {
-    setRenaming(null);
-    const next = title.trim();
-    const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine, remoteCommandsRef.current) }); return; }
-    if (next && next !== card?.title) props.onRename(threadKey(threadIdOf(ref), card?.machine), next);
-  }, [props.onRename]);
   const handleCancelRename = useCallback(() => setRenaming(null), []);
-  const handleRowContextMenu = useCallback((ref: ScopedThreadRef, position: { x: number; y: number }) => {
-    openMenuRef.current(scopedThreadKey(ref), position);
-  }, []);
-  // Row shortcuts act on the bare thread id, which this host resolves to ITS thread (a local one with the same id wins):
-  // a remote row says why instead, like rename above (the host forwards none of these; REMOTE_THREAD_OPS).
-  // A host with remoteThreadCommands forwards these to the row's machine (HostClient adds it): only an older host refuses.
-  const refusedRemote = (ref: ScopedThreadRef, action: string) => {
-    const machine = remoteCommandsRef.current === true ? undefined : cardByKeyRef.current.get(scopedThreadKey(ref))?.machine;
-    if (machine) toastManager.add({ type: "error", title: remoteActionDetail(action, machine, remoteCommandsRef.current) });
-    return Boolean(machine);
-  };
-  // The row's machine-scoped key: HostClient sends it to the row's own machine (a bare id would let a local thread with
-  // the same id win).
-  const rowThreadKey = (ref: ScopedThreadRef) => threadKey(threadIdOf(ref), cardByKeyRef.current.get(scopedThreadKey(ref))?.machine);
-  const handleSettle = useCallback((ref: ScopedThreadRef) => {
-    if (!refusedRemote(ref, "Settle thread")) props.onSettle(rowThreadKey(ref));
-  }, [props.onSettle]);
-  const handleUnsettle = useCallback((ref: ScopedThreadRef) => {
-    if (!refusedRemote(ref, "Unsettle thread")) props.onUnsettle(rowThreadKey(ref));
-  }, [props.onUnsettle]);
-  const handleSnooze = useCallback((ref: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => {
-    if (!refusedRemote(ref, "Snooze thread")) props.onSnooze(rowThreadKey(ref), preset.snoozedUntil);
-  }, [props.onSnooze]);
-  const handleUnsnooze = useCallback((ref: ScopedThreadRef) => {
-    if (!refusedRemote(ref, "Unsnooze thread")) props.onUnsnooze(rowThreadKey(ref));
-  }, [props.onUnsnooze]);
-  const handleUnpin = useCallback((ref: ScopedThreadRef) => {
-    if (!refusedRemote(ref, "Unpin thread")) props.onUnpin(rowThreadKey(ref));
-  }, [props.onUnpin]);
   const providerEntries = providerEntriesOf(props.providers);
 
   const { toggleGroup, showAllGroup, launchGroupOf } = useClosedLaunchGroups(groups, (childKey) => (fold.stateByKey.get(childKey) ?? "finished") + "/" + (dotStateByKey.get(childKey) ?? "finished"));
@@ -654,7 +618,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
 
   const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...activeRows, ...shelf.rendered, ...visibleSnoozed];
   const itemsKey = renderedRoots.map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
-  const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
   const attachList = useCallback((node: HTMLUListElement | null) => {
     if (!node) return;

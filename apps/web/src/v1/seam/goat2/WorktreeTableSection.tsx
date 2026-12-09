@@ -14,6 +14,7 @@ import { AlertDialog, AlertDialogPopup, AlertDialogHeader, AlertDialogTitle, Ale
 import { useWorktreeInventory, type WorktreeRefusal } from "./worktreeInventory";
 import { restoreWorkspace } from "./workspaceRestore";
 import type { HostClient } from "../../../host/client";
+import { useRenderPhase } from "../../../lib/renderPhase.ts";
 
 const refusalKey = {
   busy: "settings.storage.worktrees.refusal.busy", main_checkout: "settings.storage.worktrees.refusal.mainCheckout",
@@ -21,6 +22,41 @@ const refusalKey = {
   in_use: "settings.storage.worktrees.refusal.inUse", not_a_worktree: "settings.storage.worktrees.refusal.notAWorktree",
   default_branch: "settings.storage.worktrees.refusal.defaultBranch",
 } as const satisfies Record<WorktreeRefusal, WebTranslationKey>;
+
+type InventoryActions = {
+  readonly remove: ReturnType<typeof useWorktreeInventory>["remove"];
+  readonly refresh: ReturnType<typeof useWorktreeInventory>["refresh"];
+  readonly client: HostClient;
+  readonly t: ReturnType<typeof useWebT>;
+  readonly setPending: (path: string | null) => void;
+  readonly setConfirmation: (confirmation: { row: WorktreeInventoryRow; force: boolean } | null) => void;
+  readonly setErrors: (update: (previous: Record<string, string>) => Record<string, string>) => void;
+  readonly setRemovalUnavailable: (value: boolean) => void;
+  readonly fail: (path: string, error: unknown) => void;
+};
+
+// React Compiler cannot compile a component holding try/finally, so both row actions run in module functions.
+async function removeInventoryRow(row: WorktreeInventoryRow, force: boolean, { remove, refresh, t, setPending, setConfirmation, setErrors, setRemovalUnavailable, fail }: InventoryActions) {
+  setConfirmation(null); setPending(row.path);
+  setErrors(previous => ({ ...previous, [row.path]: "" }));
+  try {
+    const result = await remove({ path: row.path }, force ? { force: true } : {});
+    if (result.ok) await refresh();
+    else if (result.error.reason === "not_available") setRemovalUnavailable(true);
+    else if (result.reason === "unsaved_work" && !force) setConfirmation({ row, force: true });
+    else setErrors(previous => ({ ...previous, [row.path]: result.reason === "other" ? result.error.message : t(refusalKey[result.reason]) }));
+  } catch (error) { fail(row.path, error); }
+  finally { setPending(null); }
+}
+
+async function restoreInventoryRow(row: WorktreeInventoryRow, threadId: string, { client, refresh, setPending, setErrors, fail }: InventoryActions) {
+  setPending(row.path); setErrors(previous => ({ ...previous, [row.path]: "" }));
+  try {
+    await restoreWorkspace({ status: id => client.getThreadWorkspaceStatus(id), restore: (id, mode) => client.restoreThreadWorkspace(id, mode) }, threadId, "restore");
+    await refresh();
+  } catch (error) { fail(row.path, error); }
+  finally { setPending(null); }
+}
 
 function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { client: HostClient; removalUnavailable: boolean; setRemovalUnavailable: (value: boolean) => void }) {
   const gt = useGT();
@@ -31,26 +67,11 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
   const [pending, setPending] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const fail = (path: string, error: unknown) => setErrors(previous => ({ ...previous, [path]: error instanceof Error ? error.message : String(error) }));
-  const removeRow = async (row: WorktreeInventoryRow, force: boolean) => {
-    setConfirmation(null); setPending(row.path);
-    setErrors(previous => ({ ...previous, [row.path]: "" }));
-    try {
-      const result = await remove({ path: row.path }, force ? { force: true } : {});
-      if (result.ok) await refresh();
-      else if (result.error.reason === "not_available") setRemovalUnavailable(true);
-      else if (result.reason === "unsaved_work" && !force) setConfirmation({ row, force: true });
-      else setErrors(previous => ({ ...previous, [row.path]: result.reason === "other" ? result.error.message : t(refusalKey[result.reason]) }));
-    } catch (error) { fail(row.path, error); }
-    finally { setPending(null); }
-  };
-  const restoreRow = async (row: WorktreeInventoryRow, threadId: string) => {
-    setPending(row.path); setErrors(previous => ({ ...previous, [row.path]: "" }));
-    try {
-      await restoreWorkspace({ status: id => client.getThreadWorkspaceStatus(id), restore: (id, mode) => client.restoreThreadWorkspace(id, mode) }, threadId, "restore");
-      await refresh();
-    } catch (error) { fail(row.path, error); }
-    finally { setPending(null); }
-  };
+  const actions: InventoryActions = { remove, refresh, client, t, setPending, setConfirmation, setErrors, setRemovalUnavailable, fail };
+  const removeRow = (row: WorktreeInventoryRow, force: boolean) => removeInventoryRow(row, force, actions);
+  const restoreRow = (row: WorktreeInventoryRow, threadId: string) => restoreInventoryRow(row, threadId, actions);
+  // Relative times read the clock on every render, as they did before this component compiled.
+  const nowMs = useRenderPhase(() => Date.now());
   if (state.status === "unavailable" || state.status === "loading") return null;
   const inventory = state.status === "ready" ? state.inventory : null;
   return <SettingsSection title={t("settings.storage.worktrees.title")} headerAction={<Button size="xs" variant="outline" onClick={() => void refresh()}>{gt("Refresh")}</Button>}>
@@ -66,14 +87,14 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
       </div>}>
         <div className="space-y-1 pb-2 text-xs text-muted-foreground">
           <p className="break-all">{row.path}</p>
-          <p>{row.threads.map(item => item.title).join(", ") || t("settings.storage.worktrees.noThreads")} · {row.sizeBytes === null ? "–" : formatBytes(row.sizeBytes)}{row.lastUsedAt !== null && <> · {storageRelativeTime(row.lastUsedAt, locale)}</>}</p>
+          <p>{row.threads.map(item => item.title).join(", ") || t("settings.storage.worktrees.noThreads")} · {row.sizeBytes === null ? "–" : formatBytes(row.sizeBytes)}{row.lastUsedAt !== null && <> · {storageRelativeTime(row.lastUsedAt, locale, nowMs)}</>}</p>
           <div className="flex flex-wrap gap-1">{badges.map(badge => <Badge key={badge} variant="secondary" size="sm">{badge}</Badge>)}</div>
           {row.cleanup?.planned && <p>{row.cleanup.reason}</p>}
         </div>
       </SettingsRow>;
     })}
     {removalUnavailable && <SettingsRow title={<span className="text-muted-foreground">{t("settings.storage.worktrees.removalUnavailable")}</span>} />}
-    {inventory && inventory.snapshots.length > 0 && <SettingsRow title={t("settings.storage.worktrees.snapshots")}><ul className="flex flex-col gap-0.5 pb-2 text-xs text-muted-foreground">{inventory.snapshots.map(snapshot => <li key={snapshot.snapshotRef} className="flex min-w-0 flex-wrap items-center gap-2"><span className="min-w-0 flex-1 truncate">{snapshot.branch ?? t("settings.storage.worktrees.detached")} · {inventory.worktrees.flatMap(row => row.threads).find(thread => thread.threadId === snapshot.threadId)?.title ?? snapshot.threadId}</span><span>{t("settings.storage.worktrees.snapshotTaken", { time: storageRelativeTime(snapshot.createdAt, locale) })}</span><span>{snapshot.restoredAt ? t("settings.storage.worktrees.snapshotRestored", { time: storageRelativeTime(snapshot.restoredAt, locale) }) : t("settings.storage.worktrees.notRestored")}</span></li>)}</ul></SettingsRow>}
+    {inventory && inventory.snapshots.length > 0 && <SettingsRow title={t("settings.storage.worktrees.snapshots")}><ul className="flex flex-col gap-0.5 pb-2 text-xs text-muted-foreground">{inventory.snapshots.map(snapshot => <li key={snapshot.snapshotRef} className="flex min-w-0 flex-wrap items-center gap-2"><span className="min-w-0 flex-1 truncate">{snapshot.branch ?? t("settings.storage.worktrees.detached")} · {inventory.worktrees.flatMap(row => row.threads).find(thread => thread.threadId === snapshot.threadId)?.title ?? snapshot.threadId}</span><span>{t("settings.storage.worktrees.snapshotTaken", { time: storageRelativeTime(snapshot.createdAt, locale, nowMs) })}</span><span>{snapshot.restoredAt ? t("settings.storage.worktrees.snapshotRestored", { time: storageRelativeTime(snapshot.restoredAt, locale, nowMs) }) : t("settings.storage.worktrees.notRestored")}</span></li>)}</ul></SettingsRow>}
     {inventory?.truncated && <SettingsRow title={<span className="text-muted-foreground">{t("settings.storage.worktrees.truncated")}</span>} />}
     <AlertDialog open={confirmation !== null} onOpenChange={open => { if (!open) setConfirmation(null); }}>
       <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{confirmation?.force ? t("settings.storage.worktrees.confirmForceTitle") : t("settings.storage.worktrees.confirmTitle")}</AlertDialogTitle><AlertDialogDescription>{confirmation?.force

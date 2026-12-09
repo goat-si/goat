@@ -34,7 +34,7 @@ export function usePaletteOpenIntent(ctx: PaletteOpenIntentInput) {
     browseNavigation,
     changeThemeItem,
     clearOpenIntent,
-    cloneLookupGeneration,
+    cloneLookupGeneration: cloneLookupGenerationRef,
     dispatchSearch,
     openAddProjectFlow,
     openIntent,
@@ -51,7 +51,7 @@ export function usePaletteOpenIntent(ctx: PaletteOpenIntentInput) {
   const applyOpenIntent = useEffectEvent((intent: CommandPaletteOpenIntent) => {
     clearOpenIntent();
     browseNavigation.invalidate();
-    cloneLookupGeneration.current += 1;
+    cloneLookupGenerationRef.current += 1;
     setIsRemoteProjectLookingUp(false);
     setAddProjectEnvironmentId(null);
     setAddProjectCloneFlow(null);

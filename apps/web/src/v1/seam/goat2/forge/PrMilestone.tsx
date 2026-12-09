@@ -1,4 +1,6 @@
 import { useLatestRef } from "../../../../lib/useLatest";
+import { raise } from "../../../../lib/raise.ts";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { newId } from "../../../../host/client.ts";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -24,6 +26,12 @@ function getEntry(port: ForgePort, key: string): Entry {
   }
   return entry;
 }
+// The entry's read token and detail marker change in module functions: React Compiler cannot compile a component
+// that mutates the entry it read during render.
+function nextRead(entry: Entry): number { return ++entry.read; }
+function bumpRead(entry: Entry) { entry.read++; }
+function markDetail(entry: Entry, detail: object) { entry.detailAtOverride = detail; }
+function clearDetailOverride(entry: Entry) { delete entry.detailAtOverride; }
 function update(entry: Entry, patch: Partial<State>) {
   entry.state = { ...entry.state, ...patch };
   for (const listener of entry.listeners) listener();
@@ -34,57 +42,60 @@ function permitted(value: Awaited<ReturnType<NonNullable<ForgePort["getPrCapabil
 
 export function PrMilestone({ port, scope, scopeKey, allowed, blocked, current, detail }: { port: ForgePort; scope: PrActionScope; scopeKey: string; allowed: boolean; blocked: boolean; current: Milestone | null | undefined; detail: object }) {
   const t = useWebT();
-  const entry = getEntry(port, scopeKey);
+  // The per-port entry cache evicts idle entries outside React: look it up on every render, as before this compiled.
+  const entry = useRenderPhase(() => getEntry(port, scopeKey));
   const state = useSyncExternalStore((listener) => { entry.listeners.add(listener); return () => { entry.listeners.delete(listener); }; }, () => entry.state, () => entry.state);
   const latestDetail = useLatestRef(detail);
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [debounced, setDebounced] = useState("");
   // ratchet-allow react-effect-hooks -- debounce searches before requesting bounded remote pages.
   useEffect(() => { const timer = window.setTimeout(() => setDebounced(query.trim()), 250); return () => window.clearTimeout(timer); }, [query]);
-  // ratchet-allow react-effect-hooks -- fetch candidates for the current query when the picker is open.
-  useEffect(() => { if (open && allowed && !entry.state.uncertain && !entry.state.pending) void read(debounced); }, [open, allowed, scopeKey, debounced]);
-  // ratchet-allow react-effect-hooks -- replace a write's temporary display once a newer detail arrives, but never while its outcome is unsettled.
-  useEffect(() => {
-    if (entry.state.current !== undefined && !entry.state.pending && !entry.state.uncertain && entry.detailAtOverride !== detail) {
-      delete entry.detailAtOverride;
-      entry.read++;
-      update(entry, { current: undefined, list: null, loading: false });
-      if (open && allowed) void read();
-    }
-  }, [detail, entry, state.pending, state.uncertain]);
   const errorText = (error: unknown) => error instanceof Error ? error.message : t("pullRequestPanel.operationFailed");
   const read = async (search = debounced) => {
     if (!port.getPrMilestoneCandidates) return;
-    const token = ++entry.read;
+    const token = nextRead(entry);
     update(entry, { loading: true, error: null });
     try {
       const list = await port.getPrMilestoneCandidates({ ...scope, input: search ? { query: search } : {} });
       if (token === entry.read) {
         const knownCurrent = list.candidates.find((item) => item.isCurrent);
-        if (knownCurrent) entry.detailAtOverride = latestDetail.current;
+        if (knownCurrent) markDetail(entry, latestDetail.current);
         update(entry, { list, loading: false, ...(knownCurrent ? { current: knownCurrent } : {}) });
       }
     } catch (error: unknown) {
       if (token === entry.read) update(entry, { loading: false, error: errorText(error) });
     }
   };
+  // Declared after read (React Compiler refuses a use before the declaration); they still run in this order, after
+  // the debounce effect.
+  // ratchet-allow react-effect-hooks -- fetch candidates for the current query when the picker is open.
+  useEffect(() => { if (open && allowed && !entry.state.uncertain && !entry.state.pending) void read(debounced); }, [open, allowed, scopeKey, debounced]);
+  // ratchet-allow react-effect-hooks -- replace a write's temporary display once a newer detail arrives, but never while its outcome is unsettled.
+  useEffect(() => {
+    if (entry.state.current !== undefined && !entry.state.pending && !entry.state.uncertain && entry.detailAtOverride !== detail) {
+      clearDetailOverride(entry);
+      bumpRead(entry);
+      update(entry, { current: undefined, list: null, loading: false });
+      if (open && allowed) void read();
+    }
+  }, [detail, entry, state.pending, state.uncertain]);
   const verify = async () => {
     if (!port.getPrCapabilities || !permitted(await port.getPrCapabilities(scope))) throw new Error(t("pullRequestPanel.milestoneUnavailable"));
   };
   const change = async (candidate: Milestone | null) => {
     if (entry.state.pending || entry.state.uncertain || blocked || !port.setPrMilestone) return;
-    entry.read++;
+    bumpRead(entry);
     update(entry, { pending: true, loading: false, error: null });
     let sent = false;
     try {
       await verify();
-      if (!port.supportsPrMethod?.("pull_request_set_milestone")) throw new Error(t("pullRequestPanel.milestoneUnavailable"));
+      if (!port.supportsPrMethod?.("pull_request_set_milestone")) raise(new Error(t("pullRequestPanel.milestoneUnavailable")));
       await port.setPrMilestone({ ...scope, input: { milestone: candidate?.number ?? null } }, newId());
       sent = true;
-      entry.read++;
-      entry.detailAtOverride = latestDetail.current;
+      bumpRead(entry);
+      markDetail(entry, latestDetail.current);
       update(entry, { current: candidate, list: null, loading: false });
       await verify();
-      if (!port.getPrMilestoneCandidates || !port.supportsPrMethod?.("pull_request_milestone_candidates")) throw new Error(t("pullRequestPanel.milestoneUnavailable"));
+      if (!port.getPrMilestoneCandidates || !port.supportsPrMethod?.("pull_request_milestone_candidates")) raise(new Error(t("pullRequestPanel.milestoneUnavailable")));
       const list = await port.getPrMilestoneCandidates({ ...scope, input: debounced ? { query: debounced } : {} });
       update(entry, { list, pending: false });
     } catch (error: unknown) {
@@ -100,9 +111,9 @@ export function PrMilestone({ port, scope, scopeKey, allowed, blocked, current, 
       await verify();
       const result = await port.getPullRequest({ ...scope, includeDetail: true, refresh: true });
       const detail = result.detail as (typeof result.detail & { milestone?: { current: Milestone | null } });
-      if (!detail?.milestone) throw new Error(t("pullRequestPanel.milestoneReadError"));
-      entry.read++;
-      entry.detailAtOverride = latestDetail.current;
+      if (!detail?.milestone) raise(new Error(t("pullRequestPanel.milestoneReadError")));
+      bumpRead(entry);
+      markDetail(entry, latestDetail.current);
       update(entry, { current: detail.milestone.current, list: null, uncertain: false, pending: false, error: null });
     } catch (error: unknown) { update(entry, { pending: false, error: `${t("pullRequestPanel.milestoneUncertain")} ${errorText(error)}` }); }
   };
