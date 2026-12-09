@@ -8,7 +8,7 @@ import { getWebLocale } from "../../i18n/index.ts";
 import type { CommandBody, CommandResult, ThreadId, UsageLedgerSnapshot } from "../wire.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { MachineInterest, MachineRef, WorkspaceRestoreMode } from "@goat2/contracts-rs";
-import { backoffCeilingMs, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
+import { backoffCeilingMs, cleanupLostResult, cleanupRunFailedResult, failedCommandResult, isUnknownOutcome, pendingStartResult, uncertainMutationResult, uncertainStartMessage, uncertainStartResult, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
 import { type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, INBOX_MAX_RESYNC_ATTEMPTS, INBOX_RESYNC_BACKOFF, INBOX_PARTIAL_STALL_MS, type MachineOpenState, IDLE_MACHINE_OPEN_STATE, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, newId } from "./shared.ts";
 import { HostClientWorkspace } from "./workspace.ts";
 import type { FleetUsageFeed } from "./fleetUsageFeed.ts";
@@ -119,17 +119,7 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
       getWebLocale(),
     );
     if (unsupportedRemote) {
-      return Promise.resolve({
-        type: "command_result",
-        reqId: newId(),
-        ok: false,
-        error: {
-          code: "failed_precondition",
-          reason: "remote_thread_context_unsupported",
-          message: unsupportedRemote,
-          retryable: false,
-        },
-      });
+      return Promise.resolve(failedCommandResult(newId(), { code: "failed_precondition", reason: "remote_thread_context_unsupported", message: unsupportedRemote, retryable: false }));
     }
     const fingerprint = JSON.stringify(body);
     const attempt = this.startAttempt;
@@ -137,19 +127,19 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
     // same card epoch cannot prove it still has this in-memory reservation.
     const uncertainId = this.uncertainStarts.get(fingerprint);
     if (uncertainId) {
-      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `This thread may have started. Check the sidebar for it. This draft cannot be started again, but you can start a different draft. Request key: ${uncertainId}`, retryable: false } });
+      return Promise.resolve(uncertainStartResult(newId(), uncertainId));
     }
     if (attempt && attempt.fingerprint !== fingerprint) {
-      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "The previous thread start is still pending. Wait for its result before starting another.", retryable: false } });
+      return Promise.resolve(pendingStartResult(newId()));
     }
     if (attempt?.pending) return attempt.pending;
     const current = { fingerprint, id: newId(), pending: null as Promise<CommandResult> | null };
     this.startAttempt = current;
     current.pending = this.command(body, current.id).then(result => {
       current.pending = null;
-      if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) {
+      if (isUnknownOutcome(result)) {
         this.uncertainStarts.set(fingerprint, current.id);
-        result = { ...result, error: { ...result.error!, code: "unknown_outcome", message: `This thread may have started. Check the sidebar for it. This draft cannot be started again, but you can start a different draft. Request key: ${current.id}`, retryable: false } };
+        result = { ...result, error: { ...result.error!, code: "unknown_outcome", message: uncertainStartMessage(current.id), retryable: false } };
       }
       this.startAttempt = null;
       for (const listener of this.startListeners) listener();
@@ -166,12 +156,12 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
     const attempt = this.mutationAttempts.get(fingerprint) ?? { id: requestedId ?? newId(), pending: null, uncertain: false };
     if (attempt.pending) return attempt.pending;
     if (attempt.uncertain) {
-      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `The previous action may have completed. Check its state before trying again. Request key: ${attempt.id}`, retryable: false } });
+      return Promise.resolve(uncertainMutationResult(newId(), attempt.id));
     }
     this.mutationAttempts.set(fingerprint, attempt);
     const pending = this.command(body, attempt.id, options).then((result) => {
       attempt.pending = null;
-      if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) attempt.uncertain = true;
+      if (isUnknownOutcome(result)) attempt.uncertain = true;
       else this.mutationAttempts.delete(fingerprint);
       return result;
     });
@@ -253,12 +243,8 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
     if (!result.ok || !run) return result;
     // A joined run may already have ended (its end is in the answer): that end is the outcome.
     const ended = run.state !== "running" ? run : await this.waitForStorageCleanupRun(run);
-    if (ended === null) {
-      return { type: "command_result", reqId: result.reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "Lost the connection while cleanup ran; it may still finish. Check before trying again.", retryable: false } };
-    }
-    if (ended.error) {
-      return { type: "command_result", reqId: result.reqId, ok: false, error: { code: "internal", reason: "cleanup_failed", message: ended.error, retryable: true } };
-    }
+    if (ended === null) return cleanupLostResult(result.reqId);
+    if (ended.error) return cleanupRunFailedResult(result.reqId, ended.error);
     // Only the report that run made (it names the run) is its report; an older or newer one is not.
     const { storageCleanupReport: _accepted, ...value } = result.value ?? {};
     const report = this.cleanupFeed.report?.runId === ended.runId ? this.cleanupFeed.report : null;
