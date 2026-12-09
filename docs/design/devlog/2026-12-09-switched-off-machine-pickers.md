@@ -77,3 +77,14 @@ disabled above available ones, as it does for an offline one.
 - `composer-machine-picker.spec.ts` fails on base and here at the same step (it clicks a sidebar "New thread" button
   that is now "New chat"); not touched in this slice.
 
+
+## C-Gate review (Grok xai/grok-4.7 xhigh, per the owner's 2026-12-09 reviewer switch): no P0/P1
+
+Folded: the Settings detail of a switched-off machine drew its stale sample and work under "Switched off"; it now
+shows "—" like Fleet (Playwright asserts no load or memory; that assertion failed without the fix).
+
+Left as is (P2/P3, follow up): sidebar live-head rows and the sidebar host count read raw state in
+`packages/goat2-client` (`fleetLiveHeads.ts`, `fleetCounters.ts`; a switched-off machine there is usually `cached` and
+already skipped); the bot dock names a switched-off machine "offline" with a Reconnect action; the settings scope badge
+says "Offline" for it.
+

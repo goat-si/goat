@@ -20,7 +20,8 @@ async function showFleet(page: Page) {
     host.showFleetSnapshot({ machines: [
       { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" }, sample, work: { running: 1, attention: 0, agents: [] } },
       { status: { machine: { nodeId: "studio", name: "Studio" }, state: "online", enabled: true, link: { phase: "connected" }, path: "direct" }, sample, work: { running: 2, attention: 0, agents: [] } },
-      { status: { machine: { nodeId: "laptop", name: "Laptop" }, state: "online", enabled: false, link: { phase: "idle" } } },
+      // Switched Off while Pen still sees it, with the sample and work from before the switch.
+      { status: { machine: { nodeId: "laptop", name: "Laptop" }, state: "online", enabled: false, link: { phase: "idle" } }, sample, work: { running: 3, attention: 1, agents: [] } },
     ] });
   });
 }
@@ -37,6 +38,13 @@ test("Settings > Machines reads a machine switched Off as switched off", async (
   if (SHOT) await page.locator('[data-settings-page="machines"]').screenshot({ path: `${SHOT}-settings-machines.png` });
   await expect(laptop).toContainText("Switched off");
   await expect(laptop).not.toContainText("Online");
+  // Its detail draws none of the sample or work from before the switch.
+  await laptop.click();
+  const detail = page.locator('[data-settings-page="machines"]');
+  await expect(detail.getByRole("status")).toContainText("Switched off");
+  await expect(detail).not.toContainText("of 15 GB");
+  await expect(detail).not.toContainText("per core");
+  if (SHOT) await detail.screenshot({ path: `${SHOT}-settings-laptop-detail.png` });
 });
 
 test("the Run on picker lists a machine switched Off as switched off and unavailable", async ({ page }) => {

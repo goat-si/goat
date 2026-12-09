@@ -280,14 +280,16 @@ function Detail({
   readonly onOpenSubpage: (subpage: Exclude<MachinesSubpage, null>) => void;
 }) {
   const webT = useWebT();
-  const sample = machine.sample ?? null;
+  // Switched Off here: its sample and work are from before the switch, so none of them are drawn (as in Fleet, #4778).
+  const switchedOff = fleetMachineState(machine.status) === "switched_off";
+  const sample = switchedOff ? null : (machine.sample ?? null);
   const relay = readHostRelayMetadata(snapshot);
   const held = heldAlerts(alerts, machine.status.machine.nodeId);
   const dot = held.length > 0 ? SECURITY_RED : dotOf(machine, live);
   const loadPercent = sample?.loadPerCore == null ? null : Math.round(sample.loadPerCore * 100);
   const freeGiB = sample === null ? null : Math.round((sample.memoryTotalBytes - sample.memoryUsedBytes) / GIB);
   const totalGiB = sample === null ? null : Math.round(sample.memoryTotalBytes / GIB);
-  const waitingOnYou = machine.work === undefined ? "—" : String(machine.work.attention);
+  const waitingOnYou = switchedOff || machine.work === undefined ? "—" : String(machine.work.attention);
   const showPeerConnect =
     !current && live && machineOnline(machine.status) && (machine.sample == null || machine.cached === true);
   const openState = useMachineOpenState(current ? null : machine.status.machine.nodeId);
