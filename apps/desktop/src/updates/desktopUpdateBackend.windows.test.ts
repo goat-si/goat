@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -21,7 +21,9 @@ const trustedEvent: UpdaterIpcEvent = { sender: { trusted: true }, senderFrame: 
 
 /** A Windows backend with a signed setup.exe on the feed; records quits, OS opens and the helper count at quit. */
 async function windowsBackend(fakeOptions: FakeInPlaceOptions = {}, sameDir?: string) {
-  const dir = sameDir ?? (await mkdtemp(join(tmpdir(), "goat2-updater-backend-win-")));
+  // The install-folder check resolves the running folder on the real disk but cannot resolve the backslash-joined
+  // default folder on a POSIX host; macOS's tmpdir sits behind the /var -> /private/var link, so use the real path.
+  const dir = sameDir ?? (await realpath(await mkdtemp(join(tmpdir(), "goat2-updater-backend-win-"))));
   if (sameDir === undefined) tempDirs.push(dir);
   const userDataDir = join(dir, "userData");
   const localAppData = join(dir, "Local");
