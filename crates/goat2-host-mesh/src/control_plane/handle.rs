@@ -486,6 +486,8 @@ pub struct ControlPlaneHandle {
     transport_mode: ControlTransportMode,
     observed_voter_paths: RwLock<BTreeMap<NodeId, VoterPath>>,
     raft_service_health: RwLock<Option<RaftServiceHealth>>,
+    /// The Home the fleet snapshot last read, kept for when the state machine is busy applying.
+    fleet_home: Mutex<Option<goat2_control::MachineId>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -515,6 +517,7 @@ impl ControlPlaneHandle {
             transport_mode: ControlTransportMode::Auto,
             observed_voter_paths: RwLock::new(BTreeMap::new()),
             raft_service_health: RwLock::new(None),
+            fleet_home: Mutex::new(None),
             shutdown_tx,
         })
     }
@@ -545,6 +548,7 @@ impl ControlPlaneHandle {
             transport_mode: ControlTransportMode::Auto,
             observed_voter_paths: RwLock::new(BTreeMap::new()),
             raft_service_health: RwLock::new(None),
+            fleet_home: Mutex::new(None),
             shutdown_tx,
         })
     }
@@ -606,6 +610,7 @@ impl ControlPlaneHandle {
                         transport_mode: config.transport_mode,
                         observed_voter_paths: RwLock::new(BTreeMap::new()),
                         raft_service_health: RwLock::new(None),
+                        fleet_home: Mutex::new(None),
                         shutdown_tx,
                     }));
                 }
@@ -785,6 +790,7 @@ impl ControlPlaneHandle {
             transport_mode: config.transport_mode,
             observed_voter_paths: RwLock::new(initial_voter_paths),
             raft_service_health: RwLock::new(None),
+            fleet_home: Mutex::new(None),
             shutdown_tx,
         });
         handle.refresh_membership(&node).await;
@@ -1330,6 +1336,40 @@ impl ControlPlaneHandle {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// The fleet snapshot's `controlPlane` and `home` (P4-15), read without waiting: the node's
+    /// own Raft metrics and its applied Home (the last one read while an apply holds the state).
+    pub fn fleet_metadata(
+        &self,
+    ) -> (
+        Option<goat2_contracts::FleetControlPlane>,
+        Option<goat2_contracts::FleetHome>,
+    ) {
+        let (state, error, node) = {
+            let rt = self.runtime.read().unwrap_or_else(|p| p.into_inner());
+            (rt.state, rt.error.clone(), rt.node.clone())
+        };
+        let node = node.filter(|_| state == ControlPlaneState::Active);
+        let home = node.as_ref().map(|n| {
+            let mut cached = self.fleet_home.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(read) = n.try_read(|s| s.home.clone()) {
+                *cached = read;
+            }
+            cached.clone()
+        });
+        crate::control_plane::status::fleet_control(
+            &crate::control_plane::status::FleetControlInput {
+                state,
+                error,
+                metrics: node.as_ref().map(|n| n.metrics_view()),
+                home: home.flatten(),
+                superseded: node
+                    .as_ref()
+                    .is_some_and(|n| n.superseded().borrow().is_some()),
+                raft_service: self.raft_service_health(),
+            },
+        )
     }
 
     pub async fn wait_for_leader(&self, timeout: Duration) -> Result<NodeId, ControlPlaneError> {

@@ -2,7 +2,7 @@
 // read once per HostClient and shared by first run, the rail account menu (A1/A2) and Settings › Account. The host
 // answers identity_read / identity_set only when host_status.machineIdentity is true; before that, and for a host
 // that never advertises it, the state is "unsupported" and nothing is shown or blocked.
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
@@ -151,7 +151,7 @@ export function useMachineIdentityFrom(source: MachineIdentitySource | null): Us
     store ? () => store.state : getUnsupported,
     store ? () => store.state : getUnsupported,
   );
-  const refresh = useCallback(async () => { await store?.refresh(); }, [store]);
+  const refresh = async () => { await store?.refresh(); };
   return { state, refresh, save: store ? store.save : UNSUPPORTED_SAVE };
 }
 

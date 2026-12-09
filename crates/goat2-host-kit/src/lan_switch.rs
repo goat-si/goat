@@ -16,13 +16,42 @@ pub const HOST_DRIVES_SWITCH: bool = true;
 /// How long a lease holds without renewal: a crashed window cannot leave the listener open (rule 4 B).
 pub const LEASE_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// How often the host renews Pen's code join rendezvous while a lease is live (Pen keeps it 10 minutes per call).
+pub const RENDEZVOUS_REFRESH: Duration = Duration::from_secs(60);
+
 /// The reason shown while connections are on and Pen's advice for this run is "lan" (rule 5): no usable relay, and
 /// other machines or phones reach this one directly, so turning it off would disconnect them.
 pub const REASON_RELAYLESS: &str = "relayless";
 
-/// Windows is relay only (rule 3): no listener beyond loopback and no LAN discovery.
+/// Windows is relay only (rule 3): no listener beyond loopback and no LAN discovery. Its tailnet mode runs behind
+/// Tailscale's own `tailscale serve` route to a loopback listener (Pen contract v1.17), and its Add a machine lease
+/// opens only the code join rendezvous on the relays (option C).
 pub fn relay_only() -> bool {
     cfg!(windows)
+}
+
+/// What the host does about Pen's code join rendezvous (option C, `join.code.relay`) now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RendezvousStep {
+    /// Open it, or renew it (a lease is live and it was last sent RENDEZVOUS_REFRESH ago or never).
+    Open,
+    /// Close it: the last lease ended.
+    Close,
+    /// Nothing to send.
+    Keep,
+}
+
+/// The rendezvous follows the Add a machine leases on every platform: open while one is live, renewed every
+/// RENDEZVOUS_REFRESH (sent_at: when it was last opened or renewed), closed once after the last one ends.
+pub fn rendezvous_step(leased: bool, sent_at: Option<Instant>, now: Instant) -> RendezvousStep {
+    match (leased, sent_at) {
+        (true, None) => RendezvousStep::Open,
+        (true, Some(at)) if now.saturating_duration_since(at) >= RENDEZVOUS_REFRESH => {
+            RendezvousStep::Open
+        }
+        (false, Some(_)) => RendezvousStep::Close,
+        _ => RendezvousStep::Keep,
+    }
 }
 
 #[derive(Default)]
@@ -32,6 +61,8 @@ struct Inner {
     direct_error: Option<String>,
     direct_mode: Option<DirectMode>,
     advice: Option<String>,
+    /// When the code join rendezvous was last opened or renewed (option C); None while closed.
+    rendezvous_sent: Option<Instant>,
 }
 
 /// The host's switch state. Every change bumps a generation that the Pen service waits on.
@@ -69,11 +100,9 @@ impl LanSwitch {
         self.relay_only
     }
 
-    /// Takes or renews lease id until now + LEASE_TTL; false on a relay-only host, which takes none.
+    /// Takes or renews lease id until now + LEASE_TTL. On a relay-only host it opens no listener (desired), only the
+    /// code join rendezvous.
     pub fn lease(&self, id: &str, now: Instant) -> bool {
-        if self.relay_only {
-            return false;
-        }
         self.inner
             .lock()
             .unwrap()
@@ -88,6 +117,19 @@ impl LanSwitch {
         if self.inner.lock().unwrap().leases.remove(id).is_some() {
             self.bump();
         }
+    }
+
+    /// The rendezvous step at now (rendezvous_step), recording an Open as sent now and a Close as closed.
+    pub fn rendezvous_due(&self, now: Instant) -> RendezvousStep {
+        let leased = self.lease_active(now);
+        let mut inner = self.inner.lock().unwrap();
+        let step = rendezvous_step(leased, inner.rendezvous_sent, now);
+        match step {
+            RendezvousStep::Open => inner.rendezvous_sent = Some(now),
+            RendezvousStep::Close => inner.rendezvous_sent = None,
+            RendezvousStep::Keep => {}
+        }
+        step
     }
 
     /// Whether any lease is live at now; expired ones are dropped, and dropping one wakes subscribers (host_status).
@@ -151,11 +193,16 @@ impl LanSwitch {
     }
 
     /// What Pen's listener mode should be: None while the setting is undecided and no lease asks (Pen keeps what it
-    /// started with until its advice decides, rule 5); off on a relay-only host; lan while a lease is live (code join
-    /// may come over the LAN); else the person's mode (HostSettings::direct_mode_setting).
+    /// started with until its advice decides, rule 5); on a relay-only host tailnet when the person chose it (Pen
+    /// listens on loopback behind tailscale serve) and off otherwise, whatever the leases; lan while a lease is live
+    /// (code join may come over the LAN); else the person's mode (HostSettings::direct_mode_setting).
     pub fn desired(&self, setting: Option<DirectMode>, now: Instant) -> Option<DirectMode> {
         if self.relay_only {
-            return Some(DirectMode::Off);
+            return Some(if setting == Some(DirectMode::Tailnet) {
+                DirectMode::Tailnet
+            } else {
+                DirectMode::Off
+            });
         }
         if self.lease_active(now) {
             return Some(DirectMode::Lan);
@@ -203,7 +250,7 @@ impl LanSwitch {
 
     /// host_status.lanConnections.
     pub fn status(&self, setting: Option<DirectMode>, now: Instant) -> LanConnectionsStatus {
-        let leased = !self.relay_only && self.lease_active(now);
+        let leased = self.lease_active(now);
         let desired = self.desired(setting, now);
         let inner = self.inner.lock().unwrap();
         // Undecided: what Pen reports (an operator's inherited value may have it listening).
@@ -216,11 +263,7 @@ impl LanSwitch {
             },
             |m| m != DirectMode::Off,
         );
-        let mode = if self.relay_only {
-            Some(DirectMode::Off)
-        } else {
-            setting
-        };
+        let mode = if self.relay_only { desired } else { setting };
         LanConnectionsStatus {
             enabled,
             setting: mode.map(|m| m == DirectMode::Lan),
@@ -350,13 +393,46 @@ mod tests {
     fn windows_is_relay_only() {
         let now = Instant::now();
         let s = LanSwitch::new(true);
-        assert!(!s.lease("dialog", now));
         assert_eq!(s.desired(Some(DirectMode::Lan), now), Some(DirectMode::Off));
         assert_eq!(s.spawn_value(None, now, Some("lan")), "off");
         assert_eq!(s.adopt_advice("lan"), Some(false));
         s.advise(Some("lan".into()));
         assert_eq!(s.status(Some(DirectMode::Lan), now).reason, None);
         assert!(s.status(Some(DirectMode::Lan), now).relay_only);
+        // TS-3: a lease opens the code join rendezvous only, never a LAN listener.
+        assert!(s.lease("dialog", now));
+        assert_eq!(s.desired(Some(DirectMode::Lan), now), Some(DirectMode::Off));
+        assert_eq!(s.desired(Some(DirectMode::Off), now), Some(DirectMode::Off));
+        let st = s.status(Some(DirectMode::Off), now);
+        assert!(st.leased && !st.enabled && st.relay_only, "{st:?}");
+    }
+
+    #[test]
+    fn the_rendezvous_follows_the_leases() {
+        use RendezvousStep::{Close, Keep, Open};
+        let now = Instant::now();
+        assert_eq!(rendezvous_step(false, None, now), Keep);
+        assert_eq!(rendezvous_step(true, None, now), Open);
+        assert_eq!(
+            rendezvous_step(true, Some(now), now + Duration::from_secs(5)),
+            Keep
+        );
+        assert_eq!(
+            rendezvous_step(true, Some(now), now + RENDEZVOUS_REFRESH),
+            Open,
+            "renewed well inside Pen's ten minutes"
+        );
+        assert_eq!(rendezvous_step(false, Some(now), now), Close);
+        // The switch keeps when it last sent: one open per lease, renewals, one close after the last lease.
+        let s = LanSwitch::new(true);
+        assert_eq!(s.rendezvous_due(now), Keep);
+        s.lease("dialog", now);
+        assert_eq!(s.rendezvous_due(now), Open);
+        assert_eq!(s.rendezvous_due(now + Duration::from_secs(1)), Keep);
+        assert_eq!(s.rendezvous_due(now + RENDEZVOUS_REFRESH), Open);
+        s.release("dialog");
+        assert_eq!(s.rendezvous_due(now + RENDEZVOUS_REFRESH), Close);
+        assert_eq!(s.rendezvous_due(now + RENDEZVOUS_REFRESH), Keep);
     }
 
     #[test]
@@ -402,11 +478,22 @@ mod tests {
         let win = LanSwitch::new(true);
         assert_eq!(
             win.desired(Some(DirectMode::Tailnet), now),
-            Some(DirectMode::Off)
+            Some(DirectMode::Tailnet),
+            "Windows tailnet runs behind tailscale serve (TS-3)"
         );
         assert_eq!(
             win.status(Some(DirectMode::Tailnet), now).mode,
-            Some(DirectMode::Off)
+            Some(DirectMode::Tailnet)
+        );
+        assert_eq!(
+            win.spawn_value(Some(DirectMode::Tailnet), now, None),
+            "tailnet"
+        );
+        assert!(win.lease("dialog", now));
+        assert_eq!(
+            win.desired(Some(DirectMode::Tailnet), now),
+            Some(DirectMode::Tailnet),
+            "a Windows lease never opens lan"
         );
     }
 

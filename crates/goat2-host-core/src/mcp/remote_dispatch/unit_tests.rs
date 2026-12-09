@@ -588,3 +588,75 @@ async fn peer_organize_refuses_when_its_receipt_store_cannot_be_written() {
     );
     host.shutdown().await;
 }
+
+/// P4-F review r1: a keyed remote launch pins the selection its first attempt sent, so a retry
+/// after the parent changed its options sends that selection again (the peer's fingerprint holds
+/// it) instead of becoming an idempotency mismatch; a finished launch keeps no pin.
+#[test]
+fn a_keyed_remote_launch_resends_its_first_selection() {
+    use goat2_contracts::{ModelSelection, ProviderOptionSelection, ProviderOptionSelectionValue};
+    let dir = tempfile::tempdir().unwrap();
+    let host = organize_test_host(dir.path());
+    let caller = Caller {
+        thread_id: ThreadId::new("thr_origin"),
+        run_id: goat2_contracts::RunId::new("run-1"),
+        process_generation: 1,
+        kind: goat2_contracts::ThreadKind::User,
+    };
+    let effort = |value: &str| ModelSelection {
+        instance_id: "codex".into(),
+        model: "gpt-6.1-terra".into(),
+        options: Some(vec![ProviderOptionSelection {
+            id: "reasoningEffort".into(),
+            value: ProviderOptionSelectionValue::Text(value.into()),
+        }]),
+    };
+    let attempt = || {
+        let sent = SentLaunch::check(&host, &caller, Some("key-1"), "fp".into())
+            .unwrap()
+            .unwrap();
+        sent.reserve(&host).unwrap();
+        sent
+    };
+    let first = attempt();
+    assert_eq!(
+        SentLaunch::pinned(Some(&first), &host, Some(effort("xhigh"))).unwrap(),
+        Some(effort("xhigh"))
+    );
+    drop(first);
+    let retry = attempt();
+    assert_eq!(
+        SentLaunch::pinned(Some(&retry), &host, Some(effort("low"))).unwrap(),
+        Some(effort("xhigh")),
+        "the retry sends the first attempt's selection"
+    );
+    assert_eq!(
+        SentLaunch::pinned(Some(&retry), &host, None).unwrap(),
+        Some(effort("xhigh"))
+    );
+    // Unkeyed-equivalent: no reservation, nothing pinned.
+    let other = SentLaunch::check(&host, &caller, Some("key-2"), "fp".into())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        SentLaunch::pinned(Some(&other), &host, Some(effort("low"))).unwrap(),
+        Some(effort("low"))
+    );
+    drop(other);
+    // Review r2: a pin that cannot be written is taken back and the launch is refused, so a
+    // restart never loses a pin a sent launch relied on.
+    let unwritable = SentLaunch::check(&host, &caller, Some("key-3"), "fp".into())
+        .unwrap()
+        .unwrap();
+    unwritable.reserve(&host).unwrap();
+    std::fs::create_dir_all(dir.path().join("remote-dispatch").join("state.json.tmp")).unwrap();
+    let refused = SentLaunch::pinned(Some(&unwritable), &host, Some(effort("low"))).unwrap_err();
+    assert_eq!(reason(Box::new(refused)), "not_available");
+    let state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
+    let pending = &state.persisted.launch_receipts["sent:thr_origin:key-3"];
+    assert!(
+        pending.response.get("modelSelection").is_none(),
+        "{:?}",
+        pending.response
+    );
+}

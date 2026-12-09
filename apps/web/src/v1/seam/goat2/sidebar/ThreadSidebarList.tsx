@@ -168,13 +168,13 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 }
 
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
-  const { cards, activeThreadId } = props;
+  const { cards, activeThreadId, localNodeId } = props;
   const tl = useWebT();
   const rowLayout = useSidebarRowLayout();
   const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
   const openedChild = openSubagent(cards, activeThreadId);
-  const openChildShell = openedChild ? cardShell(openedChild.child, cards) : null;
-  const shellsData = deriveSidebarShells(cards, keyOf);
+  const openChildShell = openedChild ? cardShell(openedChild.child, cards, localNodeId) : null;
+  const shellsData = deriveSidebarShells(cards, keyOf, { localNodeId });
   const { shells, cardByKey, shellByKey, remoteHues } = shellsData;
   // mesh-30 (PRD perf.md #14, test-only): the commit that rendered this card map, with how many cards it shows: every
   // thread it lists, as a row or inside a fold's or the settled shelf's count (its shells; side chats live in their main
@@ -471,7 +471,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   };
   const openDelegatedChildMenu = (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
     const childCard = cards[delegatedChildKey(threadRef)];
-    const childShell = childCard ? cardShell(childCard, cards) : null;
+    const childShell = childCard ? cardShell(childCard, cards, localNodeId) : null;
     if (!childShell || !childCard) return;
     const childOpenKey = threadKey(childCard.id, childCard.machine);
     const items = delegatedChildMenuItems(childShell, { isStopping: stoppingDelegatedChildKeyRef.current !== null, canStop: canStopTaskChild(childCard) });

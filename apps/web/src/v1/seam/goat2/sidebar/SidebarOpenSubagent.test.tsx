@@ -8,7 +8,7 @@ import { cardShell } from './cardShell.ts';
 import type { ThreadCard } from '@goat2/contracts-rs';
 
 const mocks = vi.hoisted(() => ({ state: { state: { cards: {} as Record<string, ThreadCard> } }, stop: vi.fn() }));
-vi.mock('../../../../host/HostProvider.tsx', () => ({ useClient: () => ({}), useHostSelector: (fn: (state: typeof mocks.state) => unknown) => fn(mocks.state) }));
+vi.mock('../../../../host/HostProvider.tsx', () => ({ useClient: () => ({}), useOptionalHostClient: () => null, useHostSelector: (fn: (state: typeof mocks.state) => unknown) => fn(mocks.state) }));
 vi.mock('../../../../agents/stopAgents.ts', () => ({ createStopAgentsPort: (_client: unknown, owner: string) => (requests: unknown) => mocks.stop(owner, requests) }));
 import { SidebarOpenSubagent } from '../../components/sidebar/SidebarOpenSubagent.tsx';
 

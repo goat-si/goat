@@ -3,7 +3,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 // Below 768px (`(max-width: 767px)`), the inline second sidebar auto-collapses without mutating the persisted
 // desktop `ui.sidebarOpen` preference. Toggling the sidebar while narrow opens it as an overlay drawer dismissed
 // by Escape, backdrop click, or toggling again; widening back >= 768px restores desktop `ui.sidebarOpen`.
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { isImeComposingEvent } from "./ime.ts";
 
 export const NARROW_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -24,7 +24,7 @@ function readQuery(query: string): boolean {
 
 /** `query` defaults to the 768px sidebar breakpoint; the bot's right panel passes its own (botPanelLayout.ts). */
 export function useNarrowViewport(query: string = NARROW_VIEWPORT_QUERY): boolean {
-  const subscribe = useMemo(() => subscribeTo(query), [query]);
+  const subscribe = subscribeTo(query);
   return useSyncExternalStore(subscribe, () => readQuery(query), () => false);
 }
 
@@ -128,18 +128,18 @@ export function useResponsiveSidebar(
     };
   }, [isNarrow, overlayOpen, sheetSelector]);
 
-  const toggle = useCallback(() => {
+  const toggle = () => {
     if (isNarrow) setOverlayOpen((open) => !open);
     else onToggleDesktop();
-  }, [isNarrow, onToggleDesktop]);
+  };
 
-  const openOverlay = useCallback(() => {
+  const openOverlay = () => {
     if (isNarrow) setOverlayOpen(true);
-  }, [isNarrow]);
+  };
 
-  const closeOverlay = useCallback(() => {
+  const closeOverlay = () => {
     setOverlayOpen(false);
-  }, []);
+  };
 
   const inlineOpen = !isNarrow && desktopOpen;
   const effectiveOverlayOpen = isNarrow && overlayOpen;

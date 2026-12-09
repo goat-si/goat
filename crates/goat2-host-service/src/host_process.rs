@@ -510,23 +510,26 @@ pub fn process_gone(pid: u32) -> Option<bool> {
     }
 }
 
-/// Identity of a process: its start time and executable (`ps -o lstart= -o comm=`, locale C,
-/// UTC). The same text `goat2_host::server::process_identity` records in `host.json`
+/// Identity of a process: its start time and executable, the text `ps -o lstart= -o comm=` prints
+/// in locale C and UTC. `goat2_host::server::process_identity` records it in `host.json`
 /// (`identity`, of the host's group leader); `None` when it cannot be read (no such process).
-#[cfg(unix)]
+/// macOS and Linux read it from the kernel (P4-B: no `ps` child at start-up or on each engine
+/// group write), byte for byte what `ps` prints, so records written by an older host still match.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn process_identity(pid: u32) -> Option<String> {
-    let out = locked_output(
-        std::process::Command::new("ps")
-            .args(["-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()])
-            .env("LC_ALL", "C")
-            .env("TZ", "UTC"),
-    )
-    .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!line.is_empty()).then_some(line)
+    let (started, comm) = crate::process_identity::read(pid)?;
+    // `ps` pads lstart to its column (28 wide on macOS, 24 with procps), then one space, then comm.
+    let width = if cfg!(target_os = "macos") { 28 } else { 24 };
+    let line = format!(
+        "{:<width$} {comm}",
+        crate::process_identity::lstart_utc(started)
+    );
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.to_owned())
 }
 
-#[cfg(not(unix))]
+/// Platforms without a kernel reader (Windows; no group-leader identity is compared there).
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn process_identity(_pid: u32) -> Option<String> {
     None
 }

@@ -28,7 +28,7 @@ import { useDiffPanelStore } from "../../../diffPanelStore.ts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
 import type { OpenTurnDiff } from "../../diffPanelStore.ts";
 import { ComposerHandleContext, useThreadComposerHandleRef } from "../../composerHandleContext.ts";
-import { useChangesScopeStore } from "../../state/review.ts";
+import { useChangesScopeStore } from "../../state/review.ts"; import { TurnThreadContextNode } from "../../state/turnThreadCardPlace.ts";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useRenderedAppearance } from "../../hooks/useTheme.ts";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
@@ -846,7 +846,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
               />
             </div></div>
           ) : null}
-          <MessagesTimeline
+          <TurnThreadContextNode value={threadKeyParts(threadId)?.nodeId ?? card?.machine?.nodeId ?? null}><MessagesTimeline
             isWorking={isWorking}
             activeTurnInProgress={isWorking}
             activeTurnStartedAt={stopped ? null : (projected.activeRunStartedAt ?? cardRun?.startedAt ?? null)}
@@ -929,7 +929,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
                 </>
               ) : null
             }
-          />
+          /></TurnThreadContextNode>
           </ThreadFind>
           {scrollToEndVisible ? (() => {
             const pillHost = scrollToEndDock ?? scrollToEndPlacement.overlayHost;

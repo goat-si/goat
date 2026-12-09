@@ -11,7 +11,7 @@ import { getWebLocale } from "../../i18n/index.ts";
 import { recordSendTrace, sendTraceDigest } from "../sendTrace.ts";
 import type { ClientFrame, CommandBody, CommandResult, FrameOf, HostFrame, InputModeKnown, ThreadCard } from "../wire.ts";
 import type { CommandError, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
-import type { RemoteHostCapabilities } from "@goat2/client";
+import { commandTimeoutResult, failedCommandResult, notConnectedResult, type RemoteHostCapabilities } from "@goat2/client";
 import { type WorkspaceFileScope, type CommandOptions, REMOTE_MACHINE_UNAVAILABLE, newId } from "./shared.ts";
 import { HostClientState } from "./state.ts";
 import { HostClientSnapshot } from "./snapshot.ts";
@@ -286,16 +286,12 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   override command<T extends CommandBody>(body: T, clientRequestId = newId(), options?: CommandOptions): Promise<CommandResult> {
     const reqId = newId();
     if (this.snapshot.connection !== "open") {
-      return Promise.resolve({ type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } });
+      return Promise.resolve(notConnectedResult(reqId));
     }
     const capabilityBlock = this.remotePanelCapabilityBlock(body);
-    if (capabilityBlock) {
-      return Promise.resolve({ type: "command_result", reqId, ok: false, error: capabilityBlock });
-    }
+    if (capabilityBlock) return Promise.resolve(failedCommandResult(reqId, capabilityBlock));
     const remoteSettingsBlock = this.remoteSettingsCapabilityBlock(body);
-    if (remoteSettingsBlock) {
-      return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteSettingsBlock });
-    }
+    if (remoteSettingsBlock) return Promise.resolve(failedCommandResult(reqId, remoteSettingsBlock));
     if (body.type === "merge_back") {
       const source = this.resolveThreadTarget(body.threadId, body.machine);
       const sourceKey = threadKeyParts(body.threadId);
@@ -320,13 +316,9 @@ export abstract class HostClientCommands extends HostClientSnapshot {
       body = { ...body, ...this.resolveThreadTarget(body.threadId, body.machine) };
     }
     const remoteBlock = this.remoteThreadOpBlock(body);
-    if (remoteBlock) {
-      return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteBlock });
-    }
+    if (remoteBlock) return Promise.resolve(failedCommandResult(reqId, remoteBlock));
     const deleteArchive = this.scopeRemoteDeleteArchive(body);
-    if ("error" in deleteArchive) {
-      return Promise.resolve({ type: "command_result", reqId, ok: false, error: deleteArchive.error });
-    }
+    if ("error" in deleteArchive) return Promise.resolve(failedCommandResult(reqId, deleteArchive.error));
     body = this.scopeRemoteThreadBody(deleteArchive.body);
     const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread" ||
       body.type === "git_run_action" || body.type === "remove_worktree" || body.type === "delete_thread";
@@ -344,14 +336,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
         if (!this.pending.delete(reqId)) return;
         this.pendingReadOnly.delete(reqId);
         this.gitActionProgressListeners.delete(reqId);
-        resolve({
-          type: "command_result",
-          reqId,
-          ok: false,
-          error: readOnly
-            ? { code: "timeout", reason: "no_answer", message: "Timed out waiting for the host to respond.", retryable: true }
-            : { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet; it may still apply. Check before trying again.", retryable: false },
-        });
+        resolve(commandTimeoutResult(reqId, readOnly));
       }, effectiveTimeoutMs);
       if (readOnly) this.pendingReadOnly.add(reqId);
       if (options?.onGitActionProgress) {

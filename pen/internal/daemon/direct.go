@@ -71,6 +71,12 @@ type directState struct {
 	stopping bool
 	// tailnetStop ends the tailnet watcher while tailnet mode is in force.
 	tailnetStop context.CancelFunc
+	// serve is the tailscale serve route in front of the loopback backend (tailnet mode on Windows, serve.go), front
+	// the Tailscale addresses it covers, and serveChecked when Tailscale's serve config was last read for it (or a
+	// route was last refused).
+	serve        *serveRoute
+	front        []netip.Addr
+	serveChecked time.Time
 	// op serializes startup, opens, closes and the run's end.
 	op sync.Mutex
 	// addrsQueued is set while the addrs worker runs; addrsDirty asks it for another pass (kickAddrsLocked).
@@ -229,6 +235,11 @@ func (d *Daemon) directReport() (state, failure, mode string) {
 		mode = DirectModeOff
 	}
 	switch {
+	case d.direct.serve != nil && len(d.direct.front) > 0:
+		// Behind tailscale serve: the first Tailscale address the route covers, where others reach this node.
+		return netip.AddrPortFrom(d.direct.front[0], uint16(d.direct.serve.port)).String(), "", mode
+	case d.direct.serve != nil:
+		return "failed", d.direct.failed, mode
 	case len(d.direct.listeners) > 0:
 		return d.direct.listeners[0].addr, "", mode
 	case d.direct.failed != "":
@@ -251,6 +262,10 @@ func (d *Daemon) startDirect(ctx context.Context) {
 	d.direct.mu.Unlock()
 	if hook != nil {
 		hook()
+	}
+	if d.opt.DirectMode != DirectModeTailnet || !servedBackend() {
+		// A tailscale serve route an earlier run added and could not remove (it stopped first).
+		d.dropStaleServe()
 	}
 	if d.opt.DirectMode == DirectModeTailnet {
 		d.setMode(DirectModeTailnet)
@@ -281,6 +296,7 @@ func (d *Daemon) endDirect() {
 	d.direct.op.Lock()
 	defer d.direct.op.Unlock()
 	d.stopTailnetWatchLocked()
+	d.releaseServeLocked()
 	d.direct.mu.Lock()
 	d.direct.stopping = true
 	d.direct.runCtx = nil
@@ -341,8 +357,10 @@ func (d *Daemon) closeListenerLocked(bl *boundListener) {
 }
 
 // closeDirectLocked ends every listener and every live direct session on them (they resume over a relay through the
-// normal reconnect path), and returns once they are gone; d.direct.op is held.
+// normal reconnect path), and returns once they are gone; a tailscale serve route this node added in front of them
+// is removed first. d.direct.op is held.
 func (d *Daemon) closeDirectLocked() {
+	d.releaseServeLocked()
 	d.direct.mu.Lock()
 	ls := d.direct.listeners
 	d.direct.listeners = nil
@@ -377,6 +395,9 @@ func (d *Daemon) reconcileTailnetLocked(ctx context.Context) bool {
 		d.direct.mu.Unlock()
 		return false
 	}
+	if servedBackend() {
+		return d.reconcileServedLocked(ctx, port)
+	}
 	want := tailnetBindIPs(d.interfaceAddrs())
 	changed := false
 	d.direct.mu.Lock()
@@ -398,10 +419,6 @@ func (d *Daemon) reconcileTailnetLocked(ctx context.Context) bool {
 			continue
 		}
 		bind := net.JoinHostPort(ip.String(), port)
-		if relayOnly(bind) {
-			failure = errRelayOnly
-			continue
-		}
 		if d.openDirectLocked(ctx, bind, true) {
 			changed = true
 		} else {
@@ -423,10 +440,11 @@ func (d *Daemon) reconcileTailnetLocked(ctx context.Context) bool {
 	return changed
 }
 
-// tailnetBound are the addresses the tailnet listeners serve on, sorted.
+// tailnetBound are the addresses the tailnet listeners serve on (on Windows the tailscale serve route's frontends),
+// sorted.
 func (d *Daemon) tailnetBound() []netip.Addr {
 	var out []netip.Addr
-	for _, ap := range d.backendListeners() {
+	for _, ap := range d.reachable() {
 		out = append(out, ap.Addr())
 	}
 	slices.SortFunc(out, netip.Addr.Compare)
@@ -471,6 +489,9 @@ func (d *Daemon) stopTailnetWatchLocked() {
 // and have stayed the same for Options.DirectSettle, the listeners follow them and the addrs record is signed again.
 // An interface that flaps back within the settle time changes nothing, so flaps never re-sign the record.
 func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
+	if servedBackend() && d.tailnetServeStep(ctx) {
+		return
+	}
 	want := tailnetBindIPs(d.interfaceAddrs())
 	if slices.Equal(want, d.tailnetBound()) {
 		*w = tailnetWatch{}

@@ -3,6 +3,7 @@
 //! Keeping this seam narrow lets `mcp/` and `ws/` be built and tested against a test double,
 //! and lets the core change without touching the transports.
 
+pub mod child_options;
 pub mod commands;
 pub mod envelope;
 mod mailbox_args;
