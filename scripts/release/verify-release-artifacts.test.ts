@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_RELEASES_REPO, GOAT2_SERVER_HELPERS,
+  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_RELEASES_REPO,
   cliArchiveFileName, cliArchiveStem, desktopPackageFileName, expectedCuHelperBundleId, expectedDesktopBundleId,
   macDmgFileName, macZipFileName, parseSha256Sums, releaseManifestFileName,
   verifyEd25519Base64, verifyReportFileName,
@@ -19,9 +19,9 @@ import {
   buildMinimalElfBuffer, buildMinimalMachOBuffer, buildMinimalNsisPeBuffer, buildMinimalPeBuffer,
   inspectElfArch, inspectMachOArch, inspectNsisInstaller, inspectPeMachine, publicKeyPemSha256, readBundledPublicKeySha256,
 } from "./verify-binary-format.ts";
-import { stageDesktopAppFixture } from "./desktop-fuses.ts";
 import { DEFAULT_MLDSA65_SIGNING_KEY_ENV, SHA256SUMS_MLDSA65_SIG_FILE, verifyMlDsa65Base64 } from "./mldsa65.ts";
 import { seedServerPieces } from "./release-test-fixtures.ts";
+import { SERVER_ONLY_KEY_PEM, createMockPlatformRunner, seedWindowsStagedApp } from "./verify-platform-test-fixtures.ts";
 
 const TEST_SHA = "0123456789abcdef0123456789abcdef01234567";
 const TEST_SHORT_SHA = "0123456789ab";
@@ -262,171 +262,6 @@ function createMockVerifyRunner(
 }
 
 // The server archive's release key when a test gives the desktop bundle none.
-const SERVER_ONLY_KEY_PEM = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
-
-async function seedDesktopHelpers(resourcesDir: string): Promise<void> {
-  for (const h of GOAT2_SERVER_HELPERS) {
-    await mkdir(join(resourcesDir, h, "dist"), { recursive: true });
-    await mkdir(join(resourcesDir, h, "node_modules"), { recursive: true });
-    await writeFile(join(resourcesDir, h, "package.json"), "{}");
-    await writeFile(join(resourcesDir, h, "dist", "main.js"), "// helper\n");
-  }
-}
-
-function createMockPlatformRunner(params: {
-  readonly platform: CrossPlatform;
-  readonly arch: CrossArch;
-  readonly version: string;
-  readonly channel: "nightly" | "stable";
-  readonly sha: string;
-  readonly shortSha: string;
-  readonly binaryArchOverride?: CrossArch;
-  readonly badDesktopEntries?: readonly string[];
-  readonly desktopExecLine?: string;
-  readonly pubKeyPem?: string;
-  readonly winZipLines?: readonly string[];
-  readonly omitServerPieces?: readonly string[];
-  readonly serverKeyPem?: string;
-  readonly nodeVersionStdout?: string;
-  readonly penVersionStdout?: string;
-}): CommandRunner {
-  const stem = cliArchiveStem(params.platform, params.arch);
-  const desktopStem = desktopPackageFileName(params.channel, params.version, params.shortSha, params.platform, params.arch).replace(/\.tar\.gz$/u, "");
-  const linuxExe = params.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop";
-  const binArch = params.binaryArchOverride ?? params.arch;
-  const expectedBins = params.platform === "windows" ? GOAT2_CLI_BINARIES.map((b) => `${b}.exe`) : [...GOAT2_CLI_BINARIES];
-  const manifestBins = [...expectedBins, params.platform === "windows" ? "goat2-pen.exe" : "goat2-pen"];
-
-  return async (program, args, options): Promise<CommandResult> => {
-    if ((program.endsWith("/node/bin/node") || program.endsWith("node.exe")) && args[0] === "--version") {
-      return { exitCode: 0, stdout: params.nodeVersionStdout ?? "v26.12.1\n", stderr: "" };
-    }
-    if ((program.endsWith("/goat2-pen") || program.endsWith("goat2-pen.exe")) && args[0] === "version") return { exitCode: 0, stdout: params.penVersionStdout ?? `pen ${params.version}\n`, stderr: "" };
-    if (program === "tar" && args[0] === "-tzf") {
-      const target = args[1] ?? "";
-      if (target.includes("GOAT-2-")) {
-        const wrapperName = params.channel === "nightly" ? "goat2-desktop-nightly.sh" : "goat2-desktop.sh";
-        const entries = params.badDesktopEntries ?? [
-          `${desktopStem}/`,
-          `${desktopStem}/${linuxExe}`,
-          `${desktopStem}/${wrapperName}`,
-          `${desktopStem}/${linuxExe}.desktop`,
-          `${desktopStem}/resources/app.asar`,
-          ...GOAT2_CLI_BINARIES.map((b) => `${desktopStem}/resources/bin/${b}`),
-        ];
-        return { exitCode: 0, stdout: `${entries.join("\n")}\n`, stderr: "" };
-      }
-      return {
-        exitCode: 0,
-        stdout: `${[`${stem}/`, ...expectedBins.map((b) => `${stem}/${b}`), `${stem}/LICENSE`, `${stem}/NOTICE`, `${stem}/runtime-manifest.json`].join("\n")}\n`,
-        stderr: "",
-      };
-    }
-    if (program === "tar" && args[0] === "-tvzf") {
-      return {
-        exitCode: 0,
-        stdout: `${[`drwxr-xr-x 0/0 0 Dec 3 00:00 ${stem}/`, ...expectedBins.map((b) => `-rwxr-xr-x 0/0 100 Dec 3 00:00 ${stem}/${b}`), `-rw-r--r-- 0/0 10 Dec 3 00:00 ${stem}/LICENSE`, `-rw-r--r-- 0/0 10 Dec 3 00:00 ${stem}/NOTICE`, `-rw-r--r-- 0/0 99 Dec 3 00:00 ${stem}/runtime-manifest.json`].join("\n")}\n`,
-        stderr: "",
-      };
-    }
-    if (program === "tar" && args[0] === "-xzf") {
-      const archive = args[1] ?? "";
-      const dest = args[args.indexOf("-C") + 1] ?? "";
-      const elfBytes = buildMinimalElfBuffer(binArch);
-      if (archive.includes("GOAT-2-")) {
-        const wrapperName = params.channel === "nightly" ? "goat2-desktop-nightly.sh" : "goat2-desktop.sh";
-        const appRoot = join(dest, desktopStem);
-        await mkdir(join(appRoot, "resources", "bin"), { recursive: true });
-        await stageDesktopAppFixture(appRoot, "linux", linuxExe, elfBytes);
-        await writeFile(join(appRoot, wrapperName), `#!/usr/bin/env sh\nexec "./${linuxExe}" "$@"\n`);
-        await writeFile(
-          join(appRoot, `${linuxExe}.desktop`),
-          `[Desktop Entry]\nType=Application\n${params.desktopExecLine ?? `Exec=${wrapperName} %U`}\n`,
-        );
-        for (const b of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc", "libonnxruntime.so"]) {
-          await writeFile(join(appRoot, "resources", "bin", b), elfBytes, { mode: 0o755 });
-        }
-        await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
-        await writeFile(join(appRoot, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
-        await writeFile(join(appRoot, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
-        await seedDesktopHelpers(join(appRoot, "resources"));
-        if (params.pubKeyPem !== undefined) {
-          await writeFile(join(appRoot, "resources", "release-public-key.pem"), params.pubKeyPem, "utf8");
-        }
-        return { exitCode: 0, stdout: "", stderr: "" };
-      }
-      const rootDir = join(dest, stem);
-      await mkdir(rootDir, { recursive: true });
-      for (const b of expectedBins) await writeFile(join(rootDir, b), elfBytes);
-      const serverExeBytes = elfBytes;
-      await writeFile(join(rootDir, "LICENSE"), "MIT\n");
-      await writeFile(join(rootDir, "NOTICE"), "Notice\n");
-      await writeFile(
-        join(rootDir, "runtime-manifest.json"),
-        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: manifestBins }),
-      );
-      await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
-      return { exitCode: 0, stdout: "", stderr: "" };
-    }
-    if (program === "pwsh" && args.some((a) => a.includes("ZipFile"))) {
-      const lines = params.winZipLines ?? [
-        `D\t${stem}/`,
-        ...expectedBins.map((b) => `F\t${stem}/${b}`),
-        `F\t${stem}/LICENSE`,
-        `F\t${stem}/NOTICE`,
-        `F\t${stem}/runtime-manifest.json`,
-      ];
-      return { exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
-    }
-    if (program === "pwsh" && args.some((a) => a.includes("Expand-Archive"))) {
-      const dest = options?.env?.["GOAT2_ZIP_DEST"] ?? "";
-      const rootDir = join(dest, stem);
-      await mkdir(rootDir, { recursive: true });
-      const peBytes = buildMinimalPeBuffer(binArch);
-      for (const b of expectedBins) await writeFile(join(rootDir, b), peBytes);
-      const serverExeBytes = peBytes;
-      await writeFile(join(rootDir, "LICENSE"), "MIT\n");
-      await writeFile(join(rootDir, "NOTICE"), "Notice\n");
-      await writeFile(
-        join(rootDir, "runtime-manifest.json"),
-        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: manifestBins }),
-      );
-      await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
-      return { exitCode: 0, stdout: "", stderr: "" };
-    }
-    return { exitCode: 0, stdout: "ok", stderr: "" };
-  };
-}
-
-async function seedWindowsStagedApp(
-  stagedDir: string,
-  channel: "nightly" | "stable",
-  arch: CrossArch,
-  pubKeyPem?: string,
-): Promise<void> {
-  const appName = channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2";
-  await mkdir(join(stagedDir, "resources", "bin"), { recursive: true });
-  const peBytes = buildMinimalPeBuffer(arch);
-  await stageDesktopAppFixture(stagedDir, "windows", `${appName}.exe`, peBytes);
-  for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
-    await writeFile(join(stagedDir, "resources", "bin", `${bin}.exe`), peBytes);
-  }
-  for (const cuaBin of ["cua-driver.exe", "cua-cursor-theme.exe", "cua-driver-uia.exe"]) {
-    await writeFile(join(stagedDir, "resources", "bin", cuaBin), peBytes);
-  }
-  await writeFile(join(stagedDir, "resources", "bin", "onnxruntime.dll"), peBytes);
-  await writeFile(join(stagedDir, "resources", "bin", "hc.exe"), buildMinimalPeBuffer("x64"));
-  await mkdir(join(stagedDir, "resources", "bin", "conpty", "x64"), { recursive: true });
-  await writeFile(join(stagedDir, "resources", "bin", "conpty", "conpty.dll"), buildMinimalPeBuffer("x64"));
-  await writeFile(join(stagedDir, "resources", "bin", "conpty", "x64", "OpenConsole.exe"), buildMinimalPeBuffer("x64"));
-  await mkdir(join(stagedDir, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
-  await writeFile(join(stagedDir, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
-  await seedDesktopHelpers(join(stagedDir, "resources"));
-  if (pubKeyPem !== undefined) {
-    await writeFile(join(stagedDir, "resources", "release-public-key.pem"), pubKeyPem, "utf8");
-  }
-}
-
 async function seedMacArtifactsDir(dir: string, channel: "nightly" | "stable", version: string, shortSha: string): Promise<void> {
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, macDmgFileName(channel, version, shortSha)), Buffer.from("dmg-payload-bytes"));
@@ -677,6 +512,86 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       );
       const archBad = JSON.parse(await readFile(join(work, "verify-win-arch-bad.json"), "utf8")) as PlatformVerifyReport;
       assert.match(archBad.problems.join("\n"), /PE arch mismatch/u);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("checks Authenticode only for the scopes a signing step reported signed (installer, installed exe, every first-party binary)", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-verify-win-authenticode-"));
+    try {
+      const dir = join(work, "artifacts");
+      const stagedAppDir = join(work, "staged-win-x64");
+      await mkdir(dir, { recursive: true });
+      const pubPem = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+      await seedWindowsStagedApp(stagedAppDir, "stable", "x64", pubPem);
+      const winDesktop = desktopPackageFileName("stable", STABLE_VERSION, TEST_SHORT_SHA, "windows", "x64");
+      await writeFile(join(dir, winDesktop), buildMinimalNsisPeBuffer("x86"));
+      await writeFile(join(dir, cliArchiveFileName("windows", "x64")), Buffer.from("zip-bytes"));
+      const base = createMockPlatformRunner({ platform: "windows", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem });
+      const signed = { status: "Valid", statusMessage: "", signerSubject: "CN=SignPath Foundation, O=SignPath Foundation", thumbprint: "AA11", timestamped: true };
+      const withAuthenticode = (seen: string[], unsignedName?: string): CommandRunner => async (program, args, options) => {
+        const path = options?.env?.["GOAT2_AUTHENTICODE_PATH"];
+        if (program !== "pwsh" || path === undefined) return base(program, args, options);
+        seen.push(path);
+        const sig = path.endsWith(unsignedName ?? "\0") ? { ...signed, status: "NotSigned", signerSubject: null, thumbprint: null, timestamped: false } : signed;
+        return { exitCode: 0, stdout: JSON.stringify(sig), stderr: "" };
+      };
+      const options = { platform: "windows", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, stagedAppDir } as const;
+
+      const unsignedSeen: string[] = [];
+      const plain = await verifyPlatformArtifacts({ ...options, reportPath: join(work, "plain.json") }, withAuthenticode(unsignedSeen));
+      assert.equal(plain.ok, true);
+      assert.deepEqual(unsignedSeen, [], "an unsigned build never asks for a signature");
+
+      const seen: string[] = [];
+      const all = await verifyPlatformArtifacts(
+        { ...options, reportPath: join(work, "signed.json"), authenticode: { trust: "release", scopes: ["cli", "desktop-exe", "installer"] } },
+        withAuthenticode(seen),
+      );
+      assert.equal(all.ok, true, all.problems.join("\n"));
+      const names = seen.map((p) => p.split(/[\\/]/u).slice(-3).join("/"));
+      assert.ok(names.some((n) => n.endsWith(winDesktop)), "the setup exe");
+      assert.ok(names.some((n) => n.endsWith("staged-win-x64/GOAT 2.exe")), "the installed desktop exe");
+      for (const bin of [...GOAT2_CLI_BINARIES.map((b) => `${b}.exe`), "goat2-pen.exe"]) {
+        assert.ok(names.includes(`resources/bin/${bin}`), `installed ${bin}`);
+        assert.ok(names.some((n) => n.endsWith(`goat2-host-windows-x64/${bin}`)), `zipped ${bin}`);
+      }
+      assert.ok(!names.some((n) => /hc\.exe|node\.exe|cua-driver/u.test(n)), "third-party files are never expected to carry our signature");
+
+      await assert.rejects(() =>
+        verifyPlatformArtifacts(
+          { ...options, reportPath: join(work, "bad.json"), authenticode: { trust: "release", scopes: ["installer"] } },
+          withAuthenticode([], "-setup.exe"),
+        ),
+      );
+      const bad = JSON.parse(await readFile(join(work, "bad.json"), "utf8")) as PlatformVerifyReport;
+      assert.match(bad.problems.join("\n"), /-setup\.exe: .*-setup\.exe: no Authenticode signature/u);
+
+      const { stagedAppDir: _omit, ...withoutStage } = options;
+      await assert.rejects(() =>
+        verifyPlatformArtifacts(
+          { ...withoutStage, reportPath: join(work, "nostage.json"), authenticode: { trust: "release", scopes: ["desktop-exe"] } },
+          withAuthenticode([]),
+        ),
+      );
+      assert.match((JSON.parse(await readFile(join(work, "nostage.json"), "utf8")) as PlatformVerifyReport).problems.join("\n"), /needs --staged-app-dir/u);
+
+      const parsed = parseVerifyArgs([
+        "platform", "--platform", "windows", "--arch", "x64", "--dir", dir, "--version", STABLE_VERSION, "--channel", "stable",
+        "--sha", TEST_SHA, "--report", join(work, "r.json"), "--expect-authenticode", "test", "--authenticode-scopes", "installer,cli",
+      ]);
+      assert.equal(parsed.subcommand, "platform");
+      assert.deepEqual(parsed.subcommand === "platform" ? parsed.options.authenticode : undefined, { trust: "test", scopes: ["installer", "cli"] });
+      const none = parseVerifyArgs([
+        "platform", "--platform", "windows", "--arch", "x64", "--dir", dir, "--version", STABLE_VERSION, "--channel", "stable",
+        "--sha", TEST_SHA, "--report", join(work, "r.json"), "--expect-authenticode", "", "--authenticode-scopes", "",
+      ]);
+      assert.equal(none.subcommand === "platform" ? none.options.authenticode : "wrong", undefined, "nothing signed: nothing checked");
+      assert.throws(() => parseVerifyArgs([
+        "platform", "--platform", "windows", "--arch", "x64", "--dir", dir, "--version", STABLE_VERSION, "--channel", "stable",
+        "--sha", TEST_SHA, "--report", join(work, "r.json"), "--expect-authenticode", "release",
+      ]), /go together/u);
     } finally {
       await rm(work, { recursive: true, force: true });
     }
