@@ -2,7 +2,7 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "rust-file-lines-over-1000": {
-      "max": 227,
+      "max": 226,
       "description": "Production Rust files exceeding 1000 lines"
     },
     "rust-file-lines-over-5000": {
@@ -98,7 +98,7 @@
       "description": "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md; scripts/lib/os-side-effects.ts)"
     },
     "prompt-budget": {
-      "max": 15562,
+      "max": 15403,
       "description": "Bytes of resident agent prompt text and tool listing: instructions.rs string literals, resident skill cores, goat_call Common paths list and the MCP tools listed to every engine with their contract schemas (scripts/lib/ratchets-prompt-budget.ts)"
     },
     "react-compiler-bailouts": {
@@ -130,7 +130,7 @@
       "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)"
     },
     "host-core-src-lines": {
-      "max": 165331,
+      "max": 165300,
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
     },
     "forge-helper-v1-files": {

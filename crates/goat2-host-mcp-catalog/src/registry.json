@@ -4,7 +4,7 @@
     "listing": "core",
     "name": "goat_describe",
     "summary": "Find GOAT capabilities and whether this caller can use them",
-    "description": "Find GOAT capabilities and how to call them. No args: resources. query: words or a tool name (exact names, then paths with all, then some words). path or up to 10 paths: arguments; detail:\"full\": schema. total, truncated, nextCursor: more matches; a short result never proves absence. Example: {query:\"send a message to a thread\"}",
+    "description": "Find GOAT capabilities and how to call them. No args: resources. query: words or a tool name. path or up to 10 paths: arguments; detail:\"full\": schema. total, truncated, nextCursor: more matches; a short result never proves absence. Example: {query:\"send a message to a thread\"}",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {

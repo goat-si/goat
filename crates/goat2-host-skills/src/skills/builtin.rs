@@ -541,7 +541,7 @@ pub const SCREEN_CODE_PHONE_RULE: &str = " Phones, simulators, emulators: UI via
 /// Lives here so the prompt-budget ratchet (`scripts/lib/ratchets-prompt-budget.ts`) measures
 /// it with the other resident skill cores; `phone_use.rs` re-exports it.
 pub const PHONE_USE_SKILL_CORE: &str = "<phone_use>\n\
-iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI (observe, tap, swipe, type, open app) via `device.open` + `screen.phone()` in `goat_screen_run`, never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`; those CLIs only for install, `adb reverse`, logcat, boot/shutdown, or a reported fallback after `screen.phone()` fails. `phone.claimControl()` (0 args) before input; `phone.type(target, text)` is target-first; re-observe after `taint_abort`; secrets only via `phone.fillSecret`.\n\
+iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI via `device.open` + `screen.phone()` in `goat_screen_run`, never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`; those CLIs only for install, `adb reverse`, logcat, boot/shutdown, or a reported fallback after `screen.phone()` fails. `phone.claimControl()` (0 args) before input; `phone.type(target, text)` is target-first; re-observe after `taint_abort`; secrets only via `phone.fillSecret`.\n\
 </phone_use>";
 
 /// Compact resident pointer for Universal Code Mode (`goat_run`; < 400 bytes).
