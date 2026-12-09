@@ -289,3 +289,21 @@ async fn host_refs_are_refused_unsent_while_the_switch_is_off() {
     assert!(driver.filled_secret_sha256s().is_empty());
     assert!(vault.still_usable(&app_ref).await);
 }
+
+#[tokio::test]
+async fn a_device_fill_refused_after_resolving_keeps_the_ref() {
+    let vault = Vault::new();
+    let app_ref = vault.save("req-app", CANARY, None).await;
+    let (adapter, driver) = phone_with_secure_field(false);
+    // The driver refuses the fill (its error text is dropped by the engine): nothing was typed.
+    driver.echo_secret_in_fill_error(true);
+    let supervisor = supervisor_for(adapter, Some(&vault));
+
+    let out = fill_each(&supervisor, &[app_ref.as_str()]).await;
+    assert_eq!(out, json!([["invalid_argument", true]]));
+    assert!(driver.filled_secret_sha256s().is_empty());
+    assert!(
+        vault.still_usable(&app_ref).await,
+        "a fill refused with nothing sent must not spend the ref"
+    );
+}

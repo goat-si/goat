@@ -469,6 +469,7 @@ enum Reserved {
     Card,
     Code,
     Secret,
+    Device,
 }
 
 /// Where a fill goes: the ref, the thread filling, and the page's origin.
@@ -1092,6 +1093,33 @@ impl SecretRequests {
         .await
     }
 
+    /// A plain ref's value for a device fill (a phone's secure field), reserved like
+    /// [Self::use_secret]: website-bound, login and card refs are refused and kept; a fill that
+    /// delivered nothing (refused before typing) puts the ref back; any other outcome, or a failed
+    /// or dropped fill, spends it.
+    pub async fn use_device_secret<F, Fut, E>(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(SecretValue) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            FillTarget {
+                secret_ref,
+                thread_id,
+                origin: "",
+            },
+            Reserved::Device,
+            |stored| Some(SecretValue(stored.value.clone())),
+            fill,
+        )
+        .await
+    }
+
     /// v1 `useCard` (:534-537).
     pub async fn use_card<F, Fut, E>(
         &self,
@@ -1166,23 +1194,27 @@ impl SecretRequests {
         let (stored, item) = {
             let _guard = self.lock();
             let stored = self.read_ref(target.secret_ref, &scope, kind == Reserved::Code)?;
-            if kind == Reserved::Secret {
-                // Same order as [Self::consume_ref]; the scope was checked by read_ref.
+            if matches!(kind, Reserved::Secret | Reserved::Device) {
+                // Same order as [Self::consume_ref] and [Self::consume_for_device_if]; the scope
+                // was checked by read_ref.
                 if stored.card_thread_id.is_some() {
                     return Err(SecretRequestError::new(Reason::CardRef).into());
                 }
                 if stored.login_thread_id.is_some() {
                     return Err(SecretRequestError::new(Reason::LoginRef).into());
                 }
-                if stored.origin.is_none() {
+                if kind == Reserved::Secret && stored.origin.is_none() {
                     return Err(SecretRequestError::new(Reason::OriginRequired).into());
+                }
+                if kind == Reserved::Device && stored.origin.is_some() {
+                    return Err(SecretRequestError::new(Reason::OriginBound).into());
                 }
             }
             let owner = match kind {
                 Reserved::Card => stored.card_thread_id.as_deref(),
                 Reserved::Login | Reserved::Code => stored.login_thread_id.as_deref(),
                 // Plain refs are bound to their scope (read_ref), not to one thread (v1 :371).
-                Reserved::Secret => Some(target.thread_id.as_str()),
+                Reserved::Secret | Reserved::Device => Some(target.thread_id.as_str()),
             };
             if owner != Some(target.thread_id.as_str())
                 || stored.login_in_flight == Some(true)
@@ -1191,7 +1223,8 @@ impl SecretRequests {
             {
                 return Err(SecretRequestError::new(Reason::RefUnavailable).into());
             }
-            if stored.origin.as_deref() != Some(target.origin) {
+            // A device ref has no origin (checked above); every other kind fills only its own.
+            if kind != Reserved::Device && stored.origin.as_deref() != Some(target.origin) {
                 return Err(SecretRequestError::new(Reason::OriginMismatch).into());
             }
             if kind == Reserved::Code

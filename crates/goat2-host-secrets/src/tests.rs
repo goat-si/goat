@@ -3282,3 +3282,70 @@ fn set_mode_maps_owner_only_modes_to_the_acl_on_windows() {
     assert!(is_private(&file).unwrap());
     assert!(set_mode(&file, 0o644).is_err());
 }
+
+#[tokio::test]
+async fn a_device_fill_holds_a_plain_ref_and_refuses_site_and_login_refs_without_spending_them() {
+    let h = Harness::new(Options::default());
+    h.answer(save("test-password")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let (service, held, me_ref) = (&h.service, &secret_ref, &me);
+    let delivered = h
+        .service
+        .use_device_secret(&secret_ref, &me, |value| async move {
+            assert_eq!(value.expose(), "test-password");
+            assert_eq!(
+                use_reason(
+                    service
+                        .consume_for_device_if(held, me_ref, |v| Ok::<_, ()>(v.to_owned()))
+                        .await
+                ),
+                Reason::RefUnavailable
+            );
+            Ok::<_, ()>(LoginDelivery::None)
+        })
+        .await
+        .unwrap();
+    assert_eq!(delivered, LoginDelivery::None);
+    assert_eq!(
+        h.service
+            .use_device_secret(&secret_ref, &me, |_| done(LoginDelivery::Uncertain))
+            .await
+            .unwrap(),
+        LoginDelivery::Uncertain
+    );
+    assert!(h.store.values().is_empty());
+
+    let site = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    site.answer(save("test-password")).await.unwrap();
+    let site_ref = site.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            site.service
+                .use_device_secret(&site_ref, &me, |_| done(LoginDelivery::Complete))
+                .await
+        ),
+        Reason::OriginBound
+    );
+    assert_eq!(site.store.values().len(), 1);
+
+    let login_h = Harness::new(login_options());
+    login_h
+        .answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let login_ref = login_h.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            login_h
+                .service
+                .use_device_secret(&login_ref, &me, |_| done(LoginDelivery::Complete))
+                .await
+        ),
+        Reason::LoginRef
+    );
+    assert_eq!(login_h.store.values().len(), 1);
+}
