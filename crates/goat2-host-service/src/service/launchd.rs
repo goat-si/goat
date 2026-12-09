@@ -607,7 +607,7 @@ mod manager {
                 let raw = self.run("sw_vers", &["-productVersion"]).ok()?;
                 raw.trim().split('.').next()?.parse().ok()
             });
-            major.is_some_and(|major| *major >= 15)
+            major.is_some_and(|major| major >= 15)
         }
         /// Unload the job and wait until it is gone, within the 120 s a graceful exit may take
         /// (ExitTimeOut 90). Without `--wait` the job must be reported absent by `launchctl print`
@@ -2509,7 +2509,7 @@ mod manager {
             };
             execute(
                 &runner,
-                install,
+                install.clone(),
                 &dir,
                 &agents,
                 &spec.exe,
