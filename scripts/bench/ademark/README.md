@@ -9,9 +9,12 @@ measured before/after pair behind it.
 | `schema.ts` | the run format (`schemaVersion: 1`), the metric list with units, gates and budgets, and a strict parser |
 | `diff.ts` | compares two runs: Markdown table on stdout, optional JSON report, exit 1 on a breach, 2 on bad input |
 | `run.ts` | `--mode preflight` (is this machine clean?), `--mode host-boot` (times goat2-host cold boot), `--mode diff` |
+| `footprint.ts` | the RSS and child count of the host's process tree, from `ps -A -o pid=,ppid=,rss=` (numbers only) |
+| `fake-host.ts` | a stand-in goat2-host for `host-boot --dry-run` and the tests: start line, `/health`, one helper, stdin stop |
 
 No dependencies beyond Node (the repository's Node runs the `.ts` files directly). Tests:
-`node --test scripts/bench/ademark/*.test.ts`.
+`node --test scripts/bench/ademark/*.test.ts`. CI runs them in Repo Hygiene, including a real `host-boot`
+against `fake-host.ts` that checks neither the host nor its helper outlives the run.
 
 ## Metrics and gates
 
@@ -35,12 +38,18 @@ sees them move.
 | `GPU_iosurface_regions` | count | report only |
 | `H1_host_announce_ms` | ms | report only (`run.ts --mode host-boot`) |
 | `H2_host_ready_ms` | ms | report only (`run.ts --mode host-boot`) |
+| `H3_host_rss_mb` | MB | report only (`run.ts --mode host-boot`, macOS and Linux) |
+| `H4_host_children` | count | report only (`run.ts --mode host-boot`, macOS and Linux) |
 
 A gated metric measured before but missing after fails as `missing`: the diff cannot show it did not regress.
 `diff.ts` refuses runs from two different machines (OS, CPU model, core count, memory) unless
 `--allow-cross-machine` is passed, and warns when either run is not official.
 
-`run.ts` measures H1 and H2 itself. The A, B and GPU metrics come from the Wave 1 measurement slices. Until a slice
+`run.ts` measures H1 to H4 itself. H3 and H4 are read once `/health` answers and `--settle-ms` (default 1000) has
+passed: the resident memory of goat2-host plus every process under it, and how many processes run under it. They
+are recorded only when every sample has them, and a host that exits while they are read fails the sample; Windows
+has no reading yet, so its runs carry H1 and H2 only. `--merge` replaces H1 to H4 as one set. The A,
+B and GPU metrics come from the Wave 1 measurement slices. Until a slice
 has its own measuring tool, it writes its median values into the run file with the same schema (`--merge` keeps
 the host-boot metrics already there), and the parser refuses a value that is not the median of the samples given.
 
@@ -87,6 +96,19 @@ node scripts/bench/ademark/run.ts --mode host-boot --official --drop-caches --ru
 # 4. Compare: Markdown on stdout (paste it into the pull request), exit 1 on a breach.
 node scripts/bench/ademark/run.ts --mode diff --before before.json --after after.json --json diff.json
 ```
+
+To check the harness itself without a goat2-host build, boot the stand-in host:
+
+```sh
+node scripts/bench/ademark/run.ts --mode host-boot --dry-run --runs 3
+```
+
+A dry run records the all-zero commit and `official: false`, and refuses `--official`, `--merge`, `--drop-caches`,
+`--sha`, `--host-binary` and `--engine`: its numbers describe `fake-host.ts`, never GOAT.
+`diff` refuses a dry run next to a real run, and compares two dry runs only with `--allow-dry-run` (a harness check).
+
+H3 and H4 joined schema version 1 after it first shipped. Readers from before them refuse files that carry them, so
+run `diff` with the harness of the newest checkout (it reads files with or without them).
 
 `host-boot` starts the host the way the desktop app does (`apps/desktop/src/main.ts`, `hostSupervisor.ts`): an
 app-owned host with `GOAT2_SHELL_ENV=desktop` (no login-shell probe). It waits for the JSON start line on stdout
