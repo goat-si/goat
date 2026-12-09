@@ -1,7 +1,7 @@
 import { useLatestRef } from "../lib/useLatest.ts";
 // Settings > Memory: calm achromatic 3-tab surface following $dev-design and frozen contracts.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { setV1Location, V1Boundary } from "@v1/surfaces";
+import { useEffect, useRef, useState } from "react";
+import { V1Boundary } from "@v1/surfaces";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import {
   memoryCancelDream, memoryCompact, memoryDreamNow, memoryForget, memoryListFiles,
@@ -13,7 +13,7 @@ import {
   type MemorySearchResult, type MemorySemanticActionKind, type MemoryStatusFeed,
 } from "../host/memory.ts";
 import { useWebT } from "../i18n/index.ts";
-import { SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_MEMORY_PATH } from "./SettingsMode.tsx";
 import { useSettingsMachineScope } from "./settingsScope.tsx";
 import { fanOutRemoteMemorySettings, isRemoteOrUnavailableMemoryScope, MemoryRemoteScopeView } from "./memory/MemoryScopedView.tsx";
 import type { RemoteMemoryClient } from "../host/remoteMemoryClient.ts";
@@ -42,6 +42,7 @@ import {
 import "./memory/memoryStyles.css";
 import { MemoryDreamReviewCard } from "./memory/MemoryDreamReviewCard.tsx";
 import { useMemoryDreamReview } from "./memory/useMemoryDreamReview.ts";
+import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_MEMORY_PATH }; export type { MemorySettingsTab };
 
@@ -163,11 +164,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const activeFileRef = useLatestRef(activeFile);
   const filesRef = useLatestRef(files);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Sync lifted v1 router location for Settings navigation highlight on mount and unmount.
-  useLayoutEffect(() => {
-    setV1Location({ pathname: SETTINGS_MEMORY_PATH });
-    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
-  }, []);
+  useSettingsV1Location(SETTINGS_MEMORY_PATH);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribe to live host memory_status push frames via HostClient while Settings > Memory is mounted.
   useEffect(() => client.watchMemoryStatus(setFeed), [client]);

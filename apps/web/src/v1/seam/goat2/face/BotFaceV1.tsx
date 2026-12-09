@@ -17,7 +17,7 @@ import {
   goatBotRowReadingUntil,
 } from "@goat/client-runtime/goatBot";
 import { resolveFaceColorHex } from "@goat2/bot-face";
-import { memo, useCallback, useState } from "react";
+import { memo, useState } from "react";
 import { GoatBotFace } from "../../../components/goatBot/GoatBotFace";
 import { cn } from "../../../lib/utils";
 import { faceArt } from "./faceArt.ts";
@@ -44,14 +44,14 @@ const MemberFace = memo(function MemberFace({ shape, color, state, motion }: { r
   const eyesAt = memberEyes(id);
   const art = faceArt(state, eyesAt);
   const origin = { transformOrigin: `${(((eyesAt.left + eyesAt.right) / 2 - 2) / 20) * 100}% ${((eyesAt.y - 2) / 20) * 100}%` };
-  const animateEyes = useCallback((eyes: HTMLSpanElement | null) => {
+  const animateEyes = (eyes: HTMLSpanElement | null) => {
     if (eyes === null || motion === null) return;
     const animation = eyes.animate(
       motion.frames.map((frame) => ({ offset: frame.at, transform: `translateX(${frame.x * PERCENT_PER_UNIT}%) scaleY(${frame.scaleY})` })),
       { duration: motion.cycleMs, iterations: Infinity, easing: "linear" },
     );
     return () => animation.cancel();
-  }, [motion]);
+  };
   return (
     <span key={state} data-face={state} className={cn("relative inline-block size-full", changed && "transition-opacity duration-150 starting:opacity-0 motion-reduce:transition-none")}>
       <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="absolute inset-0 size-full!" overflow="visible">

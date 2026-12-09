@@ -126,7 +126,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const [editing, setEditing] = useState<string | null>(null);
   // Ephemeral queued-message edit buffer isolated from persistent composerDraftStore.
   const [editingDraft, setEditingDraft] = useState("");
-  const timelinePrompts = useMemo(() => {
+  const timelinePrompts = ((): string[] => {
     if (!view) return [];
     const out: string[] = [];
     for (const line of view.lines) {
@@ -135,11 +135,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       }
     }
     return out;
-  }, [view]);
-  const sideDraftAdapter = useMemo(
-    () => (keepsSideDraft ? { draft: sideDraft, setDraft: setSideDraft } : null),
-    [keepsSideDraft, sideDraft, setSideDraft],
-  );
+  })();
+  const sideDraftAdapter = keepsSideDraft ? { draft: sideDraft, setDraft: setSideDraft } : null;
   const composer = useV1ThreadComposerState({
     threadId: draftThreadId,
     sideChatDraft: sideDraftAdapter,
@@ -245,23 +242,19 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
-  const statusBanners = useMemo(
-    () =>
-      deriveStatusBanners({
-        connection: snap.connection,
-        everConnected: snap.everConnected,
-        disconnectCount: snap.disconnectCount,
-        intentionallyClosed: snap.intentionallyClosed,
-        demo: snap.demo,
-        fenced,
-        // This host's quota is not another machine's (its own account and limits): none for a remote thread or draft.
-        providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
-        lines: view?.lines,
-        cardStatus: card?.status ?? null,
-        locale,
-      }),
-    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, usage, view?.lines, card?.status, card, newTarget.machine, locale],
-  );
+  const statusBanners = deriveStatusBanners({
+    connection: snap.connection,
+    everConnected: snap.everConnected,
+    disconnectCount: snap.disconnectCount,
+    intentionallyClosed: snap.intentionallyClosed,
+    demo: snap.demo,
+    fenced,
+    // This host's quota is not another machine's (its own account and limits): none for a remote thread or draft.
+    providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
+    lines: view?.lines,
+    cardStatus: card?.status ?? null,
+    locale,
+  });
   const { newRuntimeMode, runtimeMode, changeRuntimeMode, newInteractionMode, planModeEnabled, interactionMode, changeInteractionMode } = useThreadModes({ card, newTarget, setNewSelection, run, threadMachine, providerEntries, displayedSelection });
   const busy = useRef(false);
   const [submitting, setSubmitting] = useState(false);
