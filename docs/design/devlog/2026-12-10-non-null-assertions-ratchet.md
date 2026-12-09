@@ -53,3 +53,38 @@ Observed by the lane on `462b83f1e49` (each command exited 0):
 
 NOT RUN: full `apps/web` unit Vitest on `462b83f1e49` (only StatusBanners and `goat2-client` changed after `52bd68491bf`);
 web browser and e2e suites; full CI (`scripts/ci-full.sh`).
+
+## Wave 2 (2026-12-10, base `2ded46dda8`)
+
+Goal: remove the remaining cleanly fixable `x!` in `apps/web/src`. Observed with `measureRepoRatchets` on the base: 27 sites,
+12 in `apps/web/src` and 15 outside it.
+
+Changed (12 sites, 5 files), each by narrowing a value the code already checks:
+
+- `notifications/cards.ts`: the newest ask's summary is read from the bound `card.needsYou` the condition checks.
+- `notifications/coordinator.ts`: the oldest ask banner comes from the iterator result after a `done` check; the result
+  summary binds `banners[0]` once and returns when it is missing (same as the old `length === 0` return).
+- `forge/V1PullRequestDetailSurface.tsx`: the workflow-definitions loader calls the port method optionally; the enclosing
+  condition already requires it, and a missing method now rejects with the existing "Workflow definitions unavailable" error.
+- `rightPanel/V1ThreadRightPanel.tsx`: the terminal branch adds `props.cwd !== null` (already implied by `hasWorkspace`)
+  so `cwd` narrows. The cwd question noted in wave 1 needed no product decision: `hasWorkspace` already rules out null.
+- `sidebar/ThreadSidebarList.tsx`: `heldPinOrder` sorts `{row, index}` pairs; `ownRank` reads the cache once (it holds
+  a rank or null, never undefined); `foldedSectionOf`, `renderRow` and `renderSearchResult` skip a shell with no card.
+  `deriveSidebarShells` (`sidebar/sidebarPartitionCache.ts`) files a card for every shell, so that guard never fires today.
+
+Left (15 sites, outside `apps/web/src`): `apps/forge-helper/src/host/process.ts` (12: child stdio pipes the spawn
+options guarantee, one regex group), `apps/desktop/src/hostSupervisor.ts` (2: spawned child pid, recorded pgid) and
+`apps/engine-helper/src/engines/opencode2/session.ts` (1). These sit in process supervision and spawn code, which gets
+a full review on its own; a follow-up slice there can bring them to 0.
+
+Measured after: 15; ceiling lowered 27 -> 15.
+
+Review: A-gate Codex gpt-6.1-terra xhigh on the plan: PASS, no P0/P1. C-gate Codex gpt-6.1-terra xhigh on `91f2542824`: APPROVE, no P0/P1; it reran `pnpm check:ratchets` (15 / 15, bailouts 0 / 0).
+
+Observed on the working tree (each exited 0 unless noted): `pnpm check:ratchets` (`non-null-assertions` 15 / 15,
+`react-compiler-bailouts` 0 / 0), `pnpm -r typecheck`, `pnpm check:i18n`, `python3 scripts/v1-lift.py --check`
+(0 problems). `apps/web` Vitest over `src/notifications`, `src/v1/seam/goat2/sidebar`, the PR detail surface, right
+panel and notification seam tests: 44 files, 313 passed and 1 failed (`projectSettingsMenu.test.tsx` timed out waiting
+for a lazy Settings page while `pnpm -r typecheck` ran at the same time); that file reran alone: 3 / 3 passed.
+
+NOT RUN: full `apps/web` unit Vitest; web browser and e2e suites; full CI (`scripts/ci-full.sh`).

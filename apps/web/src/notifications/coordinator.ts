@@ -256,7 +256,10 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (!set) askBanners.set(threadId, (set = new Set()));
     set.add(handle);
     askOwner.set(handle, { threadId, tag });
-    if (set.size > ASK_BANNERS_PER_THREAD) dropAsk(set.values().next().value!);
+    if (set.size > ASK_BANNERS_PER_THREAD) {
+      const oldest = set.values().next();
+      if (!oldest.done) dropAsk(oldest.value);
+    }
   };
   const closeAsks = (threadId: string) => {
     const set = askBanners.get(threadId);
@@ -487,10 +490,10 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const threadOk = threadBannerOk();
     const botOk = botBannerOk();
     const banners = allowed.filter(({ state }) => (state.route.kind === "bot" ? botOk : threadOk));
-    if (banners.length === 0) return;
+    const first = banners[0];
+    if (first === undefined) return;
     if (banners.length === 1) {
-      const only = banners[0]!;
-      (only.state.route.kind === "bot" ? botBanner : threadBanner)(only.state, only.kind);
+      (first.state.route.kind === "bot" ? botBanner : threadBanner)(first.state, first.kind);
       return;
     }
     // Each kind counted on its own (review P2 on ef7fe8a): "3 threads finished, 1 failed", "2 threads hit a usage limit".
@@ -506,7 +509,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     show(
       summaryTitle,
       { body: titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown, tag: "goat2:results:" + env.now(), silent: true },
-      banners[0]!.state.key,
+      first.state.key,
       true,
     );
   };

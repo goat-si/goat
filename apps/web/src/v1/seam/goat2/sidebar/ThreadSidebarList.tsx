@@ -81,7 +81,13 @@ interface PinDrop { readonly order: ReadonlyArray<string>; readonly assigned: Re
 /** The pinned rows in a dropped order; rows the drop did not list (pinned since) keep their place after it. */
 export function heldPinOrder<T extends Pick<EnvironmentThreadShell, "environmentId" | "id">>(rows: ReadonlyArray<T>, order: ReadonlyArray<string>): T[] {
   const at = new Map(order.map((key, index) => [key, index]));
-  const listed = rows.filter((row) => at.has(keyOf(row))).sort((a, b) => at.get(keyOf(a))! - at.get(keyOf(b))!);
+  const listed = rows
+    .flatMap((row) => {
+      const index = at.get(keyOf(row));
+      return index === undefined ? [] : [{ row, index }];
+    })
+    .sort((a, b) => a.index - b.index)
+    .map(({ row }) => row);
   return [...listed, ...rows.filter((row) => !at.has(keyOf(row)))];
 }
 
@@ -134,7 +140,8 @@ const rankCache = new WeakMap<object, ThreadPriorityRank | null>();
 const markableCache = new WeakMap<object, boolean>();
 const clearableCache = new WeakMap<object, { readonly attention: ReturnType<typeof liftedChildAttention>; readonly yes: boolean }>();
 const ownRank = (thread: Goat2EnvironmentThreadShell): ThreadPriorityRank | null => { // no snooze: never woke (resolveCardWokeAt), no clock read
-  if (rankCache.has(thread) && ((thread.snoozedUntil == null && !(thread as { readonly lastSnoozeWakeAt?: string | null }).lastSnoozeWakeAt) || resolveCardWokeAt(thread, new Date().toISOString()) === null)) return rankCache.get(thread)!;
+  const cached = rankCache.get(thread); // the cache holds a rank or null, never undefined
+  if (cached !== undefined && ((thread.snoozedUntil == null && !(thread as { readonly lastSnoozeWakeAt?: string | null }).lastSnoozeWakeAt) || resolveCardWokeAt(thread, new Date().toISOString()) === null)) return cached;
   const rank = resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
   rankCache.set(thread, rank);
   return rank;
@@ -539,11 +546,16 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const providerEntries = providerEntriesOf(props.providers);
 
   const { toggleGroup, showAllGroup, launchGroupOf } = useClosedLaunchGroups(groups, (childKey) => (fold.stateByKey.get(childKey) ?? "finished") + "/" + (dotStateByKey.get(childKey) ?? "finished"));
-  const foldedSectionOf = (child: EnvironmentThreadShell): SidebarSection => cardSnoozed(cardByKey.get(keyOf(child))!, nowMs) ? "snoozed" : child.pinnedAt != null ? "pinned" : ownRank(child) !== null ? "priority" : "settled";
+  const foldedSectionOf = (child: EnvironmentThreadShell): SidebarSection => {
+    const childCard = cardByKey.get(keyOf(child));
+    return childCard !== undefined && cardSnoozed(childCard, nowMs) ? "snoozed" : child.pinnedAt != null ? "pinned" : ownRank(child) !== null ? "priority" : "settled";
+  };
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim"): ReactNode => {
     const rowVariant = resolveSidebarRowVariant(section, parentVariant, rowLayout);
     const key = keyOf(thread);
-    const card = cardByKey.get(key)!;
+    // deriveSidebarShells files every shell's card under its key; a shell without one has nothing to show.
+    const card = cardByKey.get(key);
+    if (card === undefined) return null;
     const children = fold.childrenByParentKey.get(key);
     const expanded = groups.isExpanded(key);
     const isSnoozed = cardSnoozed(card, nowMs);
@@ -735,7 +747,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const searchHighlightedIndex = activeResultIndex(search);
   const renderSearchResult = (thread: EnvironmentThreadShell, index: number) => {
     const key = keyOf(thread);
-    const card = cardByKey.get(key)!;
+    const card = cardByKey.get(key);
+    if (card === undefined) return null;
     return (
       <Fragment key={key}>
       <SidebarSearchResultRow

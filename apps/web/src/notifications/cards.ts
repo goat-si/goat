@@ -74,13 +74,14 @@ export function observeCard(
 ): { readonly status: CardAttentionStatus | null; readonly observation: CardObservation; readonly memory: CardAskMemory } {
   const status = cardAttentionStatus(card);
   const asks = status === "approval" || status === "input" ? cardNeedsYouCount(card) : 0;
-  const kind = card.needsYou?.kind;
+  const needsYou = card.needsYou;
+  const kind = needsYou?.kind;
   // With one ask open, needsYouAt (the oldest open ask's time) is that ask's opening time, whatever the card shows as its
   // newest request (a usage limit hides the ask's kind and summary): it alone decides whether that ask was replaced or
   // is the same one seen again. Otherwise (several open, or a time unknown) the newest visible ask decides, when both
   // sightings show one. A usage limit as the newest request is no ask.
   const opened = asks === 1 ? (card.needsYouAt ?? null) : null;
-  const visible = asks > 0 && kind && kind !== "usage_limit" ? kind + ":" + card.needsYou!.summary : null;
+  const visible = asks > 0 && needsYou && kind && kind !== "usage_limit" ? kind + ":" + needsYou.summary : null;
   const priorAsks = before?.asks ?? 0;
   const grew = Math.max(0, asks - priorAsks);
   let replaced = false;
