@@ -1,7 +1,7 @@
 import { useWebT } from "../../../../i18n/index";
 // GOAT 2 data boundary for the lifted GOAT 1 PR Code tab.
 import { useEffect, useRef, useState } from "react";
-import { parsePullRequestAnchor, pullRequestLinkCommit } from "@goat/shared/pullRequestAnchor";
+import { parsePullRequestAnchor, pullRequestLinkCommit } from "./pullRequestAnchor.ts";
 import type { PullRequestActivity, PullRequestDiffResult, PullRequestRef } from "@goat2/contracts-rs";
 import { Button } from "../../../components/ui/button";
 import { PullRequestCodeTab } from "../../../components/pullRequest/PullRequestCodeTab";
