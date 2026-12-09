@@ -96,3 +96,45 @@ desktop `node --test` + `pnpm typecheck`; web typecheck; `pnpm check:ratchets`; 
 ## Status
 
 - P: this file.
+
+## A-Gate round 1 (Grok 4.7 xhigh): 1 P0, 4 P1, 2 P2, all folded
+
+1. P0 profiles: the agent-tab open message and the renderer's handler carried no profile, so a profile tab would have
+   loaded in the person's default partition. Now `openAgentTab` validates the profile before anything opens (unwired
+   desktop: `method_not_allowed`; a named profile whose partition is not already registered: `params_not_allowed`, so
+   an agent never creates a persistent profile), the renderer opens the guest on `about:blank` with the profile id
+   (`Goat2BrowserHost.handleAgentTab` -> `openGoat2BrowserTab(..., profileId)`), Manager reads the guest's real
+   partition back (`BrowserSession.partitionOfSession`) and only an exact match (`resolvePartitionScope`; incognito: an
+   in-memory partition) navigates to the agent's url. Anything else closes the tab before the page loads. The host never
+   falls back from `open_with_profile` to `open`.
+2. P1 route blocklist and egress: the host refuses a literal-host pattern that fails `evaluate_passkey_rp_id` (every IdP
+   and payment host, path-scoped ones such as github.com included, and their parent domains); the desktop continues
+   every paused request whose host is on the passkey blocklist untouched. Header rules cover the recorder's sensitive
+   name set (token, secret, auth, session, cookie, api key, csrf, ...) plus credential and transport headers. Every
+   continue re-runs `checkAgentEgressUrlWithDns` and fails a denied request with BlockedByClient; urls are never rewritten.
+3. P1 route fail-open: the host clear (`reset_cell_routes`, before the emulation reset, in both supervisor paths) is
+   tried twice; the desktop expires routes at the cell's own deadline + 1 s (so a lost clear or a dead host never
+   reaches the next cell), clears on a real takeover (not an incidental click) and on DevTools, retries a failed clear
+   on every state event, drops routes without rebinding on a new guest, close or debugger detach, and continues every
+   held request before `Fetch.disable`. A disposed port clears its thread's routes.
+4. P1 secret outputs: waitForFunction runs evaluate's sequence (origin gate, fence, secret refresh, same-origin taint,
+   post-checks, `maskAndAdmitJsonValue`) with `throwOnSideEffect`. pdf checks before printing: page text, form values
+   (not passwords) and open shadow roots against the masking session and the redaction ruleset, and refuses on a
+   cross-origin sign-in or payment frame; it re-checks the fence after printing. exportHar refuses on a fenced page.
+   Download waits match only downloads the tab started after the agent's latest action, each answering one wait.
+5. P1 wire compatibility: `annotate` is host-only (never sent; the desktop's observe stays closed); download waits are
+   their own op; `OpenWithProfile` requires exactly one of profileId / incognito.
+6. P2: PDFs live in an owner-only per-thread temp folder, newest 16 kept, so a later shell step can read them; they are
+   not deleted at cell end (the cell's answer is the path). GOAT 1 lift: v1 has no route/pdf/HAR; its download contract
+   (one download after the latest input) and profile ids (only existing ones) are what this slice follows.
+7. P3: the core API stays under 2,400 B (2,395 B): waitForFunction, pdf, route and unroute are in the core line; the
+   locators, annotatedScreenshot and exportHar are in the tab topic, like getByRole and locator.
+
+## Build notes
+
+- `verify({ download })` is a short download check (the prelude verifies with 250 ms), no longer refused.
+- `waitForFunction` taints the document like `evaluate`: a secret fill on a page it read is refused afterwards.
+- `refreshSecrets` moved to `preview/automation/AutomationSecretRefresh.ts` (shared by evaluate, waitForFunction and pdf).
+- The passkey blocklist module is loaded lazily by the route keeper (`startupImportGraph.test.ts` keeps it out of the
+  startup and subsystem chunks); a blocklist that cannot load fails closed (untouchable).
+- Line budgets: `AutomationPorts.ts` 998, `ScreenTabOps.ts` 997, `AutomationActions.ts` 978, `AutomationPort.ts` 995.

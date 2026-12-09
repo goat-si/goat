@@ -559,6 +559,7 @@ async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
             started.elapsed() < std::time::Duration::from_secs(10),
             "the cell never routed"
         );
+        // discipline-allow: test-fixed-sleep poll interval inside a bounded 10 s wait for the cell's own proof
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     s.cancel("t");
@@ -569,6 +570,7 @@ async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
             started.elapsed() < std::time::Duration::from_secs(10),
             "a stopped cell must clear its routes"
         );
+        // discipline-allow: test-fixed-sleep poll interval inside a bounded 10 s wait for the cell's own proof
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }

@@ -169,12 +169,12 @@ test("unroute, a person taking the tab and the cell deadline each let every held
   for (const ending of ["unroute", "takeover", "deadline"] as const) {
     const h = harness();
     const tabRef = await open(h);
-    const budget = ending === "deadline" ? 300 : 60_000;
+    const budget = ending === "deadline" ? 1_500 : 60_000;
     const added = await serveRequest(h.port, reqId(2), { op: "route", tabRef, route: { pattern: "*/slow/*", action: { kind: "delay", ms: 10_000 } } }, budget, () => 0);
     assert.equal(added.kind, "ok", ending + " " + JSON.stringify(added));
     h.sent.length = 0;
     h.emit("Fetch.requestPaused", { requestId: "held-1", request: { url: "https://app.example.test/slow/1", headers: {} } });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(methods(h), [], ending + ": the delay holds the request");
     if (ending === "unroute") {
       const cleared = await serveRequest(h.port, reqId(3), { op: "unroute", tabRef }, 60_000, () => 0);
@@ -188,7 +188,7 @@ test("unroute, a person taking the tab and the cell deadline each let every held
       { method: "Fetch.continueRequest", params: { requestId: "held-1" } },
       { method: "Fetch.disable", params: {} },
     ], ending);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(h.sent.filter((s) => s.params["requestId"] === "held-1").length, 1, ending + ": the held request is answered once");
   }
 });

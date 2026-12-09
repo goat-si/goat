@@ -516,11 +516,10 @@ impl ScreenTabProfile {
     /// The choice when it names exactly one profile: a profileId (incognito absent or false) or
     /// incognito: true alone.
     pub fn new(value: Self) -> Option<Self> {
-        let ok = match (&value.profile_id, value.incognito) {
-            (None, Some(true)) => true,
-            (Some(_), None | Some(false)) => true,
-            _ => false,
-        };
+        let ok = matches!(
+            (&value.profile_id, value.incognito),
+            (None, Some(true)) | (Some(_), None | Some(false))
+        );
         ok.then_some(value)
     }
 
