@@ -67,6 +67,12 @@ describe("attributeAnonymousRejection", () => {
     expect(attributeAnonymousRejection(ctx({ code: "unknown_frame", message: "x", fleetUpdates: new Map([["u", "fleet_update_check"]]), forwardReads: new Set(["f"]) }))).toEqual({ kind: "none" });
   });
 
+  it("still answers usage and appearance on unknown_frame", () => {
+    expect(attributeAnonymousRejection(ctx({ code: "unknown_frame", message: "subscribe_usage", usageSubscribed: true }))).toEqual({ kind: "usageSubscription" });
+    expect(attributeAnonymousRejection(ctx({ code: "unknown_frame", message: "x", usageQueries: 1 }))).toEqual({ kind: "usageQueries" });
+    expect(attributeAnonymousRejection(ctx({ code: "unknown_frame", message: "x", appearance: new Set(["p"]) }))).toEqual({ kind: "unsupported", group: "appearance", reqIds: ["p"] });
+  });
+
   it("needs a named forwarded read while client settings requests wait", () => {
     const clientSettings = new Map([["a", "client_settings_get"]]);
     const forwardReads = new Set(["f"]);

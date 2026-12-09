@@ -29,7 +29,14 @@ raised, no `as any`, no v1-lift adapted file touched.
 ## Red first
 
 `commandAnswer.test.ts`, `rejectionAttribution.test.ts` and `computerUseState.test.ts` failed before the modules
-existed (import not found), then passed (30 tests).
+existed (import not found), then passed (30 tests; the last, `unknown_frame` through the usage and appearance
+branches, was added from the review's P3).
+
+## Review
+
+One read-only round (codex `xai/grok-4.7`, `5ef8d4b1e5`): PASS, no P0/P1. P3 fixed forward: the `unknown_frame` test
+above. P3 left as is: `commandValueAnswer` failures now also carry `retryable` (only `identityRead` did); no caller
+reads it on those paths.
 
 ## Verification
 
