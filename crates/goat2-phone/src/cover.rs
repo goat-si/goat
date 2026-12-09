@@ -1,0 +1,284 @@
+//! GOAT's own cover check for a ref tap the `agent-iphone` sidecar refused with `target_covered`.
+//!
+//! The sidecar hit-tests the target's center against every other element of the snapshot and
+//! exempts only `group` / `container` roles, so a full-screen ancestor container of another
+//! role (the iOS `tab` element that spans the whole screen, issue #4777) counts as covering every
+//! element on screen. This check reads the same snapshot and tells an enclosing container apart from
+//! a real occluder. It only ever widens a refusal into a tap when every element over the center is
+//! explained: the software keyboard, a modal surface (alert, sheet, dialog, popover, menu) or any
+//! overlapping element it cannot explain keep the refusal.
+//!
+//! The snapshot is a flat list in accessibility tree order (pre-order), so an ancestor always comes
+//! before its descendants; elements carry no parent links or window layers.
+
+use serde_json::Value;
+
+use crate::protocol::BoundingBox;
+
+/// Bounds rounding slack, in points.
+const EPS: f64 = 0.5;
+
+/// One snapshot element as the cover check needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CoverElement {
+    pub ref_id: String,
+    pub role: String,
+    pub bounds: BoundingBox,
+    pub enabled: bool,
+    pub is_secure: bool,
+}
+
+/// GOAT's verdict on a ref tap the sidecar refused with `target_covered`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CoverRecheck {
+    /// Nothing over the target's center covers it. Tap the point `(x, y)` (the element's center);
+    /// `ignored_containers` names the roles of the enclosing containers set aside, in tree order.
+    Clear {
+        x: f64,
+        y: f64,
+        ignored_containers: Vec<String>,
+    },
+    /// A real occluder covers the target; the refusal stands.
+    Covered {
+        by_ref: String,
+        by_role: String,
+        reason: &'static str,
+    },
+    /// GOAT cannot judge (no matching snapshot, incomplete tree, unknown or unusual target); the
+    /// refusal stands.
+    Unknown(&'static str),
+}
+
+/// Reads the snapshot elements from an observe receipt's `detail`. `None` when the list is
+/// missing, truncated or has an entry without a ref, role or bounds: a partial tree cannot prove
+/// that nothing covers a target.
+pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> {
+    let flag = |key: &str| detail.get(key).and_then(Value::as_bool) == Some(true);
+    if flag("truncated") || flag("elementsMalformed") {
+        return None;
+    }
+    detail
+        .get("elements")?
+        .as_array()?
+        .iter()
+        .map(|el| {
+            let ref_id = el
+                .get("elementRef")
+                .and_then(|r| r.get("refId"))
+                .or_else(|| el.get("refId"))
+                .and_then(Value::as_str)?;
+            let b = el.get("bounds")?;
+            let num = |key: &str| b.get(key).and_then(Value::as_f64);
+            Some(CoverElement {
+                ref_id: ref_id.to_owned(),
+                role: el.get("role")?.as_str()?.to_owned(),
+                bounds: BoundingBox {
+                    x: num("x")?,
+                    y: num("y")?,
+                    width: num("width")?,
+                    height: num("height")?,
+                },
+                enabled: el.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                is_secure: el.get("isSecure").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// Lower-case alphanumerics of a role without an `AX` prefix: `AXNavigationBar`,
+/// `navigation_bar` and `navigationBar` all become `navigationbar`.
+fn norm(role: &str) -> String {
+    role.strip_prefix("AX")
+        .unwrap_or(role)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn is_keyboard(role: &str) -> bool {
+    role == "key" || role.contains("keyboard")
+}
+
+fn is_modal(role: &str) -> bool {
+    ["alert", "dialog", "sheet", "popover", "modal"]
+        .iter()
+        .any(|m| role.contains(m))
+        || matches!(role, "menu" | "contextmenu" | "popupmenu")
+}
+
+/// Layout containers that draw no input surface of their own (iOS AX and Android view roles).
+fn is_structural(role: &str) -> bool {
+    matches!(
+        role,
+        "window"
+            | "application"
+            | "tab"
+            | "tabgroup"
+            | "tablist"
+            | "tabpanel"
+            | "tabbar"
+            | "navigationbar"
+            | "navbar"
+            | "toolbar"
+            | "group"
+            | "container"
+            | "other"
+            | "generic"
+            | "view"
+            | "viewgroup"
+            | "scrollarea"
+            | "scrollview"
+            | "list"
+            | "table"
+            | "collection"
+            | "collectionview"
+            | "cell"
+            | "row"
+            | "pane"
+            | "page"
+            | "frame"
+    ) || role.ends_with("layout")
+}
+
+/// Passive content a control draws inside itself (its label, icon or image).
+fn is_content(role: &str) -> bool {
+    matches!(role, "statictext" | "text" | "label" | "image" | "icon")
+}
+
+fn positive(b: &BoundingBox) -> bool {
+    [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite()) && b.width > 0.0 && b.height > 0.0
+}
+
+fn contains_point(b: &BoundingBox, x: f64, y: f64) -> bool {
+    positive(b) && x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height
+}
+
+/// `inner` lies within `outer` (with rounding slack).
+fn encloses(outer: &BoundingBox, inner: &BoundingBox) -> bool {
+    inner.x >= outer.x - EPS
+        && inner.y >= outer.y - EPS
+        && inner.x + inner.width <= outer.x + outer.width + EPS
+        && inner.y + inner.height <= outer.y + outer.height + EPS
+}
+
+/// Decides whether anything in `elements` really covers the center of `target_ref`.
+pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str) -> CoverRecheck {
+    let mut matches = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.ref_id == target_ref);
+    let Some((ti, target)) = matches.next() else {
+        return CoverRecheck::Unknown("target_not_in_snapshot");
+    };
+    if matches.next().is_some() {
+        return CoverRecheck::Unknown("ambiguous_target_ref");
+    }
+    let t = &target.bounds;
+    if !positive(t) {
+        return CoverRecheck::Unknown("degenerate_target_bounds");
+    }
+    if !target.enabled || target.is_secure {
+        return CoverRecheck::Unknown("target_disabled_or_secure");
+    }
+    let target_role = norm(&target.role);
+    if is_keyboard(&target_role) || is_modal(&target_role) {
+        return CoverRecheck::Unknown("target_on_overlay_surface");
+    }
+    let (px, py) = t.center();
+    let covered = |e: &CoverElement, reason| CoverRecheck::Covered {
+        by_ref: e.ref_id.clone(),
+        by_role: e.role.clone(),
+        reason,
+    };
+    let others = || {
+        elements
+            .iter()
+            .enumerate()
+            .filter(move |(j, e)| *j != ti && positive(&e.bounds))
+    };
+
+    // A modal surface takes every touch outside itself (a sheet's dimmed backdrop dismisses it),
+    // so the target must sit inside it: a modal that encloses it and comes first is its ancestor.
+    if let Some((_, m)) =
+        others().find(|(j, e)| is_modal(&norm(&e.role)) && !(*j < ti && encloses(&e.bounds, t)))
+    {
+        return covered(m, "modal_surface");
+    }
+
+    // The keyboard band: from the top of the highest keyboard element down, across its width, so
+    // the gaps between keys count as keyboard too.
+    let keyboard: Vec<&CoverElement> = others()
+        .map(|(_, e)| e)
+        .filter(|e| is_keyboard(&norm(&e.role)))
+        .collect();
+    if let Some(first) = keyboard.first() {
+        let top = keyboard
+            .iter()
+            .map(|e| e.bounds.y)
+            .fold(f64::INFINITY, f64::min);
+        let left = keyboard
+            .iter()
+            .map(|e| e.bounds.x)
+            .fold(f64::INFINITY, f64::min);
+        let right = keyboard
+            .iter()
+            .map(|e| e.bounds.x + e.bounds.width)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if py >= top && px >= left && px <= right {
+            let by = keyboard
+                .iter()
+                .find(|e| contains_point(&e.bounds, px, py))
+                .unwrap_or(first);
+            return covered(by, "keyboard");
+        }
+    }
+
+    // The screen as the snapshot knows it: the union of every element's bounds.
+    let screen = others().map(|(_, e)| e.bounds).fold(*t, |acc, b| {
+        let x = acc.x.min(b.x);
+        let y = acc.y.min(b.y);
+        BoundingBox {
+            x,
+            y,
+            width: (acc.x + acc.width).max(b.x + b.width) - x,
+            height: (acc.y + acc.height).max(b.y + b.height) - y,
+        }
+    });
+
+    let mut ignored_containers = Vec::new();
+    for (j, o) in others().filter(|(_, e)| contains_point(&e.bounds, px, py)) {
+        let role = norm(&o.role);
+        // The target's own label, icon or inner wrapper.
+        if encloses(t, &o.bounds) && (is_content(&role) || is_structural(&role)) {
+            continue;
+        }
+        // A container around the target: its ancestor when it comes first, or a screen-sized
+        // root (a window or the full-screen `tab` of #4777) that draws nothing over it.
+        let ancestor_modal = is_modal(&role) && j < ti;
+        if encloses(&o.bounds, t)
+            && (ancestor_modal || is_structural(&role))
+            && (j < ti || encloses(&o.bounds, &screen))
+        {
+            if !ignored_containers.contains(&o.role) {
+                ignored_containers.push(o.role.clone());
+            }
+            continue;
+        }
+        let reason = if encloses(&o.bounds, t) && is_structural(&role) {
+            "container_above_target"
+        } else {
+            "overlapping_element"
+        };
+        return covered(o, reason);
+    }
+    CoverRecheck::Clear {
+        x: px,
+        y: py,
+        ignored_containers,
+    }
+}
+
+#[cfg(test)]
+#[path = "cover_tests.rs"]
+mod tests;
