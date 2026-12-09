@@ -824,6 +824,15 @@ impl McpHost for Host {
         self.mcp_thread_turn_diff(caller, args).await
     }
 
+    async fn surface_remote(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Option<SurfaceResult> {
+        crate::mcp::remote_dispatch::surface_with_host(self, caller, path, args).await
+    }
+
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {
         self.mcp_thread_read(caller, args).await
     }

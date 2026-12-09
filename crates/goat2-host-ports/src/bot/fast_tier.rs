@@ -2,7 +2,7 @@
 //! without a model, of whether a person's message is small talk or a quick question the bot can
 //! answer at once from the conversation. A fast-tier turn gets a one-line hint in the engine text
 //! ([FAST_TIER_HINT]) so the session answers in its final message with no tool calls at all:
-//! [super::guards::run_finished] delivers that message as the result, so the reply takes one
+//! goat2-host-core `bot::guards::run_finished` delivers that message as the result, so the reply takes one
 //! model round trip (a goat_send_to_user call would need a second one, which wrote filler such as
 //! "전송했습니다."). Nothing else changes: the bot's model and options stay what the person chose
 //! (S5c-C1a, no silent downgrade), and the person's words in the log stay as sent.
@@ -282,7 +282,7 @@ fn asks_for_work(text: &str) -> bool {
 }
 
 /// The engine text of a fast-tier turn: the hint, then the message as the person sent it (what
-/// [super::frame_turn] builds with `EngineInput::prepend_context`).
+/// goat2-host-core `bot::frame_turn` builds with `EngineInput::prepend_context`).
 pub fn with_hint(text: &str) -> String {
     format!("{FAST_TIER_HINT}\n\n{text}")
 }

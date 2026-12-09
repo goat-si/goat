@@ -7,7 +7,27 @@ wire capability). Base: `goat2` @ `4e1fe424ac`.
 
 ## Status
 
-- P: this file. A: pending. B: pending. C: pending.
+- P: this file. A: A-Gate (xai/grok-4.7 xhigh) r1 CHANGES (2 P1), folded below. B: done. C: in progress.
+
+## Plan audit r1 (A-Gate, xai/grok-4.7 xhigh, CHANGES) and what changed
+
+1. P1 `pull_request.list` with `scope: "search"` is not a thread read: it takes no `threadId`
+   (`extra_dispatch_pr_search.rs`) and lists everything the machine's forge account sees. Fix: with `machine` the
+   linked scope only (`threadId` required); a search is refused (`invalid_params`) on both machines and stays a
+   follow-up (full peers only, forge `host` kept, no thread impersonated).
+2. P1 owning-side schedule writes must store the caller's mode and never run the local handlers (they take the
+   caller's run fence and project). As built: `peer_schedule_write` builds the request through the shared
+   `schedule_create_as`/`schedule_update_as` with an explicit creator (`creatorRuntimeMode` = the caller's mode,
+   the project's model and folder), never `mcp_schedule_*`; an unset mode would run full-access
+   (`runner.rs` default), so it is always set.
+3. P2 synthetic caller: the owning machine's caller is the card it just authorized (its id, its kind, a
+   `peer:<node>` run id) and `threadId` is required and equal to it, so `thread.turn_diff`'s
+   `readable_local_thread` and `resolve_thread_target` never reach another thread.
+4. P2 a bot run that creates a schedule on another machine calls `bot::guards::schedule_created` on its own run.
+   Fix-forward: the caller-side approval card does not name the target machine yet (the grant stays
+   `schedule.write`).
+5. Added from the audit: the calling machine runs the same `decode_surface_call` before anything is sent, so a
+   missing `threadId`, a search, `projectId` on a workspace path or `bindToCurrentThread: true` never leave it.
 
 ## Audit (what each family does locally, and what a peer needs)
 

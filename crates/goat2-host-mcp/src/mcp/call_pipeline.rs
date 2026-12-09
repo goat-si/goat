@@ -1254,6 +1254,9 @@ impl Service {
                 }
                 _ => (None, true),
             };
+            // With host the task may live on another machine, which checks it there; a host naming
+            // this machine reaches the local handler, which runs this gate again with the task id.
+            let target_task_id = target_task_id.filter(|_| args.get("host").is_none());
             if let Err(result) = self
                 .host
                 .authorize_schedule_write(
