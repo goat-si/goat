@@ -36,10 +36,19 @@ no other script, `include_str!` or `#[path]` names the three files.
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_w3-2-split-host-projects | W3-2 lane | this split | PENDING_HEAD (2026-12-10), pushed, PR not opened |
+| goat2_w3-2-split-host-projects | W3-2 lane | this split | ae8d0e87c4 code, tip carries this entry (2026-12-10), pushed, PR not opened |
 
 ## Verification Proofs
-PENDING_PROOFS
+On ae8d0e87c4 (observed): `cargo test -p goat2-host-projects` 132 passed, 0 failed, 1 ignored (the
+same ignored child helper as on the baseline); `cargo test -p goat2-host-projects -- --list` gives the
+same 133 test names as f521c5a696; `cargo clippy -p goat2-host-projects --tests -- -D warnings` clean;
+`cargo check --workspace --all-targets --locked` clean; `cargo fmt --all --check` clean;
+`pnpm check:ratchets` pass (unlocked-spawns-and-pipes 0 / 0); `python3 scripts/v1-lift.py --check` 0
+problems; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings. A line-level comparison against
+the three original files showed only imports, module declarations, file headers, visibility, path and
+log-target edits. The commit after ae8d0e87c4 changes only this entry.
+Review (reported, Codex gpt-6.1-terra xhigh): C-Gate PASS on d9281b97cd (same code as ae8d0e87c4), no
+P0/P1/P2/P3; it read the macOS and Windows paths without compiling them.
 
 ## Open Gaps
 - NOT RUN: macOS and Windows builds (only Linux here); full CI (`scripts/ci-full.sh`).
