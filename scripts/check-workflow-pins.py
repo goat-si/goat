@@ -16,7 +16,9 @@ import pathlib
 import re
 import sys
 
-USES = re.compile(r"""^\s*(?:-\s+)?uses:\s*(?P<q>["']?)(?P<ref>[^"'\s#]+)(?P=q)\s*(?P<rest>.*)$""")
+# Any line whose key is uses (bare or quoted) is checked; a value this cannot read is reported (fail closed).
+USES_KEY = re.compile(r"""^\s*(?:-\s+)?(?P<kq>["']?)uses(?P=kq)\s*:(?P<value>.*)$""")
+VALUE = re.compile(r"""^\s*(?P<q>["']?)(?P<ref>[^"'\s#]+)(?P=q)(?:\s+(?P<rest>#.*))?\s*$""")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 DOCKER = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
 COMMENT = re.compile(r"^#\s*\S")
@@ -25,10 +27,14 @@ COMMENT = re.compile(r"^#\s*\S")
 def check_file(path: pathlib.Path, rel: str) -> list[str]:
     problems = []
     for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        m = USES.match(line)
-        if not m:
+        key = USES_KEY.match(line)
+        if not key:
             continue
-        ref, rest = m.group("ref"), m.group("rest").strip()
+        m = VALUE.match(key.group("value"))
+        if not m:
+            problems.append(f"{rel}:{lineno}: cannot read this uses: value; write it as owner/repo@<sha> # <version>")
+            continue
+        ref, rest = m.group("ref"), (m.group("rest") or "").strip()
         if ref.startswith("./") or DOCKER.match(ref):
             continue
         if not PINNED.match(ref):
