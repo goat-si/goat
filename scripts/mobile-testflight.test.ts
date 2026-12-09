@@ -340,15 +340,18 @@ describe("resolveExternalDistributionPlan and formatting", () => {
 
       // The upload flow stops on anything but macOS ("iOS builds need macOS with Xcode"), even
       // with --dry-run; --distribute-only returns before that check, so it runs on every OS.
+      const uploadDryRun = NodeChildProcess.spawnSync(
+        process.execPath,
+        [SCRIPT_PATH, "--dry-run", "--build-number", "777"],
+        { env: cleanEnv, encoding: "utf8" },
+      );
       if (process.platform === "darwin") {
-        const uploadDryRun = NodeChildProcess.spawnSync(
-          process.execPath,
-          [SCRIPT_PATH, "--dry-run", "--build-number", "777"],
-          { env: cleanEnv, encoding: "utf8" },
-        );
         assert.equal(uploadDryRun.status, 0, uploadDryRun.stderr);
         assert.match(uploadDryRun.stdout, /Planned external TestFlight distribution: SKIPPED \(missing ASC API key\)/);
         assert.match(uploadDryRun.stdout, /targetGroup: GOAT 2 Beta/);
+      } else {
+        assert.equal(uploadDryRun.status, 1);
+        assert.match(uploadDryRun.stderr, /iOS builds need macOS with Xcode/);
       }
 
       const distDryRun = NodeChildProcess.spawnSync(
