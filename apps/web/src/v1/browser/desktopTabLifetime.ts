@@ -3,7 +3,7 @@ import type { DesktopPreviewColorScheme } from "@goat/contracts";
 
 import { browserDefaultTabState, resolveBrowserDefaults } from "./browserDefaults";
 import { stopBrowserRecording } from "./browserRecording";
-import { type BrowserTabPoster, isBrowserTabPoster, rememberBrowserTabPoster } from "./browserTabPosters";
+import { type BrowserTabPoster, isBrowserTabPoster, rememberBrowserTabPoster } from "../seam/goat2/browser/browserTabPosters";
 
 interface DesktopTabLease {
   references: number;

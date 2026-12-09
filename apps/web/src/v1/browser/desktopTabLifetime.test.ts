@@ -28,7 +28,7 @@ vi.mock("./browserRecording", () => ({
 }));
 
 import { acquireDesktopTab, forgetHibernatedTabDefaults } from "./desktopTabLifetime";
-import { forgetBrowserTabPoster, readBrowserTabPoster } from "./browserTabPosters";
+import { forgetBrowserTabPoster, readBrowserTabPoster } from "../seam/goat2/browser/browserTabPosters";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 
 const DEFAULT_TAB_STATE = {

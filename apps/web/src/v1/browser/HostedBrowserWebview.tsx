@@ -29,7 +29,7 @@ import {
 } from "./browserViewportLayout";
 import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 import { BrowserViewportResizeHandles } from "./BrowserViewportResizeHandles";
-import { forgetBrowserTabPoster, readBrowserTabPoster, subscribeBrowserTabPosters } from "./browserTabPosters";
+import { forgetBrowserTabPoster, readBrowserTabPoster, subscribeBrowserTabPosters } from "../seam/goat2/browser/browserTabPosters";
 import { acquireDesktopTab, type AcquiredDesktopTab, POSTER_PAINT_TIMEOUT_MS, withDesktopTab } from "./desktopTabLifetime";
 import { resolveHostedBrowserWebviewWrapperStyle } from "./hostedBrowserWebviewStyle";
 import { usePreviewWebviewConfig } from "./previewWebviewConfigState";

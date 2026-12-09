@@ -21,7 +21,7 @@ import {
 import { handlePreviewFindShortcut, hasActiveBrowserPreview } from "../../../../ui-state/shortcuts";
 import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
 import { forgetHibernatedTabDefaults } from "../../../browser/desktopTabLifetime";
-import { forgetBrowserTabPoster } from "../../../browser/browserTabPosters";
+import { forgetBrowserTabPoster } from "./browserTabPosters";
 import { forgetWebviewDocumentScroll } from "../../../browser/webviewScrollRestore";
 import { readActiveBrowserRecordingTabIds, useActiveBrowserRecordingTabIds } from "../../../browser/browserRecording";
 import { getBrowserDefaults, useBrowserDefaults } from "../../../browser/browserDefaults";
