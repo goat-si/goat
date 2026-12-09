@@ -5,7 +5,7 @@
  *
  *   node scripts/mobile-testflight.ts                 # production archive + upload
  *   node scripts/mobile-testflight.ts --variant preview
- *   node scripts/mobile-testflight.ts --simulator     # unsigned simulator Release build only
+ *   node scripts/mobile-testflight.ts --simulator     # ad hoc signed simulator Release build only
  *   node scripts/mobile-testflight.ts --export-only   # signed IPA, no upload
  *   node scripts/mobile-testflight.ts --dry-run       # print the commands
  *
@@ -306,6 +306,153 @@ function verifyArchive(input: {
   );
 }
 
+/**
+ * The xcodebuild settings for the simulator Release build. Xcode signs it ad hoc ("Sign to Run Locally": no team,
+ * no profile) and links the app's entitlements into the executable's simulated entitlements section, which is what
+ * the simulator's Keychain checks. CODE_SIGNING_ALLOWED=NO left the app linker-signed without entitlements, so every
+ * Keychain write failed with -34018 and pairing could not store its key (#4772). A codesign step after the build is
+ * no substitute: the simulator refuses to launch an app whose signature carries keychain-access-groups.
+ */
+export const SIMULATOR_SIGNING_SETTINGS: ReadonlyArray<string> = [
+  "CODE_SIGNING_ALLOWED=YES",
+  "CODE_SIGN_IDENTITY=-",
+  "CODE_SIGN_STYLE=Manual",
+  "DEVELOPMENT_TEAM=",
+  "PROVISIONING_PROFILE_SPECIFIER=",
+];
+
+const MACH_O_64 = 0xfeedfacf;
+const FAT_MAGIC = 0xcafebabe;
+const CPU_TYPE_ARM64 = 0x0100000c;
+const LC_SEGMENT_64 = 0x19;
+
+function fixedName(bytes: Uint8Array, start: number): string {
+  const raw = bytes.subarray(start, start + 16);
+  const end = raw.indexOf(0);
+  return new TextDecoder().decode(end === -1 ? raw : raw.subarray(0, end));
+}
+
+/**
+ * The bytes of one section of a 64-bit little-endian Mach-O (thin, or the arm64 slice of a fat file), or null when
+ * the file has no such section.
+ */
+export function readMachOSection(
+  file: Uint8Array,
+  segmentName: string,
+  sectionName: string,
+): Uint8Array | null {
+  const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+  let base = 0;
+  if (file.byteLength >= 8 && view.getUint32(0, false) === FAT_MAGIC) {
+    const count = view.getUint32(4, false);
+    base = -1;
+    for (let index = 0; index < count; index += 1) {
+      const entry = 8 + index * 20;
+      if (view.getUint32(entry, false) === CPU_TYPE_ARM64) {
+        base = view.getUint32(entry + 8, false);
+        break;
+      }
+    }
+    if (base === -1) return null;
+  }
+  if (file.byteLength < base + 32 || view.getUint32(base, true) !== MACH_O_64) return null;
+  const commands = view.getUint32(base + 16, true);
+  let command = base + 32;
+  for (let index = 0; index < commands; index += 1) {
+    const kind = view.getUint32(command, true);
+    const size = view.getUint32(command + 4, true);
+    if (size < 8 || command + size > file.byteLength) return null;
+    if (kind === LC_SEGMENT_64 && fixedName(file, command + 8) === segmentName) {
+      const sections = view.getUint32(command + 64, true);
+      for (let section = 0; section < sections; section += 1) {
+        const header = command + 72 + section * 80;
+        if (fixedName(file, header) !== sectionName) continue;
+        const length = Number(view.getBigUint64(header + 40, true));
+        const offset = base + view.getUint32(header + 48, true);
+        if (offset + length > file.byteLength) return null;
+        return file.subarray(offset, offset + length);
+      }
+    }
+    command += size;
+  }
+  return null;
+}
+
+export interface SimulatorAppFacts {
+  /** `codesign -dvv` output (it prints on stderr). */
+  readonly signature: string;
+  /** Whether `codesign --verify --deep --strict` accepted the app and everything nested in it. */
+  readonly verified: boolean;
+  /** The executable's simulated entitlements (`__TEXT,__entitlements`) as JSON, or null when it has none. */
+  readonly simulatedEntitlements: Readonly<Record<string, unknown>> | null;
+}
+
+/** What keeps Keychain flows from working in a simulator Release app; empty when nothing does. */
+export function simulatorAppProblems(
+  facts: SimulatorAppFacts,
+  bundleId: string,
+): ReadonlyArray<string> {
+  const problems: Array<string> = [];
+  if (!facts.verified) problems.push("codesign --verify rejects the app or a bundle nested in it");
+  if (!/^Signature=adhoc$/m.test(facts.signature)) problems.push("the app is not signed ad hoc");
+  if (/linker-signed/.test(facts.signature)) {
+    problems.push("the app is only linker-signed: Xcode did not sign it with its entitlements");
+  }
+  const groups = facts.simulatedEntitlements?.["keychain-access-groups"];
+  if (facts.simulatedEntitlements === null) {
+    problems.push("the executable has no simulated entitlements section");
+  } else if (
+    !Array.isArray(groups) ||
+    groups.length === 0 ||
+    !groups.every((group) => typeof group === "string" && !group.includes("$(")) ||
+    !groups.some((group) => group === bundleId || group.endsWith(`.${bundleId}`))
+  ) {
+    problems.push(`keychain-access-groups is ${JSON.stringify(groups)}, expected one for ${bundleId}`);
+  }
+  return problems;
+}
+
+function readSimulatorAppFacts(appPath: string, executable: string): SimulatorAppFacts {
+  const verify = NodeChildProcess.spawnSync(
+    "codesign",
+    ["--verify", "--deep", "--strict", appPath],
+    { encoding: "utf8" },
+  );
+  const display = NodeChildProcess.spawnSync("codesign", ["-dvv", appPath], { encoding: "utf8" });
+  const section = readMachOSection(
+    NodeFS.readFileSync(NodePath.join(appPath, executable)),
+    "__TEXT",
+    "__entitlements",
+  );
+  let simulatedEntitlements: Record<string, unknown> | null = null;
+  if (section !== null) {
+    const json = NodeChildProcess.spawnSync("plutil", ["-convert", "json", "-o", "-", "-"], {
+      input: section,
+      encoding: "utf8",
+    });
+    if (json.status === 0) simulatedEntitlements = JSON.parse(json.stdout) as Record<string, unknown>;
+  }
+  return {
+    signature: `${display.stdout}${display.stderr}`,
+    verified: verify.status === 0,
+    simulatedEntitlements,
+  };
+}
+
+/** Stops unless the simulator app is signed ad hoc and carries its Keychain entitlements. */
+function verifySimulatorApp(input: { readonly appPath: string; readonly bundleId: string }): void {
+  const executable = plistValue(NodePath.join(input.appPath, "Info.plist"), "CFBundleExecutable");
+  if (executable === null) fail(`${input.appPath} has no CFBundleExecutable.`);
+  const facts = readSimulatorAppFacts(input.appPath, executable);
+  const problems = simulatorAppProblems(facts, input.bundleId);
+  if (problems.length > 0) {
+    fail(`simulator app ${input.appPath} cannot use the Keychain: ${problems.join("; ")}.`);
+  }
+  NodeProcess.stdout.write(
+    `\nVerified ad hoc signature and simulated entitlements of ${input.appPath}: keychain-access-groups ${JSON.stringify(facts.simulatedEntitlements?.["keychain-access-groups"])}.\n`,
+  );
+}
+
 function main(): void {
   // The same .env and .env.local app.config.ts reads, so the team and key match prebuild's.
   const repoEnv: NodeJS.ProcessEnv = loadRepoEnv();
@@ -374,11 +521,21 @@ function main(): void {
         NodePath.join(output, "DerivedData"),
         // The vendored GhosttyKit simulator slice is arm64 only.
         "ARCHS=arm64",
-        "CODE_SIGNING_ALLOWED=NO",
+        ...SIMULATOR_SIGNING_SETTINGS,
         "build",
       ],
       at,
     );
+    if (!options.dryRun) {
+      verifySimulatorApp({
+        appPath: NodePath.join(
+          output,
+          "DerivedData/Build/Products/Release-iphonesimulator",
+          `${identity.xcodeName}.app`,
+        ),
+        bundleId: identity.iosBundleIdentifier,
+      });
+    }
     NodeProcess.stdout.write(`\nSimulator Release build of ${identity.appName} finished.\n`);
     return;
   }

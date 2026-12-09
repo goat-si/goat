@@ -189,13 +189,15 @@ export function createPenPairing(options: PenPairingOptions) {
   let identity: Identity | undefined;
   let probedKey: Uint8Array | undefined;
   let refusedAtDial = false;
+  // The dial answered: a later failure (a bad handshake hash) is not a network problem, so it keeps v1's reason.
+  let dialAnswered = false;
   let unreachableReason: string | undefined;
   let closing: Promise<void> = Promise.resolve();
   let closeFailed = false;
   const explain = (view: PairingView): PairingView => {
     if (view.tag !== "not-paired") return view;
     if (refusedAtDial) return { tag: "not-paired", reason: REFUSED_INVITE };
-    return view.reason === UNREACHABLE && unreachableReason !== undefined ? { tag: "not-paired", reason: unreachableReason } : view;
+    return view.reason === UNREACHABLE && unreachableReason !== undefined && !dialAnswered ? { tag: "not-paired", reason: unreachableReason } : view;
   };
   const deps: PairingDeps = {
     store: pairingStore, random: options.random, clock: options.clock, device: pairingDevice(options.device),
@@ -214,6 +216,7 @@ export function createPenPairing(options: PenPairingOptions) {
         refusedAtDial = refusedByNode(error);
         throw error;
       }
+      dialAnswered = true;
       const hash = fromBase64Url(opened.handshakeHash);
       if (hash === null || hash.length !== 32) {
         await options.native.closePairing(opened.pairingId);
@@ -360,6 +363,7 @@ export function createPenPairing(options: PenPairingOptions) {
         identity = undefined;
         probedKey = undefined;
         refusedAtDial = false;
+        dialAnswered = false;
         unreachableReason = qr.relays.length === 0 ? relaylessUnreachableReason(qr.direct) : undefined;
         closeFailed = false;
         closing = Promise.resolve();
@@ -380,6 +384,7 @@ export function createPenPairing(options: PenPairingOptions) {
         identity = undefined;
         probedKey = undefined;
         refusedAtDial = false;
+        dialAnswered = false;
         unreachableReason = undefined;
         const view = await resumePairing(deps, nodeId);
         return view === undefined ? undefined : await persistPaired(nodeId, explain(view));

@@ -89,6 +89,11 @@ describe("Pen mobile pairing", () => {
     const refusedDirect = setup([]);
     refusedDirect.native.pair.mockRejectedValueOnce(refused());
     expect(await refusedDirect.client.pair(relayless(["100.101.1.2:47021"]))).toMatchObject({ reason: expect.stringContaining("different GOAT channel") });
+    // a dial that answered and then failed is not a Tailscale problem (#4774)
+    const answered = setup([]);
+    answered.native.pair.mockResolvedValueOnce({ pairingId: "pair", code: "000000", sas: "", handshakeHash: "short" });
+    expect(await answered.client.pair(relayless(["100.101.1.2:47021"]))).toEqual({ tag: "not-paired", reason: "could not reach the server for pairing" });
+    expect(answered.native.closePairing).toHaveBeenCalledWith("pair");
   });
 
   it("polls 204 then saves the 200 machine and its exact key", async () => {

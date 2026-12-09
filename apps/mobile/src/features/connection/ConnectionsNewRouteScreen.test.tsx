@@ -106,6 +106,7 @@ vi.mock("../../components/ui/AppText", () => ({
     value?: string;
     maxLength?: number;
     onChangeText?: (value: string) => void;
+    onSubmitEditing?: () => void;
   }) => (
     <input
       aria-label={props.accessibilityLabel ?? props.placeholder}
@@ -113,6 +114,9 @@ vi.mock("../../components/ui/AppText", () => ({
       value={props.value ?? ""}
       maxLength={props.maxLength}
       onInput={(event) => props.onChangeText?.(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") props.onSubmitEditing?.();
+      }}
     />
   ),
 }));
@@ -276,6 +280,14 @@ function setup(params: Params = { intent: "change-hub" }, dev = false) {
     },
     unmount() {
       act(() => root.render(<ErrorProbe />));
+    },
+    async pressReturn(label: string) {
+      const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+      if (!input) throw new Error(`Missing ${label} input`);
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await Promise.resolve();
+      });
     },
     [Symbol.dispose]() {
       act(() => root.unmount());
@@ -932,3 +944,79 @@ it("tells a GOAT 2 computer's six-digit code or Pen address apart from a hub pai
   await screen.submit();
   expect(harness.connect).toHaveBeenCalledTimes(1);
 });
+
+it("keeps the paired card when Connect resubmits the pasted Pen link whose invite was just used (#4774)", async () => {
+  using screen = setup();
+  const pairFn = vi.fn(async () => ({ tag: "paired" as const, deviceId: "phone-1" }));
+  const retryFn = vi.fn(async () => ({
+    tag: "not-paired" as const,
+    reason: "Can't reach the machine over Tailscale. Open Tailscale on this phone.",
+  }));
+  harness.createMobilePenPairing
+    .mockResolvedValueOnce({ pair: pairFn, identified: vi.fn(async () => "completed" as const) })
+    .mockResolvedValue({ pair: retryFn, identified: vi.fn(async () => undefined) });
+
+  const link = "goat2://pair?pen=usedInvitePayload_4774";
+  await act(async () => {
+    screen.edit("Address", link);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(pairFn).toHaveBeenCalledWith(link);
+  expect(screen.container.textContent).toContain("Machine paired");
+
+  await screen.submit();
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(retryFn).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("Machine paired");
+  expect(screen.container.textContent).not.toContain("Tailscale. Open Tailscale");
+  expect(screen.container.textContent).not.toContain("Not paired");
+});
+
+it("does not dial the same Pen link twice while its pairing runs, and still retries it after a failure (#4774)", async () => {
+  using screen = setup();
+  let emitView: ((view: { tag: string; [key: string]: unknown }) => void) | undefined;
+  const running = Promise.withResolvers<{ tag: "not-paired"; reason: string }>();
+  const firstPair = vi.fn(() => running.promise);
+  const retryPair = vi.fn(async () => ({ tag: "paired" as const, deviceId: "phone-1" }));
+  harness.createMobilePenPairing
+    .mockImplementationOnce(async (show: (view: { tag: string; [key: string]: unknown }) => void) => {
+      emitView = show;
+      return { pair: firstPair, identified: vi.fn(async () => undefined) };
+    })
+    .mockResolvedValue({ pair: retryPair, identified: vi.fn(async () => "completed" as const) });
+
+  const link = "goat2://pair?pen=runningInvitePayload_4774";
+  await act(async () => {
+    screen.edit("Pen link", link);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(firstPair).toHaveBeenCalledOnce();
+  act(() => emitView?.({ tag: "code", code: "482917" }));
+
+  // The return key on the pasted link while its pairing runs: the code stays, nothing dials again.
+  await screen.pressReturn("Pen link");
+  expect(retryPair).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("482 917");
+  expect(screen.container.textContent).not.toContain("already in progress");
+
+  await act(async () => {
+    running.resolve({ tag: "not-paired", reason: "timed out" });
+    await running.promise;
+    await Promise.resolve();
+  });
+  expect(screen.container.textContent).toContain("timed out");
+
+  // A failed attempt may be retried with the same link.
+  await screen.pressReturn("Pen link");
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(retryPair).toHaveBeenCalledWith(link);
+  expect(screen.container.textContent).toContain("Machine paired");
+});
+
