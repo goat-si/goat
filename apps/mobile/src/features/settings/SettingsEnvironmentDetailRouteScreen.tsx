@@ -15,14 +15,9 @@ import {
   type ServerProvider,
 } from "@goat/contracts";
 import { sessionPermissionsUnavailableMessage } from "@goat/shared/authScopeOptions";
-import * as Effect from "effect/Effect";
-import {
-  settleAsyncResult,
-  settlePromise,
-  squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -48,7 +43,7 @@ import {
   canUpdateEnvironmentProvider,
   supportsEnvironmentUpdate,
 } from "./environment-maintenance";
-import { checkEnvironmentUpdate } from "./environmentUpdateCheck";
+import { checkEnvironmentUpdateCommand } from "./environmentUpdateCheck";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 
 export function SettingsEnvironmentDetailRouteScreen({
@@ -92,8 +87,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
     fromVersion: string;
     targetVersion: string | null;
   } | null>(null);
-  const checkController = useRef<AbortController | null>(null);
-  useEffect(() => () => checkController.current?.abort(), []);
+  const checkUpdate = useAtomCommand(checkEnvironmentUpdateCommand, { reportFailure: false });
 
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const connectUnavailable =
@@ -330,15 +324,9 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     onPress={() => {
                       if (disabled) return;
                       void run("check", async () => {
-                        const controller = new AbortController();
-                        checkController.current = controller;
                         const fromVersion = config.environment.serverVersion;
-                        const result = await settleAsyncResult(() =>
-                          Effect.runPromiseExit(checkEnvironmentUpdate(fromVersion), {
-                            signal: controller.signal,
-                          }),
-                        );
-                        checkController.current = null;
+                        // The host says which release it would install (#4771).
+                        const result = await checkUpdate({ environmentId, input: undefined });
                         // `run` owns the error message, so a failed lookup rethrows to it.
                         if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
                         setRelease({ fromVersion, targetVersion: result.value });

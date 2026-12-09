@@ -92,6 +92,7 @@ import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { FleetInterestSession } from "./fleetInterest.ts";
 import { followGoat2Fleet } from "./fleetFeed.ts";
 import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
+import { registerGoat2ServerUpdateMethods } from "./serverUpdateMethods.ts";
 import { wireThread } from "./remoteThreadIdentity.ts";
 import type { CommandBody, HostFrame } from "./frames.ts";
 import {
@@ -848,6 +849,7 @@ export const goat2Methods: Record<
   registerGoat2GitMethods(),
   registerGoat2SearchMethods(),
   registerGoat2BotMethods(),
+  registerGoat2ServerUpdateMethods(),
   registerGoat2BotChannelMethods(),
   registerGoat2BotModelPolicyMethods(),
   registerGoat2MediaMethods(),

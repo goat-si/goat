@@ -1132,6 +1132,14 @@ pub enum PhoneFramePolicy {
 /// scope-gated operations while preserving Verdict 49 and explicit local-UI-only boundaries.
 pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
+        // Fleet checks on phones may never pivot through this host to a peer.
+        ClientFrame::FleetUpdateCheck { hosts, .. } => {
+            if matches!(hosts.as_deref(), Some([host]) if host == "local") {
+                PhoneFramePolicy::Scope("orchestration:read")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
+            }
+        }
         // Protocol housekeeping allowed for any authenticated Pen session.
         // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
         ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } | ClientFrame::SetPush { .. } => {
@@ -1617,7 +1625,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CodeJoinAnswer { .. }
         // Connections on this network open for an Add a machine dialog at this computer (pen-lan-off rule 4 B).
         | ClientFrame::LanLease { .. }
-        | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
         | ClientFrame::SubscribeProjectClones { .. }
         | ClientFrame::CloneProject { .. }
@@ -1922,6 +1929,37 @@ mod tests {
             assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
             assert!(!phone_frame_allowed_for_scopes(&frame, &every_scope));
         }
+    }
+
+    #[test]
+    fn phone_fleet_update_check_is_local_read_only() {
+        let frame = |value| serde_json::from_value::<ClientFrame>(value).unwrap();
+        let local = frame(
+            json!({"type":"fleet_update_check","reqId":"r","clientRequestId":"c","hosts":["local"]}),
+        );
+        assert!(phone_frame_allowed_for_scopes(
+            &local,
+            &["orchestration:read"]
+        ));
+        for hosts in [json!(["remote"]), json!([]), json!(["local", "remote"])] {
+            let denied = frame(
+                json!({"type":"fleet_update_check","reqId":"r","clientRequestId":"c","hosts":hosts}),
+            );
+            assert!(!phone_frame_allowed_for_scopes(
+                &denied,
+                &["orchestration:read"]
+            ));
+        }
+        let omitted = frame(json!({"type":"fleet_update_check","reqId":"r","clientRequestId":"c"}));
+        assert!(!phone_frame_allowed_for_scopes(
+            &omitted,
+            &["orchestration:read"]
+        ));
+        let apply = frame(json!({"type":"fleet_update_apply","reqId":"r","clientRequestId":"c"}));
+        assert!(!phone_frame_allowed_for_scopes(
+            &apply,
+            goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES
+        ));
     }
 
     /// Another machine's project list and a remote thread's MCP app request are desktop-only: a phone reaches
