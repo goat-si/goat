@@ -68,13 +68,12 @@ pub(super) async fn panel_stream_connection(
         conn_id: live_control_conn_id,
         alive: std::sync::Mutex::new(Arc::new(std::sync::atomic::AtomicBool::new(true))),
     };
-    let peer_live_view_queue =
-        crate::ws::LiveViewControlQueue::spawn(
-            app.host.clone(),
-            tx.clone(),
-            live_control_conn_id,
-            false,
-        );
+    let peer_live_view_queue = crate::ws::LiveViewControlQueue::spawn(
+        app.host.clone(),
+        tx.clone(),
+        live_control_conn_id,
+        false,
+    );
     // Remote live access (owner 2026-12-09, opt-out): a lowering clears this stream's control tokens
     // of that surface synchronously (inside the settings write) and drops its previews of surfaces
     // it may no longer watch (the select arm below).
