@@ -48,7 +48,7 @@ export interface PendingAnswerRequest {
   readonly track?: { readonly add: (reqId: string) => unknown; readonly delete: (reqId: string) => unknown };
 }
 
-const failed = (reqId: string, error: CommandError): CommandResult => ({ type: "command_result", reqId, ok: false, error });
+const failed = (reqId: string, error: CommandError): CommandResult => ({ type: "command_result", reqId, ok: false, error: { ...error } });
 
 /** Sends one frame and resolves with the host's command_result for its reqId, the closed error while disconnected, or
  * the timeout error. A request someone else settled (a disconnect, an anonymous refusal) is not answered again. */
