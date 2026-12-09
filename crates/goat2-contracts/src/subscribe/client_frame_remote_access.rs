@@ -269,8 +269,14 @@ macro_rules! client_frame_remote_access {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
-                /// The other machine's address, as `tailnet_peers_list` gives it (an IP literal).
-                #[schemars(length(min = 2, max = 45), regex(pattern = r"^[0-9A-Fa-f:.]+$"))]
+                /// The other machine's address: an IP literal as `tailnet_peers_list` gives it (the host adds the
+                /// channel's direct port), or a Tailscale MagicDNS name and port `<node>.<tailnet>.ts.net:<port>` (Pen
+                /// v1.18, sent only to a Pen listing `join.code.magicdns/1`). The host refuses any other address with
+                /// `details.refusal` (`code_join_address_*`, `code_join_pen_too_old`).
+                #[schemars(
+                    length(min = 1, max = 260),
+                    regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
+                )]
                 address: String,
                 /// This machine's name in the joined fleet; absent keeps its Pen name.
                 #[serde(default, skip_serializing_if = "Option::is_none")]

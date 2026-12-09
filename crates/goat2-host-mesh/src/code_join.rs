@@ -7,7 +7,7 @@
 //! publishes the waiting machines in `host_status.codeJoins`; `code_join_answer` is Pen's `join.code.answer`.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ use goat2_contracts::{
     CodeJoinStarted, MAX_CODE_JOINS,
 };
 use goat2_fleet::naming::TailscaleRead;
+use goat2_host_api::code_join_address::{CodeJoinRefusal, CodeJoinTarget, check_pen_supports};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
@@ -47,6 +48,8 @@ pub enum CodeJoinError {
     Unavailable(String),
     /// No started join with that id (finished, abandoned, or another host process).
     UnknownJoin,
+    /// The host refused the address or this machine's Pen cannot take it (code_join_address).
+    Refused(CodeJoinRefusal),
 }
 
 /// This host's code joins, both sides.
@@ -163,11 +166,16 @@ pub fn rendezvous_toward(read: &TailscaleRead, address: IpAddr) -> Option<String
     rendezvous_label(read.magic_dns.as_deref(), ip)
 }
 
-/// rendezvous_toward with this computer's `tailscale status` (read off the async runtime).
+/// rendezvous_toward with this computer's `tailscale status` (read off the async runtime). None for a MagicDNS name:
+/// the label needs the peer's Tailscale IPv4, which this machine does not learn without resolving the name, and only
+/// Pen resolves it (at Tailscale's resolver); such a join is direct only.
 pub async fn rendezvous_for(
     probes: Arc<dyn crate::identity::IdentityProbes>,
-    address: IpAddr,
+    target: &CodeJoinTarget,
 ) -> Option<String> {
+    let CodeJoinTarget::Ip(address) = *target else {
+        return None;
+    };
     let read = tokio::task::spawn_blocking(move || probes.tailscale())
         .await
         .ok()?;
@@ -244,16 +252,30 @@ pub fn requests_of(line: &Value) -> Vec<CodeJoinRequest> {
 }
 
 impl CodeJoins {
-    /// `code_join_start`: Pen's `join.code` toward `address` on the channel's direct port; the code it answers. With
-    /// `rendezvous` (rendezvous_toward) Pen meets the other machine on a relay when the address does not answer.
+    /// `code_join_start`: Pen's `join.code` toward target (an IP on the channel's direct port, or a MagicDNS name
+    /// and its port once Pen's `status` lists join.code.magicdns/1); the code it answers. With `rendezvous`
+    /// (rendezvous_toward) Pen meets the other machine on a relay when the address does not answer.
     pub async fn start(
         self: &Arc<Self>,
         data_dir: &Path,
-        address: IpAddr,
+        target: CodeJoinTarget,
         name: Option<String>,
         rendezvous: Option<String>,
     ) -> Result<CodeJoinStarted, CodeJoinError> {
         self.prune();
+        if target.needs_magicdns() {
+            // Fail closed: no status, or a status without the feature, never sends the name. The receiving Pen still
+            // checks the address itself (a Pen replaced by an older one after this refuses the name).
+            let status = crate::identity::pen_request(data_dir, json!({"op": "status"}))
+                .await
+                .map_err(|e| match e {
+                    crate::identity::IdentityError::Invalid(t)
+                    | crate::identity::IdentityError::Unavailable(t) => {
+                        CodeJoinError::Unavailable(t)
+                    }
+                })?;
+            check_pen_supports(&target, &status).map_err(CodeJoinError::Refused)?;
+        }
         let node = goat2_host_peer::pen::pen_node(data_dir);
         let port = crate::tailnet::direct_port(node.channel);
         let stream = tokio::time::timeout(Duration::from_secs(5), goat2_mesh::pen::connect(&node))
@@ -263,8 +285,7 @@ impl CodeJoins {
         let (read, write) = tokio::io::split(stream);
         let mut reader: Reader = BufReader::new(Box::new(read));
         let mut writer: Writer = Box::new(write);
-        let mut request =
-            json!({"op": "join.code", "address": SocketAddr::new(address, port).to_string()});
+        let mut request = json!({"op": "join.code", "address": target.pen_address(port)});
         if let Some(name) = name {
             request["name"] = json!(name);
         }
@@ -407,7 +428,7 @@ impl CodeJoins {
                     message: Some(message),
                 })
             }
-            Err(CodeJoinError::UnknownJoin) => Err(CodeJoinError::UnknownJoin),
+            Err(e @ (CodeJoinError::UnknownJoin | CodeJoinError::Refused(_))) => Err(e),
         }
     }
 
