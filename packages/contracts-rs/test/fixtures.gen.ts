@@ -697,6 +697,14 @@ export const client_frame__accept_acp_registry_url_auth = {
   "type": "accept_acp_registry_url_auth"
 } satisfies ClientFrame;
 
+export const client_frame__account_join_answer = {
+  "accept": true,
+  "clientRequestId": "crid-account-join-1",
+  "id": "A1B2 C3D4 E5F6",
+  "reqId": "req-account-join-1",
+  "type": "account_join_answer"
+} satisfies ClientFrame;
+
 export const client_frame__answer_phone_pairing = {
   "accept": true,
   "clientRequestId": "example",
@@ -2915,6 +2923,14 @@ export const client_frame__screen_tab_event = {
   "type": "screen_tab_event"
 } satisfies ClientFrame;
 
+export const client_frame__screen_tab_favicon = {
+  "dataUrl": "data:image/png;base64,iVBORw0KGgo=",
+  "origin": "https://example.com",
+  "tabId": "tab-9",
+  "threadKey": "env-1:thread-1",
+  "type": "screen_tab_favicon"
+} satisfies ClientFrame;
+
 export const client_frame__screen_tab_reply = {
   "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "outcome": {
@@ -3445,6 +3461,13 @@ export const client_frame__subscribe_workspace = {
   ],
   "subId": "example",
   "type": "subscribe_workspace"
+} satisfies ClientFrame;
+
+export const client_frame__surface_icon_url = {
+  "clientRequestId": "crid-surface-icon-1",
+  "iconHash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "reqId": "req-surface-icon-1",
+  "type": "surface_icon_url"
 } satisfies ClientFrame;
 
 export const client_frame__tailnet_peers_list = {

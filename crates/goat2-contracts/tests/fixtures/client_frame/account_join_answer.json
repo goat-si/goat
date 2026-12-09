@@ -1,0 +1,7 @@
+{
+  "type": "account_join_answer",
+  "reqId": "req-account-join-1",
+  "clientRequestId": "crid-account-join-1",
+  "id": "A1B2 C3D4 E5F6",
+  "accept": true
+}
