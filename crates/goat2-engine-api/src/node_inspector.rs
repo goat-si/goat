@@ -494,6 +494,11 @@ mod tests {
         );
         // Only the blocked entry: nothing this user can run is Node.
         let only_first = vec![(OsString::from("PATH"), first.clone().into_os_string())];
-        assert!(!runs_as_node(OsStr::new("my-node"), &only_first, false, None));
+        assert!(!runs_as_node(
+            OsStr::new("my-node"),
+            &only_first,
+            false,
+            None
+        ));
     }
 }
