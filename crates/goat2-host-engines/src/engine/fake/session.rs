@@ -639,8 +639,9 @@ impl EngineSession for FakeSession {
         shared.background_work.contains(&self.thread_id)
     }
 
-    /// P0-01.8: recorded at once; then waits in [FakeEngine::hold_withdrawals] when set and answers
-    /// an error for a thread in [FakeEngine::fail_withdrawals].
+    /// P0-01.8: recorded at once; then waits in
+    /// [FakeEngine::hold_withdrawals](super::FakeEngine::hold_withdrawals) when set and answers an
+    /// error for a thread in [FakeEngine::fail_withdrawals](super::FakeEngine::fail_withdrawals).
     async fn withdraw_memory(
         &self,
         replacement: Option<crate::engine::Instructions>,

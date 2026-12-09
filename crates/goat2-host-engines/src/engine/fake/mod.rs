@@ -239,7 +239,8 @@ struct Shared {
     resumable_queries: HashMap<ThreadId, usize>,
     /// When set, answer_request fails with an error naming the key (as the Codex driver does).
     fail_answers: bool,
-    /// What [EngineFactory::probe] answers; `None` = Unsupported (the trait default).
+    /// What [EngineFactory::probe](crate::engine::EngineFactory::probe) answers; `None` =
+    /// Unsupported (the trait default).
     probe: Option<Result<goat2_contracts::ProviderProbeResult, EngineError>>,
     supports_plan_mode: bool,
     /// How long a probe takes.
@@ -258,8 +259,9 @@ struct Shared {
     probes: usize,
     /// The provider instances probes and session starts were handed, in order.
     probe_targets: Vec<crate::engine::ProviderTarget>,
-    /// The options each probe through [EngineFactory::probe_instance_with] received, with its
-    /// instance id, in order.
+    /// The options each probe through
+    /// [EngineFactory::probe_instance_with](crate::engine::EngineFactory::probe_instance_with)
+    /// received, with its instance id, in order.
     probe_options: Vec<(String, crate::engine::ProbeOptions)>,
     /// Per-instance probe results ([FakeEngine::set_probe_for]); others use `probe`.
     probe_for: std::collections::HashMap<

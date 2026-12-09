@@ -60,7 +60,7 @@ impl FakeEngine {
     }
 
     /// start_turn calls waiting on [FakeEngine::hold_all_turn_starts] now.
-    /// Starts and turns whose [SendGate] refused them (P0-01.8).
+    /// Starts and turns whose [SendGate](crate::engine::SendGate) refused them (P0-01.8).
     pub fn refused_sends(&self) -> usize {
         self.shared.lock().expect("fake").refused_sends
     }
@@ -571,8 +571,9 @@ impl FakeEngine {
         self.shared.lock().expect("fake").probe_targets.clone()
     }
 
-    /// The options each host probe (through [EngineFactory::probe_instance_with]) received, with
-    /// its instance id, in order.
+    /// The options each host probe (through
+    /// [EngineFactory::probe_instance_with](crate::engine::EngineFactory::probe_instance_with))
+    /// received, with its instance id, in order.
     pub fn probe_options(&self) -> Vec<(String, crate::engine::ProbeOptions)> {
         self.shared.lock().expect("fake").probe_options.clone()
     }
