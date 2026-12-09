@@ -110,7 +110,7 @@ impl Index {
                 Some(RebuildReason::SchemaMismatch(version)),
             )),
             Ok(Err(None)) => Ok((Self::create(path, fsync)?, Some(RebuildReason::Incomplete))),
-            Err(e) if is_corruption(&e) => Ok((
+            Err(e) if is_corruption(&e) || is_damaged_row(&e) => Ok((
                 Self::create(path, fsync)?,
                 Some(RebuildReason::Corrupt(e.to_string())),
             )),

@@ -369,6 +369,7 @@ fn index_rows_with_the_wrong_column_types_are_rebuilt() {
         "UPDATE cards SET id = NULL WHERE id = 't3'",
         "UPDATE cards SET dirty = 'x' WHERE id = 't1'",
         "UPDATE cards SET doc = x'00ff' WHERE id = 't2'",
+        "UPDATE meta SET value = x'31' WHERE key = 'complete'",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let before: Vec<ThreadCard> = {
