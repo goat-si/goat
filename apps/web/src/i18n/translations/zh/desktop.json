@@ -101,6 +101,7 @@
   "desktop.later": "稍后",
   "desktop.noSuggestions": "没有建议",
   "desktop.ok": "确定",
+  "desktop.olderHostService": "此设备上的 GOAT 主机（v{host}）比此应用（v{app}）的版本旧。请更新主机服务。",
   "desktop.passkeyBusy": "另一个交互式通行密钥认证已在等待用户确认。",
   "desktop.passkeyCancelled": "用户已取消通行密钥操作",
   "desktop.passkeyCeremonyMissing": "缺少通行密钥认证请求",

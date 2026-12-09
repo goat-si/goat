@@ -101,6 +101,7 @@
   "desktop.later": "Позже",
   "desktop.noSuggestions": "Нет предложений",
   "desktop.ok": "ОК",
+  "desktop.olderHostService": "Версия хоста GOAT на этом устройстве (v{host}) старее версии приложения (v{app}). Обновите службу хоста.",
   "desktop.passkeyBusy": "Другой интерактивный запрос ключа доступа уже ожидает присутствия пользователя.",
   "desktop.passkeyCancelled": "Операция с ключом доступа отменена пользователем",
   "desktop.passkeyCeremonyMissing": "Отсутствует запрос ключа доступа",

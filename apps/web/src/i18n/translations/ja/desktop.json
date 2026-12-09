@@ -101,6 +101,7 @@
   "desktop.later": "後で",
   "desktop.noSuggestions": "候補はありません",
   "desktop.ok": "OK",
+  "desktop.olderHostService": "このマシンのGOATホスト（v{host}）は、このアプリ（v{app}）より古いバージョンです。ホストサービスを更新してください。",
   "desktop.passkeyBusy": "別の対話型パスキー認証が既にユーザーの確認を待っています。",
   "desktop.passkeyCancelled": "ユーザーがパスキー操作をキャンセルしました",
   "desktop.passkeyCeremonyMissing": "パスキー認証リクエストがありません",

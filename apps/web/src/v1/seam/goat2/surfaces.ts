@@ -1,3 +1,4 @@
+export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "../../components/ui/alert.tsx";
 import { lazy } from "react";
 import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";

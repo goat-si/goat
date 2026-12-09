@@ -9,6 +9,7 @@ interface Endpoint {
   readonly wsUrl: string | null;
   readonly token: string | null;
   readonly status: string;
+  readonly serviceVersion?: string;
 }
 interface ExposedHost {
   readonly wsUrl: string | null;
@@ -71,6 +72,16 @@ describe("preload host endpoint (P4-A)", () => {
       { wsUrl: "ws://127.0.0.1:47321/ws", token: "t2", status: "ready" },
     ]);
     assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: "ws://127.0.0.1:47321/ws", token: "t3", status: "ready" });
+  });
+
+  it("delivers service version changes even when the endpoint stays the same", () => {
+    const { host, push } = loadPreload({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t1", build: BUILD });
+    const versions: (string | undefined)[] = [];
+    host.onHostEndpointChanged((endpoint) => versions.push(endpoint.serviceVersion));
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t1", serviceVersion: "1.0.0" });
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t1", serviceVersion: "1.1.0" });
+    push({ wsUrl: null, token: null });
+    assert.deepEqual(versions, ["1.0.0", "1.1.0", undefined]);
   });
 
   it("clears the cached endpoint at once when main pushes the empty one or an unauthenticated one", () => {

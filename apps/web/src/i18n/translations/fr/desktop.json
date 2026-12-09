@@ -101,6 +101,7 @@
   "desktop.later": "Plus tard",
   "desktop.noSuggestions": "Aucune suggestion",
   "desktop.ok": "OK",
+  "desktop.olderHostService": "Le serveur GOAT sur cet appareil (v{host}) est plus ancien que cette application (v{app}). Mettez à jour le service du serveur.",
   "desktop.passkeyBusy": "Une autre opération de clé d’accès interactive attend déjà la présence de l’utilisateur.",
   "desktop.passkeyCancelled": "Opération de clé d’accès annulée par l’utilisateur",
   "desktop.passkeyCeremonyMissing": "Demande de clé d’accès manquante",

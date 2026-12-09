@@ -101,6 +101,7 @@
   "desktop.later": "Mais tarde",
   "desktop.noSuggestions": "Nenhuma sugestão",
   "desktop.ok": "OK",
+  "desktop.olderHostService": "O host GOAT nesta máquina (v{host}) é mais antigo que este aplicativo (v{app}). Atualize o serviço do host.",
   "desktop.passkeyBusy": "Outra operação interativa de chave de acesso já aguarda a presença do usuário.",
   "desktop.passkeyCancelled": "Operação de chave de acesso cancelada pelo usuário",
   "desktop.passkeyCeremonyMissing": "Solicitação de chave de acesso ausente",

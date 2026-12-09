@@ -101,6 +101,7 @@
   "desktop.later": "Más tarde",
   "desktop.noSuggestions": "Sin sugerencias",
   "desktop.ok": "Aceptar",
+  "desktop.olderHostService": "El host de GOAT en este equipo (v{host}) es anterior a esta aplicación (v{app}). Actualiza el servicio del host.",
   "desktop.passkeyBusy": "Otra solicitud interactiva de clave de acceso ya espera la presencia del usuario.",
   "desktop.passkeyCancelled": "El usuario canceló la operación de clave de acceso",
   "desktop.passkeyCeremonyMissing": "Falta la solicitud de clave de acceso",

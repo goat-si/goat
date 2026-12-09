@@ -101,6 +101,7 @@
   "desktop.later": "Später",
   "desktop.noSuggestions": "Keine Vorschläge",
   "desktop.ok": "OK",
+  "desktop.olderHostService": "Der GOAT-Host auf diesem Rechner (v{host}) ist älter als diese App (v{app}). Aktualisieren Sie den Host-Dienst.",
   "desktop.passkeyBusy": "Eine andere interaktive Passkey-Anfrage wartet bereits auf die Anwesenheit des Benutzers.",
   "desktop.passkeyCancelled": "Passkey-Vorgang vom Benutzer abgebrochen",
   "desktop.passkeyCeremonyMissing": "Passkey-Anfrage fehlt",

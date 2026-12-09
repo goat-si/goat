@@ -101,6 +101,7 @@
   "desktop.later": "나중에",
   "desktop.noSuggestions": "추천 항목이 없어요",
   "desktop.ok": "확인",
+  "desktop.olderHostService": "이 기기의 GOAT 호스트(v{host})가 이 앱(v{app})보다 오래된 버전입니다. 호스트 서비스를 업데이트하세요.",
   "desktop.passkeyBusy": "다른 패스키 인증에서 이미 사용자 확인을 기다리는 중이에요",
   "desktop.passkeyCancelled": "사용자가 패스키 작업을 취소했어요",
   "desktop.passkeyCeremonyMissing": "패스키 인증 요청이 없어요",

@@ -1,3 +1,5 @@
+export declare const V1Alert: import("react").ComponentType<import("react").PropsWithChildren>;
+export declare const V1AlertDescription: import("react").ComponentType<import("react").PropsWithChildren>;
 export interface V1ComposerDraftChips { readonly pullRequestChips: ReadonlyArray<{ readonly tabId: string; readonly title: string; readonly url: string; readonly source: string; readonly isPullRequest?: boolean }>; readonly skillChips: ReadonlyArray<{ readonly name: string; readonly label: string; readonly source: string }> }
 // The typed boundary between GOAT 2 code and the lifted v1 tree (@v1/surfaces). GOAT 2's tsconfig resolves @v1/surfaces
 // to this file, so its typecheck never walks v1 internals (v1 needs its own compiler options); vite resolves it to
