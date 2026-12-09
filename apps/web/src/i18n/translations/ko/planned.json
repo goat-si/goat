@@ -3,8 +3,6 @@
   "planned.aria": "계획됨: {what}",
   "planned.files-archive": "zip 압축 파일과 SQLite 파일의 내용 보기",
   "planned.files-office": "Word, Excel, PowerPoint 파일 미리보기",
-  "planned.panel-pull-requests": "스레드의 풀 리퀘스트",
-  "planned.pull-requests": "봇이 열거나 검토한 풀 리퀘스트",
   "planned.tooltip": "{what} · 아직 만들지 않았어요",
   "planned.undecided": "미정"
 }

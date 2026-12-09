@@ -3,8 +3,6 @@
   "planned.aria": "Планируется: {what}",
   "planned.files-archive": "Перечислите, что находится внутри zip-архивов и файлов SQLite.",
   "planned.files-office": "Предварительный просмотр файлов Word, Excel и PowerPoint",
-  "planned.panel-pull-requests": "Pull request треда",
-  "planned.pull-requests": "Pull request, открытые или проверенные вашими ботами",
   "planned.tooltip": "{what} · пока недоступно",
   "planned.undecided": "Не определено"
 }
