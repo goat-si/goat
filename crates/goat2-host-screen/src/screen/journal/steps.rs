@@ -506,7 +506,7 @@ impl CellJournalStore {
     /// Record a completed step durably so later resumptions of `lineage_id` replay it
     /// deterministically even across host restarts. Fails closed on SQLite write error so callers
     /// never silently lose step durability.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: a step row is keyed by thread, lineage, step, path, fingerprint and key
     pub fn record_completed(
         &self,
         thread_id: &str,
@@ -562,7 +562,7 @@ impl CellJournalStore {
     /// Record a step whose side-effect outcome is unknown (e.g. an in-flight write interrupted by
     /// deadline, stop, script end, protocol error, or a write error with `effect_started: true`).
     /// Any future resume on `lineage_id` hitting this step fails closed with `UnknownOutcome`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: a step row is keyed by thread, lineage, step, path, fingerprint and key
     pub fn record_unknown_outcome(
         &self,
         thread_id: &str,
@@ -593,7 +593,7 @@ impl CellJournalStore {
     }
 
     /// Record the step that blocked on `needs_human` approval.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: a step row is keyed by thread, lineage, step, path, fingerprint and key
     pub fn record_blocked(
         &self,
         thread_id: &str,
@@ -628,7 +628,7 @@ impl CellJournalStore {
     /// Build a compact, ACP-8-KiB-safe `CellAbortSummary` for `SurfaceResult::NeedsHuman`.
     /// Redacts secrets FIRST, then truncates on UTF-8 character boundaries (`args_summary` <= 512
     /// bytes with explicit `… (truncated)` marker, `recent_keys` capped to the last 3 completed keys).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: the blocked step fields, landed call ids and the redactor
     pub fn abort_summary(
         &self,
         thread_id: &str,

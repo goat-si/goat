@@ -601,7 +601,7 @@ impl TabRelay {
     /// deadline. refuse runs under the lock that admits the send and may refuse it before
     /// anything is queued (Err). make builds the frame from the minted id; the gate stamps its
     /// budget when the writer admits it.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: one request deadline, tab, receipt, kind and its refuse and make closures
     pub(super) async fn queue_and_wait<E>(
         &self,
         deadline: Instant,
@@ -715,7 +715,7 @@ impl TabRelay {
         self.event_with_metadata(seq, thread_key, tab_ref, kind, reset, controller, None)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: the fields of one tab event as its relay frame carries them
     pub fn event_with_metadata(
         &self,
         seq: u64,

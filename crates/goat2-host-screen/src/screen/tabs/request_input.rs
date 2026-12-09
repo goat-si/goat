@@ -3,7 +3,7 @@ use super::*;
 
 /// The request for one of the navigation, observe, input and wait methods on a resolved tab.
 /// `Err` carries the refusal reply when an argument is invalid (nothing was sent).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: the call arguments plus the call_impl locals the request sets
 pub(super) fn input_request(
     method: TabMethod,
     args: &Value,
