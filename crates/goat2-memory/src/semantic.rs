@@ -231,6 +231,27 @@ impl BekkoOnnxEmbedder {
         embedder
     }
 
+    /// Like [Self::new] or [Self::with_backend] without reading the model file: no SHA-256 at
+    /// construction (the host builds this while it opens, before it serves). The state follows
+    /// which artifacts exist; [Self::prewarm] verifies the hash before anything loads.
+    pub fn unverified(
+        config: BekkoOnnxConfig,
+        backend: Option<Arc<dyn BekkoInferenceBackend>>,
+    ) -> Self {
+        let mut embedder = Self {
+            config,
+            backend,
+            resolved_model_path: None,
+            resolved_tokenizer_path: None,
+            resolved_sha256: String::new(),
+            state: MemorySemanticState::NotDownloaded,
+            last_error: None,
+            ram_bytes: 0,
+        };
+        embedder.inspect(false);
+        embedder
+    }
+
     /// Creates a new Bekko embedder wired to [`default_onnx_backend`] when the `semantic-onnx`
     /// feature is enabled, or falls back to [`Self::new`] (`FallbackFtsOnly`) when built without it.
     pub fn with_default_backend(config: BekkoOnnxConfig) -> Self {
@@ -306,6 +327,12 @@ impl BekkoOnnxEmbedder {
     /// Re-inspects `model_dir` for `model_quantized.onnx` (or `model.onnx`) and `tokenizer.json`,
     /// verifying `expected_sha256` when configured.
     pub fn refresh_status(&mut self) {
+        self.inspect(true);
+    }
+
+    /// [Self::refresh_status]; without `verify` the model file is not read (no SHA-256) and nothing
+    /// is resolved, so only [Self::prewarm], which verifies first, can load it.
+    fn inspect(&mut self, verify: bool) {
         self.resolved_model_path = None;
         self.resolved_tokenizer_path = None;
         self.resolved_sha256.clear();
@@ -343,46 +370,48 @@ impl BekkoOnnxEmbedder {
             return;
         }
 
-        match hash_file_sha256(&model_path) {
-            Ok(actual_sha) => {
-                if let Some(expected) = self
-                    .config
-                    .expected_sha256
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    && !actual_sha.eq_ignore_ascii_case(expected)
-                {
+        if verify {
+            let actual_sha = match hash_file_sha256(&model_path) {
+                Ok(actual_sha) => actual_sha,
+                Err(err) => {
                     self.ram_bytes = 0;
                     self.state = MemorySemanticState::Error;
-                    self.last_error = Some(format!(
-                        "bekko model sha256 mismatch: expected {expected}, got {actual_sha}"
-                    ));
+                    self.last_error = Some(format!("failed to read bekko model artifact: {err}"));
                     return;
                 }
-                self.resolved_model_path = Some(model_path);
-                self.resolved_tokenizer_path = Some(tokenizer_path);
-                self.resolved_sha256 = actual_sha;
-                if let Some(backend) = &self.backend {
-                    if backend.is_loaded() {
-                        self.state = MemorySemanticState::ReadyWarm;
-                    } else {
-                        self.ram_bytes = 0;
-                        self.state = MemorySemanticState::ReadyUnloaded;
-                    }
-                } else {
-                    self.ram_bytes = 0;
-                    self.state = MemorySemanticState::FallbackFtsOnly;
-                    self.last_error = Some(
-                        "no ONNX inference backend attached; using Exact+FTS5 fallback".to_owned(),
-                    );
-                }
-            }
-            Err(err) => {
+            };
+            if let Some(expected) = self
+                .config
+                .expected_sha256
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !actual_sha.eq_ignore_ascii_case(expected)
+            {
                 self.ram_bytes = 0;
                 self.state = MemorySemanticState::Error;
-                self.last_error = Some(format!("failed to read bekko model artifact: {err}"));
+                self.last_error = Some(format!(
+                    "bekko model sha256 mismatch: expected {expected}, got {actual_sha}"
+                ));
+                return;
             }
+            self.resolved_model_path = Some(model_path);
+            self.resolved_tokenizer_path = Some(tokenizer_path);
+            self.resolved_sha256 = actual_sha;
+        }
+        if let Some(backend) = &self.backend {
+            // Unverified, a loaded session is not trusted: only prewarm (verified) warms it.
+            if verify && backend.is_loaded() {
+                self.state = MemorySemanticState::ReadyWarm;
+            } else {
+                self.ram_bytes = 0;
+                self.state = MemorySemanticState::ReadyUnloaded;
+            }
+        } else {
+            self.ram_bytes = 0;
+            self.state = MemorySemanticState::FallbackFtsOnly;
+            self.last_error =
+                Some("no ONNX inference backend attached; using Exact+FTS5 fallback".to_owned());
         }
     }
 
