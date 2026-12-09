@@ -283,8 +283,8 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 	case "service.register":
 		owned = d.controlRegister(ctx, c, r, lr, req, reply, fail)
 		return
-	case "service.dial":
-		d.controlServiceDial(ctx, c, r, req, reply, fail)
+	case "service.dial", "service.dial.direct":
+		d.controlServiceDial(ctx, c, r, req, reply, fail, req.Op == "service.dial.direct")
 		return
 	case "watch.snapshot":
 		d.controlSnapshot(ctx, c, fail)
