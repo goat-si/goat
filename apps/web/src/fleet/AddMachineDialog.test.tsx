@@ -347,4 +347,39 @@ describe("Add a machine › computers on your tailnet", () => {
     expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.21"]')?.textContent).toContain("Connect");
     act(() => root.unmount());
   });
+
+  it("links no row when two fleet machines share the name, and reads only the first MagicDNS label", async () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const port: AddMachinePort = {
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      listTailnetPeers: async () => ({
+        ok: true,
+        value: {
+          tailscale: "running",
+          peers: [
+            { name: "mini", address: "100.64.0.21", goat: false, os: "linux" },
+            { name: "studio.tail1234.ts.net", address: "100.64.0.20", goat: false, os: "macos" },
+          ],
+        },
+      }),
+      connect: async () => ({ ok: false, message: "unused" }),
+    };
+    const fleet = {
+      machines: [
+        { nodeId: "mini-a", name: "Mini", online: true },
+        { nodeId: "mini-b", name: "mini", online: false },
+        { nodeId: "studio-node", name: "Studio", online: false },
+      ],
+      open: vi.fn(),
+    };
+    act(() => root.render(<AddMachineDialog port={port} onClose={() => {}} fleet={fleet} />));
+    await flush();
+    expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.21"]')?.hasAttribute("data-add-machine-tailnet-linked")).toBe(false);
+    expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.20"]')?.getAttribute("data-add-machine-tailnet-linked")).toBe("studio-node");
+    expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.20"]')?.textContent).toContain("Offline");
+    act(() => root.unmount());
+  });
 });

@@ -270,6 +270,8 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
   const [pending, setPending] = useState<DirectMode | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const optionRefs = useRef<Partial<Record<DirectMode, HTMLButtonElement | null>>>({});
+  // Only the latest save's answer counts: an older one answering late must not clear a newer choice.
+  const saveSeq = useRef(0);
   const current: DirectMode = lan.relayOnly === true ? "off" : mode;
   // The choice shows at once and stays until the host reports it (no flicker back while the status frame is on its way).
   if (pending !== null && pending === current) setPending(null);
@@ -280,7 +282,9 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
     if (locked || next === shown) return;
     setPending(next);
     setSaveError(null);
+    const seq = ++saveSeq.current;
     const result = await client.updateSettings({ directMode: next });
+    if (seq !== saveSeq.current) return;
     if (!result.ok) {
       setPending(null);
       setSaveError(webT("settings.machines.lan.saveFailed", { message: result.error?.message ?? "" }));
@@ -345,7 +349,8 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
                   role="radio"
                   aria-checked={selected}
                   tabIndex={selected ? 0 : -1}
-                  disabled={locked}
+                  // aria-disabled keeps the checked option in the tab order on Windows; choose() ignores clicks there.
+                  aria-disabled={locked || undefined}
                   data-direct-mode-option={option}
                   onClick={() => void choose(option)}
                   onKeyDown={(event) => onKeyDown(event, option)}
@@ -372,9 +377,13 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
               );
             })}
           </div>
-          <div data-direct-mode-hint={shown} style={mText(12, 16, MUTED)}>
-            {webT(DIRECT_MODE_HINT[shown])}
-          </div>
+          {/* While an Add a machine lease holds the listener on LAN, Off and Tailnet's "nothing listens" is not true
+              now; the leased note says why. */}
+          {lan.leased && shown !== "lan" ? null : (
+            <div data-direct-mode-hint={shown} style={mText(12, 16, MUTED)}>
+              {webT(DIRECT_MODE_HINT[shown])}
+            </div>
+          )}
           {notes.length === 0 ? null : (
             <div data-lan-connections-notes="" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               {notes.map((note) => (

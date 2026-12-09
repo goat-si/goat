@@ -49,10 +49,12 @@ export function hostAddMachinePort(client: HostClient, tailnetPeers = false): Ad
   };
 }
 
-/** The fleet as Add a machine matches tailnet devices against it: a device that is already a member opens that machine. */
+/** The fleet as Add a machine matches tailnet devices against it: a device that is already a member opens that machine.
+ * machines is the fleet snapshot's list, this computer first; this computer is never a tailnet peer of itself, so it is
+ * left out (a peer sharing its name would otherwise open it). */
 export function addMachineFleet(machines: ReadonlyArray<FleetMachine>, open: (nodeId: string) => void): AddMachineFleet {
   return {
-    machines: machines.map((m) => ({ nodeId: m.status.machine.nodeId, name: m.status.machine.name, online: m.status.state === "online" })),
+    machines: machines.slice(1).map((m) => ({ nodeId: m.status.machine.nodeId, name: m.status.machine.name, online: m.status.state === "online" })),
     open,
   };
 }

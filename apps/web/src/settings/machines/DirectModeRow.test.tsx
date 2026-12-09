@@ -112,8 +112,28 @@ describe("Direct connections (three modes)", () => {
     fake.serveLanConnections({ directModes: true, relayOnly: true });
     const { container } = await mount(fake);
     expect(checked(container)).toEqual(["off"]);
-    for (const mode of ["off", "tailnet", "lan"]) expect(option(container, mode)?.disabled).toBe(true);
+    for (const mode of ["off", "tailnet", "lan"]) expect(option(container, mode)?.getAttribute("aria-disabled")).toBe("true");
+    // The checked option stays reachable with Tab; clicking another changes nothing.
+    expect(option(container, "off")?.tabIndex).toBe(0);
+    act(() => option(container, "lan")?.click());
+    await settle();
+    expect(checked(container)).toEqual(["off"]);
     expect(notes(container)).toContain("Windows uses your relay only");
+  });
+
+  it("drops the 'nothing listens' hint while an Add a machine lease holds the listener open", async () => {
+    const fake = new FakeHost(demoWorld(), { now: () => NOW });
+    fake.serveLanConnections({ directModes: true, mode: "off" });
+    const { container, client } = await mount(fake);
+    expect(container.querySelector("[data-direct-mode-hint]")?.textContent).toContain("Nothing listens");
+    await act(async () => {
+      await client.lanLease("dialog-1", false);
+    });
+    await settle();
+    expect(checked(container)).toEqual(["off"]);
+    expect(container.querySelector("[data-direct-mode-hint]")).toBeNull();
+    expect(notes(container)).toContain("while Add a machine is open");
+    expect(notes(container)).toContain("192.0.2.10:47021");
   });
 
   it("moves the choice with the arrow keys, as a radio group does", async () => {

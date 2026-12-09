@@ -78,21 +78,22 @@ export interface AddMachineFleet {
   readonly open: (nodeId: string) => void;
 }
 
-/** A host name compared loosely: case, spaces, dots and punctuation aside ("Jun's Mini" and "juns-mini" match), and
- * only the first label of a MagicDNS name ("studio.tail1234.ts.net" is "studio"). */
+/** A name compared loosely: case and punctuation aside ("Jun's Mini" and "juns-mini" match). */
 function nameKey(name: string): string {
-  const [label = ""] = name.trim().toLowerCase().split(".");
-  return label.replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+  return name.trim().toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
 }
 
 /** The fleet member a tailnet device is, by name. tailnet_peers_list leaves out devices holding an address a member
  * published, but a member in direct mode off publishes none (TS-1), so it can still be listed: it is then opened, not
- * added over SSH again. */
+ * added over SSH again. Only the first label of a MagicDNS name counts ("studio.tail1234.ts.net" is "studio"), and only
+ * a name exactly one member has links: GOAT names are not unique, and a guess between two would hide Connect. */
 function linkedMember(peer: TailnetPeer, fleet: AddMachineFleet | undefined): AddMachineFleetMember | null {
   if (!fleet) return null;
-  const key = nameKey(peer.name);
+  const [label = ""] = peer.name.trim().split(".");
+  const key = nameKey(label);
   if (key === "") return null;
-  return fleet.machines.find((machine) => nameKey(machine.name) === key) ?? null;
+  const matches = fleet.machines.filter((machine) => nameKey(machine.name) === key);
+  return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
 const field = {

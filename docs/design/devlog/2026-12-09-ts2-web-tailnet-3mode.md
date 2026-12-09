@@ -50,3 +50,13 @@ Failing first: 11 new tests failed on the base (`DirectModeRow.test.tsx` 4 of 5,
   machine with a linked peer.
 - NOT RUN: `cargo test` (no Rust changed; `tailnet.rs` untouched), the packaged desktop app against a live TS-1 host with
   Tailscale, full `pnpm -r typecheck`, Playwright e2e.
+
+## Review
+
+- r1 (codex `xai/grok-4.7`, read-only, on `47b73f122f`): no P0/P1. Fixed forward on the branch: P2 name match (link only
+  when exactly one other member has the name; this computer left out; MagicDNS suffix stripped from the tailnet name only),
+  P2 the "nothing listens" hint hidden while an Add a machine lease holds the listener, P3 a stale save answer ignored,
+  P3 Windows options `aria-disabled` so the checked one stays in the tab order. 234 tests pass after.
+- Open P3s: the route is named "Tailnet direct" in the header, "Direct mesh" in Details and "Direct · Tailscale" in the
+  fleet table; `WelcomeMachines` and `CodeJoinGate` open Add a machine without the fleet (CodeJoinGate shows only while
+  this machine is alone); the radio options have no visible focus ring (`all: unset`, as the other controls in the file).
