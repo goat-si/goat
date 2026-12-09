@@ -3,25 +3,38 @@ import { HostCapabilityFeed } from "../computerUsePermissions.ts";
 import { RemoteSettingsFeedRegistry } from "../remoteSettingsFeeds.ts";
 import { RemoteStorageCleanupRegistry } from "../remoteStorageCleanup.ts";
 import { HostStatusFeed } from "../hostStatus.ts";
-import { ArtifactsFeedController } from "../artifacts.ts";
-import type { StorageCleanupRun } from "../wire.ts";
-import { Outbox, type OutboxStorage } from "../outbox.ts";
-import type { Transport } from "../transport.ts";
-import type { ClientFrame, CommandBody, CommandResult, FrameOf, HostFrame, HostSettings, ThreadCard, ThreadId, UsageLedgerSnapshot } from "../wire.ts";
-import type { ServerProviderEntry } from "../../providers/wire.ts";
+import { ArtifactsFeedController } from "../artifactsFeed.ts";
+import { Outbox } from "../outbox.ts";
+import type { CardWatcherEntry } from "../snapshotCache.ts";
+import type { HostClientOptions, HostClientPlatform, HostClientTransport, HostTimer } from "./platform.ts";
+import type { TimerPort } from "../ports.ts";
+import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
+import type { ClientFrame, HostFrame, HostSettings, ServerProviderEntry, StorageCleanupRun, ThreadCard, ThreadId, UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, ClientAppearanceSettings, KeybindingEntry, GitActionProgressEvent, MachineInterest, MachineRef } from "@goat2/contracts-rs";
-import { MachineInterestCoordinator, UNKNOWN_HOST_STATUS_FLAGS, createMachineCounterStore, type HostStatusFlags, type InboxPartial } from "@goat2/client";
-import { PhonesFeedController } from "../phones.ts";
+import { MachineInterestCoordinator } from "../machineInterest.ts";
+import { UNKNOWN_HOST_STATUS_FLAGS, type HostStatusFlags } from "../hostStatusFlags.ts";
+import { createMachineCounterStore } from "../fleetCounters.ts";
+import { type InboxPartial } from "../inboxSnapshot.ts";
+import { PhonesFeedController } from "../phonesFeed.ts";
 import { PullRequestRefreshesFeedController } from "../pullRequestRefreshes.ts";
-import { MemoryStatusFeedController } from "../memory.ts";
-import { FleetUsageFeedController } from "./fleetUsageFeed.ts";
-import { AttentionFeedController } from "./attentionFeed.ts";
-import { RemoteProjectsFeedController } from "./remoteProjectsFeed.ts";
-import type { FleetUpdateCommandType } from "../fleetUpdateRpc.ts";
-import { type WorkspaceFileScope, type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, type MachineOpenState, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, type AgentCursorFrameEvent, type BrowserOwnerEvent, type VcsAnswer, type CacheStorage, type CardWatcher, type HostSnapshot, newId, type TerminalWatch, type WorkspaceWatch, type PullRequestWatch, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameWatch } from "./shared.ts";
+import { MemoryStatusFeedController } from "../memoryFeed.ts";
+import { FleetUsageFeedController } from "../fleetUsageFeed.ts";
+import { AttentionFeedController } from "../attentionFeed.ts";
+import { RemoteProjectsFeedController } from "../remoteProjectsFeed.ts";
+import { type FleetUpdateCommandType } from "../fleetUpdateRpc.ts";
+import { type WorkspaceFileScope, type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, type MachineOpenState, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, type AgentCursorFrameEvent, type VcsAnswer, type CacheStorage, type HostSnapshot, newId, type TerminalWatch, type WorkspaceWatch } from "../clientSharedTypes.ts";
+import { type BrowserOwnerEvent } from "../threadCommands.ts";
+import { type PullRequestWatch, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameWatch } from "../watchCommands.ts";
 
 export abstract class HostClientState {
-  protected transport: Transport;
+  protected transport: HostClientTransport;
+  /** The runtime this client runs in (platform.ts): timers, animation frames, traces, i18n copy and console. */
+  protected readonly platform: HostClientPlatform;
+  /** The platform's timers, looked up on every call (the registries below take them before the constructor body runs). */
+  protected readonly timers: TimerPort<HostTimer> = {
+    setTimeout: (run, ms) => this.platform.timers.setTimeout(run, ms),
+    clearTimeout: (handle) => this.platform.timers.clearTimeout(handle),
+  };
   protected intentionallyClosed = false;
   protected snapshot!: HostSnapshot;
   protected listeners = new Set<() => void>();
@@ -34,8 +47,8 @@ export abstract class HostClientState {
   protected resubscribingThreads = false;
   protected pending = new Map<string, (r: CommandResult) => void>();
   /** vcs_diff / vcs_patch reads in flight (lane P3-D), by reqId: answered by their frame, an error naming it, or timeout. */
-  protected vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-  protected agentPages = new Map<string, { resolve: ((page: FrameOf<HostFrame, "page">) => void) | null; reject: ((error: Error) => void) | null; timer?: ReturnType<typeof setTimeout> }>();
+  protected vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void; timer: HostTimer }>();
+  protected agentPages = new Map<string, { resolve: ((page: FrameOf<HostFrame, "page">) => void) | null; reject: ((error: Error) => void) | null; timer?: HostTimer }>();
   protected subCounter = 0;
   /** Thread subscriptions sent with a cursor whose thread_caught_up has not come yet (G28: their kept lines are checked
    * against the host's replay rule there). */
@@ -72,13 +85,13 @@ export abstract class HostClientState {
   protected inboxSubId: string | null = null;
   protected lastInbox: InboxFeed | null = null;
   protected inboxPartial: InboxPartial | null = null;
-  protected inboxPartialStallTimer: ReturnType<typeof setTimeout> | null = null;
+  protected inboxPartialStallTimer: HostTimer | null = null;
   protected inboxResyncAttempts = 0;
-  protected inboxResyncTimer: ReturnType<typeof setTimeout> | null = null;
+  protected inboxResyncTimer: HostTimer | null = null;
   /** Ref-counted CLI usage ledger subscription (subscribe_usage / query_usage). */
   protected usageWatchers = 0;
   protected usageSubId: string | null = null;
-  protected usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: ReturnType<typeof setTimeout> }>();
+  protected usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: HostTimer }>();
   protected readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   /** The latest host_status flags (@goat2/client readHostStatusFlags), published in stages by the status watcher. */
   protected hostFlags: HostStatusFlags = UNKNOWN_HOST_STATUS_FLAGS;
@@ -107,7 +120,7 @@ export abstract class HostClientState {
   /** Durable artifacts per machine (GOAT Artifacts P1-D, artifacts.ts): subscribed while a view uses a machine. */
   protected readonly artifactsFeed = new ArtifactsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed, (frame) => this.command(frame));
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
-  protected readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
+  protected readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`, this.timers);
   /** Every machine's provider limits (fleetUsageFeed.ts): subscribed only while host_status.fleetUsage says the host serves it. */
   protected readonly fleetUsageFeed = new FleetUsageFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** The host's bot attention events (attentionFeed.ts): one cursor-resumed subscription while anything watches. */
@@ -115,11 +128,14 @@ export abstract class HostClientState {
   /** Another machine's projects (remoteProjectsFeed.ts): subscribed only while host_status.remoteProjects says the host routes them. */
   protected readonly remoteProjectsFeed = new RemoteProjectsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
-  protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry({
+  protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry<ServerProviderEntry>({
     isOpen: () => this.snapshot.connection === "open",
     capability: () => this.hostFlags.remoteSettingsSupported,
     send: (frame) => this.send(frame),
     nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+  }, {
+    sanitizeProviders: (raw) => this.platform.sanitizeProviders(raw),
+    onWatcherError: (error) => this.platform.error("Remote host settings watcher failed", error),
   });
   /** Per-machine Settings > Storage cleanup feeds and runs (R2 remote parity S4). */
   protected readonly remoteStorage = new RemoteStorageCleanupRegistry({
@@ -129,26 +145,14 @@ export abstract class HostClientState {
     nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
     newKey: () => newId(),
     command: (frame, clientRequestId) => this.command(frame, clientRequestId),
-  });
+  }, this.timers);
   /** Per-machine `open_machine` status & error tracking, keyed by `machine.nodeId`. */
   protected machineOpenStates = new Map<string, MachineOpenState>();
   protected machineOpenGen = new Map<string, number>();
   protected machineOpenWatchers = new Map<string, Set<() => void>>();
-  /** Per-machine Pen 2 interest holds (@goat2/client machineInterest.ts, open once per elevation): keeps unselected remote machines at summary. */
-  protected readonly machineInterest = new MachineInterestCoordinator(
-    {
-      openMachine: (machine) => {
-        void this.openMachine(machine);
-      },
-      setMachineInterest: (machine, level) => {
-        if (level === "summary") {
-          this.clearMachineOpenState(machine.nodeId);
-        }
-        void this.setMachineInterest(machine, level);
-      },
-    },
-    { initialHidden: typeof document !== "undefined" && document.visibilityState === "hidden" },
-  );
+  /** Per-machine Pen 2 interest holds (@goat2/client machineInterest.ts, open once per elevation): keeps unselected remote
+   * machines at summary. Made in the constructor, which asks the platform whether the window starts hidden. */
+  protected readonly machineInterest: MachineInterestCoordinator;
   // C5-37 storage cleanup feed (P5-W serves it): ready once the host answers subscribe_storage_cleanup with a report
   // frame; a host without it refuses the subscription (not_available), and the cleanup UI stays absent.
   protected cleanupWatchers = new Set<(feed: StorageCleanupFeed) => void>();
@@ -207,14 +211,14 @@ export abstract class HostClientState {
   // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
   // its own lock), so following the newest card could skip an older one for good across a reconnect.
   protected cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Map<string, ThreadCard>; orderChanged: boolean } | null = null;
-  protected cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  protected cardPublishTimer: HostTimer | null = null;
   protected cardPublishFrame: number | null = null;
   // Copy on write (owner 2026-11-30, P5-N's hidden-window find): the published card map is copied only if it left the
   // client (getSnapshot, the cache) since it was published; while nobody has seen it, later cards are written into it in
   // place, so a publish costs the changed cards, not all of them. Whoever read a map keeps an unchanged one.
   protected cardsShared = true;
   protected connectionListeners = new Set<() => void>();
-  protected cardWatchers = new Set<CardWatcher>();
+  protected cardWatchers = new Set<CardWatcherEntry<HostTimer>>();
   /** Set while a card draft is published: its cards already woke the card watchers (writeCard). */
   protected cardChangeIds: Set<string> | undefined;
   /** When any card watcher last woke: watchers share this clock after their first look, so the readers that wake while
@@ -222,7 +226,7 @@ export abstract class HostClientState {
    * is copied at most once per interval for all of them (review P2 on c647dd7). */
   protected cardWakeAt = -Infinity;
   protected notifyScheduled = false;
-  protected toolOutputTimer: ReturnType<typeof setTimeout> | null = null;
+  protected toolOutputTimer: HostTimer | null = null;
   protected startAttempt: { fingerprint: string; id: string; pending: Promise<CommandResult> | null } | null = null;
   protected uncertainStarts = new Map<string, string>();
   protected startListeners = new Set<() => void>();
@@ -236,9 +240,24 @@ export abstract class HostClientState {
   abstract setMachineInterest(machine: MachineRef, level: MachineInterest, clientRequestId?: string): Promise<CommandResult>;
   protected abstract clearMachineOpenState(nodeId: string): void;
 
-  constructor(transport: Transport, opts: { outbox: OutboxStorage; cache: CacheStorage | null; demo: string | null }) {
+  constructor(transport: HostClientTransport, opts: HostClientOptions) {
     this.transport = transport;
+    this.platform = opts.platform;
     this.cache = opts.cache;
-    this.outbox = new Outbox(opts.outbox, newId);
+    this.machineInterest = new MachineInterestCoordinator(
+      {
+        openMachine: (machine) => {
+          void this.openMachine(machine);
+        },
+        setMachineInterest: (machine, level) => {
+          if (level === "summary") {
+            this.clearMachineOpenState(machine.nodeId);
+          }
+          void this.setMachineInterest(machine, level);
+        },
+      },
+      { initialHidden: this.platform.documentHidden() },
+    );
+    this.outbox = new Outbox(opts.outbox, newId, undefined, { onTrace: (event) => this.platform.recordSendTrace(event) });
   }
 }

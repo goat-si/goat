@@ -1,17 +1,17 @@
 // HostClient layer 10: the host frame dispatcher (onFrame / applyFrame). The folds it runs on its maps live in
 // @goat2/client (frameRouter.ts, Part 3 Wave 6A); this layer owns the maps, the listeners and the effects.
-import { goat2PerfHook } from "../perfHook.ts";
-import { apply, isToolOutputFrame } from "../store.ts";
-import { recordCardsReset } from "../sendTrace.ts";
-import type { HostFrame, LogLine } from "../wire.ts";
-import { sanitizeProviderEntries } from "../../providers/sanitize.ts";
-import {
-  agentCursorEvent, attributeAnonymousRejection, cardFrameStep, collectAcceptedClientRequestIds, foldBrowserOwnerFrame, previewUnsupported,
-  foldComputerUseState, foldInboxSnapshot, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, orderFleetMachines,
-  parseUsageLedgerCommandValue, parseUsageLedgerSnapshot, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice,
-  unsupportedCommandResult, vcsBranchEvent, vcsStatusEvent, watchRefusal,
-} from "@goat2/client";
-import { NO_STORAGE_CLEANUP, THREAD_STREAM_FRAMES, INITIAL_COMPUTER_USE_STATE } from "./shared.ts";
+import { apply, isToolOutputFrame } from "../hostStore.ts";
+import type { HostFrame, LogLine } from "@goat2/contracts-rs";
+import { agentCursorEvent, cardFrameStep, foldBrowserOwnerFrame, previewUnsupported, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice, vcsBranchEvent, vcsStatusEvent, watchRefusal } from "../frameRouter.ts";
+import { attributeAnonymousRejection } from "../rejectionAttribution.ts";
+import { collectAcceptedClientRequestIds } from "../outbox.ts";
+import { foldComputerUseState } from "../computerUseState.ts";
+import { foldInboxSnapshot } from "../inboxSnapshot.ts";
+import { orderFleetMachines } from "../fleetCounters.ts";
+import { parseUsageLedgerCommandValue, parseUsageLedgerSnapshot } from "../usageLedger.ts";
+import { unsupportedCommandResult } from "../unsupportedCommand.ts";
+import { NO_STORAGE_CLEANUP, THREAD_STREAM_FRAMES } from "../clientSharedTypes.ts";
+import { INITIAL_COMPUTER_USE_STATE } from "../computerUseState.ts";
 import { HostClientConnection } from "./connection.ts";
 
 export abstract class HostClientFrames extends HostClientConnection {
@@ -53,7 +53,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       const waiter = this.agentPages.get(frame.reqId);
       if (waiter) {
         this.agentPages.delete(frame.reqId);
-        clearTimeout(waiter.timer);
+        this.platform.timers.clearTimeout(waiter.timer);
         if (frame.type === "page") waiter.resolve?.(frame);
         else waiter.reject?.(new Error(frame.message || frame.code));
         return;
@@ -108,7 +108,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       case "usageQueries":
         for (const [reqId, waiter] of [...this.usagePending]) {
           this.usagePending.delete(reqId);
-          clearTimeout(waiter.timer);
+          this.platform.timers.clearTimeout(waiter.timer);
           waiter.resolve(null);
         }
         return true;
@@ -150,7 +150,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       const waiter = this.vcsPending.get(reqId);
       if (!waiter) return;
       this.vcsPending.delete(reqId);
-      clearTimeout(waiter.timer);
+      this.platform.timers.clearTimeout(waiter.timer);
       if (frame.type === "error") waiter.reject(new Error(frame.message || frame.code));
       else waiter.resolve(frame);
       return;
@@ -197,7 +197,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       this.publishProviderFeed({ status: "refused", refusal: message, providerHandoff: false });
       for (const cb of [...this.providerRefusalWatchers]) {
         if (!this.providerRefusalWatchers.has(cb)) continue;
-        try { cb(message); } catch (error) { console.warn("[goat2] providers refusal watcher failed", error); }
+        try { cb(message); } catch (error) { this.platform.warn("[goat2] providers refusal watcher failed", error); }
       }
       return;
     }
@@ -227,12 +227,12 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (frame.type === "providers") {
       if (frame.subId !== this.providersSubId) return; // a stale subscription's list
-      const providers = sanitizeProviderEntries(frame.providers);
+      const providers = this.platform.sanitizeProviders(frame.providers);
       this.lastProviders = providers;
       this.publishProviderFeed({ status: "live", providers, refusal: null, providerHandoff: frame.providerHandoff === true });
       for (const cb of [...this.providerWatchers]) {
         if (!this.providerWatchers.has(cb)) continue;
-        try { cb(providers); } catch (error) { console.warn("[goat2] providers watcher failed", error); }
+        try { cb(providers); } catch (error) { this.platform.warn("[goat2] providers watcher failed", error); }
       }
       return;
     }
@@ -314,7 +314,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       const waiter = this.usagePending.get(frame.reqId);
       if (waiter) {
         this.usagePending.delete(frame.reqId);
-        clearTimeout(waiter.timer);
+        this.platform.timers.clearTimeout(waiter.timer);
         waiter.resolve(null);
         return;
       }
@@ -323,9 +323,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       const prev = this.snapshot.computerUseState ?? INITIAL_COMPUTER_USE_STATE;
       const step = foldComputerUseState(prev, frame);
       if (step.state !== prev) this.set({ computerUseState: step.state });
-      if (step.stoppedNow && typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("goat2:cua-emergency-stop", { detail: { reason: step.state.reason } }));
-      }
+      if (step.stoppedNow) this.platform.computerUseStopped(step.state.reason);
       return;
     }
     if (frame.type === "agent_cursor") {
@@ -404,7 +402,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       const usageWaiter = this.usagePending.get(frame.reqId);
       if (usageWaiter) {
         this.usagePending.delete(frame.reqId);
-        clearTimeout(usageWaiter.timer);
+        this.platform.timers.clearTimeout(usageWaiter.timer);
         const parsed = frame.ok ? parseUsageLedgerCommandValue(frame.value) : null;
         if (parsed) this.set({ usageLedger: parsed, usageLedgerUnavailable: false });
         usageWaiter.resolve(parsed);
@@ -416,8 +414,8 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
-      recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
-      goat2PerfHook()?.("cards_reset");
+      this.platform.recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
+      this.platform.perfHook()?.("cards_reset");
       if (!frame.machine && !this.snapshot.fromCache) this.rememberUnfencedWatched(this.snapshot.state.cards);
       // Only a full reset replaces the cached view; a machine's reset leaves the local cards as they are.
       if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
@@ -442,7 +440,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
       this.replayKnownUnfenced.clear();
       this.set({ fromCache: false });
-      const perf = goat2PerfHook();
+      const perf = this.platform.perfHook();
       if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
       this.saveCache();
       this.flushOutbox();

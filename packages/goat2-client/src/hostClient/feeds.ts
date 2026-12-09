@@ -1,25 +1,20 @@
 // HostClient layer 5: providers, thread starts and tracked mutations, storage cleanup, projects, fleet, inbox, machine open state, machine interest and usage.
 // The feed logic is @goat2/client feedCommands.ts; this layer gives it slots over the HostClient fields and the socket.
-import type { RemoteSettingsFeedState } from "../remoteSettingsFeeds.ts";
-import type { RemoteStorageCleanupFeed } from "../remoteStorageCleanup.ts";
-import type { StorageCleanupRun, StorageCleanupSettingsPatch } from "../wire.ts";
-import type { SourceControlCloneProtocol } from "@goat2/contracts-rs";
-import { remoteThreadContextUnsupportedError } from "../remoteThreadContextCapability.ts";
-import { getWebLocale } from "../../i18n/index.ts";
-import type { CommandBody, CommandResult, UsageLedgerSnapshot } from "../wire.ts";
-import type { ServerProviderEntry } from "../../providers/wire.ts";
-import type { MachineInterest, MachineRef, WorkspaceRestoreMode } from "@goat2/contracts-rs";
-import * as Feeds from "@goat2/client";
-import type { ElevatedMachineInterest, MachineInterestHoldOptions } from "@goat2/client";
-import { type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, INBOX_MAX_RESYNC_ATTEMPTS, INBOX_RESYNC_BACKOFF, INBOX_PARTIAL_STALL_MS, type MachineOpenState, IDLE_MACHINE_OPEN_STATE, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, newId } from "./shared.ts";
+import { type RemoteSettingsFeedState } from "../remoteSettingsFeeds.ts";
+import { type RemoteStorageCleanupFeed } from "../remoteStorageCleanup.ts";
+import type { CommandBody, CommandResult } from "../wire.ts";
+import type { MachineInterest, MachineRef, ServerProviderEntry, SourceControlCloneProtocol, StorageCleanupRun, StorageCleanupSettingsPatch, UsageLedgerSnapshot, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import * as Feeds from "../feedCommands.ts";
+import type { HostTimer } from "./platform.ts";
+import { type ElevatedMachineInterest, type MachineInterestHoldOptions } from "../machineInterest.ts";
+import { type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, INBOX_MAX_RESYNC_ATTEMPTS, INBOX_RESYNC_BACKOFF, INBOX_PARTIAL_STALL_MS, type MachineOpenState, IDLE_MACHINE_OPEN_STATE, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, newId } from "../clientSharedTypes.ts";
 import { HostClientWorkspace } from "./workspace.ts";
-import type { FleetUsageFeed } from "./fleetUsageFeed.ts";
-import type { AttentionWatcher } from "./attentionFeed.ts";
-import type { MachineProjectsFeed } from "./remoteProjectsFeed.ts";
+import { type FleetUsageFeed } from "../fleetUsageFeed.ts";
+import { type AttentionWatcher } from "../attentionFeed.ts";
+import { type MachineProjectsFeed } from "../remoteProjectsFeed.ts";
 
-type Timer = ReturnType<typeof setTimeout>;
+type Timer = HostTimer;
 const INBOX_POLICY: Feeds.InboxResyncPolicy = { maxAttempts: INBOX_MAX_RESYNC_ATTEMPTS, backoff: INBOX_RESYNC_BACKOFF, partialStallMs: INBOX_PARTIAL_STALL_MS };
-const TIMERS: Feeds.TimerPort<Timer> = { setTimeout: (cb, ms) => setTimeout(cb, ms), clearTimeout: (timer) => clearTimeout(timer) };
 
 export abstract class HostClientFeeds extends HostClientWorkspace {
   private feedSlotsCache: ReturnType<HostClientFeeds["makeFeedSlots"]> | null = null;
@@ -27,7 +22,7 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   private get feedSlots() { return (this.feedSlotsCache ??= this.makeFeedSlots()); }
   private makeFeedSlots() {
     const c = this;
-    const link: Feeds.FeedLink = { isOpen: () => c.snapshot.connection === "open", send: (frame) => c.send(frame), nextSubId: (prefix) => `${prefix}-${++c.subCounter}`, onWatcherError: (label, error) => console.warn(label, error) };
+    const link: Feeds.FeedLink = { isOpen: () => c.snapshot.connection === "open", send: (frame) => c.send(frame), nextSubId: (prefix) => `${prefix}-${++c.subCounter}`, onWatcherError: (label, error) => c.platform.warn(label, error) };
     const providers: Feeds.ProviderFeedSlot<ServerProviderEntry> = {
       listWatchers: c.providerWatchers, stateWatchers: c.providerFeedWatchers,
       get lastList() { return c.lastProviders; }, set lastList(v) { c.lastProviders = v; },
@@ -56,7 +51,7 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
     };
     const start: Feeds.StartThreadSlot = { uncertain: c.uncertainStarts, listeners: c.startListeners, get attempt() { return c.startAttempt; }, set attempt(v) { c.startAttempt = v; } };
     const machineOpen: Feeds.MachineOpenSlot = { states: c.machineOpenStates, gens: c.machineOpenGen, watchers: c.machineOpenWatchers };
-    return { link, providers, projects, clones, fleet, inbox, inboxDeps: { link, timers: TIMERS, policy: INBOX_POLICY }, usage, cleanup, start, machineOpen };
+    return { link, providers, projects, clones, fleet, inbox, inboxDeps: { link, timers: c.timers, policy: INBOX_POLICY }, usage, cleanup, start, machineOpen };
   }
 
   /** Per-machine providers feed on a remote machine (capability-gated by `host_status.remoteSettings`). */
@@ -87,7 +82,7 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   isStartPending = () => this.startAttempt?.pending != null;
   /** start_thread once per draft (@goat2/client startThreadOnce); context a remote machine cannot take is refused first. */
   startThread(body: CommandBody<"start_thread">): Promise<CommandResult> {
-    const refusal = () => remoteThreadContextUnsupportedError(body.contextRecords ?? [], this.hostFlags.remoteThreadContextSupported, getWebLocale());
+    const refusal = () => this.platform.remoteThreadContextError(body.contextRecords ?? [], this.hostFlags.remoteThreadContextSupported);
     return Feeds.startThreadOnce(this.feedSlots.start, body, { command: (b, id) => this.command(b, id), newId, refusal });
   }
   /** Identical pending mutations share one request; after an unknown outcome the same action is refused, because a
@@ -174,10 +169,10 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   /** The host's canonical decision inbox (`subscribe_inbox`, `acceptParts: true`): shared across watchers, renewed on
    * reconnect, and unsubscribed cleanly when the last watcher leaves. */
   watchInbox(cb: (feed: InboxFeed) => void): () => void { return Feeds.watchInboxFeed(this.feedSlots.inbox, this.feedSlots.inboxDeps, cb); }
-  protected clearInboxPartial() { Feeds.clearInboxPartial(this.feedSlots.inbox, TIMERS); }
+  protected clearInboxPartial() { Feeds.clearInboxPartial(this.feedSlots.inbox, this.timers); }
   protected armInboxPartialStallTimer(snapshotId: string, subId: string) { Feeds.armInboxPartialStall(this.feedSlots.inbox, this.feedSlots.inboxDeps, snapshotId, subId); }
-  protected clearInboxResyncTimer() { Feeds.clearInboxResync(this.feedSlots.inbox, TIMERS); }
-  protected subscribeInbox() { Feeds.subscribeInboxFeed(this.feedSlots.inbox, this.feedSlots.link, TIMERS); }
+  protected clearInboxResyncTimer() { Feeds.clearInboxResync(this.feedSlots.inbox, this.timers); }
+  protected subscribeInbox() { Feeds.subscribeInboxFeed(this.feedSlots.inbox, this.feedSlots.link, this.timers); }
   protected scheduleInboxResync(reason: string) { Feeds.scheduleInboxResync(this.feedSlots.inbox, this.feedSlots.inboxDeps, reason); }
   protected publishInbox(feed: InboxFeed) { Feeds.publishInboxFeed(this.feedSlots.inbox, feed); }
 
@@ -213,6 +208,6 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   /** A fresh scan of the local CLI usage ledger (`query_usage { refresh: true }`): the snapshot frames.ts stores in
    * `snapshot.usageLedger`, or null on an older host, a timeout or a disconnect. */
   refreshUsageLedger(): Promise<UsageLedgerSnapshot | null> {
-    return Feeds.refreshUsageLedgerOnce(this.feedSlots.usage, { link: this.feedSlots.link, timers: TIMERS, newId, timeoutMs: this.commandTimeoutMs });
+    return Feeds.refreshUsageLedgerOnce(this.feedSlots.usage, { link: this.feedSlots.link, timers: this.timers, newId, timeoutMs: this.commandTimeoutMs });
   }
 }

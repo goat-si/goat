@@ -1,27 +1,33 @@
 // HostClient layer 7: host status, phones, artifacts, memory, settings and appearance, MCP and skills, forwarded reads, fleet updates, SSH, tailnet, code join and identity.
 // Command bodies, the pending-answer lifecycle and answer shaping live in @goat2/client (settingsCommands.ts); this layer plugs this client in.
-import type { HostStatus } from "../hostStatus.ts";
-import type { ArtifactsFeed } from "../artifacts.ts";
+import { type HostStatus } from "../hostStatus.ts";
+import { type ArtifactsFeed } from "../artifactsFeed.ts";
 import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
-import type { ClientFrame, CommandBody, CommandResult, HostSettings, McpServerInput, ThreadId } from "../wire.ts";
+import type { CommandBody, CommandResult } from "../wire.ts";
+import type { ClientFrame, HostSettings, McpServerInput, ThreadId } from "@goat2/contracts-rs";
 import type { ClientAppearanceSettings, MachineRef } from "@goat2/contracts-rs";
-import { FLEET_COMMAND_TIMEOUT_MS, MACHINE_COMMAND_TIMEOUT_MS, awaitHostAnswer, commandValueAnswer, commandTimeoutFor, composerSkillsBody, fleetUpdateApplyBody, fleetUpdateCheckBody, forwardReadKind, notifyListeners, openCodexSyncBody, parseAppearanceRead, parseAppearanceUpdate, parsedAnswer, patchMcpServerBody, refusedAnswer, rescanGlobalSkillsBody, sshHostPrepareBody, type FleetCommandType, type ForwardReadType, type RescanGlobalSkillsOptions, type ValueAnswer } from "@goat2/client";
-import type { PhonesFeed } from "../phones.ts";
-import type { MemoryStatusFeed } from "../memory.ts";
-import type { WelcomeSettingsPatch } from "../../onboarding/welcomeSettings.ts";
+import { FLEET_COMMAND_TIMEOUT_MS, MACHINE_COMMAND_TIMEOUT_MS, awaitHostAnswer, commandTimeoutFor, composerSkillsBody, fleetUpdateApplyBody, fleetUpdateCheckBody, forwardReadKind, openCodexSyncBody, parsedAnswer, patchMcpServerBody, rescanGlobalSkillsBody, sshHostPrepareBody, type FleetCommandType, type ForwardReadType, type RescanGlobalSkillsOptions } from "../settingsCommands.ts";
+import { commandValueAnswer, parseAppearanceRead, parseAppearanceUpdate, refusedAnswer, type ValueAnswer } from "../commandAnswer.ts";
+import { notifyListeners } from "../watchCommands.ts";
+import { type PhonesFeed } from "../phonesFeed.ts";
+import { type MemoryStatusFeed } from "../memoryFeed.ts";
 import { parseComposerSkillCatalog, parseComputerUseTargets, type ComposerSkillCatalogAnswer, type ComputerUseTargetsAnswer } from "../composerCatalogRpc.ts";
-import { parseFleetUpdateApplyResult, parseFleetUpdateCheckResult, parseOpenCodexSyncResult, parseSshHostPrepareResult, type FleetUpdateApplyAnswer, type FleetUpdateApplyInput, type FleetUpdateCheckAnswer, type FleetUpdateCheckInput, type OpenCodexSyncAnswer, type OpenCodexSyncInput, type SshHostPrepareAnswer, type SshHostPrepareInput } from "../fleetUpdateRpc.ts";
-import { type AppearanceSettingsPatch, type AppearanceReadAnswer, type AppearanceUpdateAnswer, newId } from "./shared.ts";
+import { parseFleetUpdateApplyResult, parseFleetUpdateCheckResult, parseSshHostPrepareResult, type FleetUpdateApplyAnswer, type FleetUpdateApplyInput, type FleetUpdateCheckAnswer, type FleetUpdateCheckInput, type OpenCodexSyncAnswer, type SshHostPrepareAnswer, type SshHostPrepareInput } from "../fleetUpdateRpc.ts";
+import { parseOpenCodexSyncResult, type OpenCodexSyncInput } from "../openCodexSyncRpc.ts";
+import { type AppearanceSettingsPatch, type AppearanceReadAnswer, type AppearanceUpdateAnswer, newId } from "../clientSharedTypes.ts";
 import { HostClientState } from "./state.ts";
 import { HostClientWatches } from "./watches.ts";
+
+/** A client_settings_update patch (Web: onboarding/welcomeSettings.ts WelcomeSettingsPatch); the host validates its fields. */
+export type ClientSettingsPatch = { readonly [field: string]: unknown };
 
 type ForwardReadBody =
   | CommandBody<"rescan_global_skills" | "list_desktop_apps">
   | { readonly type: "read_appearance" }
   | ({ readonly type: "update_appearance" } & AppearanceSettingsPatch)
   | { readonly type: "client_settings_get" }
-  | { readonly type: "client_settings_update"; readonly patch: WelcomeSettingsPatch };
+  | { readonly type: "client_settings_update"; readonly patch: ClientSettingsPatch };
 
 export abstract class HostClientSettings extends HostClientWatches {
   /** The host's live pressure, disk and run admission (host_status); the latest frame is replayed, null while unknown. */
@@ -86,7 +92,7 @@ export abstract class HostClientSettings extends HostClientWatches {
   }
 
   protected notifySettingsWatchers(settings: HostSettings | null) {
-    notifyListeners(this.settingsWatchers, settings, (error) => console.error("Host settings watcher failed", error));
+    notifyListeners(this.settingsWatchers, settings, (error) => this.platform.error("Host settings watcher failed", error));
   }
 
   /** Create or update an external MCP server (W4-3). Another machine (host_status remoteMcpEdit): that machine stores the
@@ -128,7 +134,7 @@ export abstract class HostClientSettings extends HostClientWatches {
     return awaitHostAnswer(this.answerPort, { frame: (reqId) => ({ ...body, reqId, clientRequestId }) as ClientFrame, timeoutMs: this.commandTimeoutMs, track });
   }
 
-  clientSettingsCommand(body: { readonly type: "client_settings_get" } | { readonly type: "client_settings_update"; readonly patch: WelcomeSettingsPatch }): Promise<CommandResult> {
+  clientSettingsCommand(body: { readonly type: "client_settings_get" } | { readonly type: "client_settings_update"; readonly patch: ClientSettingsPatch }): Promise<CommandResult> {
     return this.forwardReadCommand(body);
   }
 

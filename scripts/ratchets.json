@@ -142,7 +142,7 @@
       "description": "Lifted non-seam apps/web/src/v1 files importing GOAT 2 code in apps/web/src, v1/i18n/locales.ts allowed (PART_HOT_W4.md §6)"
     },
     "host-client-lines": {
-      "max": 2502,
+      "max": 178,
       "description": "Production lines in apps/web/src/host/client.ts and apps/web/src/host/client/: the web host client only shrinks while its domains move into @goat2/client (Part 3)"
     },
     "goat2-client-impure-imports": {

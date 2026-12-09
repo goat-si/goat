@@ -1,32 +1,29 @@
 // HostClient layer 2: the outbox, remote routing and capability guards, thread and terminal scoping, and the command request/response path.
 // The decisions live in @goat2/client (remoteCommandGates.ts, commandDispatch.ts, Part 3 Wave 6A); this layer sends, times and traces.
-import { remoteProviderFlowsOutdatedError, remoteSettingsOutdatedError } from "../remoteSettingsFeeds.ts";
+import { remoteSettingsOutdatedError } from "../remoteSettingsFeeds.ts";
 import { remoteStorageOutdatedError } from "../remoteStorageCleanup.ts";
 import { threadKey } from "../threadIdentity.ts";
-import { botRows, dropToolOutput, type ThreadView } from "../store.ts";
-import { sendSeenKey, withFirstSeen } from "../firstSeen.ts";
-import type { OutboxEntry, OutboxTarget } from "../outbox.ts";
-import { hasRemoteThreadContextRecord, remoteThreadContextUnsupportedError } from "../remoteThreadContextCapability.ts";
-import { getWebLocale } from "../../i18n/index.ts";
-import { recordSendTrace, sendTraceDigest } from "../sendTrace.ts";
-import type { ClientFrame, CommandBody, CommandResult, FrameOf, HostFrame, InputModeKnown, ThreadCard } from "../wire.ts";
-import type { ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
-import {
-  commandTimeoutResult, failedCommandResult, notConnectedResult, outboxSendTarget, panelThreadFields, planCommand, planThreadSubscribe,
-  rememberUnfencedWatched, remoteCommandCapabilityBlock, remotePanelsOutdatedError, replayRuleRetryView, resolveOptionalThreadScope,
-  resolveTerminalScope, resolveThreadTarget, workspaceScope, type OptionalThreadScope, type RemoteCommandGateErrors, type RemoteHostCapabilities,
-} from "@goat2/client";
-import { type WorkspaceFileScope, type CommandOptions, newId } from "./shared.ts";
+import { dropToolOutput, type ThreadView } from "../hostStore.ts";
+import { type OutboxEntry, type OutboxTarget } from "../outbox.ts";
+import { hasRemoteThreadContextRecord } from "../composerContext.ts";
+import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
+import { sendSeenKey, withFirstSeen, type ClientFrame, type ComposerContextRecord, type HostFrame, type InputModeKnown, type MachineRef, type ThreadCard } from "@goat2/contracts-rs";
+import { commandTimeoutResult, failedCommandResult, notConnectedResult } from "../commandAnswer.ts";
+import { outboxSendTarget, panelThreadFields, planCommand, planThreadSubscribe, rememberUnfencedWatched, replayRuleRetryView, resolveOptionalThreadScope, resolveTerminalScope, resolveThreadTarget, workspaceScope, type OptionalThreadScope } from "../commandDispatch.ts";
+import { remoteCommandCapabilityBlock, remotePanelsOutdatedError, type RemoteCommandGateErrors } from "../remoteCommandGates.ts";
+import { type RemoteHostCapabilities } from "../remoteCaps.ts";
+import { type WorkspaceFileScope, type CommandOptions, newId } from "../clientSharedTypes.ts";
 import { HostClientState } from "./state.ts";
 import { HostClientSnapshot } from "./snapshot.ts";
 
-const REMOTE_GATE_ERRORS: RemoteCommandGateErrors = {
-  settingsOutdated: remoteSettingsOutdatedError,
-  providerFlowsOutdated: remoteProviderFlowsOutdatedError,
-  storageOutdated: remoteStorageOutdatedError,
-};
-
 export abstract class HostClientCommands extends HostClientSnapshot {
+  /** The refusals for a remote panel or Settings command the host does not forward (copy from the platform). */
+  private readonly remoteGateErrors: RemoteCommandGateErrors = {
+    settingsOutdated: remoteSettingsOutdatedError,
+    providerFlowsOutdated: (machine) => this.platform.remoteProviderFlowsOutdatedError(machine),
+    storageOutdated: remoteStorageOutdatedError,
+  };
+
   protected subscribeThreadView(view: ThreadView): ThreadView {
     const plan = planThreadSubscribe(view, this.snapshot.state.cards);
     if (plan.resumed !== null) this.resumedSubs.add(plan.resumed);
@@ -55,8 +52,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
       const bot = this.snapshot.state.bots[t.botId];
       if (bot) return bot.sessionThreadId;
       this.cardsShared = true;
-      const row = botRows(this.snapshot.state).find((r) => r.botId === t.botId);
-      return row?.threadId ?? null;
+      return this.platform.botSessionThreadId(this.snapshot.state, t.botId);
     }
     return null;
   };
@@ -70,7 +66,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   private sendTarget = (t: OutboxTarget, clientRequestId: string): string | null => {
     const threadId = this.resolveTarget(t);
     const step = outboxSendTarget({ threadId, machine: t.machine, resubscribing: this.resubscribingThreads, state: this.snapshot.state, watched: this.watched, replayKnownUnfenced: this.replayKnownUnfenced });
-    recordSendTrace({ clientRequestId, stage: "target_fence", targetResolved: step.targetResolved, targetFenced: step.targetFenced });
+    this.platform.recordSendTrace({ clientRequestId, stage: "target_fence", targetResolved: step.targetResolved, targetFenced: step.targetFenced });
     return step.threadId;
   };
 
@@ -83,14 +79,14 @@ export abstract class HostClientCommands extends HostClientSnapshot {
     }
     if (!hasRemoteThreadContextRecord(entry.contextRecords)) return null;
     if (this.hostFlags.remoteThreadContextSupported === null) return "defer";
-    return remoteThreadContextUnsupportedError(entry.contextRecords ?? [], this.hostFlags.remoteThreadContextSupported, getWebLocale());
+    return this.platform.remoteThreadContextError(entry.contextRecords ?? [], this.hostFlags.remoteThreadContextSupported);
   };
 
   protected flushOutbox() {
     const machinesReplaying = this.snapshot.state.machinesReplaying ?? [];
-    const machinesReplayingDigests = machinesReplaying.slice(0, 100).map(sendTraceDigest);
+    const machinesReplayingDigests = machinesReplaying.slice(0, 100).map((id) => this.platform.sendTraceDigest(id));
     for (const entry of this.outbox.list()) {
-      if (entry.status === "queued") recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "flush_gate", connectionOpen: this.snapshot.connection === "open", cardsCaughtUp: this.snapshot.state.cardsCaughtUp, machinesReplayingCount: machinesReplaying.length, machinesReplayingDigests });
+      if (entry.status === "queued") this.platform.recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "flush_gate", connectionOpen: this.snapshot.connection === "open", cardsCaughtUp: this.snapshot.state.cardsCaughtUp, machinesReplayingCount: machinesReplaying.length, machinesReplayingDigests });
     }
     if (this.snapshot.connection !== "open") return;
     this.outbox.flush(this.sendTarget, (f) => this.send(f), this.checkOutboxEntryCapability);
@@ -149,7 +145,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   override command<T extends CommandBody>(body: T, clientRequestId = newId(), options?: CommandOptions): Promise<CommandResult> {
     const reqId = newId();
     if (this.snapshot.connection !== "open") return Promise.resolve(notConnectedResult(reqId));
-    const blocked = remoteCommandCapabilityBlock(body, this.hostFlags, REMOTE_GATE_ERRORS);
+    const blocked = remoteCommandCapabilityBlock(body, this.hostFlags, this.remoteGateErrors);
     if (blocked) return Promise.resolve(failedCommandResult(reqId, blocked));
     const plan = planCommand(body, {
       cards: this.cardDraft?.cards ?? this.snapshot.state.cards,
@@ -164,7 +160,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
       // Retained commands (fork_thread, start_thread, git actions, worktree removal, thread deletion, slow cold-start
       // git_status) stay pending while connected; other commands time out after a bound (read-only: retryable
       // timeout; writes: unknown_outcome).
-      const timer = retain ? null : setTimeout(() => {
+      const timer = retain ? null : this.platform.timers.setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
         this.pendingReadOnly.delete(reqId);
         this.gitActionProgressListeners.delete(reqId);
@@ -173,7 +169,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
       if (readOnly) this.pendingReadOnly.add(reqId);
       if (options?.onGitActionProgress) this.gitActionProgressListeners.set(reqId, options.onGitActionProgress);
       this.pending.set(reqId, (r) => {
-        if (timer !== null) clearTimeout(timer);
+        if (timer !== null) this.platform.timers.clearTimeout(timer);
         this.pendingReadOnly.delete(reqId);
         this.gitActionProgressListeners.delete(reqId);
         resolve(r);
