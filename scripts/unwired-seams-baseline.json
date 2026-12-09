@@ -22,7 +22,7 @@
       ]
     },
     "ts-orphan-exports-and-stubs": {
-      "count": 320,
+      "count": 318,
       "description": "Exported TS declarations no other production file uses (and unused in their own file), and 'not implemented' throws",
       "items": [
         "orphan:apps/browser-helper/src/uploadSecurity.ts#validateUploadFiles",
@@ -227,9 +227,7 @@
         "orphan:apps/web/src/v1/seam/goat2/browser/BrowserDownloadPill.tsx#resetBrowserDownloadsStoreForTests",
         "orphan:apps/web/src/v1/seam/goat2/browser/BrowserPermissionDock.tsx#resetBrowserPermissionsStoreForTests",
         "orphan:apps/web/src/v1/seam/goat2/browser/BrowserPromptDock.tsx#resetBrowserPromptsStoreForTests",
-        "orphan:apps/web/src/v1/seam/goat2/browser/agentCursorSettings.ts#resetAgentCursorSettingsForTests",
         "orphan:apps/web/src/v1/seam/goat2/browser/agentCursorStore.ts#resetAgentCursorStoreForTests",
-        "orphan:apps/web/src/v1/seam/goat2/browser/personHold.ts#reloadPersonHoldsForTests",
         "orphan:apps/web/src/v1/seam/goat2/composer/composerDraftStore.ts#__resetComposerDraftStoreForTests",
         "orphan:apps/web/src/v1/seam/goat2/composer/composerMarkdown.ts#shouldSubmitComposerOnEnter",
         "orphan:apps/web/src/v1/seam/goat2/composer/composerPromptHistory.ts#__resetPromptHistoryForTests",
