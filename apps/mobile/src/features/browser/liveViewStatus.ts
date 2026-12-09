@@ -2,6 +2,12 @@ import type { BrowserOwnersState } from "@goat/client-runtime/goat2/browser-owne
 
 import type { SafeGTFn } from "../../i18n/safeGT";
 import type { Goat2PhoneCapability } from "../../state/goat2PhoneCapabilities";
+import {
+  LIVE_ACCESS_REFUSAL_REASONS,
+  liveAccessOffMessage,
+  liveAccessRevokedMessage,
+  liveAccessViewOnlyMessage,
+} from "../settings/remoteLiveAccess/remoteLiveAccess.logic";
 
 export type Goat2LiveViewSurface = "browser" | "desktop";
 
@@ -60,6 +66,9 @@ export function classifyLiveViewError(error: unknown): string {
     const code = typeof rec.code === "string" ? rec.code : "";
     const reason = typeof rec.reason === "string" ? rec.reason : "";
 
+    // The owner's remote live access refused or ended this view (live_access_off / _view_only / _revoked).
+    if (LIVE_ACCESS_REFUSAL_REASONS.has(reason)) return reason;
+    if (LIVE_ACCESS_REFUSAL_REASONS.has(code)) return code;
     if (tag === "Goat2WireClosedError" || code === "disconnected" || reason === "disconnected") {
       return "disconnected";
     }
@@ -156,6 +165,12 @@ export function describeLiveViewUnavailable(
         icon: "lock",
         message: gt("This device does not have permission to view live frames."),
       };
+    case "live_access_off":
+      return { icon: "lock", message: liveAccessOffMessage(surface, gt) };
+    case "live_access_view_only":
+      return { icon: "lock", message: liveAccessViewOnlyMessage(surface, gt) };
+    case "live_access_revoked":
+      return { icon: "lock", message: liveAccessRevokedMessage(gt) };
     case "disconnected":
       return {
         icon: "wifi.slash",

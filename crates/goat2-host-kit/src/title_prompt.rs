@@ -449,6 +449,41 @@ pub fn trivial_first_message(text: &str) -> bool {
         })
 }
 
+/// v1 `hasTitleSetBeforeFirstMessage` (orchestration-v2/threadTitleGenerationEffect.ts:24-35): a title a
+/// person chose (`titleSource: person`) or one set on purpose before the first message is kept;
+/// an empty title, "New thread", a "<parent> thread N" placeholder or the seed made from the first
+/// message gets the automatic title. A side chat always does.
+pub fn title_set_before_first_message(
+    title: &str,
+    first_message: &str,
+    side_chat: bool,
+    person: bool,
+) -> bool {
+    if person {
+        return true;
+    }
+    let title = title.trim();
+    let placeholder = title
+        .rsplit_once(" thread ")
+        .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    // Seeds: the host's first non-blank line (core/commands.rs first_line_title) and the
+    // composer's first 80 characters.
+    let first_line = first_message
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let seeds = [
+        goat2_contracts::text::clamp_chars(first_line, 80),
+        first_message.chars().take(80).collect::<String>(),
+    ];
+    !side_chat
+        && !title.is_empty()
+        && title != "New thread"
+        && !placeholder
+        && !seeds.iter().any(|seed| seed.trim() == title)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

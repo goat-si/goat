@@ -1058,6 +1058,71 @@ async fn a_trivial_first_message_takes_its_own_text_as_title_without_a_model_cal
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_greeting_s_title_gives_way_once_to_the_first_message_with_a_task() {
+    // Part 4 P4-D: "hi" then a task. The greeting's own title is automatic, so the first message
+    // with task content asks the model once; greetings around it never do. Every decision is
+    // written with its message, so the card right after each command is the proof.
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Login Bug Fix", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    let id = start_untitled(&t, "greet", "hi").await;
+    assert_eq!(card(&t, &id).title, "hi");
+    assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
+    let send = |key: &'static str, text: &'static str| {
+        t.host.command(frame(serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": key, "threadId": id,
+            "text": text, "mode": "followup"
+        })))
+    };
+    send("again", "ok thanks").await.unwrap();
+    assert!(
+        card(&t, &id).title_regeneration.is_none(),
+        "a greeting asks nothing"
+    );
+    assert_eq!(card(&t, &id).title, "hi");
+    send("task", "fix the login bug in the auth module")
+        .await
+        .unwrap();
+    assert!(
+        card(&t, &id).title_regeneration.is_some(),
+        "the task asks for a title"
+    );
+    eventually("titled", || card(&t, &id).title == "Login Bug Fix").await;
+    send("later", "and add a regression test for it")
+        .await
+        .unwrap();
+    assert!(card(&t, &id).title_regeneration.is_none(), "titled once");
+    eventually("the runs finish", || {
+        card(&t, &id).latest_run_completed_at.is_some() && card(&t, &id).active_run_id.is_none()
+    })
+    .await;
+    assert_eq!(text_calls(&t).len(), 1, "one model call for the thread");
+
+    // A title the person chose is never replaced, even a greeting-like one.
+    let named = start_untitled(&t, "named", "hello").await;
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "rename_thread", "reqId": "r", "clientRequestId": "rename", "threadId": named,
+            "title": "hey"
+        })))
+        .await
+        .unwrap();
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "named-task", "threadId": named,
+            "text": "plan the release", "mode": "followup"
+        })))
+        .await
+        .unwrap();
+    assert!(card(&t, &named).title_regeneration.is_none());
+    assert_eq!(card(&t, &named).title, "hey");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_while_the_first_title_runs_keeps_the_message_and_ends_the_request_as_failed() {
     // Review P2 on 93fa2a1ed4: the request is on disk with the message, so a stop before the
     // title comes back leaves a pending request the store settles, never a message without one.

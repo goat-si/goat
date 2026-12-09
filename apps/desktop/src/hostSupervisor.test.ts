@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   HostSupervisor,
   groupAlive,
+  endRecordedEngineGroups,
   killGroup,
   parseAnnounce,
   type HostPhase,
@@ -582,5 +583,138 @@ test("O1-02: stderr diagnostics are redacted before entering HostState and HostE
     assert.equal(ep.reason, err);
   } finally {
     await supervisor.stop();
+  }
+});
+
+/** Engines the fake hosts started in their own groups; killed at the end whatever a test did. */
+const enginePids: number[] = [];
+after(() => {
+  for (const pid of enginePids) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+  }
+});
+
+async function engineHarness(mode: string, fakeEnv: Record<string, string> = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), "goat2-desktop-engine-"));
+  const h = await harness(mode, { dataDir }, { GOAT2_DATA_DIR: dataDir, FAKE_HOST_ENGINE: "1", ...fakeEnv });
+  const engines = () => {
+    const pids = h.pids("engine");
+    for (const pid of pids) if (!enginePids.includes(pid)) enginePids.push(pid);
+    return pids;
+  };
+  return { ...h, dataDir, engines };
+}
+
+test("quit after a host shutdown that ran out of grace also ends the engine groups host.json recorded", { skip: process.platform === "win32" }, async () => {
+  const h = await engineHarness("ignore-term", { FAKE_HOST_STOP_HANGS: "1" });
+  try {
+    h.supervisor.start();
+    await h.reached("ready");
+    await until(() => h.engines().length === 1 && existsSync(join(h.dataDir, "host.json")));
+    const [host] = h.pids("host");
+    const [engine] = h.engines();
+    assert.ok(host !== undefined && engine !== undefined);
+    assert.ok(groupAlive(engine), "engine group not running before quit");
+    await h.supervisor.stop();
+    assert.equal(groupAlive(host), false);
+    await until(() => !groupAlive(engine), 3_000).catch(() => undefined);
+    assert.equal(groupAlive(engine), false, "engine group the host recorded survived quit");
+  } finally {
+    rmSync(h.dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a crashed host's recorded engine groups are ended before the next host starts", { skip: process.platform === "win32" }, async () => {
+  const h = await engineHarness("crash-first-after-ready");
+  try {
+    h.supervisor.start();
+    await until(() => h.pids("host").length === 2);
+    const [firstEngine] = h.engines();
+    assert.ok(firstEngine !== undefined);
+    assert.equal(groupAlive(firstEngine), false, "crashed host's engine group still running after recovery");
+    await h.reached("ready");
+    await h.supervisor.stop();
+  } finally {
+    rmSync(h.dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a recorded engine group whose leader identity changed (reused pgid) is never signalled", { skip: process.platform === "win32" }, async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "goat2-desktop-engine-"));
+  try {
+    const sent: number[] = [];
+    const ops = { platform: "linux" as const, alive: () => true, identity: async (pid: number) => (pid === 6161 ? "same" : "now"), kill: (pgid: number) => void sent.push(pgid) };
+    writeFileSync(
+      join(dataDir, "host.json"),
+      JSON.stringify({ pid: 4242, pgid: 4242, port: 1, generation: 1, instance: "ours", engineGroups: [{ pgid: 5151, identity: "then" }, { pgid: 6161, identity: "same" }] }),
+    );
+    assert.deepEqual(await endRecordedEngineGroups(dataDir, 4242, "ours", () => undefined, ops), [6161]);
+    assert.deepEqual(sent, [6161]);
+    sent.length = 0;
+    assert.deepEqual(await endRecordedEngineGroups(dataDir, 7777, "ours", () => undefined, ops), [], "another pid's record was used");
+    // A later host that got the ended host's pid (another app or the service) publishes another instance.
+    assert.deepEqual(await endRecordedEngineGroups(dataDir, 4242, "earlier", () => undefined, ops), [], "a newer host with a reused pid lost its engines");
+    assert.deepEqual(await endRecordedEngineGroups(dataDir, 4242, undefined, () => undefined, ops), [], "a host never seen publishing was trusted");
+    assert.deepEqual(sent, []);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+// The probes never settle: without the deadline this test would never end (its timeout fails it).
+test("engine cleanup is bounded by one deadline even when identity probes never answer", { skip: process.platform === "win32", timeout: 5_000 }, async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "goat2-desktop-engine-"));
+  try {
+    const sent: number[] = [];
+    const engineGroups = Array.from({ length: 5 }, (_, i) => ({ pgid: 9000 + i, identity: "same" }));
+    writeFileSync(join(dataDir, "host.json"), JSON.stringify({ pid: 4242, pgid: 4242, port: 1, generation: 1, instance: "ours", engineGroups }));
+    const ended = await endRecordedEngineGroups(dataDir, 4242, "ours", () => undefined, {
+      platform: "linux",
+      alive: () => true,
+      identity: () => new Promise<string | null>(() => undefined),
+      kill: (pgid) => void sent.push(pgid),
+    }, 200);
+    assert.deepEqual(ended, []);
+    assert.deepEqual(sent, [], "a group was signalled without a checked identity");
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a verified engine group is signalled as soon as its own probe answers, not after slower ones", { skip: process.platform === "win32", timeout: 5_000 }, async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "goat2-desktop-engine-"));
+  try {
+    const sent: number[] = [];
+    let sentWhenSlowAnswered: number[] | null = null;
+    let fastSignalled: () => void = () => undefined;
+    const fastWasSignalled = new Promise<void>((resolve) => {
+      fastSignalled = resolve;
+    });
+    writeFileSync(
+      join(dataDir, "host.json"),
+      JSON.stringify({ pid: 4242, pgid: 4242, port: 1, generation: 1, instance: "ours", engineGroups: [{ pgid: 6161, identity: "same" }, { pgid: 5151, identity: "slow" }] }),
+    );
+    const ended = await endRecordedEngineGroups(dataDir, 4242, "ours", () => undefined, {
+      platform: "linux",
+      alive: () => true,
+      identity: async (pid) => {
+        if (pid === 6161) return "same";
+        // The slow probe answers only once the fast group was signalled: code that holds every signal until all
+        // probes answered never gets there, the deadline wins and nothing is signalled.
+        await fastWasSignalled;
+        sentWhenSlowAnswered = [...sent];
+        return "slow";
+      },
+      kill: (pgid) => {
+        sent.push(pgid);
+        if (pgid === 6161) fastSignalled();
+      },
+    }, 1_000);
+    assert.deepEqual(sentWhenSlowAnswered, [6161], "a verified group waited for slower probes (its pgid could be reused meanwhile)");
+    assert.deepEqual([...ended].sort(), [5151, 6161]);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
   }
 });

@@ -448,7 +448,7 @@ fn reason(result: SurfaceResult) -> String {
 async fn an_upload_prepared_over_mcp_reaches_the_engine() {
     let t = setup().await;
     let (thread, caller) = t.running("a").await;
-    let (_, stranger) = t.running("b").await;
+    let (stranger_thread, stranger) = t.running("b").await;
     let up = ok(t.prepare(&caller, "k1", PNG.len()).await);
     let id = up["attachmentId"].as_str().unwrap().to_string();
     let url = up["relativeUrl"].as_str().unwrap().to_string();
@@ -480,6 +480,25 @@ async fn an_upload_prepared_over_mcp_reaches_the_engine() {
     assert_eq!(
         reason(t.discard(&stranger, &id).await),
         "attachment_not_found"
+    );
+    // Nor send it (MCP-ATT-TARGET): not into the owner's thread, not into its own; nothing is
+    // written anywhere and the upload stays the owner's, unsent.
+    let (owner_inputs, stranger_inputs) =
+        (t.inputs(&thread).len(), t.inputs(&stranger_thread).len());
+    assert_eq!(
+        reason(t.send(&stranger, Some(&thread), &id, "x1").await),
+        "not_available"
+    );
+    assert_eq!(
+        reason(t.send(&stranger, None, &id, "x2").await),
+        "attachment_not_uploaded"
+    );
+    assert_eq!(t.inputs(&thread).len(), owner_inputs);
+    assert_eq!(t.inputs(&stranger_thread).len(), stranger_inputs);
+    assert_eq!(
+        t.pending(&caller).await.len(),
+        1,
+        "still the owner's, unsent"
     );
     let before = t.inputs(&thread).len();
     let sent = ok(t.send(&caller, None, &id, "s1").await);

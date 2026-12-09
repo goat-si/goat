@@ -2978,5 +2978,19 @@
   "8462b5ccb9b82adb": "Impossible de rechercher dans l'historique. Réessayer",
   "f5114fb9c40fd929": "Vous",
   "649d1e2534341bbc": "Assistant",
-  "c3ea24ac809a5ed5": "Titre"
+  "c3ea24ac809a5ed5": "Titre",
+  "e044252859304bc3": "Voir et contrôler",
+  "570567bbea004eac": "Lecture seule",
+  "75d470b67afcc58d": "Cette machine ne partage pas ses téléphones et simulateurs avec d’autres appareils.",
+  "b55d11ca0bb6cae7": "Cette machine ne partage pas son bureau avec d’autres appareils.",
+  "4d85548dddeec891": "Cette machine ne partage pas ses onglets de navigateur avec d’autres appareils.",
+  "10037565feb7475b": "Lecture seule. Cette machine laisse d’autres appareils voir ses téléphones et simulateurs, sans les contrôler.",
+  "9c94c5dc0b859c0e": "Lecture seule. Cette machine laisse d’autres appareils voir son bureau, sans le contrôler.",
+  "f65591e6c78a2ca2": "Lecture seule. Cette machine laisse d’autres appareils voir ses onglets de navigateur, sans les contrôler.",
+  "4ca66f6fd5494de1": "L’accès en direct à cette machine a changé. Rouvrez la vue en direct.",
+  "f119298aa7483685": "Accès en direct à {machine}",
+  "b64419b14ca52c1d": "Ce que les autres machines et téléphones appairés peuvent voir ou contrôler. Modifiez-le dans GOAT sur {machine}.",
+  "7deddfa3705c1353": "Mettre à jour GOAT sur {machine}",
+  "09dbe02a6464125a": "Cette version ne limite pas l’accès en direct depuis d’autres appareils. Mettez-la à jour pour choisir ce qu’ils peuvent voir et contrôler.",
+  "a99e54c2004f2eab": "Impossible de lire l’accès en direct"
 }

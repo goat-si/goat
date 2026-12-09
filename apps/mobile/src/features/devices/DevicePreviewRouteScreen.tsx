@@ -38,6 +38,13 @@ import { useEnvironmentQuery } from "../../state/query";
 import { usePreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  liveAccessOffMessage,
+  liveAccessPreviewGate,
+  liveAccessViewOnlyMessage,
+} from "../settings/remoteLiveAccess/remoteLiveAccess.logic";
+import { useRemoteLiveAccess } from "../settings/remoteLiveAccess/useRemoteLiveAccess";
+import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { DeviceStreamWebView, type DeviceStreamRef } from "./DeviceStreamWebView";
 import { PhysicalIosDevicePreview } from "./PhysicalIosDevicePreview";
 import {
@@ -108,6 +115,16 @@ export function DevicePreviewScreen({
   const state = useEnvironmentQuery(deviceEnvironment.state({ environmentId, input: {} }));
   const previews = threadDevicePreviews(state.data, threadId);
   const preview = selectedThreadDevicePreview(previews, selectedKey);
+  // The paired host's own devices follow its remote live access; another machine's refuse on their own.
+  const remoteThread = decodeRemoteMachineThreadId(threadId) !== null;
+  const liveAccess = liveAccessPreviewGate(
+    useRemoteLiveAccess(environmentId, focused && foreground && !remoteThread),
+    "devices",
+    remoteThread,
+  );
+  const canControl = inputConnected && !liveAccess.viewOnly;
+  // Off and view only both withhold control, and shutdown is not fenced by the host for a phone.
+  const canManageDevice = liveAccess.blockReason === null && !liveAccess.viewOnly;
   const onInputConnected = async (connected: boolean) => {
     setInputConnected(connected);
     if (!connected) setControlsVisible(true);
@@ -132,7 +149,7 @@ export function DevicePreviewScreen({
   });
 
   const shutDownDevice = async () => {
-    if (!preview || shuttingDown) return;
+    if (!preview || shuttingDown || !canManageDevice) return;
     setShuttingDown(true);
     const result = await shutdown({
       environmentId,
@@ -212,7 +229,7 @@ export function DevicePreviewScreen({
             id: "back",
             title: gt("Back"),
             icon: "arrow.left",
-            disabled: !inputConnected,
+            disabled: !canControl,
             onPress: () => streamRef.current?.back(),
           },
         ]
@@ -221,7 +238,7 @@ export function DevicePreviewScreen({
       id: "app-switcher",
       title: gt("App switcher"),
       icon: "square.on.square",
-      disabled: !inputConnected,
+      disabled: !canControl,
       onPress: () => streamRef.current?.appSwitcher(),
     },
     ...(preview?.capabilities.canRotate
@@ -230,7 +247,7 @@ export function DevicePreviewScreen({
             id: "rotate",
             title: gt("Rotate device"),
             icon: "arrow.clockwise" as const,
-            disabled: !inputConnected,
+            disabled: !canControl,
             onPress: () => streamRef.current?.rotate(),
           },
         ]
@@ -241,7 +258,7 @@ export function DevicePreviewScreen({
             id: "shutdown",
             title: shuttingDown ? gt("Shutting down…") : gt("Shut down device"),
             icon: "power",
-            disabled: !preview || shuttingDown,
+            disabled: !preview || shuttingDown || !canManageDevice,
             onPress: () => void shutDownDevice(),
           },
         ]
@@ -286,17 +303,23 @@ export function DevicePreviewScreen({
           />
         </View>
       ) : null}
-      {preview && focused && foreground ? (
-        <OpenDevicePreview
-          key={`${preview.key}:${streamAttempt}`}
-          environmentId={environmentId}
-          preview={preview}
-          streamRef={streamRef}
-          onInputConnected={onInputConnected}
-        />
+      {preview && focused && foreground && liveAccess.blockReason === null ? (
+        <View className="flex-1" pointerEvents={liveAccess.viewOnly ? "none" : "auto"}>
+          <OpenDevicePreview
+            key={`${preview.key}:${streamAttempt}`}
+            environmentId={environmentId}
+            preview={preview}
+            streamRef={streamRef}
+            onInputConnected={onInputConnected}
+          />
+        </View>
       ) : (
         <View className="flex-1 items-center justify-center gap-4 px-6">
-          {state.error ? (
+          {liveAccess.blockReason !== null ? (
+            <AppText testID="device-live-access-off" className="text-center text-sm text-foreground-muted">
+              {liveAccessOffMessage("devices", gt)}
+            </AppText>
+          ) : state.error ? (
             <>
               <AppText selectable className="text-center text-sm text-foreground-muted">
                 {state.error}
@@ -310,6 +333,13 @@ export function DevicePreviewScreen({
           ) : null}
         </View>
       )}
+      {liveAccess.viewOnly ? (
+        <View testID="device-live-access-view-only" className="border-t border-border bg-card px-3 py-2">
+          <AppText className="text-xs text-foreground-muted">
+            {liveAccessViewOnlyMessage("devices", gt)}
+          </AppText>
+        </View>
+      ) : null}
       {embedded ? (
         <View
           className="flex-row items-center justify-center gap-2 px-3 py-2"
@@ -318,7 +348,7 @@ export function DevicePreviewScreen({
           <ControlPill
             accessibilityLabel={gt("Home")}
             icon="house"
-            disabled={!inputConnected}
+            disabled={!canControl}
             onPress={pressHome}
           />
           <DeviceOptionsMenu items={menuItems} />
@@ -346,7 +376,7 @@ export function DevicePreviewScreen({
               <ControlPill
                 accessibilityLabel={gt("Home")}
                 icon="house"
-                disabled={!inputConnected}
+                disabled={!canControl}
                 onPress={pressHome}
               />
               <DeviceOptionsMenu items={menuItems} />
