@@ -36,7 +36,7 @@ pinned contract checkout (inferred from reading code).
   each desktop capture (`overlay.rs` `CaptureExcluder`, policy always-exclude) and reports
   `agent_overlay_capture` only on `get_desktop_state`, which GOAT's manifest does not offer
   (`crates/goat2-host-cua/src/cua/manifest.rs:98`). The desktop Mini HUD already calls
-  `setContentProtection(true)` (`apps/desktop/src/cua/ComputerUseMiniHud.ts:769`), which is
+  `setContentProtection(true)` (`apps/desktop/src/cua/ComputerUseMiniHud.ts:769`, deleted 2026-12-09: main.ts never built that HUD), which is
   `WDA_EXCLUDEFROMCAPTURE` on Windows. The host itself owns no Windows overlay window.
 - Host before this change (observed with `rg` on the baseline): none of the codes above appear in
   `crates/goat2-host-cua/src`. They reach `classify_driver_error`

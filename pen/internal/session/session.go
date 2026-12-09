@@ -96,6 +96,10 @@ var msg2Payload = []byte("{\"v\":1}\n")
 // initiator's key: the program no longer lists this phone, a definite answer (contract "Service clients").
 const RefusedUnlisted = "unlisted"
 
+// RefusedUnregistered is the reason a node gives when it holds no goat2 registration right now (GOAT on it quit,
+// crashed, is updating or restarting): passing, unlike RefusedUnlisted, so the phone keeps retrying (contract v1.15).
+const RefusedUnregistered = "unregistered"
+
 // Refusal is an admission refusal the responder explains to an initiator that asked (Payload.Refusal 1) on a kind
 // 0x01 session: message 2 carries {"v":1,"refused":<Reason>} and the link closes 4401. Every other initiator gets the
 // plain 4401 before message 2.

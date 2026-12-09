@@ -21,7 +21,6 @@
   "settings.devices.pairDevice": "Gerät koppeln",
   "settings.devices.pairedAgo": "Gekoppelt {time}",
   "settings.devices.pairingCodeAria": "Kopplungscode",
-  "settings.devices.plannedLine": "Das Koppeln von Smartphones und Computern kommt mit einem späteren GOAT-2-Update.",
   "settings.devices.qrTitle": "QR-Code zum Koppeln",
   "settings.devices.reading": "Gekoppelte Geräte werden gelesen…",
   "settings.devices.removeAction": "Entfernen…",

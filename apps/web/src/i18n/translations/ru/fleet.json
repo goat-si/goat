@@ -28,6 +28,8 @@
   "fleet.add.source.knownHosts": "known_hosts",
   "fleet.add.source.pen": "Pen",
   "fleet.add.source.sshConfig": "~/.ssh/config",
+  "fleet.add.tailnetGoat": "GOAT запущен",
+  "fleet.add.tailnetTitle": "В вашей tailnet",
   "fleet.add.tailscaleMissing": "На этом компьютере не установлен Tailscale. Установите его, чтобы соединять компьютеры через ваш tailnet.",
   "fleet.add.tailscaleOff": "На этом компьютере Tailscale выключен. Включите его, чтобы соединять компьютеры через ваш tailnet.",
   "fleet.add.title": "Добавить машину",

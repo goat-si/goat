@@ -719,25 +719,6 @@ export function attachAgentEgressGuard(
   return dispose;
 }
 
-/**
- * Installs agent egress enforcement on a guest WebContents (backwards-compatible wrapper around
- * `attachAgentEgressGuard`, defaulting to same-origin loopback gating rather than unconditional loopback).
- */
-export function attachAgentRedirectEgressGuard(
-  wc: GuardableWebContents,
-  isAgent: () => boolean,
-  onBlocked?: (url: string, reason: string) => void,
-  options?: Pick<AgentEgressOptions, "allowLoopback" | "lookup" | "failClosedOnDnsError">,
-): () => void {
-  return attachAgentEgressGuard(wc, {
-    isAgent,
-    ...(onBlocked ? { onBlocked } : {}),
-    ...(options?.allowLoopback !== undefined ? { allowLoopback: options.allowLoopback } : {}),
-    ...(options?.lookup ? { lookup: options.lookup } : {}),
-    ...(options?.failClosedOnDnsError !== undefined ? { failClosedOnDnsError: options.failClosedOnDnsError } : {}),
-  });
-}
-
 export function checkAgentUrlSync(
   url: string,
   options?: AgentEgressOptions,

@@ -27,6 +27,7 @@ export type {
   SshHostPrepareResult,
 } from "./fleetUpdateRpc.ts";
 export type { MachineProjectsFeed, MachineProjectsState } from "./client/remoteProjectsFeed.ts";
+export type { AttentionBatch, AttentionWatcher } from "./client/attentionFeed.ts";
 export type {
   WorkspaceFileScope,
   ProjectsFeed,

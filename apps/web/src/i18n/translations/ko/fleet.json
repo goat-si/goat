@@ -28,6 +28,8 @@
   "fleet.add.source.knownHosts": "known_hosts",
   "fleet.add.source.pen": "Pen",
   "fleet.add.source.sshConfig": "~/.ssh/config",
+  "fleet.add.tailnetGoat": "GOAT 실행 중",
+  "fleet.add.tailnetTitle": "내 tailnet",
   "fleet.add.tailscaleMissing": "이 기기에 Tailscale이 설치되어 있지 않아요. tailnet으로 기기를 연결하려면 Tailscale을 설치하세요.",
   "fleet.add.tailscaleOff": "이 기기에서 Tailscale이 꺼져 있어요. tailnet으로 기기를 연결하려면 Tailscale을 켜세요.",
   "fleet.add.title": "기기 추가",

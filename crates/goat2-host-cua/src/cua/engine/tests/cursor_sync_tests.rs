@@ -384,13 +384,13 @@ async fn helper_fd3_person_stop_ignored_when_idle_and_triggers_when_active() {
                 active_sent = False
                 while not active_sent:
                     if not idle_sent and os.path.exists({idle_trigger:?}):
-                        os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
+                        os.write(overlay_fd(), b'{{"personStop":"person_panic_chord"}}\n')
                         with open({idle_ack:?}, "w") as af:
                             af.write("sent\n")
                             af.flush()
                         idle_sent = True
                     if not active_sent and os.path.exists({active_trigger:?}):
-                        os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
+                        os.write(overlay_fd(), b'{{"personStop":"person_panic_chord"}}\n')
                         with open({active_ack:?}, "w") as af:
                             af.write("sent\n")
                             af.flush()
@@ -859,4 +859,282 @@ fn cua_action_points_normalizes_window_element_and_drag_coordinates() {
     );
     assert_eq!(move_pts.len(), 1);
     assert!(!move_pts[0].1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn screenshot_privacy_refusal_and_error_keep_driver_cursor_hidden_and_invalidate_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let mode_file = dir.path().join("shot-mode");
+    std::fs::write(&mode_file, "private").unwrap();
+    let extra = format!(
+        r#"
+        if name == "list_apps":
+            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"apps": [
+                {{"pid": 42, "bundle_id": "com.apple.TextEdit", "name": "TextEdit"}}
+            ]}})}})
+            handled = True
+        elif name == "list_windows":
+            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"windows": [
+                {{"pid": 42, "window_id": 7, "title": "Doc", "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
+            ]}})}})
+            handled = True
+        elif name == "get_window_state":
+            mode = open({mode_file:?}).read().strip()
+            if mode == "error":
+                send({{"jsonrpc": "2.0", "id": req_id, "result": {{"isError": True, "content": [{{"type": "text", "text": "capture failed"}}], "structuredContent": {{"code": "capture_failed", "message": "capture failed"}}}}}})
+            else:
+                title = "Secret - Private Browsing" if mode == "private" else "Notes"
+                content = [{{"type": "text", "text": "window"}}]
+                if args.get("include_screenshot"):
+                    content.append({{"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="}})
+                send({{"jsonrpc": "2.0", "id": req_id, "result": {{
+                    "content": content,
+                    "isError": False,
+                    "structuredContent": {{
+                        "pid": 42,
+                        "window_id": 7,
+                        "window_title": title,
+                        "snapshot_id": "snap-1",
+                        "window_bounds": {{"x": 0, "y": 0, "w": 400, "h": 300}},
+                        "screenshot_width": 1,
+                        "screenshot_height": 1,
+                        "tree_markdown": "- [0] AXWindow \"Doc\"",
+                        "elements_complete": True,
+                        "elements": [{{"element_index": 0, "element_token": "tok-win", "role": "AXWindow", "label": "Doc", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}]
+                    }}
+                }}}})
+            handled = True
+"#,
+        mode_file = mode_file.display().to_string(),
+    );
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+    let exe = write_fake_mcp_executable(dir.path(), "fake-driver-shot-fence", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+    let _ = wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+    assert!(engine.inner.lock().await.cursor_synced.is_some());
+
+    let read_cursor_calls = |path: &std::path::Path| -> Vec<(String, Option<bool>)> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|e| {
+                let tool = e["tool"].as_str()?.to_owned();
+                if tool == "set_agent_cursor_enabled" || tool == "get_window_state" {
+                    let enabled = e["args"]["enabled"].as_bool();
+                    Some((tool, enabled))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    // 1. Privacy refusal (private browsing title) must NOT re-enable driver cursor, must
+    //    invalidate `cursor_synced`, and must NOT set `capture_cancel_dirty`.
+    let before = read_cursor_calls(&log).len();
+    let err = engine
+        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+        .await
+        .expect_err("private browsing title must refuse screenshot");
+    assert_eq!(err.code(), "secure_input_active");
+    let seq = &read_cursor_calls(&log)[before..];
+    assert_eq!(
+        seq,
+        &[
+            ("set_agent_cursor_enabled".to_owned(), Some(false)),
+            ("get_window_state".to_owned(), None),
+        ],
+        "privacy refusal must keep driver cursor hidden after capture: {seq:?}"
+    );
+    assert!(
+        engine.inner.lock().await.cursor_synced.is_none(),
+        "cursor_synced must be invalidated when driver cursor stays hidden"
+    );
+    assert!(
+        !engine
+            .capture_cancel_dirty
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "privacy refusal must not mark capture_cancel_dirty"
+    );
+
+    // 2. Subsequent allowed screenshot must re-sync cursor on entry, hide before capture, and
+    //    restore only AFTER privacy passes.
+    std::fs::write(&mode_file, "ok").unwrap();
+    let before = read_cursor_calls(&log).len();
+    let _ = engine
+        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+        .await
+        .expect("normal screenshot succeeds");
+    let seq = &read_cursor_calls(&log)[before..];
+    assert_eq!(
+        seq,
+        &[
+            ("set_agent_cursor_enabled".to_owned(), Some(true)),
+            ("set_agent_cursor_enabled".to_owned(), Some(false)),
+            ("get_window_state".to_owned(), None),
+            ("set_agent_cursor_enabled".to_owned(), Some(true)),
+        ],
+        "allowed screenshot must re-sync, hide, capture, then restore: {seq:?}"
+    );
+    assert!(engine.inner.lock().await.cursor_synced.is_some());
+
+    // 3. Capture error must NOT restore driver cursor and must invalidate `cursor_synced`.
+    std::fs::write(&mode_file, "error").unwrap();
+    let before = read_cursor_calls(&log).len();
+    let _ = engine
+        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+        .await
+        .expect_err("capture failure returns error");
+    let seq = &read_cursor_calls(&log)[before..];
+    assert_eq!(
+        seq,
+        &[
+            ("set_agent_cursor_enabled".to_owned(), Some(false)),
+            ("get_window_state".to_owned(), None),
+        ],
+        "capture error must not re-enable driver cursor: {seq:?}"
+    );
+    assert!(
+        engine.inner.lock().await.cursor_synced.is_none(),
+        "cursor_synced must stay invalidated after capture error"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn screenshot_safety_blocker_during_capture_keeps_driver_cursor_hidden() {
+    use tokio::io::AsyncWriteExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let gate_path = dir.path().join("gate.sock");
+    let gate = tokio::net::UnixListener::bind(&gate_path).unwrap();
+    let extra = format!(
+        r#"
+        import socket
+        if name == "list_apps":
+            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"apps": [
+                {{"pid": 42, "bundle_id": "com.apple.TextEdit", "name": "TextEdit"}}
+            ]}})}})
+            handled = True
+        elif name == "list_windows":
+            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"windows": [
+                {{"pid": 42, "window_id": 7, "title": "Doc", "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
+            ]}})}})
+            handled = True
+        elif name == "get_window_state":
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.connect({gate_path:?})
+            sock.sendall(b"in\n")
+            sock.recv(16)
+            sock.close()
+            content = [{{"type": "text", "text": "window"}}]
+            if args.get("include_screenshot"):
+                content.append({{"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="}})
+            send({{"jsonrpc": "2.0", "id": req_id, "result": {{
+                "content": content,
+                "isError": False,
+                "structuredContent": {{
+                    "pid": 42,
+                    "window_id": 7,
+                    "window_title": "Doc",
+                    "snapshot_id": "snap-1",
+                    "window_bounds": {{"x": 0, "y": 0, "w": 400, "h": 300}},
+                    "screenshot_width": 1,
+                    "screenshot_height": 1,
+                    "tree_markdown": "- [0] AXWindow \"Doc\"",
+                    "elements_complete": True,
+                    "elements": [{{"element_index": 0, "element_token": "tok-win", "role": "AXWindow", "label": "Doc", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}]
+                }}
+            }}}})
+            handled = True
+"#,
+        gate_path = gate_path.display().to_string(),
+    );
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+    let exe = write_fake_mcp_executable(dir.path(), "fake-driver-shot-blocker", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let engine = Arc::new(CuaAppEngine::new(Some(launch), None, desk));
+
+    let _ = wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+
+    let count_enabled = || -> Vec<(String, Option<bool>)> {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|e| {
+                let tool = e["tool"].as_str()?.to_owned();
+                if tool == "set_agent_cursor_enabled" || tool == "get_window_state" {
+                    Some((tool, e["args"]["enabled"].as_bool()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    let before = count_enabled().len();
+    let engine_shot = engine.clone();
+    let shot_task = tokio::spawn(async move {
+        engine_shot
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+    });
+
+    // Wait deterministically until get_window_state is in flight, then trip emergency stop.
+    let (mut stream, _) = gate.accept().await.unwrap();
+    engine.pause().emergency_stop(100, "user pressed Esc");
+    stream.write_all(b"go\n").await.unwrap();
+    drop(stream);
+
+    let _ = shot_task.await.unwrap().expect("screenshot settles");
+    let seq = &count_enabled()[before..];
+    assert_eq!(
+        seq,
+        &[
+            ("set_agent_cursor_enabled".to_owned(), Some(false)),
+            ("get_window_state".to_owned(), None),
+        ],
+        "safety blocker raised mid-capture must suppress driver cursor restore: {seq:?}"
+    );
+    assert!(
+        engine.inner.lock().await.cursor_synced.is_none(),
+        "cursor_synced must stay invalidated when blocker suppressed restore"
+    );
 }

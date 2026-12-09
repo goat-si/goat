@@ -21,7 +21,6 @@
   "settings.devices.pairDevice": "配对设备",
   "settings.devices.pairedAgo": "配对于 {time}",
   "settings.devices.pairingCodeAria": "配对码",
-  "settings.devices.plannedLine": "手机和电脑配对功能将随 GOAT 2 的后续更新推出。",
   "settings.devices.qrTitle": "配对二维码",
   "settings.devices.reading": "正在读取已配对设备…",
   "settings.devices.removeAction": "移除…",

@@ -38,10 +38,10 @@ use crate::cursor::{
 
 use super::approvals::{AppAnswer, AppApprovals, AppVerdict};
 use super::cursor_sync::{
-    HostCursorConfig, HostCursorEmitter, capture_with_hidden_cursor_for, emit_host_cursor_frame,
-    forget_all_host_cursors, forget_host_cursor, host_cursor_session_for_generation,
-    is_session_dead_envelope, start_driver_cursor_session_for, sync_driver_cursor_for,
-    with_cursor_session_for,
+    CursorHideConfirmation, HostCursorConfig, HostCursorEmitter, confirm_cursor_hidden_for,
+    emit_host_cursor_frame, forget_all_host_cursors, forget_host_cursor,
+    host_cursor_session_for_generation, is_session_dead_envelope, restore_driver_cursor_for,
+    start_driver_cursor_session_for, sync_driver_cursor_for, with_cursor_session_for,
 };
 use super::desktop::bound::{
     BoundWindow, apply_input_forwarding, driver_versions_for_input, normalize_input_forwarding,

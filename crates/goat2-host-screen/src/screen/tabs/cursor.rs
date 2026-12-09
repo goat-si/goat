@@ -35,16 +35,35 @@ pub(super) fn normalize_tab_point(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabGeometrySource {
+    Observe,
+    FullScreenshot,
+}
+
+fn positive_pair(obj: &Value, width_key: &str, height_key: &str) -> Option<(f64, f64)> {
+    let w = obj.get(width_key)?.as_f64()?;
+    let h = obj.get(height_key)?.as_f64()?;
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+}
+
+fn extract_explicit_css_viewport(value: &Value) -> Option<(f64, f64)> {
+    value
+        .get("viewport")
+        .and_then(|vp| positive_pair(vp, "width", "height"))
+        .or_else(|| positive_pair(value, "cssWidth", "cssHeight"))
+}
+
+fn extract_image_viewport_from_value(value: &Value) -> Option<(f64, f64)> {
+    positive_pair(value, "width", "height")
+        .or_else(|| positive_pair(value, "pixelWidth", "pixelHeight"))
+}
+
 pub(super) fn extract_viewport_from_value(value: &Value) -> Option<(f64, f64)> {
-    let pair = |obj: &Value| -> Option<(f64, f64)> {
-        let w = obj.get("width")?.as_f64()?;
-        let h = obj.get("height")?.as_f64()?;
-        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
-    };
-    if let Some(vp) = value.get("viewport").and_then(pair) {
+    if let Some(vp) = extract_explicit_css_viewport(value) {
         return Some(vp);
     }
-    if let Some(vp) = pair(value) {
+    if let Some(vp) = positive_pair(value, "width", "height") {
         return Some(vp);
     }
     let elements = value.get("elements").and_then(Value::as_array)?;
@@ -81,45 +100,60 @@ pub(super) fn update_stored_tab_geometry(
     tabs: &Mutex<crate::screen::child::Bindings>,
     minted_id: &str,
     value: &Value,
-    is_observe: bool,
+    source: TabGeometrySource,
 ) {
     let mut table = tabs.lock().unwrap();
     let Some(stored) = table.tabs.get_mut(minted_id) else {
         return;
     };
-    if let Some(vp) = extract_viewport_from_value(value)
-        && (is_observe || stored.viewport.is_none())
-    {
-        stored.viewport = Some(vp);
-    }
-    if is_observe && let Some(elements) = value.get("elements").and_then(Value::as_array) {
-        stored.element_centers.clear();
-        for el in elements {
-            let Some(backend_node_id) = el.get("backendNodeId").and_then(Value::as_u64) else {
-                continue;
-            };
-            let Some(bounds) = el.get("bounds").and_then(Value::as_object) else {
-                continue;
-            };
-            let (Some(x), Some(y), Some(w), Some(h)) = (
-                bounds.get("x").and_then(Value::as_f64),
-                bounds.get("y").and_then(Value::as_f64),
-                bounds.get("width").and_then(Value::as_f64),
-                bounds.get("height").and_then(Value::as_f64),
-            ) else {
-                continue;
-            };
-            if x.is_finite()
-                && y.is_finite()
-                && w.is_finite()
-                && h.is_finite()
-                && w >= 0.0
-                && h >= 0.0
+    match source {
+        TabGeometrySource::Observe => {
+            if let Some(vp) = extract_viewport_from_value(value) {
+                stored.viewport = Some(vp);
+            }
+            if let Some(elements) = value.get("elements").and_then(Value::as_array) {
+                stored.element_centers.clear();
+                for el in elements {
+                    let Some(backend_node_id) = el.get("backendNodeId").and_then(Value::as_u64)
+                    else {
+                        continue;
+                    };
+                    let Some(bounds) = el.get("bounds").and_then(Value::as_object) else {
+                        continue;
+                    };
+                    let (Some(x), Some(y), Some(w), Some(h)) = (
+                        bounds.get("x").and_then(Value::as_f64),
+                        bounds.get("y").and_then(Value::as_f64),
+                        bounds.get("width").and_then(Value::as_f64),
+                        bounds.get("height").and_then(Value::as_f64),
+                    ) else {
+                        continue;
+                    };
+                    if x.is_finite()
+                        && y.is_finite()
+                        && w.is_finite()
+                        && h.is_finite()
+                        && w >= 0.0
+                        && h >= 0.0
+                    {
+                        let frame_id = el.get("frameId").and_then(Value::as_str).map(str::to_owned);
+                        stored
+                            .element_centers
+                            .insert((frame_id, backend_node_id), (x + w / 2.0, y + h / 2.0));
+                    }
+                }
+            }
+        }
+        TabGeometrySource::FullScreenshot => {
+            if let Some(css_vp) = extract_explicit_css_viewport(value) {
+                stored.viewport = Some(css_vp);
+            } else if stored.viewport.is_none()
+                && let Some(vp) = extract_viewport_from_value(value)
             {
-                let frame_id = el.get("frameId").and_then(Value::as_str).map(str::to_owned);
-                stored
-                    .element_centers
-                    .insert((frame_id, backend_node_id), (x + w / 2.0, y + h / 2.0));
+                stored.viewport = Some(vp);
+            }
+            if let Some((img_w, img_h)) = extract_image_viewport_from_value(value) {
+                stored.screenshot_viewport = Some((stored.tab.generation, img_w, img_h));
             }
         }
     }
@@ -131,9 +165,16 @@ pub(super) fn resolve_target_cursor_point(
     fallback_center: bool,
 ) -> Option<AgentCursorPoint> {
     let viewport = stored.and_then(|s| s.viewport);
+    let point_viewport = stored
+        .and_then(|s| {
+            s.screenshot_viewport
+                .filter(|(generation, _, _)| *generation == s.tab.generation)
+                .map(|(_, w, h)| (w, h))
+        })
+        .or(viewport);
     match target {
         Some(ScreenTabTarget::Point { point }) => {
-            normalize_tab_point(f64::from(point.x), f64::from(point.y), viewport)
+            normalize_tab_point(f64::from(point.x), f64::from(point.y), point_viewport)
         }
         Some(ScreenTabTarget::Ref { element_ref }) => {
             let center = stored.and_then(|s| {

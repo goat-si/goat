@@ -2180,8 +2180,16 @@ impl CheckpointService {
         if let Some(id) = unindexed_latest
             && ((run_id.is_none() && active_run.is_none()) || run_id == Some(id))
         {
-            list.state = DiffListState::Unavailable;
             list.run_id = Some(id.clone());
+            // Its seal is still alive in this host: the index this read took predates the run's
+            // reservation (run.finished is on disk, active_run is gone). It reads as waiting, the
+            // same as a reserved entry whose seal runs, never as a turn with no checkpoint.
+            if self.pending_run(thread).as_ref() == Some(id) {
+                list.state = DiffListState::WaitingForCheckpoint;
+                list.message = Some("This turn's changes appear here when it finishes.".into());
+                return Ok(());
+            }
+            list.state = DiffListState::Unavailable;
             list.message = Some("This turn has no checkpoint.".into());
             return Ok(());
         }

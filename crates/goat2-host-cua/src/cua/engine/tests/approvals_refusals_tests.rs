@@ -514,7 +514,7 @@ async fn emergency_stop_halts_multiple_sessions_and_requires_explicit_human_resu
         engine.readiness(&t1).await,
         AppReadiness::NotReady {
             code: "computer_use_emergency_stopped",
-            next_step: "Stopped computer use (Esc). Resume computer use explicitly before making a new request.",
+            next_step: "Stopped computer use. Resume computer use explicitly before making a new request.",
         }
     );
     let diag = engine.availability_diagnostic(&t1).await;

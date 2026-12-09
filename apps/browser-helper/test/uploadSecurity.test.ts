@@ -2,7 +2,7 @@ import * as NodeFs from "node:fs";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vitest";
-import { stageUploadFiles, sweepOrphanUploadStaging, validateUploadFiles } from "../src/uploadSecurity.ts";
+import { stageUploadFiles, sweepOrphanUploadStaging } from "../src/uploadSecurity.ts";
 
 describe("uploadSecurity", () => {
   it("sweeps old staging directories owned by dead processes, preserving live and fresh directories", async () => {
@@ -32,27 +32,31 @@ describe("uploadSecurity", () => {
       NodeFs.writeFileSync(outsideFile, "top-secret");
 
       // Empty or undefined roots -> always refused (fail closed)
-      expect(validateUploadFiles([goodFile], undefined)).toEqual({ ok: false, reason: "params_not_allowed" });
-      expect(validateUploadFiles([goodFile], [])).toEqual({ ok: false, reason: "params_not_allowed" });
+      expect(stageUploadFiles([goodFile], undefined)).toEqual({ ok: false, reason: "params_not_allowed" });
+      expect(stageUploadFiles([goodFile], [])).toEqual({ ok: false, reason: "params_not_allowed" });
 
-      // Regular file inside authorized root -> allowed and canonicalized
-      const ok = validateUploadFiles([goodFile], [tmpRoot]);
+      // Regular file inside authorized root -> staged with its bytes
+      const ok = stageUploadFiles([goodFile], [tmpRoot]);
       expect(ok.ok).toBe(true);
       if (ok.ok) {
-        expect(ok.canonicalFiles).toEqual([NodeFs.realpathSync(goodFile)]);
+        try {
+          expect(ok.stagedFiles.map((file) => NodeFs.readFileSync(file, "utf8"))).toEqual(["ok"]);
+        } finally {
+          ok.cleanup();
+        }
       }
 
       // File outside authorized root -> refused
-      expect(validateUploadFiles([outsideFile], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
+      expect(stageUploadFiles([outsideFile], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
 
       // Traversal via .. -> refused
       const traversal = `${tmpRoot}/nested/../../${NodePath.basename(outsideDir)}/secret.txt`;
-      expect(validateUploadFiles([traversal], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
+      expect(stageUploadFiles([traversal], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
 
       // Relative path, directory, nonexistent -> refused
-      expect(validateUploadFiles(["nested/report.txt"], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
-      expect(validateUploadFiles([subDir], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
-      expect(validateUploadFiles([NodePath.join(tmpRoot, "missing.txt")], [tmpRoot])).toEqual({
+      expect(stageUploadFiles(["nested/report.txt"], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
+      expect(stageUploadFiles([subDir], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
+      expect(stageUploadFiles([NodePath.join(tmpRoot, "missing.txt")], [tmpRoot])).toEqual({
         ok: false,
         reason: "params_not_allowed",
       });
@@ -74,17 +78,17 @@ describe("uploadSecurity", () => {
       // Symlink inside root pointing outside root
       const escapeLink = NodePath.join(tmpRoot, "escape.txt");
       NodeFs.symlinkSync(realOutside, escapeLink);
-      expect(validateUploadFiles([escapeLink], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
+      expect(stageUploadFiles([escapeLink], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
 
       // Symlink inside root pointing to another file inside root (O_NOFOLLOW rejects all symlinks below root)
       const internalLink = NodePath.join(tmpRoot, "alias.txt");
       NodeFs.symlinkSync(realInside, internalLink);
-      expect(validateUploadFiles([internalLink], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
+      expect(stageUploadFiles([internalLink], [tmpRoot])).toEqual({ ok: false, reason: "params_not_allowed" });
 
       // Intermediate directory symlink pointing outside root
       const dirLink = NodePath.join(tmpRoot, "linked-dir");
       NodeFs.symlinkSync(outsideDir, dirLink);
-      expect(validateUploadFiles([NodePath.join(dirLink, "passwd.txt")], [tmpRoot])).toEqual({
+      expect(stageUploadFiles([NodePath.join(dirLink, "passwd.txt")], [tmpRoot])).toEqual({
         ok: false,
         reason: "params_not_allowed",
       });

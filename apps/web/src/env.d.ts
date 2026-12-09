@@ -56,11 +56,19 @@ export interface DesktopUpdateState {
   readonly appArch: string;
   readonly runningUnderArm64Translation: boolean;
   readonly notAppliedVersion?: string;
-  /** The last update the Windows installer refused (#4262): its exit code and the folder its message names. */
+  /**
+   * The last update that did not install on Windows (#4262): the installer's exit code and the folder its message
+   * names, or (installerExitCode null) the update helper's exit code and reason, with the process that kept the
+   * install folder busy or its error.
+   */
   readonly lastInstallFailure?: {
     readonly version: string;
-    readonly installerExitCode: number;
+    readonly installerExitCode: number | null;
     readonly folder: string | null;
+    readonly helperExitCode?: number;
+    readonly reason?: string;
+    readonly blocker?: string;
+    readonly detail?: string;
   };
   readonly installationNotice?: string;
   readonly enabled: boolean;

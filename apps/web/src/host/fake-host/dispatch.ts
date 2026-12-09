@@ -106,12 +106,13 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       case "unsubscribe":
         this.dropSubscription(frame.subId);
         return;
-      // The demo host has no inbox items or bot attention events; settings are served from memory.
+      // The demo host has no inbox items; settings are served from memory. It writes no bot attention events, so it
+      // refuses that feed as a host without it does (ws/mod.rs not_available): its bots alert from their cards.
       case "subscribe_inbox":
         this.emit({ type: "inbox", subId: frame.subId, items: [] });
         return;
       case "subscribe_attention":
-        this.emit({ type: "attention", subId: frame.subId, events: [] });
+        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "the demo host writes no bot attention events" });
         return;
       case "subscribe_settings":
         this.settingsSubs.add(frame.subId);

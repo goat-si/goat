@@ -50,6 +50,8 @@
   "onboarding.j2.peerTailnetTag": "Tailscale",
   "onboarding.j2.rescan": "重新扫描",
   "onboarding.j2.scanning": "正在本地网络中查找设备…",
+  "onboarding.j2.sshAction": "通过 SSH 连接",
+  "onboarding.j2.sshHint": "那台电脑上的 GOAT 暂不接受代码加入。请通过 SSH 使用它的 tailnet 地址添加。",
   "onboarding.j2.standalone": "单独使用这台{machineEnd}",
   "onboarding.j2.subtitle": "从本地网络或你已登录的设备中选择主节点设备。",
   "onboarding.j2.tailnetSection": "你的 tailnet",

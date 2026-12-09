@@ -103,7 +103,7 @@ it("shows the v1 no-frame state and the last screen-cell image", async () => {
   expect(container.textContent).not.toContain("No preview");
 });
 
-it("stops a focused non-expanded browser preview on Escape, collapses first when expanded, and ignores Escape on desktop cards", async () => {
+it("collapses an expanded preview card on bare Escape and never stops browser or desktop cards on bare Escape", async () => {
   const browserCard: PreviewCard = { id: "tab-1", threadId: "t-b", target: "example.test", thread: "Web task", status: "working", kind: "browser" };
   const stop = vi.fn();
   document.body.append(container);
@@ -113,15 +113,13 @@ it("stops a focused non-expanded browser preview on Escape, collapses first when
     const expandBtn = container.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
     expandBtn.focus();
 
-    // Non-expanded focused browser card: Escape stops the browser session.
+    // Non-expanded focused browser card: bare Escape NEVER stops the browser session.
     await act(async () => {
       expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect(stop).toHaveBeenCalledWith(browserCard);
+    expect(stop).not.toHaveBeenCalled();
 
-    // Expanded focused browser card: first Escape collapses without stopping; second Escape stops.
-    stop.mockClear();
+    // Expanded focused browser card: bare Escape collapses without stopping; a second bare Escape still does not stop.
     await act(async () => expandBtn.click());
     expect(article.getAttribute("data-expanded")).toBe("true");
     await act(async () => {
@@ -133,10 +131,15 @@ it("stops a focused non-expanded browser preview on Escape, collapses first when
     await act(async () => {
       expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
+    expect(stop).not.toHaveBeenCalled();
+
+    // Explicit Stop button stops the browser session.
+    const stopBtn = container.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!;
+    await act(async () => stopBtn.click());
     expect(stop).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalledWith(browserCard);
 
-    // Desktop card focused & non-expanded: Escape does NOT call per-card onStop (native/Electron CUA handles desktop Escape).
+    // Desktop card focused & non-expanded: bare Escape does NOT call onStop.
     stop.mockClear();
     await act(async () => root.render(<PreviewSessionCards {...props} cards={[card]} onStop={stop} />));
     const desktopExpand = container.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
@@ -150,7 +153,7 @@ it("stops a focused non-expanded browser preview on Escape, collapses first when
   }
 });
 
-it("yields focused browser Escape to host-wide desktop emergency stop when any desktop session is active (mixed same-thread or cross-thread)", async () => {
+it("ignores bare Escape on mixed browser/desktop cards and routes panic chord to host-wide emergency stop", async () => {
   const browserCard: PreviewCard = { id: "tab-1", threadId: "t-b", target: "example.test", thread: "Web task", status: "working", kind: "browser" };
   const desktopCard: PreviewCard = { id: "app-1", threadId: "t-other", target: "Notes", thread: "Desktop task", status: "working", kind: "desktop" };
   const stopBrowser = vi.fn();
@@ -161,7 +164,7 @@ it("yields focused browser Escape to host-wide desktop emergency stop when any d
   }
   document.body.append(container);
   try {
-    // 1. Mixed same-thread: both browser and desktop cards mounted; focus inside browser card -> desktop emergency stop wins.
+    // 1. Mixed same-thread: bare Escape triggers neither stop; panic chord triggers host-wide emergency stop.
     await act(async () => root.render(<MixedHarness cards={[browserCard, desktopCard]} stopped={false} />));
     const browserArticle = [...container.querySelectorAll<HTMLElement>("article")].find((a) => a.textContent?.includes("example.test"))!;
     const browserExpand = browserArticle.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
@@ -169,22 +172,32 @@ it("yields focused browser Escape to host-wide desktop emergency stop when any d
     await act(async () => {
       browserExpand.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
+    expect(emergencyStop).not.toHaveBeenCalled();
+    expect(stopBrowser).not.toHaveBeenCalled();
+
+    await act(async () => {
+      browserExpand.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      );
+    });
     expect(emergencyStop).toHaveBeenCalledWith("keyboard");
     expect(stopBrowser).not.toHaveBeenCalled();
 
-    // 2. Cross-thread: only browser card shown in current thread, but another thread has an active desktop session (`desktopActive={true}`).
+    // 2. Cross-thread: panic chord stops background desktop without stopping browser card.
     emergencyStop.mockClear();
     stopBrowser.mockClear();
     await act(async () => root.render(<MixedHarness cards={[browserCard]} desktopActive={true} stopped={false} />));
     const singleExpand = container.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
     singleExpand.focus();
     await act(async () => {
-      singleExpand.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      singleExpand.dispatchEvent(
+        new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, bubbles: true, cancelable: true }),
+      );
     });
     expect(emergencyStop).toHaveBeenCalledWith("keyboard");
     expect(stopBrowser).not.toHaveBeenCalled();
 
-    // 3. Once desktop is emergency-stopped (`stopped={true}`), focused browser Escape stops the browser card.
+    // 3. Once desktop is emergency-stopped (`stopped={true}`), bare Escape still does not stop the browser card.
     emergencyStop.mockClear();
     await act(async () => root.render(<MixedHarness cards={[browserCard]} desktopActive={true} stopped={true} />));
     const afterStopExpand = container.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
@@ -193,7 +206,7 @@ it("yields focused browser Escape to host-wide desktop emergency stop when any d
       afterStopExpand.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
     expect(emergencyStop).not.toHaveBeenCalled();
-    expect(stopBrowser).toHaveBeenCalledWith(browserCard);
+    expect(stopBrowser).not.toHaveBeenCalled();
   } finally {
     container.remove();
   }
@@ -577,7 +590,7 @@ it("keeps a locally hosted browser tab on NativeBrowserPicture when status is st
   expect(container.querySelector("[data-native-browser-picture]")).toBeNull();
 });
 
-it("a remote desktop card names its machine, ignores this machine's emergency stop and stops on Escape", async () => {
+it("a remote desktop card names its machine, ignores this machine's emergency stop, ignores bare Escape, and stops via its Stop button", async () => {
   localMachine.name = "lidge";
   const machine = { nodeId: "mac-studio", name: "Mac Studio" };
   const remote: PreviewCard = { ...card, id: "remote-app", threadId: ':remote:["mac-studio","rt"]', machine };
@@ -593,6 +606,9 @@ it("a remote desktop card names its machine, ignores this machine's emergency st
   await act(async () => root.render(<PreviewSessionCards {...props} cards={[remote]} onStop={onStop} desktopActive={false} />));
   const article = container.querySelector<HTMLElement>('article[data-card-kind="desktop"]');
   await act(async () => article?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(onStop).not.toHaveBeenCalled();
+  const stopBtn = article?.querySelector<HTMLButtonElement>('[aria-label="Stop"]');
+  await act(async () => stopBtn?.click());
   expect(onStop).toHaveBeenCalledWith(remote);
 });
 
@@ -609,13 +625,12 @@ it("stops a remote desktop on its own machine and a local one on this host", () 
   expect(command).toHaveBeenCalledTimes(1);
 });
 
-it("Escape on a remote desktop card stops its machine while this host's desktop is active too", async () => {
+it("bare Escape on a remote desktop card does not stop it while this host's desktop is active", async () => {
   const machine = { nodeId: "mac-studio", name: "Mac Studio" };
   const remote: PreviewCard = { ...card, id: "remote-app", threadId: ':remote:["mac-studio","rt"]', machine };
   const onStop = vi.fn();
   await act(async () => root.render(<PreviewSessionCards {...props} cards={[card, remote]} onStop={onStop} desktopActive />));
   const article = container.querySelectorAll<HTMLElement>('article[data-card-kind="desktop"]')[1];
   await act(async () => article?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  expect(onStop).toHaveBeenCalledTimes(1);
-  expect(onStop).toHaveBeenCalledWith(remote);
+  expect(onStop).not.toHaveBeenCalled();
 });

@@ -540,11 +540,17 @@ function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateStat
   if (failure !== undefined) {
     if (typeof failure !== "object" || failure === null || Array.isArray(failure)) return false;
     const f = failure as Record<string, unknown>;
+    const optionalLine = (key: string) => f[key] === undefined || typeof f[key] === "string";
     if (
       typeof f["version"] !== "string" ||
-      typeof f["installerExitCode"] !== "number" ||
-      !Number.isSafeInteger(f["installerExitCode"]) ||
-      (f["folder"] !== null && typeof f["folder"] !== "string")
+      (f["installerExitCode"] !== null &&
+        (typeof f["installerExitCode"] !== "number" || !Number.isSafeInteger(f["installerExitCode"]))) ||
+      (f["folder"] !== null && typeof f["folder"] !== "string") ||
+      (f["helperExitCode"] !== undefined &&
+        (typeof f["helperExitCode"] !== "number" || !Number.isSafeInteger(f["helperExitCode"]))) ||
+      !optionalLine("reason") ||
+      !optionalLine("blocker") ||
+      !optionalLine("detail")
     ) {
       return false;
     }

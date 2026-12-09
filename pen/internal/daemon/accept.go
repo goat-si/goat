@@ -24,6 +24,11 @@ var errNotAdmitted = &relay.CloseError{Code: wire.CodeNotAdmitted}
 // to a phone that asks (contract "Service clients", v1.8).
 var errUnlisted = &session.Refusal{Reason: session.RefusedUnlisted}
 
+// errUnregistered refuses a client of the goat2 service while no goat2 registration is live (GOAT quit, crashed, is
+// updating or restarting): 4401, explained in message 2 to a phone that asks as passing (contract "Service clients",
+// v1.15), so the phone retries instead of offering to pair again.
+var errUnregistered = &session.Refusal{Reason: session.RefusedUnregistered}
+
 func (d *Daemon) acceptLoop(ctx context.Context) {
 	for {
 		var c relay.Conn

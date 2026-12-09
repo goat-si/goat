@@ -1595,6 +1595,160 @@ async fn browser_cursor_yields_on_takeover_settles_on_error_and_hides_on_cancel(
 }
 
 #[tokio::test]
+async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_and_ignores_region_crops()
+ {
+    use crate::cursor::{CursorPhaseEvent, ScreenCursorPhases};
+    use goat2_contracts::AgentCursorPhase;
+
+    let relay = relay();
+    let _desktop = FakeDesktop::attach(&relay, |req| match req {
+        ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
+            "url": "http://localhost:3000",
+            "title": "Retina Demo",
+            "surfaceGeneration": 1,
+            "truncated": false,
+            "omitted": {"byReason": {}},
+            "elements": [{
+                "frameId": "main",
+                "backendNodeId": 10,
+                "role": "button",
+                "name": "Quarter",
+                "bounds": {"x": 270, "y": 175, "width": 100, "height": 50}
+            }]
+        })))),
+        ScreenTabRequest::Screenshot { region, .. } => {
+            if region.is_some() {
+                // Region crop carries cropped dimensions and must NOT clobber full-tab geometry.
+                Some(ok(Some(json!({
+                    "base64": sample_png_base64(),
+                    "width": 400,
+                    "height": 200,
+                    "pixelWidth": 400,
+                    "pixelHeight": 200,
+                    "cssWidth": 200,
+                    "cssHeight": 100,
+                    "scale": 2
+                }))))
+            } else {
+                // Full-tab 2x Retina screenshot: encoded image 2560x1600, CSS viewport 1280x800.
+                Some(ok(Some(json!({
+                    "base64": sample_png_base64(),
+                    "width": 2560,
+                    "height": 1600,
+                    "pixelWidth": 2560,
+                    "pixelHeight": 1600,
+                    "cssWidth": 1280,
+                    "cssHeight": 800,
+                    "scale": 2
+                }))))
+            }
+        }
+        other => desktop(other),
+    });
+
+    let events: Arc<std::sync::Mutex<Vec<CursorPhaseEvent>>> = Arc::default();
+    let sink = events.clone();
+    let phases = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+    let s = supervisor(&relay, None).with_cursor_phases(Some(phases));
+
+    let res = cell(
+        &s,
+        "turn-dpi",
+        "cell-dpi",
+        "const t = await screen.openTab({url:'http://localhost:3000'}); \
+             const obs = await t.observe({ screenshot: true }); \
+             await t.hover(obs.ref(1)); \
+             await t.click({ x: 1280, y: 800 }); \
+             await t.screenshot({ region: { x: 100, y: 100, width: 200, height: 100 } }); \
+             await t.click({ x: 1280, y: 800 }); \
+             const obs2 = await t.observe(); \
+             await t.hover(obs2.ref(1)); \
+             await t.navigate('http://localhost:3000/next'); \
+             await t.click({ x: 640, y: 400 }); \
+             return true;",
+    )
+    .await;
+    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+
+    let recorded = events.lock().unwrap().clone();
+    let acting_points: Vec<_> = recorded
+        .iter()
+        .filter(|e| e.snapshot.phase == AgentCursorPhase::Acting)
+        .filter_map(|e| e.snapshot.point)
+        .collect();
+    assert_eq!(
+        acting_points.len(),
+        3,
+        "expected three click acting points: {acting_points:?}"
+    );
+    // Click 1: (1280, 800) in 2560x1600 Retina image -> (0.5, 0.5), NOT clamped (1.0, 1.0).
+    assert!(
+        (acting_points[0].fx - 0.5).abs() < 1e-6 && (acting_points[0].fy - 0.5).abs() < 1e-6,
+        "full-tab Retina point click must divide by encoded screenshot pixels: {:?}",
+        acting_points[0]
+    );
+    // Click 2 (after region crop): region crop did NOT overwrite full-tab screenshot box -> still (0.5, 0.5).
+    assert!(
+        (acting_points[1].fx - 0.5).abs() < 1e-6 && (acting_points[1].fy - 0.5).abs() < 1e-6,
+        "region crop must not clobber full-tab screenshot viewport: {:?}",
+        acting_points[1]
+    );
+    // Click 3 (after navigate on same tab.generation): keeps screenshot_viewport -> (640/2560, 400/1600) = (0.25, 0.25).
+    assert!(
+        (acting_points[2].fx - 0.25).abs() < 1e-6 && (acting_points[2].fy - 0.25).abs() < 1e-6,
+        "navigate without generation bump must preserve screenshot pixel normalization: {:?}",
+        acting_points[2]
+    );
+
+    let moving_points: Vec<_> = recorded
+        .iter()
+        .filter(|e| e.snapshot.phase == AgentCursorPhase::Moving)
+        .filter_map(|e| e.snapshot.point)
+        .collect();
+    assert_eq!(
+        moving_points.len(),
+        2,
+        "expected two ref hover moving points: {moving_points:?}"
+    );
+    // Both Ref hovers: CSS center (320, 200) on 1280x800 CSS viewport -> (0.25, 0.25).
+    for pt in &moving_points {
+        assert!(
+            (pt.fx - 0.25).abs() < 1e-6 && (pt.fy - 0.25).abs() < 1e-6,
+            "ref hover must normalize against CSS viewport even after Retina & region shots: {pt:?}"
+        );
+    }
+
+    // Generation bump must invalidate old screenshot_viewport so Point falls back to CSS viewport.
+    let stale_tab = super::StoredTab {
+        minted: json!({}),
+        tab: goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: goat2_contracts::ThreadId::new("env:t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab-gen").unwrap(),
+            generation: 2,
+        },
+        last_url: None,
+        viewport: Some((1280.0, 800.0)),
+        screenshot_viewport: Some((1, 2560.0, 1600.0)),
+        element_centers: std::collections::HashMap::new(),
+        last_point: None,
+        last_observation: None,
+        staged_uploads: Vec::new(),
+    };
+    let pt = super::resolve_target_cursor_point(
+        Some(&goat2_contracts::screen_relay::ScreenTabTarget::Point {
+            point: goat2_contracts::screen_relay::ScreenTabPoint { x: 640, y: 400 },
+        }),
+        Some(&stale_tab),
+        true,
+    )
+    .expect("point resolves");
+    assert!(
+        (pt.fx - 0.5).abs() < 1e-6 && (pt.fy - 0.5).abs() < 1e-6,
+        "stale generation screenshot_viewport must fall back to CSS viewport: {pt:?}"
+    );
+}
+
+#[tokio::test]
 async fn screen_binding_select_tab_by_mention_id_resolves_authoritative_tab_id_and_ignores_url() {
     let relay = relay();
     type SeenSelect = (Option<String>, Option<String>);

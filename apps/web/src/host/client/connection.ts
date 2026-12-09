@@ -78,6 +78,7 @@ export abstract class HostClientConnection extends HostClientForge {
       this.artifactsFeed.onOpen();
       this.memoryFeed.onOpen();
       this.fleetUsageFeed.onOpen();
+      this.attentionFeed.onOpen();
       this.remoteProjectsFeed.onOpen();
       this.hostStatusFeed.onOpen();
       this.remoteSettingsFeeds.onOpen();
@@ -111,6 +112,7 @@ export abstract class HostClientConnection extends HostClientForge {
       this.artifactsFeed.onClosed();
       this.memoryFeed.onClosed();
       this.fleetUsageFeed.onClosed();
+      this.attentionFeed.onClosed();
       this.remoteProjectsFeed.onClosed();
       this.hostStatusFeed.onClosed();
       this.remoteSettingsFeeds.onClosed();

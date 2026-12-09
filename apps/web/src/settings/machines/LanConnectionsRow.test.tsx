@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // Settings › Machines › "Connections on this network" (docs/design/pen-lan-off.md, owner decision 2026-12-07): the switch
 // follows the person's setting and saves it, says why it is on when this machine has no relay and others reach it
-// directly, says when an Add a machine dialog holds it open, is fixed off on Windows, and is absent on a host without it.
+// directly, says when an Add a machine dialog holds it open, is fixed off on Windows, and is absent on a host without it
+// (and with it the whole "On this machine" section, which has no other switch).
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,7 +11,7 @@ import { demoWorld } from "../../host/demoWorld.ts";
 import { FakeHost } from "../../host/fakeHost.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";
 import { memoryStorage } from "../../host/outbox.ts";
-import { LanConnectionsRow } from "./MachineControls.tsx";
+import { OnThisMachineSection } from "./MachineControls.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,7 +39,7 @@ async function mount(fake: FakeHost) {
   act(() => {
     root.render(
       <HostProvider value={{ client, now: () => new Date(NOW), desktop: true, build: null }}>
-        <LanConnectionsRow />
+        <OnThisMachineSection />
       </HostProvider>,
     );
   });
@@ -58,6 +59,7 @@ describe("Connections on this network", () => {
   it("is absent on a host that does not report it", async () => {
     const { container } = await mount(new FakeHost(demoWorld(), { now: () => NOW }));
     expect(toggle(container)).toBeNull();
+    expect(container.querySelector("section")).toBeNull();
   });
 
   it("follows the setting, saves a change and says why it is on without a relay", async () => {

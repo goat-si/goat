@@ -478,6 +478,8 @@ pub struct HostSample {
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<u32>")]
     pub max_threads: Option<u32>,
+    // Heavy-work slots the machine holds (admitted runs, parked ones included, plus workspace
+    // preparations). Always written; read as 0 when a peer omits it.
     pub heavy_slots: u32,
     pub pressure: HostPressure,
     pub admission: HostAdmission,
@@ -503,6 +505,7 @@ impl<'de> Deserialize<'de> for HostSample {
             disk: HostDiskPressure,
             #[serde(deserialize_with = "crate::serde_util::required_nullable")]
             max_threads: Option<u32>,
+            #[serde(default)]
             heavy_slots: u32,
             pressure: HostPressure,
             admission: HostAdmission,

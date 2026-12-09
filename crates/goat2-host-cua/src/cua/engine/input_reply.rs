@@ -346,10 +346,7 @@ impl EvidenceDriver for DriverEvidenceVia<'_> {
             .engine
             .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
         {
-            return Err(Box::new(fail(
-                "stopped_by_person",
-                "Stopped computer use (Esc).",
-            )));
+            return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
         }
         Ok(reply.envelope)
     }

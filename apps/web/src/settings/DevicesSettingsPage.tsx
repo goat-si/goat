@@ -83,7 +83,7 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
       >
         <h2 style={PAIRED_HEADING_STYLE}>{webT("fleet.devices.pairedSectionTitle")}</h2>
         <DevicesSection
-          planned={
+          unavailable={
             <div style={PAIRED_UNAVAILABLE_STYLE}>
               {webT("fleet.devices.pairedUnavailable")}
             </div>

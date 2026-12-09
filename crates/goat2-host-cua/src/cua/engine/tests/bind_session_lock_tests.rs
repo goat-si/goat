@@ -532,7 +532,7 @@ async fn fd3_person_stop_triggers_during_bound_session_without_input_lease() {
                     rf.flush()
                 while not os.path.exists({trigger:?}):
                     time.sleep(0.01)  # discipline-allow: test-fixed-sleep fake driver script, moved unchanged from cua/engine.rs
-                os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
+                os.write(overlay_fd(), b'{{"personStop":"person_panic_chord"}}\n')
             threading.Thread(target=watch_esc, daemon=True).start()
         if name == "get_window_state":
             structured = {{

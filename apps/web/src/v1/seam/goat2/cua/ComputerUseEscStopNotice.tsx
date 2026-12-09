@@ -12,7 +12,7 @@ export type EmergencyStopSource = "keyboard";
 export interface UseEscEmergencyStopOptions {
   /** Only active while agent screen automation is controlling a surface. */
   readonly active: boolean;
-  /** Called once when active-session Escape or the panic chord triggers stop. */
+  /** Called once when a non-conflicting panic chord triggers stop. */
   readonly onEmergencyStop: (source: EmergencyStopSource) => void;
   /** Optional custom event target for tests; defaults to window. */
   readonly target?: EventTarget | null;
@@ -20,57 +20,7 @@ export interface UseEscEmergencyStopOptions {
   readonly capture?: boolean;
 }
 
-const MODAL_OR_POPUP_SELECTOR = [
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-  '[role="menu"]',
-  '[contenteditable="true"]',
-  '[data-slot="popover-popup"]',
-  '[data-slot$="popup"]:not([data-slot="tooltip-popup"]):not([data-slot="sheet-popup"]):not([data-slot="toast-popup"]):not([hidden]):not([data-closed])',
-  "[data-context-usage-popover]",
-].join(", ");
-
-const OPEN_DISMISSIBLE_POPUP_SELECTOR = [
-  '[data-slot="popover-popup"]:not([data-closed]):not([hidden])',
-  '[data-slot="menu-popup"]:not([data-closed]):not([hidden])',
-  '[data-slot="dialog-popup"]:not([data-closed]):not([hidden])',
-  '[data-slot="alert-dialog-popup"]:not([data-closed]):not([hidden])',
-  '[data-slot="select-popup"]:not([data-closed]):not([hidden])',
-  '[data-slot="combobox-popup"]:not([data-closed]):not([hidden])',
-  '[data-slot="context-menu-popup"]:not([data-closed]):not([hidden])',
-  '[data-slot$="popup"]:not([data-slot="tooltip-popup"]):not([data-slot="sheet-popup"]):not([data-slot="toast-popup"]):not([data-closed]):not([hidden])',
-  "[data-context-usage-popover]",
-].join(", ");
-
-function isFocusedInModalOrInput(eventTarget: EventTarget | null): boolean {
-  if (typeof Element === "undefined" || !(eventTarget instanceof Element)) {
-    return false;
-  }
-  const tag = eventTarget.tagName.toLowerCase();
-  if (tag === "input" || tag === "textarea" || tag === "select") {
-    return true;
-  }
-  if (eventTarget instanceof HTMLElement && eventTarget.isContentEditable) {
-    return true;
-  }
-  if (eventTarget.closest(MODAL_OR_POPUP_SELECTOR) !== null) {
-    return true;
-  }
-  return false;
-}
-
-function hasOpenDismissiblePopup(eventTarget: EventTarget | null): boolean {
-  const doc =
-    typeof Element !== "undefined" && eventTarget instanceof Element
-      ? eventTarget.ownerDocument
-      : typeof document !== "undefined"
-        ? document
-        : null;
-  if (!doc) return false;
-  return doc.querySelector(OPEN_DISMISSIBLE_POPUP_SELECTOR) !== null;
-}
-
-function isUnconditionalPanicChord(event: KeyboardEvent): boolean {
+function isPeriodPanicChord(event: KeyboardEvent): boolean {
   return (
     (event.metaKey || event.ctrlKey) &&
     !event.altKey &&
@@ -79,9 +29,19 @@ function isUnconditionalPanicChord(event: KeyboardEvent): boolean {
   );
 }
 
+function isShiftEscapePanicChord(event: KeyboardEvent): boolean {
+  return (
+    (event.metaKey || event.ctrlKey) &&
+    event.shiftKey &&
+    !event.altKey &&
+    (event.key === "Escape" || event.code === "Escape")
+  );
+}
+
 /**
- * Listens for active-session Escape key presses and the Cmd/Ctrl+. panic chord.
- * Never steals Escape from modals, menus, or text inputs, and stays completely inert when inactive.
+ * Listens for active-session panic chords (`Cmd/Ctrl+.` and `Cmd/Ctrl+Shift+Escape`).
+ * Never intercepts bare `Escape` so dialogs, menus, editors, and browser popups remain unaffected,
+ * and stays completely inert when inactive.
  */
 export function useEscEmergencyStop({
   active,
@@ -100,20 +60,13 @@ export function useEscEmergencyStop({
 
     const handleKeyDown = (event: Event) => {
       if (!(event instanceof KeyboardEvent)) return;
-      if (isUnconditionalPanicChord(event)) {
+      if (event.repeat) return;
+      if (event.isComposing || event.key === "Process" || event.keyCode === 229) return;
+      if (isPeriodPanicChord(event) || isShiftEscapePanicChord(event)) {
         event.preventDefault();
         event.stopPropagation();
         onStopRef.current("keyboard");
-        return;
       }
-      if (event.defaultPrevented) return;
-      if (event.isComposing || event.key === "Process" || event.keyCode === 229) return;
-      if (event.key !== "Escape") return;
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (isFocusedInModalOrInput(event.target)) return;
-      if (hasOpenDismissiblePopup(event.target)) return;
-      event.preventDefault();
-      onStopRef.current("keyboard");
     };
 
     eventTarget.addEventListener("keydown", handleKeyDown, capture);

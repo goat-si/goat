@@ -1,5 +1,9 @@
-// Feed the inbox from the host's canonical SubscribeInbox stream (B-F09) with bounded per-thread fallback
-// for older hosts, demo mode, or remote threads not yet included in SubscribeInbox.
+// Feed the inbox from the host's canonical SubscribeInbox stream (B-F09), which also carries the asks of reachable
+// remote machines (host ws/feeds_inbox.rs merge_inbox_with_remote), as Mobile reads it (client-runtime
+// goat2/decisionMethod.ts). No thread is watched while the host serves the stream: before its first snapshot every
+// waiting thread is a card row, and once it is loaded only remote waiting threads the stream does not list yet (an
+// unreachable peer) are. The bounded per-thread watches are the fallback for a host that refuses or loses the stream
+// and for demo mode, which has no inbox items.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "@v1/surfaces";
 import type { InboxFeed } from "../host/client.ts";
@@ -10,7 +14,7 @@ import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import type { ThreadView } from "../host/store.ts";
 import { useWebT } from "../i18n/index.ts";
 
-/** Oldest local and remote waiting threads watched per group. */
+/** Oldest local and remote waiting threads watched per group, in the fallback only. */
 export const INBOX_WATCH_LIMIT = 200;
 
 export const waitsOnPerson = (card: ThreadCard): boolean => cardNeedsYouCount(card) > 0;
@@ -78,22 +82,17 @@ export function InboxBridge(): null {
   const demo = useHostSelector((s) => s.demo !== null, Object.is);
   const [inboxFeed, setInboxFeed] = useState<InboxFeed | null>(null);
   const hostInbox = !demo && inboxFeed?.loaded ? inboxFeed : null;
+  // The host refused the stream or gave up on it (InboxFeed.unavailable), or there is no host stream (demo).
+  const fallback = demo || (inboxFeed !== null && !inboxFeed.loaded);
   const waitingKey = useMemo(
     () => {
+      if (!fallback) return "";
       const sorted = Object.values(cards).filter(waitsOnPerson).sort(oldestFirst);
-      const coveredRemote = coveredRemoteThreadKeys(hostInbox);
-      if (coveredRemote !== null) {
-        return sorted
-          .filter((c) => isRemoteCard(c) && !coveredRemote.has(threadKey(c.id, c.machine)))
-          .slice(0, INBOX_WATCH_LIMIT)
-          .map((c) => threadKey(c.id, c.machine))
-          .join("\n");
-      }
       return [...sorted.filter((c) => !isRemoteCard(c)).slice(0, INBOX_WATCH_LIMIT),
         ...sorted.filter(isRemoteCard).slice(0, INBOX_WATCH_LIMIT)]
         .map((c) => threadKey(c.id, c.machine)).join("\n");
     },
-    [cards, hostInbox],
+    [cards, fallback],
   );
   const waiting = useMemo(() => (waitingKey ? waitingKey.split("\n") : []), [waitingKey]);
   // Everything else waiting on the person is listed as a card row.
