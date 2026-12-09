@@ -1967,6 +1967,7 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "rand 0.9.5",
+ "regex",
  "ring",
  "rmcp",
  "rusqlite",

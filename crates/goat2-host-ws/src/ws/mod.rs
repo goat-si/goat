@@ -58,12 +58,12 @@ use crate::{
 use axum::{
     Router,
     extract::{
-        Query, State, WebSocketUpgrade,
+        DefaultBodyLimit, Json, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
@@ -380,6 +380,13 @@ fn router_inner(
     Router::new()
         .route("/ws", get(upgrade))
         .route("/diagnostics", get(get_diagnostics))
+        .route(
+            "/diagnostics/problem-report",
+            post(post_problem_report).layer(DefaultBodyLimit::max(
+                crate::diagnostics::MAX_PROBLEM_REPORT_BODY_BYTES,
+            )),
+        )
+        .route("/help/docs", get(get_help_docs))
         .with_state(App {
             host,
             options,
@@ -419,6 +426,47 @@ async fn get_diagnostics(
         Some(snapshot) => axum::Json(snapshot).into_response(),
         None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
+}
+
+fn check_ui_bearer(headers: &HeaderMap, expected: &str) -> bool {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .is_some_and(|s| util::token_eq(s, expected))
+}
+
+async fn post_problem_report(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<crate::diagnostics::ProblemReportRequest>,
+) -> Response {
+    let expected = app.host.ui_token();
+    if !check_ui_bearer(&headers, &expected) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Err(err) = request.validate() {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    match app.host.build_problem_report(request).await {
+        Some(bundle) => axum::Json(bundle).into_response(),
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn get_help_docs(State(app): State<App>, headers: HeaderMap) -> Response {
+    let expected = app.host.ui_token();
+    if !check_ui_bearer(&headers, &expected) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    axum::Json(serde_json::json!({
+        "docs": goat2_host_ports::mcp::docs::USER_GUIDE_DOCS,
+    }))
+    .into_response()
 }
 fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWires>) -> App {
     App {
@@ -2481,6 +2529,8 @@ fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) 
 // The per-host test-only overflow trigger lives in goat2-host-peer (PART_HOT Wave 0b).
 pub use goat2_host_peer::overflow::OverflowTrigger;
 
+#[cfg(test)]
+mod problem_report_http_tests;
 #[cfg(test)]
 mod tests;
 

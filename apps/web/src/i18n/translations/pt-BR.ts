@@ -39,6 +39,7 @@ import ns_fleetUpdates from "./pt-BR/fleetUpdates.json";
 import ns_forge from "./pt-BR/forge.json";
 import ns_fork from "./pt-BR/fork.json";
 import ns_handoff from "./pt-BR/handoff.json";
+import ns_help from "./pt-BR/help.json";
 import ns_hostError from "./pt-BR/hostError.json";
 import ns_hosted from "./pt-BR/hosted.json";
 import ns_inbox from "./pt-BR/inbox.json";
@@ -161,6 +162,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_handoff,
+  ...ns_help,
   ...ns_hostError,
   ...ns_hosted,
   ...ns_inbox,

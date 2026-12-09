@@ -430,6 +430,14 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = opts;
         None
     }
+    /// Builds a host-assembled, double-scrubbed problem report bundle (`POST /diagnostics/problem-report`).
+    async fn build_problem_report(
+        &self,
+        request: crate::diagnostics::ProblemReportRequest,
+    ) -> Option<crate::diagnostics::ProblemReportBundle> {
+        let _ = request;
+        None
+    }
     /// Resolves the bound device id for an authenticated Pen 2 `pen_node_id`, when known.
     fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
         None

@@ -78,6 +78,20 @@ export {
   type LocalLauncherIds,
   type PersistThrottle,
 } from "./cardSync.ts";
+export {
+  buildOfflineProblemReport,
+  fetchBundledHelpDocs,
+  fetchProblemReport,
+  type BundledHelpDoc,
+  type ProblemReportBundle,
+  type ProblemReportCategory,
+  type ProblemReportRequest,
+  type RedactedTranscript,
+  type RedactedTranscriptTurn,
+  type RedactionSummary,
+  type ThreadOutline,
+  type ToolOutcomeSummary,
+} from "./problemReport.ts";
 export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 export * from "./hostClientCore.ts";
