@@ -76,6 +76,9 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The person controls this tab; wait until they hand it back, then observe it again."
         }
         "tab_closed" => "The tab is closed; open a new one with screen.openTab({url}).",
+        "user_edited_field" => {
+            "The person may have changed this field while you waited; nothing was sent. Read it (tab.read or observe) and target it by ref, then write again with a new call only if it should still change."
+        }
         "stale_generation" => {
             "The tab's page changed or requires a fresh observation; call tab.observe() first (or rebind with screen.tab(...) if the tab's guest was replaced) before acting on it."
         }

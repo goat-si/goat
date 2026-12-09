@@ -510,6 +510,8 @@ fn plan_desktop_live_input(
 
 struct DesktopLease {
     conn_id: u64,
+    /// Taken by the person at this host (local UI): their own keyboard and mouse never revoke it.
+    local: bool,
     alive: ControlAlive,
     target: AdmittedDesktopTarget,
     on_revoked: ControlRevokedCallback,
@@ -676,6 +678,32 @@ impl DesktopLiveControlState {
         Self::notify_revoked(callbacks);
     }
 
+    /// A person used this machine's keyboard or mouse: every remote viewer's lease ends (the local
+    /// human always wins), while a hold the person at this host took stays.
+    pub fn revoke_remote(&self) {
+        let callbacks = {
+            let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            let remote: Vec<ThreadId> = leases
+                .iter()
+                .filter(|(_, lease)| !lease.local)
+                .map(|(tid, _)| tid.clone())
+                .collect();
+            if remote.is_empty() {
+                return;
+            }
+            remote
+                .into_iter()
+                .filter_map(|tid| {
+                    let lease = leases.remove(&tid)?;
+                    let generation = self.next_generation();
+                    Some((lease.on_revoked, Self::revoked_state(&tid, generation)))
+                })
+                .collect::<Vec<_>>()
+        };
+        self.signal.bump();
+        Self::notify_revoked(callbacks);
+    }
+
     /// Externally revokes one thread's active desktop lease and pushes `LiveViewControlChanged`.
     pub fn revoke_thread(&self, thread_id: &ThreadId) {
         let callback = {
@@ -788,6 +816,31 @@ impl DesktopLiveControl {
         thread_id: &ThreadId,
         on_revoked: ControlRevokedCallback,
     ) -> Result<LiveViewControlState, LiveViewControlError> {
+        self.take_control_as(conn_id, alive, thread_id, on_revoked, false)
+            .await
+    }
+
+    /// Explicit Take over by the person at this host (SOFT_PAUSE): the agent's input to the app is
+    /// refused until the person hands it back, and the person's own local input keeps the hold.
+    pub async fn take_control_local(
+        &self,
+        conn_id: u64,
+        alive: ControlAlive,
+        thread_id: &ThreadId,
+        on_revoked: ControlRevokedCallback,
+    ) -> Result<LiveViewControlState, LiveViewControlError> {
+        self.take_control_as(conn_id, alive, thread_id, on_revoked, true)
+            .await
+    }
+
+    async fn take_control_as(
+        &self,
+        conn_id: u64,
+        alive: ControlAlive,
+        thread_id: &ThreadId,
+        on_revoked: ControlRevokedCallback,
+        local: bool,
+    ) -> Result<LiveViewControlState, LiveViewControlError> {
         if !alive.is_alive() {
             return Err(LiveViewControlError::new(
                 "not_available",
@@ -842,6 +895,7 @@ impl DesktopLiveControl {
                 thread_id.clone(),
                 DesktopLease {
                     conn_id,
+                    local,
                     alive,
                     target,
                     on_revoked,
@@ -1129,6 +1183,56 @@ mod tests {
         ));
         assert!(!is_forbidden_desktop_live_key("c", "KeyC", Some(67), 4)); // Cmd+C
         assert!(!is_forbidden_desktop_live_key("v", "KeyV", Some(86), 4)); // Cmd+V
+    }
+
+    /// A person's own keyboard and mouse end every remote viewer's lease but keep the hold the
+    /// person at this host took (explicit Take over, SOFT_PAUSE); Give back ends it.
+    #[tokio::test]
+    async fn local_input_keeps_the_local_hold_and_revokes_remote_viewers() {
+        let state = DesktopLiveControlState::new(LiveStateSignal::new());
+        let local =
+            DesktopLiveControl::new(state.clone(), FakeProvider::with_target(sample_target()));
+        let mut other_target = sample_target();
+        other_target.pid = 5151;
+        other_target.window_id = 77;
+        other_target.app_key = "com.apple.notes".into();
+        let remote =
+            DesktopLiveControl::new(state.clone(), FakeProvider::with_target(other_target));
+        let held = ThreadId::new("thr_local_hold");
+        let viewed = ThreadId::new("thr_remote_view");
+        let revoked = Arc::new(Mutex::new(Vec::<ThreadId>::new()));
+        let sink = |r: Arc<Mutex<Vec<ThreadId>>>| -> ControlRevokedCallback {
+            Arc::new(move |st: LiveViewControlState| r.lock().unwrap().push(st.thread_id))
+        };
+        local
+            .take_control_local(
+                1,
+                ControlAlive::from(Arc::new(AtomicBool::new(true))),
+                &held,
+                sink(revoked.clone()),
+            )
+            .await
+            .expect("local hold");
+        remote
+            .take_control(
+                2,
+                ControlAlive::from(Arc::new(AtomicBool::new(true))),
+                &viewed,
+                sink(revoked.clone()),
+            )
+            .await
+            .expect("remote viewer");
+
+        state.revoke_remote();
+        assert_eq!(*revoked.lock().unwrap(), vec![viewed.clone()]);
+        assert!(state.has_thread_lease(&held), "the person's own hold stays");
+        assert!(!state.has_thread_lease(&viewed));
+        assert!(state.is_thread_or_pid_controlled(&held, Some(4242)));
+
+        state.revoke_remote();
+        assert_eq!(revoked.lock().unwrap().len(), 1, "nothing more to revoke");
+        local.release_control(1, &held).await.expect("give back");
+        assert!(!state.has_thread_lease(&held));
     }
 
     #[tokio::test]

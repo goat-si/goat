@@ -128,6 +128,7 @@ mod readiness_wedge;
 mod session;
 mod settings_overlay;
 mod stop;
+mod window_yield;
 
 use self::activity_stop::{
     ActivityHandle, EngineStopHandle, MonitoredHumanEvent, hide_active_overlay_with_reason,
@@ -644,6 +645,8 @@ pub struct CuaAppEngine {
     /// The host-wide screen pause, outside [Inner] so the human-input monitor judges events
     /// while an app call holds the engine.
     pause: Arc<std::sync::Mutex<ScreenPause>>,
+    /// Window yields for a person using the desktop. Not a host-wide pause.
+    window_yield: Arc<window_yield::WindowYield>,
     /// Events are judged until this wall ms: the lease idle window after the last admitted
     /// input, so a person using the Mac with no agent at work never pauses anything.
     active_until: Arc<std::sync::atomic::AtomicI64>,
