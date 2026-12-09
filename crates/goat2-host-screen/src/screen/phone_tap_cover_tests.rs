@@ -15,6 +15,10 @@ use super::*;
 
 const DEVICE: &str = "sim-iphone-17";
 const SNAPSHOT: &str = "snap_4777";
+const SAME_WINDOW: Option<&str> =
+    Some("target center point is obscured by an overlapping UI element");
+const HIGHER_LAYER: Option<&str> =
+    Some("target center point is obscured by a higher-layer window element");
 
 fn element(ref_id: &str, role: &str, label: &str, bounds: [f64; 4]) -> Value {
     let [x, y, width, height] = bounds;
@@ -83,6 +87,7 @@ fn receipt(
 /// are recorded and acknowledged.
 fn spawn_fake_sidecar(
     sock: &std::path::Path,
+    reason: Option<&'static str>,
 ) -> (tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Value>>>) {
     let listener = UnixListener::bind(sock).unwrap();
     let live = Arc::new(Mutex::new(Vec::new()));
@@ -123,10 +128,10 @@ fn spawn_fake_sidecar(
                     CommandVerdict::Refused,
                     ActionEffect::NotSent,
                     Some("target_covered"),
-                    json!({
-                        "method": "phone.tap",
-                        "reason": "target center point is obscured by an overlapping UI element",
-                    }),
+                    match reason {
+                        Some(reason) => json!({ "method": "phone.tap", "reason": reason }),
+                        None => json!({ "method": "phone.tap" }),
+                    },
                 ),
                 "live_input" => {
                     live_in_task
@@ -180,7 +185,7 @@ async fn engine_after_observe(
 async fn ref_tap_on_header_button_above_keyboard_lands_despite_full_screen_tab_container() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("cover-4777.sock");
-    let (server, live) = spawn_fake_sidecar(&sock);
+    let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
     let (engine, adapter) = engine_after_observe(&sock).await;
 
     let reply = engine
@@ -215,7 +220,7 @@ async fn ref_tap_on_header_button_above_keyboard_lands_despite_full_screen_tab_c
 async fn ref_tap_on_button_under_keyboard_stays_target_covered_and_sends_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("cover-kbd.sock");
-    let (server, live) = spawn_fake_sidecar(&sock);
+    let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
     let (engine, _adapter) = engine_after_observe(&sock).await;
 
     let err = engine
@@ -239,7 +244,7 @@ async fn ref_tap_on_button_under_keyboard_stays_target_covered_and_sends_nothing
 async fn ref_tap_against_an_older_snapshot_keeps_the_sidecar_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("cover-stale.sock");
-    let (server, live) = spawn_fake_sidecar(&sock);
+    let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
     let (engine, _adapter) = engine_after_observe(&sock).await;
 
     let err = engine
@@ -258,4 +263,30 @@ async fn ref_tap_against_an_older_snapshot_keeps_the_sidecar_refusal() {
     );
     assert!(live.lock().unwrap().is_empty());
     server.abort();
+}
+
+/// A snapshot carries no window layers, so a refusal for an element of a higher window layer (or
+/// one without a reason) is never rechecked, even on the #4777 screen.
+#[tokio::test]
+async fn a_higher_layer_or_unexplained_cover_refusal_is_kept_and_sends_nothing() {
+    for (name, reason) in [("layer", HIGHER_LAYER), ("none", None)] {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join(format!("cover-{name}.sock"));
+        let (server, live) = spawn_fake_sidecar(&sock, reason);
+        let (engine, _adapter) = engine_after_observe(&sock).await;
+
+        let err = engine
+            .call(ctx(2), PhoneMethod::PhoneTap, json!({ "ref": "@e3" }))
+            .await
+            .expect_err("GOAT cannot see window layers");
+
+        assert_eq!(err.effect, Effect::NotSent, "{name}");
+        assert_eq!(
+            err.raw_code.as_ref().map(|c| c.as_str()),
+            Some("target_covered"),
+            "{name}"
+        );
+        assert!(live.lock().unwrap().is_empty(), "{name}");
+        server.abort();
+    }
 }

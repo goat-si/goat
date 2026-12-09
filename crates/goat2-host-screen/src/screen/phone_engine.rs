@@ -493,8 +493,9 @@ impl Goat2PhoneEngine {
                 },
             )
             .await;
-        // The sidecar counts any container enclosing the target as covering it (#4777); GOAT
-        // rechecks the same snapshot and taps the element's center only if nothing real covers it.
+        // The sidecar counts a container of the same window enclosing the target as covering it
+        // (#4777); GOAT rechecks the same snapshot and taps the element's center only if nothing
+        // real covers it.
         if receipt.verdict == CommandVerdict::Refused
             && receipt.effect == ActionEffect::NotSent
             && receipt.error_code.as_deref() == Some("target_covered")
@@ -506,6 +507,7 @@ impl Goat2PhoneEngine {
                 &binding.device_id,
                 &ref_id,
                 resolved_snapshot.as_ref(),
+                &receipt.detail,
             )
         {
             let mut reply = self.tap_point(binding, x, y).await?;

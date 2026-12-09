@@ -329,3 +329,25 @@ fn parse_reads_the_wire_elements_and_refuses_partial_trees() {
     );
     assert_eq!(parse_cover_elements(&json!({})), None);
 }
+
+#[test]
+fn only_same_window_overlap_refusals_are_rechecked() {
+    for reason in [
+        "target center point is obscured by an overlapping UI element",
+        "target center point is obscured by a higher-paint-order UI element",
+    ] {
+        assert!(
+            is_same_layer_cover_refusal(&json!({ "reason": reason })),
+            "{reason}"
+        );
+    }
+    for detail in [
+        json!({ "reason": "target center point is obscured by a higher-layer window element" }),
+        json!({ "reason": "obscured" }),
+        json!({ "reason": 7 }),
+        json!({}),
+        json!(null),
+    ] {
+        assert!(!is_same_layer_cover_refusal(&detail), "{detail}");
+    }
+}

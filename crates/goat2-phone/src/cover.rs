@@ -24,6 +24,24 @@ use crate::protocol::BoundingBox;
 /// Bounds rounding slack, in points.
 const EPS: f64 = 0.5;
 
+/// The sidecar's `target_covered` reasons for an element of the same window drawn over the
+/// target (`v0.1.0-alpha.10` and `v0.1.0-alpha.11` wording). Its third reason, an element of a
+/// higher window layer, is never rechecked: a snapshot carries no window layers, so a generic
+/// container listed before the target cannot be told apart from an overlay in another window.
+const SAME_LAYER_COVER_REASONS: [&str; 2] = [
+    "target center point is obscured by an overlapping UI element",
+    "target center point is obscured by a higher-paint-order UI element",
+];
+
+/// Whether a `target_covered` refusal's `detail` names a same-window overlap, the only kind GOAT
+/// rechecks. A higher-layer, missing or unfamiliar reason keeps the refusal.
+pub(crate) fn is_same_layer_cover_refusal(detail: &Value) -> bool {
+    detail
+        .get("reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| SAME_LAYER_COVER_REASONS.contains(&reason.trim()))
+}
+
 /// One snapshot element as the cover check needs it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CoverElement {

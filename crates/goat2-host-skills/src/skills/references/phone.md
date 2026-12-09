@@ -15,7 +15,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
   - `await phone.describe()` (0 args) — device geometry, orientation, lock & control state.
   - `await phone.observe({ includeMedia?, screenshot?, maxElements? })` (`maxElements`: `1..512`) — returns `{ snapshotId, elements, ..., ref(idOrIndex) }`.
   - `await phone.tap(target)` — accepts `"@eN"`, `{ ref: "@eN", snapshotId? }`, `obs.ref(n)`, or `{ x, y }`.
-    A ref tap the driver refuses with `target_covered` is rechecked on that snapshot: when only enclosing containers (a full-screen `tab`, window or navigation bar) sit over the element's center, GOAT taps that center and the reply carries `coverRecheck`; under the keyboard, an alert, a sheet or another control it stays refused with nothing sent.
+    A ref tap the driver refuses with `target_covered` for an element of the same window is rechecked on that snapshot: when only enclosing containers (a full-screen `tab`, window or navigation bar) sit over the element's center, GOAT taps that center and the reply carries `coverRecheck`; under the keyboard, an alert, a sheet, another control or an element of a higher window layer it stays refused with nothing sent.
   - `await phone.type(target, text)` — target first, text second.
   - `await phone.swipe({ x, y }, { x, y }, { durationMs?, motion?: "flick" | "place", edge?: "none" | "top" | "bottom" | "left" | "right" })` (`durationMs`: `1..30000`).
   - `await phone.press(button)` — hardware/system button (`"home"`, `"lock"`, `"volume_up"`, `"volume_down"`, `"back"`).
