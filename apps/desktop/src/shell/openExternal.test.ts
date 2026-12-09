@@ -38,4 +38,26 @@ describe("shell/openExternal", () => {
     });
     assert.equal(failed, false);
   });
+
+  it("reports why a launch failed with the origin only, never the URL's path, query or the URL inside the OS error", async () => {
+    const reasons: string[] = [];
+    const url = "https://auth.trygoat.ai/v1/oauth/google/start?code=ABCD-1234&state=secret-state-nonce";
+    const failed = await openExternalUrlSafe(
+      url,
+      async () => {
+        throw new Error(`Failed to open ${url}: no application is associated with the protocol`);
+      },
+      (reason) => reasons.push(reason),
+    );
+    assert.equal(failed, false);
+    assert.equal(reasons.length, 1);
+    assert.match(reasons[0] ?? "", /^https:\/\/auth\.trygoat\.ai: Failed to open <url>: no application is associated/);
+    assert.doesNotMatch(reasons[0] ?? "", /ABCD-1234|secret-state-nonce|oauth\/google/);
+
+    await openExternalUrlSafe("file:///etc/passwd", async () => undefined, (reason) => reasons.push(reason));
+    assert.equal(reasons[1], "refused an unsafe URL");
+
+    await openExternalUrlSafe("https://auth.trygoat.ai/device", async () => undefined, (reason) => reasons.push(reason));
+    assert.equal(reasons.length, 2);
+  });
 });
