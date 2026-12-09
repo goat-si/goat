@@ -1,0 +1,192 @@
+// Theme CSS inside an imported theme file reaches the screen (GOAT 1 ThemeImportDialog.tsx:44-47 and 286-296
+// @916b5ccc1b2): Settings > Appearance keeps the CSS of an uploaded GOAT 1 or GOAT 2 theme file, checks it with the same
+// strict [data-goat-theme-root] data-slot sanitizer that shows it, and refuses the file with a localized reason when that
+// sanitizer refuses its CSS. Imported themes never take a built-in palette id, so a built-in palette never shows file CSS.
+import "../../../app.css";
+import "../../index.css";
+import "../v1-entry.css";
+import type { ClientAppearanceSettings, EnvironmentThemeRecord } from "@goat2/contracts-rs";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "../../../host/client.ts";
+import { demoWorld } from "../../../host/demoWorld.ts";
+import { FakeHost } from "../../../host/fakeHost.ts";
+import { memoryStorage } from "../../../host/outbox.ts";
+import { setWebLocaleForTest } from "../../../i18n/index.ts";
+import { SETTINGS_APPEARANCE_PATH } from "../../../settings/SettingsMode.tsx";
+import { GhosttyTerminalSurface } from "../../terminal/ghostty/surface";
+import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
+import { __resetAppearancePrefsForTests, connectAppearanceHost, initializeAppearance } from "../hooks/useAppearancePrefs.ts";
+import { __resetThemeStoreForTests } from "../hooks/useTheme.ts";
+import { setGoat2Location } from "../npm/tanstack-react-router.tsx";
+import { AppearanceSettingsScreen } from "./AppearanceSettingsScreen.tsx";
+import { getAppearancePaletteState, setActiveThemePalette } from "./appearanceHostSync.ts";
+import { __resetThemePaletteForTests } from "./appearanceThemeImport.ts";
+import { V1I18n } from "./i18n.tsx";
+
+const SIDEBAR_CSS = '[data-slot="sidebar"]{color:rgb(1, 2, 3)}';
+const PAINTED = "rgb(1, 2, 3)";
+const BASE: ClientAppearanceSettings = { themeMode: "dark", themeId: "goat-chat", customThemes: [] };
+const WAIT = { timeout: 10_000 };
+
+const open: Array<{ stop: () => void; client: HostClient }> = [];
+const mounted: Array<{ root: Root; container: HTMLElement }> = [];
+let disposeClientSettings: Disposable | null = null;
+
+function goat1File(css: string): string {
+  return JSON.stringify({
+    version: 1,
+    name: "Harbor Night",
+    appearance: "dark",
+    colors: { canvas: "#0d1321", text: "#f0f4f8" },
+    css,
+  });
+}
+
+function sidebar(): HTMLElement {
+  const element = document.createElement("div");
+  element.setAttribute("data-slot", "sidebar");
+  element.textContent = "Sidebar";
+  document.body.append(element);
+  return element;
+}
+
+async function connected(): Promise<FakeHost> {
+  const fake = new FakeHost(demoWorld(), { connect: "open" });
+  fake.setAppearance(BASE);
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+  const stop = connectAppearanceHost(client);
+  open.push({ stop, client });
+  await vi.waitFor(() => expect(getAppearancePaletteState().hostSyncStatus).toBe("synced"));
+  return fake;
+}
+
+async function renderScreen(): Promise<HTMLElement> {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  await act(async () => root.render(createElement(V1I18n, null, createElement(AppearanceSettingsScreen))));
+  return container;
+}
+
+async function upload(container: HTMLElement, name: string, body: string): Promise<void> {
+  const toggle = container.querySelector<HTMLButtonElement>("[data-theme-import-toggle]")!;
+  if (toggle.getAttribute("aria-expanded") !== "true") await act(async () => toggle.click());
+  const input = container.querySelector<HTMLInputElement>("[data-theme-import-file]")!;
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([body], name, { type: "application/json" }));
+  input.files = transfer.files;
+  await act(async () => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+function importError(container: HTMLElement): string | null {
+  return container.querySelector("[data-theme-import-error]")?.textContent ?? null;
+}
+
+function savedThemes(fake: FakeHost): ReadonlyArray<EnvironmentThemeRecord> | undefined {
+  const frames = fake.received.filter((frame) => (frame as { type?: string }).type === "update_appearance") as Array<{
+    readonly customThemes?: ReadonlyArray<EnvironmentThemeRecord>;
+  }>;
+  return frames.at(-1)?.customThemes;
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  setWebLocaleForTest(null);
+  document.documentElement.lang = "en";
+  __resetThemeStoreForTests();
+  __resetAppearancePrefsForTests();
+  __resetThemePaletteForTests();
+  disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
+  setGoat2Location({ pathname: SETTINGS_APPEARANCE_PATH, hash: "", search: {}, state: {} });
+  vi.spyOn(GhosttyTerminalSurface, "create").mockImplementation(() => new Promise<GhosttyTerminalSurface>(() => {}));
+  initializeAppearance();
+});
+
+afterEach(async () => {
+  for (const { root, container } of mounted.splice(0)) {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+  for (const { stop, client } of open.splice(0)) {
+    stop();
+    client.close();
+  }
+  disposeClientSettings?.[Symbol.dispose]();
+  disposeClientSettings = null;
+  vi.restoreAllMocks();
+  document.querySelectorAll('[data-slot="sidebar"]').forEach((element) => element.remove());
+  setWebLocaleForTest(null);
+  localStorage.clear();
+  __resetThemeStoreForTests();
+  __resetAppearancePrefsForTests();
+  __resetThemePaletteForTests();
+});
+
+describe("Settings › Appearance › theme file CSS", () => {
+  it("keeps an imported GOAT 1 theme file's CSS: it paints its data-slot selector and is saved to the host", async () => {
+    const target = sidebar();
+    const fake = await connected();
+    const container = await renderScreen();
+    await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
+
+    await vi.waitFor(() => expect(getComputedStyle(target).color).toBe(PAINTED), WAIT);
+    expect(importError(container)).toBeNull();
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("custom-harbor-night");
+    expect(document.documentElement.hasAttribute("data-goat-theme-root")).toBe(true);
+    await vi.waitFor(() =>
+      expect(savedThemes(fake)?.map((theme) => [theme.id, theme.css])).toEqual([["custom-harbor-night", SIDEBAR_CSS]]),
+    );
+  });
+
+  it("refuses a file whose CSS the strict sanitizer refuses, says why in the window's language and saves nothing", async () => {
+    setWebLocaleForTest("ko");
+    const target = sidebar();
+    const fake = await connected();
+    const container = await renderScreen();
+    await upload(container, "panel.json", goat1File('.panel{color:rgb(9, 9, 9)} [data-slot="sidebar"]{color:rgb(1, 2, 3)}'));
+
+    await vi.waitFor(
+      () => expect(importError(container)).toBe("이 테마의 CSS는 지원하지 않아서 가져오지 않았어요. 테마 CSS는 지원되는 화면 요소의 색상만 바꿀 수 있어요."),
+      WAIT,
+    );
+    expect(getAppearancePaletteState().customThemes).toEqual([]);
+    expect(savedThemes(fake)).toBeUndefined();
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("goat-chat");
+    expect(getComputedStyle(target).color).not.toBe(PAINTED);
+  });
+
+  it("names images as the reason when the file's CSS loads a resource", async () => {
+    await connected();
+    const container = await renderScreen();
+    await upload(container, "images.json", goat1File("[data-slot=\"sidebar\"]{background-color:url('/api/assets/bg.png')}"));
+
+    await vi.waitFor(
+      () => expect(importError(container)).toBe("Theme CSS cannot load images, so the theme was not imported."),
+      WAIT,
+    );
+    expect(getAppearancePaletteState().customThemes).toEqual([]);
+  });
+
+  it("imports a file named after a built-in palette under its own id, and the built-in palette shows no file CSS", async () => {
+    const target = sidebar();
+    await connected();
+    const container = await renderScreen();
+    const body = JSON.stringify({ id: "ocean", name: "Ocean", colors: { canvas: "#101820", text: "#f5f5f5" }, css: SIDEBAR_CSS });
+    await upload(container, "ocean.json", body);
+
+    await vi.waitFor(() => expect(getComputedStyle(target).color).toBe(PAINTED), WAIT);
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("custom-ocean");
+
+    await act(async () => {
+      setActiveThemePalette("ocean");
+    });
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("ocean");
+    await vi.waitFor(() => expect(getComputedStyle(target).color).not.toBe(PAINTED));
+  });
+});
