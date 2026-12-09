@@ -1,0 +1,658 @@
+//! Building the desktop request for the navigation, observe, input and wait tab methods.
+use super::*;
+
+/// The request for one of the navigation, observe, input and wait methods on a resolved tab.
+/// `Err` carries the refusal reply when an argument is invalid (nothing was sent).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn input_request(
+    method: TabMethod,
+    args: &Value,
+    ctx: &TabCallCtx<'_>,
+    tab_ref: &ScreenTabRef,
+    url: &dyn Fn() -> Option<ScreenRelayUrl>,
+    bad_url: &dyn Fn() -> Value,
+    wants_observe_screenshot: bool,
+    annotate_marks: &mut bool,
+    observe_meta: &mut Option<ObserveMeta>,
+) -> Result<ScreenTabRequest, (Value, bool)> {
+    Ok(match method {
+        TabMethod::Navigate => match url() {
+            Some(url) => ScreenTabRequest::Navigate {
+                tab_ref: tab_ref.clone(),
+                url,
+            },
+            None => return Err((bad_url(), false)),
+        },
+        TabMethod::Back | TabMethod::Forward => ScreenTabRequest::History {
+            tab_ref: tab_ref.clone(),
+            direction: if method == TabMethod::Back {
+                ScreenTabHistoryDirection::Back
+            } else {
+                ScreenTabHistoryDirection::Forward
+            },
+        },
+        TabMethod::Close => ScreenTabRequest::Close {
+            tab_ref: tab_ref.clone(),
+        },
+        TabMethod::Observe => {
+            let Ok(limits) = parse_observe_limits(args, ctx.return_bytes) else {
+                return Err((
+                    invalid_arg(
+                        "observe limits must use non-negative integer elements and totalChars; nothing was sent.",
+                        "Omit limits or pass non-negative integer totalChars / elements.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(interactive_only) = parse_bool_opt(args.get("interactiveOnly")) else {
+                return Err((
+                    invalid_arg(
+                        "interactiveOnly must be a boolean; nothing was sent.",
+                        "Pass interactiveOnly: true or false.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(full_page) = parse_bool_opt(args.get("fullPage")) else {
+                return Err((
+                    invalid_arg(
+                        "fullPage must be a boolean; nothing was sent.",
+                        "Pass fullPage: true or false.",
+                    ),
+                    false,
+                ));
+            };
+            let scope_raw = match (args.get("scope"), args.get("selector")) {
+                (Some(s), Some(sel)) if s != sel => {
+                    return Err((
+                        invalid_arg(
+                            "Pass either scope or selector, not conflicting values; nothing was sent.",
+                            "Pass a single CSS selector in scope or selector.",
+                        ),
+                        false,
+                    ));
+                }
+                (Some(s), _) | (None, Some(s)) => Some(s),
+                (None, None) => None,
+            };
+            let scope = match scope_raw {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelaySelector::new) {
+                    Some(sel) => Some(sel),
+                    None => {
+                        return Err((
+                            invalid_arg(
+                                "scope/selector must be a non-empty CSS selector up to 2048 characters; nothing was sent.",
+                                "Pass a valid CSS selector for scope or selector, or omit it.",
+                            ),
+                            false,
+                        ));
+                    }
+                },
+            };
+            let Ok(diff_opt) = parse_bool_opt(args.get("diff")) else {
+                return Err((
+                    invalid_arg(
+                        "diff must be a boolean; nothing was sent.",
+                        "Pass diff: true or false.",
+                    ),
+                    false,
+                ));
+            };
+            let want_diff =
+                args.get("mode").and_then(Value::as_str) == Some("diff") || diff_opt == Some(true);
+            let base_observation_id = args
+                .get("baseObservationId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            // annotate: a fresh full viewport observation with its screenshot; the host
+            // draws the numbered boxes on the redacted capture.
+            match parse_bool_opt(args.get("annotate")) {
+                Ok(None | Some(false)) => {}
+                Ok(Some(true))
+                    if wants_observe_screenshot
+                        && !want_diff
+                        && base_observation_id.is_none()
+                        && full_page != Some(true) =>
+                {
+                    *annotate_marks = true;
+                }
+                _ => {
+                    return Err((
+                        invalid_arg(
+                            "annotate takes true with screenshot: true on a fresh viewport observation (no diff, baseObservationId or fullPage); nothing was sent.",
+                            "Call tab.annotatedScreenshot().",
+                        ),
+                        false,
+                    ));
+                }
+            }
+            *observe_meta = Some(ObserveMeta {
+                interactive_only: interactive_only.unwrap_or(false),
+                full_page: full_page.unwrap_or(false),
+                scope: scope.as_ref().map(|s| s.as_str().to_owned()),
+                want_diff,
+                base_observation_id,
+            });
+            ScreenTabRequest::Observe {
+                tab_ref: tab_ref.clone(),
+                limits: Some(limits),
+                interactive_only,
+                full_page,
+                scope,
+            }
+        }
+        TabMethod::Logs => {
+            let (since, since_timestamp_ms) = match args.get("since") {
+                None => (None, None),
+                Some(Value::Number(num)) => match num.as_u64().filter(|n| *n < (1u64 << 53)) {
+                    Some(n) if n >= 1_000_000_000_000 => (None, Some(n)),
+                    Some(n) => (Some(n), None),
+                    None => {
+                        return Err((
+                            invalid_arg(
+                                "since must be a non-negative integer or ISO 8601 timestamp; nothing was sent.",
+                                "Pass the next sequence value or an ISO 8601 instant.",
+                            ),
+                            false,
+                        ));
+                    }
+                },
+                Some(Value::String(s)) => {
+                    let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) else {
+                        return Err((
+                            invalid_arg(
+                                "since string must be a valid RFC 3339 / ISO 8601 timestamp; nothing was sent.",
+                                "Pass an ISO 8601 instant such as \"2026-12-01T00:00:00Z\".",
+                            ),
+                            false,
+                        ));
+                    };
+                    let ms = dt.timestamp_millis();
+                    if ms < 0 || (ms as u64) >= (1u64 << 53) {
+                        return Err((
+                            invalid_arg(
+                                "since timestamp must be a non-negative instant; nothing was sent.",
+                                "Pass a valid ISO 8601 instant after 1970-01-01T00:00:00Z.",
+                            ),
+                            false,
+                        ));
+                    }
+                    (None, Some(ms as u64))
+                }
+                Some(_) => {
+                    return Err((
+                        invalid_arg(
+                            "since must be a non-negative integer or ISO 8601 timestamp; nothing was sent.",
+                            "Pass the next sequence value or an ISO 8601 instant.",
+                        ),
+                        false,
+                    ));
+                }
+            };
+            ScreenTabRequest::Logs {
+                tab_ref: tab_ref.clone(),
+                since,
+                since_timestamp_ms,
+            }
+        }
+        TabMethod::Click | TabMethod::RightClick => {
+            let target = match parse_target(args) {
+                Ok(Some(t)) => t,
+                _ => {
+                    return Err((
+                        invalid_arg(
+                            "click requires a valid element ref, selector, or point; nothing was sent.",
+                            "Pass an observed element handle, CSS selector, or screenshot point.",
+                        ),
+                        false,
+                    ));
+                }
+            };
+            let button = if method == TabMethod::RightClick {
+                Some(ScreenTabMouseButton::Right)
+            } else {
+                match args.get("button") {
+                    None => None,
+                    Some(v) => match v.as_str() {
+                        Some("left") => Some(ScreenTabMouseButton::Left),
+                        Some("right") => Some(ScreenTabMouseButton::Right),
+                        _ => {
+                            return Err((
+                                invalid_arg(
+                                    "button must be \"left\" or \"right\"; nothing was sent.",
+                                    "Omit button or pass \"left\" or \"right\".",
+                                ),
+                                false,
+                            ));
+                        }
+                    },
+                }
+            };
+            let count = match args.get("count") {
+                None => None,
+                Some(v) => match v.as_u64().filter(|n| (1..=3).contains(n)) {
+                    Some(n) => Some(n as u8),
+                    None => {
+                        return Err((
+                            invalid_arg(
+                                "count must be 1, 2, or 3; nothing was sent.",
+                                "Pass count: 1, 2, or 3.",
+                            ),
+                            false,
+                        ));
+                    }
+                },
+            };
+            let Ok(modifiers) = parse_modifiers(args.get("modifiers")) else {
+                return Err((
+                    invalid_arg(
+                        "modifiers must be an array of alt, ctrl, meta, or shift; nothing was sent.",
+                        "Pass modifiers such as [\"cmd\"] or [\"shift\"].",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(checked) = parse_bool_opt(args.get("checked")) else {
+                return Err((
+                    invalid_arg(
+                        "checked must be a boolean; nothing was sent.",
+                        "Pass checked: true or false.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(timeout_ms) = parse_u32_opt(args.get("timeoutMs")) else {
+                return Err((
+                    invalid_arg(
+                        "timeoutMs must be a non-negative integer; nothing was sent.",
+                        "Pass timeoutMs in milliseconds.",
+                    ),
+                    false,
+                ));
+            };
+            ScreenTabRequest::Click {
+                tab_ref: tab_ref.clone(),
+                target,
+                button,
+                count,
+                modifiers,
+                checked,
+                timeout_ms,
+            }
+        }
+        TabMethod::Hover => {
+            let target = match parse_target(args) {
+                Ok(Some(t)) => t,
+                _ => {
+                    return Err((
+                        invalid_arg(
+                            "hover requires a valid element ref, selector, or point; nothing was sent.",
+                            "Pass an observed element handle, CSS selector, or screenshot point.",
+                        ),
+                        false,
+                    ));
+                }
+            };
+            let Ok(timeout_ms) = parse_u32_opt(args.get("timeoutMs")) else {
+                return Err((
+                    invalid_arg(
+                        "timeoutMs must be a non-negative integer; nothing was sent.",
+                        "Pass timeoutMs in milliseconds.",
+                    ),
+                    false,
+                ));
+            };
+            ScreenTabRequest::Hover {
+                tab_ref: tab_ref.clone(),
+                target,
+                timeout_ms,
+            }
+        }
+        TabMethod::TypeText => {
+            let Some(text) = args
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(ScreenRelayText::new)
+            else {
+                return Err((
+                    invalid_arg(
+                        "type_text requires valid text without disallowed control characters; nothing was sent.",
+                        "Pass a text string up to 65536 characters.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(target) = parse_target(args) else {
+                return Err((
+                    invalid_arg(
+                        "Invalid target for type_text; nothing was sent.",
+                        "Pass an observed element handle, CSS selector, or omit target.",
+                    ),
+                    false,
+                ));
+            };
+            ScreenTabRequest::TypeText {
+                tab_ref: tab_ref.clone(),
+                text,
+                target,
+            }
+        }
+        TabMethod::PressKey => {
+            let Some(key) = args
+                .get("key")
+                .and_then(Value::as_str)
+                .and_then(ScreenRelayKey::new)
+            else {
+                return Err((
+                    invalid_arg(
+                        "press_key requires a non-empty key name; nothing was sent.",
+                        "Pass a key such as \"Enter\" or \"Tab\".",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(modifiers) = parse_modifiers(args.get("modifiers")) else {
+                return Err((
+                    invalid_arg(
+                        "modifiers must be an array of alt, ctrl, meta, or shift; nothing was sent.",
+                        "Pass valid modifiers.",
+                    ),
+                    false,
+                ));
+            };
+            ScreenTabRequest::PressKey {
+                tab_ref: tab_ref.clone(),
+                key,
+                modifiers,
+            }
+        }
+        TabMethod::Scroll => {
+            let Ok(target) = parse_target(args) else {
+                return Err((
+                    invalid_arg(
+                        "Invalid target for scroll; nothing was sent.",
+                        "Pass an observed element handle, CSS selector, point (or x/y), or omit target.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(delta_x) = parse_scroll_delta(args, "deltaX", "scrollX") else {
+                return Err((
+                    invalid_arg(
+                        "deltaX/scrollX must be a finite integer (and non-conflicting); nothing was sent.",
+                        "Pass numeric scroll deltas.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(delta_y) = parse_scroll_delta(args, "deltaY", "scrollY") else {
+                return Err((
+                    invalid_arg(
+                        "deltaY/scrollY must be a finite integer (and non-conflicting); nothing was sent.",
+                        "Pass numeric scroll deltas.",
+                    ),
+                    false,
+                ));
+            };
+            ScreenTabRequest::Scroll {
+                tab_ref: tab_ref.clone(),
+                target,
+                delta_x,
+                delta_y,
+            }
+        }
+        TabMethod::SetValue => {
+            let target = match parse_target(args) {
+                Ok(Some(t)) => t,
+                _ => {
+                    return Err((
+                        invalid_arg(
+                            "set_value requires a valid element ref or selector; nothing was sent.",
+                            "Pass an observed element handle or CSS selector.",
+                        ),
+                        false,
+                    ));
+                }
+            };
+            let Some(text) = args
+                .get("text")
+                .or_else(|| args.get("value"))
+                .and_then(Value::as_str)
+                .and_then(ScreenRelayText::new)
+            else {
+                return Err((
+                    invalid_arg(
+                        "set_value requires a valid text string; nothing was sent.",
+                        "Pass a string value (empty string is allowed to clear a field).",
+                    ),
+                    false,
+                ));
+            };
+            ScreenTabRequest::SetValue {
+                tab_ref: tab_ref.clone(),
+                target,
+                text,
+            }
+        }
+        TabMethod::Drag => {
+            let Ok(path) = parse_drag_path(args.get("path")) else {
+                return Err((
+                    invalid_arg(
+                        "drag path must be an array of 2 to 64 {x, y} points; nothing was sent.",
+                        "Pass path: [{x, y}, ...] with 2 to 64 finite points.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(_steps) = parse_drag_steps(args.get("steps")) else {
+                return Err((
+                    invalid_arg(
+                        "drag steps must be an integer from 1 to 64; nothing was sent.",
+                        "Pass steps between 1 and 64, or omit it.",
+                    ),
+                    false,
+                ));
+            };
+            let from = parse_drag_end(
+                args,
+                "sourceRef",
+                "sourceSelector",
+                "point",
+                Some("sourcePoint"),
+            )
+            .or_else(|| {
+                path.as_ref()
+                    .and_then(|pts| pts.first().copied())
+                    .map(|point| ScreenTabTarget::Point { point })
+            });
+            let Some(from) = from else {
+                return Err((
+                    invalid_arg(
+                        "drag requires a valid source target or path; nothing was sent.",
+                        "Pass source and destination elements/points, or a path array of {x, y} points.",
+                    ),
+                    false,
+                ));
+            };
+            let to = parse_drag_end(
+                args,
+                "destinationRef",
+                "destinationSelector",
+                "toPoint",
+                Some("destinationPoint"),
+            )
+            .or_else(|| {
+                path.as_ref()
+                    .and_then(|pts| pts.last().copied())
+                    .map(|point| ScreenTabTarget::Point { point })
+            });
+            let Some(to) = to else {
+                return Err((
+                    invalid_arg(
+                        "drag requires a valid destination target or path; nothing was sent.",
+                        "Pass source and destination elements/points, or a path array of {x, y} points.",
+                    ),
+                    false,
+                ));
+            };
+            ScreenTabRequest::Drag {
+                tab_ref: tab_ref.clone(),
+                from,
+                to,
+            }
+        }
+        TabMethod::SelectText => {
+            let target = match parse_target(args) {
+                Ok(Some(t)) => t,
+                _ => {
+                    return Err((
+                        invalid_arg(
+                            "select_text requires a valid element ref or selector; nothing was sent.",
+                            "Pass an observed element handle or CSS selector.",
+                        ),
+                        false,
+                    ));
+                }
+            };
+            let Some(text) = args
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(ScreenRelayText::new)
+            else {
+                return Err((
+                    invalid_arg(
+                        "select_text requires a valid text string; nothing was sent.",
+                        "Pass the text to select.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(occurrence) = parse_u32_opt(args.get("occurrence")) else {
+                return Err((
+                    invalid_arg(
+                        "occurrence must be a non-negative integer; nothing was sent.",
+                        "Pass a non-negative integer occurrence.",
+                    ),
+                    false,
+                ));
+            };
+            let prefix = match args.get("prefix") {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelayText::new) {
+                    Some(s) => Some(s),
+                    None => {
+                        return Err((
+                            invalid_arg(
+                                "Invalid prefix for select_text; nothing was sent.",
+                                "Pass a valid string prefix.",
+                            ),
+                            false,
+                        ));
+                    }
+                },
+            };
+            let suffix = match args.get("suffix") {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelayText::new) {
+                    Some(s) => Some(s),
+                    None => {
+                        return Err((
+                            invalid_arg(
+                                "Invalid suffix for select_text; nothing was sent.",
+                                "Pass a valid string suffix.",
+                            ),
+                            false,
+                        ));
+                    }
+                },
+            };
+            let selection = match args.get("selection") {
+                None => None,
+                Some(v) => match v.as_str() {
+                    Some("text") => Some(ScreenTabTextSelection::Text),
+                    Some("cursor_before") => Some(ScreenTabTextSelection::CursorBefore),
+                    Some("cursor_after") => Some(ScreenTabTextSelection::CursorAfter),
+                    _ => {
+                        return Err((
+                            invalid_arg(
+                                "selection must be \"text\", \"cursor_before\", or \"cursor_after\"; nothing was sent.",
+                                "Pass a valid selection mode.",
+                            ),
+                            false,
+                        ));
+                    }
+                },
+            };
+            ScreenTabRequest::SelectText {
+                tab_ref: tab_ref.clone(),
+                target,
+                text,
+                occurrence,
+                prefix,
+                suffix,
+                selection,
+            }
+        }
+        TabMethod::VerifyState => {
+            let condition = match parse_condition(args) {
+                Ok(condition) => condition,
+                Err(ConditionParseError::Unsupported(message, next_step)) => {
+                    return Err((refused("unsupported", message, next_step), false));
+                }
+                Err(ConditionParseError::Invalid) => {
+                    return Err((
+                        invalid_arg(
+                            "Invalid verify_state condition; nothing was sent.",
+                            "Pass valid condition fields such as text, url, loadState, or target.",
+                        ),
+                        false,
+                    ));
+                }
+            };
+            ScreenTabRequest::VerifyState {
+                tab_ref: tab_ref.clone(),
+                condition: Box::new(condition),
+            }
+        }
+        TabMethod::WaitFor if is_download_wait(args) => {
+            match download_wait_request(args, tab_ref) {
+                Ok(request) => request,
+                Err(refusal) => return Err((refusal, false)),
+            }
+        }
+        TabMethod::WaitFor => {
+            let condition = match parse_condition(args) {
+                Ok(condition) => condition,
+                Err(ConditionParseError::Unsupported(message, next_step)) => {
+                    return Err((refused("unsupported", message, next_step), false));
+                }
+                Err(ConditionParseError::Invalid) => {
+                    return Err((
+                        invalid_arg(
+                            "Invalid wait_for condition; nothing was sent.",
+                            "Pass valid condition fields such as text, url, loadState, or target.",
+                        ),
+                        false,
+                    ));
+                }
+            };
+            let Ok(timeout_ms) = parse_u32_opt(args.get("timeoutMs")) else {
+                return Err((
+                    invalid_arg(
+                        "timeoutMs must be a non-negative integer; nothing was sent.",
+                        "Pass timeoutMs in milliseconds.",
+                    ),
+                    false,
+                ));
+            };
+            ScreenTabRequest::WaitFor {
+                tab_ref: tab_ref.clone(),
+                condition: Box::new(condition),
+                timeout_ms: Some(timeout_ms.unwrap_or(15_000)),
+            }
+        }
+        _ => unreachable!("call_impl routes only these tab methods here"),
+    })
+}
