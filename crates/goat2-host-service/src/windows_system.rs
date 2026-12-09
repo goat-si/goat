@@ -60,9 +60,8 @@ fn system_dir() -> PathBuf {
     PathBuf::new()
 }
 
-/// Whether two path texts name one folder: on Windows ignoring case (Unicode lower case, close to
-/// NTFS's upper-case table for every letter a profile name holds) and a local verbatim `\\?\`
-/// prefix; elsewhere byte for byte (#4763). Pure, tested on every OS.
+/// Whether two path texts name one folder: on Windows ignoring case ([fold_windows_case]) and a
+/// local verbatim `\\?\` prefix; elsewhere byte for byte (#4763). Pure, tested on every OS.
 #[must_use]
 pub fn same_path_text(a: &str, b: &str, windows: bool) -> bool {
     if !windows {
@@ -70,13 +69,25 @@ pub fn same_path_text(a: &str, b: &str, windows: bool) -> bool {
     }
     let fold = |s: &str| -> String {
         let plain = crate::service::task::plain_windows_path(Path::new(s));
-        plain
-            .to_string_lossy()
-            .chars()
-            .flat_map(char::to_lowercase)
-            .collect()
+        fold_windows_case(&plain.to_string_lossy())
     };
     fold(a) == fold(b)
+}
+
+/// Upper-cases `text` one character at a time, keeping every character whose upper case is not a
+/// single character: NTFS compares names through a one-to-one upper-case table, so `ß` never
+/// becomes `SS` and `İ` never equals `i` with a combining dot. Pure, tested on every OS.
+#[must_use]
+pub fn fold_windows_case(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
 }
 
 /// Whether a recorded data dir (host.json or a /health answer) names `data_dir` on this OS.
@@ -98,6 +109,10 @@ mod tests {
         assert!(same_path_text(a, b, true));
         assert!(same_path_text(a, &format!(r"\\?\{b}"), true));
         assert!(same_path_text(r"C:\Users\Ärger", r"c:\users\ärger", true));
+        // One-to-one mappings only, as NTFS compares names: no multi-character folding.
+        assert!(!same_path_text("C:\\İ", "C:\\i\u{307}", true));
+        assert!(!same_path_text("C:\\straße", "C:\\STRASSE", true));
+        assert!(same_path_text("C:\\straße", "C:\\STRAßE", true));
         assert!(!same_path_text(a, r"C:\Users\Alicia\.goat2", true));
         assert!(!same_path_text(a, &format!(r"{a}\x"), true));
         assert!(!same_path_text(a, b, false));

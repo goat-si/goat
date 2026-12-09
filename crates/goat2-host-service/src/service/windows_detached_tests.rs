@@ -29,6 +29,28 @@ fn only_a_kill_on_close_job_without_breakaway_is_refused() {
 /// one start only, and an error that is not os error 5 never asks the check.
 #[test]
 fn the_checked_fallback_never_starts_inside_a_killing_job() {
+    // Once breakaway was actually refused, a job that kills on close refuses the retry even when it
+    // advertises BREAKAWAY_OK (an enclosing job may still refuse; review of #4763, P1).
+    assert!(fallback_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE | JOB_LIMIT_BREAKAWAY_OK)).is_err());
+    assert!(
+        fallback_verdict(Some(
+            JOB_LIMIT_KILL_ON_JOB_CLOSE | JOB_LIMIT_SILENT_BREAKAWAY_OK
+        ))
+        .is_err()
+    );
+    assert_eq!(fallback_verdict(Some(JOB_LIMIT_BREAKAWAY_OK)), Ok(()));
+    assert_eq!(fallback_verdict(None), Ok(()));
+    let mut seen = Vec::new();
+    let err = spawn_with_checked_fallback(
+        |flags| -> std::io::Result<()> {
+            seen.push(flags);
+            Err(Error::from_raw_os_error(5))
+        },
+        || fallback_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE | JOB_LIMIT_BREAKAWAY_OK)),
+    )
+    .unwrap_err();
+    assert_eq!(seen.len(), 1, "{err}");
+
     let mut seen = Vec::new();
     let err = spawn_with_checked_fallback(
         |flags| -> std::io::Result<()> {

@@ -45,10 +45,11 @@ pub fn parse_descriptions(code: Option<i32>, stdout: &[u8]) -> Result<Vec<String
     Ok(out)
 }
 
-/// The recorded spelling to use for `dir`: None when `dir` is itself recorded or no recorded data
-/// dir is the same folder; the one recorded spelling of the same folder in another case; an error
-/// when two different spellings of it are recorded (two tasks for one folder: a person decides).
-/// Descriptions without the service marker are ignored. Pure, tested on every OS.
+/// The recorded spelling to use for `dir`: None when no recorded data dir is the same folder or
+/// `dir` itself is the only one recorded; the one recorded spelling of the same folder in another
+/// case; an error when two different spellings of it are recorded, `dir` among them or not (two
+/// tasks for one folder: a person decides). Descriptions without the service marker are ignored.
+/// Pure, tested on every OS.
 pub fn pick_spelling(dir: &str, descriptions: &[String]) -> Result<Option<String>, String> {
     let prefix = format!("{}: data-dir=", super::MARKER);
     let mut matches: Vec<&str> = descriptions
@@ -56,13 +57,11 @@ pub fn pick_spelling(dir: &str, descriptions: &[String]) -> Result<Option<String
         .filter_map(|d| d.strip_prefix(&prefix))
         .filter(|recorded| crate::windows_system::same_path_text(recorded, dir, true))
         .collect();
-    if matches.contains(&dir) {
-        return Ok(None);
-    }
     matches.sort_unstable();
     matches.dedup();
     match matches.as_slice() {
         [] => Ok(None),
+        [one] if *one == dir => Ok(None),
         [one] => Ok(Some((*one).to_owned())),
         _ => Err(format!(
             "more than one GOAT 2 scheduled task serves {dir} under another spelling ({}); remove the extra one with schtasks.exe /Delete",
@@ -132,10 +131,8 @@ mod tests {
         ];
         let err = pick_spelling(r"c:\users\alice\.goat2", &recorded).unwrap_err();
         assert!(err.contains("more than one"), "{err}");
-        assert_eq!(
-            pick_spelling(r"c:\USERS\alice\.goat2", &recorded).unwrap(),
-            None
-        );
+        // Even the exact spelling refuses while another task serves the same folder (review P2).
+        assert!(pick_spelling(r"c:\USERS\alice\.goat2", &recorded).is_err());
     }
 
     #[test]

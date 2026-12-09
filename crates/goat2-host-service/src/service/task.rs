@@ -499,10 +499,11 @@ fn plain_task_commands(task: &mut XmlElement) {
     }
 }
 
-/// Lower-cases the text of every element named in `names`, at any depth.
+/// Folds the case of every element named in `names`, at any depth, as Windows compares names
+/// (crate::windows_system::fold_windows_case).
 fn fold_case(element: &mut XmlElement, names: &[&str]) {
     if names.contains(&element.name.as_str()) {
-        element.text = element.text.chars().flat_map(char::to_lowercase).collect();
+        element.text = crate::windows_system::fold_windows_case(&element.text);
     }
     for child in &mut element.children {
         fold_case(child, names);

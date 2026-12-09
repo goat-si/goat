@@ -83,6 +83,34 @@ pub fn breakaway_preflight() -> Result<(), String> {
     }
 }
 
+/// Whether a start without breakaway is safe once breakaway was actually refused: only outside a
+/// job, or in a job that does not end its processes on close. A job that kills on close refuses
+/// even when it advertises BREAKAWAY_OK, since the refusal came from somewhere (an enclosing job)
+/// this process cannot see (#4763). Pure, tested on every OS.
+pub fn fallback_verdict(job_limits: Option<u32>) -> Result<(), String> {
+    match job_limits {
+        Some(flags) if flags & JOB_LIMIT_KILL_ON_JOB_CLOSE != 0 => Err(
+            "this process runs in a Windows job that ends its processes with it, so a server started inside it would stop with it; run goat2-host update from a terminal or let the service update it"
+                .into(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// [fallback_verdict] for this process. A job that cannot be read refuses.
+fn fallback_preflight() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let limits = job::current_limits()
+            .map_err(|e| format!("cannot read this process's Windows job ({e})"))?;
+        fallback_verdict(limits)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
 /// [spawn_with_breakaway_fallback], except that the retry without breakaway runs only when
 /// `check` (normally [breakaway_preflight]) accepts: a server must never be started inside a job
 /// that would end it with this process, even when an earlier check passed (#4763).
@@ -102,7 +130,8 @@ pub fn spawn_with_checked_fallback<T>(
     }
 }
 
-/// [spawn_detached] with [spawn_with_checked_fallback]: for a server that must outlive this process.
+/// [spawn_detached] with [spawn_with_checked_fallback] and [fallback_verdict]: for a server that
+/// must outlive this process.
 pub fn spawn_detached_checked(
     cmd: &mut std::process::Command,
 ) -> std::io::Result<std::process::Child> {
@@ -112,7 +141,7 @@ pub fn spawn_detached_checked(
             cmd.no_console_window_with(flags);
             goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         },
-        breakaway_preflight,
+        fallback_preflight,
     )
 }
 
