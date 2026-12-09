@@ -25,6 +25,6 @@ describe("html.render guide matches the Visualize renderers", () => {
   });
 
   it("names the tab list containers the streaming auto-follow tracks", () => {
-    expect(guide).toContain("inside .nav.nav-pills or [role='tablist']");
+    expect(guide).toContain("[role='tab'][aria-controls]` triggers inside .nav.nav-pills or [role='tablist']");
   });
 });

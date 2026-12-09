@@ -54,5 +54,11 @@ The resident `RULE_VISUALS` and the host-core instruction tests are unchanged; t
 - Playwright: `htmlrender-korean`, `htmlrender`, `htmllost`, `artifacts`, `chat-rich-block-alignment`: 22 passed.
 - `pnpm -r typecheck`, `pnpm check:i18n` (0 missing, 0 new hard-coded), `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check` (0 problems), `cargo test -p goat2-host-mcp-catalog`, `node scripts/check-discipline.ts origin/goat2 HEAD` pass.
 
-NOT RUN: `cargo test -p goat2-host-core` (instructions tests; the guide keeps every needle they pin and no host-core file changed), full CI lanes, Desktop/Electron shell.
+- `cargo test -p goat2-host-core --lib instructions`: 29 passed on the final guide text (no host-core file changed).
+
+## C-Gate (Codex gpt-6.1-terra, xhigh) on c74b01a0e7a
+
+PASS, no P0/P1. One P2 fixed forward: ARIA tab triggers auto-follow only with `aria-controls` (`tabTriggers` in `liveVisualShell.ts`), so the guide now names `[role='tab'][aria-controls]` and the guide test pins it.
+
+NOT RUN: full CI lanes, Desktop/Electron shell.
 
