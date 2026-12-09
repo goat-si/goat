@@ -160,7 +160,7 @@ export abstract class HostClientSettings extends HostClientWatches {
     clientRequestId = newId(),
   ): Promise<ComposerSkillCatalogAnswer> {
     const target = input.threadId ? this.resolveThreadTarget(input.threadId, input.machine ?? undefined) : null;
-    if (target?.machine && this.remoteSkillsSupported !== true) return { ok: false, unsupported: true };
+    if (target?.machine && this.hostFlags.remoteSkillsSupported !== true) return { ok: false, unsupported: true };
     const result = await this.forwardReadCommand(composerSkillsBody(input, target), clientRequestId);
     if (!result.ok) return refusedAnswer(result.error);
     const value = parseComposerSkillCatalog(result.value, target?.machine ? undefined : input.cwd);

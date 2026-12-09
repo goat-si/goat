@@ -93,3 +93,12 @@ export {
   type RemoteCommandGateErrors,
   type RemoteCommandGateFlags,
 } from "./remoteCommandGates.ts";
+export { hydrateCachedState, type HydratedCache } from "./cacheHydration.ts";
+export {
+  HOST_STATUS_FLAG_STAGES,
+  UNKNOWN_HOST_STATUS_FLAGS,
+  applyHostStatusFlagStage,
+  readHostStatusFlags,
+  type HostStatusFlagEvent,
+  type HostStatusFlags,
+} from "./hostStatusFlags.ts";

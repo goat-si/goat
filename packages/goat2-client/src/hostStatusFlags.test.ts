@@ -1,7 +1,7 @@
 // readHostStatusFlags (Part 3 Wave 7): the one reading of a host_status the web host client and the phone wire share.
 // Every rule is pinned per event; the reset value equals the field defaults the web client declared before the move.
 import { describe, expect, it } from "vitest";
-import { UNKNOWN_HOST_STATUS_FLAGS, readHostStatusFlags, type HostStatusFlags } from "./hostStatusFlags.ts";
+import { HOST_STATUS_FLAG_STAGES, UNKNOWN_HOST_STATUS_FLAGS, applyHostStatusFlagStage, readHostStatusFlags, type HostStatusFlags } from "./hostStatusFlags.ts";
 import { REMOTE_HOST_CAPABILITY_FLAGS, extractRemoteHostCapabilities } from "./remoteCaps.ts";
 
 const TRI_ERROR_FALSE = ["remotePanels", "remoteSettings", "remoteStorage", "remoteProviderFlows", "remoteThreadContext"] as const;
@@ -107,6 +107,45 @@ describe("readHostStatusFlags", () => {
     expect(flags.remoteMarkReadSupported).toBe(false);
     expect(flags.remoteBots).toBe(false);
     expect(flags.workspaceFilesThreadScope).toBe(false);
+  });
+});
+
+
+describe("applyHostStatusFlagStage", () => {
+  const prev = UNKNOWN_HOST_STATUS_FLAGS;
+  const next = readHostStatusFlags(statusWith(true), "status");
+  const panels = applyHostStatusFlagStage(prev, next, 0);
+  const storage = applyHostStatusFlagStage(panels, next, 1);
+  const settings = applyHostStatusFlagStage(storage, next, 2);
+  const preview = applyHostStatusFlagStage(settings, next, 3);
+  const all = applyHostStatusFlagStage(preview, next, 4);
+
+  it("publishes the panel flags before the Settings flags (a panel refusal callback reads the old Settings flags)", () => {
+    expect(panels).toMatchObject({ remotePanels: true, remotePanelsSupported: true, vcsLiveStatusSupported: true, workspaceFilesThreadScope: true });
+    expect(panels.remoteCaps).toEqual(next.remoteCaps);
+    expect(panels).toMatchObject({ remoteSettings: false, remoteSettingsSupported: null, remoteStorageSupported: null, remoteBots: false });
+  });
+
+  it("publishes Settings and storage, then the Settings pages, then everything but the outbox flags", () => {
+    expect(storage).toMatchObject({ remoteSettings: true, remoteStorageSupported: true, remoteProviderSetup: true, remoteBots: false, remoteSkillsMcp: false });
+    expect(settings).toMatchObject({ remoteBots: true, remoteSkillsMcp: true, remoteFleetRouting: true, remoteProviderFlowsSupported: null, remotePreviewSupported: null });
+    expect(preview).toMatchObject({ remoteProviderFlowsSupported: true, remotePreviewSupported: true, softDeleteReceipts: true });
+    expect(preview).toMatchObject({ decisionFreeTextSupported: null, remoteThreadContextSupported: null, botModelPolicySupported: null });
+    expect(all).toEqual(next);
+  });
+
+  it("covers every flag: the stages end at next and each stage only adds", () => {
+    const keys = Object.keys(next) as Array<keyof HostStatusFlags>;
+    for (const stage of [panels, storage, settings, preview]) expect(Object.keys(stage).sort()).toEqual([...keys].sort());
+    expect([...HOST_STATUS_FLAG_STAGES.flat()].sort()).toEqual([...keys].sort());
+    expect(new Set(HOST_STATUS_FLAG_STAGES.flat()).size).toBe(keys.length);
+  });
+
+  it("writes onto the current flags, so a flag a nested status set in between is not undone by an earlier stage", () => {
+    const nested = { ...panels, remoteSettings: true, remoteSettingsSupported: true };
+    const after = applyHostStatusFlagStage(nested, readHostStatusFlags({ type: "host_status" }, "status"), 0);
+    expect(after.remoteSettings).toBe(true);
+    expect(after.remotePanels).toBe(false);
   });
 });
 

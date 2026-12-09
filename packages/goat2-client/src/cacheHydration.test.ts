@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { hydrateCachedState } from "./cacheHydration.ts";
+import { threadKey } from "./threadIdentity.ts";
 import type { CacheSnapshot } from "./clientSharedTypes.ts";
 
 const card = (id: string, updatedAt: string, extra: Partial<ThreadCard> = {}) => ({ id, epoch: "e1", updatedAt, ...extra }) as unknown as ThreadCard;
@@ -20,11 +21,11 @@ describe("hydrateCachedState", () => {
   it("re-keys a remote card cached under its bare id, keeps already machine-keyed ones", () => {
     const machine = { nodeId: "n1", name: "Studio" };
     const cached: CacheSnapshot = {
-      cards: { a: card("a", "1"), r: card("r", "2", { machine } as Partial<ThreadCard>), "n1|k": card("k", "3", { machine } as Partial<ThreadCard>) },
+      cards: { a: card("a", "1"), r: card("r", "2", { machine } as Partial<ThreadCard>), [threadKey("k", { nodeId: "n1" })]: card("k", "3", { machine } as Partial<ThreadCard>) },
       bots: {} as CacheSnapshot["bots"],
     };
     const { state } = hydrateCachedState(cached, 8);
-    expect(Object.keys(state.cards).sort()).toEqual(["a", "n1|k", "n1|r"].sort());
+    expect(Object.keys(state.cards).sort()).toEqual(["a", threadKey("k", machine), threadKey("r", machine)].sort());
     expect(state.bots).toBe(cached.bots);
   });
 

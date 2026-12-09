@@ -41,6 +41,8 @@ describe("phone runtime = @goat2/client narrowers", () => {
       ["prMethods.ts", /"The host answered with the wrong frame\."/],
       ["memoryMethods.ts", /"hotchpotch\/bekko-embedding-v1-a8m"/],
       ["computerUseHistoryMethod.ts", /function (asRecord|nonEmptyString)\b|trimmed\.length > 0/],
+      // Part 3 Wave 7: the wire reads host_status through readHostStatusFlags.
+      ["wire.ts", /let (remoteCaps|softDeleteReceipts|vcsLiveStatusSupported|threadPrTrackingSupported|botModelPolicySupported|slackChannelSupported|fleetUsageSupported)\b|frame\.pullRequestMethods/],
     ];
     const found = copies.filter(([file, pattern]) => pattern.test(source(file))).map(([file]) => file);
     expect(found).toEqual([]);

@@ -106,7 +106,7 @@ export abstract class HostClientThreads extends HostClientCommands {
     const scope = input as { readonly threadId: string; readonly machine?: MachineRef };
     const frame = vcsRequestFrame(type, input, this.resolveThreadTarget(scope.threadId, scope.machine), newId());
     const answer = await requestVcs({
-      connected: this.snapshot.connection === "open", remotePanels: this.remotePanels,
+      connected: this.snapshot.connection === "open", remotePanels: this.hostFlags.remotePanels,
       remotePanelsOutdatedMessage: (machine) => this.remotePanelsOutdatedError(machine).message,
       pending: this.vcsPending, send: (f) => this.send(f), timers: HOST_TIMERS, timeoutMs: this.vcsTimeoutMs,
     }, frame);
@@ -133,27 +133,27 @@ export abstract class HostClientThreads extends HostClientCommands {
 
   // Host capabilities read from host_status (fields documented in state.ts); null while no status has arrived.
   /** host_status remoteMarkRead: false on an older host that would mark a same-id local thread instead. */
-  remoteMarkRead(): boolean | null { return this.remoteMarkReadSupported; }
+  remoteMarkRead(): boolean | null { return this.hostFlags.remoteMarkReadSupported; }
   /** host_status remoteThreadCommands: change_thread, queue edits, rename, settle/snooze/pin (REMOTE_THREAD_OPS). */
-  remoteThreadCommands(): boolean | null { return this.remoteThreadCommandsSupported; }
+  remoteThreadCommands(): boolean | null { return this.hostFlags.remoteThreadCommandsSupported; }
   /** host_status remoteSkills: a remote thread's skills are read from its machine. */
-  remoteSkills(): boolean | null { return this.remoteSkillsSupported; }
+  remoteSkills(): boolean | null { return this.hostFlags.remoteSkillsSupported; }
   /** host_status remoteSideChatFork (GOAT 1: SideChatSurface.tsx:92-105, useForkThread.ts:80-82 @ 916b5ccc1b2). */
-  remoteSideChatFork(): boolean | null { return this.remoteSideChatForkSupported; }
+  remoteSideChatFork(): boolean | null { return this.hostFlags.remoteSideChatForkSupported; }
   /** host_status remoteMoreThreadCommands: pinned reorder and held-turn stop. */
-  remoteMoreThreadCommands(): boolean | null { return this.remoteMoreThreadCommandsSupported; }
+  remoteMoreThreadCommands(): boolean | null { return this.hostFlags.remoteMoreThreadCommandsSupported; }
   /** host_status remoteWorktreeScripts: Approve & Run of a setup script or Git hook. */
-  remoteWorktreeScripts(): boolean | null { return this.remoteWorktreeScriptsSupported; }
+  remoteWorktreeScripts(): boolean | null { return this.hostFlags.remoteWorktreeScriptsSupported; }
   /** host_status remoteDeleteArchive: delete_thread / archive_thread. */
-  remoteDeleteArchive(): boolean | null { return this.remoteDeleteArchiveSupported; }
+  remoteDeleteArchive(): boolean | null { return this.hostFlags.remoteDeleteArchiveSupported; }
   /** host_status checkpointRevertMarkers: vcs_diff marks checkpoint-reverted turns. */
-  checkpointRevertMarkers(): boolean | null { return this.checkpointRevertMarkersSupported; }
+  checkpointRevertMarkers(): boolean | null { return this.hostFlags.checkpointRevertMarkersSupported; }
   /** host_status decisionFreeText: the dock and the inbox offer "write your own answer" beside the options. */
-  decisionFreeText(): boolean | null { return this.decisionFreeTextSupported; }
+  decisionFreeText(): boolean | null { return this.hostFlags.decisionFreeTextSupported; }
   /** host_status.softDeleteReceipts: false when delete is permanent, true for the 7-day Recently deleted list. */
-  softDeleteReceipts(): boolean | null { return this.softDeleteReceiptsValue; }
+  softDeleteReceipts(): boolean | null { return this.hostFlags.softDeleteReceipts; }
   /** host_status.botChatTabs (#4246): whether this host runs bot chat tabs; false before a status. */
-  botChatTabs(): boolean { return this.botChatTabsValue; }
+  botChatTabs(): boolean { return this.hostFlags.botChatTabs; }
 
   private get cursorRegistry(): AgentCursorRegistry<AgentCursorFrameEvent> {
     return {
