@@ -231,3 +231,116 @@ impl ControlPlaneHealth {
         }
     }
 }
+
+/// What the fleet snapshot's control-record fields are built from (P4-15): the handle's lifecycle
+/// state and, while the record runs, the node's own metrics and the applied Home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetControlInput {
+    pub state: ControlPlaneState,
+    pub error: Option<String>,
+    /// The node's metrics; None unless the record runs.
+    pub metrics: Option<goat2_control::node::MetricsView>,
+    pub home: Option<MachineId>,
+    /// A peer of a newer lineage was seen (the node's superseded watch).
+    pub superseded: bool,
+    pub raft_service: Option<RaftServiceHealth>,
+}
+
+/// The fleet snapshot's `controlPlane` and `home` (P4-15). Neither is sent while the record is
+/// disabled or stopped, and `home` only once the record has set Home and still runs. The state
+/// follows the web's reading order (fleetControlMeta.ts): superseded, failed, quorum lost, the
+/// service stream down, no leader, then healthy.
+pub fn fleet_control(
+    input: &FleetControlInput,
+) -> (
+    Option<goat2_contracts::FleetControlPlane>,
+    Option<goat2_contracts::FleetHome>,
+) {
+    use goat2_contracts::{FleetControlPlane, FleetControlPlaneState as S, FleetHome};
+    let service_healthy = input.raft_service.as_ref().and_then(|s| match s.state {
+        RaftServiceState::Registered => Some(true),
+        RaftServiceState::Reconnecting | RaftServiceState::Failed => Some(false),
+        RaftServiceState::Unregistered => None,
+    });
+    let base = |state: S| FleetControlPlane {
+        state,
+        term: None,
+        leader_node_id: None,
+        home_node_id: None,
+        voter_node_ids: Vec::new(),
+        has_quorum: None,
+        raft_service_healthy: service_healthy,
+        superseded: false,
+        error: None,
+    };
+    let cp = match input.state {
+        ControlPlaneState::Disabled | ControlPlaneState::Stopped => return (None, None),
+        ControlPlaneState::Failed => FleetControlPlane {
+            error: Some(goat2_contracts::fleet_control_error(
+                input
+                    .error
+                    .as_deref()
+                    .unwrap_or("control plane startup failed"),
+            )),
+            ..base(S::Failed)
+        },
+        ControlPlaneState::Superseded => FleetControlPlane {
+            superseded: true,
+            ..base(S::Superseded)
+        },
+        ControlPlaneState::Active => {
+            let Some(m) = input.metrics.as_ref() else {
+                return (None, None);
+            };
+            let service = input.raft_service.as_ref();
+            let state = if input.superseded {
+                S::Superseded
+            } else if m.leading && !m.quorum_fresh {
+                S::QuorumLost
+            } else if service.is_some_and(|s| s.state == RaftServiceState::Failed) {
+                S::Failed
+            } else if service.is_some_and(|s| s.state == RaftServiceState::Reconnecting) {
+                S::Reconnecting
+            } else if m.leader.is_none() {
+                S::NoLeader
+            } else {
+                S::Healthy
+            };
+            let error = service
+                .filter(|s| s.state == RaftServiceState::Failed)
+                .and_then(|s| s.last_error.as_deref())
+                .map(goat2_contracts::fleet_control_error);
+            FleetControlPlane {
+                term: Some(m.term),
+                leader_node_id: m.leader.clone().filter(|id| fleet_id_ok(id)),
+                home_node_id: input.home.clone().filter(|id| fleet_id_ok(id)),
+                voter_node_ids: fleet_voters(&m.voters),
+                has_quorum: m.leading.then_some(m.quorum_fresh),
+                superseded: input.superseded,
+                error,
+                ..base(state)
+            }
+        }
+    };
+    let home = cp.home_node_id.clone().map(|node_id| FleetHome {
+        node_id,
+        voter_count: cp.voter_node_ids.len() as u32,
+        voter_node_ids: cp.voter_node_ids.clone(),
+        healthy: Some(cp.state == S::Healthy),
+    });
+    (Some(cp), home)
+}
+
+/// A machine id the contract can carry (it refuses the snapshot otherwise).
+fn fleet_id_ok(id: &str) -> bool {
+    goat2_contracts::fleet_voters_ok(std::slice::from_ref(&id.to_owned()))
+}
+
+/// Sorted, unique, well formed and bounded, as the contract requires.
+fn fleet_voters(ids: &[MachineId]) -> Vec<String> {
+    let mut out: Vec<String> = ids.iter().filter(|id| fleet_id_ok(id)).cloned().collect();
+    out.sort();
+    out.dedup();
+    out.truncate(goat2_contracts::MAX_FLEET_CONTROL_VOTERS);
+    out
+}

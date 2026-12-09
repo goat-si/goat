@@ -59,8 +59,10 @@ import { insertDroppedThreadContext, summarizeContext } from "./threadColumnHelp
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
-export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
+export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
   card: ThreadCard | null; cards?: Readonly<Record<string, ThreadCard>>; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
+  /** Opens a store key the banners already resolved (a child's threadKey) as it is; onStarted when absent. */
+  onOpenThreadKey?: (key: string) => void;
   onDeleteThread?: () => void;
   onSideCommand?: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
   hidden?: boolean;
@@ -698,7 +700,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 stoppingBackgroundWork={stoppingBackgroundWork}
                 currentCheckoutBranch={currentCheckoutBranch}
                 restoringBranch={restoringBranch}
-                onOpenThread={onStarted}
+                onOpenThread={onOpenThreadKey ?? onStarted}
                 onStopBackgroundWork={handleStopBackgroundWork}
                 goalControlPending={goalControlPending}
                 onGoalControl={handleGoalControl}

@@ -6,7 +6,8 @@ import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 
 export type { SidebarDelegatedChildState };
 
-export function delegatedChildState(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): SidebarDelegatedChildState | null {
-  const shell = cardShell(card, cards);
+/** localNodeId: this machine's node id, as the sidebar's rows build their shells (cardShell). */
+export function delegatedChildState(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>, localNodeId?: string | null): SidebarDelegatedChildState | null {
+  const shell = cardShell(card, cards, localNodeId);
   return shell ? sidebarDelegatedChildState(shell) : null;
 }

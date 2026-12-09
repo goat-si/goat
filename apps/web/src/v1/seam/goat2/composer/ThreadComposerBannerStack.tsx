@@ -7,6 +7,7 @@ import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { RunStartHoldPresentation } from "@goat/client-runtime/state/thread-execution";
 import type { GoalControlAction, LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import type { AgentEntry } from "../../../../agents/model.ts";
+import { useLocalNodeId } from "../../state/fleetSnapshot.ts";
 import { TriangleAlertIcon } from "~/components/solar";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner";
 import {
@@ -90,6 +91,8 @@ export interface ThreadComposerBannerStackProps {
 
 export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps) {
   const t = useWebT();
+  // This machine's node id: a child another machine launched or delegated is never one of a same-id thread here.
+  const localNodeId = useLocalNodeId();
   const [tasksOpen, setTasksOpen] = useState(false);
   const [tasksThreadId, setTasksThreadId] = useState(props.threadId);
   const [branchMismatchDismissTick, setBranchMismatchDismissTick] = useState(0);
@@ -200,6 +203,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     cards: props.cards,
     parentCard: props.card,
     agents: props.agents,
+    localNodeId,
   });
   const childInputBanner = childInputBannerItem({
     childThreadInputs: childInputs as ReadonlyArray<EnvironmentThreadShell>,
@@ -236,6 +240,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     runningItems: props.runningItems,
     isParentRunning: props.isRunning,
     fenced: props.fenced,
+    localNodeId,
   });
   const backgroundBanner =
     backgroundTasks.length > 0

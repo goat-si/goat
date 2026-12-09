@@ -175,3 +175,21 @@ describe("dispatchingBotOf", () => {
     expect(dispatchingBotOf(orphan, keyed(orphan), bots)).toBeNull();
   });
 });
+
+describe("bot lineage with this machine's node id", () => {
+  it("never walks another machine's launcher into this machine's same-id bot thread", () => {
+    const peer = { nodeId: "peer", name: "Peer" };
+    const localBot = card("t-scout", { kind: "bot", botId: "scout", title: "Scout" });
+    // A person's thread on the peer, launched from "t-scout" on "studio" (not held): not this machine's bot's work.
+    const foreign = card("t-foreign", { machine: peer, launchedBy: launchedBy("t-scout", "studio") });
+    const cards = keyed(localBot, foreign);
+    expect(botWorkOwnerOf(foreign, cards, "this-mac")).toBeNull();
+    expect(hiddenAsBotConversation(foreign, cards, undefined, "this-mac")).toBe(false);
+    const codingRun = card("t-code", { machine: peer, botWorkKind: "coding", activeRunId: "run-1", launchedBy: launchedBy("t-scout", "studio") });
+    const bots = { scout: bot("scout", "Scout", { sessionThreadId: "t-scout-session" }) };
+    expect(dispatchingBotOf(codingRun, keyed(localBot, codingRun), bots, "this-mac")).toBeNull();
+    // Launched by this machine (its own node id): the bot's work, as before.
+    const mine = card("t-mine", { machine: peer, launchedBy: launchedBy("t-scout", "this-mac") });
+    expect(botWorkOwnerOf(mine, keyed(localBot, mine), "this-mac")?.card.id).toBe("t-scout");
+  });
+});

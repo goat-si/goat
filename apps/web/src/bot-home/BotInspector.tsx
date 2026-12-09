@@ -7,6 +7,7 @@ import { useClient, useHostContext, useHostSelector, useThread } from "../host/H
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../host/store.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 import { duration } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
 import {
@@ -137,6 +138,8 @@ export function BotInspector({
     settings: null,
   });
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
+  // A thread another machine launched is never listed under this bot's same-id thread (resolveLauncherOwnerKey).
+  const localNodeId = useLocalNodeId();
   const listState = useHostSelector(
     (s) => taskListState({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache, settled: cardsSettled(s.state) }),
     Object.is,
@@ -157,9 +160,9 @@ export function BotInspector({
     setSuggestedOpen(false);
   }
   const workers = bot.card
-    ? workerThreads(hostState, threadKey(bot.card.id, bot.card.machine))
+    ? workerThreads(hostState, threadKey(bot.card.id, bot.card.machine), localNodeId)
     : bot.threadId
-      ? workerThreads(hostState, bot.threadId)
+      ? workerThreads(hostState, bot.threadId, localNodeId)
       : [];
   const childTimes = new Map<string, string>();
   for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));

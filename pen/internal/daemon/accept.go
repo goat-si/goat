@@ -94,6 +94,10 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 	var addrs *addrsAdmission
 	var codeJoin *codeJoinRequest
 	admit := func(kind byte, remote []byte, p session.Payload) ([]byte, error) {
+		if _, rdv := c.(rendezvousConn); rdv && (kind != session.KindSession || p.Stream != "join-code") {
+			// A rendezvous carries code joins only (codejoin_relay.go).
+			return nil, errNotAdmitted
+		}
 		if kind == session.KindSession && p.Stream == "join-code" {
 			var err error
 			codeJoin, err = d.reserveCodeJoin(remote, p.Name, c)

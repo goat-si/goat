@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use goat2_host_kit::lan_switch::{LanSwitch, needs_set};
 use goat2_host_kit::settings::SettingsStore;
+use goat2_host_mesh::code_join::keep_rendezvous;
 use goat2_mesh::pen::{PenChannel, PenNode, Snapshot, set_direct};
 
 /// The split-feature switch (docs/lanes/PART1.md "Split features ship behind a switch"): the host drives Pen's switch
@@ -108,7 +109,7 @@ pub async fn reconcile(node: PenNode, lan: LanParts) {
         let setting = settings.borrow_and_update().direct_mode_setting();
         changes.borrow_and_update();
         let want = lan.switch.desired(setting, Instant::now());
-        let mut wait = IDLE_WAKE;
+        let mut wait = IDLE_WAKE.min(keep_rendezvous(&node, &lan.switch).await);
         if let (Some(want), Some(have)) = (want, lan.switch.direct())
             && needs_set(want, &have, lan.switch.direct_mode())
         {
