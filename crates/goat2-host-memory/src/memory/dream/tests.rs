@@ -3482,19 +3482,43 @@ fn bounded_backlog_progress_exponential_backoff_and_fair_traversal_past_500_fail
     fs::write(root.join("episodic/2026-12-09/dev.md"), shard).unwrap();
 
     // Fair round-robin collector advances strictly past 510 unconsumed failing entries to reach 510..520!
-    let consumed = BTreeSet::new();
+    let mut consumed = BTreeSet::new();
     let (batch1, b1_bounded) =
-        collect_unconsumed_episodic_after(&root, &consumed, 200, None).unwrap();
+        collect_unconsumed_episodic_after(&root, &consumed, 200, None, None).unwrap();
     assert!(b1_bounded);
     assert_eq!(batch1.len(), 200);
-    let wm1 = batch1.last().map(|e| e.entry_id.clone());
+    let wm1_key = batch1.last().map(entry_sort_key);
+    let wm1_id = batch1.last().map(|e| e.entry_id.clone());
 
-    let (batch2, _) =
-        collect_unconsumed_episodic_after(&root, &consumed, 200, wm1.as_deref()).unwrap();
-    let wm2 = batch2.last().map(|e| e.entry_id.clone());
+    // Even when the last item of batch1 succeeds (so its ID disappears from the unconsumed set!),
+    // the sortable watermark MUST still advance to entry 200 rather than restarting at entry 0.
+    consumed.insert(wm1_id.clone().unwrap());
 
-    let (batch3, _) =
-        collect_unconsumed_episodic_after(&root, &consumed, 200, wm2.as_deref()).unwrap();
+    let (batch2, _) = collect_unconsumed_episodic_after(
+        &root,
+        &consumed,
+        200,
+        wm1_key.as_deref(),
+        wm1_id.as_deref(),
+    )
+    .unwrap();
+    assert_eq!(
+        batch2.first().unwrap().entry_id,
+        format!("01JFAIR{:019}", 200),
+        "fair traversal must resume strictly after consumed tail item without restarting at failing head"
+    );
+    let wm2_key = batch2.last().map(entry_sort_key);
+    let wm2_id = batch2.last().map(|e| e.entry_id.clone());
+    consumed.insert(wm2_id.clone().unwrap());
+
+    let (batch3, _) = collect_unconsumed_episodic_after(
+        &root,
+        &consumed,
+        200,
+        wm2_key.as_deref(),
+        wm2_id.as_deref(),
+    )
+    .unwrap();
     assert!(
         batch3
             .iter()
@@ -3506,27 +3530,241 @@ fn bounded_backlog_progress_exponential_backoff_and_fair_traversal_past_500_fail
     let mut cursor = DreamCursor::default();
     let t0 = test_now();
     // Forward progress (`unique_consumed_count > 0`) schedules short 5m drain cooldown.
-    cursor.record_run_progress(t0, 50, true, wm1.clone());
+    cursor.record_run_progress(t0, 50, true, wm1_key.clone(), wm1_id.clone());
     assert!(cursor.backlog_remaining);
     assert_eq!(cursor.consecutive_stalled_runs, 0);
     assert!(!cursor.should_auto_dream(t0 + chrono::Duration::minutes(2), true, 86_400, 5));
     assert!(cursor.should_auto_dream(t0 + chrono::Duration::minutes(6), true, 86_400, 5));
 
     // Three stalled runs (0 unique consumed) apply exponential backoff and halt auto backlog drain.
-    cursor.record_run_progress(t0, 0, true, wm1.clone());
+    cursor.record_run_progress(t0, 0, true, wm1_key.clone(), wm1_id.clone());
     assert_eq!(cursor.consecutive_stalled_runs, 1);
     assert!(!cursor.should_auto_dream(t0 + chrono::Duration::minutes(30), true, 86_400, 5));
     assert!(cursor.should_auto_dream(t0 + chrono::Duration::hours(2), true, 86_400, 5));
 
-    cursor.record_run_progress(t0, 0, true, wm2.clone());
+    cursor.record_run_progress(t0, 0, true, wm2_key.clone(), wm2_id.clone());
     assert_eq!(cursor.consecutive_stalled_runs, 2);
     assert!(!cursor.should_auto_dream(t0 + chrono::Duration::hours(1), true, 86_400, 5));
     assert!(cursor.should_auto_dream(t0 + chrono::Duration::hours(3), true, 86_400, 5));
 
-    cursor.record_run_progress(t0, 0, true, wm2);
+    cursor.record_run_progress(t0, 0, true, wm2_key.clone(), wm2_id);
     assert_eq!(cursor.consecutive_stalled_runs, 3);
     assert!(
         !cursor.backlog_remaining,
         "3 consecutive stalled runs must halt automatic backlog drain to prevent tight loops"
     );
+    assert_eq!(
+        cursor.last_attempted_sort_key, wm2_key,
+        "halting auto-drain preserves sortable watermark for next normal-cadence resume"
+    );
+}
+
+#[tokio::test]
+async fn bounded_dream_does_not_prune_unconsumed_expired_shards() {
+    let dir = TempDir::new().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev", true, false).unwrap();
+    let root = dir.path().join("memory");
+    // Write 12 expired episodic entries (> 30d old relative to test_now() = 2026-06-15).
+    let shard_dir = root.join("episodic/2026-04-01");
+    fs::create_dir_all(&shard_dir).unwrap();
+    let mut shard = String::from("# Episodic Log — 2026-04-01 (device: dev)\n\n");
+    let subjects = [
+        "alpha_cache",
+        "bravo_queue",
+        "charlie_index",
+        "delta_router",
+        "echo_metrics",
+        "foxtrot_logger",
+        "golf_scheduler",
+        "hotel_storage",
+        "india_gateway",
+        "juliet_worker",
+        "kilo_tracer",
+        "lima_watcher",
+    ];
+    for (i, subj) in subjects.iter().enumerate() {
+        shard.push_str(&format!(
+            "## 10:00 UTC · thread:t{i:02}\n\
+             <!-- e:01JEXP{i:020} src:user observed:2026-04-01 scope:shared -->\n\
+             - Always keep {subj} enabled in staging environments.\n\n"
+        ));
+    }
+    let shard_path = shard_dir.join("dev.md");
+    fs::write(&shard_path, &shard).unwrap();
+
+    // First run is bounded to 5 entries: all 5 selected entries succeed, but 7 remain unscanned!
+    let opts = TransactionalDreamOptions {
+        force: true,
+        max_entries_per_run: 5,
+        episodic_retention: MemoryEpisodicRetention::Days30,
+        require_l1_approval: false,
+        ..Default::default()
+    };
+    let r1 = svc
+        .dream_engine()
+        .run_transactional_dream(&svc, test_now(), &opts)
+        .await
+        .unwrap();
+    assert!(r1.report.bounded);
+    assert_eq!(r1.entries_consumed, 5);
+    assert_eq!(
+        r1.pruned_episodic_shards, 0,
+        "bounded run with remaining backlog must NEVER prune expired episodic shards"
+    );
+    let raw_after_r1 = fs::read_to_string(&shard_path).unwrap();
+    assert!(
+        !raw_after_r1.contains("<!-- pruned:"),
+        "expired shard must stay intact while unconsumed entries remain"
+    );
+
+    // Drain remaining 7 entries across bounded runs; pruning happens ONLY once backlog hits 0.
+    let r2 = svc
+        .dream_engine()
+        .run_transactional_dream(&svc, test_now(), &opts)
+        .await
+        .unwrap();
+    assert!(r2.report.bounded);
+    assert_eq!(r2.pruned_episodic_shards, 0);
+
+    let r3 = svc
+        .dream_engine()
+        .run_transactional_dream(&svc, test_now(), &opts)
+        .await
+        .unwrap();
+    assert!(!r3.report.bounded);
+    assert_eq!(r3.entries_consumed, 2);
+    assert_eq!(
+        r3.pruned_episodic_shards, 1,
+        "once entire backlog is consumed, expired shard is safely pruned"
+    );
+}
+
+#[test]
+fn l1_claim_gate_rejects_stripping_pin_comment_while_keeping_bullet_text() {
+    let base = "# Global Memory\n\n\
+                <!-- mem:pin42 pinned -->\n\
+                - Always verify release checksums before deploy.\n";
+    let unpinned = "# Global Memory\n\n\
+                    - Always verify release checksums before deploy.\n";
+    let err = validate_claim_level_diff_gate_with_archive(
+        "MEMORY.md",
+        base,
+        unpinned,
+        &[],
+        &BTreeSet::new(),
+    )
+    .expect_err("dropping <!-- mem:... pinned --> while leaving raw bullet text must fail L1 gate");
+    assert!(
+        matches!(err, ClaimGateFailure::L1ContentDeleted { .. }),
+        "expected L1ContentDeleted, got {err:?}"
+    );
+
+    // Retaining the pin comment passes cleanly.
+    validate_claim_level_diff_gate_with_archive("MEMORY.md", base, base, &[], &BTreeSet::new())
+        .expect("preserving pinned comment must pass");
+}
+
+#[test]
+fn dedup_preserves_operators_and_case_sensitive_paths_and_urls() {
+    // Operators: `=` vs `!=`, `<` vs `>=`, prefix `!flag` vs `flag`.
+    assert!(
+        !are_ordered_equivalent_claims("use FLAG=1 in prod", "use FLAG!=1 in prod"),
+        "`=` and `!=` must NEVER collapse"
+    );
+    assert_ne!(
+        canonical_dedup_key("use FLAG=1 in prod"),
+        canonical_dedup_key("use FLAG!=1 in prod")
+    );
+    assert!(!are_ordered_equivalent_claims(
+        "retry when count < 10",
+        "retry when count >= 10"
+    ));
+    assert!(!are_ordered_equivalent_claims(
+        "enable when !dry_run",
+        "enable when dry_run"
+    ));
+
+    // Case-sensitive paths and URLs must NEVER collapse.
+    assert!(
+        !are_ordered_equivalent_claims(
+            "config lives at /var/App/Config.toml",
+            "config lives at /var/app/config.toml"
+        ),
+        "case-distinct paths must not collapse on case-sensitive filesystems"
+    );
+    assert_ne!(
+        canonical_dedup_key("config lives at /var/App/Config.toml"),
+        canonical_dedup_key("config lives at /var/app/config.toml")
+    );
+    assert!(!are_ordered_equivalent_claims(
+        "fetch from https://example.com/API/V1",
+        "fetch from https://example.com/api/v1"
+    ));
+    assert!(!are_ordered_equivalent_claims(
+        "keep `MyToken` secret",
+        "keep `mytoken` secret"
+    ));
+
+    // Ordinary trailing exclamation mark punctuation does not break valid dedup.
+    assert!(are_ordered_equivalent_claims(
+        "[2026-12-01] Always use pnpm for workspace installs.",
+        "[2026-12-09] Always use pnpm for workspace installs!"
+    ));
+}
+
+#[test]
+fn archive_proof_verifies_digest_and_multiline_bullets() {
+    let multiline = build_parsed_bullet(
+        Some("<!-- dream:l1 observed:2026-12-01 -->".to_owned()),
+        vec![
+            "- [2026-12-01] Keep primary database on port 5432".to_owned(),
+            "  and replica on port 5433.".to_owned(),
+        ],
+    );
+    let expected_key = canonical_dedup_key(&multiline.clean_text);
+    let (l2, changed) = append_demoted_bullets_to_l2_content("# Topic\n", &[multiline]);
+    assert!(changed);
+
+    // Valid multiline archive with matching digest produces exact full-bullet key.
+    let mut keys = BTreeSet::new();
+    collect_demoted_keys_from_markdown(&l2, &mut keys);
+    assert!(
+        keys.contains(&expected_key),
+        "valid multiline archive with matching SHA-256 digest must verify cleanly"
+    );
+
+    // Tampering with the archived bullet text invalidates the SHA-256 digest!
+    let tampered = l2.replace("5433", "9999");
+    let mut tampered_keys = BTreeSet::new();
+    collect_demoted_keys_from_markdown(&tampered, &mut tampered_keys);
+    assert!(
+        tampered_keys.is_empty(),
+        "tampered archived bullet must fail digest verification and produce zero archive proofs"
+    );
+
+    // Forged non-hex or wrong digest marker is also rejected.
+    let forged = "# Topic\n\n## History\n<!-- demoted:not-a-valid-sha -->\n- Fake bullet.\n";
+    let mut forged_keys = BTreeSet::new();
+    collect_demoted_keys_from_markdown(forged, &mut forged_keys);
+    assert!(forged_keys.is_empty());
+}
+
+#[test]
+fn ephemeral_imperative_filter_preserves_recurring_durable_instructions() {
+    // Recurring durable instructions MUST NOT be filtered out as ephemeral commands.
+    assert!(!is_ephemeral_session_imperative("매 PR마다 테스트 돌려줘"));
+    assert!(!is_ephemeral_session_imperative(
+        "커밋 전에 항상 테스트 돌려줘"
+    ));
+    assert!(!is_ephemeral_session_imperative(
+        "Before pushing, run tests."
+    ));
+    assert!(!is_ephemeral_session_imperative(
+        "Every PR must run the tests."
+    ));
+
+    // One-off session imperatives without durable/recurrence anchors remain filtered.
+    assert!(is_ephemeral_session_imperative("테스트 돌려줘"));
+    assert!(is_ephemeral_session_imperative("내 브랜치 지금 푸시해줘"));
+    assert!(is_ephemeral_session_imperative("계속 루프 돌려봐"));
 }

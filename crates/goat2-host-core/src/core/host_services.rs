@@ -487,8 +487,74 @@ impl Host {
                     .current()
                     .map(|entries| {
                         crate::memory::dream::dream_candidates_from_provider_entries(&entries)
+                            .into_iter()
+                            .filter(|c| self.0.factory_for_start(&c.provider_instance_id).is_ok())
+                            .collect()
                     })
                     .unwrap_or_default()
+            }
+        }
+        struct HostDreamSemanticConsolidator {
+            providers: Arc<crate::providers::Providers>,
+            cwd: std::path::PathBuf,
+        }
+        #[async_trait::async_trait]
+        impl crate::memory::dream::DreamSemanticConsolidator for HostDreamSemanticConsolidator {
+            async fn propose(
+                &self,
+                req: crate::memory::dream::DreamSemanticRequest,
+            ) -> Result<
+                crate::memory::dream::DreamSemanticProposal,
+                crate::memory::dream::DreamSemanticError,
+            > {
+                let (provider_instance_id, model_id) = match &req.tier {
+                    crate::memory::dream::DreamExecutionTier::Tier1AutoProvider {
+                        provider_instance_id,
+                        model_id,
+                        ..
+                    }
+                    | crate::memory::dream::DreamExecutionTier::Tier2PinnedOverride {
+                        provider_instance_id,
+                        model_id,
+                    } => (provider_instance_id.as_str(), model_id.clone()),
+                    crate::memory::dream::DreamExecutionTier::Tier0Deterministic => {
+                        return Ok(crate::memory::dream::DreamSemanticProposal::default());
+                    }
+                };
+                let (factory, target, _) =
+                    self.providers
+                        .factory_for_start(provider_instance_id)
+                        .map_err(|_| crate::memory::dream::DreamSemanticError::ModelFailure {
+                            reason: "provider_not_startable".to_owned(),
+                        })?;
+                let schema = crate::memory::dream::dream_semantic_output_schema();
+                let timeout = req.bounds.timeout.max(Duration::from_secs(1));
+                let text_req = goat2_engine_api::TextGenerationRequest {
+                    thread_id: None,
+                    model: model_id,
+                    reasoning_effort: None,
+                    prompt: crate::memory::dream::build_dream_semantic_prompt(&req),
+                    output_schema: schema.clone(),
+                    cwd: self.cwd.clone(),
+                    timeout,
+                };
+                let answer =
+                    tokio::time::timeout(timeout, factory.generate_text(&target, text_req))
+                        .await
+                        .map_err(|_| crate::memory::dream::DreamSemanticError::ModelFailure {
+                            reason: "semantic_generation_timeout".to_owned(),
+                        })?
+                        .map_err(|_| crate::memory::dream::DreamSemanticError::ModelFailure {
+                            reason: "semantic_generation_failed".to_owned(),
+                        })?;
+                if !jsonschema::validator_for(&schema)
+                    .is_ok_and(|validator| validator.is_valid(&answer))
+                {
+                    return Err(crate::memory::dream::DreamSemanticError::PolicyViolation {
+                        reason: "semantic_output_schema_mismatch".to_owned(),
+                    });
+                }
+                crate::memory::dream::parse_dream_semantic_response(&answer)
             }
         }
         let memory = self.inner.secrets.memory().clone();
@@ -497,6 +563,12 @@ impl Host {
             .set_provider_pool(Arc::new(HostDreamProviderPool(Arc::clone(
                 &self.inner.providers,
             ))));
+        memory
+            .dream_engine()
+            .set_semantic_consolidator(Arc::new(HostDreamSemanticConsolidator {
+                providers: Arc::clone(&self.inner.providers),
+                cwd: memory.memory_root().to_path_buf(),
+            }));
         let control_plane = self.control_plane();
         let pen_links = self.inner.mesh.pen_links_slot().clone();
 
@@ -549,5 +621,215 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+}
+
+#[cfg(test)]
+mod dream_tier_wiring_tests {
+    use super::*;
+    use goat2_contracts::MemoryDreamStatus;
+    use goat2_engine_api::{
+        EngineError, EngineFactory, EngineHandle, ProviderTarget, SessionSpec,
+        TextGenerationRequest,
+    };
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FakeDreamTextFactory {
+        requests: Mutex<Vec<TextGenerationRequest>>,
+        answer: Mutex<serde_json::Value>,
+        fail: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl EngineFactory for FakeDreamTextFactory {
+        async fn start(&self, _: SessionSpec) -> Result<EngineHandle, EngineError> {
+            Err(EngineError::Unavailable("unused".into()))
+        }
+        fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+            crate::engine::codex::codex_capabilities()
+        }
+        async fn probe_instance(
+            &self,
+            _: &ProviderTarget,
+        ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+            Ok(serde_json::from_value(serde_json::json!({
+                "installed": true,
+                "version": null,
+                "status": "ready",
+                "auth": { "status": "authenticated" },
+                "models": [
+                    { "slug": "gpt-5-mini", "name": "GPT-5 Mini", "isCustom": false, "supportsTextGeneration": true },
+                    { "slug": "gpt-5", "name": "GPT-5", "isCustom": false, "supportsTextGeneration": true }
+                ],
+                "checkedAt": "2026-12-09T00:00:00Z"
+            }))
+            .unwrap())
+        }
+        async fn generate_text(
+            &self,
+            _: &ProviderTarget,
+            request: TextGenerationRequest,
+        ) -> Result<serde_json::Value, EngineError> {
+            self.requests.lock().unwrap().push(request);
+            if self.fail.load(Ordering::Relaxed) {
+                return Err(EngineError::Unavailable("provider offline".into()));
+            }
+            Ok(self.answer.lock().unwrap().clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn host_memory_v2_wires_provider_pool_and_tool_disabled_semantic_consolidator() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+
+        let factory = Arc::new(FakeDreamTextFactory {
+            requests: Mutex::new(Vec::new()),
+            answer: Mutex::new(serde_json::json!({ "files": [] })),
+            fail: AtomicBool::new(false),
+        });
+        let factories = [(
+            "codex".to_owned(),
+            factory.clone() as Arc<dyn EngineFactory>,
+        )]
+        .into_iter()
+        .collect();
+        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let opts = crate::core::HostOptions::new(
+            data.clone(),
+            1,
+            "test".into(),
+            data.to_string_lossy().into_owned(),
+        );
+        let host = crate::core::Host::open_with_factories(
+            opts,
+            Arc::new(store),
+            factories,
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+
+        // Wire production memory v2 subsystems (called by `Host::start()` in production).
+        host.start_memory_v2_subsystems();
+
+        // Populate live provider snapshot so `HostDreamProviderPool` sees `codex` with
+        // verified tool-disabled text generation support.
+        host.inner.providers.refresh(&host, None).await.unwrap();
+        assert!(
+            host.inner.providers.current().is_some(),
+            "provider list must be populated after initial refresh"
+        );
+        let memory = host.inner.secrets.memory().clone();
+
+        // Seed an episodic entry so Stage 2 produces a candidate plan for semantic consolidation.
+        let ep_dir = memory.memory_root().join("episodic/2026-12-09");
+        std::fs::create_dir_all(&ep_dir).unwrap();
+        std::fs::write(
+            ep_dir.join("dev.md"),
+            "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+             ## 10:00 UTC · thread:t1\n\
+             <!-- e:01JHOSTDREAM00000000000001 src:user observed:2026-12-09 scope:shared -->\n\
+             - Always run cargo fmt before opening a PR.\n",
+        )
+        .unwrap();
+
+        // 1. Default fail-closed: without explicit consent in `.dream/model_policy.json`,
+        //    Dreaming runs Tier0Deterministic and NEVER calls `generate_text`.
+        let dream_opts = crate::memory::dream::TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: false,
+            ..Default::default()
+        };
+        let r0 = memory
+            .dream_engine()
+            .run_transactional_dream(&memory, chrono::Utc::now(), &dream_opts)
+            .await
+            .unwrap();
+        assert_eq!(r0.report.status, MemoryDreamStatus::Completed);
+        assert_eq!(
+            r0.executed_tier,
+            crate::memory::dream::DreamExecutionTier::Tier0Deterministic
+        );
+        assert!(factory.requests.lock().unwrap().is_empty());
+
+        // 2. Grant explicit consent for `codex` and seed another episodic entry:
+        //    HostDreamProviderPool + HostDreamSemanticConsolidator run Tier 1 via `generate_text`.
+        let mut consent = crate::memory::dream::DreamModelConsentConfig::default();
+        consent.authorized_providers.insert("codex".to_owned());
+        memory
+            .dream_engine()
+            .model_consent_store()
+            .save(&consent)
+            .unwrap();
+
+        std::fs::write(
+            ep_dir.join("dev2.md"),
+            "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+             ## 10:05 UTC · thread:t2\n\
+             <!-- e:01JHOSTDREAM00000000000002 src:user observed:2026-12-09 scope:shared -->\n\
+             - Prefer pnpm over npm for workspace packages.\n",
+        )
+        .unwrap();
+        let r1 = memory
+            .dream_engine()
+            .run_transactional_dream(&memory, chrono::Utc::now(), &dream_opts)
+            .await
+            .unwrap();
+        assert_eq!(r1.report.status, MemoryDreamStatus::Completed);
+        assert!(
+            matches!(
+                r1.executed_tier,
+                crate::memory::dream::DreamExecutionTier::Tier1AutoProvider {
+                    ref provider_instance_id,
+                    ref model_id,
+                    ..
+                } if provider_instance_id == "codex" && model_id == "gpt-5-mini"
+            ),
+            "expected Tier1AutoProvider with codex/gpt-5-mini, got {:?} (fallback={:?})",
+            r1.executed_tier,
+            r1.fallback_reason
+        );
+        {
+            let reqs = factory.requests.lock().unwrap();
+            assert_eq!(reqs.len(), 1);
+            assert_eq!(reqs[0].model, "gpt-5-mini");
+            assert!(reqs[0].prompt.contains("<memory_consolidation_data>"));
+            assert_eq!(
+                reqs[0].output_schema,
+                crate::memory::dream::dream_semantic_output_schema()
+            );
+        }
+
+        // 3. When `generate_text` fails, Dreaming seamlessly falls back to Tier0Deterministic.
+        factory.fail.store(true, Ordering::Relaxed);
+        std::fs::write(
+            ep_dir.join("dev3.md"),
+            "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+             ## 10:10 UTC · thread:t3\n\
+             <!-- e:01JHOSTDREAM00000000000003 src:user observed:2026-12-09 scope:shared -->\n\
+             - Always keep release builds reproducible with locked deps.\n",
+        )
+        .unwrap();
+        let r2 = memory
+            .dream_engine()
+            .run_transactional_dream(&memory, chrono::Utc::now(), &dream_opts)
+            .await
+            .unwrap();
+        assert_eq!(r2.report.status, MemoryDreamStatus::Completed);
+        assert_eq!(
+            r2.executed_tier,
+            crate::memory::dream::DreamExecutionTier::Tier0Deterministic
+        );
+        assert!(
+            r2.fallback_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("model_failure:")),
+            "expected model_failure fallback reason, got {:?}",
+            r2.fallback_reason
+        );
+
+        host.shutdown().await;
     }
 }

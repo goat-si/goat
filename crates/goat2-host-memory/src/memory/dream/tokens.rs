@@ -18,10 +18,166 @@ pub(super) fn normalize_for_dedup(text: &str) -> String {
     out.trim().trim_end_matches('.').trim().to_owned()
 }
 
+/// Extracts comparison, assignment, and logical operator runs in order (preserving `!=` vs `=`,
+/// `<` vs `>=`, `&&` vs `||`, prefix `!flag`, while ignoring ordinary trailing exclamation marks).
+pub(super) fn extract_operator_tokens(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut ops = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if matches!(
+            c,
+            '=' | '!' | '<' | '>' | '&' | '|' | '+' | '*' | '%' | '^' | '~'
+        ) {
+            let start = i;
+            i += 1;
+            while i < chars.len()
+                && matches!(
+                    chars[i],
+                    '=' | '!' | '<' | '>' | '&' | '|' | '+' | '*' | '%' | '^' | '~'
+                )
+            {
+                i += 1;
+            }
+            let run: String = chars[start..i].iter().collect();
+            if run == "!" {
+                let followed_by_ident = chars
+                    .get(i)
+                    .is_some_and(|n| n.is_ascii_alphanumeric() || matches!(n, '_' | '(' | '['));
+                if !followed_by_ident {
+                    continue;
+                }
+            }
+            ops.push(run);
+        } else {
+            i += 1;
+        }
+    }
+    ops
+}
+
+/// Extracts exact-case inline code spans wrapped in single backticks (`` `...` ``) in order.
+pub(super) fn extract_backtick_spans(text: &str) -> Vec<String> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('`') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('`') else {
+            break;
+        };
+        let span = after[..close].trim();
+        if !span.is_empty() {
+            spans.push(span.to_owned());
+        }
+        rest = &after[close + 1..];
+    }
+    spans
+}
+
+/// Extracts URL tokens preserving exact case of paths, queries, and fragments.
+pub(super) fn extract_exact_case_urls(nfc_text: &str) -> BTreeSet<String> {
+    const SCHEMES: [&str; 5] = ["http://", "https://", "ws://", "wss://", "ftp://"];
+    let mut urls = BTreeSet::new();
+    for (start, _) in nfc_text.char_indices() {
+        let slice = &nfc_text[start..];
+        let has_scheme = SCHEMES.iter().any(|scheme| {
+            slice.len() >= scheme.len()
+                && slice.is_char_boundary(scheme.len())
+                && slice[..scheme.len()].eq_ignore_ascii_case(scheme)
+        });
+        if has_scheme {
+            let token = slice.split_whitespace().next().unwrap_or("");
+            let token = token.trim_end_matches(|c: char| {
+                matches!(
+                    c,
+                    ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '>' | '`'
+                )
+            });
+            urls.insert(token.to_owned());
+        }
+    }
+    urls
+}
+
+/// Extracts path and filename tokens preserving exact case (important on case-sensitive filesystems).
+pub(super) fn extract_exact_case_paths(nfc_text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in nfc_text.split_whitespace() {
+        let tok = raw.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '!' | '?'
+            )
+        });
+        let tok = tok.trim_end_matches('.');
+        if tok.len() < 3 {
+            continue;
+        }
+        let lower_tok = tok.to_ascii_lowercase();
+        let is_url = ["http://", "https://", "ws://", "wss://", "ftp://"]
+            .iter()
+            .any(|s| lower_tok.starts_with(s));
+        if is_url {
+            continue;
+        }
+        let has_slash_path = (tok.contains('/') || tok.contains('\\'))
+            && tok.chars().any(|c| c.is_ascii_alphanumeric());
+        let has_file_ext = if let Some((stem, ext)) = tok.rsplit_once('.') {
+            let ext_lower = ext.to_ascii_lowercase();
+            !stem.is_empty()
+                && ((2..=6).contains(&ext.len())
+                    || matches!(ext_lower.as_str(), "c" | "h" | "r" | "m"))
+                && ext.chars().all(|c| c.is_ascii_alphabetic())
+                && stem
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '\\' | '.'))
+        } else {
+            false
+        };
+        if has_slash_path || has_file_ext {
+            out.push(tok.to_owned());
+        }
+    }
+    out
+}
+
 /// Canonical deduplication key that strips any leading `[YYYY-MM-DD]` observation date tag
-/// before normalizing punctuation, Unicode NFC form, case, and whitespace.
+/// before normalizing punctuation, Unicode NFC form, case, and whitespace, while preserving
+/// exact case-sensitive paths, URLs, comparison/logical operators, and inline code spans so
+/// distinct technical claims never collide.
 pub(super) fn canonical_dedup_key(text: &str) -> String {
-    normalize_for_dedup(strip_leading_date_tag(text.trim()))
+    let stripped = strip_leading_date_tag(text.trim());
+    let base = normalize_for_dedup(stripped);
+    if base.is_empty() {
+        return base;
+    }
+    let nfc: String = stripped.nfc().collect();
+    let ops = extract_operator_tokens(&nfc);
+    let paths = extract_exact_case_paths(&nfc);
+    let urls = extract_exact_case_urls(&nfc);
+    let spans = extract_backtick_spans(&nfc);
+    if ops.is_empty() && paths.is_empty() && urls.is_empty() && spans.is_empty() {
+        return base;
+    }
+    let mut key = base;
+    if !ops.is_empty() {
+        key.push_str("\x1fop:");
+        key.push_str(&ops.join(","));
+    }
+    if !paths.is_empty() {
+        key.push_str("\x1fpath:");
+        key.push_str(&paths.join(","));
+    }
+    if !urls.is_empty() {
+        key.push_str("\x1furl:");
+        key.push_str(&urls.into_iter().collect::<Vec<_>>().join(","));
+    }
+    if !spans.is_empty() {
+        key.push_str("\x1fcode:");
+        key.push_str(&spans.join(","));
+    }
+    key
 }
 
 /// Ordered, multiplicity-preserving sequence of normalized word tokens (with Hangul grammatical
@@ -58,8 +214,9 @@ pub(super) fn ordered_stemmed_tokens(text: &str) -> Vec<String> {
 /// Two claims are equivalent ONLY when:
 /// 1. Polarity matches (`detect_negative_polarity` agrees — never merges positive with negated).
 /// 2. All numeric literals match identically (never merges differing ports, versions, or counts).
-/// 3. All path/file and URL tokens match identically.
-/// 4. Either their date-stripped canonical strings match exactly, OR their ordered Hangul-stemmed
+/// 3. All comparison/assignment/logical operators (`=`, `!=`, `<`, `>=`, etc.) match identically.
+/// 4. All path/file, URL, and backticked inline-code tokens match with exact case preserved.
+/// 5. Either their date-stripped canonical strings match exactly, OR their ordered Hangul-stemmed
 ///    token sequences match element-for-element in exact order and length (with `>= 3` tokens).
 pub(super) fn are_ordered_equivalent_claims(a: &str, b: &str) -> bool {
     let a_clean = strip_leading_date_tag(a.trim());
@@ -72,15 +229,23 @@ pub(super) fn are_ordered_equivalent_claims(a: &str, b: &str) -> bool {
     if detect_negative_polarity(a_clean) != detect_negative_polarity(b_clean) {
         return false;
     }
-    let a_lower: String = a_clean.nfc().collect::<String>().to_lowercase();
-    let b_lower: String = b_clean.nfc().collect::<String>().to_lowercase();
+    let a_nfc: String = a_clean.nfc().collect();
+    let b_nfc: String = b_clean.nfc().collect();
+    let a_lower = a_nfc.to_lowercase();
+    let b_lower = b_nfc.to_lowercase();
     if extract_numeric_literals(&a_lower) != extract_numeric_literals(&b_lower) {
         return false;
     }
-    if extract_path_or_file_tokens(&a_lower) != extract_path_or_file_tokens(&b_lower) {
+    if extract_operator_tokens(&a_nfc) != extract_operator_tokens(&b_nfc) {
         return false;
     }
-    if extract_url_tokens(&a_lower) != extract_url_tokens(&b_lower) {
+    if extract_exact_case_paths(&a_nfc) != extract_exact_case_paths(&b_nfc) {
+        return false;
+    }
+    if extract_exact_case_urls(&a_nfc) != extract_exact_case_urls(&b_nfc) {
+        return false;
+    }
+    if extract_backtick_spans(&a_nfc) != extract_backtick_spans(&b_nfc) {
         return false;
     }
     if key_a == key_b {

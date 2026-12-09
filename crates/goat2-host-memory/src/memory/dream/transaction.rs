@@ -132,12 +132,14 @@ impl MemoryDreamEngine {
         let max_entries = opts.max_entries_per_run.max(1);
         let root_for_collect = self.memory_root.clone();
         let consumed_snapshot = cursor.consumed_entry_ids.clone();
+        let start_after_sort_key = cursor.last_attempted_sort_key.clone();
         let start_after = cursor.last_attempted_after_id.clone();
         let (entries, bounded, tombstones, consent_cfg) = tokio::task::spawn_blocking(move || {
             let (entries, bounded) = collect_unconsumed_episodic_after(
                 &root_for_collect,
                 &consumed_snapshot,
                 max_entries,
+                start_after_sort_key.as_deref(),
                 start_after.as_deref(),
             )?;
             let tombstones = read_tombstones(&root_for_collect)?;
@@ -835,10 +837,12 @@ impl MemoryDreamEngine {
         }
         let has_more_unconsumed = bounded || consumed_count < entries.len();
         let last_scanned_id = entries.last().map(|e| e.entry_id.clone());
+        let last_scanned_sort_key = entries.last().map(entry_sort_key);
         cursor.record_run_progress(
             now,
             unique_consumed_count,
             has_more_unconsumed,
+            last_scanned_sort_key,
             last_scanned_id,
         );
         // Keep cursor bounded cleanly if very large.
@@ -865,15 +869,17 @@ impl MemoryDreamEngine {
         // watcher self-echo on the pruned shards.
         // Deferred entries, and entries whose target page or family was skipped, remain in their
         // shards until a later run has consumed them.
-        let pruned_episodic_shards =
-            if deferred_contradictions == 0 && consumed_count == entries.len() {
-                service
-                    .prune_expired_episodic(opts.episodic_retention, now)
-                    .await?
-                    .pruned_shards
-            } else {
-                0
-            };
+        // Only prune expired episodic shards once NO unconsumed backlog remains anywhere
+        // (`!has_more_unconsumed`, i.e., `!bounded && consumed_count == entries.len()`) and zero
+        // contradictions were deferred, so a bounded batch never erases unscanned expired shards.
+        let pruned_episodic_shards = if deferred_contradictions == 0 && !has_more_unconsumed {
+            service
+                .prune_expired_episodic(opts.episodic_retention, now)
+                .await?
+                .pruned_shards
+        } else {
+            0
+        };
 
         let report = MemoryDreamReport {
             run_id,

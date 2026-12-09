@@ -110,14 +110,30 @@ pub fn prune_expired_episodic(
     Ok(pruned)
 }
 
+/// Total-order position key matching [`collect_unconsumed_episodic_after`]'s sort order:
+/// `('0' for user | '1' for assistant/other, observed_date, entry_id)`.
+///
+/// Persisting this key lets fair traversal resume strictly after the last attempted position even
+/// when the last attempted entry succeeded and was removed from the unconsumed set.
+pub(super) fn entry_sort_key(e: &CollectedEpisodicEntry) -> String {
+    format!(
+        "{}|{}|{}",
+        if e.provenance.is_user() { '0' } else { '1' },
+        e.observed_date,
+        e.entry_id
+    )
+}
+
 /// Fair round-robin episodic collector: sorts unconsumed entries (`src:user` first, then
-/// chronological `(observed_date, entry_id)`), and when `start_after_id` is set, rotates so
-/// entries strictly after that watermark are visited first (wrapping around to the head if
-/// needed). This guarantees zero starvation even when hundreds of older entries fail repeatedly.
+/// chronological `(observed_date, entry_id)`), and rotates so entries strictly after the durable
+/// watermark (`start_after_sort_key`, or legacy `start_after_id`) are visited first (wrapping
+/// around to the head at the tail). Guarantees zero starvation even when hundreds of older entries
+/// fail repeatedly or when a batch's tail item succeeds and disappears from the unconsumed set.
 pub(super) fn collect_unconsumed_episodic_after(
     memory_root: &Path,
     consumed_ids: &BTreeSet<String>,
     max_entries: usize,
+    start_after_sort_key: Option<&str>,
     start_after_id: Option<&str>,
 ) -> Result<(Vec<CollectedEpisodicEntry>, bool), MemoryError> {
     let episodic_dir = resolve_no_symlinks(memory_root, Path::new("episodic"))?;
@@ -168,14 +184,19 @@ pub(super) fn collect_unconsumed_episodic_after(
     }
 
     // Rank `src: user` decisions FIRST, then chronological `(observed_date, entry_id)`.
-    all.sort_by(|a, b| {
-        (!a.provenance.is_user())
-            .cmp(&(!b.provenance.is_user()))
-            .then_with(|| a.observed_date.cmp(&b.observed_date))
-            .then_with(|| a.entry_id.cmp(&b.entry_id))
-    });
+    all.sort_by_key(entry_sort_key);
 
-    if let Some(after_id) = start_after_id
+    if let Some(after_key) = start_after_sort_key
+        && !after_key.is_empty()
+    {
+        if let Some(pos) = all
+            .iter()
+            .position(|e| entry_sort_key(e).as_str() > after_key)
+            && pos > 0
+        {
+            all.rotate_left(pos);
+        }
+    } else if let Some(after_id) = start_after_id
         && !after_id.is_empty()
         && let Some(pos) = all.iter().position(|e| e.entry_id == after_id)
         && pos + 1 < all.len()

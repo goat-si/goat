@@ -40,8 +40,7 @@ pub(super) fn parse_file_items(content: &str) -> Vec<FileItem> {
             while end < lines.len() {
                 let next_trimmed = lines[end].trim();
                 if next_trimmed.is_empty()
-                    || next_trimmed.starts_with("<!-- mem:")
-                    || next_trimmed.starts_with("<!-- dream:l1")
+                    || next_trimmed.starts_with("<!--")
                     || next_trimmed.starts_with('#')
                     || is_bullet_line(lines[end])
                 {
@@ -64,8 +63,7 @@ pub(super) fn parse_file_items(content: &str) -> Vec<FileItem> {
                 let next = lines[end];
                 let next_trimmed = next.trim();
                 if next_trimmed.is_empty()
-                    || next_trimmed.starts_with("<!-- mem:")
-                    || next_trimmed.starts_with("<!-- dream:l1")
+                    || next_trimmed.starts_with("<!--")
                     || next_trimmed.starts_with('#')
                     || is_bullet_line(next)
                     || (!next.starts_with(' ') && !next.starts_with('\t'))

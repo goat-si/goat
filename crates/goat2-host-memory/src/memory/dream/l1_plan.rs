@@ -455,29 +455,57 @@ pub(super) fn collect_archived_demoted_keys_from_disk(memory_root: &Path) -> BTr
     out
 }
 
+fn parse_demoted_marker_digest(trimmed: &str) -> Option<&str> {
+    let digest = trimmed
+        .strip_prefix("<!-- demoted:")?
+        .strip_suffix("-->")?
+        .trim();
+    if digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Some(digest)
+    } else {
+        None
+    }
+}
+
 pub(super) fn collect_demoted_keys_from_markdown(content: &str, out: &mut BTreeSet<String>) {
+    let items = parse_file_items(content);
     let mut in_history = false;
-    let mut saw_demoted_marker = false;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("## ") {
-            in_history = trimmed == "## History";
-            saw_demoted_marker = false;
-            continue;
-        }
-        if !in_history {
-            continue;
-        }
-        if trimmed.starts_with("<!-- demoted:") && trimmed.ends_with("-->") {
-            saw_demoted_marker = true;
-            continue;
-        }
-        if saw_demoted_marker && is_bullet_line(line) {
-            let key = canonical_dedup_key(strip_bullet_prefix(trimmed));
-            if !key.is_empty() {
-                out.insert(key);
+    let mut pending_digest: Option<String> = None;
+    for item in items {
+        match item {
+            FileItem::RawLine(line) => {
+                let trimmed = line.trim();
+                if trimmed.starts_with("## ") {
+                    in_history = trimmed == "## History";
+                    pending_digest = None;
+                    continue;
+                }
+                if !in_history || trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(digest) = parse_demoted_marker_digest(trimmed) {
+                    pending_digest = Some(digest.to_owned());
+                } else {
+                    pending_digest = None;
+                }
             }
-            saw_demoted_marker = false;
+            FileItem::Bullet(bullet) => {
+                if let Some(expected_digest) = pending_digest.take()
+                    && in_history
+                {
+                    let rendered = render_file_items(&[FileItem::Bullet(bullet.clone())]);
+                    if sha256_str_hex(&rendered) == expected_digest {
+                        let key = canonical_dedup_key(&bullet.clean_text);
+                        if !key.is_empty() {
+                            out.insert(key);
+                        }
+                    }
+                }
+            }
         }
     }
 }

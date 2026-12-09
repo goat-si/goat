@@ -114,19 +114,41 @@ pub fn validate_claim_level_diff_gate_with_archive(
             .filter(|l| !l.is_empty())
             .collect();
 
-        // Collect surviving non-History bullets in `new_content` with their pin status.
+        // Collect surviving non-History and History bullets in `new_content` with their pin status.
         let mut new_in_history = false;
         let mut new_live_bullets: Vec<(&ParsedBullet, bool)> = Vec::new();
+        let mut new_history_bullets: Vec<(&ParsedBullet, bool)> = Vec::new();
         for (idx, item) in new_items.iter().enumerate() {
             if let FileItem::RawLine(line) = item
                 && line.trim().starts_with("## ")
             {
                 new_in_history = line.trim() == "## History";
             }
-            if !new_in_history && let FileItem::Bullet(b) = item {
-                new_live_bullets.push((b, item_is_pinned(&new_items, idx)));
+            if let FileItem::Bullet(b) = item {
+                let pinned = item_is_pinned(&new_items, idx);
+                if new_in_history {
+                    new_history_bullets.push((b, pinned));
+                } else {
+                    new_live_bullets.push((b, pinned));
+                }
             }
         }
+
+        let bullets_match_raw = |a: &ParsedBullet, b: &ParsedBullet| -> bool {
+            let a_lines: Vec<&str> = a
+                .raw_lines
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let b_lines: Vec<&str> = b
+                .raw_lines
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect();
+            a_lines == b_lines
+        };
 
         let mut old_in_history = false;
         for (idx, item) in old_items.iter().enumerate() {
@@ -148,11 +170,18 @@ pub fn validate_claim_level_diff_gate_with_archive(
                     });
                 }
             } else if let FileItem::Bullet(old_b) = item {
+                let old_pinned = item_is_pinned(&old_items, idx);
                 let joined = old_b.raw_lines.join(" ");
-                let exact_survives = old_b
-                    .raw_lines
-                    .iter()
-                    .all(|l| l.trim().is_empty() || new_trimmed_lines.contains(l.trim()));
+                let pool = if old_in_history {
+                    &new_history_bullets
+                } else {
+                    &new_live_bullets
+                };
+                // Exact survival MUST check pin preservation on the surviving parsed bullet;
+                // stripping `<!-- mem:... pinned ... -->` while keeping raw bullet text must fail.
+                let exact_survives = pool.iter().any(|(new_b, new_pinned)| {
+                    (!old_pinned || *new_pinned) && bullets_match_raw(old_b, new_b)
+                });
                 if exact_survives {
                     continue;
                 }
@@ -176,7 +205,6 @@ pub fn validate_claim_level_diff_gate_with_archive(
                             .unwrap_or_else(|| old_b.clean_text.clone()),
                     });
                 }
-                let old_pinned = item_is_pinned(&old_items, idx);
                 let equiv_survives = new_live_bullets.iter().any(|(new_b, new_pinned)| {
                     (!old_pinned || *new_pinned)
                         && are_ordered_equivalent_claims(&old_b.clean_text, &new_b.clean_text)

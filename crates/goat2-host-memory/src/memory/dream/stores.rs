@@ -164,10 +164,15 @@ pub struct DreamCursor {
     /// Earliest RFC3339 timestamp when the next automatic backlog-drain or retry run may execute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_eligible_at: Option<String>,
-    /// Rolling fair-traversal watermark: next episodic scan starts strictly after this entry ID
-    /// (wrapping around at the tail) so perpetually failing entries never starve newer entries.
+    /// Legacy rolling fair-traversal watermark (entry ID only). Kept for cursor backwards
+    /// compatibility; superseded by `last_attempted_sort_key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_attempted_after_id: Option<String>,
+    /// Sortable rolling fair-traversal watermark (`<priority>|<observed_date>|<entry_id>`).
+    /// Persists the exact scan position independently of whether the last attempted entry was
+    /// consumed and removed from the unconsumed set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempted_sort_key: Option<String>,
 }
 
 impl Default for DreamCursor {
@@ -182,6 +187,7 @@ impl Default for DreamCursor {
             consecutive_stalled_runs: 0,
             next_eligible_at: None,
             last_attempted_after_id: None,
+            last_attempted_sort_key: None,
         }
     }
 }
@@ -235,6 +241,7 @@ impl DreamCursor {
         now: DateTime<Utc>,
         unique_consumed_count: usize,
         has_more_unconsumed: bool,
+        last_scanned_sort_key: Option<String>,
         last_scanned_entry_id: Option<String>,
     ) {
         let made_progress = unique_consumed_count > 0;
@@ -243,10 +250,13 @@ impl DreamCursor {
             self.consecutive_stalled_runs = 0;
             self.next_eligible_at = None;
             self.last_attempted_after_id = None;
+            self.last_attempted_sort_key = None;
             self.completed_sessions_since_dream = 0;
             return;
         }
-        // Advance rolling watermark so next run starts after the batch we just attempted.
+        // Advance rolling watermark so next run starts strictly after the batch we just attempted,
+        // even if the last entry in that batch succeeded and is no longer in the unconsumed set.
+        self.last_attempted_sort_key = last_scanned_sort_key;
         self.last_attempted_after_id = last_scanned_entry_id;
         if made_progress {
             self.backlog_remaining = true;
