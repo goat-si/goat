@@ -2,6 +2,8 @@
   "rail.account.aboutAria": "GOAT について（{build}）",
   "rail.account.accountLinked": "GOAT アカウント",
   "rail.account.actionAccount": "アカウント",
+  "rail.account.actionHelp": "ヘルプとドキュメント",
+  "rail.account.actionReportProblem": "問題を報告",
   "rail.account.actionSettings": "設定",
   "rail.account.actionShortcuts": "キーボードショートカット",
   "rail.account.editNames": "オーナー名とマシン名を編集",

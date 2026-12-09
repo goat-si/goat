@@ -2473,10 +2473,12 @@ mod tests {
         // fix (2026-12-06: a one-bubble reply is the final message, goat_send_to_user only for
         // an ack, a split reply or a mid-turn result, no filler after a sent result, inline
         // visuals named). Moved again 2026-12-07 (bot context rotation: multi-step repo, shell,
-        // log and comparison work always goes to a worker on the bot's own model).
+        // log and comparison work always goes to a worker on the bot's own model). Moved again
+        // 2026-12-09 (act-first execution discipline, MEMORY.md global instructions via
+        // memory.remember/memory.edit, and docs.search/docs.read user-guide lookup).
         assert_eq!(
             crate::bot::brief::rules_fingerprint(),
-            "bd458b434a1530385c1cf766693fe530369768afd8bf21c49cc147f1e8eb26cc",
+            "7aeab0e489a870fe23ebac273b67d2d52acde94b65cf8d062ec051cdf2ffbf16",
             "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
         );
         // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

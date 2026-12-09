@@ -2934,6 +2934,96 @@ impl WsHost for Host {
         Some(snapshot)
     }
 
+    async fn build_problem_report(
+        &self,
+        request: crate::diagnostics::ProblemReportRequest,
+    ) -> Option<crate::diagnostics::ProblemReportBundle> {
+        let mut literals = crate::diagnostics::PrivateLiterals::default();
+        literals
+            .paths
+            .push(self.options().data_dir.to_string_lossy().into_owned());
+        for key in ["HOME", "USERPROFILE"] {
+            if let Ok(val) = std::env::var(key) {
+                literals.paths.push(val);
+            }
+        }
+        for key in ["USER", "USERNAME", "HOSTNAME"] {
+            if let Ok(val) = std::env::var(key) {
+                literals.identifiers.push(val);
+            }
+        }
+        let diagnostics_val = if request.include_diagnostics {
+            let snap = crate::api::WsHost::diagnostics_snapshot(
+                self,
+                crate::diagnostics::HostDiagnosticsOptions {
+                    include_logs: true,
+                    log_limit: 80,
+                    min_log_level: None,
+                    log_category: None,
+                    rescan_strays: false,
+                    rescan_storage: false,
+                },
+            )
+            .await;
+            if let Some(ref s) = snap {
+                for fq in &s.forge_quota {
+                    if let Some(ref acct) = fq.account {
+                        literals.identifiers.push(acct.clone());
+                    }
+                }
+            }
+            snap.and_then(|s| serde_json::to_value(s).ok())
+        } else {
+            None
+        };
+        let (thread_outline, transcript_turns) = if let Some(ref raw_tid) = request.thread_id
+            && (request.include_thread_outline || request.include_redacted_transcript)
+        {
+            let tid = ThreadId::new(raw_tid.trim());
+            literals.identifiers.push(tid.as_str().to_owned());
+            if let Some(card) = self.store().card(&tid) {
+                if let Some(ref ws) = card.workspace {
+                    if !ws.root.is_empty() {
+                        literals.paths.push(ws.root.clone());
+                    }
+                    if let Some(ref wt) = ws.worktree_path {
+                        literals.paths.push(wt.clone());
+                    }
+                }
+                let last = self.store().last_seq(&tid).unwrap_or(0);
+                // Strictly ONE bounded tail page (never read_after(thread, 0)).
+                let lines = self
+                    .store()
+                    .read_page(&tid, last.saturating_add(1), 200)
+                    .map(|(l, _)| l)
+                    .unwrap_or_default();
+                let (outline, turns) =
+                    crate::diagnostics::extract_thread_report_data(card.kind.as_str(), &lines);
+                (
+                    request.include_thread_outline.then_some(outline),
+                    if request.include_redacted_transcript {
+                        turns
+                    } else {
+                        Vec::new()
+                    },
+                )
+            } else {
+                (None, Vec::new())
+            }
+        } else {
+            (None, Vec::new())
+        };
+        Some(crate::diagnostics::build_problem_report(
+            crate::diagnostics::ProblemReportInput {
+                request,
+                diagnostics: diagnostics_val,
+                thread_outline,
+                transcript_turns,
+                private_literals: literals,
+            },
+        ))
+    }
+
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
         Some(self.inner.files.assets().clone())
     }
