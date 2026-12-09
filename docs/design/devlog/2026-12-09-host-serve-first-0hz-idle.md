@@ -39,6 +39,13 @@ Baseline `origin/goat2` fb44541de7 (2026-12-09). Observed by reading code at tha
 - The pending-upload sweep keeps its t=0 run: its first sweep settles draft bindings of any age,
   which is only safe before this process has drafts.
 - The stall ticker runs while the host has admitted runs; a stall while idle delays no run.
+- Reads that depend on what recovery loads wait for it on the WebSocket: `client_settings_get`
+  (main bot), `query_usage` (usage ledger) and the bot section of a cards answer, after the card
+  frames, so `cards_caught_up` follows the bots (`WsHost::wait_operational`). Card frames, thread
+  pages and `/health` never wait.
+- Review round 1 (independent, read-only): no P0/P1. Fixed forward: the search catch-up now runs
+  before `Host::start` so no command searches a stale index; queued restart runs are ticked before
+  the barrier opens and the admission hold drops before commands are let on.
 - Control-plane start stays before the listener: disabled returns at once, enabled opens only its
   local Raft log (network sync was already in the background).
 
@@ -64,6 +71,13 @@ Gates: `cargo fmt --all --check`; `cargo clippy -p goat2-host -p goat2-host-core
 -p goat2-host-service -p goat2-host-cua --all-targets --locked -- -D warnings` (macOS; Linux for
 host-service and host-kit); `pnpm check:ratchets` (host-core-src-lines at its ceiling,
 goat2-host-src-lines one under); `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+
+Full suites (`cargo test --locked --no-fail-fast -p goat2-host-kit -p goat2-host-service -p
+goat2-host-cua -p goat2-host-core -p goat2-host`, a Mac build machine, open-file limit raised): 4357
+passed, 6 failed on the review-round-1 head. Two were real (`client_settings_ws`,
+`end_to_end`: settings and bots read before recovery) and are fixed by the WebSocket waits above;
+one needs Go on PATH (`seam_contracts`); three passed when rerun alone (`worktree_restore`
+restore-from-branch, host-core external mailbox stress, host-service SSH upgrade).
 
 ## Open Gaps
 - Other idle wakers remain and are out of this slice: the card flusher (500 ms), the bot attention
