@@ -259,6 +259,9 @@ export async function scrollAtPointViaCdp(
   return reply?.result?.value === true;
 }
 
+const SCROLL_PROBE_WORLD_NAME = "goat2-scroll-probe";
+const SCROLL_PROBE_TIMEOUT_MS = 200;
+
 /**
  * Scroll offsets of the nearest scrollable container under `(x, y)` (the one `scrollAtPointViaCdp` would scroll),
  * or `{ left: 0, top: 0 }` when only the window scrolls there. Lets a wheel scroll be judged by what actually moved,
@@ -270,6 +273,15 @@ export async function scrollOffsetsAtPointViaCdp(
 ): Promise<{ readonly left: number; readonly top: number } | null> {
   const x = Math.round(input.x);
   const y = Math.round(input.y);
+  // An isolated world shares the DOM but none of the page's JavaScript, so getters or methods the page redefined
+  // never run here; the evaluate timeout bounds a page that blocks its main thread.
+  const tree = (await sendCdp("Page.getFrameTree", {})) as { readonly frameTree?: { readonly frame?: { readonly id?: unknown } } } | null;
+  const frameId = tree?.frameTree?.frame?.id;
+  if (typeof frameId !== "string" || frameId.length === 0) return null;
+  const world = (await sendCdp("Page.createIsolatedWorld", { frameId, worldName: SCROLL_PROBE_WORLD_NAME })) as {
+    readonly executionContextId?: unknown;
+  } | null;
+  if (typeof world?.executionContextId !== "number") return null;
   const expression = `(() => {
     const scrollable = (el) => {
       if (!el || el === document.documentElement || el === document.body) return false;
@@ -281,9 +293,15 @@ export async function scrollOffsetsAtPointViaCdp(
     while (el && !scrollable(el)) el = el.parentElement;
     return el ? [Number(el.scrollLeft), Number(el.scrollTop)] : [0, 0];
   })()`;
-  const reply = (await sendCdp("Runtime.evaluate", { expression, returnByValue: true })) as {
-    readonly result?: { readonly value?: unknown };
-  } | null;
+  const reply = (await sendCdp("Runtime.evaluate", {
+    contextId: world.executionContextId,
+    expression,
+    returnByValue: true,
+    awaitPromise: false,
+    silent: true,
+    timeout: SCROLL_PROBE_TIMEOUT_MS,
+  })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
+  if (reply?.exceptionDetails) return null;
   const value = reply?.result?.value;
   if (!Array.isArray(value) || value.length !== 2) return null;
   const [left, top] = value as [unknown, unknown];

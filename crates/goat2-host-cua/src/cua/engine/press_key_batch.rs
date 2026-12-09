@@ -222,8 +222,9 @@ impl CuaAppEngine {
                     driver_versions_for_input(&driver_ver_hint),
                 )
                 .ok()?;
-                // A copy settles the cell's clipboard ownership one call at a time; run it alone.
-                if prepared.admission.copies_clipboard || prepared.admission.pastes_cell_clipboard {
+                // A copy settles the cell's clipboard ownership one call at a time; run it alone. (A paste
+                // is refused here: this scratch check has no cell clipboard, so it also falls back.)
+                if prepared.admission.copies_clipboard {
                     return None;
                 }
             }

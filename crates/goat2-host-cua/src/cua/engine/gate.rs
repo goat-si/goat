@@ -465,10 +465,32 @@ impl CuaAppEngine {
                 .await;
             match outcome {
                 SessionRecoveryOutcome::RevivedOnExistingTransport => {
-                    if !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded))
-                        .possible_commit
-                        && let Some(live_driver) = inner.driver.as_ref()
-                    {
+                    let retry =
+                        !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded))
+                            .possible_commit;
+                    // The retry is a new dispatch: the clipboard may have changed during recovery.
+                    if retry {
+                        match clipboard_intent {
+                            Some(
+                                crate::cua::desktop::clipboard_owner::ClipboardIntent::Paste {
+                                    owned,
+                                },
+                            ) if !crate::cua::desktop::clipboard_owner::paste_still_owned(
+                                owned,
+                                self.pasteboard.change_count(),
+                            ) =>
+                            {
+                                return Err(app_error(
+                                    &crate::cua::desktop::guards::clipboard_paste_refusal(),
+                                ));
+                            }
+                            Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Copy) => {
+                                inner.clipboard_copy_before = Some(self.pasteboard.change_count());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if retry && let Some(live_driver) = inner.driver.as_ref() {
                         let retry_deadline = self.capped_input_rpc_deadline(
                             tokio::time::Instant::now(),
                             ctx.deadline,

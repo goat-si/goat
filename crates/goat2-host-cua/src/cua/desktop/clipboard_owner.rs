@@ -37,26 +37,37 @@ fn system_change_count() -> Option<i64> {
         fn objc_getClass(name: *const libc::c_char) -> *mut libc::c_void;
         fn sel_registerName(name: *const libc::c_char) -> *mut libc::c_void;
         fn objc_msgSend();
+        fn objc_autoreleasePoolPush() -> *mut libc::c_void;
+        fn objc_autoreleasePoolPop(pool: *mut libc::c_void);
     }
-    // SAFETY: the selectors and signatures match `+[NSPasteboard generalPasteboard]` (returns a
+    // SAFETY: the selectors and signatures match +[NSPasteboard generalPasteboard] (returns a
     // process-lifetime shared object, not an owned or autoreleased new one) and
-    // `-[NSPasteboard changeCount]` (returns NSInteger). Null class or object answers None.
+    // -[NSPasteboard changeCount] (returns NSInteger). Null class or object answers None. The
+    // calls run on worker threads without a pool of their own, so they get one, popped on every
+    // path because the reads in between never return early out of this block.
     unsafe {
+        let pool = objc_autoreleasePoolPush();
         let class = objc_getClass(c"NSPasteboard".as_ptr());
-        if class.is_null() {
-            return None;
-        }
-        let general = sel_registerName(c"generalPasteboard".as_ptr());
-        let change_count = sel_registerName(c"changeCount".as_ptr());
-        let get: unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> *mut libc::c_void =
-            std::mem::transmute(objc_msgSend as *const ());
-        let count: unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> isize =
-            std::mem::transmute(objc_msgSend as *const ());
-        let pasteboard = get(class, general);
-        if pasteboard.is_null() {
-            return None;
-        }
-        Some(count(pasteboard, change_count) as i64)
+        let count = if class.is_null() {
+            None
+        } else {
+            let general = sel_registerName(c"generalPasteboard".as_ptr());
+            let change_count = sel_registerName(c"changeCount".as_ptr());
+            let get: unsafe extern "C" fn(
+                *mut libc::c_void,
+                *mut libc::c_void,
+            ) -> *mut libc::c_void = std::mem::transmute(objc_msgSend as *const ());
+            let read: unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> isize =
+                std::mem::transmute(objc_msgSend as *const ());
+            let pasteboard = get(class, general);
+            if pasteboard.is_null() {
+                None
+            } else {
+                Some(read(pasteboard, change_count) as i64)
+            }
+        };
+        objc_autoreleasePoolPop(pool);
+        count
     }
 }
 

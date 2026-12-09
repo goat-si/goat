@@ -450,22 +450,33 @@ pub fn is_copy_menu_item(element: Option<&GuardElement>) -> bool {
     })
 }
 
-/// A copy or cut the cell sends: `cmd`/`ctrl` + `c`/`x`, `ctrl+insert`, `shift+delete`, the
-/// Copy or Cut menu item, or an `invoke_menu` path ending in Copy or Cut. Its clipboard write is
-/// what makes the cell the clipboard's owner (see `clipboard_owner`).
+/// A copy or cut the cell sends: exactly cmd+c/x, ctrl+c/x, ctrl+shift+c/x, ctrl+insert or
+/// shift+delete, a click (or Enter/Space) on the Copy or Cut menu item, or an invoke_menu path
+/// ending in Copy or Cut. Its clipboard write is what makes the cell the clipboard's owner (see
+/// clipboard_owner), so other chords never count.
 pub fn is_copy_action(
     method: &str,
     args: &Map<String, Value>,
     element: Option<&GuardElement>,
 ) -> bool {
-    if matches!(method, "click" | "press_key") && is_copy_menu_item(element) {
+    if method == "click" && is_copy_menu_item(element) {
         return true;
     }
     if method == "press_key" || method == "hotkey" {
         let (key, modifiers) = resolve_key_press(args);
-        if ((key == "c" || key == "x") && (modifiers.contains("cmd") || modifiers.contains("ctrl")))
-            || (key == "insert" && modifiers.contains("ctrl"))
-            || ((key == "delete" || key == "forward_delete") && modifiers.contains("shift"))
+        let exactly = |set: &[&str]| {
+            modifiers.len() == set.len() && set.iter().all(|m| modifiers.contains(*m))
+        };
+        if is_copy_menu_item(element)
+            && exactly(&[])
+            && matches!(key.as_str(), "enter" | "return" | "space")
+        {
+            return true;
+        }
+        if ((key == "c" || key == "x")
+            && (exactly(&["cmd"]) || exactly(&["ctrl"]) || exactly(&["ctrl", "shift"])))
+            || (key == "insert" && exactly(&["ctrl"]))
+            || ((key == "delete" || key == "forward_delete") && exactly(&["shift"]))
         {
             return true;
         }
@@ -1597,6 +1608,9 @@ mod policy_tests {
             ("press_key", args(json!({"key": "c"}))),
             ("press_key", args(json!({"key": "cmd+v"}))),
             ("press_key", args(json!({"key": "cmd+a"}))),
+            ("press_key", args(json!({"key": "cmd+option+c"}))),
+            ("press_key", args(json!({"key": "cmd+shift+x"}))),
+            ("press_key", args(json!({"key": "ctrl+alt+c"}))),
             ("invoke_menu", args(json!({"path": ["Edit", "Copy Style"]}))),
             ("type_text", args(json!({"text": "cmd+c"}))),
         ] {
@@ -1606,6 +1620,17 @@ mod policy_tests {
             "click",
             &args(json!({})),
             Some(&element("AXButton", "Copy"))
+        ));
+        let copy_item = element("AXMenuItem", "Copy");
+        assert!(is_copy_action(
+            "press_key",
+            &args(json!({"key": "enter"})),
+            Some(&copy_item)
+        ));
+        assert!(!is_copy_action(
+            "press_key",
+            &args(json!({"key": "escape"})),
+            Some(&copy_item)
         ));
     }
 }

@@ -37,9 +37,12 @@ test("scroll waits for an animated wheel to finish and never stacks the scrollBy
   let wheelAt: number | null = null;
   let wheelDelta = 0;
   let wheelMovesContainer = false;
+  let wheelInert = false;
+  let innerMode: "normal" | "hang" | "flaky" = "normal";
+  let flakyReads = 0;
   let fallbackY = 0;
   const animated = () => {
-    if (wheelAt === null) return 0;
+    if (wheelAt === null || wheelInert) return 0;
     const elapsed = Date.now() - wheelAt;
     if (elapsed < 60) return 0;
     return Math.round(wheelDelta * Math.min(1, (elapsed - 60) / 240));
@@ -71,7 +74,11 @@ test("scroll waits for an animated wheel to finish and never stacks the scrollBy
         fallbackY += input.deltaY;
         return "ok";
       },
-      scrollOffsetsAt: async () => ({ left: 0, top: containerTop() }),
+      scrollOffsetsAt: async () => {
+        if (innerMode === "hang") return await new Promise<never>(() => undefined);
+        if (innerMode === "flaky" && (flakyReads++ % 2 === 0)) return "unavailable";
+        return { left: 0, top: containerTop() };
+      },
       cdp: async () => ({
         devtoolsOpen: () => false,
         onEvent: () => () => undefined,
@@ -117,6 +124,25 @@ test("scroll waits for an animated wheel to finish and never stacks the scrollBy
   assert.deepEqual(fallbackScrolls, [], "a wheel that scrolled an inner container must not also scroll by fallback");
   assert.equal(containerTop(), 1200);
   assert.equal(windowY(), 0);
+
+  // A page whose offsets read never answers cannot hold the op past its bound; the inert wheel falls back once.
+  wheelAt = null;
+  wheelMovesContainer = false;
+  wheelInert = true;
+  innerMode = "hang";
+  fallbackScrolls.length = 0;
+  const hungStarted = Date.now();
+  const hungRead = await scroll(63);
+  assert.equal(hungRead.kind, "ok");
+  assert.ok(Date.now() - hungStarted < 3_000, "a hanging offsets read is bounded");
+  assert.equal(fallbackScrolls.length, 1, "nothing moved, so the fallback runs once");
+
+  // Reads that fail every other time never count as movement: the inert wheel still falls back once.
+  innerMode = "flaky";
+  fallbackScrolls.length = 0;
+  const flaky = await scroll(64);
+  assert.equal(flaky.kind, "ok");
+  assert.equal(fallbackScrolls.length, 1, "a failed read is not movement");
 
   ports.destroy();
 });

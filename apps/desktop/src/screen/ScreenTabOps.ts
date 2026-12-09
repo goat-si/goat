@@ -10,7 +10,7 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
-import { SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
+import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
   serveFetchOp,
   serveFillCardOp,
@@ -634,7 +634,7 @@ export async function serveExtendedTabOp(input: {
         const wheelBudget = Math.min(SCROLL_WHEEL_TIMEOUT_MS, Math.max(50, deadline - now()));
         const scrollFallbackPort = port as AutomationPort & ScrollFallbackPort;
         const readOffsets = scrollOffsetsReader(lease, scrollFallbackPort, tabRef, point);
-        const offsetsBefore = deltaX !== 0 || deltaY !== 0 ? await readOffsets() : "";
+        const offsetsBefore = deltaX !== 0 || deltaY !== 0 ? await readOffsets(SCROLL_OFFSETS_READ_MS) : { window: null, inner: null };
         const raced = await raceWithTimeout(
           sendEffectStep(
             lease,

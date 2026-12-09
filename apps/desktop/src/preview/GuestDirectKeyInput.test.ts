@@ -150,20 +150,41 @@ describe("scrollAtPointViaCdp (BD-215)", () => {
 });
 
 describe("scrollOffsetsAtPointViaCdp", () => {
-  it("reads the container offsets at the rounded point and keeps only two finite numbers", async () => {
-    let seenExpr = "";
-    const offsets = await scrollOffsetsAtPointViaCdp(
-      async (method, params) => {
-        assert.equal(method, "Runtime.evaluate");
-        seenExpr = String(params["expression"]);
-        return { result: { value: [0, 1200] } };
-      },
-      { x: 500.6, y: 400.2 },
-    );
-    assert.deepEqual(offsets, { left: 0, top: 1200 });
-    assert.ok(seenExpr.includes("elementFromPoint(501, 400)"));
+  const isolated = (value: unknown, seen: Array<{ method: string; params: Record<string, unknown> }> = []) =>
+    async (method: string, params: Record<string, unknown>) => {
+      seen.push({ method, params });
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 9 };
+      if (method === "Runtime.evaluate" && params["contextId"] === 9) return { result: { value } };
+      throw new Error(`unexpected ${method}`);
+    };
+
+  it("reads the container offsets in an isolated world, bounded, and keeps only two finite numbers", async () => {
+    const seen: Array<{ method: string; params: Record<string, unknown> }> = [];
+    assert.deepEqual(await scrollOffsetsAtPointViaCdp(isolated([0, 1200], seen), { x: 500.6, y: 400.2 }), { left: 0, top: 1200 });
+    const evaluate = seen.find((c) => c.method === "Runtime.evaluate");
+    assert.equal(evaluate?.params["contextId"], 9, "never the page's own world");
+    assert.equal(typeof evaluate?.params["timeout"], "number");
+    assert.equal(evaluate?.params["awaitPromise"], false);
+    assert.ok(String(evaluate?.params["expression"]).includes("elementFromPoint(501, 400)"));
     for (const value of [["x", 1], [1], [Number.NaN, 0], "1,2", null, { left: 1, top: 2 }]) {
-      assert.equal(await scrollOffsetsAtPointViaCdp(async () => ({ result: { value } }), { x: 1, y: 1 }), null);
+      assert.equal(await scrollOffsetsAtPointViaCdp(isolated(value), { x: 1, y: 1 }), null);
     }
+  });
+
+  it("answers null without evaluating when the frame or the isolated world is missing, or the read throws", async () => {
+    const calls: string[] = [];
+    const noWorld = async (method: string) => {
+      calls.push(method);
+      return method === "Page.getFrameTree" ? { frameTree: { frame: { id: "main" } } } : {};
+    };
+    assert.equal(await scrollOffsetsAtPointViaCdp(noWorld, { x: 1, y: 1 }), null);
+    assert.equal(calls.includes("Runtime.evaluate"), false);
+    const thrown = async (method: string) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 9 };
+      return { exceptionDetails: { text: "Execution was terminated" } };
+    };
+    assert.equal(await scrollOffsetsAtPointViaCdp(thrown, { x: 1, y: 1 }), null);
   });
 });

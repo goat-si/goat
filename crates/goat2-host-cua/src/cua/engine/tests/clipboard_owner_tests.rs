@@ -36,15 +36,25 @@ fn pastes_sent(log: &std::path::Path) -> usize {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
-    use std::sync::atomic::Ordering;
+struct ClipboardRig {
+    _dir: tempfile::TempDir,
+    engine: CuaAppEngine,
+    board: Arc<FakeBoard>,
+    log: std::path::PathBuf,
+    /// While this file exists, the next paste answers "session ended" once (the driver revives).
+    dead_once: std::path::PathBuf,
+}
+
+/// A bound, observed TextEdit-like window behind a fake driver whose copy moves the fake counter.
+#[cfg(unix)]
+async fn clipboard_rig() -> ClipboardRig {
     let dir = tempfile::Builder::new()
         .prefix("cua-clipboard-owner-")
         .tempdir_in("/tmp")
         .unwrap();
     let log = dir.path().join("calls.jsonl");
     let app_writes = dir.path().join("app-clipboard-writes");
+    let dead_once = dir.path().join("paste-session-dead-once");
     let extra = format!(
         r#"
         if name == "get_window_state":
@@ -71,9 +81,14 @@ async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
                     current = 0
                 with open(count_path, "w") as f:
                     f.write(str(current + 1))
-            if last == "paste" or (name != "invoke_menu" and ('"v"' in text or "+v\"" in text)):
-                log_event({{"clipboard_paste_received": name}})
-            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed"}})}})
+            is_paste = last == "paste" or (name != "invoke_menu" and ('"v"' in text or "+v\"" in text))
+            if is_paste and os.path.exists({dead_once:?}):
+                os.remove({dead_once:?})
+                send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"effect":"refused","refusal":{{"code":"session_ended"}}}},"session ended")}})
+            else:
+                if is_paste:
+                    log_event({{"clipboard_paste_received": name}})
+                send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed"}})}})
             handled = True
 "#
     );
@@ -104,22 +119,50 @@ async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
     )
     .await
     .expect("bind");
-    let cell = || startup_ctx_from(bound_ctx());
     engine
-        .call(cell(), AppMethod::GetWindowState, json!({}))
+        .call(clipboard_cell(), AppMethod::GetWindowState, json!({}))
         .await
         .expect("observe");
+    ClipboardRig {
+        _dir: dir,
+        engine,
+        board,
+        log,
+        dead_once,
+    }
+}
+
+#[cfg(unix)]
+fn clipboard_cell() -> AppCallCtx {
+    startup_ctx_from(bound_ctx())
+}
+
+#[cfg(unix)]
+fn assert_paste_blocked(result: Result<AppReply, AppError>, why: &str) {
+    let err = result.expect_err(why);
+    assert_eq!(err.code(), "permission_denied", "{why}");
+    assert_eq!(
+        err.detail().map(|d| d.as_str()),
+        Some("clipboard_paste_blocked"),
+        "{why}"
+    );
+    assert!(err.nothing_sent(), "{why}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
+    use std::sync::atomic::Ordering;
+    let ClipboardRig {
+        _dir,
+        engine,
+        board,
+        log,
+        ..
+    } = clipboard_rig().await;
+    let cell = clipboard_cell;
     let press = |key: &str| json!({ "key": key });
-    let assert_blocked = |result: Result<AppReply, AppError>, why: &str| {
-        let err = result.expect_err(why);
-        assert_eq!(err.code(), "permission_denied", "{why}");
-        assert_eq!(
-            err.detail().map(|d| d.as_str()),
-            Some("clipboard_paste_blocked"),
-            "{why}"
-        );
-        assert!(err.nothing_sent(), "{why}");
-    };
+    let assert_blocked = assert_paste_blocked;
 
     // 1. Nothing copied in this cell: the person's clipboard stays out of reach.
     assert_blocked(
@@ -217,4 +260,39 @@ async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
         "first cell after the other cell copied",
     );
     assert_eq!(pastes_sent(&log), 3);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_paste_retried_after_session_recovery_checks_the_clipboard_again() {
+    use std::sync::atomic::Ordering;
+    let rig = clipboard_rig().await;
+    let press = |key: &str| json!({ "key": key });
+    rig.engine
+        .call(clipboard_cell(), AppMethod::PressKey, press("cmd+c"))
+        .await
+        .expect("copy");
+
+    // The driver's session ends on the paste and is revived; the retried paste goes through when
+    // nothing touched the clipboard meanwhile (this proves the retry path runs).
+    std::fs::write(&rig.dead_once, "1").unwrap();
+    rig.engine
+        .call(clipboard_cell(), AppMethod::PressKey, press("cmd+v"))
+        .await
+        .expect("retried paste of the cell's own copy");
+    assert!(!rig.dead_once.exists(), "the first paste attempt hit the ended session");
+    assert_eq!(pastes_sent(&rig.log), 1);
+
+    // An outside write during recovery (reads: admission, dispatch, then the retry check).
+    std::fs::write(&rig.dead_once, "1").unwrap();
+    rig.board.write_on_read.store(3, Ordering::SeqCst);
+    assert_paste_blocked(
+        rig.engine
+            .call(clipboard_cell(), AppMethod::PressKey, press("cmd+v"))
+            .await,
+        "outside write while the session was revived",
+    );
+    assert!(!rig.dead_once.exists(), "the first paste attempt hit the ended session");
+    assert_eq!(rig.board.write_on_read.load(Ordering::SeqCst), 0);
+    assert_eq!(pastes_sent(&rig.log), 1);
 }
