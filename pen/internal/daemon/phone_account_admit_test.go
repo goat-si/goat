@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -199,28 +201,52 @@ func TestPhoneAccountAdmitSecurityAndLifecycle(t *testing.T) {
 		t.Fatal("denied phone was allowed to re-request admission within 24h cooldown")
 	}
 
-	// 7. E2EE Account Room Key (T4/T5): minted when signed in, stable across calls, zeroed & deleted on logout.
+	// 7. E2EE Account Room Key (T4/T5): minted when signed in, stable across calls, rotated on a phone
+	// revocation (refused to that pairing, served again after a later re-pairing), zeroed and deleted on logout.
+	pairedAt := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+	keyReq := Request{Op: "account.room.key", CallerNoisePub: phoneID.NoisePub(), CallerPairedAt: pairedAt}
 	var rk1, rk2 AccountRoomKeyResult
-	if err := Call(a.st, Request{Op: "account.room.key"}, &rk1); err != nil {
+	if err := Call(a.st, keyReq, &rk1); err != nil {
 		t.Fatalf("account.room.key 1: %v", err)
 	}
-	if err := Call(a.st, Request{Op: "account.room.key"}, &rk2); err != nil {
+	if err := Call(a.st, keyReq, &rk2); err != nil {
 		t.Fatalf("account.room.key 2: %v", err)
 	}
-	if rk1.AccountID != acct.AccountID || rk1.RoomKey == "" || rk1.RoomKey != rk2.RoomKey {
-		t.Fatalf("unexpected roomKey results: rk1=%+v rk2=%+v", rk1, rk2)
+	if rk1.AccountID != acct.AccountID || rk1.Epoch != 1 || rk1.RoomKey == "" || rk1.RoomKey != rk2.RoomKey {
+		t.Fatalf("unexpected roomKey results: epoch1=%d epoch2=%d same=%v", rk1.Epoch, rk2.Epoch, rk1.RoomKey == rk2.RoomKey)
 	}
 	if dec, err := ident.B64.DecodeString(rk1.RoomKey); err != nil || len(dec) != 32 {
 		t.Fatalf("roomKey decoded len=%d err=%v, want 32", len(dec), err)
 	}
+	if err := Call(a.st, Request{Op: "account.room.key"}, &rk2); err == nil {
+		t.Fatal("account.room.key without the caller phone key succeeded")
+	}
+	var rot AccountRoomRotateResult
+	if err := Call(a.st, Request{Op: "account.room.rotate", RevokeNoisePubs: []string{phoneID.NoisePub()}}, &rot); err != nil || !rot.Rotated || rot.Epoch != 2 {
+		t.Fatalf("account.room.rotate = %+v err=%v, want rotated epoch 2", rot, err)
+	}
+	if err := Call(a.st, keyReq, &rk2); err == nil || !strings.Contains(err.Error(), ErrPhoneRevoked.Error()) {
+		t.Fatalf("revoked pairing got the room key: err=%v", err)
+	}
+	repaired := Request{Op: "account.room.key", CallerNoisePub: phoneID.NoisePub(), CallerPairedAt: time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)}
+	var rk3 AccountRoomKeyResult
+	if err := Call(a.st, repaired, &rk3); err != nil || rk3.Epoch != 2 || rk3.RoomKey == rk1.RoomKey {
+		t.Fatalf("re-paired phone: epoch=%d sameAsOld=%v err=%v, want the epoch 2 key", rk3.Epoch, rk3.RoomKey == rk1.RoomKey, err)
+	}
 
-	// Logout clears roomKey file and refuses subsequent account.room.key calls.
+	// Logout clears the room key file and refuses subsequent account.room.key calls; rotate has nothing to do.
 	if _, err := a.d.AccountLogoutContext(ctx); err != nil {
 		t.Fatalf("desktop A logout: %v", err)
 	}
 	var rkAfter AccountRoomKeyResult
-	if err := Call(a.st, Request{Op: "account.room.key"}, &rkAfter); err == nil {
-		t.Fatalf("account.room.key succeeded after logout: %+v", rkAfter)
+	if err := Call(a.st, repaired, &rkAfter); err == nil {
+		t.Fatalf("account.room.key succeeded after logout: epoch=%d", rkAfter.Epoch)
+	}
+	if _, err := os.Stat(a.st.Path(accountRoomStateFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s survived logout: %v", accountRoomStateFile, err)
+	}
+	if err := Call(a.st, Request{Op: "account.room.rotate", RevokeNoisePubs: []string{phoneID.NoisePub()}}, &rot); err != nil || rot.Rotated {
+		t.Fatalf("signed-out account.room.rotate = %+v err=%v, want rotated=false", rot, err)
 	}
 }
 
@@ -283,7 +309,7 @@ func TestMobileSignedDeviceLoginAndReplaceMeshRoomKeyFencing(t *testing.T) {
 
 	// 2. Mint roomKey, queue phone admit, then simulate replaceMesh -> MUST zero RoomKey & clear pending admits (P1 #4 & #5).
 	var rkBefore AccountRoomKeyResult
-	if err := Call(a.st, Request{Op: "account.room.key"}, &rkBefore); err != nil {
+	if err := Call(a.st, Request{Op: "account.room.key", CallerNoisePub: phoneID.NoisePub(), CallerPairedAt: time.Now().UTC().Format(time.RFC3339Nano)}, &rkBefore); err != nil {
 		t.Fatalf("account.room.key before replaceMesh: %v", err)
 	}
 	desktopNode, err := mobile.NewNode(a.d.NodeID(), ident.B64.EncodeToString(a.d.id.NoisePub), rs.URL)
@@ -304,14 +330,14 @@ func TestMobileSignedDeviceLoginAndReplaceMeshRoomKeyFencing(t *testing.T) {
 	if err := a.d.replaceMesh(newMesh, nil, "desktop-signed-new"); err != nil {
 		t.Fatalf("replaceMesh: %v", err)
 	}
-	a.d.mu.Lock()
-	var roomKeyAfterReplace []byte
-	if a.d.localAcct != nil {
-		roomKeyAfterReplace = a.d.localAcct.RoomKey
+	a.d.roomKeys.mu.Lock()
+	roomKeyAfterReplace := a.d.roomKeys.cur
+	a.d.roomKeys.mu.Unlock()
+	if roomKeyAfterReplace != nil {
+		t.Fatalf("replaceMesh left the room key in memory (epoch %d)", roomKeyAfterReplace.Epoch)
 	}
-	a.d.mu.Unlock()
-	if len(roomKeyAfterReplace) != 0 {
-		t.Fatalf("replaceMesh left in-memory RoomKey populated (%d bytes)", len(roomKeyAfterReplace))
+	if _, err := os.Stat(a.st.Path(accountRoomStateFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replaceMesh left %s on disk: %v", accountRoomStateFile, err)
 	}
 	var ans PhoneAccountAdmitAnswer
 	if err := Call(a.st, Request{Op: "phone.account.answer", ID: admitRes.RequestID, Accept: true}, &ans); err != nil {

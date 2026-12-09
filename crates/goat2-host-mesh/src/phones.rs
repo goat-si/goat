@@ -361,6 +361,12 @@ pub struct Phones {
     /// phone the list does not name that it is no longer listed (GOAT 1 #3472/#3473). An unreadable or moved-aside
     /// phones.json is not (the phones it named were never removed), until this host saves a list itself.
     own_list: std::sync::atomic::AtomicBool,
+    /// Guards mesh/phones.room-revocations.json (phones_room_revocations.rs).
+    room_revocations: Mutex<()>,
+    /// One journal replay to Pen at a time.
+    room_flush: tokio::sync::Mutex<()>,
+    /// A background replay task is running.
+    room_rotating: std::sync::atomic::AtomicBool,
 }
 
 /// RAII guard for one open phone WebSocket stream: marks the phone connected and updates
@@ -533,6 +539,9 @@ impl Phones {
             rejoin: tokio::sync::Notify::new(),
             qr_direct: std::sync::atomic::AtomicBool::new(qr_direct_from_env()),
             own_list: std::sync::atomic::AtomicBool::new(false),
+            room_revocations: Mutex::new(()),
+            room_flush: tokio::sync::Mutex::new(()),
+            room_rotating: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -708,6 +717,8 @@ impl Phones {
         if !self.send().await {
             self.resend_later();
         }
+        // Pen is up: replay removals whose account room key rotation it has not taken yet.
+        self.flush_room_revocations_later();
     }
 
     /// The registration ended (its run returned or was aborted): its invite and waiting pairings end with it.
@@ -808,12 +819,37 @@ impl Phones {
     /// (and the list is sent again until it does), then a save failure.
     pub async fn remove(self: &Arc<Self>, ids: &[String]) -> Result<(), RemoveError> {
         let _change = self.change.lock().await;
+        let revoked: Vec<String> = {
+            let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+            list.iter()
+                .filter(|p| ids.contains(&p.id))
+                .map(|p| p.noise_pub.clone())
+                .collect()
+        };
+        // Journal first (phones_room_revocations.rs): a crash after the list changed never loses the
+        // mesh-wide account room key rotation. A journal that cannot be written does not hold the
+        // removal back; the rotation is then tried once directly.
+        let journaled = revoked.is_empty()
+            || {
+                let res = self.journal_room_revocations(&revoked);
+                if let Err(e) = &res {
+                    tracing::warn!(%e, "removed phones could not be journaled for the account room key rotation");
+                }
+                res.is_ok()
+            };
         let removed = {
             let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
             let before = list.len();
             list.retain(|p| !ids.contains(&p.id));
             before != list.len()
         };
+        if removed {
+            if journaled {
+                self.flush_room_revocations_later();
+            } else {
+                self.rotate_room_key_once(revoked);
+            }
+        }
         if !removed {
             // nothing left to drop here; still say so while the node has not taken the last list
             return if self.resending.load(std::sync::atomic::Ordering::SeqCst) {
@@ -833,6 +869,15 @@ impl Phones {
             return Err(RemoveError::NotRevokedAtNode);
         }
         saved.map_err(|()| RemoveError::NotSaved)
+    }
+
+    /// When a listed phone was paired here (RFC 3339): Pen refuses it the account room key only for
+    /// a mesh-wide revocation at or after this time, so a removed phone that was paired again is served.
+    pub fn paired_at(&self, id: &str, noise_pub: &str) -> Option<String> {
+        let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+        list.iter()
+            .find(|p| p.id == id && p.noise_pub == noise_pub)
+            .map(|p| p.paired_at.clone())
     }
 
     /// Whether this host lists the phone now with a trust level it knows (slice 4 checks every phone
@@ -1538,6 +1583,9 @@ fn valid_stored(p: &StoredPhone) -> bool {
             .iter()
             .all(|scope| valid_scope(scope) && seen_scopes.insert(scope.as_str()))
 }
+
+#[path = "phones_room_revocations.rs"]
+mod room_revocations;
 
 #[cfg(test)]
 #[path = "phones_tests.rs"]

@@ -277,6 +277,9 @@ type Daemon struct {
 	invites *mesh.Invites
 	pending *pendingBook
 	forgets *forgetBook
+	// roomKeys is the mesh-replicated account room key with its phone and member revocations
+	// (account_room_key.go).
+	roomKeys *roomKeyBook
 
 	// accept receives the sessions of every uplink; slots holds one uplink per relay.
 	accept chan relay.Conn
@@ -521,6 +524,7 @@ func New(opt Options) (*Daemon, error) {
 	}
 	d := &Daemon{
 		opt: opt, st: st, id: id, nodeID: id.NodeID(), cfg: cfg, store: store, invites: invites, pending: pending, forgets: forgets,
+		roomKeys: loadRoomKeyBook(st, id.NodeID(), opt.Logf),
 		sessions: map[uint64]*live{}, watchers: map[chan []byte]struct{}{}, snapWatchers: map[chan []byte]struct{}{}, snapGen: 1,
 		seen:     map[string]seenInfo{},
 		versions: versions, inviteWait: map[string]chan joinOutcome{}, stopCh: make(chan struct{}), reach: make(chan struct{}, 1),
@@ -1175,6 +1179,9 @@ func (d *Daemon) viewChanged() {
 		if _, err := d.AccountLogout(); err != nil {
 			d.opt.Logf("clear unbound account: %v", err)
 		}
+	}
+	if old != nil && len(v.Revoked) > len(old.Revoked) {
+		d.spawn(d.roomKeyMemberRevoked) // a revoked member never keeps the account room key (account_room_key.go)
 	}
 	d.forgetRevoked(old, v)
 	d.writeKnownHosts()

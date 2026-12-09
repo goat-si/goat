@@ -61,7 +61,7 @@ func (d *Daemon) admit(kind byte, remote []byte, p session.Payload) ([]byte, err
 			if p.Port < 1 || p.Port > 65535 {
 				return nil, errNotAdmitted
 			}
-		case "mesh":
+		case "mesh", accountRoomKeyStream:
 		case "service":
 			if !ValidServiceName(p.Name) {
 				return nil, errNotAdmitted
@@ -204,7 +204,7 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		return
 	}
 	switch sec.Payload.Stream {
-	case "tcp", "mesh", "service":
+	case "tcp", "mesh", "service", accountRoomKeyStream:
 		// The peer may have been revoked between message 1 and its confirmation.
 		l := &live{remote: ident.B64.EncodeToString(sec.RemoteStatic), sec: sec}
 		k, ok := d.register(l)
@@ -220,6 +220,8 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 			d.serveTCP(ctx, sec, relayOf(c))
 		case "service":
 			d.serveService(ctx, sec, relayOf(c))
+		case accountRoomKeyStream:
+			d.serveAccountRoomKey(ctx, sec)
 		default:
 			d.serveMesh(ctx, sec, l)
 		}

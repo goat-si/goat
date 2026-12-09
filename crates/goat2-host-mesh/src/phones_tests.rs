@@ -1704,3 +1704,60 @@ fn write_atomic_waits_out_a_reader_without_delete_sharing() {
     written.unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"two");
 }
+
+/// Removed phones are journaled for the mesh-wide account room key rotation before the list changes, the
+/// journal survives a restart and a Pen that is not there, and it is dropped only after Pen took the keys.
+#[tokio::test]
+async fn removed_phones_are_journaled_until_pen_rotates_the_account_room_key() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A), phone(B, KEY_B)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert_eq!(
+        phones.paired_at(A, KEY_A).as_deref(),
+        Some("2026-11-30T09:00:00Z")
+    );
+    assert_eq!(phones.paired_at(A, KEY_B), None);
+    phones.remove(&[A.into()]).await.unwrap();
+    assert_eq!(phones.pending_room_revocations(), [KEY_A]);
+    // a restart (no Pen running here) keeps it
+    let restarted = Arc::new(Phones::load(dir.path()));
+    assert_eq!(restarted.pending_room_revocations(), [KEY_A]);
+    // Pen refusing keeps it
+    assert!(
+        !restarted
+            .flush_room_revocations_with(|_| async { false })
+            .await
+    );
+    assert_eq!(restarted.pending_room_revocations(), [KEY_A]);
+    // Pen taking it drops it
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let took = {
+        let seen = seen.clone();
+        restarted
+            .flush_room_revocations_with(move |pubs| {
+                seen.lock().unwrap().extend(pubs);
+                async { true }
+            })
+            .await
+    };
+    assert!(took);
+    assert_eq!(*seen.lock().unwrap(), [KEY_A]);
+    assert!(restarted.pending_room_revocations().is_empty());
+    assert!(
+        !dir.path()
+            .join("mesh")
+            .join(room_revocations::ROOM_REVOCATIONS_FILE)
+            .exists()
+    );
+
+    // an unreadable journal is moved aside and never blocks a later removal
+    std::fs::write(
+        dir.path()
+            .join("mesh")
+            .join(room_revocations::ROOM_REVOCATIONS_FILE),
+        b"{oops",
+    )
+    .unwrap();
+    restarted.remove(&[B.into()]).await.unwrap();
+    assert_eq!(restarted.pending_room_revocations(), [KEY_B]);
+}

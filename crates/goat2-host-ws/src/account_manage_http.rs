@@ -38,6 +38,10 @@ pub const DELETE_ACCOUNT_CONFIRM_PHRASE: &str = "DELETE ACCOUNT";
 /// Generous timeout for Pen's 6-step `account.delete` cascade (remote HTTP + 15s push revoke + peer push).
 pub(super) const PEN_DELETE_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// Pen's account.room.key may first exchange revocations with every other member (one or two
+/// parallel rounds of a few seconds each).
+const ROOM_KEY_TIMEOUT: Duration = Duration::from_secs(15);
+
 static DATA_DIR_MUTATION_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
 
@@ -673,31 +677,47 @@ async fn phone_post_delete(
 
 /// Returns the 32-byte E2EE `pen-account-room-v1` room key strictly over an already-admitted
 /// listed-phone Noise_IK session (never over public HTTP, `auth.trygoat.ai`, or unlisted
-/// `account_verified` web sessions).
-async fn phone_get_room_key(State(state): State<AccountHttpState>) -> Response {
+/// `account_verified` web sessions). Pen refuses a phone revoked mesh-wide after it was paired here
+/// (403 `phone_revoked`) and, on a multi-member mesh, answers 503 `revocation_sync_required` while it
+/// cannot confirm every other member's revocations.
+async fn phone_get_room_key(
+    State(state): State<AccountHttpState>,
+    verified: Option<axum::Extension<crate::ws::phone::VerifiedOwnerPhone>>,
+) -> Response {
+    let Some(axum::Extension(phone)) = verified else {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "owner_phone_pairing_required", "message": "Account room key requires a listed owner phone pairing." }),
+        );
+    };
+    let unavailable = || {
+        json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "room_key_unavailable", "message": "account room key unavailable" }),
+        )
+    };
     match state
         .client
-        .call(json!({ "op": "account.room.key" }), PEN_STATUS_TIMEOUT)
+        .call(
+            json!({
+                "op": "account.room.key",
+                "callerNoisePub": phone.noise_pub,
+                "callerPairedAt": phone.paired_at,
+            }),
+            ROOM_KEY_TIMEOUT,
+        )
         .await
     {
         Ok(raw) => {
-            let Some(account_id) = clean_str(raw.get("accountId"), 128) else {
-                return json_response(
-                    StatusCode::BAD_GATEWAY,
-                    json!({ "error": "room_key_unavailable", "message": "account room key unavailable" }),
-                );
+            let (Some(account_id), Some(mesh_id), Some(room_key)) = (
+                clean_str(raw.get("accountId"), 128),
+                clean_str(raw.get("meshId"), 128),
+                clean_str(raw.get("roomKey"), 64),
+            ) else {
+                return unavailable();
             };
-            let Some(mesh_id) = clean_str(raw.get("meshId"), 128) else {
-                return json_response(
-                    StatusCode::BAD_GATEWAY,
-                    json!({ "error": "room_key_unavailable", "message": "account room key unavailable" }),
-                );
-            };
-            let Some(room_key) = clean_str(raw.get("roomKey"), 64) else {
-                return json_response(
-                    StatusCode::BAD_GATEWAY,
-                    json!({ "error": "room_key_unavailable", "message": "account room key unavailable" }),
-                );
+            let Some(epoch) = raw.get("epoch").and_then(Value::as_u64).filter(|e| *e > 0) else {
+                return unavailable();
             };
             let relay_url = clean_str(raw.get("relayUrl"), 256);
             json_response(
@@ -705,9 +725,20 @@ async fn phone_get_room_key(State(state): State<AccountHttpState>) -> Response {
                 json!({
                     "accountId": account_id,
                     "meshId": mesh_id,
+                    "epoch": epoch,
                     "roomKey": room_key,
                     "relayUrl": relay_url,
                 }),
+            )
+        }
+        Err(PenAccountError::Refused(msg)) if msg.contains("phone_revoked") => json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "phone_revoked", "message": "This phone was removed from the account's machines." }),
+        ),
+        Err(PenAccountError::Refused(msg)) if msg.contains("revocation_sync_required") => {
+            json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": "revocation_sync_required", "message": "Not every machine of the account could be reached; try again when they are online." }),
             )
         }
         Err(err) => pen_error_response(err),
@@ -740,4 +771,110 @@ pub fn phone_account_router_with_client(
         .route("/api/account/unbind", post(phone_post_unbind))
         .route("/api/account/delete", post(phone_post_delete))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod room_key_tests {
+    use super::*;
+    use crate::ws::phone::VerifiedOwnerPhone;
+
+    type Reply = Box<dyn Fn(&Value) -> Result<Value, PenAccountError> + Send + Sync>;
+
+    struct Fake {
+        calls: Mutex<Vec<Value>>,
+        reply: Reply,
+    }
+
+    #[async_trait::async_trait]
+    impl PenAccountClient for Fake {
+        async fn call(&self, request: Value, _t: Duration) -> Result<Value, PenAccountError> {
+            self.calls.lock().unwrap().push(request.clone());
+            (self.reply)(&request)
+        }
+    }
+
+    async fn get_room_key(
+        reply: Reply,
+        phone: Option<VerifiedOwnerPhone>,
+    ) -> (reqwest::StatusCode, Value, Vec<Value>) {
+        let fake = Arc::new(Fake {
+            calls: Mutex::new(Vec::new()),
+            reply,
+        });
+        let mut app = phone_account_router_with_client(
+            fake.clone(),
+            None,
+            AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
+            None,
+        );
+        if let Some(phone) = phone {
+            app = app.layer(axum::Extension(phone));
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let resp = reqwest::get(format!("http://127.0.0.1:{port}/api/account/room-key"))
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        server.abort();
+        let calls = fake.calls.lock().unwrap().clone();
+        (status, body, calls)
+    }
+
+    fn owner() -> Option<VerifiedOwnerPhone> {
+        Some(VerifiedOwnerPhone {
+            noise_pub: "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY".into(),
+            paired_at: "2026-11-30T09:00:00Z".into(),
+        })
+    }
+
+    #[tokio::test]
+    async fn room_key_forwards_the_verified_phone_and_maps_mesh_revocation() {
+        let (status, body, calls) = get_room_key(
+            Box::new(|_| {
+                Ok(json!({ "accountId": "acct", "meshId": "mesh", "epoch": 3, "roomKey": "k".repeat(43), "relayUrl": "wss://r" }))
+            }),
+            owner(),
+        )
+        .await;
+        assert_eq!(status, reqwest::StatusCode::OK);
+        assert_eq!(body["epoch"], 3);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["op"], "account.room.key");
+        assert_eq!(calls[0]["callerNoisePub"], owner().unwrap().noise_pub);
+        assert_eq!(calls[0]["callerPairedAt"], "2026-11-30T09:00:00Z");
+
+        let (status, body, _) = get_room_key(
+            Box::new(|_| Err(PenAccountError::Refused("phone_revoked".into()))),
+            owner(),
+        )
+        .await;
+        assert_eq!(status, reqwest::StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "phone_revoked");
+
+        let (status, body, _) = get_room_key(
+            Box::new(|_| Err(PenAccountError::Refused("revocation_sync_required".into()))),
+            owner(),
+        )
+        .await;
+        assert_eq!(status, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "revocation_sync_required");
+
+        // A key without an epoch (an older Pen) is not handed out.
+        let (status, _, _) = get_room_key(
+            Box::new(|_| Ok(json!({ "accountId": "acct", "meshId": "mesh", "roomKey": "k" }))),
+            owner(),
+        )
+        .await;
+        assert_eq!(status, reqwest::StatusCode::BAD_GATEWAY);
+
+        // Without the owner pairing the middleware attaches, Pen is never asked.
+        let (status, _, calls) = get_room_key(Box::new(|_| Ok(json!({}))), None).await;
+        assert_eq!(status, reqwest::StatusCode::FORBIDDEN);
+        assert!(calls.is_empty());
+    }
 }
