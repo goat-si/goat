@@ -148,6 +148,8 @@ mod platform {
         limit(libc::RLIMIT_NOFILE, 3).map_err(|e| step("RLIMIT_NOFILE", e))?;
         limit(libc::RLIMIT_NPROC, 0).map_err(|e| step("RLIMIT_NPROC", e))?;
         limit(libc::RLIMIT_CORE, 0).map_err(|e| step("RLIMIT_CORE", e))?;
+        #[cfg(target_os = "linux")]
+        clear_read_implies_exec().map_err(|e| step("personality", e))?;
         #[cfg(target_os = "macos")]
         {
             install_policy(self_exe)
@@ -225,6 +227,31 @@ mod platform {
     #[cfg(target_os = "linux")]
     fn install_policy() -> io::Result<()> {
         linux::install()
+    }
+
+    /// An inherited READ_IMPLIES_EXEC personality makes the kernel add PROT_EXEC to every
+    /// readable mapping after seccomp has checked the arguments, which would defeat the filter's
+    /// executable memory rule. Clear it and read it back; mappings made before apply() keep
+    /// their protection.
+    #[cfg(target_os = "linux")]
+    fn clear_read_implies_exec() -> io::Result<()> {
+        const READ_IMPLIES_EXEC: libc::c_ulong = 0x0040_0000;
+        const QUERY: libc::c_ulong = 0xffff_ffff;
+        let current = unsafe { libc::personality(QUERY) };
+        if current < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let current = current as libc::c_ulong;
+        if current & READ_IMPLIES_EXEC != 0
+            && unsafe { libc::personality(current & !READ_IMPLIES_EXEC) } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let after = unsafe { libc::personality(QUERY) };
+        if after < 0 || after as libc::c_ulong & READ_IMPLIES_EXEC != 0 {
+            return Err(io::Error::other("READ_IMPLIES_EXEC is still set"));
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]

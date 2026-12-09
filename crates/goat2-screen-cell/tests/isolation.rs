@@ -245,6 +245,75 @@ fn isolation_exec_memory_probe_child() {
     println!("isolation_exec_memory_probe_child passed");
 }
 
+/// An inherited READ_IMPLIES_EXEC personality makes the kernel add PROT_EXEC to readable
+/// mappings after the filter has checked the arguments; apply() clears it first. The probe
+/// writes a `ret` into fresh read-write memory and calls it: the call must fault.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn isolation_clears_read_implies_exec() {
+    use std::os::unix::process::ExitStatusExt;
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "isolation_read_implies_exec_probe_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("GOAT2_TEST_ISOLATION_PROBE", "yes")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("calling read-write memory"),
+        "the probe did not reach the call: {stdout} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !stdout.contains("read-write memory executed"),
+        "read-write memory was executable after apply(): {stdout}"
+    );
+    assert_eq!(
+        output.status.signal(),
+        Some(libc::SIGSEGV),
+        "expected a fault on the call, got {:?}",
+        output.status
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn isolation_read_implies_exec_probe_child() {
+    use std::io::Write;
+    if std::env::var_os("GOAT2_TEST_ISOLATION_PROBE").is_none() {
+        return;
+    }
+    const READ_IMPLIES_EXEC: libc::c_ulong = 0x0040_0000;
+    let current = unsafe { libc::personality(0xffff_ffff) };
+    assert!(current >= 0);
+    assert!(unsafe { libc::personality(current as libc::c_ulong | READ_IMPLIES_EXEC) } >= 0);
+    isolation::apply().unwrap();
+    let len = 1 << 12;
+    let rw = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    assert_ne!(rw, libc::MAP_FAILED);
+    unsafe { rw.cast::<u8>().write(0xc3) }; // ret
+    let mut out = std::io::stdout();
+    writeln!(out, "calling read-write memory").unwrap();
+    out.flush().unwrap();
+    let call: extern "C" fn() = unsafe { std::mem::transmute(rw) };
+    call();
+    writeln!(out, "read-write memory executed").unwrap();
+    out.flush().unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn isolation_probe_child() {

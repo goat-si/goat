@@ -33,6 +33,14 @@ Baseline `origin/goat2` `ad347e3bba3` (2026-12-10).
   JIT and `open` is already denied, so nothing legitimate maps code after `apply()`.
   `pkey_mprotect` and `remap_file_pages` stay outside the allowlist; `mremap` keeps the
   existing protection.
+- Clear an inherited `READ_IMPLIES_EXEC` personality in `apply()` and read it back before the
+  filter goes in (review round 1 P2): with it set the kernel adds `PROT_EXEC` to readable
+  mappings after seccomp has checked the arguments. The x86-64 probe calls a `ret` written to
+  fresh read-write memory and expects SIGSEGV; it ran the code before the fix.
+- Review round 1 (Codex gpt-6.1-terra, xhigh): APPROVE, no P0/P1; the P2 above and a P3 on test
+  wording in the gap doc were fixed forward. GOAT 1 runs QuickJS as WASM in a Node child with a
+  curated environment (v1 `apps/server/src/screenCode/ScreenRunChild.ts`,
+  `ScreenRunSupervisor.ts`) and has no seccomp equivalent.
 - Out of scope: macOS (Seatbelt, no executable memory rule here) and Windows (unchanged; already
   prohibits dynamic code).
 

@@ -25,8 +25,11 @@ validation with the actual long-lived child and workload.
   A default-deny syscall filter allows reads only on fd 0,
   writes only on fds 1 and 2, polling, memory management without executable
   memory (`mmap` and `mprotect` with `PROT_EXEC` fail with EPERM, the Linux
-  counterpart of the Windows dynamic code prohibition), futex, entropy, clocks,
-  signals and exit. Other calls (including open, socket, exec and clone) fail with EPERM;
+  counterpart of the Windows dynamic code prohibition; an inherited
+  `READ_IMPLIES_EXEC` personality is cleared first, and mappings made before
+  `apply()`, such as the loaded program and libraries, keep their protection),
+  futex, entropy, clocks, signals and exit. Other calls (including open, socket,
+  exec and clone) fail with EPERM;
   an architecture mismatch kills the process. Unknown architectures fail
   closed. The filter is installed on every thread of the process at once, so a
   thread started before `apply()` cannot keep running unfiltered; descriptor
@@ -98,6 +101,7 @@ validation with the actual long-lived child and workload.
   those tests run only when invoked natively on Windows.
 - Other platforms: unsupported; the helper returns an error.
 
-Linux tests exercise the integrated child's restrictions and QuickJS protocol,
-including a thread started before `apply()` and executable mappings
-(`crates/goat2-screen-cell/tests/isolation.rs`).
+Linux tests exercise the integrated child's restrictions and QuickJS protocol.
+`crates/goat2-screen-cell/tests/isolation.rs` runs `apply()` in children of the
+test binary to check a thread started before `apply()`, executable mappings and
+an inherited `READ_IMPLIES_EXEC` personality.
