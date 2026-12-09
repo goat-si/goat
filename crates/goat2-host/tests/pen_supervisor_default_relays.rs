@@ -106,6 +106,7 @@ mod windows {
             if let Some(v) = ready() {
                 return v;
             }
+            // discipline-allow: test-wall-clock bounds the wait for the fake child's proof, not a deadline under test
             assert!(tokio::time::Instant::now() < deadline, "{what}");
             // discipline-allow: test-fixed-sleep bounded poll for the fake child's proof, never a fixed wait
             tokio::time::sleep(Duration::from_millis(20)).await;
