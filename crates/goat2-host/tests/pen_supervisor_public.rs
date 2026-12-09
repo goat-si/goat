@@ -44,6 +44,7 @@ async fn control_socket_probe_rejects_wedged_accept_only_socket_and_accepts_stat
     let listener = UnixListener::bind(&sock_path).expect("bind wedged socket");
     let wedged_server = tokio::spawn(async move {
         if let Ok((_stream, _addr)) = listener.accept().await {
+            // discipline-allow: test-fixed-sleep holds the accepted connection silent; the probe's own timeout is under test
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });

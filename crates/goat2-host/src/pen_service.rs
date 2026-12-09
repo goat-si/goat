@@ -2025,7 +2025,8 @@ mod tests {
 
     // #4766: host shutdown signals the managed-Pen task, which stops goat2-pen with SIGTERM and its grace and reaps it
     // before the task ends (an abort dropped the supervisor and returned while goat2-pen still ran, so the process
-    // exited before the grace). The fake child takes its time on TERM and records that it got it.
+    // exited before the grace). The fake child takes its time on TERM and records that it got it; it writes its pid
+    // only once its TERM trap is in place.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_stop_signal_ends_the_managed_pen_with_sigterm_before_the_task_ends() {
@@ -2036,8 +2037,8 @@ mod tests {
         let proof = root.path().join("started");
         let termed = root.path().join("termed");
         let script = format!(
-            "printf '%s\\n' \"$$\" > '{p}.tmp' && mv '{p}.tmp' '{p}'; \
-             trap 'sleep 1; : > \"{t}\"; exit 0' TERM; while true; do sleep 1; done",
+            "trap 'sleep 1; : > \"{t}\"; exit 0' TERM; \
+             printf '%s\\n' \"$$\" > '{p}.tmp' && mv '{p}.tmp' '{p}'; while true; do sleep 1; done",
             p = proof.display(),
             t = termed.display()
         );
