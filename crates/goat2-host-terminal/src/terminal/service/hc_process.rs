@@ -72,14 +72,14 @@ pub(super) async fn started_after(client: &HcClient, instant: std::time::Instant
 }
 
 /// How often a core kept while terminals ran in it is checked again (see
-/// [TerminalService::adopt_core]).
+/// [TerminalService::adopt_core](super::TerminalService::adopt_core)).
 pub(super) const ADOPTION_RECHECK: Duration = Duration::from_secs(5);
 
 /// Each call of [running_terminals] gives up after this long (it runs under the connection lock).
 pub(super) const COUNT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// After a restart for a refused holder, the next one waits this long (see
-/// [TerminalService::recover_refused_holder]).
+/// [TerminalService::recover_refused_holder](super::TerminalService::recover_refused_holder)).
 pub(super) const HOLDER_RESTART_WINDOW: Duration = Duration::from_secs(30);
 
 /// hc refused `terminal.run` because none of its holders is of the core's own build (herdr-core

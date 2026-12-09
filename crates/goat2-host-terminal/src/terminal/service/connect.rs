@@ -302,7 +302,7 @@ impl TerminalService {
     }
 
     /// `terminal.run` on `used` was refused because the core has no holder of its own build
-    /// (#4756, [is_holder_refusal]): the core restarts onto this host's `hc` (`hc server
+    /// (#4756, [is_holder_refusal](super::hc_process::is_holder_refusal)): the core restarts onto this host's `hc` (`hc server
     /// restart`, herdr-core's own hand-over: running programs stay in their holder) and the
     /// caller may run once more (`true`). Single flight under [Self::connection]: when the cached
     /// connection is no longer `used`, another caller already restarted or reconnected, and the
