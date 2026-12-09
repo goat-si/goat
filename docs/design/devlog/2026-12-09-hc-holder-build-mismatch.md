@@ -80,11 +80,38 @@ Revised after plan audit round 1 (Codex terra xhigh: FAIL, three P1s, two P2s; a
    `cargo test -p goat2-host-terminal`, the real-hc ignored tests on lidge, `pnpm check:ratchets`,
    `node scripts/check-discipline.ts origin/goat2 HEAD`; Terra xhigh C-gate review.
 
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat2_fix_hc_holder_build_mismatch` | lane FIX-HC-HOLDER-BUILD (#4756) | `crates/goat2-host-terminal`, this entry | see PR |
+
 ## Verification Proofs
 
-(filled in as the work moves)
+- Plan audit (Codex terra xhigh): round 1 FAIL (P1: concurrent restarts, TUI relay deadline across a restart,
+  permanent one-shot flag; P2: timestamp heuristic, installer claim), round 2 PASS-WITH-FIXES with no new P1. Its P2s are
+  in the plan above: the #4477 older-version rule is unchanged and runs on its own, a refused open restarts whatever
+  the core's version, and the tests cover a later retry after the window.
+- Red first: with `service.rs`/`client.rs` at the baseline (fake core switch kept, the window setter calls removed)
+  all six new tests fail: `an_open_refused_for_a_replaced_hc_restarts_the_core_and_runs_again`,
+  `a_refused_holder_restarts_the_core_at_most_once_per_window`, `concurrent_refused_opens_restart_the_core_once`,
+  `a_refused_tui_open_launches_after_the_restart`,
+  `an_idle_core_from_before_this_host_without_a_holder_moves_to_this_hosts_hc` and the real-hc
+  `real_hc_replaced_file_open_restarts_the_core_and_opens`.
+- `cargo test -p goat2-host-terminal` -> 71 passed, 3 ignored (real hc). `cargo test -p goat2-host-core --lib terminal::`
+  -> 18 passed, 1 ignored.
+- `GOAT2_HC_SMOKE_BIN=<hc 0.1.22> cargo test -p goat2-host-terminal --lib terminal::tests::real_hc -- --ignored
+  --skip real_hc_older` -> 2 passed, five runs in a row (Linux x86_64); no isolated core left running afterwards.
+- `cargo clippy -p goat2-host-terminal --all-targets -- -D warnings` clean; `cargo fmt --all` no change;
+  `pnpm check:ratchets` exit 0; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- NOT RUN: `real_hc_older_core_moves_to_this_hosts_hc_once_no_terminal_runs` (no hc 0.1.21 binary on this machine).
 
 ## Open Gaps
 
-- NOT RUN (planned): macOS and Windows real-hc runs (no such host in this lane); the Linux run with the build id
-  removed stands in for the file-identity path both use.
+- NOT RUN: macOS and Windows real-hc runs, and a Windows compile (no Windows target on this machine; the PR's
+  Windows cross-check covers the compile). The Linux run with the build id removed stands in for the file-identity path
+  both use.
+- Another caller's `terminal.run` in flight on the old connection when a restart lands gets `Closed` and is not retried
+  (it may have taken effect), as on any lost core connection today.
+- An open dropped while it waits for `hc server restart` kills that `hc` client (`kill_on_drop`); the next caller
+  connects or starts a core as usual.
