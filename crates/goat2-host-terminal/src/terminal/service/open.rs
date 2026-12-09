@@ -293,6 +293,7 @@ impl TerminalService {
     /// result (and `true`: deduped), with other arguments [`TerminalError::IdempotencyConflict`].
     /// `env` is set in the terminal's shell; it is not part of the request's identity (the host
     /// derives it, the client never sends it) and is never logged.
+    // discipline-allow: suppression-reason moved unchanged from terminal/service.rs
     #[allow(clippy::too_many_arguments)]
     pub async fn open_once(
         &self,

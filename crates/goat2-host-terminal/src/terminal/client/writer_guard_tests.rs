@@ -23,6 +23,7 @@ async fn a_frame_whose_own_write_outlasts_the_brain_deadline_is_reported_late() 
     // The writer starts the frame (the pipe takes 64 bytes), then waits past the deadline.
     let mut first = [0u8; 1];
     reader.read_exact(&mut first).await.unwrap();
+    // discipline-allow: test-fixed-sleep moved unchanged from terminal/client.rs
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     let mut rest = vec![0u8; 256];
     reader.read_exact(&mut rest).await.unwrap();
@@ -79,6 +80,7 @@ async fn input_of_a_gated_call_is_never_written_after_its_brain_deadline() {
         }))
     };
     // The deadline passes while the input waits behind the blocked frame.
+    // discipline-allow: test-fixed-sleep moved unchanged from terminal/client.rs
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     let mut drained = vec![0u8; 255];
     reader.read_exact(&mut drained).await.unwrap();
@@ -485,6 +487,7 @@ async fn connect_stream_handles_hello_rpc_stream_events_and_shutdown_over_duplex
     // Once the server drops the stream, the reader calls shut() and marks the client closed.
     let mut waited = 0;
     while !client.is_closed() && waited < 50 {
+        // discipline-allow: test-fixed-sleep moved unchanged from terminal/client.rs
         tokio::time::sleep(Duration::from_millis(10)).await;
         waited += 1;
     }
