@@ -121,7 +121,7 @@ fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
 /// is exchanged back. A launcher that names anything else is left alone.
 #[cfg(unix)]
 pub(crate) fn restore_launchers(bin: &Path, prefix: &Path, failed: &str, old: &str) -> Vec<String> {
-    restore_launchers_with(bin, prefix, failed, old, &|_| {})
+    restore_launchers_with(bin, prefix, failed, old, &|_, _| {})
 }
 
 #[cfg(unix)]
@@ -130,7 +130,7 @@ fn restore_launchers_with(
     prefix: &Path,
     failed: &str,
     old: &str,
-    before_exchange: &dyn Fn(&Path),
+    before_exchange: &dyn Fn(&Path, u8),
 ) -> Vec<String> {
     let mut notes = Vec::new();
     let versions = prefix.join("versions");
@@ -158,7 +158,7 @@ fn restore_launchers_with(
             notes.push(format!("{} still names {failed}: {error}", slot.display()));
             continue;
         }
-        before_exchange(&slot);
+        before_exchange(&slot, 1);
         if let Err(error) = exchange(&tmp, &slot) {
             let _ = std::fs::remove_file(&tmp);
             notes.push(format!("{} still names {failed}: {error}", slot.display()));
@@ -169,14 +169,26 @@ fn restore_launchers_with(
             let _ = std::fs::remove_file(&tmp);
             continue;
         }
+        // Exchange back; tmp is removed only when it then holds the link made above, so an entry
+        // that changed again meanwhile is never deleted.
+        let ours = |path: &Path| {
+            std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+                && std::fs::read_link(path).is_ok_and(|link| link == target)
+        };
+        before_exchange(&slot, 2);
         match exchange(&tmp, &slot) {
-            Ok(()) => {
+            Ok(()) if ours(&tmp) => {
                 let _ = std::fs::remove_file(&tmp);
                 notes.push(format!(
                     "{} changed during the restore and was left as it was",
                     slot.display()
                 ));
             }
+            Ok(()) => notes.push(format!(
+                "{} changed twice during the restore; the entry it held last is kept at {}",
+                slot.display(),
+                tmp.display()
+            )),
             Err(error) => notes.push(format!(
                 "{} changed during the restore; what it held is kept at {}: {error}",
                 slot.display(),
@@ -388,10 +400,12 @@ mod tests {
         .unwrap();
         // A newer upgrade switches the launcher between the check and the exchange.
         let newer = prefix.join("versions/newer/goat2-host");
-        let notes = restore_launchers_with(&bin, &prefix, "new", "old", &|slot| {
-            let tmp = slot.with_extension("racing");
-            std::os::unix::fs::symlink(&newer, &tmp).unwrap();
-            std::fs::rename(&tmp, slot).unwrap();
+        let notes = restore_launchers_with(&bin, &prefix, "new", "old", &|slot, step| {
+            if step == 1 {
+                let tmp = slot.with_extension("racing");
+                std::os::unix::fs::symlink(&newer, &tmp).unwrap();
+                std::fs::rename(&tmp, slot).unwrap();
+            }
         });
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("left as it was"), "{notes:?}");
@@ -404,5 +418,31 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(leftovers, vec![std::ffi::OsString::from("goat2-host")]);
+    }
+
+    #[test]
+    fn an_entry_changed_again_before_the_exchange_back_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let prefix = layout(root.path(), &["old", "new", "newer"]);
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let slot = bin.join("goat2-host");
+        std::os::unix::fs::symlink(prefix.join("versions/new/goat2-host"), &slot).unwrap();
+        let notes = restore_launchers_with(&bin, &prefix, "new", "old", &|slot, step| {
+            // A person's file lands before the first exchange, a newer upgrade's link before the
+            // exchange back: neither may be lost.
+            let tmp = slot.with_extension("racing");
+            if step == 1 {
+                std::fs::write(&tmp, "mine").unwrap();
+            } else {
+                std::os::unix::fs::symlink(prefix.join("versions/newer/goat2-host"), &tmp).unwrap();
+            }
+            std::fs::rename(&tmp, slot).unwrap();
+        });
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("is kept at"), "{notes:?}");
+        let kept = notes[0].rsplit("is kept at ").next().unwrap();
+        assert_eq!(std::fs::read_to_string(&slot).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "newer");
     }
 }

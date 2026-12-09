@@ -100,7 +100,7 @@ pub fn update_expecting(
     .map_err(|e| (1, e))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason update_with plus the planned old version (#4765)
 pub(super) fn update_checked(
     runner: &dyn ManagerRunner,
     dir: &Path,
