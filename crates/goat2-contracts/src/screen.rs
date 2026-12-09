@@ -39,6 +39,7 @@ crate::open_enum! {
     Private => "private",
     HelperUnavailable => "helper_unavailable",
     NoHost => "no_host",
+    BrowserNotInstalled => "browser_not_installed",
     }
 }
 

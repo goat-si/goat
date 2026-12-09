@@ -829,4 +829,17 @@ mod listed_contract_schema_shape_tests {
         );
         assert_eq!(problems.len(), 2, "{problems:#?}");
     }
+
+    #[test]
+    fn screen_run_guide_matches_a_host_that_refuses_every_invocation_token() {
+        let guide = entry("screen.run").expect("screen.run")["guide"]
+            .as_str()
+            .expect("guide");
+        assert!(!guide.contains("runtime-supplied"), "{guide}");
+        assert!(guide.contains("Omit invocationToken"), "{guide}");
+        assert!(
+            guide.contains("screen_invocation_token_unvalidated"),
+            "{guide}"
+        );
+    }
 }

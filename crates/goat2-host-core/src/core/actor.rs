@@ -206,11 +206,9 @@ pub(crate) fn compute_live_capability_mask(
         .collect();
     let screen_base = has_goat_tools && screen_capable_driver && crate::mcp::listed("screen.run");
     let screen_capable = screen_base && !disabled_set.contains("screen-code");
-    // Same source as session start (permit.rs): a desktop adapter attached to the relay or the
-    // headless browser helper ready.
-    let browser_capable = screen_base
-        && host.inner.screen.tab_port().tabs_ready()
-        && !disabled_set.contains("browser");
+    // Same policy as session start (permit.rs) and the tab gate, agent browser access included.
+    let tabs_ready = host.inner.screen.tab_port().tabs_ready();
+    let browser_capable = permit::browser_skill_available(screen_base, tabs_ready, settings);
     let computer_use_enabled = screen_base
         && host.inner.opts.app_engine.is_some()
         && settings.computer_use_enabled
