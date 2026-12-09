@@ -86,7 +86,7 @@ describe("CodeModeInnerCallsCard", () => {
     );
     const { card, toggle } = cardOf(container);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.getAttribute("aria-label")).toBe("2 inner calls");
+    expect(toggle.getAttribute("aria-label")).toBe("2 inner calls, 8.8s");
     expect(container.querySelector("[data-code-mode-inner-calls-list]")).toBeNull();
     // No second header and no card box: the visible row is chips, duration and chevron only.
     expect(toggle.textContent).not.toContain("inner calls");
@@ -114,7 +114,7 @@ describe("CodeModeInnerCallsCard", () => {
     );
     const { toggle } = cardOf(container);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.getAttribute("aria-label")).toBe("10 of 17 inner calls");
+    expect(toggle.getAttribute("aria-label")).toBe("10 of 17 inner calls, 1 failed");
     expect(
       [...toggle.querySelectorAll("[data-code-mode-path-chip]")].map((el) => el.textContent),
     ).toEqual(["step.p0 ×2", "step.p1 ×2", "step.p2 ×2"]);
@@ -165,6 +165,30 @@ describe("CodeModeInnerCallsCard", () => {
     act(() => toggle.click());
     expect(container.querySelector("[data-code-mode-inner-calls-list]")).toBeNull();
     expect(parentClick).not.toHaveBeenCalled();
+  });
+
+  it("reads a target from argsSummary the host cut at 160 characters", () => {
+    const cut = (json: string) => json.slice(0, 160);
+    const longTitle = "x".repeat(200);
+    const { container } = mountWithDecorations(
+      <CodeModeInnerCallsCard itemId="code-cut" />,
+      new Map<string, ToolRowDecoration>([
+        [
+          "code-cut",
+          {
+            innerCalls: [
+              { path: "thread.read", status: "completed", argsSummary: cut(`{"threadId":"THR_2C33188D9BC5409FB3B3773178B7E838","view":"${longTitle}"}`) },
+              { path: "memory.search", status: "completed", argsSummary: cut(`{"limit":5,"query":"code mode","scope":"${longTitle}"}`) },
+              { path: "git.show", status: "completed", argsSummary: '{"title":"revert 4c71444cee50d03b0979e03d5422a68e1446b5e2"}' },
+            ],
+          },
+        ],
+      ]),
+    );
+    act(() => cardOf(container).toggle.click());
+    expect(
+      [...container.querySelectorAll("[data-code-mode-call-target]")].map((el) => el.textContent),
+    ).toEqual(["THR_2C33188D…", "\u201ccode mode\u201d", "revert 4c71444c…"]);
   });
 
   it("opens and closes one sub-row's args and result", () => {
@@ -225,6 +249,9 @@ describe("CodeModeInnerCallsCard", () => {
     expect(toggle.querySelector('[data-code-mode-status="failed"]')?.textContent).toBe("1 failed");
     expect(toggle.querySelector('[data-code-mode-status="stopped"]')?.textContent).toBe("1 stopped");
     expect(toggle.querySelector('[data-code-mode-status="needs_human"]')?.textContent).toBe("1 needs input");
+    // A call still in flight has no duration yet, so the line shows no partial total.
+    expect(toggle.querySelector("[data-code-mode-total-duration]")).toBeNull();
+    expect(toggle.getAttribute("aria-label")).toBe("5 inner calls, 1 running, 1 failed, 1 needs input, 1 stopped");
     act(() => toggle.click());
     const icon = (status: string) =>
       card.querySelector<HTMLElement>(`[data-code-mode-inner-call-status="${status}"] [data-code-mode-call-icon]`)!;

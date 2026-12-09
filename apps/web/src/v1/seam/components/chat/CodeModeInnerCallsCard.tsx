@@ -62,7 +62,7 @@ function totalDuration(calls: ReadonlyArray<CodeRunInnerCall>): number | undefin
   return any ? total + parallelMax : undefined;
 }
 
-const PREFIXED_HEX_ID_RE = /\b([A-Za-z]{1,12}[_-])?([0-9a-f]{8})[0-9a-f]{8,}\b/gu;
+const PREFIXED_HEX_ID_RE = /\b([A-Za-z]{1,12}[_-])?([0-9a-f]{8})[0-9a-f]{8,}\b/giu;
 const UUID_RE = /\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu;
 
 /** Shortens long opaque ids (`thr_2c33188d9bc5…`, UUIDs) to their first 8 hex digits. */
@@ -107,8 +107,15 @@ function argsTarget(argsSummary: string | undefined): string | undefined {
   if (!text) return undefined;
   const args = parseArgs(text);
   if (args === undefined) {
+    // The host cuts argsSummary at 160 characters; read the first complete known field from the fragment.
     const pr = PR_URL_RE.exec(text);
-    return pr ? `#${pr[1]}` : undefined;
+    if (pr) return `#${pr[1]}`;
+    const number = /"(?:number|prNumber|pr|pullRequestNumber|issueNumber)":"?(\d+)/u.exec(text);
+    if (number) return `#${number[1]}`;
+    const field = /"(query|q|title|name|branch|path|threadId|taskId|id)":"((?:[^"\\]|\\.)+)"/u.exec(text);
+    if (!field) return undefined;
+    const value = field[2]!.trim();
+    return field[1] === "query" || field[1] === "q" ? `\u201c${value}\u201d` : shortenIds(value);
   }
   const url = stringField(args, URL_KEYS);
   const prFromUrl = url === undefined ? null : PR_URL_RE.exec(url);
@@ -162,7 +169,7 @@ function CallStatusMark({ status }: { readonly status: NormalizedCallStatus }) {
   const mark = (() => {
     switch (status) {
       case "running":
-        return <span data-code-mode-call-icon="" className={cn(DOT, "animate-pulse bg-muted-foreground")} />;
+        return <span data-code-mode-call-icon="" className={cn(DOT, "animate-pulse bg-muted-foreground motion-reduce:animate-none")} />;
       case "failed":
         return <span data-code-mode-call-icon="" className={cn(DOT, "bg-destructive")} />;
       case "needs_human":
@@ -216,12 +223,23 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
   const chips = pathChips(innerCalls);
   const visibleChips = chips.slice(0, MAX_INLINE_CHIPS);
   const hiddenCount = totalCount - visibleChips.reduce((sum, chip) => sum + chip.count, 0);
-  // A truncated list has no honest total, so the line shows no time for it.
-  const total = truncated ? undefined : totalDuration(innerCalls);
+  // A truncated or still-running list has no honest total, so the line shows no time for it.
+  const total = truncated || runningCount > 0 ? undefined : totalDuration(innerCalls);
 
   const summaryLabel = truncated
     ? t(totalCount === 1 ? "chat.callsHeaderTruncatedOne" : "chat.callsHeaderTruncatedOther", { shown: innerCalls.length, total: totalCount })
     : t(totalCount === 1 ? "chat.callsHeaderOne" : "chat.callsHeaderOther", { count: totalCount });
+
+  const statusWords = [
+    runningCount > 0 ? t(runningCount === 1 ? "chat.callsRunningOne" : "chat.callsRunningOther", { count: runningCount }) : null,
+    failedCount > 0 ? t(failedCount === 1 ? "chat.callsFailedOne" : "chat.callsFailedOther", { count: failedCount }) : null,
+    needsHumanCount > 0 ? t(needsHumanCount === 1 ? "chat.callsInputOne" : "chat.callsInputOther", { count: needsHumanCount }) : null,
+    stoppedCount > 0 ? t(stoppedCount === 1 ? "chat.callsStoppedOne" : "chat.callsStoppedOther", { count: stoppedCount }) : null,
+  ];
+  // The accessible name carries what the line shows: the count, the status words and the time.
+  const accessibleName = [summaryLabel, ...statusWords, total !== undefined ? formatDuration(total) : null]
+    .filter((part): part is string => part !== null)
+    .join(", ");
 
   const toggleRow = (index: number) => {
     setExpandedRows((prev) => ({ ...prev, [index]: !prev[index] }));
@@ -239,7 +257,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
       <button
         type="button"
         aria-expanded={listOpen}
-        aria-label={summaryLabel}
+        aria-label={accessibleName}
         data-code-mode-inner-calls-toggle=""
         className="flex h-6 w-full min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-md px-1.5 text-left hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => setListOpen(!listOpen)}
@@ -266,7 +284,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
         <span className="min-w-0 flex-1" />
         {runningCount > 0 ? (
           <span className="flex shrink-0 items-center gap-1">
-            <span aria-hidden="true" className={cn(DOT, "animate-pulse bg-muted-foreground")} />
+            <span aria-hidden="true" className={cn(DOT, "animate-pulse bg-muted-foreground motion-reduce:animate-none")} />
             <span data-code-mode-status="running" className={statusWord}>
               {t(runningCount === 1 ? "chat.callsRunningOne" : "chat.callsRunningOther", { count: runningCount })}
             </span>
