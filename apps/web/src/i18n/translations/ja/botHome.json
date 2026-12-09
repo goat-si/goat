@@ -127,6 +127,8 @@
   "botHome.starterSummarizeTitle": "要約・リサーチ",
   "botHome.tasks.empty": "タスクはまだありません。",
   "botHome.tasks.hideDone": "完了済みを隠す",
+  "botHome.tasks.morePullRequestOne": "ほか 1 件のプルリクエスト",
+  "botHome.tasks.morePullRequests": "ほか {count} 件のプルリクエスト",
   "botHome.tasks.showDone": "完了済みの {count} 件を表示",
   "botHome.tasks.statusDone": "完了",
   "botHome.tasks.statusFailed": "失敗",

@@ -53,6 +53,7 @@ struct LiveStep {
 struct FinishedSubagentDetail {
     started_ms: i64,
     last_ms: i64,
+    title: Option<String>,
     model: Option<String>,
     result: Option<String>,
     steps: Vec<LiveStep>,
@@ -471,14 +472,28 @@ impl SubagentTracker {
         let background_report = active
             .projector
             .reports_on_registered_background_task(flavor, &normalized);
+        let prior_launch_title = self
+            .launch_tools
+            .contains(&id)
+            .then(|| self.held_tools.get(&id).and_then(|t| t.title.clone()))
+            .flatten();
         if extraction
             && !background_report
-            && let Some(subagent) = flavor.extract_subagent(&normalized)
+            && let Some(subagent) = flavor.extract_subagent(&normalized).or_else(|| {
+                let saved_title = prior_launch_title.as_ref()?;
+                let mut restored = normalized.clone();
+                restored.title = Some(saved_title.clone());
+                flavor.extract_subagent(&restored)
+            })
         {
             active.projector.close_segments(out);
             self.launch_tools.insert(id.clone());
             self.held_tools.insert(id, merged);
             self.apply(flavor, subagent, turn, out);
+            return ToolRoute::Handled;
+        }
+        if self.launch_tools.contains(&id) {
+            self.held_tools.insert(id, merged);
             return ToolRoute::Handled;
         }
         if self.held_tools.remove(&id).is_some() {
@@ -658,6 +673,7 @@ impl SubagentTracker {
                     FinishedSubagentDetail {
                         started_ms: s.started_ms,
                         last_ms: s.last_ms,
+                        title: s.title,
                         model: s.model,
                         result: s.result,
                         steps: s.live_steps,
@@ -689,6 +705,22 @@ impl SubagentTracker {
                     .rev()
                     .find(|(id, _)| id == item_id)
                     .map(|(_, child)| child.clone())
+            })
+    }
+
+    /// The subagent's display title/role for `item_id` (running or finished), used as a fallback
+    /// lookup key when disk subagent metadata exists before `child_session_id` was bound on wire.
+    pub fn title_of_item(&self, item_id: &str) -> Option<String> {
+        self.subagents
+            .iter()
+            .find(|s| Self::item_id_of(s) == item_id)
+            .and_then(|s| s.title.clone())
+            .or_else(|| {
+                self.finished_details
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| id == item_id)
+                    .and_then(|(_, detail)| detail.title.clone())
             })
     }
 

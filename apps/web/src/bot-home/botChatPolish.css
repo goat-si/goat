@@ -247,22 +247,56 @@
   line-height: 16px;
 }
 
-/* Message actions: shown on hover and keyboard focus like v1's meta row; always shown on touch. */
+/* Message actions: snugly attached to the right side of each bot bubble, revealed on hover / keyboard focus-within
+   (zero vertical bloat below consecutive bubbles; always visible on coarse touch pointers). */
 [data-bot-polish] [data-bot-slot="actions"] {
-  display: flex;
-  gap: 4px;
-  margin-top: 6px;
+  align-items: center;
+  display: inline-flex;
+  gap: 2px;
   opacity: 0;
-  transition: opacity 150ms ease;
+  pointer-events: none;
+  transition: opacity 90ms ease-out;
 }
 [data-bot-polish] [data-timeline-row-kind="message"]:hover [data-bot-slot="actions"],
-[data-bot-polish] [data-bot-slot="actions"]:focus-within {
+[data-bot-polish] [data-bot-slot="actions"]:focus-within,
+[data-bot-polish] [data-bot-slot="actions"]:has([data-copy-active="true"]) {
   opacity: 1;
+  pointer-events: auto;
+  transition: opacity 45ms ease-out;
 }
 @media (pointer: coarse) {
   [data-bot-polish] [data-bot-slot="actions"] {
     opacity: 1;
+    pointer-events: auto;
   }
+}
+.bot-bubble-actions {
+  align-items: center;
+  display: inline-flex;
+  gap: 2px;
+}
+.bot-polish-button.bot-bubble-action-btn {
+  border-color: transparent;
+  border-radius: 7px;
+  color: var(--goat2-muted, #5D5D5D);
+  height: 26px;
+  width: 26px;
+}
+.bot-polish-button.bot-bubble-action-btn:hover {
+  background: var(--goat2-surface-muted, #F3F3F3);
+  border-color: transparent;
+  color: var(--goat2-ink, #0D0D0D);
+}
+.bot-bubble-time {
+  color: var(--goat2-faint, #8F8F8F);
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  line-height: 16px;
+  margin-inline-start: 4px;
+  user-select: none;
+  white-space: nowrap;
 }
 [data-bot-polish] [data-bot-slot="meta-actions"] {
   display: inline-flex;
@@ -278,31 +312,81 @@
   justify-content: flex-end;
 }
 
-/* Soft messenger bot bubbles & multi-bubble grouping (IMG_3218 / IMG_3220) */
+/* Soft messenger bot bubbles & multi-bubble grouping with right-side hover actions */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
+  align-items: center;
+  column-gap: 6px;
+  display: grid;
+  grid-template-columns: fit-content(min(calc(100% - 124px), 84%, 38rem)) auto;
+  /* v1's answer wrapper (py-0.5) would add 2px above and below every bubble on top of the 4px / 16px rhythm. */
+  padding-block: 0;
+  position: relative;
+}
+:root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
+  grid-template-columns: fit-content(min(calc(100% - 124px), 86%, 60rem)) auto;
+}
+:root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
+  grid-template-columns: fit-content(min(calc(100% - 124px), 86%)) auto;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > * {
+  grid-column: 1 / -1;
+}
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] {
   background: var(--goat2-bot-bubble-bot);
   border: 1px solid var(--goat2-bot-bubble-bot-border);
   border-radius: 18px;
   box-sizing: border-box;
-  max-width: min(88%, 38rem);
+  grid-column: 1;
+  grid-row: 1;
+  max-width: 100%;
+  min-width: 0;
   overflow-wrap: anywhere;
   padding: 10px 14px;
   width: fit-content;
 }
-/* Reading width (#4245): a bot bubble follows Settings > Appearance > Reading width, as the thread's lane does
-   (v1-entry.css --chat-content-max-width), so Wide and Full widen the answers themselves, not only the empty lane. */
-:root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  max-width: min(88%, 60rem);
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="fold"] {
+  grid-column: 1;
+  grid-row: 2;
 }
-:root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  max-width: 88%;
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="actions"] {
+  align-self: center;
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: start;
+  margin-top: 0;
 }
-/* An answer holding a table or a code block takes the lane's width at every reading width, so columns and code lines
-   are not wrapped inside the text bubble's cap (#4245). The :root[data-chat-width] form outranks the two caps above. */
+/* Full-width bubbles (tables, code blocks, live visuals) span the full lane and float hover actions as a quiet
+   neutral capsule in the top-right corner so columns and code lines keep the full width (#4245). */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre),
 :root[data-chat-width] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre) {
+  grid-column: 1 / -1;
   max-width: 100%;
   width: 100%;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]):has(> [data-thread-find-text]:has(table, pre, [data-live-visual], [data-chart-json], iframe), > [data-thread-find-text][data-bot-visual="true"]) > [data-bot-slot="actions"] {
+  background: var(--goat2-surface, #FFFFFF);
+  border: 1px solid var(--goat2-border, #ECECEC);
+  border-radius: 8px;
+  inset-inline-end: 6px;
+  padding: 2px 6px 2px 2px;
+  position: absolute;
+  top: 6px;
+  z-index: 2;
+}
+@media (max-width: 520px) {
+  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="actions"] {
+    background: var(--goat2-surface, #FFFFFF);
+    border: 1px solid var(--goat2-border, #ECECEC);
+    border-radius: 8px;
+    inset-inline-end: 6px;
+    padding: 2px 6px 2px 2px;
+    position: absolute;
+    top: 6px;
+    z-index: 2;
+  }
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"] > :not([data-bot-slot]) > [data-thread-find-text] {
   border-radius: 18px 18px 18px 6px;
@@ -313,40 +397,16 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="last"] > :not([data-bot-slot]) > [data-thread-find-text] {
   border-radius: 6px 18px 18px 18px;
 }
-/* Shared timestamp shown only on last/single bubble of a group; float hover actions on first/middle to preserve 4px gap */
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"] .text-muted-foreground.tabular-nums,
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="middle"] .text-muted-foreground.tabular-nums,
+/* Hide v1's bottom meta row (Copy + time) now that hover actions attach right of the bubble; preserve any
+   AssistantStatusBadge (e.g. Interrupted) when present in the meta container. */
+[data-bot-polish] [data-bot-calm-timeline] [data-bot-v1-meta]:not([data-bot-has-badge="true"]),
+[data-bot-polish] [data-bot-calm-timeline] [data-bot-v1-meta-row="hidden"],
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="assistant-meta"][data-bot-group-meta="hidden"] {
   display: none;
 }
-/* An answer's own Reply / Copy (no v1 meta row under it yet, mid-run) float on hover at the answer's top corner for
-   every bubble, so no hidden band of buttons sits under it (owner 2026-12-07: Grok rhythm). */
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-  /* v1's answer wrapper (py-0.5) would add 2px above and below every bubble on top of the 4px / 16px rhythm. */
-  padding-block: 0;
-  position: relative;
-}
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] [data-bot-slot="actions"] {
-  background: var(--goat2-surface, #FFFFFF);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
-  inset-inline-end: 4px;
-  margin-top: 0;
-  padding: 2px;
-  pointer-events: none;
-  position: absolute;
-  top: 4px;
-  z-index: 1;
-}
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:hover [data-bot-slot="actions"],
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] [data-bot-slot="actions"]:focus-within {
-  pointer-events: auto;
-}
-/* On touch the floating actions are always shown (above), so they always take taps too. */
-@media (pointer: coarse) {
-  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] [data-bot-slot="actions"] {
-    pointer-events: auto;
-  }
+[data-bot-polish] [data-bot-calm-timeline] [data-bot-v1-meta][data-bot-has-badge="true"] > button,
+[data-bot-polish] [data-bot-calm-timeline] [data-bot-v1-meta][data-bot-has-badge="true"] > p.tabular-nums {
+  display: none;
 }
 
 /* Long bubbles fold in place (owner 2026-12-06): the toggle lives inside the bubble's bottom edge, on its fade, so no
@@ -402,6 +462,7 @@
    (BotTimelineOverlay marks it data-bot-visual; :has() also covers a reply still streaming). */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text][data-bot-visual="true"],
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has([data-live-visual], [data-chart-json], iframe) {
+  grid-column: 1 / -1;
   max-width: 100%;
   width: 100%;
 }
@@ -476,10 +537,8 @@
   padding-bottom: 6px;
   width: auto;
 }
-/* An answer's meta row (copy · Reply · time) tucks under its bubble and stays shown, as under a Grok answer: a row
-   that only appears on hover would still hold its height as an empty band. */
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] ~ .mt-1\.5,
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="assistant-meta"] .mt-0\.5 {
+/* v1's assistant meta row stays hidden unless it carries a status badge; right-side hover actions replace it. */
+[data-bot-polish] [data-bot-calm-timeline] [data-bot-v1-meta][data-bot-has-badge="true"] {
   margin-top: 2px;
   opacity: 1;
 }

@@ -9,9 +9,11 @@
 import { CHANNEL_BOT_ROW_PULL_REQUESTS } from "@goat/contracts";
 import { goatBotRowPullRequests } from "@goat/client-runtime/goatBot";
 import { GoatBotPullRequestChips } from "../../../components/goatBot/GoatBotPullRequestChips.tsx";
+import { PULL_REQUEST_STATE_PRESENTATION, PullRequestGlyph } from "../../../components/pullRequest/pullRequestIcons.tsx";
 import "../../../index.css";
 import "../../v1-entry.css";
 import { V1I18n } from "../i18n.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 
 /** The card's pull request fields read here (GOAT 2 ThreadCardPullRequest, structurally). */
 export interface BotTaskCardPullRequest {
@@ -47,15 +49,68 @@ export function botTaskPullRequestsSpokenLabel(pullRequests: ReadonlyArray<BotTa
   return parts.length > 0 ? parts.join(", ") : null;
 }
 
+function CompactSingleLinePullRequestChips(props: {
+  readonly pullRequests: ReadonlyArray<BotTaskCardPullRequest>;
+}) {
+  const t = useWebT();
+  const { chips, more } = goatBotRowPullRequests(botTaskPullRequestRow(props.pullRequests), 1);
+  const chip = chips[0];
+  if (!chip) return null;
+  const presentation = chip.state === "unknown" ? null : PULL_REQUEST_STATE_PRESENTATION[chip.state];
+  const Icon = presentation?.Icon ?? PullRequestGlyph.pullRequest;
+  const number = `#${chip.number}`;
+  const repository = chip.text.slice(0, chip.text.length - number.length);
+  return (
+    <span className="flex min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs leading-4">
+      <span
+        className={`inline-flex min-w-0 items-center gap-1 ${presentation?.toneClassName ?? "text-muted-foreground"}`}
+      >
+        <Icon aria-hidden className="size-3 shrink-0" />
+        <span aria-hidden className="inline-flex min-w-0">
+          {repository === "" ? null : <span className="truncate">{repository}</span>}
+          <span className="shrink-0">{number}</span>
+        </span>
+        {more === 0 && presentation !== null ? (
+          <span aria-hidden className="shrink-0">
+            {presentation.label}
+          </span>
+        ) : null}
+        <span className="sr-only">{chip.accessibleName}</span>
+      </span>
+      {more > 0 ? (
+        <span className="shrink-0 tabular-nums text-muted-foreground" data-task-pr-more="">
+          <span aria-hidden>{`+${more}`}</span>
+          <span className="sr-only">
+            {more === 1
+              ? t("botHome.tasks.morePullRequestOne")
+              : t("botHome.tasks.morePullRequests", { count: more })}
+          </span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 export function BotTaskPullRequestChips(props: {
   readonly pullRequests: ReadonlyArray<BotTaskCardPullRequest> | null | undefined;
+  /** Compact single-line inline mode for strict 2-line Bot Inspector task rows (1 PR + compact `+N`). */
+  readonly compactSingleLine?: boolean | undefined;
 }) {
   if (!props.pullRequests || props.pullRequests.length === 0) return null;
   // An inline v1 boundary (V1Boundary renders a div, which may not sit inside the row's button): v1 tokens and i18n.
   return (
-    <span data-v1="" data-task-pull-requests="" style={{ display: "contents" }}>
+    <span
+      data-v1=""
+      data-task-pull-requests=""
+      {...(props.compactSingleLine ? { "data-compact-single-line": "true" } : {})}
+      style={{ display: "contents" }}
+    >
       <V1I18n>
-        <GoatBotPullRequestChips row={botTaskPullRequestRow(props.pullRequests)} />
+        {props.compactSingleLine ? (
+          <CompactSingleLinePullRequestChips pullRequests={props.pullRequests} />
+        ) : (
+          <GoatBotPullRequestChips row={botTaskPullRequestRow(props.pullRequests)} />
+        )}
       </V1I18n>
     </span>
   );

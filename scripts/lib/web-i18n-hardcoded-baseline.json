@@ -22,9 +22,6 @@
     "Working",
     "Queued"
   ],
-  "apps/web/src/threads/ThreadMode.tsx": [
-    "Working for {}"
-  ],
   "apps/web/src/v1/seam/goat2/forge/PublishRepositoryDialog.tsx": [
     "Publish repository",
     "Pick where to host it, then point us at a repo to push to.",

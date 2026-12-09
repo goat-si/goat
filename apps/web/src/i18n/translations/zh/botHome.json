@@ -127,6 +127,8 @@
   "botHome.starterSummarizeTitle": "总结与调研",
   "botHome.tasks.empty": "还没有任务。",
   "botHome.tasks.hideDone": "隐藏已完成",
+  "botHome.tasks.morePullRequestOne": "另有 1 个拉取请求",
+  "botHome.tasks.morePullRequests": "另有 {count} 个拉取请求",
   "botHome.tasks.showDone": "显示 {count} 项已完成",
   "botHome.tasks.statusDone": "完成",
   "botHome.tasks.statusFailed": "失败",
