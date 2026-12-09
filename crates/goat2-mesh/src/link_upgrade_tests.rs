@@ -305,6 +305,7 @@ async fn a_stalled_direct_open_is_given_up_and_the_relay_keeps_delivering() {
         .unwrap();
     l.changed().await;
     bounded(stalled.closed()).await;
+    // discipline-allow: test-wall-clock tokio's paused virtual clock (start_paused), never the wall clock
     assert_eq!(tokio::time::Instant::now() - started, UPGRADE_TIMEOUT);
     let (_, _next) = l.attempt().await;
     assert!(!relayed.is_closed());
