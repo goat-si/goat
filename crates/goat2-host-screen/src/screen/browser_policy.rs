@@ -17,12 +17,15 @@ use tokio::sync::watch;
 pub const BROWSER_SKILL: &str = "browser";
 
 /// What the person currently allows agents to do with browser tabs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserPolicy {
     /// [HostSettings::enable_agent_browser_access].
     pub agent_access: bool,
     /// The built-in "browser" skill is turned off.
     pub skill_disabled: bool,
+    /// [HostSettings::blocked_browser_hosts] (Track 6A-2): normalized hosts no agent tab may reach, checked by the
+    /// tab dispatcher and stamped by [super::browser_helper::FallbackTabPort] on every frame sent to a browser.
+    pub blocked_hosts: Vec<String>,
 }
 
 impl BrowserPolicy {
@@ -30,6 +33,7 @@ impl BrowserPolicy {
     pub const DENY: Self = Self {
         agent_access: false,
         skill_disabled: true,
+        blocked_hosts: Vec::new(),
     };
 
     /// Reads the policy from host settings.
@@ -40,6 +44,7 @@ impl BrowserPolicy {
                 .disabled_built_in_skills
                 .iter()
                 .any(|skill| skill == BROWSER_SKILL),
+            blocked_hosts: settings.blocked_browser_hosts.clone(),
         }
     }
 
@@ -96,6 +101,7 @@ impl BrowserPolicySource for AllowAllBrowserPolicy {
         BrowserPolicy {
             agent_access: true,
             skill_disabled: false,
+            blocked_hosts: Vec::new(),
         }
     }
 }

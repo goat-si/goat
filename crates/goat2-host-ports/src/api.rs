@@ -9,6 +9,7 @@
 
 pub use goat2_host_api::*;
 
+use crate::unshipped::Unshipped;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -202,7 +203,7 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_projects(
         &self,
     ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Err("this feed is not available yet".to_owned())
+        Err(Unshipped::Feed.message().to_owned())
     }
     fn watch_project_clones(
         &self,

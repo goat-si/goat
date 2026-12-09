@@ -58,6 +58,7 @@ import type { ProviderRouteHealth } from "./ProviderRouteHealth.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ResetReason } from "./ResetReason.ts";
+import type { ScreenBrowserPolicy } from "./ScreenBrowserPolicy.ts";
 import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
 import type { ScreenRelayThreadKey } from "./ScreenRelayThreadKey.ts";
 import type { ScreenTabRequest } from "./ScreenTabRequest.ts";
@@ -669,7 +670,13 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileConte
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "terminal_resized", subId: string, terminalId: string, cols: number, rows: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "screen_tab_cancel", id: ScreenRelayRequestId, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "vcs_status_changed",
+machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "terminal_resized", subId: string, terminalId: string, cols: number, rows: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest,
+/**
+ * The person's agent browser policy when the host wrote this frame (Track 6A-2). The desktop
+ * installs it before serving unless it already holds a newer generation; a frame whose policy is
+ * missing or malformed is refused params_not_allowed and never replaces the installed policy.
+ */
+browserPolicy: ScreenBrowserPolicy, } | { "type": "screen_browser_policy", policy: ScreenBrowserPolicy, } | { "type": "screen_tab_cancel", id: ScreenRelayRequestId, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "vcs_status_changed",
 /**
  * Forwarded origin; absent for this host.
  */

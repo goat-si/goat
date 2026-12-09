@@ -4963,7 +4963,9 @@
             "unsupported_op",
             "version_unsupported",
             "not_authorized",
-            "expired"
+            "expired",
+            "blocked_host",
+            "blocked_hosts_unsupported"
           ],
           "type": "string"
         },
@@ -7558,6 +7560,13 @@
         "automaticServerUpdates": {
           "description": "Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
           "type": "boolean"
+        },
+        "blockedBrowserHosts": {
+          "description": "Replaces [crate::HostSettings::blocked_browser_hosts] (whole list). Absent leaves it; null or an\nentry that is not a host name refuses the update. A person's setting.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "clientRequestId": {
           "maxLength": 256,

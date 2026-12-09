@@ -7764,12 +7764,31 @@ export const host_frame__pull_request_refreshes = {
   "type": "pull_request_refreshes"
 } satisfies HostFrame;
 
+export const host_frame__screen_browser_policy = {
+  "policy": {
+    "agentAccess": false,
+    "blockedBrowserHosts": [
+      "example.com",
+      "[::1]"
+    ],
+    "generation": 3
+  },
+  "type": "screen_browser_policy"
+} satisfies HostFrame;
+
 export const host_frame__screen_tab_cancel = {
   "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "type": "screen_tab_cancel"
 } satisfies HostFrame;
 
 export const host_frame__screen_tab_request = {
+  "browserPolicy": {
+    "agentAccess": true,
+    "blockedBrowserHosts": [
+      "example.com"
+    ],
+    "generation": 2
+  },
   "budgetMs": 5000,
   "deadlineAtMs": 1800000000000,
   "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
@@ -7796,6 +7815,7 @@ export const host_frame__settings = {
     "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
+    "blockedBrowserHosts": [],
     "cliProxyEnabled": false,
     "computerUseEnabled": true,
     "cuaStrictInputGuards": true,
@@ -8464,6 +8484,7 @@ export const host_settings_file__example = {
     "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
+    "blockedBrowserHosts": [],
     "cliProxyEnabled": false,
     "computerUseEnabled": true,
     "cuaStrictInputGuards": true,
@@ -8562,6 +8583,7 @@ export const host_settings_file__future_values = {
     "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
+    "blockedBrowserHosts": [],
     "cliProxyEnabled": false,
     "computerUseEnabled": true,
     "cuaStrictInputGuards": true,

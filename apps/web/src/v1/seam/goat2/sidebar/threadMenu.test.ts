@@ -58,6 +58,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
   it("offers v1's thread actions in v1's order, the host-backed ones live", () => {
     const { items } = threadMenuItems(card(), NOW);
     expect(items.map((item) => item.id)).toEqual([
+      "copy-thread",
       "find",
       "pin",
       "settle",
@@ -73,7 +74,10 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     ]);
     for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "mark-unread", "auto-settle", "copy", "project-settings", "archive", "delete"]) live(items, id);
     expect(byId(items, "settle")?.label).toBe("Mark done");
-    expect(flat(byId(items, "copy")?.children ?? []).map((item) => item.id)).toEqual(["copy-path", "copy-thread", "copy-thread-id"]);
+    // Copy thread is first-class (owner 2026-12-10); the Copy submenu keeps the rest.
+    expect(byId(items, "copy-thread")?.label).toBe("Copy thread");
+    expect(byId(items, "find")?.separatorBefore).toBe(true);
+    expect(flat(byId(items, "copy")?.children ?? []).map((item) => item.id)).toEqual(["copy-path", "copy-thread-id"]);
   });
 
   it("disables remote host actions and their children while keeping local, archive and delete actions live", () => {
@@ -287,8 +291,8 @@ describe("the menu of a thread on another machine", () => {
     runThreadMenuPick("copy-thread", remote, snoozePresets, NOW, actions);
     runThreadMenuPick("copy-thread-id", remote, snoozePresets, NOW, actions);
     expect(calls).toEqual([["copy", markdown, "thread link"], ["copy", "thr_1", "thread ID"]]);
-    // A thread on this machine keeps GOAT's thread link, unchanged.
-    expect(threadLinkMarkdown(card({ title: "Fix [the] build" }))).toBe("[Fix [the] build](goat-thread://v1/thr_1)");
+    // A thread on this machine copies GOAT's thread link, with brackets in the title cleaned (formatThreadLink).
+    expect(threadLinkMarkdown(card({ title: "Fix [the] build" }))).toBe("[Fix the build](goat-thread://v1/thr_1)");
   });
 
   it("Project settings stays disabled and does nothing: this machine has no settings page for another machine's project", () => {

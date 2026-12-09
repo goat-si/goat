@@ -263,18 +263,50 @@ export function sanitizeProviderOptionDescriptor(
   };
 }
 
+function sanitizeVideoInputCapabilities(
+  raw: unknown,
+  dropped: DroppedProviderFields,
+): NonNullable<NonNullable<ServerProviderModel["capabilities"]>["videoInput"]> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isProviderRecord(raw)) {
+    dropped.push("models.capabilities.videoInput");
+    return undefined;
+  }
+  const maxBytes = typeof raw.maxBytes === "number" && Number.isFinite(raw.maxBytes) && raw.maxBytes > 0
+    ? raw.maxBytes
+    : undefined;
+  const maxTotalBytes =
+    typeof raw.maxTotalBytes === "number" && Number.isFinite(raw.maxTotalBytes) && raw.maxTotalBytes > 0
+      ? raw.maxTotalBytes
+      : undefined;
+  const mimeTypes = sanitizeOptionalStringList(
+    raw.mimeTypes,
+    "models.capabilities.videoInput.mimeTypes",
+    dropped,
+  );
+  if (maxBytes === undefined || maxTotalBytes === undefined || mimeTypes === undefined || mimeTypes.length === 0) {
+    dropped.push("models.capabilities.videoInput");
+    return undefined;
+  }
+  return { maxBytes, maxTotalBytes, mimeTypes };
+}
+
 function sanitizeModelCapabilities(raw: unknown, dropped: DroppedProviderFields): ServerProviderModel["capabilities"] {
   if (raw === null || raw === undefined) return null;
   if (!isProviderRecord(raw)) {
     dropped.push("models.capabilities");
     return null;
   }
-  if (raw.optionDescriptors === undefined) return {};
+  const videoInput = sanitizeVideoInputCapabilities(raw.videoInput, dropped);
+  if (raw.optionDescriptors === undefined) {
+    return videoInput !== undefined ? { videoInput } : {};
+  }
   if (!Array.isArray(raw.optionDescriptors)) {
     dropped.push(DESCRIPTOR);
-    return {};
+    return videoInput !== undefined ? { videoInput } : {};
   }
-  return { optionDescriptors: sanitizeProviderList(raw.optionDescriptors, sanitizeProviderOptionDescriptor, dropped) };
+  const optionDescriptors = sanitizeProviderList(raw.optionDescriptors, sanitizeProviderOptionDescriptor, dropped);
+  return videoInput !== undefined ? { optionDescriptors, videoInput } : { optionDescriptors };
 }
 
 /** One model: slug and isCustom required; a blank name falls back to the slug. */

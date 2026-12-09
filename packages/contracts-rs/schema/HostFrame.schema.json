@@ -5234,6 +5234,56 @@
       ],
       "type": "object"
     },
+    "EngineAttempt": {
+      "description": "GOAT 2: one engine tried while choosing, with why it was not used.",
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/BrowserEngine"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "engine",
+        "ok"
+      ],
+      "type": "object"
+    },
+    "EngineChoice": {
+      "description": "GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill\nand the work row; the host never switches engines without recording it here.",
+      "properties": {
+        "attempts": {
+          "items": {
+            "$ref": "#/$defs/EngineAttempt"
+          },
+          "type": "array"
+        },
+        "device": {
+          "description": "The machine the engine runs on.",
+          "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/BrowserEngine"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device",
+        "engine",
+        "reason",
+        "attempts"
+      ],
+      "type": "object"
+    },
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
@@ -8654,6 +8704,14 @@
           "default": true,
           "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
+        },
+        "blockedBrowserHosts": {
+          "default": [],
+          "description": "Hosts agent browser tabs may never reach, each blocking itself and its subdomains (v1 `blockedBrowserHosts`;\n[crate::blocked_browser_hosts]). A person's setting, enforced on every request in both the desktop and the\nheadless browser egress guards. Read strictly: an entry that does not normalize, or more than 256, makes the\nsettings file unreadable (agent browser access then stays off), never a silently shorter list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "cliProxyEnabled": {
           "default": false,
@@ -13292,6 +13350,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "videoInput": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VideoInputCapabilities"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -20029,6 +20097,37 @@
       },
       "required": [
         "header"
+      ],
+      "type": "object"
+    },
+    "ScreenBrowserPolicy": {
+      "additionalProperties": false,
+      "description": "The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless\nbrowser-helper: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent\negress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).",
+      "properties": {
+        "agentAccess": {
+          "description": "Agents may use browser tabs (HostSettings::enable_agent_browser_access and the browser skill). False: every\nagent request is refused and agent tabs are closed.",
+          "type": "boolean"
+        },
+        "blockedBrowserHosts": {
+          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "generation": {
+          "description": "Grows by one with each change within one host start; a browser ignores a policy older than the one it holds\n(the floor resets when the desktop attaches or the helper starts).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generation",
+        "agentAccess",
+        "blockedBrowserHosts"
       ],
       "type": "object"
     },
@@ -27628,6 +27727,17 @@
                 }
               ]
             },
+            "engineChoice": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EngineChoice"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why `engine` was picked and every engine tried before it (the engine pill's details).\nHost-written from a fixed vocabulary: never a URL or page text. Absent on older rows."
+            },
             "images": {
               "items": {
                 "$ref": "#/$defs/ScreenCellImageRef"
@@ -28563,6 +28673,38 @@
         "remote"
       ],
       "type": "string"
+    },
+    "VideoInputCapabilities": {
+      "description": "Native video input support advertised by a model on its active runtime.",
+      "properties": {
+        "maxBytes": {
+          "description": "Maximum raw byte size of one video attachment sent natively to the model.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxTotalBytes": {
+          "description": "Maximum cumulative inline media bytes per turn when video attachments are included.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mimeTypes": {
+          "description": "Canonical MIME types the runtime sends natively for this model.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "maxBytes",
+        "maxTotalBytes",
+        "mimeTypes"
+      ],
+      "type": "object"
     },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",
@@ -32016,6 +32158,10 @@
     {
       "description": "Ask the attached desktop relay to act on a thread's tabs (P3-S; see\n[crate::screen_relay]). Sent only to the connection that attached with the relay\ncredential. Live only: never logged, never in replay or resync. threadKey comes from the\nscreen cell's run, never from cell input. budgetMs is the time the cell had left when the\nhost wrote the frame and deadlineAtMs that moment in Unix ms of the host's wall clock. The\ndesktop's deadline runs on its own monotonic clock from the frame's arrival: arrival plus\nthe smaller of budgetMs and the wall-clock time left to deadlineAtMs, so deadlineAtMs can\nonly shorten it and a later wall-clock step changes nothing; a wall clock that disagrees by\nmore than the budget (more time left than budgetMs) fails closed. Past the deadline the\ndesktop refuses (expired, nothing sent), checked before dispatch and again right before the\nbrowser or renderer acts, so nothing lands after the cell gave up.",
       "properties": {
+        "browserPolicy": {
+          "$ref": "#/$defs/ScreenBrowserPolicy",
+          "description": "The person's agent browser policy when the host wrote this frame (Track 6A-2). The desktop\ninstalls it before serving unless it already holds a newer generation; a frame whose policy is\nmissing or malformed is refused params_not_allowed and never replaces the installed policy."
+        },
         "budgetMs": {
           "format": "uint32",
           "maximum": 4294967295,
@@ -32048,7 +32194,25 @@
         "threadKey",
         "budgetMs",
         "deadlineAtMs",
-        "request"
+        "request",
+        "browserPolicy"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The person's agent browser policy changed, or a desktop just attached (Track 6A-2). Live only, never\nlogged or replayed; sent only to an attachment that listed \"blocked_browser_hosts\". The desktop\ninstalls it into its agent egress guard at once (a lower generation than the installed one is\nignored; the floor resets on each attach), then closes agent tabs the policy no longer allows. No reply.",
+      "properties": {
+        "policy": {
+          "$ref": "#/$defs/ScreenBrowserPolicy"
+        },
+        "type": {
+          "const": "screen_browser_policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "policy"
       ],
       "type": "object"
     },

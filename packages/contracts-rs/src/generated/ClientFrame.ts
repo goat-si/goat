@@ -313,6 +313,11 @@ cuaStrictInputGuards?: boolean,
  */
 enableAgentBrowserAccess?: boolean,
 /**
+ * Replaces [crate::HostSettings::blocked_browser_hosts] (whole list). Absent leaves it; null or an
+ * entry that is not a host name refuses the update. A person's setting.
+ */
+blockedBrowserHosts?: Array<string>,
+/**
  * Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
  */
 showAgentCursor?: boolean,

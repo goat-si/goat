@@ -140,6 +140,18 @@ pub struct EngineAttempt {
     pub reason: Option<String>,
 }
 
+/// Most attempts one [EngineChoice] records (aside, ego, builtin, plus headroom), checked on write.
+pub const SCREEN_ENGINE_MAX_ATTEMPTS: usize = 8;
+
+/// Longest reason (the choice's or an attempt's) a screen cell row stores, in characters.
+pub const SCREEN_ENGINE_MAX_REASON_CHARS: usize = 512;
+
+/// Whether an engine reason may be stored on a screen cell row: short and never URL-shaped (the
+/// row is privacy-narrow: no page address).
+pub fn is_storable_engine_reason(reason: &str) -> bool {
+    reason.chars().count() <= SCREEN_ENGINE_MAX_REASON_CHARS && !reason.contains("://")
+}
+
 /// GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill
 /// and the work row; the host never switches engines without recording it here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

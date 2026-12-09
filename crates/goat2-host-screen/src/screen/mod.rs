@@ -6,6 +6,7 @@ pub mod browser_helper;
 pub mod browser_policy;
 pub mod child;
 pub mod collab;
+pub mod engines;
 pub mod goat_port;
 pub mod journal;
 pub mod live_control;

@@ -1557,6 +1557,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             computer_use_enabled,
             cua_strict_input_guards,
             enable_agent_browser_access,
+            blocked_browser_hosts,
             show_agent_cursor,
             cursor_name_label,
             cursor_window_border,
@@ -1602,6 +1603,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && computer_use_enabled.is_none()
                 && cua_strict_input_guards.is_none()
                 && enable_agent_browser_access.is_none()
+                && blocked_browser_hosts.is_none()
                 && show_agent_cursor.is_none()
                 && cursor_name_label.is_none()
                 && cursor_window_border.is_none()

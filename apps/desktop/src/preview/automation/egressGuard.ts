@@ -6,6 +6,7 @@ import * as NodeNet from "node:net";
 import { isLocalPreviewUrl } from "../LocalPreviewProtocol.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { refusal, type AutomationRefusal } from "./AutomationPort.ts";
+import { agentPolicyRefusal } from "./browserPolicy.ts";
 
 const MAX_URL_CHARS = 8192;
 const MAX_TRACKED_REDIRECTS = 1024;
@@ -252,6 +253,9 @@ export function checkAgentEgressUrl(
   if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl.length > MAX_URL_CHARS || CONTROL_CHAR_RE.test(rawUrl)) {
     return { allowed: false, reason: "URL is empty, contains control characters, or exceeds maximum length." };
   }
+  // Track 6A-2: the person's live agent browser policy (agent access, blocked hosts) comes before every other rule.
+  const policyRefusal = agentPolicyRefusal(rawUrl);
+  if (policyRefusal !== null) return { allowed: false, reason: policyRefusal };
   if (isLocalPreviewUrl(rawUrl)) return { allowed: true };
   let parsed: URL;
   try {

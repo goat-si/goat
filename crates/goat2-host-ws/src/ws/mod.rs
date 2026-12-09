@@ -42,6 +42,7 @@ use self::replay::*;
 use self::streams::*;
 pub use self::streams::{WIDGET_COALESCE_BYTES, WIDGET_COALESCE_EVERY, WIDGET_TRUNCATED_MARKER};
 use self::thread_feed::*;
+use goat2_host_ports::unshipped::Unshipped;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -1743,19 +1744,19 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let accept = accept_parts == Some(true); let wires=app.inbox_wires.clone();
                                         let handle=tokio::spawn(async move { inbox_with_remote(rx,remote_cards,tx,id,accept,wires).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
-                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                    None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
                                 }
                             }
                             ClientFrame::SubscribeAttention { sub_id, after_sequence } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_attention() {
                                     Some(rx) => { let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { attention(host,rx,tx,id,after_sequence).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
-                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                    None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
                                 }
                             }
                             ClientFrame::SubscribeProjectClones { sub_id } => {
                                 subs.remove(&sub_id);
-                                let Some(mut rx)=app.host.watch_project_clones() else { error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"); continue; }; let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
+                                let Some(mut rx)=app.host.watch_project_clones() else { error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()); continue; }; let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
                                 let handle=tokio::spawn(async move { loop { let clones=rx.borrow_and_update().clone(); send(&tx.unbounded(), HostFrame::ProjectClones { sub_id:id.clone(), clones }); if rx.changed().await.is_err() { break; } } });
                                 subs.insert(sub_id, Sub::new(handle,None,live));
                             }
@@ -1781,7 +1782,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 match app.host.watch_settings() {
                                     Some(rx) => { let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
-                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                    None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
                                 }
                             }
                             ClientFrame::SubscribeUsage { sub_id } => {
@@ -2114,7 +2115,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
                                         let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
-                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                    None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
                                 }
                             }
                             ClientFrame::SubscribeFleetSummary { sub_id } => {
@@ -2124,7 +2125,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
                                         let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet_summary(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
-                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                    None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
                                 }
                             }
                             ClientFrame::SubscribeFleetUsage { sub_id } => {
@@ -2145,7 +2146,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
                                         let policy=push_policy.clone(); let push=app.options.push; let local = phone.is_none(); let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,local,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
-                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                    None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
                                 }
                             }
                             ClientFrame::SubscribeArtifacts { sub_id, machine } => {
@@ -2208,7 +2209,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
                                         let handle=tokio::spawn(async move { phones_feed(phones,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
-                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                    None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
                                 }
                             }
                             ClientFrame::SubscribePullRequestRefreshes { sub_id } => {
@@ -2548,12 +2549,15 @@ fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) 
     // before any request (review r1 P2 on df50d014).
     send(tx, HostFrame::command_ok(req_id, Default::default()));
     // C5-44: a guide is only ever sent to an attachment that listed "permission_guide".
-    let guide = capabilities.is_some_and(|c| {
-        c.as_slice()
-            .iter()
-            .any(|cap| cap == crate::screen::relay::PERMISSION_GUIDE_CAPABILITY)
-    });
-    *relay_seq = Some(relay.attach_with(epoch, sink, guide));
+    let listed = |name: &str| {
+        capabilities
+            .as_ref()
+            .is_some_and(|c| c.as_slice().iter().any(|cap| cap == name))
+    };
+    let guide = listed(crate::screen::relay::PERMISSION_GUIDE_CAPABILITY);
+    // Track 6A-2: only a desktop that enforces the blocked browser hosts gets requests while the list is non-empty.
+    let blocked_hosts = listed(crate::screen::relay::BLOCKED_HOSTS_CAPABILITY);
+    *relay_seq = Some(relay.attach_with_caps(epoch, sink, guide, blocked_hosts));
 }
 
 // The per-host test-only overflow trigger lives in goat2-host-peer (PART_HOT Wave 0b).

@@ -539,6 +539,16 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 enable_agent_browser_access: Option<bool>,
+                /// Replaces [crate::HostSettings::blocked_browser_hosts] (whole list). Absent leaves it; null or an
+                /// entry that is not a host name refuses the update. A person's setting.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::blocked_browser_hosts::deserialize_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<String>")]
+                blocked_browser_hosts: Option<Vec<String>>,
                 /// Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
                 #[serde(
                     default,

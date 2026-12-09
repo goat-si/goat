@@ -321,6 +321,7 @@ fn default_selection_update_frame(
         computer_use_enabled: None,
         cua_strict_input_guards: None,
         enable_agent_browser_access: None,
+        blocked_browser_hosts: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,
