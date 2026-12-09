@@ -7,7 +7,7 @@ wire capability). Base: `goat2` @ `4e1fe424ac`.
 
 ## Status
 
-- P: this file. A: A-Gate (xai/grok-4.7 xhigh) r1 CHANGES (2 P1), folded below. B: done. C: in progress.
+- P: this file. A: A-Gate (xai/grok-4.7 xhigh) r1 CHANGES (2 P1), folded below. B: done. C: gates green, C-Gate r1 CHANGES (1 P1) folded.
 
 ## Plan audit r1 (A-Gate, xai/grok-4.7 xhigh, CHANGES) and what changed
 
@@ -55,6 +55,18 @@ answer the same shape from the same code.
 - Writes never above the caller's runtime mode; Plan-mode callers never write; an approval-required caller needs
   its own person's approval on its own machine before the write leaves (the existing schedule gate asks it).
 - Answers are redacted on the owning machine (`redact_host_value`) and again on the calling machine.
+
+## C-Gate (xai/grok-4.7 xhigh)
+
+- r1 on `b17d57e302`: CHANGES. P1: a webhook schedule (or a `signature` on any trigger) was sent to the
+  owner before the owner refused it, so the plaintext HMAC secret crossed Pen 2. P2: the caller's approval card did
+  not name the machine; `scheduler.status` with `host` fanned out to the owner's own peers. P3: the
+  `project.list` `remote_outdated` text changed (now the shared "to reach its projects ... nothing was sent there").
+- Fixed: `decode_surface_call` runs `validate_create`/`validate_update` and refuses a webhook trigger, any
+  `signature` and `freshSession: true` on both machines (the two-host test asserts nothing is sent and no frame
+  carries the secret); the pipeline runs the schedule gate inside `with_schedule_machine` and the card reads
+  "Allow this agent to manage scheduled tasks on <machine>?" (test); the owner answers `scheduler.status` with
+  `local: true` forced.
 
 ## Plan
 

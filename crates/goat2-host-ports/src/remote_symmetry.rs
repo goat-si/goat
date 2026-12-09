@@ -17,6 +17,27 @@ tokio::task_local! {
     static CALL_CEILING: RuntimeMode;
 }
 
+tokio::task_local! {
+    static SCHEDULE_MACHINE: String;
+}
+
+/// Runs the calling machine's schedule gate for a write that names `machine` (`host`), so a
+/// person asked to approve it sees which machine the scheduled task is on.
+pub async fn with_schedule_machine<F: std::future::Future>(
+    machine: Option<String>,
+    f: F,
+) -> F::Output {
+    match machine {
+        Some(machine) => SCHEDULE_MACHINE.scope(machine, f).await,
+        None => f.await,
+    }
+}
+
+/// The machine the schedule write gated in this task names ([with_schedule_machine]).
+pub fn schedule_machine() -> Option<String> {
+    SCHEDULE_MACHINE.try_with(Clone::clone).ok()
+}
+
 /// Runs `f` as a write of another machine's caller whose runtime mode is `ceiling`: every message
 /// it sends a thread's actor carries the ceiling, and the actor refuses it when the thread's live
 /// runtime mode is above it, in the same step as its effect (a mode change goes through that actor).
@@ -208,6 +229,8 @@ pub fn decode_surface_call(
         "scheduler.status" => decode::<SchedulerStatusArgs>(a()).map(|_| (None, None))?,
         "schedule.create" => {
             let d = decode::<ScheduleCreateArgs>(a())?;
+            crate::mcp::schedule::validate_create(&d)?;
+            remote_trigger(Some(&d.schedule), d.fresh_session)?;
             if d.project_id.as_deref().is_none_or(|p| p.trim().is_empty()) {
                 return Err("projectId is required for a schedule on another machine".into());
             }
@@ -217,7 +240,10 @@ pub fn decode_surface_call(
             (None, None)
         }
         "schedule.update" => {
-            if decode::<ScheduleUpdateArgs>(a())?.bind_to_current_thread == Some(true) {
+            let d = decode::<ScheduleUpdateArgs>(a())?;
+            crate::mcp::schedule::validate_update(&d)?;
+            remote_trigger(d.schedule.as_ref(), d.fresh_session)?;
+            if d.bind_to_current_thread == Some(true) {
                 return Err(BIND_REMOTE.into());
             }
             (None, None)
@@ -239,6 +265,23 @@ pub fn decode_surface_call(
 
 const BIND_REMOTE: &str =
     "bindToCurrentThread cannot be true on another machine: the calling thread is not there";
+
+/// A schedule another machine may run: an interval or fixed time, no webhook and no webhook
+/// signature (its secret must never be carried to another machine), no fresh session (not
+/// available anywhere yet). Checked by the caller before anything is sent and by the owner again.
+fn remote_trigger(
+    trigger: Option<&crate::mcp::schedule::ScheduleTriggerInput>,
+    fresh_session: Option<bool>,
+) -> Result<(), String> {
+    use crate::mcp::schedule::ScheduleTriggerKind;
+    if trigger.is_some_and(|t| t.kind == ScheduleTriggerKind::Webhook || t.signature.is_some()) {
+        return Err("webhook schedules are not created or changed from another machine".into());
+    }
+    if fresh_session == Some(true) {
+        return Err("freshSession is not available yet".into());
+    }
+    Ok(())
+}
 
 /// The fields of a project another machine reads (`project.list`/`project.read` with `host`): its
 /// id, title, folder, model label and dates, and how many scripts it has. Script commands and the other
@@ -384,6 +427,27 @@ mod tests {
                 "schedule.update",
                 true,
                 json!({"scheduledTaskId": "s", "bindToCurrentThread": true}),
+            ),
+            // A webhook (or a signature on any trigger) would carry its secret: refused before sending.
+            (
+                "schedule.create",
+                true,
+                json!({"projectId": "p1", "prompt": "x", "schedule": {"type": "webhook", "signature": {"header": "X-Sig", "secret": "s3cret"}}}),
+            ),
+            (
+                "schedule.create",
+                true,
+                json!({"projectId": "p1", "prompt": "x", "schedule": {"type": "interval", "everyMs": 3600000, "signature": {"header": "X-Sig", "secret": "s3cret"}}}),
+            ),
+            (
+                "schedule.update",
+                true,
+                json!({"scheduledTaskId": "s", "schedule": {"type": "webhook"}}),
+            ),
+            (
+                "schedule.create",
+                true,
+                json!({"projectId": "p1", "prompt": "x", "freshSession": true, "schedule": {"type": "interval", "everyMs": 3600000}}),
             ),
         ] {
             assert!(ok(path, write, args.clone()).is_err(), "{path} {args}");

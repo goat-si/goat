@@ -640,8 +640,12 @@ impl Host {
                     Err(e) => err(ErrorCode::InvalidRequest, "invalid_params", e.to_string()),
                 }
             }
-            "scheduler.status" => match serde_json::from_value(args) {
-                Ok(a) => s::execute_scheduler_status(self, a).await,
+            // This machine's scheduler only: a peer's read never fans out to this machine's peers.
+            "scheduler.status" => match serde_json::from_value::<s::SchedulerStatusArgs>(args) {
+                Ok(a) => {
+                    let local = Some(true);
+                    s::execute_scheduler_status(self, s::SchedulerStatusArgs { local, ..a }).await
+                }
                 Err(e) => err(ErrorCode::InvalidRequest, "invalid_params", e.to_string()),
             },
             other => err(

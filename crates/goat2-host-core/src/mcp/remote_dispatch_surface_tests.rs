@@ -359,6 +359,11 @@ async fn host_reaches_another_machines_files_and_schedules_and_an_older_one_gets
             "schedule.update",
             json!({"host": "m-here", "scheduledTaskId": "s", "bindToCurrentThread": true}),
         ),
+        // A webhook signature's secret never leaves this machine (C-Gate r1 P1).
+        (
+            "schedule.create",
+            json!({"host": "m-here", "projectId": "proj", "prompt": "x", "schedule": {"type": "interval", "everyMs": 3_600_000, "signature": {"header": "X-Sig", "secret": "s3cret"}}}),
+        ),
     ] {
         assert_eq!(
             reason(&call(path, args).await.unwrap()),
@@ -367,6 +372,7 @@ async fn host_reaches_another_machines_files_and_schedules_and_an_older_one_gets
         );
     }
     assert_eq!(seen.lock().unwrap().len(), before, "nothing was sent");
+    assert!(!format!("{:?}", seen.lock().unwrap()).contains("s3cret"));
 
     // An owning machine without the capability: remote_outdated, nothing sent.
     let older: Vec<String> = all
@@ -390,4 +396,39 @@ async fn host_reaches_another_machines_files_and_schedules_and_an_older_one_gets
     assert!(seen_old.lock().unwrap().is_empty());
     caller_host.shutdown().await;
     owner.shutdown().await;
+}
+
+/// C-Gate r1 P2: a person asked to approve a schedule write that names another machine sees it.
+#[tokio::test]
+async fn the_schedule_approval_card_names_the_machine_a_write_goes_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), "m-here").await;
+    let me = thread_in(&host, "thr_ask", RuntimeMode::ApprovalRequired, dir.path());
+    let me = active(&host, &me);
+    let gate = crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
+        &host,
+        &me,
+        "schedule.create",
+        None,
+        true,
+    );
+    let gated =
+        goat2_host_ports::remote_symmetry::with_schedule_machine(Some("m-b".into()), gate).await;
+    assert!(matches!(gated, Err(SurfaceResult::NeedsHuman { .. })));
+    let summaries: Vec<String> = host
+        .inner
+        .store
+        .read_after(&me.thread_id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            goat2_contracts::LogEvent::RequestOpened(opened) => Some(opened.summary),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        summaries,
+        ["Allow this agent to manage scheduled tasks on m-b?"]
+    );
+    host.shutdown().await;
 }

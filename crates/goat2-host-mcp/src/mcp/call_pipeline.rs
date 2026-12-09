@@ -1257,16 +1257,16 @@ impl Service {
             // With host the task may live on another machine, which checks it there; a host naming
             // this machine reaches the local handler, which runs this gate again with the task id.
             let target_task_id = target_task_id.filter(|_| args.get("host").is_none());
-            if let Err(result) = self
-                .host
-                .authorize_schedule_write(
-                    &caller,
-                    path,
-                    target_task_id.as_deref(),
-                    mutates_execution,
-                )
-                .await
-            {
+            let machine = args.get("host").and_then(Value::as_str).map(str::to_owned);
+            let gate = self.host.authorize_schedule_write(
+                &caller,
+                path,
+                target_task_id.as_deref(),
+                mutates_execution,
+            );
+            // A person asked to approve the write sees the machine it names.
+            let gated = goat2_host_ports::remote_symmetry::with_schedule_machine(machine, gate);
+            if let Err(result) = gated.await {
                 return result;
             }
         }
