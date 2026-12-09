@@ -62,3 +62,15 @@ Follows [2026-12-09-part5-interrupted-diff-terminal-parity.md](./2026-12-09-part
 - Playwright fake-host e2e `apps/web/e2e/stopped-run-changed-files.spec.ts` (Light and Dark): the card sits under "Run interrupted" with "2 files changed"; with the base `deriveRows.ts` the same run shows no card (before shot).
 - NOT RUN: cargo (no Rust change; lane rule), full web browser suite.
 
+
+## C-gate
+
+Codex `xai/grok-4.7` xhigh on `0511f16c1e`: VERDICT PASS, no P0/P1 (targeted vitest 123 passed in its run). P3, fix forward:
+
+- A completed run whose only text is commentary still has no card (GOAT 2 keeps its final-answer anchor for completed
+  runs; v1 anchors on the last assistant message, `threadCheckpoints.ts:52-63`). An Esc emergency stop emits no
+  `run_interrupt_result` (`projectThread.ts`), so a textless Esc stop has no row for the card.
+- Any `error` work item of the run counts as its end and the last one wins, so a later tool error can carry the card.
+- `turnDiffSummary` is compared by reference in `rowStability.ts`, as `assistantTurnDiffSummary` already is.
+- Not covered by tests: a fork-qualified run-end row, a failed run with commentary (one card), a clear while hidden.
+  The exited-clear test's trailing output is not something the host sends after clearing an ended terminal.
