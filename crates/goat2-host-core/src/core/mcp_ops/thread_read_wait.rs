@@ -201,8 +201,6 @@ impl Host {
                 Err(e) => return e,
             };
         if let Some(peer_host) = remote_host {
-            // The machine that holds the thread waits for its run (remote_dispatch.wait_run/1), as
-            // GOAT 1 forwards a remote wait (HostThreadsMcpService.ts:729-760 @0356c495278).
             return crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
                 .await;
         }
@@ -217,29 +215,22 @@ impl Host {
             }
             Err(e) => return *e,
         };
-        self.run_wait_on(Some(caller), card, &args).await
+        self.run_wait_on(caller, card, &args, &|_| true).await
     }
 
-    /// The run-end part of `thread.wait` on `card`, a thread of this machine: for `caller` here
-    /// ([Self::wait_run_end]: owned children through their waiter, the run slot parked, promotion),
-    /// or, with `None`, for a caller on another machine ([Self::peer_wait_run_end]: only watched).
+    /// A run-end `thread.wait` on `card` here, following only delegated threads `may_follow` admits.
     pub(crate) async fn run_wait_on(
         &self,
-        caller: Option<&Caller>,
+        caller: &Caller,
         card: ThreadCard,
         args: &ThreadWaitArgs,
+        may_follow: &(dyn Fn(&ThreadCard) -> bool + Sync),
     ) -> SurfaceResult {
         let max_wait = self.inner.opts.max_wait;
         let total_budget = args
             .timeout_ms
             .map_or(max_wait, |ms| Duration::from_millis(ms).min(max_wait));
         let deadline = tokio::time::Instant::now() + total_budget;
-        let wait_end = |target: ThreadId, run: Option<goat2_contracts::RunId>, ms: Option<u64>| async move {
-            match caller {
-                Some(caller) => self.wait_run_end(caller, &target, run.as_ref(), ms).await,
-                None => self.peer_wait_run_end(&target, run.as_ref(), ms).await,
-            }
-        };
 
         let mut base_result = if let Some(ref wanted_run) = args.run_id {
             let active_matches = self
@@ -249,7 +240,8 @@ impl Host {
                 == Some(wanted_run);
             if active_matches {
                 let budget = Some(total_budget.as_millis() as u64);
-                wait_end(card.id.clone(), Some(wanted_run.clone()), budget).await
+                self.wait_run_end(caller, &card.id, Some(wanted_run), budget)
+                    .await
             } else {
                 let lines = match self.whole_log(&card.id).await {
                     Ok(lines) => lines,
@@ -283,7 +275,8 @@ impl Host {
                 }
             }
         } else {
-            wait_end(card.id.clone(), None, args.timeout_ms).await
+            self.wait_run_end(caller, &card.id, None, args.timeout_ms)
+                .await
         };
 
         if args.until_delegated_work_settled == Some(true) {
@@ -299,10 +292,15 @@ impl Host {
                 }
                 // The caller never waits on its own run (it may be a busy child of the target).
                 let busy_child = self.inner.store.cards().into_iter().find(|c| {
-                    caller.is_none_or(|caller| c.id != caller.thread_id)
+                    c.id != caller.thread_id
                         && self.is_owned_child_or_launch(&card.id, c)
                         && self.runtime_of(&c.id).is_some_and(|rt| rt.busy)
                 });
+                if busy_child.as_ref().is_some_and(|child| !may_follow(child)) {
+                    // Never waits on, or names, a thread this caller may not read.
+                    value["delegatedWorkSettled"] = json!(false);
+                    return base_result;
+                }
                 let wait_target = if let Some(child) = busy_child {
                     Some(child.id)
                 } else if self.runtime_of(&card.id).is_some_and(|rt| rt.busy) {
@@ -324,7 +322,14 @@ impl Host {
                         "next": "Do not poll: delegated work wakes this thread when it settles.",
                     }));
                 }
-                base_result = wait_end(next_target, None, Some(remaining.as_millis() as u64)).await;
+                base_result = self
+                    .wait_run_end(
+                        caller,
+                        &next_target,
+                        None,
+                        Some(remaining.as_millis() as u64),
+                    )
+                    .await;
             }
         }
 

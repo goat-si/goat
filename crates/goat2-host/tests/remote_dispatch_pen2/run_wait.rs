@@ -98,6 +98,18 @@ async fn a_remote_wait_follows_a_run_to_its_end_on_the_other_machine() {
     assert_eq!(ended["outcome"], "completed", "{ended}");
     assert_eq!(ended["host"], "peer-b", "{ended}");
     assert_eq!(ended["card"]["threadId"], target.as_str(), "{ended}");
+    // The run has ended: a wait on it now finds its end in the log at once.
+    let again = unwrap_ok(
+        peer_a
+            .host
+            .thread_wait(
+                &watcher,
+                remote_run_wait(&target, "peer-b", Some(run.clone()), 30_000),
+            )
+            .await,
+    );
+    assert_eq!(again["released"], "completed", "{again}");
+    assert_eq!(again["runId"], run.as_str(), "{again}");
 
     // A run that never existed there is a clear not-found from the owning machine.
     let missing = surface_error(
@@ -292,4 +304,93 @@ async fn a_remote_run_wait_fails_closed_when_the_peer_goes_away_and_stops_when_c
         .expect("the peer reported the close");
 
     peer_a.host.shutdown().await;
+}
+
+/// Review P1: a caller bound only to the thread it launched (a worker member) may wait for that
+/// thread's delegated work, but the wait never follows or names a child it may not read; it ends
+/// with `delegatedWorkSettled: false` instead. The launcher itself may check and wait.
+#[tokio::test]
+async fn a_bound_launchers_settle_wait_never_follows_a_child_it_cannot_read() {
+    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    connect(&peer_a, &peer_b);
+    let (_, coord) = create_active_thread(
+        &peer_a.host,
+        &peer_a.fake,
+        "rrw-settle-coord",
+        "Coordinator",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let (launched, run) =
+        super::remote_launch_running(&peer_a, &peer_b, &coord, "rrw-settle").await;
+    // From here peer-a reaches B only through its origin binding to the launched thread.
+    peer_b.access.set_member_role("peer-a", PeerRole::Worker);
+    // The launched thread delegates work of its own on B: a local child, busy.
+    let launched_caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &launched).await;
+    let started = unwrap_ok(
+        peer_b
+            .host
+            .task_create(
+                &launched_caller,
+                TaskCreateArgs {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "child work".into(),
+                    title: Some("Private child".into()),
+                    cwd: Some("/tmp".into()),
+                    host: None,
+                    model: None,
+                    target: None,
+                    runtime_mode: None,
+                    role: None,
+                    continue_from: None,
+                    isolation: None,
+                    mode: None,
+                    timeout_ms: None,
+                    client_request_id: Some("rrw-settle-child".into()),
+                    machine: None,
+                    bot_work_kind: None,
+                    attachments: None,
+                },
+            )
+            .await,
+    );
+    let child = ThreadId::new(started["childThreadId"].as_str().unwrap().to_owned());
+    wait_for_active_caller(&peer_b.host, &peer_b.fake, &child).await;
+
+    // The child is not the launcher's to read or check.
+    let status = |thread_id: &ThreadId| ThreadStatusArgs {
+        thread_id: thread_id.clone(),
+        host: Some("peer-b".into()),
+    };
+    let refused = surface_error(peer_a.host.thread_status(&coord, status(&child)).await);
+    assert_eq!(refused.reason, "not_authorized", "{refused:?}");
+    let own = unwrap_ok(peer_a.host.thread_status(&coord, status(&launched)).await);
+    assert_eq!(own["activeRunId"], run.as_str(), "{own}");
+
+    // Its own run ends; the busy child is not followed, so the wait answers at once.
+    assert!(peer_b.fake.finish_turn(&launched, "launched work done"));
+    let settled = unwrap_ok(
+        peer_a
+            .host
+            .thread_wait(
+                &coord,
+                ThreadWaitArgs {
+                    until_delegated_work_settled: Some(true),
+                    ..remote_run_wait(&launched, "peer-b", Some(run.clone()), 30_000)
+                },
+            )
+            .await,
+    );
+    assert_eq!(settled["released"], "completed", "{settled}");
+    assert_eq!(settled["runId"], run.as_str(), "{settled}");
+    assert_eq!(settled["delegatedWorkSettled"], false, "{settled}");
+    assert!(
+        !settled.to_string().contains(child.as_str()),
+        "the answer names a thread the caller may not read: {settled}"
+    );
+
+    peer_a.host.shutdown().await;
+    peer_b.host.shutdown().await;
 }

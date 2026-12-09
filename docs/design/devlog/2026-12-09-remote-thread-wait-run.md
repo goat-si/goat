@@ -31,9 +31,16 @@ Base `1eb73575367306425f3bb7321e32deb6357e8de4` (`origin/goat2`, 2026-12-09).
 - The caller keeps its local behavior: the run slot is parked while the peer waits, and a person's follow-up promotes
   the wait to the background as for a local run wait; a promoted wait wakes the caller only for a completed or failed
   run (`remote_control.rs` `thread_wait_remote`).
-- Peer side only watches: `Host::run_wait_on(None, ..)` runs the shared run-wait body (`runId` lookup in the log,
-  `untilDelegatedWorkSettled` across the target's busy children) through `peer_wait_run_end`, which parks and
-  registers nothing. The log-watch future was split out of `wait_run_end` (`run_end_watch`, `waits.rs`) unchanged.
+- Peer side only watches: `handle_remote_wait` runs the local run-wait body (`Host::run_wait_on`: `runId` lookup in
+  the log, `untilDelegatedWorkSettled` across the target's busy children) for a synthetic caller
+  `peer-wait:<node>` that matches no thread there, so nothing is parked, promoted or treated as owned, as the remote
+  read's synthetic caller. Read, status and wait share one check, `peer_readable_card` (`peer_thread_ops.rs`).
+- Delegated work follows only threads the caller may read (`run_wait_on`'s `may_follow`, the same
+  `peer_readable_card` on the peer): a busy child a bound-only caller (a worker launcher) may not read ends the wait
+  with `delegatedWorkSettled: false` and is never named (review R1 P1).
+- Line budget: `host-core-src-lines` (`scripts/ratchets.json`) sat at its maximum, so the slice nets zero
+  production lines in `goat2-host-core`: the three copies of the read rule became `peer_readable_card`, and the two
+  capability refusals one.
 - Cancellation: `WaitThread` is not in the list of peer RPCs that finish after their stream closes
   (`crates/goat2-host-ws/src/ws/peer/rpc.rs` `is_mutating_peer_rpc`), so a caller that gives up or disconnects drops
   the peer's watch with it.
@@ -52,5 +59,13 @@ After the change: 4 of 4 passed. New and changed tests:
   capability is `remote_outdated` and sends no frame.
 - `reply_wait.rs`: the plain remote wait that pinned `not_supported` now gets the peer's `timeout` answer.
 - `crates/goat2-host-peer/src/rpc.rs` `run_wait_thread_wire_round_trips_and_is_gated_by_its_capability`.
+
+- `a_bound_launchers_settle_wait_never_follows_a_child_it_cannot_read` (review R1 P1): with the `may_follow` check
+  forced open, it failed (the wait followed the private child for 30 s and answered `timeout`); with it, it passes.
+
+Review R1 (Grok 4.7, read-only, `task.create` role review): CHANGES, one P1 (above, fixed). P2 fix forward: a remote
+wait promoted by a person's follow-up closes its stream, so the peer stops watching, and the caller is woken later only
+when a completion wake already covers that thread (`wakesOnCompletion` says so in the answer); a local promoted wait
+keeps watching (backlog P2 entry). P3s: the launcher-allowed and already-finished `runId` cases were added to the tests.
 
 Gate results are in the PR description for the pushed head.

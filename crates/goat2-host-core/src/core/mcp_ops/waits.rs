@@ -20,7 +20,11 @@ impl Host {
         }
         let max = self.inner.opts.max_wait;
         let timeout = timeout_ms.map_or(max, |ms| Duration::from_millis(ms).min(max));
-        let wait = self.run_end_watch(target, run, timeout);
+        // Subscribe first: a finish written later is in `live`, an earlier or dropped one in the log.
+        let (mut live, _) = self.watch(target);
+        let active = || self.inner.store.fold(target)?.active_run_id;
+        let mut watch = crate::api::RunWatch::new(run.cloned().or_else(active));
+        let mut check_log = watch.run.is_some();
         let (_guard, promotion) = self.register_inflight_wait(
             &caller.thread_id,
             &caller.run_id,
@@ -31,7 +35,34 @@ impl Host {
         // Give up the run slot before any wait: the watched thread may need it to start.
         let parked = self.park_caller(caller);
         let deadline = tokio::time::Instant::now() + timeout;
-        let mut wait = Box::pin(wait);
+        let watch_host = self.clone();
+        let watch_target = target.clone();
+        let mut wait = Box::pin(tokio::time::timeout(timeout, async move {
+            let busy = || {
+                watch_host
+                    .runtime_of(&watch_target)
+                    .is_some_and(|rt| rt.busy)
+            };
+            loop {
+                let idle = !busy() && live.is_empty();
+                if std::mem::take(&mut check_log) || idle {
+                    let lines = watch_host.whole_log(&watch_target).await.ok();
+                    let logged = lines.and_then(|l| watch.in_log(l));
+                    if logged.is_some() || idle {
+                        return logged;
+                    }
+                }
+                match live.recv().await {
+                    Ok(crate::api::ThreadLive::Line(line)) => match watch.line(&line.event) {
+                        Some(finished) => return Some(finished),
+                        None => continue,
+                    },
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => check_log = true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        }));
         let mut promoted = None;
         let ended = tokio::select! {
             biased;
@@ -94,70 +125,6 @@ impl Host {
             ended.expect("promotion returned above").ok(),
             card,
         ))
-    }
-
-    /// Watches `target`'s log for the end of `run` (else the run active now, else the next one to
-    /// start) for at most `timeout`: `Ok(Some)` it finished, `Ok(None)` the thread is idle, `Err`
-    /// the time ran out. Subscribes before it reads the log, so a finish written at any time is
-    /// seen. Owns everything it uses, so a promoted wait can finish it in the background.
-    pub(super) fn run_end_watch(
-        &self,
-        target: &ThreadId,
-        run: Option<&goat2_contracts::RunId>,
-        timeout: Duration,
-    ) -> impl std::future::Future<
-        Output = Result<Option<goat2_contracts::RunFinished>, tokio::time::error::Elapsed>,
-    > + Send
-    + 'static {
-        // Subscribe first: a finish written later is in `live`, an earlier or dropped one in the log.
-        let (mut live, _) = self.watch(target);
-        let active = || self.inner.store.fold(target)?.active_run_id;
-        let mut watch = crate::api::RunWatch::new(run.cloned().or_else(active));
-        let mut check_log = watch.run.is_some();
-        let watch_host = self.clone();
-        let watch_target = target.clone();
-        tokio::time::timeout(timeout, async move {
-            let busy = || {
-                watch_host
-                    .runtime_of(&watch_target)
-                    .is_some_and(|rt| rt.busy)
-            };
-            loop {
-                let idle = !busy() && live.is_empty();
-                if std::mem::take(&mut check_log) || idle {
-                    let lines = watch_host.whole_log(&watch_target).await.ok();
-                    let logged = lines.and_then(|l| watch.in_log(l));
-                    if logged.is_some() || idle {
-                        return logged;
-                    }
-                }
-                match live.recv().await {
-                    Ok(crate::api::ThreadLive::Line(line)) => match watch.line(&line.event) {
-                        Some(finished) => return Some(finished),
-                        None => continue,
-                    },
-                    Ok(_) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => check_log = true,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                }
-            }
-        })
-    }
-
-    /// A run-end wait for a caller on another machine (`remote_dispatch.wait_run/1`): only watches
-    /// `target`. The caller's machine holds its run slot and its promotion, so nothing is parked or
-    /// registered here; dropping the future (the caller's stream closed) ends the watch.
-    pub(super) async fn peer_wait_run_end(
-        &self,
-        target: &ThreadId,
-        run: Option<&goat2_contracts::RunId>,
-        timeout_ms: Option<u64>,
-    ) -> SurfaceResult {
-        let max = self.inner.opts.max_wait;
-        let timeout = timeout_ms.map_or(max, |ms| Duration::from_millis(ms).min(max));
-        let ended = self.run_end_watch(target, run, timeout).await;
-        let card = (self.inner.store.card(target)).map(|c| card_json(&self.with_fence(c)));
-        SurfaceResult::ok(crate::api::run_watch_reply(target, ended.ok(), card))
     }
 
     /// Lines of `thread` after `after` (a reply wait's reads; runs in spawn_blocking).
