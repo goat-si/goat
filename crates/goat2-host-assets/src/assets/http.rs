@@ -1,0 +1,379 @@
+//! The HTTP routes that serve assets and receive attachment uploads.
+
+use super::*;
+
+/// v1 http.ts:118-145 response headers for an inline asset.
+pub fn response_headers(content_type: &str) -> Vec<(&'static str, String)> {
+    let mut headers = vec![
+        ("cache-control", "private, max-age=3600".to_string()),
+        ("x-content-type-options", "nosniff".to_string()),
+    ];
+    let base = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base == "text/html" {
+        headers.push(("content-type", "text/html; charset=utf-8".to_string()));
+        headers.push(("content-security-policy", HTML_CSP.to_string()));
+    } else {
+        headers.push(("content-type", base.clone()));
+        if base.ends_with("/xml") || base.ends_with("+xml") || base.contains("/xml-") {
+            headers.push(("content-security-policy", XML_CSP.to_string()));
+        }
+    }
+    headers
+}
+
+/// GET /api/assets/{token}/{name}: no auth header (iframes and <img> cannot send one); the
+/// unguessable token is the capability, as in v1.
+///
+/// CORS as v1's browser API layer for packaged servers (apps/server/src/httpBrowserCors.ts @916b5ccc1b2,
+/// the non-credentialed wildcard): the app page is served from the desktop's own scheme, so the large-text
+/// viewer's fetch() of a workspace file (a Range request, reading Content-Range) is cross-origin to this
+/// port. No credentials are allowed, so the token stays the only capability; <img>/<iframe> loads are
+/// unaffected.
+pub(super) fn with_cors(mut response: axum::response::Response) -> axum::response::Response {
+    use axum::http::HeaderValue;
+    let headers = response.headers_mut();
+    headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
+    headers.insert(
+        "access-control-expose-headers",
+        HeaderValue::from_static("content-range, accept-ranges, content-length, etag"),
+    );
+    response
+}
+
+pub(super) fn refusal(status: axum::http::StatusCode) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    with_cors(
+        (
+            status,
+            [
+                ("cache-control", "no-store"),
+                ("x-content-type-options", "nosniff"),
+            ],
+        )
+            .into_response(),
+    )
+}
+
+pub(super) fn stream_file_range(
+    file: tokio::fs::File,
+    length: u64,
+    expected_etag: Option<String>,
+    #[cfg(test)] test_bytes_read: Arc<std::sync::atomic::AtomicU64>,
+) -> axum::body::Body {
+    use tokio::io::AsyncReadExt;
+
+    if length == 0 {
+        return axum::body::Body::empty();
+    }
+    let buf_len = STREAM_CHUNK_SIZE.min(length as usize).max(1);
+    let limited = file.take(length);
+    let stream = futures_util::stream::try_unfold(
+        (limited, vec![0u8; buf_len], expected_etag),
+        move |(mut reader, mut buf, expected_etag)| {
+            #[cfg(test)]
+            let counter = test_bytes_read.clone();
+            async move {
+                let n = reader.read(&mut buf).await?;
+                if n == 0 {
+                    if reader.limit() > 0 {
+                        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+                    }
+                    Ok::<_, std::io::Error>(None)
+                } else {
+                    // Re-check the open descriptor's strong ETag before emitting the final chunk
+                    // so an in-place modification mid-transfer aborts the stream before
+                    // Content-Length completes instead of letting clients commit mixed bytes.
+                    if reader.limit() == 0
+                        && let Some(expected) = expected_etag.as_deref()
+                    {
+                        let meta = reader.get_ref().metadata().await?;
+                        if strong_etag_from_metadata(&meta).as_deref() != Some(expected) {
+                            return Err(std::io::Error::other("asset modified during read"));
+                        }
+                    }
+                    #[cfg(test)]
+                    counter.fetch_add(n as u64, std::sync::atomic::Ordering::SeqCst);
+                    let chunk = axum::body::Bytes::copy_from_slice(&buf[..n]);
+                    Ok(Some((chunk, (reader, buf, expected_etag))))
+                }
+            }
+        },
+    );
+    axum::body::Body::from_stream(stream)
+}
+
+pub fn router(assets: Arc<AssetService>) -> axum::Router {
+    use axum::extract::{Path as UrlPath, State};
+    use axum::http::{HeaderName, HeaderValue, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    use tokio::io::{AsyncSeekExt, SeekFrom};
+
+    fn map_open_error(
+        err: Result<Result<OpenedAsset, AssetError>, tokio::task::JoinError>,
+    ) -> Response {
+        match err {
+            Ok(Err(AssetError::TooLarge)) => refusal(StatusCode::PAYLOAD_TOO_LARGE),
+            Ok(Err(AssetError::Unsatisfiable(total))) => {
+                let mut r = refusal(StatusCode::RANGE_NOT_SATISFIABLE);
+                r.headers_mut()
+                    .insert("accept-ranges", HeaderValue::from_static("bytes"));
+                if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                    r.headers_mut().insert("content-range", value);
+                }
+                r
+            }
+            Ok(Err(AssetError::Busy)) => {
+                let mut r = refusal(StatusCode::SERVICE_UNAVAILABLE);
+                r.headers_mut()
+                    .insert("retry-after", HeaderValue::from_static("1"));
+                r
+            }
+            _ => refusal(StatusCode::NOT_FOUND),
+        }
+    }
+
+    fn build_asset_response(
+        body: axum::body::Body,
+        content_type: &str,
+        etag: Option<&str>,
+        total: u64,
+        partial: Option<(u64, u64)>,
+    ) -> Response {
+        let content_length = match partial {
+            Some((start, end)) => end - start + 1,
+            None => total,
+        };
+        let mut response = Response::new(body);
+        if let Some((start, end)) = partial {
+            *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+                response.headers_mut().insert("content-range", value);
+            }
+        }
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_LENGTH,
+            HeaderValue::from(content_length),
+        );
+        response
+            .headers_mut()
+            .insert("accept-ranges", HeaderValue::from_static("bytes"));
+        if let Some(tag) = etag
+            && let Ok(value) = HeaderValue::from_str(tag)
+        {
+            response
+                .headers_mut()
+                .insert(axum::http::header::ETAG, value);
+        }
+        for (name, value) in response_headers(content_type) {
+            if let Ok(value) = HeaderValue::from_str(&value) {
+                response
+                    .headers_mut()
+                    .insert(HeaderName::from_static(name), value);
+            }
+        }
+        with_cors(response)
+    }
+
+    /// Preflight for a Range request Chromium does not treat as simple (several ranges, or a
+    /// worker's explicit header set): GET with the Range header, cached 10 minutes as in v1.
+    async fn preflight() -> Response {
+        let mut response = with_cors(StatusCode::NO_CONTENT.into_response());
+        let headers = response.headers_mut();
+        headers.insert(
+            "access-control-allow-methods",
+            HeaderValue::from_static("GET, HEAD, OPTIONS"),
+        );
+        headers.insert(
+            "access-control-allow-headers",
+            HeaderValue::from_static("range, if-range"),
+        );
+        headers.insert("access-control-max-age", HeaderValue::from_static("600"));
+        response
+    }
+
+    fn valid_asset_name(name: &str) -> bool {
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+    }
+
+    async fn head(
+        State(assets): State<Arc<AssetService>>,
+        UrlPath((token, name)): UrlPath<(String, String)>,
+        headers: axum::http::HeaderMap,
+    ) -> Response {
+        if !valid_asset_name(&name) {
+            return refusal(StatusCode::BAD_REQUEST);
+        }
+        let range = headers
+            .get(axum::http::header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let if_range = headers
+            .get(axum::http::header::IF_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if let Some(response) =
+            remote::serve_remote(&assets, &token, true, range.as_deref(), if_range.as_deref()).await
+        {
+            return response;
+        }
+        let opened = tokio::task::spawn_blocking(move || {
+            assets.open_for_http(&token, range.as_deref(), if_range.as_deref())
+        })
+        .await;
+        match opened {
+            Ok(Ok(opened)) => {
+                drop(opened.file);
+                build_asset_response(
+                    axum::body::Body::empty(),
+                    &opened.content_type,
+                    opened.etag.as_deref(),
+                    opened.total,
+                    opened.range,
+                )
+            }
+            other => map_open_error(other),
+        }
+    }
+
+    async fn get(
+        State(assets): State<Arc<AssetService>>,
+        UrlPath((token, name)): UrlPath<(String, String)>,
+        headers: axum::http::HeaderMap,
+    ) -> Response {
+        if !valid_asset_name(&name) {
+            return refusal(StatusCode::BAD_REQUEST);
+        }
+        let range = headers
+            .get(axum::http::header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let if_range = headers
+            .get(axum::http::header::IF_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if let Some(response) = remote::serve_remote(
+            &assets,
+            &token,
+            false,
+            range.as_deref(),
+            if_range.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        #[cfg(test)]
+        let test_counter = assets.test_body_bytes_read.clone();
+        let opened = tokio::task::spawn_blocking(move || {
+            assets.open_for_http(&token, range.as_deref(), if_range.as_deref())
+        })
+        .await;
+        match opened {
+            Ok(Ok(opened)) => {
+                let (start, length) = match opened.range {
+                    Some((start, end)) => (start, end - start + 1),
+                    None => (0, opened.total),
+                };
+                let mut file = tokio::fs::File::from_std(opened.file);
+                if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+                    return refusal(StatusCode::NOT_FOUND);
+                }
+                let body = stream_file_range(
+                    file,
+                    length,
+                    opened.etag.clone(),
+                    #[cfg(test)]
+                    test_counter,
+                );
+                build_asset_response(
+                    body,
+                    &opened.content_type,
+                    opened.etag.as_deref(),
+                    opened.total,
+                    opened.range,
+                )
+            }
+            other => map_open_error(other),
+        }
+    }
+
+    axum::Router::new()
+        .route(
+            "/api/assets/{token}/{name}",
+            axum::routing::get(get).head(head).options(preflight),
+        )
+        .with_state(assets)
+}
+
+/// PUT or POST /api/attachments/upload/{token} (C5-36, [uploads]; v1's web client POSTs,
+/// apps/web/src/lib/attachmentUploadQueue.ts:166, the contract names PUT: both behave the same).
+/// The Content-Type is not read (v1 http.ts:651-688 checks only Content-Length). The body is exactly the upload's
+/// `sizeBytes` raw bytes, streamed (the route reads the raw body, so axum's 2 MB default limit
+/// does not apply; the upload's own size is the limit). 200 answers the [goat2_contracts::ChatAttachment]
+/// JSON to name in send_input; 400, 404, 409, 413 and 503 (Retry-After: 1) as
+/// [uploads::UploadError::status]. CORS as `/api/assets` (no credentials: the token is the only
+/// capability), with a preflight for PUT, POST and a Content-Type.
+pub fn upload_router(uploads: Arc<uploads::AttachmentUploads>) -> axum::Router {
+    use axum::extract::{Path as UrlPath, State};
+    use axum::http::{HeaderValue, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    async fn preflight() -> Response {
+        let mut response = with_cors(StatusCode::NO_CONTENT.into_response());
+        let headers = response.headers_mut();
+        headers.insert(
+            "access-control-allow-methods",
+            HeaderValue::from_static("PUT, POST, OPTIONS"),
+        );
+        headers.insert(
+            "access-control-allow-headers",
+            HeaderValue::from_static("content-type"),
+        );
+        headers.insert("access-control-max-age", HeaderValue::from_static("600"));
+        response
+    }
+    async fn put(
+        State(uploads): State<Arc<uploads::AttachmentUploads>>,
+        UrlPath(token): UrlPath<String>,
+        headers: axum::http::HeaderMap,
+        body: axum::body::Body,
+    ) -> Response {
+        let content_length = headers
+            .get(axum::http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        match uploads.put(token, content_length, body).await {
+            Ok(attachment) => with_cors(
+                (
+                    StatusCode::OK,
+                    [
+                        ("cache-control", "no-store"),
+                        ("x-content-type-options", "nosniff"),
+                    ],
+                    axum::Json(attachment),
+                )
+                    .into_response(),
+            ),
+            Err(e) => {
+                let status =
+                    StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                let mut r = refusal(status);
+                if e == uploads::UploadError::Busy {
+                    r.headers_mut()
+                        .insert("retry-after", HeaderValue::from_static("1"));
+                }
+                r
+            }
+        }
+    }
+    axum::Router::new()
+        .route(
+            "/api/attachments/upload/{token}",
+            axum::routing::put(put).post(put).options(preflight),
+        )
+        .with_state(uploads)
+}
