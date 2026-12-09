@@ -864,9 +864,14 @@ func (d *Daemon) publishRelaysLocked() {
 			states = append(states, SnapshotRelay{URL: sl.url, Uplink: sl.get(), Source: sl.source})
 		}
 	case listsHeldRelays(d.halted):
-		// The gate's halt: the configured relays, whether startUplinks dropped the slots or stopUplinks kept them.
-		for _, u := range d.configuredRelays() {
-			states = append(states, SnapshotRelay{URL: u, Uplink: d.halted})
+		// The gate's halt: the slots stopUplinks kept, or the configured relays when startUplinks dropped them.
+		for _, sl := range d.slots {
+			states = append(states, SnapshotRelay{URL: sl.url, Uplink: d.halted, Source: sl.source})
+		}
+		if len(d.slots) == 0 {
+			for _, u := range d.configuredRelays() {
+				states = append(states, SnapshotRelay{URL: u, Uplink: d.halted})
+			}
 		}
 	}
 	d.upMu.Unlock()

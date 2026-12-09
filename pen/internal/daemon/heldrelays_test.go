@@ -44,6 +44,14 @@ func TestAGatedSoloHostListsItsHeldRelaysAndItsPairingInviteOpensThem(t *testing
 		return len(l.Relays) == 1 && l.Relays[0] == relayState{URL: rs.URL, Uplink: "up"}
 	})
 	eventually(t, 10*time.Second, "the pairing invite never brought the held relay up", func() bool { return rs.Online(a.d.NodeID()) })
+	// A sign-out's stop keeps the cancelled slots: the snapshot still names them, with the halt reason.
+	a.d.relaysMu.Lock()
+	a.d.stopUplinks("signed-out")
+	a.d.publishRelaysLocked()
+	a.d.relaysMu.Unlock()
+	until(t, next, &gen, func(l relayLine) bool {
+		return len(l.Relays) == 1 && l.Relays[0] == relayState{URL: rs.URL, Uplink: "signed-out"}
+	})
 }
 
 // Review A-gate P1: only the gate's own halts list the held relays. After an account deletion no invite opens them

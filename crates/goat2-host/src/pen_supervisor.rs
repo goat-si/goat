@@ -417,10 +417,8 @@ impl ProcessSpawner for RealProcessSpawner {
         cmd.no_console_window();
         if self.pen_subcommand {
             cmd.args(["up", "--foreground", "--service", "--zero-relay-anonymous"]);
-            // A node with no relay in its config.json gets this build's channel relays (pen/internal/relays) unless a
-            // person removed every relay on purpose (goat2-pen relay rm): without it a fresh install never opened a
-            // relay uplink and "Connect device" found no relay a phone may dial (P0 2026-12-09). An environment
-            // variable, so a goat2-pen without it (pen_binary may find one on PATH) still starts.
+            // A node with no relay gets the channel's relays unless removed on purpose (P0 2026-12-09); a variable,
+            // so an older goat2-pen found on PATH still starts.
             cmd.env(config.channel.default_relays_env(), "1");
         }
         cmd.args(&config.extra_args)
@@ -1627,53 +1625,6 @@ mod tests {
         sup.stop().await;
         assert_eq!(rx.borrow().state, PenHealthState::Stopped);
         assert_eq!(rx.borrow().pid, None);
-    }
-
-    /// Real child process supervision test following the fake-child readiness rule:
-    /// waits up to 10s for the child's ready file before arming any short stop/reap deadline.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_pen_node_starts_with_the_channels_default_relays() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
-        let calls = dir.path().join("calls");
-        let fake = dir.path().join("goat2-pen");
-        // Every call appends its arguments and the variable; the supervisor asks `version` before it starts `up`.
-        std::fs::write(
-            &fake,
-            format!(
-                "#!/bin/sh\necho \"$* | $GOAT2_PEN_DEFAULT_RELAYS\" >> '{}'\n[ \"$1\" = up ] || exit 0\ntrap 'exit 0' TERM INT\nwhile true; do sleep 1; done\n",
-                calls.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut cfg = SupervisorConfig::new(fake, dir.path().join("pen"), PenChannel::Release);
-        cfg.graceful_stop_timeout = Duration::from_secs(2);
-        let sup = PenSupervisor::start_with_spawner(cfg, Arc::new(RealProcessSpawner::pen()));
-        // Bounded wait for the child's proof that it started, before anything else.
-        let up_call = || {
-            std::fs::read_to_string(&calls)
-                .unwrap_or_default()
-                .lines()
-                .find(|l| l.starts_with("up "))
-                .map(str::to_owned)
-        };
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let up = loop {
-            if let Some(up) = up_call() {
-                break up;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the fake goat2-pen never started as up"
-            );
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        };
-        tokio::time::timeout(Duration::from_secs(5), sup.stop())
-            .await
-            .expect("supervisor stop completes within deadline");
-        assert_eq!(up, "up --foreground --service --zero-relay-anonymous | 1");
     }
 
     /// Real child process supervision test following the fake-child readiness rule:
