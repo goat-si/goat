@@ -323,10 +323,11 @@ export function addImportedCustomTheme(theme: ImportedThemePalette): boolean {
   return savedThemes && savedActive;
 }
 
-/** Removes the custom themes `remove` matches, adds `themes` in one save and activates the first of them. */
+/** Removes the custom themes `remove` matches, adds `themes` in one save and (unless select is false) activates the first. */
 export function replaceImportedCustomThemes(
   remove: (theme: ImportedThemePalette) => boolean,
   themes: ReadonlyArray<ImportedThemePalette>,
+  select = true,
 ): boolean {
   const [first] = themes;
   if (!first) return true;
@@ -338,22 +339,60 @@ export function replaceImportedCustomThemes(
     ...themes,
   ];
   const savedThemes = writeStoredCustomThemes(nextThemes);
-  const savedActive = writeStoredActivePaletteId(first.id);
+  const savedActive = !select || writeStoredActivePaletteId(first.id);
   setState({
     ...state,
-    activePaletteId: first.id,
+    activePaletteId: select ? first.id : state.activePaletteId,
     customThemes: nextThemes,
   });
   persistPatchToHost({
-    themeId: first.id,
+    ...(select ? { themeId: first.id } : {}),
     customThemes: nextThemes.map(importedThemeToRecord),
   });
   return savedThemes && savedActive;
 }
 
-/** Adds or replaces several imported themes in one save and activates the first of them. */
-export function addImportedCustomThemes(themes: ReadonlyArray<ImportedThemePalette>): boolean {
-  return replaceImportedCustomThemes(() => false, themes);
+/** Adds or replaces several imported themes in one save and (unless select is false) activates the first of them. */
+export function addImportedCustomThemes(themes: ReadonlyArray<ImportedThemePalette>, select = true): boolean {
+  return replaceImportedCustomThemes(() => false, themes, select);
+}
+
+/**
+ * Adds one imported theme with CSS to the list, without selecting it, and keeps it only if the host accepts the save:
+ * the host checks theme CSS with its own sanitizer, which also refuses low-contrast rules, as GOAT 1 asked the host
+ * before saving a theme with CSS (validateThemeCssForSave.ts @916b5ccc1b2). The theme joins the list at once, so any
+ * other change made while the host answers saves a list that includes it; a refusal then takes out only this theme
+ * (putting back a theme it replaced) from the list as it is by then, and saves that. Offline when this window is not
+ * synced with a host.
+ */
+export async function addImportedCustomThemeThroughHost(
+  theme: ImportedThemePalette,
+): Promise<"saved" | "refused" | "offline"> {
+  ensureInitialized();
+  const port = activePort;
+  if (!port || hostUnsupported || state.hostSyncStatus !== "synced") return "offline";
+  const replaced = state.customThemes.find((item) => item.id === theme.id);
+  localMutationSeq += 1;
+  const added = [...state.customThemes.filter((item) => item.id !== theme.id), theme];
+  writeStoredCustomThemes(added);
+  setState({ ...state, customThemes: added });
+  const accepted = await port.save({ customThemes: added.map(importedThemeToRecord) }).catch(() => false);
+  if (accepted) return "saved";
+  if (!state.customThemes.includes(theme)) return "refused";
+  localMutationSeq += 1;
+  const rolledBack = replaced
+    ? state.customThemes.map((item) => (item === theme ? replaced : item))
+    : state.customThemes.filter((item) => item !== theme);
+  const unselect = !replaced && state.activePaletteId === theme.id;
+  writeStoredCustomThemes(rolledBack);
+  if (unselect) writeStoredActivePaletteId(DEFAULT_THEME_PALETTE_ID);
+  setState({
+    ...state,
+    customThemes: rolledBack,
+    ...(unselect ? { activePaletteId: DEFAULT_THEME_PALETTE_ID } : {}),
+  });
+  persistPatchToHost({ customThemes: rolledBack.map(importedThemeToRecord), ...(unselect ? { themeId: null } : {}) });
+  return "refused";
 }
 
 /** Removes an imported custom theme, reverting to Default if active, and persists to localStorage + host. */

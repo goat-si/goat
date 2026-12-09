@@ -1,7 +1,7 @@
 // Settings > Appearance "Import theme JSON" row: VS Code color themes, GOAT 1 theme files and GOAT 2 role JSON,
 // one file pasted or several chosen at once (a Light and a Dark file of one theme become one theme, as in GOAT 1's
 // ThemeImportDialog.tsx). Parsing lives in appearanceThemeImport.ts; saving in appearanceHostSync.ts.
-import { useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { useWebT } from "../../../i18n/index.ts";
 import { SettingsRow } from "../../components/settings/settingsLayout";
 import type { ThemeAppearance } from "@goat/shared/themePalettes";
@@ -9,12 +9,14 @@ import type { ThemeMode } from "../hooks/useTheme";
 import {
   addImportedCustomTheme,
   addImportedCustomThemes,
+  addImportedCustomThemeThroughHost,
+  getAppearancePaletteState,
   useAppearancePaletteState,
 } from "./appearanceHostSync.ts";
 import type { ImportedThemePalette, ThemeImportErrorCode } from "./appearanceThemeImport.ts";
 import {
-  parseImportedThemeFiles,
-  parseImportedThemeJson,
+  importThemeFiles,
+  importThemeJson,
   modeToShowTheme,
   withFreeThemeName,
 } from "./themeFileImport.ts";
@@ -36,6 +38,15 @@ export function ThemeImportRow({
   const [importError, setImportError] = useState<string | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Files are read and their CSS checked asynchronously: each selection or paste takes a request id when it starts,
+  // and only the latest one, while the row is mounted, may report or save (GOAT 1 ThemeImportDialog.tsx:241-244).
+  const importRequestRef = useRef(0);
+  useEffect(() => {
+    const requests = importRequestRef;
+    return () => {
+      requests.current += 1;
+    };
+  }, []);
 
   const formatImportError = (code: ThemeImportErrorCode, detail: string): string => {
     switch (code) {
@@ -51,11 +62,48 @@ export function ThemeImportRow({
         return webT("settings.appearance.import.errorLowContrast", { detail });
       case "unreadable_theme":
         return webT("settings.appearance.import.errorUnreadable", { detail });
+      case "css_invalid":
+        return webT("settings.appearance.import.errorCssInvalid");
+      case "css_resource":
+        return webT("settings.appearance.import.errorCssResource");
     }
   };
 
-  const handleImportJsonText = (rawText: string, fileName?: string) => {
-    const result = parseImportedThemeJson(rawText, fileName);
+  const formatHostRefusal = (refusal: "refused" | "offline"): string =>
+    refusal === "offline"
+      ? webT("settings.appearance.import.errorCssOffline")
+      : webT("settings.appearance.import.errorCssHostRefused");
+
+  // Each theme with CSS is kept only if the host accepts its CSS too (addImportedCustomThemeThroughHost), one at a time
+  // so one refusal never takes the others along; then the kept themes are selected as before. What the person did
+  // while the host answered wins: a theme removed meanwhile stays removed, and a palette chosen meanwhile stays chosen
+  // (the imported themes are then added without selecting them). Null when a newer import took over.
+  const storeImportedThemes = async (requestId: number, themes: ReadonlyArray<ImportedThemePalette>) => {
+    const activeBefore = getAppearancePaletteState().activePaletteId;
+    let waited = false;
+    const refused: Array<{ readonly theme: ImportedThemePalette; readonly refusal: "refused" | "offline" }> = [];
+    for (const theme of themes) {
+      if (!theme.css) continue;
+      const outcome = await addImportedCustomThemeThroughHost(theme);
+      if (requestId !== importRequestRef.current) return null;
+      waited = true;
+      if (outcome !== "saved") refused.push({ theme, refusal: outcome });
+    }
+    const current = getAppearancePaletteState();
+    const kept = themes.filter(
+      (theme) => !refused.some((item) => item.theme === theme) && (!theme.css || current.customThemes.includes(theme)),
+    );
+    const select = !waited || current.activePaletteId === activeBefore;
+    const [only] = kept;
+    const saved =
+      kept.length === 0 ||
+      (select && kept.length === 1 && only ? addImportedCustomTheme(only) : addImportedCustomThemes(kept, select));
+    return { kept, saved, refused, select };
+  };
+
+  const handleImportJsonText = async (requestId: number, rawText: string, fileName?: string) => {
+    const result = await importThemeJson(rawText, fileName);
+    if (requestId !== importRequestRef.current) return;
     if (!result.ok) {
       setImportStatus(null);
       setImportError(formatImportError(result.errorCode, result.detail));
@@ -64,12 +112,25 @@ export function ThemeImportRow({
     const theme = result.unnamed
       ? withFreeThemeName(result.theme, new Set(customThemes.map((item) => item.id)))
       : result.theme;
-    const modeOk = followImportedThemeMode(theme);
-    const saved = addImportedCustomTheme(theme);
+    const stored = await storeImportedThemes(requestId, [theme]);
+    if (!stored || requestId !== importRequestRef.current) return;
+    const [refused] = stored.refused;
+    if (refused) {
+      setImportStatus(null);
+      setImportError(formatHostRefusal(refused.refusal));
+      return;
+    }
     setImportError(null);
-    setImportStatus(webT("settings.appearance.import.statusImported", { name: theme.label }));
     setImportDraft("");
-    onSaved(modeOk && saved);
+    // Removed or another palette chosen while the host answered: the import stays as the person left it, unannounced.
+    if (stored.kept.length === 0 || !stored.select) {
+      setImportStatus(null);
+      onSaved(stored.saved);
+      return;
+    }
+    const modeOk = followImportedThemeMode(theme);
+    setImportStatus(webT("settings.appearance.import.statusImported", { name: theme.label }));
+    onSaved(modeOk && stored.saved);
   };
 
   // A theme made for one mode only switches the window to that mode, as GOAT 1's picker does.
@@ -78,33 +139,41 @@ export function ThemeImportRow({
     return mode ? setAppearanceMode(mode) : true;
   };
 
-  const handleImportFiles = (files: ReadonlyArray<{ name: string; text: string }>) => {
-    const { themes, failures } = parseImportedThemeFiles(files);
+  const handleImportFiles = async (requestId: number, files: ReadonlyArray<{ name: string; text: string }>) => {
+    if (requestId !== importRequestRef.current) return;
+    const { themes, failures } = await importThemeFiles(files);
+    if (requestId !== importRequestRef.current) return;
+    const stored = themes.length > 0 ? await storeImportedThemes(requestId, themes) : null;
+    if (themes.length > 0 && (!stored || requestId !== importRequestRef.current)) return;
+    const refused = (stored?.refused ?? []).map((item) => `${item.theme.label}: ${formatHostRefusal(item.refusal)}`);
     setImportError(
-      failures.length > 0
-        ? failures
-            .map((failure) => `${failure.name}: ${formatImportError(failure.errorCode, failure.detail)}`)
-            .join("; ")
+      failures.length + refused.length > 0
+        ? [
+            ...failures.map((failure) => `${failure.name}: ${formatImportError(failure.errorCode, failure.detail)}`),
+            ...refused,
+          ].join("; ")
         : null,
     );
-    const [first] = themes;
-    if (!first) {
+    const kept = stored?.kept ?? [];
+    const [first] = kept;
+    if (!first || !stored || !stored.select) {
       setImportStatus(null);
+      if (stored) onSaved(stored.saved);
       return;
     }
     const modeOk = followImportedThemeMode(first);
-    const saved = addImportedCustomThemes(themes);
     setImportStatus(
-      themes.length === 1
+      kept.length === 1
         ? webT("settings.appearance.import.statusImported", { name: first.label })
-        : webT("settings.appearance.import.statusImportedMany", { count: String(themes.length) }),
+        : webT("settings.appearance.import.statusImportedMany", { count: String(kept.length) }),
     );
-    onSaved(modeOk && saved);
+    onSaved(modeOk && stored.saved);
   };
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const files = [...(event.target.files ?? [])];
     event.target.value = "";
+    const requestId = ++importRequestRef.current;
     if (files.length > 1) {
       void Promise.all(
         files.map((item) =>
@@ -113,14 +182,15 @@ export function ThemeImportRow({
             () => ({ name: item.name, text: "" }),
           ),
         ),
-      ).then(handleImportFiles);
+      ).then((read) => handleImportFiles(requestId, read));
       return;
     }
     const file = files[0];
     if (!file) return;
     void file.text().then(
-      (contents) => handleImportJsonText(contents, file.name),
+      (contents) => (requestId === importRequestRef.current ? handleImportJsonText(requestId, contents, file.name) : undefined),
       () => {
+        if (requestId !== importRequestRef.current) return;
         setImportStatus(null);
         setImportError(
           webT("settings.appearance.import.errorInvalidJson", { detail: file.name }),
@@ -203,7 +273,7 @@ export function ThemeImportRow({
               type="button"
               data-theme-import-apply=""
               disabled={importDraft.trim().length === 0}
-              onClick={() => handleImportJsonText(importDraft)}
+              onClick={() => void handleImportJsonText(++importRequestRef.current, importDraft)}
               className="rounded-md border border-border bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-opacity disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring"
             >
               {webT("settings.appearance.import.apply")}

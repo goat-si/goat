@@ -1,11 +1,13 @@
 // GOAT 1 theme files into GOAT 2 palettes: VS Code color themes and GOAT 1 theme files are read by GOAT 1's converter
 // (lifted vscodeThemeImport.ts @916b5ccc1b2) and become GOAT 2 palette tokens; several files import the way GOAT 1's
-// ThemeImportDialog.tsx:276-321 does. Reading single files and the GOAT 2 role JSON format live in
-// appearanceThemeImport.ts.
+// ThemeImportDialog.tsx:276-321 does. A file's theme CSS is kept and must pass the strict sanitizer that later shows
+// it, or the file is refused (ThemeImportDialog.tsx:44-47 validateThemeCss). Reading single files and the GOAT 2 role
+// JSON format live in appearanceThemeImport.ts.
 import type {
   ThemeAppearance,
   ThemeDefinition,
 } from "@goat/shared/themePalettes";
+import { isThemeCssResourceError } from "../../../../../../packages/v1/shared/src/themeCssErrors.ts";
 import { pairVsCodeThemes, resolveThemeLabelCollisions } from "../../vscodeThemeImport.ts";
 import { themeColorToHex, themeIdFromName } from "../themePalette.ts";
 import {
@@ -13,6 +15,7 @@ import {
   computeCompositedContrast,
   isSafeCssColor,
   parseColorToRgba,
+  readThemeCss,
   readThemeSource,
   type ImportedThemePalette,
   type ThemeImportErrorCode,
@@ -25,9 +28,9 @@ function toGoat2ThemeColors(colors: Readonly<Record<string, string>>): Record<st
   );
 }
 
-function readableColorsOrFailure(
-  colors: Readonly<Record<string, string>>,
-): { readonly errorCode: ThemeImportErrorCode; readonly detail: string } | null {
+type ThemeImportFailure = { readonly errorCode: ThemeImportErrorCode; readonly detail: string };
+
+function readableColorsOrFailure(colors: Readonly<Record<string, string>>): ThemeImportFailure | null {
   const canvas = colors["canvas"] ?? "";
   const text = colors["text"] ?? "";
   const canvasRgba = isSafeCssColor(canvas) ? parseColorToRgba(canvas) : null;
@@ -61,6 +64,7 @@ export function importedThemeFromDefinition(theme: ThemeDefinition): ThemeImport
     const failure = readableColorsOrFailure(candidate);
     if (failure) return { ok: false, ...failure };
   }
+  const css = readThemeCss(theme.css);
   return {
     ok: true,
     theme: {
@@ -69,17 +73,43 @@ export function importedThemeFromDefinition(theme: ThemeDefinition): ThemeImport
       appearance: theme.appearance,
       colors,
       ...(Object.keys(variants).length > 0 ? { variants } : {}),
+      ...(css ? { css } : {}),
       source: "editor-json",
     },
   };
 }
 
-/** Parses standard editor color-theme JSON or GOAT native theme JSON into an ImportedThemePalette. */
+/**
+ * Checks imported theme CSS with GOAT 1's strict [data-goat-theme-root] data-slot sanitizer, the one that shows it
+ * (themeCss.ts): null when it is accepted or absent, otherwise why the file is refused. The sanitizer loads only when
+ * a file carries CSS; if it cannot load, the file is refused.
+ */
+async function themeCssFailure(css: string | undefined): Promise<ThemeImportFailure | null> {
+  if (css === undefined) return null;
+  try {
+    const { sanitizeThemeCss } = await import("../../../../../../packages/v1/shared/src/themeCssSanitizer.ts");
+    sanitizeThemeCss(css);
+    return null;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { errorCode: isThemeCssResourceError(error) ? "css_resource" : "css_invalid", detail };
+  }
+}
+
+/** Parses standard editor color-theme JSON or GOAT native theme JSON into an ImportedThemePalette, without the CSS check. */
 export function parseImportedThemeJson(raw: string, fallbackName?: string): ThemeImportResult {
   const source = readThemeSource(raw, fallbackName);
   if (!("definition" in source)) return source;
   const result = importedThemeFromDefinition(source.definition);
   return result.ok && source.unnamed ? { ...result, unnamed: true } : result;
+}
+
+/** Imports one theme file: parseImportedThemeJson, then its CSS must pass the strict sanitizer. */
+export async function importThemeJson(raw: string, fallbackName?: string): Promise<ThemeImportResult> {
+  const result = parseImportedThemeJson(raw, fallbackName);
+  if (!result.ok) return result;
+  const failure = await themeCssFailure(result.theme.css);
+  return failure ? { ok: false, ...failure } : result;
 }
 
 /** Numbers an unnamed theme's label ("VS Code theme 2") until its id is free, so it never replaces another. */
@@ -103,19 +133,28 @@ export interface ThemeFileImportFailure {
 
 /**
  * Imports several theme files at once, as GOAT 1's ThemeImportDialog.tsx:276-321 does: same-named themes are told
- * apart by their file names and a Light and a Dark VS Code file of one family become one theme with both variants.
+ * apart by their file names and a Light and a Dark VS Code file of one family become one theme with both variants. Each
+ * file's CSS is checked before pairing, so a refusal names the file.
  */
-export function parseImportedThemeFiles(
+export async function importThemeFiles(
   files: ReadonlyArray<{ readonly name: string; readonly text: string }>,
-): { readonly themes: ReadonlyArray<ImportedThemePalette>; readonly failures: ReadonlyArray<ThemeFileImportFailure> } {
+): Promise<{
+  readonly themes: ReadonlyArray<ImportedThemePalette>;
+  readonly failures: ReadonlyArray<ThemeFileImportFailure>;
+}> {
   const themes: ImportedThemePalette[] = [];
   const failures: ThemeFileImportFailure[] = [];
   const definitions: Array<{ theme: ThemeDefinition; sourceName: string }> = [];
   for (const file of files) {
     const source = readThemeSource(file.text, file.name);
-    if ("definition" in source) definitions.push({ theme: source.definition, sourceName: file.name });
-    else if (source.ok) themes.push(source.theme);
-    else failures.push({ name: file.name, errorCode: source.errorCode, detail: source.detail });
+    if (!source.ok) {
+      failures.push({ name: file.name, errorCode: source.errorCode, detail: source.detail });
+      continue;
+    }
+    const failure = await themeCssFailure("definition" in source ? readThemeCss(source.definition.css) : source.theme.css);
+    if (failure) failures.push({ name: file.name, ...failure });
+    else if ("definition" in source) definitions.push({ theme: source.definition, sourceName: file.name });
+    else themes.push(source.theme);
   }
   for (const definition of pairVsCodeThemes(resolveThemeLabelCollisions(definitions))) {
     const result = importedThemeFromDefinition(definition);

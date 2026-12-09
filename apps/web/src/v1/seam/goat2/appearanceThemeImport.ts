@@ -28,7 +28,7 @@ export interface ImportedThemePalette {
   readonly appearance: ThemeAppearance;
   readonly colors: Readonly<Record<string, string>>;
   readonly variants?: Readonly<Partial<Record<ThemeAppearance, Readonly<Record<string, string>>>>>;
-  /** Theme CSS from a host theme record, shown through GOAT 1's strict sanitizer (themeCss.ts). */
+  /** Theme CSS from a theme file or a host theme record, shown through GOAT 1's strict sanitizer (themeCss.ts). */
   readonly css?: string;
   readonly source: "editor-json" | "native-json" | "host-environment";
 }
@@ -39,7 +39,9 @@ export type ThemeImportErrorCode =
   | "missing_colors"
   | "invalid_color"
   | "low_contrast"
-  | "unreadable_theme";
+  | "unreadable_theme"
+  | "css_invalid"
+  | "css_resource";
 
 export type ThemeImportResult =
   | {
@@ -590,6 +592,11 @@ export function readThemeSource(raw: string, fallbackName?: string): ThemeSource
   }
 
   const appearance = inferAppearance(parsed["appearance"] ?? parsed["type"], mapped["canvas"]);
+  const rawCss = parsed["css"];
+  if (rawCss !== undefined && (typeof rawCss !== "string" || rawCss.length > THEME_CSS_MAX_LENGTH)) {
+    return { ok: false, errorCode: "css_invalid", detail: "Theme CSS is invalid or too large." };
+  }
+  const css = readThemeCss(rawCss);
   const baseDefaults = appearance === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS;
   const fullColors: Record<string, string> = { ...baseDefaults, ...mapped };
 
@@ -610,6 +617,7 @@ export function readThemeSource(raw: string, fallbackName?: string): ThemeSource
       label: labelCandidate.slice(0, 80),
       appearance,
       colors: fullColors,
+      ...(css ? { css } : {}),
       source: "native-json",
     },
   };
