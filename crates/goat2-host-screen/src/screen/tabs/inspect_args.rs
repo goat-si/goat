@@ -128,9 +128,10 @@ pub(super) fn fit_entries(mut value: Value, truncated: bool, max_bytes: usize) -
     value
 }
 
-/// Clears emulation on every tab the cell emulated. Called after the cell ends on every path;
-/// a refusal (closed tab, replaced guest, person in control) needs no retry because the desktop
-/// already dropped or reset that tab's emulation itself.
+/// Clears emulation on every tab the cell emulated. The supervisor calls it after every cell,
+/// stopped cells included. A refusal (closed tab, replaced guest, person in control) needs no
+/// retry here: the desktop then owns the clear and retries it until it lands (a JS dialog
+/// defers it until the dialog closes).
 pub(in crate::screen) async fn reset_cell_emulation(
     port: Option<&dyn TabPort>,
     thread: &str,

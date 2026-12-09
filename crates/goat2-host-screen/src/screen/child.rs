@@ -659,10 +659,7 @@ impl ScreenChild {
             };
             state.run(&env).await
         };
-        let outcome = timeout(remaining, work).await;
-        // Emulation is cell-scoped: clear it on every tab this cell emulated, however it ended.
-        super::tabs::reset_cell_emulation(tab_port.as_deref(), thread, &bindings).await;
-        match outcome {
+        match timeout(remaining, work).await {
             Ok(Ok(result)) => {
                 if result.poisoned || result.needs_human.is_some() {
                     self.kill().await;

@@ -151,18 +151,31 @@ fallback.rs; screenCellRow titles. Viewport minimum is 100 px (contract), not 20
     `AutomationPort.ts` under the 1000-line budget.
   - The matrix's fleet-rows scene expects different text per viewport: at 390 px the Computers card collapses to
     "2 of 2 online" and lists no machine names.
-- C: checks below; C-Gate pending.
+- C: checks below. C-Gate round 1 (Grok 4.7 xhigh): no P0, two P1 and one P2, folded:
+  - P1 WebSocket previews: the old JSON key rewrite cut values at the first space or comma, so nested objects and
+    arrays under a sensitive key kept their secrets. Now a JSON payload (up to 64 KB) is parsed and every value under
+    a sensitive key is replaced at any depth; other text is cut right after its first sensitive key; then pairs,
+    bearer/basic, JWT and the secret-redaction ruleset run as before.
+  - P1 emulation surviving a stop or a dialog: the cell-end reset moved from `child.rs` into the supervisor, after
+    the `select!` (every ended cell, `Supervisor::cancel` included) and, detached, in the cancel branch (the race where
+    the cancel wins). A reset never fails on a JS dialog any more: the desktop starts a deferred clear (it waits for
+    `Page.javascriptDialogClosed`) and answers `clearPending: true` at once.
+  - P2 takeover bookkeeping: the desktop marks a tab `emulationMustClear` and drops its emulation record only once
+    the clear landed; every later state event retries (debugger busy, a dialog that outlived the wait).
+  - Red proofs: the old `redactPreview` fails the new preview cases; without the post-`select!` reset the stop test
+    fails; with the old drop-before-clear the retry test fails. The detached cancel-branch reset has no
+    deterministic test (a stop through `Supervisor::cancel` ends the cell on the normal path).
 
 ## Verification (2026-12-09, lidge, Linux)
 
 - `cargo test -p goat2-contracts --lib screen_relay`: 6 passed (3 new). Generated `packages/contracts-rs` blessed;
   `--test generated` 6 passed.
-- `cargo test -p goat2-host-screen --lib -- tab_emulate tab_network_ws`: 3 passed. Red proof: with the end-of-cell
+- `cargo test -p goat2-host-screen`: 335 passed (4 new, incl. the stop reset). Red proof: with the end-of-cell
   reset line removed, the reset test failed (two emulate calls seen, no reset).
 - `cargo test -p goat2-host-mcp-catalog -p goat2-host-skills`: all passed (core API stays under 2400 B).
 - `cargo check --workspace --all-targets` clean; `cargo clippy` on the five touched crates `-D warnings` clean;
   `cargo fmt --all --check` clean.
-- Desktop: `node --test "src/**/*.test.ts"` 1256 tests, 0 failed (5 new in `ScreenTabEmulateInspect.test.ts`). Red
+- Desktop: `node --test "src/**/*.test.ts"` 1257 tests, 0 failed (6 new in `ScreenTabEmulateInspect.test.ts`). Red
   proofs: without the takeover reset hook the emulation test fails; without the fence check the secret-fill refusal
   test fails. `pnpm typecheck` clean.
 - Web: `pnpm typecheck` clean; `vitest --project unit src/v1/seam/goat2/timeline/` 368 passed (one 5 s timeout in

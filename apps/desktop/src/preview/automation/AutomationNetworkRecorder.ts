@@ -129,17 +129,50 @@ export function safeHeaders(raw: unknown): SafeHeaders {
 }
 
 const SENSITIVE_KEY = "(?:[a-z0-9_.-]*(?:token|secret|passw(?:or)?d|passwd|auth|session|cookie|api[_-]?key|credential|otp|signature|sig|private)[a-z0-9_.-]*)";
-const JSON_SENSITIVE = new RegExp('("' + SENSITIVE_KEY + '"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*"|[^,}\\]\\s]+)', "gi");
+const SENSITIVE_KEY_NAME = new RegExp("^" + SENSITIVE_KEY + "$", "i");
+/** A sensitive key in text that is not JSON: everything after its first one is dropped. */
+const SENSITIVE_MARKER = new RegExp("[\"']?\\b" + SENSITIVE_KEY + "[\"']?\\s*[:=]", "i");
+/** JSON payloads up to this size are parsed and redacted by key at any depth. */
+const MAX_PREVIEW_PARSE_CHARS = 65_536;
+const MAX_REDACT_DEPTH = 32;
 const PAIR_SENSITIVE = new RegExp("(\\b" + SENSITIVE_KEY + "=)[^&\\s\"']+", "gi");
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
 
-/** A WebSocket text preview: sensitive JSON keys and key=value pairs, bearer/basic credentials, JWTs and the
- *  secret-redaction ruleset scrubbed, then cut. */
+/** Every value under a sensitive key, at any depth (objects and arrays alike), replaced. */
+function redactJsonKeys(value: unknown, depth: number): unknown {
+  if (depth > MAX_REDACT_DEPTH) return "[redacted]";
+  if (Array.isArray(value)) return value.map((item) => redactJsonKeys(item, depth + 1));
+  if (value === null || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = SENSITIVE_KEY_NAME.test(key) ? "[redacted]" : redactJsonKeys(item, depth + 1);
+  }
+  return out;
+}
+
+/**
+ * A WebSocket text preview, fail closed: a JSON payload is parsed and every value under a sensitive key (any depth)
+ * replaced; other text is cut right after its first sensitive key. Then key=value pairs, bearer/basic credentials, JWTs
+ * and the secret-redaction ruleset are scrubbed, and the result is cut.
+ */
 export function redactPreview(text: string): string {
+  let out: string | null = null;
+  const start = text.trimStart()[0];
+  if (text.length <= MAX_PREVIEW_PARSE_CHARS && (start === "{" || start === "[")) {
+    try {
+      out = JSON.stringify(redactJsonKeys(JSON.parse(text) as unknown, 0));
+    } catch {
+      out = null;
+    }
+  }
+  if (out === null) {
+    const head = cut(text, WS_PREVIEW_CHARS + PREVIEW_LOOKAHEAD);
+    const marker = SENSITIVE_MARKER.exec(head);
+    out = marker ? head.slice(0, marker.index + marker[0].length) + "[redacted]" : head;
+  }
   const scrubbed = redactDiagnosticText(
-    cut(text, WS_PREVIEW_CHARS + PREVIEW_LOOKAHEAD)
-      .replace(JSON_SENSITIVE, '$1"[redacted]"')
+    cut(out, WS_PREVIEW_CHARS + PREVIEW_LOOKAHEAD)
       .replace(PAIR_SENSITIVE, "$1[redacted]")
       .replace(BEARER, "$1 [redacted]")
       .replace(JWT, "[redacted]"),

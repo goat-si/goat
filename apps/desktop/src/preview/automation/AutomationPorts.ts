@@ -34,6 +34,9 @@ interface AgentTab {
   network?: NetworkRecorder | undefined;
   /** What tab.emulate set on this guest; cleared at the cell end (host) or when a person takes the tab. */
   emulation?: TabEmulationState | null;
+  /** The emulation must be cleared; retried on every state event until the clear lands. */
+  emulationMustClear?: boolean;
+  emulationClearing?: boolean;
   /** The renderer created the desktop tab (any state seen). */
   seen: boolean;
   generation: number;
@@ -199,7 +202,8 @@ export function createAutomationPorts(deps: {
     };
     for (const listener of [...listeners]) listener(event, tab.threadKey);
     // A person took the tab (not an incidental click, which returns it): the agent's emulation must not stay on it.
-    if (tab.emulation && tab.controller === "human" && tab.incidentalHumanGesture !== true) clearAgentEmulation(runtimeTabId, tab, state);
+    if (tab.emulation && tab.controller === "human" && tab.incidentalHumanGesture !== true) tab.emulationMustClear = true;
+    if (tab.emulationMustClear) void tryClearAgentEmulation(runtimeTabId, tab);
 
   };
 
@@ -207,20 +211,40 @@ export function createAutomationPorts(deps: {
   const dropAgentEmulation = (tab: AgentTab) => {
     if (tab.webContentsId !== null) setAgentMedia(tab.webContentsId, null);
     tab.emulation = null;
+    tab.emulationMustClear = false;
   };
-  /** Clear the agent's emulation on the guest through its own session (the lease is gone once a person holds it). */
-  const clearAgentEmulation = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null) => {
+  /**
+   * Clear the agent's emulation through the guest's own session (the lease is gone once a person holds it). The
+   * record is dropped only once the clear landed; otherwise the next state event tries again (debugger busy, a dialog
+   * that outlived the wait). True when nothing is left to clear.
+   */
+  const tryClearAgentEmulation = async (runtimeTabId: string, tab: AgentTab): Promise<boolean> => {
     const previous = tab.emulation;
-    const webContentsId = tab.webContentsId;
-    tab.emulation = null;
-    if (!previous) return;
-    void deps.tabs.cdp(runtimeTabId).then((session) => {
-      if (session === null || typeof session === "string") {
-        setAgentMedia(webContentsId, null);
-        return;
-      }
-      void clearTabEmulation({ session, previous, preview: state?.colorScheme ?? "system", webContentsId, dialogOpen: () => deps.tabs.hasOpenDialog?.(runtimeTabId) === true });
-    }).catch(() => undefined);
+    if (!previous) {
+      tab.emulationMustClear = false;
+      return true;
+    }
+    if (!tab.emulationMustClear || tab.emulationClearing || tab.closed) return false;
+    tab.emulationClearing = true;
+    try {
+      const session = await deps.tabs.cdp(runtimeTabId);
+      if (session === null || typeof session === "string") return false;
+      const preview = deps.tabs.state(runtimeTabId)?.colorScheme ?? "system";
+      const ran = await clearTabEmulation({ session, previous, preview, webContentsId: tab.webContentsId, dialogOpen: () => deps.tabs.hasOpenDialog?.(runtimeTabId) === true });
+      if (ran !== "ok") return false;
+      if (tab.emulation === previous) dropAgentEmulation(tab);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      tab.emulationClearing = false;
+    }
+  };
+  const requestAgentEmulationClear = (runtimeTabId: string): Promise<boolean> => {
+    const tab = agentTabs.get(runtimeTabId);
+    if (!tab?.emulation) return Promise.resolve(true);
+    tab.emulationMustClear = true;
+    return tryClearAgentEmulation(runtimeTabId, tab);
   };
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null) => {
     if (tab.closed) return;
@@ -812,7 +836,7 @@ export function createAutomationPorts(deps: {
       },
       ...actions,
       ...createInspectActions({
-        threadKey, tabs: deps.tabs, sessions, fence, effect, live,
+        threadKey, tabs: deps.tabs, sessions, fence, effect, live, requestEmulationClear: requestAgentEmulationClear,
         startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); },
         consoleErrorsOf: (id) => agentTabs.get(id)?.logs?.entries.filter((e) => e.kind === "console.error" || e.kind === "exception").length ?? 0,
       }),

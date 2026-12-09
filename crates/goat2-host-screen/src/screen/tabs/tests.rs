@@ -5796,3 +5796,60 @@ async fn tab_network_ws_frames_and_analyze_route_filters_and_fit_the_return_budg
         ]
     );
 }
+
+#[tokio::test]
+async fn tab_emulate_is_reset_when_the_cell_is_stopped() {
+    let relay = relay();
+    let emulations = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let emulations_c = emulations.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { emulation, .. } => {
+            emulations_c.lock().unwrap().push(json!(emulation));
+            Some(ok(Some(json!({}))))
+        }
+        other => desktop(other),
+    });
+    let s = Arc::new(supervisor(&relay, None));
+    let runner = s.clone();
+    let run = tokio::spawn(async move {
+        let request = CellRequest {
+            brain_deadline: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            run_id: "run",
+            turn_id: "turn-stop",
+            cell_id: "c-stop",
+            code: "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.emulate({ offline: true }); await new Promise(() => {});",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: crate::screen::goat_port::CellMode::Screen,
+            code_ctx: None,
+        };
+        runner.run(runner.admit("t").unwrap(), request).await
+    });
+    // The cell proves it emulated before it is stopped (bounded wait, no fixed sleep).
+    let started = tokio::time::Instant::now();
+    while emulations.lock().unwrap().is_empty() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the cell never emulated"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    s.cancel("t");
+    let _ = run.await;
+    let stopped = tokio::time::Instant::now();
+    while emulations.lock().unwrap().len() < 2 {
+        assert!(
+            stopped.elapsed() < std::time::Duration::from_secs(10),
+            "no reset after the stop: {:?}",
+            emulations.lock().unwrap()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        *emulations.lock().unwrap(),
+        vec![json!({"offline": true}), json!({"reset": true})]
+    );
+}

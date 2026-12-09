@@ -87,6 +87,19 @@ test("the network record keeps no credentials, query values, unsafe header value
   assert.equal(frames.find((f) => f.direction === "sent")?.size, 6);
   assert.deepEqual(recorder.ws({ direction: "received" }).entries.length, 1);
   assert.ok(redactPreview("x".repeat(5000)).length <= 256);
+  // C-Gate P1: nested objects and arrays under a sensitive key, and sensitive keys in text that is not JSON.
+  for (const [payload, leaks, keeps] of [
+    ['{"credentials": {"password": "hunter2"}}', ["hunter2"], ["credentials"]],
+    ['{"tokens":["secretone","secrettwo"]}', ["secretone", "secrettwo"], ["tokens"]],
+    ['{"data":{"user":{"apiKey":"k-1","name":"Ada"}},"list":[{"session_id":"s-9"}]}', ["k-1", "s-9"], ["Ada"]],
+    ['42["auth",{"token":"zzz-1","room":"lobby"}]', ["zzz-1"], ["42"]],
+    ["hello password: hunter2, next sig=abc", ["hunter2", "abc"], ["hello"]],
+    ['{"msg":"Authorization: Bearer abc.def.ghi"}', ["abc.def.ghi"], ["msg"]],
+  ] as const) {
+    const preview = redactPreview(payload);
+    for (const leak of leaks) assert.ok(!preview.includes(leak), payload + " -> " + preview);
+    for (const keep of keeps) assert.ok(preview.includes(keep), payload + " -> " + preview);
+  }
 
   for (let i = 0; i < HTTP_RING + 25; i++) recorder.feed("Network.requestWillBeSent", { requestId: "b" + i, request: { url: "https://cdn.example.test/a" + i + ".js" } }, 3000 + i);
   for (let i = 0; i < WS_RING + 5; i++) recorder.feed("Network.webSocketFrameReceived", { requestId: "w1", response: { opcode: 1, payloadData: "m" + i } }, 4000 + i);
@@ -151,6 +164,7 @@ function harness() {
   const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
   let dialogOpen = false;
   let incidental = false;
+  let cdpAvailable = true;
   const setState = (id: string, state: DesktopPreviewTabState) => {
     states.set(id, state);
     for (const l of [...subs]) l(id, state);
@@ -187,7 +201,7 @@ function harness() {
       goForward: async () => undefined,
       mainFrameLoaderId: async () => "L-1",
       observeSources: async () => "unavailable",
-      cdp: async () => session,
+      cdp: async () => (cdpAvailable ? session : "unavailable"),
       hasOpenDialog: () => dialogOpen,
       isIncidentalHumanInput: () => incidental,
       fillSecretField: async () => "ok",
@@ -201,6 +215,7 @@ function harness() {
     emit: (method: string, params: unknown) => { for (const l of [...listeners]) l(method, params); },
     setDialog: (open: boolean) => { dialogOpen = open; },
     setIncidental: (value: boolean) => { incidental = value; },
+    setCdp: (available: boolean) => { cdpAvailable = available; },
   };
 }
 
@@ -322,4 +337,39 @@ test("network, wsFrames and analyze answer redacted records, read storage keys i
     const refusedRead = await serveRequest(h.port, reqId(n), request, 60_000, () => 0);
     assert.deepEqual([refusedRead.kind, (refusedRead as { reason?: string }).reason], ["refused", "redaction_refused"], request.op);
   }
+});
+
+test("a reset during a JS dialog is accepted as pending and lands when the dialog closes; a failed takeover clear is retried", async () => {
+  const h = harness();
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
+  const tabRef = (opened as { tabRef?: unknown }).tabRef as { threadId: string; tabId: string; generation: number };
+  const applied = await serveRequest(h.port, reqId(2), { op: "emulate", tabRef, emulation: { viewport: { width: 390, height: 844 }, offline: true } }, 60_000, () => 0);
+  assert.equal(applied.kind, "ok", JSON.stringify(applied));
+
+  // The host's end-of-cell reset arrives while a dialog holds the renderer: never refused, nothing sent yet.
+  h.sent.length = 0;
+  h.setDialog(true);
+  const reset = await serveRequest(h.port, reqId(3), { op: "emulate", tabRef, emulation: { reset: true } }, 60_000, () => 0);
+  assert.equal(reset.kind, "ok", JSON.stringify(reset));
+  assert.deepEqual((reset as { value?: unknown }).value, { emulation: {}, clearPending: true });
+  assert.equal(h.sent.length, 0, "nothing is sent into a renderer paused on a dialog");
+  h.setDialog(false);
+  h.emit("Page.javascriptDialogClosed", { result: true });
+  await waitUntil(() => h.sent.length >= 2, "the deferred reset");
+  assert.deepEqual(h.sent.map((s) => s.method), ["Emulation.clearDeviceMetricsOverride", "Network.emulateNetworkConditions"]);
+
+  // A takeover whose clear cannot reach the debugger keeps the record and retries on the next state event.
+  const again = await serveRequest(h.port, reqId(4), { op: "emulate", tabRef, emulation: { colorScheme: "dark" } }, 60_000, () => 0);
+  assert.equal(again.kind, "ok", JSON.stringify(again));
+  h.sent.length = 0;
+  h.setCdp(false);
+  const rt = tabRef.tabId;
+  h.setState(rt, makeState(rt, "https://app.example.test/", { controller: "human" }));
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.sent.length, 0, "nothing could be sent");
+  h.setCdp(true);
+  h.setState(rt, makeState(rt, "https://app.example.test/next", { controller: "human" }));
+  await waitUntil(() => h.sent.length >= 1, "the retried clear");
+  assert.deepEqual(h.sent, [{ method: "Emulation.setEmulatedMedia", params: { media: "", features: [{ name: "prefers-color-scheme", value: "light" }] } }]);
+  assert.deepEqual(mediaFeaturesFor(91, "light"), [{ name: "prefers-color-scheme", value: "light" }]);
 });

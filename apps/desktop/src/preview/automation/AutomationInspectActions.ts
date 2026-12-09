@@ -12,7 +12,7 @@ import {
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
 import type { ActionContext } from "./AutomationActions.ts";
-import { runEmulationPlan, setAgentMedia } from "./AutomationEmulation.ts";
+import { EMULATION_STEP_TIMEOUT_MS, runEmulationPlan, setAgentMedia } from "./AutomationEmulation.ts";
 import type { HttpEntry, NetworkQuery, NetworkRecorder, WsEntry, WsQuery } from "./AutomationNetworkRecorder.ts";
 import type { AutomationCdpSession } from "./AutomationPortsContract.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
@@ -53,7 +53,7 @@ export interface SiteSnapshot {
 /** The browser test methods of AutomationPort (tab.emulate / network / wsFrames / analyze); all optional for older builds. */
 export interface AutomationInspectPort {
   /** Applies (or with reset clears) viewport, media and network emulation; cell-scoped (ScreenTabEmulate.ts). */
-  emulateTab?(requestId: string, ref: AgentTabRef, request: TabEmulationRequest, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly emulation?: TabEmulationState | null }>;
+  emulateTab?(requestId: string, ref: AgentTabRef, request: TabEmulationRequest, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly emulation?: TabEmulationState | null; readonly clearPending?: true }>;
   /** The tab's recorded HTTP requests, redacted and masked (AutomationNetworkRecorder.ts). */
   networkLog?(ref: AgentTabRef, query: NetworkQuery): Promise<{ readonly value: { readonly entries: ReadonlyArray<HttpEntry>; readonly matched: number; readonly dropped: number } } | AutomationRefusal>;
   /** The tab's recorded WebSocket frames, redacted and masked. */
@@ -66,6 +66,7 @@ export interface InspectTabRecord {
   readonly webContentsId: number | null;
   url: string | null;
   emulation?: TabEmulationState | null;
+  emulationMustClear?: boolean;
   network?: NetworkRecorder | undefined;
 }
 
@@ -74,6 +75,8 @@ export interface InspectContext extends Pick<ActionContext, "threadKey" | "tabs"
   /** Starts (or finds) the tab's collector, which owns its recorder. */
   readonly startRecording: (runtimeTabId: string) => Promise<true | "devtools_open" | "unavailable">;
   readonly consoleErrorsOf: (runtimeTabId: string) => number;
+  /** Marks the tab's emulation for clearing and tries now; false while it is still pending (retried until it lands). */
+  readonly requestEmulationClear: (runtimeTabId: string) => Promise<boolean>;
 }
 
 /** Masks every string with the thread's masking session and admits it for delivery; bounded inputs only. */
@@ -162,9 +165,33 @@ export function createInspectActions(ctx: InspectContext) {
       ref: AgentTabRef,
       request: TabEmulationRequest,
       options?: { readonly deadlineAt?: number },
-    ): Promise<{ readonly receipt: AutomationReceipt; readonly emulation?: TabEmulationState | null }> {
+    ): Promise<{ readonly receipt: AutomationReceipt; readonly emulation?: TabEmulationState | null; readonly clearPending?: true }> {
       const checked = ctx.live(ref);
       if ("kind" in checked) return { receipt: checked };
+      if ("reset" in request) {
+        // Never refused for a dialog: the clear waits for it to close and is retried until it lands.
+        let cleared = false;
+        const receipt = await ctx.effect(
+          requestId,
+          "emulate|" + ref.tabId + "|reset",
+          ref,
+          async () => {
+            // A dialog holds the renderer: start the deferred clear and answer now (the host waits only briefly).
+            if (dialogProbe(ctx, ref.tabId)()) {
+              void ctx.requestEmulationClear(ref.tabId);
+              return;
+            }
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            cleared = await Promise.race([
+              ctx.requestEmulationClear(ref.tabId),
+              new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 2 * EMULATION_STEP_TIMEOUT_MS); }),
+            ]).finally(() => clearTimeout(timer));
+          },
+          options?.deadlineAt,
+          true,
+        );
+        return receipt.kind === "dispatched" ? { receipt, emulation: null, ...(cleared ? {} : { clearPending: true as const }) } : { receipt };
+      }
       const session = await sessionOf(ctx, ref.tabId);
       if ("kind" in session) return { receipt: session };
       const dialogOpen = dialogProbe(ctx, ref.tabId);
@@ -180,6 +207,7 @@ export function createInspectActions(ctx: InspectContext) {
         async () => {
           // Recorded before sending, so a later reset clears whatever part of the plan landed.
           tab.emulation = next;
+          tab.emulationMustClear = false;
           setAgentMedia(state.webContentsId, next);
           const ran = await runEmulationPlan(session, steps, dialogOpen);
           if (ran !== "ok") throw new Error("emulation " + ran);

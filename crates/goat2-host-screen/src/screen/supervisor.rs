@@ -2186,9 +2186,22 @@ impl Supervisor {
             generation: self.stop_generation.subscribe(),
         };
         let result = tokio::select! { biased;
-            _ = ticket.cancel.changed() => { child.kill().await; return Err(cancel_error()); },
+            _ = ticket.cancel.changed() => {
+                child.kill().await;
+                // Emulation is cell-scoped, a stopped cell included; detached so a stop is never delayed.
+                let (port, thread, bindings) = (self.tab_port.clone(), ticket.thread_id.clone(), ticket.thread.bindings.clone());
+                tokio::spawn(async move { super::tabs::reset_cell_emulation(port.as_deref(), &thread, &bindings).await });
+                return Err(cancel_error());
+            },
             result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
+        // Emulation is cell-scoped: clear it on every tab this cell emulated, however the cell ended.
+        super::tabs::reset_cell_emulation(
+            self.tab_port.as_deref(),
+            &ticket.thread_id,
+            &ticket.thread.bindings,
+        )
+        .await;
         let (frame, needs_human, unknown_outcome, poisoned) = match result {
             Ok(outcome) => {
                 let expired = outcome.poisoned

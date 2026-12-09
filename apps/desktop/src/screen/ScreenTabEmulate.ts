@@ -189,5 +189,6 @@ export async function serveEmulateOp(input: {
   const result = await port.emulateTab(id, tabRef, parsed, { deadlineAt: deadline });
   const base = outcomeOf(result.receipt);
   if (base.kind !== "ok") return base;
-  return { ...base, value: { emulation: result.emulation ?? {} } };
+  // clearPending: a reset waits for an open dialog (or a busy debugger) and lands when it can.
+  return { ...base, value: { emulation: result.emulation ?? {}, ...(result.clearPending ? { clearPending: true } : {}) } };
 }
