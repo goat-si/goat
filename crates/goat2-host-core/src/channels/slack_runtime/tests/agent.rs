@@ -1496,6 +1496,58 @@ async fn a_card_that_never_reached_slack_is_posted_by_the_next_scan() {
     h.host.shutdown().await;
 }
 
+/// A card still open when the Slack runtime restarts is the card already in Slack: the new runtime
+/// takes it back from the durable record (its ts, so settling it still clears its buttons) and
+/// never posts a second one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_requests_card_is_not_posted_again_after_a_restart() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    let posted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = posted.clone();
+    answer_with(&h, move |method, params| {
+        (method == "slack/post" && params.get("blocks").is_some()).then(|| {
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Ok(json!({ "outcome": "delivered", "ts": format!("1700002000.00000{n}") }))
+        })
+    });
+    let thread = ask_bot(&h, &rt, lease_seq, "EvCardRestart", "1700002000.000100").await;
+    let turn_id = turn_of(&h, &thread).await;
+    h.engine.emit(
+        &thread,
+        EngineEvent::RequestOpened {
+            turn_id,
+            key: "k-restart".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Restart the worker".into(),
+            item: None,
+        },
+    );
+    let request_id = wait_for(|| open_requests(&h, &thread).pop()).await;
+    wait_for(|| rt.agent.card(&request_id)).await;
+
+    // The runtime starts over on the same data folder (its memory is gone).
+    let factory: TransportFactory = {
+        let helper = h.helper.clone();
+        let events = h.events.clone();
+        Arc::new(move |tx| {
+            *events.lock().unwrap() = Some(tx);
+            Ok(helper.clone() as Arc<dyn SlackTransport>)
+        })
+    };
+    let rt = install(&h.host, Some(factory)).expect("slack runtime reopens");
+    wait_for(|| rt.running_lease(DEFAULT_CONNECTION_ID)).await;
+    scan_thread(&h.host, &rt, thread.as_str()).await;
+    let card = wait_for(|| rt.agent.card(&request_id)).await;
+    assert_eq!(
+        posted.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the card in Slack is not posted twice"
+    );
+    assert_eq!(card.ts, "1700002000.000001", "the card Slack already has");
+    h.host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bound_bots_card_falls_back_to_its_name_before_the_text_without_customize() {
     let (h, rt, lease_seq) = connected(held()).await;
