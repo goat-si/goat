@@ -176,4 +176,17 @@ describe("applyServerConfigProjection provider updates from a newer server", () 
     } as unknown as ServerConfigStreamEvent);
     expect(Option.getOrThrow(legacySnapshot).config.providers).toEqual([]);
   });
+
+  it("handles a partial snapshot without a providers array without throwing", () => {
+    const partial = applyServerConfigProjection(Option.none(), {
+      version: 1,
+      type: "snapshot",
+      config: {
+        settings: DEFAULT_SERVER_SETTINGS,
+        environment: { serverVersion: "0.0.1", capabilities: {} },
+      },
+    } as unknown as ServerConfigStreamEvent);
+    expect(Option.isSome(partial)).toBe(true);
+    expect(Option.getOrThrow(partial).config.settings).toEqual(DEFAULT_SERVER_SETTINGS);
+  });
 });

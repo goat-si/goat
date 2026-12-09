@@ -57,15 +57,13 @@ Untouched files (other open PRs):
 - **A-Gate R2 (`thr_968b1c645f88aa869c239cc1ad84c345`, `codex / xai/grok-4.7 xhigh`):** `APPROVE` — all 4 P1s closed; also applied P2 suggestion to pass `pending` to `useKeptWork` in `MobileBotWork.tsx`.
 - **C-Gate R1 (`thr_4b2cf7be9c5eac34b3aef48098c45313`, `codex / xai/grok-4.7 xhigh`, fresh reviewer):** `APPROVE` — 0 P0, 0 P1, 0 blocking P2. Applied P3 note in `GoatBotConnectionSweep.tsx` by moving `trackWidth` and `animateShared` into Reanimated `useSharedValue`s so the native worklet has zero JS state closure under Reanimated 4.7.
 - **Verification Results:**
+  - `pnpm --filter @goat/client-runtime test`: 467/467 files passed (5,200/5,200 tests passed, 0 failed) — including `src/state/serverUsage.test.ts` (5/5) after guarding `Array.isArray(event.config.providers)` in `applyServerConfigProjection` for partial snapshots omitting `providers`.
   - `pnpm --filter @goat/mobile run test`: 844/844 files passed (8,097 passed, 1 skipped, 0 failed; includes 1,700 React Compiler checks).
-  - Post-P3 targeted re-verification: `GoatBotScreen.stability.test.tsx`, `GoatBotScreen.appearance.test.tsx`, `hermesRuntimeSafety.test.ts` (34/34 passed), `reactCompilerCoverage.test.ts -t "GoatBotConnectionSweep"` (1/1 passed), `apps/mobile/src/i18n/` (17/17 passed, all 9 mobile locales), `apps/mobile/src/features/threads/` composer suites (12/12 passed).
-  - `pnpm --filter @goat/client-runtime exec vitest run src/state/serverConfigProjection.test.ts src/state/serverConfigProjection.goat2.test.ts src/goat2/providersConfig.test.ts src/goatBot/`: 51/51 files passed (697/697 tests).
-  - `pnpm -r typecheck` + post-P3 `tsc --noEmit` in `@goat/mobile` and `@goat/client-runtime`: 0 errors.
+  - `pnpm --filter @goat/client-runtime typecheck` & `pnpm --filter @goat/mobile typecheck`: 0 errors.
   - `pnpm check:ratchets`: PASS.
   - `pnpm check:i18n`: PASS (9 languages, 0 problems).
   - `python3 scripts/v1-lift.py --check`: PASS (0 problems).
-  - **Release Hermes iOS Simulator boot gate (`iPhone 17e`, post-P3 code):** Built ad hoc signed Release Hermes `GOAT2.app` (`codesign --verify --deep --strict` + `keychain-access-groups` verified), booted `iPhone 17e`, installed, launched, confirmed running after 15s with 0 JS errors, captured & visually verified live UI past splash screen, shut down simulator cleanly.
+  - **Release Hermes iOS Simulator boot gate (`iPhone 17e`):** Built ad hoc signed Release Hermes `GOAT2.app` (`codesign --verify --deep --strict` + `keychain-access-groups` verified), booted `iPhone 17e`, installed, launched, confirmed running after 15s with 0 JS errors, captured & visually verified live UI past splash screen, shut down simulator cleanly.
 - **NOT RUN:**
   - Android emulator build/boot (iOS simulator gate verified Hermes runtime and native RN startup).
-  - Full `@goat/client-runtime` suites outside `serverConfigProjection*`, `providersConfig.test.ts`, and `src/goatBot/` (changes are scoped strictly to those three modules).
   - Rust workspace tests (`cargo test`): no Rust files modified.

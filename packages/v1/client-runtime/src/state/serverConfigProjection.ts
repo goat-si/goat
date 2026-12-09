@@ -84,9 +84,11 @@ export function applyServerConfigProjection(
       // GOAT 2 hosts stream providers asynchronously via subscribe_providers after the initial
       // snapshot; hold the previous provider catalog across reconnect until providerStatuses arrives.
       const incomingProviders =
-        event.config.providers.length === 0 &&
         capabilities.hostProviderEnablement === true &&
         Option.isSome(current) &&
+        Array.isArray(event.config.providers) &&
+        event.config.providers.length === 0 &&
+        Array.isArray(current.value.config.providers) &&
         current.value.config.providers.length > 0
           ? current.value.config.providers
           : event.config.providers;
