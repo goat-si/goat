@@ -154,6 +154,10 @@ pub struct PhoneServices {
     /// `/api/artifacts/storage/...`), so the owner's hosted web reads a render it opened through the
     /// same Pen session; a render token and a bridge handle still gate every request.
     pub artifacts: Option<axum::Router>,
+    /// Data directory for owner-paired mobile `/api/account/{status,logout,unbind,delete}` routes.
+    pub account_data_dir: Option<std::path::PathBuf>,
+    /// Optional prebuilt account router (tests injecting a mock Pen client).
+    pub account_router: Option<axum::Router>,
 }
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].
@@ -428,9 +432,7 @@ pub fn phone_router(
     let services = PhoneServices {
         assets: host.assets(),
         uploads: host.uploads(),
-        speech: None,
-        push_target: None,
-        artifacts: None,
+        ..PhoneServices::default()
     };
     phone_router_with_services(host, phones, gate, options, services)
 }
@@ -492,6 +494,21 @@ pub fn phone_router_with_services_and_mode(
     let assets_router = services.assets.clone().map(crate::assets::router);
     let uploads_router = services.uploads.clone().map(crate::assets::upload_router);
     let artifacts_router = services.artifacts.clone();
+    let account_routes = services
+        .account_router
+        .clone()
+        .or_else(|| {
+            services
+                .account_data_dir
+                .clone()
+                .map(|dir| crate::account_http::phone_account_router(dir, Some(host.clone())))
+        })
+        .map(|routes| {
+            routes.route_layer(axum::middleware::from_fn_with_state(
+                auth.clone(),
+                require_owner_phone_account_access,
+            ))
+        });
     let app = PhoneApp {
         host,
         phones,
@@ -535,6 +552,9 @@ pub fn phone_router_with_services_and_mode(
     if let Some(artifacts) = artifacts_router {
         router = router.merge(artifacts);
     }
+    if let Some(account) = account_routes {
+        router = router.merge(account);
+    }
     router.layer(axum::middleware::from_fn_with_state(
         auth,
         require_paired_phone,
@@ -575,6 +595,40 @@ async fn require_phone_speech_scope(
         return voice_json_error(
             StatusCode::FORBIDDEN,
             format!("Voice input requires {PHONE_SPEECH_SCOPE}."),
+        );
+    }
+    next.run(req).await
+}
+
+/// Runs after [require_paired_phone] on the owner-paired mobile account management routes
+/// (`/api/account/{status,logout,unbind,delete}`).
+///
+/// Uses [Phones::session_grant] directly (NEVER [client_session_grant]): an unlisted
+/// `account_verified` browser session is rejected with 403, and a listed pairing must have
+/// `PhoneTrustLevel::Owner` plus both `settings:write` and `orchestration:operate`.
+async fn require_owner_phone_account_access(
+    State(auth): State<PhoneAuth>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let allowed = req
+        .extensions()
+        .get::<ConnectInfo<PhoneAddr>>()
+        .and_then(|ConnectInfo(PhoneAddr(client))| {
+            auth.phones.session_grant(&client.id, &client.noise_pub)
+        })
+        .is_some_and(|(trust_level, scopes)| {
+            trust_level == goat2_contracts::PhoneTrustLevel::Owner
+                && scopes.iter().any(|s| s == "settings:write")
+                && scopes.iter().any(|s| s == "orchestration:operate")
+        });
+    if !allowed {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "owner_phone_pairing_required",
+                "message": "Account management requires a listed owner phone pairing with settings:write and orchestration:operate scopes."
+            }),
         );
     }
     next.run(req).await

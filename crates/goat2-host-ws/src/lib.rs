@@ -22,7 +22,7 @@ pub fn auth_routing_router(
     ),
     auth: (std::path::PathBuf, String, http_guard::HttpGuard),
 ) -> axum::Router {
-    account_http::router(auth.0, auth.1.clone(), auth.2.clone())
+    account_http::router_with_host(auth.0, Some(host.0.clone()), auth.1.clone(), auth.2.clone())
         .merge(fleet_routing_http::router(
             host.0.clone(),
             host.1,

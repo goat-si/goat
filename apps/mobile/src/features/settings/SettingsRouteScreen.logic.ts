@@ -39,6 +39,8 @@ export interface SettingsSurfaceVisibility {
   readonly isPenMode: boolean;
   /** Dead @clerk/expo Account UI is hidden on GOAT 2 hosts and when cloud config is absent. */
   readonly showAccountRow: boolean;
+  /** Native GOAT 2 Account Management & Delete Account row for paired GOAT 2 Pen hosts. */
+  readonly showGoat2AccountRow: boolean;
   /** Notifications stays visible in Pen mode, GOAT 2 host mode, and cloud mode. */
   readonly showNotificationsRow: boolean;
   /** Legacy v1 Hub devices row is hidden on GOAT 2 hosts. */
@@ -79,6 +81,7 @@ export function resolveSettingsSurfaceVisibility(input: {
     isGoat2HostMode,
     isPenMode,
     showAccountRow: input.hasCloudConfig && !isGoat2HostMode,
+    showGoat2AccountRow: isGoat2HostMode || hasGoat2Environment,
     showNotificationsRow: true,
     showHubDevicesRow: !isGoat2HostMode,
     showGoatConnectComingSoonRow:

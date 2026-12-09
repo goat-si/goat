@@ -1,10 +1,10 @@
-import { HostErrorText } from "../i18n/HostErrorText";
 // Settings › Account (UX-P10-ACCOUNT): live local machine identity, linked machines & paired devices
 // summary from HostClient, live Cloud sign-in via /api/account/* when cloudAuthEnabled is true,
-// and full interactive account profile + inline AccountSignInSheet when a session is supplied.
+// and full Account Management (profile, sign-out, mesh unbind, Danger Zone & Delete Account flow).
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { FleetMachine } from "@goat2/contracts-rs";
 import { confirmDialog } from "@v1/surfaces";
+import { LaptopIcon, SmartphoneIcon } from "@v1/solar";
 import {
   beginCloudSignIn,
   cancelCloudSignIn,
@@ -15,6 +15,14 @@ import {
   toEarlyAccessSummary,
   useCloudAccountStore,
 } from "../auth/cloudAccountClient.ts";
+import {
+  clearCloudAccountDeletedNotice,
+  deleteCloudAccount,
+  unbindCloudAccountMesh,
+  useCloudAccountManageStore,
+  type CloudAccountDeleteResult,
+  type DeleteAccountStep,
+} from "../auth/cloudAccountManage.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { machineOnline } from "../fleet/machineState.ts";
 import type { FleetFeed } from "../host/client.ts";
@@ -25,9 +33,20 @@ import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
 import { openIdentityEditor } from "../onboarding/identityEditorStore.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
-import { LaptopIcon, RefreshCwIcon, ShieldCheckIcon, SmartphoneIcon, UserRoundIcon } from "@v1/solar";
+import { AccountDangerZoneCard } from "./AccountDangerZoneCard.tsx";
+import { AccountDeletionDialog } from "./AccountDeletionDialog.tsx";
+import { AccountDeletionPendingCard } from "./AccountDeletionPendingCard.tsx";
 import {
-  AccountSignInSheet,
+  AccountProfileCard,
+  getAccountInitials,
+  maskAccountId,
+  sanitizeAvatarUrl,
+  type AccountPlanSummary,
+  type AccountProfile,
+  type AccountSessionState,
+  type EffectiveAccountState,
+} from "./AccountProfileCard.tsx";
+import {
   accountSignInFlowKey,
   formatExpiryDisplay,
   openSafeExternalUrl,
@@ -42,45 +61,35 @@ import {
 import {
   CARD_STYLE,
   CardHeader,
-  MONO_TEXT,
   PAGE_COLUMN,
   PAGE_SHELL,
-  PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SUBTLE_BOX_STYLE,
-  SettingRow,
   StatusPill,
   disabledStyle,
   type PillTone,
 } from "./projects/styles.tsx";
 
-export { accountSignInFlowKey, formatExpiryDisplay, openSafeExternalUrl, sanitizeExternalUrl };
-export type { AccountSignInFlow, EarlyAccessRedeemOutcome, EarlyAccessSummary };
+export {
+  accountSignInFlowKey,
+  formatExpiryDisplay,
+  getAccountInitials,
+  maskAccountId,
+  openSafeExternalUrl,
+  sanitizeAvatarUrl,
+  sanitizeExternalUrl,
+};
+export type {
+  AccountPlanSummary,
+  AccountProfile,
+  AccountSessionState,
+  AccountSignInFlow,
+  DeleteAccountStep,
+  EarlyAccessRedeemOutcome,
+  EarlyAccessSummary,
+};
 
 export const SETTINGS_ACCOUNT_PATH = "/settings/account";
 export const ACCOUNT_LOCAL_ONLY_STORAGE_KEY = "goat2:account-local-only";
-
-export interface AccountPlanSummary {
-  readonly name: string;
-  readonly entitlements?: ReadonlyArray<string>;
-}
-
-export interface AccountProfile {
-  readonly accountId: string;
-  readonly displayName: string;
-  readonly email?: string | null;
-  readonly avatarUrl?: string | null;
-  readonly plan?: AccountPlanSummary | null;
-  readonly signedInAt?: string | null;
-}
-
-export type AccountSessionState =
-  | { readonly status: "loading" }
-  | { readonly status: "signed_out"; readonly localOnly: boolean; readonly error?: string | null }
-  | { readonly status: "signing_in"; readonly flow: AccountSignInFlow }
-  | { readonly status: "signed_in"; readonly profile: AccountProfile }
-  | { readonly status: "disconnected"; readonly lastKnownProfile?: AccountProfile | null; readonly message?: string | null }
-  | { readonly status: "unavailable"; readonly localOnly: boolean; readonly reason?: string | null };
 
 export interface AccountSettingsPageProps {
   readonly session?: AccountSessionState | undefined;
@@ -88,9 +97,19 @@ export interface AccountSettingsPageProps {
   readonly linkedMachinesCount?: number | null | undefined;
   readonly onlineMachinesCount?: number | null | undefined;
   readonly linkedDevicesCount?: number | null | undefined;
+  readonly meshBound?: boolean | undefined;
+  readonly deletionPending?: boolean | undefined;
+  readonly pendingDeletionAccountId?: string | null | undefined;
+  readonly pendingDeletionEmail?: string | null | undefined;
+  readonly deletionHold?: boolean | undefined;
+  readonly activeRunsCount?: number | null | undefined;
   readonly onStartSignIn?: (() => Promise<AccountSignInFlow | void> | AccountSignInFlow | void) | undefined;
   readonly onCancelSignIn?: (() => Promise<void> | void) | undefined;
   readonly onSignOut?: (() => Promise<void> | void) | undefined;
+  readonly onUnbindMesh?: (() => Promise<void> | void) | undefined;
+  readonly onDeleteAccount?: (
+    input: { readonly confirmPhrase: string; readonly confirmEmail?: string | null },
+  ) => Promise<CloudAccountDeleteResult | void> | CloudAccountDeleteResult | void;
   readonly onContinueLocalOnly?: ((enabled: boolean) => Promise<void> | void) | undefined;
   readonly onRetry?: (() => Promise<void> | void) | undefined;
   readonly onOpenMachines?: (() => void) | undefined;
@@ -102,7 +121,6 @@ export interface AccountSettingsPageProps {
     | undefined;
 }
 
-type EffectiveAccountState = AccountSessionState | { readonly status: "planned" };
 type BusyAction = "sign_in" | "cancel_sign_in" | "sign_out" | "local_only" | "retry" | null;
 interface PillMeta {
   readonly tone: PillTone;
@@ -121,11 +139,17 @@ const COUNT_ROW: CSSProperties = { ...INLINE_CONTENT, fontVariantNumeric: "tabul
 const STACK_2: CSSProperties = { display: "flex", flexDirection: "column", gap: 2, minWidth: 0 };
 const STACK_4: CSSProperties = { display: "flex", flexDirection: "column", gap: 4, minWidth: 0 };
 const STACK_12: CSSProperties = { display: "flex", flexDirection: "column", gap: 12, paddingTop: 4 };
-const ICON_CIRCLE_40: CSSProperties = { width: 40, height: 40, borderRadius: "50%", border: "1px solid var(--goat2-border, #ECECEC)", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 };
-const ALERT_BOX_STYLE: CSSProperties = { backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-danger-border, #F2C9C9)", borderRadius: 8, padding: "8px 12px", ...text(12, "var(--goat2-danger, #D83A3A)") };
-const ENTITLEMENT_CHIP_STYLE: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 5, backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 999, padding: "2px 9px", ...text(12, INK, 500) };
-const MAX_AVATAR_DATA_URL_LENGTH = 262_144;
-const RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i;
+const ICON_CIRCLE_40: CSSProperties = {
+  width: 40,
+  height: 40,
+  borderRadius: "50%",
+  border: "1px solid var(--goat2-border)",
+  backgroundColor: "var(--goat2-surface-muted)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  flexShrink: 0,
+};
 
 export function readLocalOnlyPreference(): boolean {
   try {
@@ -146,105 +170,10 @@ export function writeLocalOnlyPreference(enabled: boolean): void {
   }
 }
 
-function twoInitials(source: string, splitter: RegExp): string {
-  const parts = source.split(splitter).filter((part) => part.length > 0);
-  if (parts.length >= 2) {
-    const combined = `${Array.from(parts[0] ?? "")[0] ?? ""}${Array.from(parts[parts.length - 1] ?? "")[0] ?? ""}`.toUpperCase();
-    if (combined.length > 0) return combined;
-  }
-  return Array.from(source).slice(0, 2).join("").toUpperCase();
-}
-
-export function getAccountInitials(displayName: string, email?: string | null): string {
-  const trimmedName = displayName.trim();
-  if (trimmedName.length > 0) return twoInitials(trimmedName, /\s+/);
-  const trimmedEmail = email?.trim() ?? "";
-  if (trimmedEmail.length > 0) return twoInitials(trimmedEmail.split("@")[0] ?? "", /[._+-]+/);
-  return "";
-}
-
-export function sanitizeAvatarUrl(url: string | null | undefined): string | null {
-  if (!url) return null;
-  const trimmed = url.trim();
-  if (trimmed.length === 0) return null;
-  if (trimmed.length <= MAX_AVATAR_DATA_URL_LENGTH && RASTER_DATA_IMAGE_RE.test(trimmed)) return trimmed;
-  return sanitizeExternalUrl(trimmed);
-}
-
 function isAccountSignInFlow(value: unknown): value is AccountSignInFlow {
   if (typeof value !== "object" || value === null) return false;
   const mode = (value as Record<string, unknown>).mode;
   return mode === "browser" || mode === "device_code";
-}
-
-function AccountAvatar({
-  displayName,
-  email,
-  avatarUrl,
-  size = 44,
-}: {
-  readonly displayName: string;
-  readonly email?: string | null | undefined;
-  readonly avatarUrl?: string | null | undefined;
-  readonly size?: number;
-}) {
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const safeAvatarUrl = sanitizeAvatarUrl(avatarUrl);
-  if (safeAvatarUrl !== null && failedUrl !== safeAvatarUrl) {
-    return (
-      <img
-        src={safeAvatarUrl}
-        alt={displayName}
-        referrerPolicy="no-referrer"
-        data-account-avatar-image=""
-        onError={() => setFailedUrl(safeAvatarUrl)}
-        style={{
-          width: size,
-          height: size,
-          borderRadius: "50%",
-          objectFit: "cover",
-          border: "1px solid var(--goat2-border, #ECECEC)",
-          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-          flexShrink: 0,
-        }}
-      />
-    );
-  }
-  const initials = getAccountInitials(displayName, email);
-  return (
-    <div
-      aria-hidden="true"
-      data-account-avatar-fallback=""
-      style={{ ...ICON_CIRCLE_40, width: size, height: size, ...text(14, INK, 600) }}
-    >
-      {initials.length > 0 ? initials : <UserRoundIcon size={Math.round(size * 0.45)} style={{ color: MUTED }} />}
-    </div>
-  );
-}
-
-function AccountNoticeBlock({
-  title,
-  detail,
-  marker,
-}: {
-  readonly title: string;
-  readonly detail: string;
-  readonly marker?: "planned" | undefined;
-}) {
-  return (
-    <div
-      {...(marker === "planned" ? { "data-account-cloud-planned": "" } : {})}
-      style={{ display: "flex", alignItems: "flex-start", gap: 12 }}
-    >
-      <div aria-hidden="true" style={ICON_CIRCLE_40}>
-        <UserRoundIcon size={18} style={{ color: MUTED }} />
-      </div>
-      <div style={STACK_4}>
-        <div style={text(14, INK, 600)}>{title}</div>
-        <p style={{ ...text(12, MUTED), margin: 0 }}>{detail}</p>
-      </div>
-    </div>
-  );
 }
 
 function machineStatusPillMeta(
@@ -264,42 +193,23 @@ function machineStatusPillMeta(
   return { tone: "ready", dot: true, labelKey: "settings.account.machineStatusConnected" };
 }
 
-function statusPillMeta(session: EffectiveAccountState): PillMeta {
-  switch (session.status) {
-    case "planned":
-      return { tone: "muted", dot: false, labelKey: "settings.account.plannedBadge" };
-    case "signed_in":
-      return { tone: "ready", dot: true, labelKey: "settings.account.signedInBadge" };
-    case "signing_in":
-      return { tone: "info", dot: true, labelKey: "settings.account.signingInBadge" };
-    case "loading":
-      return { tone: "info", dot: true, labelKey: "settings.account.loadingBadge" };
-    case "disconnected":
-      return { tone: "warn", dot: true, labelKey: "settings.account.disconnectedBadge" };
-    case "signed_out":
-      return {
-        tone: "muted",
-        dot: true,
-        labelKey: session.localOnly ? "settings.account.localOnlyBadge" : "settings.account.signedOutBadge",
-      };
-    case "unavailable":
-      return {
-        tone: "muted",
-        dot: true,
-        labelKey: session.localOnly ? "settings.account.localOnlyBadge" : "settings.account.unavailableBadge",
-      };
-  }
-}
-
 export function AccountSettingsMain({
   session,
   cloudAuthEnabled = false,
   linkedMachinesCount,
   onlineMachinesCount,
   linkedDevicesCount,
+  meshBound,
+  deletionPending,
+  pendingDeletionAccountId,
+  pendingDeletionEmail,
+  deletionHold,
+  activeRunsCount,
   onStartSignIn,
   onCancelSignIn,
   onSignOut,
+  onUnbindMesh,
+  onDeleteAccount,
   onContinueLocalOnly,
   onRetry,
   onOpenMachines,
@@ -312,6 +222,7 @@ export function AccountSettingsMain({
   const client = useOptionalHostClient();
   const useLiveCloudAccount = cloudAuthEnabled && session === undefined;
   const cloudAccount = useCloudAccountStore(useLiveCloudAccount);
+  const manageState = useCloudAccountManageStore();
   const { state: machineIdentity } = useMachineIdentity();
   const ownerIdentity =
     machineIdentity.status === "ready" && machineIdentity.identity.machineName != null ? machineIdentity.identity : null;
@@ -321,6 +232,11 @@ export function AccountSettingsMain({
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [scopedActionError, setScopedActionError] = useState<{ readonly scope: string; readonly message: string } | null>(null);
   const [scopedInlineFlow, setScopedInlineFlow] = useState<{ readonly scope: string; readonly flow: AccountSignInFlow } | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [localDeleteBusy, setLocalDeleteBusy] = useState(false);
+  const [localDeleteError, setLocalDeleteError] = useState<string | null>(null);
+  const [localUnbindBusy, setLocalUnbindBusy] = useState(false);
+  const [localUnbindError, setLocalUnbindError] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
   const connection = useSyncExternalStore(
@@ -328,7 +244,6 @@ export function AccountSettingsMain({
     () => client?.getSnapshot().connection ?? null,
     () => null,
   );
-
   const needPhonesFeed = linkedDevicesCount === undefined;
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribe to live HostClient fleet and paired-phone feeds
@@ -350,6 +265,29 @@ export function AccountSettingsMain({
       : useLiveCloudAccount
         ? toEarlyAccessSummary(cloudAccount.data?.earlyAccess ?? null)
         : undefined;
+  const resolvedMeshBound = meshBound ?? (useLiveCloudAccount ? cloudAccount.data?.meshBound === true : false);
+  const resolvedDeletionPending =
+    deletionPending ?? (useLiveCloudAccount ? cloudAccount.data?.deletionPending === true : false);
+  const resolvedPendingAccountId =
+    pendingDeletionAccountId !== undefined
+      ? pendingDeletionAccountId
+      : useLiveCloudAccount
+        ? (cloudAccount.data?.pendingDeletionAccountId ?? null)
+        : null;
+  const resolvedPendingEmail =
+    pendingDeletionEmail !== undefined
+      ? pendingDeletionEmail
+      : useLiveCloudAccount
+        ? (cloudAccount.data?.pendingDeletionEmail ?? null)
+        : null;
+  const resolvedDeletionHold = deletionHold ?? (useLiveCloudAccount ? cloudAccount.data?.deletionHold === true : false);
+  const resolvedActiveRunsCount =
+    activeRunsCount !== undefined
+      ? activeRunsCount
+      : useLiveCloudAccount
+        ? (cloudAccount.data?.activeRunsCount ?? null)
+        : null;
+
   const effectiveOnStartSignIn =
     onStartSignIn ?? (useLiveCloudAccount ? () => beginCloudSignIn("google") : undefined);
   const effectiveOnCancelSignIn = onCancelSignIn ?? (useLiveCloudAccount ? () => cancelCloudSignIn() : undefined);
@@ -360,6 +298,16 @@ export function AccountSettingsMain({
           await signOutCloudAccount();
         }
       : undefined);
+  const effectiveOnUnbindMesh =
+    onUnbindMesh ??
+    (useLiveCloudAccount
+      ? async () => {
+          await unbindCloudAccountMesh();
+        }
+      : undefined);
+  const effectiveOnDeleteAccount =
+    onDeleteAccount ??
+    (useLiveCloudAccount ? (input) => deleteCloudAccount(input) : undefined);
   const effectiveOnRetry =
     onRetry ??
     (useLiveCloudAccount
@@ -440,13 +388,16 @@ export function AccountSettingsMain({
             : webT("settings.account.actionErrorFallback");
         setScopedActionError({ scope: scopeAtStart, message });
       }
-    })().finally(() => { if (mountedRef.current) setBusyAction(null); });
+    })().finally(() => {
+      if (mountedRef.current) setBusyAction(null);
+    });
   };
 
   const handleStartSignIn = () => {
     if (!effectiveOnStartSignIn) return;
     const scopeAtStart = baseScope;
     void runAction("sign_in", async () => {
+      clearCloudAccountDeletedNotice();
       const flow = await effectiveOnStartSignIn();
       writeLocalOnlyPreference(false);
       if (mountedRef.current && isAccountSignInFlow(flow)) setScopedInlineFlow({ scope: scopeAtStart, flow });
@@ -468,6 +419,59 @@ export function AccountSettingsMain({
       await effectiveOnSignOut();
     });
   };
+  const handleUnbindMesh = () => {
+    if (!effectiveOnUnbindMesh || localUnbindBusy || manageState.busyAction !== null) return;
+    void (async () => {
+      const confirmed = await confirmDialog(webT("settings.account.unbindMeshConfirm"), {
+        variant: "destructive",
+      });
+      if (!confirmed || !mountedRef.current) return;
+      setLocalUnbindBusy(true);
+      setLocalUnbindError(null);
+      await (async () => {
+        try {
+          await effectiveOnUnbindMesh();
+        } catch (error) {
+          if (!mountedRef.current) return;
+          setLocalUnbindError(
+            error instanceof Error && error.message.trim().length > 0
+              ? error.message
+              : webT("settings.account.actionErrorFallback"),
+          );
+        }
+      })().finally(() => {
+        if (mountedRef.current) setLocalUnbindBusy(false);
+      });
+    })();
+  };
+  const handleConfirmDeleteAccount = async (input: {
+    readonly confirmPhrase: string;
+    readonly confirmEmail?: string | null;
+  }) => {
+    if (!effectiveOnDeleteAccount) return;
+    setLocalDeleteBusy(true);
+    setLocalDeleteError(null);
+    await (async () => {
+      try {
+        const outcome = await effectiveOnDeleteAccount(input);
+        if (!mountedRef.current) return;
+        if (!outcome || outcome.deleted) {
+          setDeleteDialogOpen(false);
+        } else if (outcome.message) {
+          setLocalDeleteError(outcome.message);
+        }
+      } catch (error) {
+        if (!mountedRef.current) return;
+        setLocalDeleteError(
+          error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : webT("settings.account.actionErrorFallback"),
+        );
+      }
+    })().finally(() => {
+      if (mountedRef.current) setLocalDeleteBusy(false);
+    });
+  };
   const handleRetry = () => {
     if (effectiveOnRetry) void runAction("retry", effectiveOnRetry);
   };
@@ -480,7 +484,6 @@ export function AccountSettingsMain({
   };
 
   const machinePill = machineStatusPillMeta(client !== null, connection, localMachine);
-  const pill = statusPillMeta(effectiveSession);
   const machinesStatusText =
     linkedMachinesCount === null || client === null
       ? webT("settings.account.noHostConnected")
@@ -515,6 +518,15 @@ export function AccountSettingsMain({
       ? webT("settings.account.cloudSignInSection")
       : webT("settings.account.profileSection");
 
+  const signedInEmail = effectiveSession.status === "signed_in" ? effectiveSession.profile.email : resolvedPendingEmail;
+  const dangerBusyAction: "unbind" | "delete" | null =
+    manageState.busyAction ?? (localDeleteBusy ? "delete" : localUnbindBusy ? "unbind" : null);
+  const afterDeletionUnbindOnly =
+    effectiveSession.status === "signed_out" &&
+    resolvedMeshBound &&
+    !resolvedDeletionPending &&
+    manageState.deletedNotice?.meshStillBound === true;
+
   return (
     <div data-settings-page="account" style={PAGE_SHELL}>
       <div style={PAGE_COLUMN}>
@@ -545,7 +557,6 @@ export function AccountSettingsMain({
               </span>
             }
           />
-
           <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
             <div aria-hidden="true" style={ICON_CIRCLE_40}>
               <LaptopIcon size={18} style={{ color: MUTED }} />
@@ -630,219 +641,47 @@ export function AccountSettingsMain({
           </div>
         </section>
 
-        {/* Card 2: Cloud sign-in / Account status */}
-        <section aria-label={accountSectionTitle} data-account-profile-card="" style={CARD_STYLE}>
-          <CardHeader
-            title={accountSectionTitle}
-            action={<StatusPill label={webT(pill.labelKey)} tone={pill.tone} dot={pill.dot} />}
+        {/* Honest Pending Deletion Recovery Card when Pen delete_intent.json is active */}
+        {resolvedDeletionPending || manageState.inFlightDeletion ? (
+          <AccountDeletionPendingCard
+            accountId={resolvedPendingAccountId}
+            email={resolvedPendingEmail}
+            inFlight={manageState.inFlightDeletion}
+            busy={dangerBusyAction === "delete"}
+            steps={manageState.lastDeleteSteps}
+            error={localDeleteError ?? manageState.lastDeleteError}
+            onRetryDeletion={() => {
+              setLocalDeleteError(null);
+              setDeleteDialogOpen(true);
+            }}
+            onRefreshStatus={effectiveOnRetry ? handleRetry : undefined}
           />
+        ) : null}
 
-          {effectiveSession.status === "planned" && (
-            <AccountNoticeBlock
-              marker="planned"
-              title={webT("settings.account.cloudPlannedTitle")}
-              detail={webT("settings.account.cloudPlannedDetail")}
-            />
-          )}
-
-          {effectiveSession.status === "loading" && (
-            <div role="status" data-account-loading="" style={SUBTLE_BOX_STYLE}>
-              <span style={text(13, MUTED)}>{webT("settings.account.loadingDetail")}</span>
-            </div>
-          )}
-
-          {effectiveSession.status === "signed_in" && (
-            <>
-              <div style={ROW_BETWEEN}>
-                <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0, flex: "1 1 240px" }}>
-                  <AccountAvatar
-                    displayName={effectiveSession.profile.displayName}
-                    email={effectiveSession.profile.email}
-                    avatarUrl={effectiveSession.profile.avatarUrl}
-                  />
-                  <div style={STACK_2}>
-                    <div style={{ ...text(15, INK, 600), overflowWrap: "anywhere" }}>{effectiveSession.profile.displayName}</div>
-                    {effectiveSession.profile.email ? (
-                      <div style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>{effectiveSession.profile.email}</div>
-                    ) : null}
-                  </div>
-                </div>
-                {effectiveOnSignOut ? (
-                  <button
-                    type="button"
-                    data-account-sign-out=""
-                    disabled={busyAction !== null}
-                    onClick={() => handleSignOut(effectiveSession.profile.displayName)}
-                    style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
-                  >
-                    {busyAction === "sign_out" ? webT("settings.account.signingOutAction") : webT("settings.account.signOutAction")}
-                  </button>
-                ) : null}
-              </div>
-
-              <div style={STACK_12}>
-                <SettingRow label={webT("settings.account.accountIdLabel")} first>
-                  <span data-account-id="" style={{ ...text(12, INK), ...MONO_TEXT }}>
-                    {effectiveSession.profile.accountId}
-                  </span>
-                </SettingRow>
-                {effectiveSession.profile.email ? (
-                  <SettingRow label={webT("settings.account.emailLabel")}>
-                    <span data-account-email="" style={{ ...text(13, INK), overflowWrap: "anywhere" }}>
-                      {effectiveSession.profile.email}
-                    </span>
-                  </SettingRow>
-                ) : null}
-                {effectiveSession.profile.plan ? (
-                  <SettingRow label={webT("settings.account.planLabel")}>
-                    <StatusPill label={effectiveSession.profile.plan.name} tone="info" />
-                  </SettingRow>
-                ) : null}
-                {effectiveSession.profile.plan?.entitlements && effectiveSession.profile.plan.entitlements.length > 0 ? (
-                  <SettingRow label={webT("settings.account.entitlementsLabel")}>
-                    <div data-account-entitlements="" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                      {effectiveSession.profile.plan.entitlements.map((entitlement) => (
-                        <span key={entitlement} style={ENTITLEMENT_CHIP_STYLE}>
-                          <ShieldCheckIcon size={12} style={{ color: MUTED, flexShrink: 0 }} />
-                          <span>{entitlement}</span>
-                        </span>
-                      ))}
-                    </div>
-                  </SettingRow>
-                ) : null}
-              </div>
-            </>
-          )}
-
-          {effectiveSession.status === "signing_in" && (
-            <AccountSignInSheet
-              flow={effectiveSession.flow}
-              busy={busyAction !== null}
-              error={actionError}
-              onCancel={effectiveOnCancelSignIn !== undefined || inlineFlow !== null ? handleCancelSignIn : undefined}
-              onOpenExternalUrl={onOpenExternalUrl}
-            />
-          )}
-
-          {effectiveSession.status === "signed_out" && (
-            <>
-              <AccountNoticeBlock
-                title={webT(effectiveSession.localOnly ? "settings.account.localOnlyTitle" : "settings.account.signedOutTitle")}
-                detail={webT(effectiveSession.localOnly ? "settings.account.localOnlyDetail" : "settings.account.signedOutDetail")}
-              />
-              {effectiveSession.error ? (
-                <div role="alert" data-account-session-error="" style={ALERT_BOX_STYLE}>
-                  <HostErrorText message={effectiveSession.error} />
-                </div>
-              ) : null}
-              {effectiveOnStartSignIn || (hasLocalOnlyControl && !effectiveSession.localOnly) ? (
-                <div style={ACTION_ROW}>
-                  {effectiveOnStartSignIn ? (
-                    <button
-                      type="button"
-                      data-account-sign-in=""
-                      disabled={busyAction !== null}
-                      onClick={handleStartSignIn}
-                      style={{ ...PRIMARY_BUTTON, ...disabledStyle(busyAction !== null) }}
-                    >
-                      {busyAction === "sign_in" ? webT("settings.account.signingInAction") : webT("settings.account.signInAction")}
-                    </button>
-                  ) : null}
-                  {hasLocalOnlyControl && !effectiveSession.localOnly ? (
-                    <button
-                      type="button"
-                      data-account-continue-local=""
-                      disabled={busyAction !== null}
-                      onClick={() => handleContinueLocalOnly(true)}
-                      style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
-                    >
-                      {webT("settings.account.continueLocalAction")}
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-            </>
-          )}
-
-          {effectiveSession.status === "disconnected" && (
-            <>
-              <div style={STACK_4}>
-                <div style={text(14, INK, 600)}>{webT("settings.account.disconnectedTitle")}</div>
-                <p style={{ ...text(12, MUTED), margin: 0 }}>
-                  {effectiveSession.message ?? webT("settings.account.disconnectedDetail")}
-                </p>
-              </div>
-              {effectiveSession.lastKnownProfile ? (
-                <div data-account-last-known="" style={{ ...SUBTLE_BOX_STYLE, flexDirection: "row", alignItems: "center", gap: 10 }}>
-                  <AccountAvatar
-                    displayName={effectiveSession.lastKnownProfile.displayName}
-                    email={effectiveSession.lastKnownProfile.email}
-                    avatarUrl={effectiveSession.lastKnownProfile.avatarUrl}
-                    size={34}
-                  />
-                  <div style={STACK_2}>
-                    <div style={{ ...text(13, INK, 500), overflowWrap: "anywhere" }}>
-                      {effectiveSession.lastKnownProfile.displayName}
-                    </div>
-                    {effectiveSession.lastKnownProfile.email ? (
-                      <div style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>
-                        {effectiveSession.lastKnownProfile.email}
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
-              {effectiveOnRetry ? (
-                <div style={ACTION_ROW}>
-                  <button
-                    type="button"
-                    data-account-retry=""
-                    disabled={busyAction !== null}
-                    onClick={handleRetry}
-                    style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
-                  >
-                    <span style={INLINE_CONTENT}>
-                      <RefreshCwIcon size={13} />
-                      <span>{webT("settings.account.retryAction")}</span>
-                    </span>
-                  </button>
-                </div>
-              ) : null}
-            </>
-          )}
-
-          {effectiveSession.status === "unavailable" && (
-            <>
-              <AccountNoticeBlock
-                title={webT(effectiveSession.localOnly ? "settings.account.localOnlyTitle" : "settings.account.signedOutTitle")}
-                detail={
-                  effectiveSession.localOnly
-                    ? webT("settings.account.localOnlyDetail")
-                    : (effectiveSession.reason ?? webT("settings.account.unavailableDetail"))
-                }
-              />
-              {hasLocalOnlyControl && !effectiveSession.localOnly ? (
-                <div style={ACTION_ROW}>
-                  <button
-                    type="button"
-                    data-account-continue-local=""
-                    disabled={busyAction !== null}
-                    onClick={() => handleContinueLocalOnly(true)}
-                    style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
-                  >
-                    {webT("settings.account.continueLocalAction")}
-                  </button>
-                </div>
-              ) : null}
-            </>
-          )}
-
-          {actionError && effectiveSession.status !== "signing_in" ? (
-            <div role="alert" data-account-action-error="" style={ALERT_BOX_STYLE}>
-              <HostErrorText message={actionError} />
-            </div>
-          ) : null}
-        </section>
+        {/* Card 2: Cloud sign-in / Account profile & identity (replaced by Pending card while deleting) */}
+        {!resolvedDeletionPending ? (
+          <AccountProfileCard
+            title={accountSectionTitle}
+            effectiveSession={effectiveSession}
+            deletionPending={resolvedDeletionPending}
+            deletionHold={resolvedDeletionHold}
+            meshBound={resolvedMeshBound}
+            deletedNotice={useLiveCloudAccount ? manageState.deletedNotice : null}
+            onDismissDeletedNotice={useLiveCloudAccount ? clearCloudAccountDeletedNotice : undefined}
+            busy={busyAction !== null || dangerBusyAction !== null}
+            signingIn={busyAction === "sign_in"}
+            signingOut={busyAction === "sign_out"}
+            actionError={actionError}
+            hasLocalOnlyControl={hasLocalOnlyControl}
+            canCancelSignIn={effectiveOnCancelSignIn !== undefined || inlineFlow !== null}
+            onStartSignIn={effectiveOnStartSignIn ? handleStartSignIn : undefined}
+            onCancelSignIn={handleCancelSignIn}
+            onSignOut={effectiveOnSignOut ? handleSignOut : undefined}
+            onRetry={effectiveOnRetry ? handleRetry : undefined}
+            onContinueLocalOnly={hasLocalOnlyControl ? handleContinueLocalOnly : undefined}
+            onOpenExternalUrl={onOpenExternalUrl}
+          />
+        ) : null}
 
         {(resolvedEarlyAccess !== undefined || effectiveOnRedeemEarlyAccessCode !== undefined) &&
         (!useLiveCloudAccount || effectiveSession.status === "signed_in") ? (
@@ -853,7 +692,7 @@ export function AccountSettingsMain({
           />
         ) : null}
 
-        {/* Card 3: Local-Only Mode (shown only when caller/host supports toggling local-only mode) */}
+        {/* Card 3: Local-Only Mode */}
         {hasLocalOnlyControl ? (
           <section aria-label={webT("settings.account.localModeSectionTitle")} data-account-local-mode-card="" style={CARD_STYLE}>
             <CardHeader
@@ -906,7 +745,41 @@ export function AccountSettingsMain({
             ) : null}
           </section>
         ) : null}
+
+        {/* Card 4: Danger Zone — Unbind Mesh & Permanent Account Deletion */}
+        {!resolvedDeletionPending ? (
+          <AccountDangerZoneCard
+            signedIn={effectiveSession.status === "signed_in"}
+            meshBound={resolvedMeshBound}
+            afterDeletionUnbindOnly={afterDeletionUnbindOnly}
+            busyAction={dangerBusyAction}
+            unbindError={localUnbindError ?? manageState.lastUnbindError}
+            onUnbindMesh={effectiveOnUnbindMesh ? handleUnbindMesh : undefined}
+            onOpenDeleteDialog={
+              effectiveOnDeleteAccount
+                ? () => {
+                    setLocalDeleteError(null);
+                    setDeleteDialogOpen(true);
+                  }
+                : undefined
+            }
+          />
+        ) : null}
       </div>
+
+      <AccountDeletionDialog
+        key={`${deleteDialogOpen ? "open" : "closed"}:${resolvedDeletionPending ? "retry" : "initial"}`}
+        open={deleteDialogOpen}
+        retryMode={resolvedDeletionPending}
+        email={signedInEmail}
+        activeRunsCount={resolvedActiveRunsCount}
+        busy={dangerBusyAction === "delete"}
+        inFlight={manageState.inFlightDeletion}
+        steps={manageState.lastDeleteSteps}
+        error={localDeleteError ?? manageState.lastDeleteError}
+        onClose={() => setDeleteDialogOpen(false)}
+        onConfirmDelete={handleConfirmDeleteAccount}
+      />
     </div>
   );
 }

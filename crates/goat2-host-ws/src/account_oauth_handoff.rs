@@ -593,6 +593,9 @@ pub(super) async fn post_login_handoff(
 }
 
 async fn handle_manual_handoff(state: &AccountHttpState, req: LoginHandoffRequestBody) -> Response {
+    if let Some(resp) = super::manage::reject_if_deleting(state).await {
+        return resp;
+    }
     let handoff_code = req.handoff_code.trim();
     if !is_valid_token_param(handoff_code, 4, 256) {
         return json_response(
