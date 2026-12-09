@@ -2746,5 +2746,19 @@
   "3305e7eaa2b97351": "{count, plural, one {# exécution de workflow en attente d’approbation} other {# exécutions de workflow en attente d’approbation}}",
   "2609a8aec69554ab": "{count, plural, one {# mise à jour de PR} other {# mises à jour de PR}}",
   "b377c925a1532fc4": "{count, plural, one {# vérification obligatoire réussie} other {Les # vérifications obligatoires ont réussi}}",
-  "7315860c997a441d": "{count, plural, one {Aucune vérification signalée après # minute} other {Aucune vérification signalée après # minutes}}"
+  "7315860c997a441d": "{count, plural, one {Aucune vérification signalée après # minute} other {Aucune vérification signalée après # minutes}}",
+  "15afb6e16885938a": "L’ordinateur n’a pas enregistré le paramètre.",
+  "1bcb3b1075337619": "Fenêtre inactive",
+  "3f1afa538a94b71b": "Exécutions longues (1 min+)",
+  "5df837c01830b63e": "Toujours",
+  "11f6787a7f68254d": "Livraison et heures calmes",
+  "ed2a7edf70be6763": "Heures calmes",
+  "5cb8b929346d7270": "Couper les alertes non urgentes pendant la plage calme.",
+  "00e75825eae63328": "Les demandes urgentes ignorent les heures calmes",
+  "7c529bd8150a1d1e": "Continuer d’alerter pour les approbations, questions et codes de connexion.",
+  "683577bc92d45907": "Notifier le mobile uniquement absent",
+  "57e219dc370c8aba": "Évite de faire vibrer votre téléphone lorsque GOAT est actif sur ordinateur.",
+  "74d3f7f0d6e6db79": "Tours terminés",
+  "aa4264e679af2783": "Délai bureau avant alerte mobile",
+  "f87a77220ffebe5f": "Immédiat"
 }

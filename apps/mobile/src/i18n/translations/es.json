@@ -2746,5 +2746,19 @@
   "3305e7eaa2b97351": "{count, plural, one {# ejecución de flujo de trabajo pendiente de aprobación} other {# ejecuciones de flujo de trabajo pendientes de aprobación}}",
   "2609a8aec69554ab": "{count, plural, one {# actualización de PR} other {# actualizaciones de PR}}",
   "b377c925a1532fc4": "{count, plural, one {# comprobación obligatoria superada} other {Se superaron las # comprobaciones obligatorias}}",
-  "7315860c997a441d": "{count, plural, one {Ninguna comprobación ha informado tras # minuto} other {Ninguna comprobación ha informado tras # minutos}}"
+  "7315860c997a441d": "{count, plural, one {Ninguna comprobación ha informado tras # minuto} other {Ninguna comprobación ha informado tras # minutos}}",
+  "15afb6e16885938a": "La computadora no guardó el ajuste.",
+  "1bcb3b1075337619": "Sin foco",
+  "3f1afa538a94b71b": "Solo ejecuciones largas (1 min+)",
+  "5df837c01830b63e": "Siempre",
+  "11f6787a7f68254d": "Entrega y horas de silencio",
+  "ed2a7edf70be6763": "Horas de silencio",
+  "5cb8b929346d7270": "Silencia alertas no urgentes durante el horario programado.",
+  "00e75825eae63328": "Lo urgente omite el silencio",
+  "7c529bd8150a1d1e": "Seguir avisando de aprobaciones, preguntas y códigos de inicio de sesión.",
+  "683577bc92d45907": "Notificar al móvil solo al ausentarse",
+  "57e219dc370c8aba": "Evita avisos duplicados en el móvil mientras usas GOAT en el escritorio.",
+  "74d3f7f0d6e6db79": "Turnos completados",
+  "aa4264e679af2783": "Espera en escritorio antes de avisar al móvil",
+  "f87a77220ffebe5f": "Inmediato"
 }

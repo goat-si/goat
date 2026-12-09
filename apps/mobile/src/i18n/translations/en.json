@@ -2746,5 +2746,19 @@
   "3305e7eaa2b97351": "{count, plural, one {# workflow run awaiting approval} other {# workflow runs awaiting approval}}",
   "2609a8aec69554ab": "{count, plural, one {# PR update} other {# PR updates}}",
   "b377c925a1532fc4": "{count, plural, one {# required check passed} other {All # required checks passed}}",
-  "7315860c997a441d": "{count, plural, one {No checks have reported after # minute} other {No checks have reported after # minutes}}"
+  "7315860c997a441d": "{count, plural, one {No checks have reported after # minute} other {No checks have reported after # minutes}}",
+  "15afb6e16885938a": "The computer did not save the setting.",
+  "1bcb3b1075337619": "When unfocused",
+  "3f1afa538a94b71b": "Long runs only (1m+)",
+  "5df837c01830b63e": "Always",
+  "11f6787a7f68254d": "Delivery & quiet hours",
+  "ed2a7edf70be6763": "Quiet hours",
+  "5cb8b929346d7270": "Mute non-urgent alerts during your scheduled quiet window.",
+  "00e75825eae63328": "Needs you bypasses quiet hours",
+  "7c529bd8150a1d1e": "Still alert for approvals, questions, and sign-in codes.",
+  "683577bc92d45907": "Only notify phone when away",
+  "57e219dc370c8aba": "Avoid buzzing your phone while you are actively using GOAT on desktop.",
+  "74d3f7f0d6e6db79": "Finished turns",
+  "aa4264e679af2783": "Desktop grace before phone alert",
+  "f87a77220ffebe5f": "Immediate"
 }
