@@ -32,7 +32,6 @@ import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../../../
 import { findForMessageMatch } from "../../../components/chat/threadFindStore.ts";
 import { selectProjectGroupingSettings } from "../../../logicalProject.ts";
 import { useThreadSearch } from "../../state/queries.ts";
-import { useLocalNodeId } from "../../state/fleetSnapshot.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
 import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
@@ -169,12 +168,10 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 }
 
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
-  const { cards, activeThreadId } = props;
+  const { cards, activeThreadId, localNodeId } = props;
   const tl = useWebT();
   const rowLayout = useSidebarRowLayout();
   const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
-  // This machine's node id: a launch fold never takes another machine's launcher for a same-id thread here (cardShell).
-  const localNodeId = useLocalNodeId();
   const openedChild = openSubagent(cards, activeThreadId);
   const openChildShell = openedChild ? cardShell(openedChild.child, cards, localNodeId) : null;
   const shellsData = deriveSidebarShells(cards, keyOf, { localNodeId });
