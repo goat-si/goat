@@ -167,6 +167,8 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
         return ok("", "Identifier=x\nTeamIdentifier=" + (team ?? "not set") + "\n");
       }
       if (file === "tar") {
+        if (args[0] === "-tzf") return ok("app/\napp/file\n");
+        if (args[0] === "-tvzf") return ok("drwxr-xr-x app/\n-rwxr-xr-x app/file\n");
         const dest = args[args.indexOf("-C") + 1] as string;
         const top = join(dest, basename(args[1] as string, ".tar.gz"));
         const exe = options.tarExeName ?? "goat2-desktop-nightly";

@@ -93,6 +93,17 @@ pub(super) fn tar_program() -> String {
     tar_program_for(cfg!(windows), system_root.as_deref())
 }
 
+fn extract_args<'a>(extract: &'a str, path: &'a str, destination: &'a str) -> [&'a str; 6] {
+    [
+        extract,
+        path,
+        "--no-same-owner",
+        "--no-same-permissions",
+        "-C",
+        destination,
+    ]
+}
+
 pub(super) fn run_tool(
     program: &str,
     args: &[&str],
@@ -192,12 +203,11 @@ pub(super) fn stage_archive_verified(
     fs::create_dir(&unpack).map_err(|e| e.to_string())?;
     run_tool(
         &tar,
-        &[
+        &extract_args(
             extract,
             path,
-            "-C",
             unpack.to_str().ok_or("non-UTF-8 staging path")?,
-        ],
+        ),
         timeout,
     )?;
     let mut files = Vec::new();
@@ -373,5 +383,23 @@ impl Stage {
             return Err("staged host returned an invalid version".into());
         }
         Ok(version.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    #[test]
+    fn extraction_does_not_restore_owner_or_privileged_permissions() {
+        assert_eq!(
+            super::extract_args("-xzf", "archive", "files"),
+            [
+                "-xzf",
+                "archive",
+                "--no-same-owner",
+                "--no-same-permissions",
+                "-C",
+                "files"
+            ]
+        );
     }
 }

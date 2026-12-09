@@ -82,6 +82,25 @@ export type InPlaceMethod = "mac-dmg" | "mac-zip" | "linux-appimage" | "linux-ta
 
 export const SWAP_HELPER_LOG_FILENAME = "install-helper.log";
 
+async function validateLinuxArchive(deps: InPlaceUpdateDeps, archive: string): Promise<void> {
+  // GNU tar's -P keeps leading slashes visible; escaped names make line-oriented parsing unambiguous.
+  const options = ["-P", "--quoting-style=escape"];
+  const names = (await deps.execFile("tar", ["-tzf", archive, ...options])).stdout.trimEnd().split("\n");
+  const kinds = (await deps.execFile("tar", ["-tvzf", archive, ...options])).stdout.trimEnd().split("\n");
+  const safe = (name: string) => name.length > 0 && !name.startsWith("/") && !name.includes("\\") &&
+    !name.split("/").includes("..");
+  if (names.length !== kinds.length || names.some((name) => !safe(name))) fail("unsafe update archive entry");
+  for (let i = 0; i < names.length; i++) {
+    const line = kinds[i]!;
+    if (line.startsWith("-") || line.startsWith("d")) continue;
+    // Restrict links to downward paths. This also prevents chains of links from escaping staging.
+    const marker = `${names[i]} -> `;
+    const index = line.indexOf(marker);
+    if (!line.startsWith("l") || index < 0 || line.indexOf(marker, index + 1) !== -1 ||
+        !safe(line.slice(index + marker.length))) fail("unsafe update archive entry");
+  }
+}
+
 /**
  * POSIX sh helper. It is a constant: every path reaches it as a positional parameter ($1..$10), so names such as
  * "GOAT 2 (Nightly).app" or paths with shell metacharacters are never parsed as code.
@@ -516,7 +535,8 @@ export async function applyVerifiedUpdateInPlace(
       const extractDir = join(stagingDir, "x");
       await mkdir(extractDir, { mode: 0o700 });
       try {
-        await deps.execFile("tar", ["-xzf", request.downloadedFile, "-C", extractDir]);
+        await validateLinuxArchive(deps, request.downloadedFile);
+        await deps.execFile("tar", ["-xzf", request.downloadedFile, "--no-same-owner", "--no-same-permissions", "-C", extractDir]);
       } catch {
         fail("could not unpack the update archive");
       }

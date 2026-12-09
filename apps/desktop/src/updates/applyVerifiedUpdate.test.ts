@@ -391,9 +391,54 @@ describe("applyVerifiedUpdateInPlace: Linux", () => {
     const result = await applyVerifiedUpdateInPlace(f.request, deps);
     assert.equal(result.kind === "helper-spawned" && result.method, "linux-tarball");
     const args = deps.spawns[0]!.args;
-    assert.deepEqual(deps.calls[0]!.args.slice(0, 2), ["-xzf", f.downloadedFile]);
+    assert.deepEqual(deps.calls[2]!.args.slice(0, 4), ["-xzf", f.downloadedFile, "--no-same-owner", "--no-same-permissions"]);
     assert.equal(args[4], f.appDir);
     assert.deepEqual([args[10], args[11]], ["exec", join(f.appDir, "goat2-desktop-nightly.sh")]);
+  });
+
+  for (const kind of ["absolute", "parent", "symlink"] as const) {
+    it(`rejects ${kind} archive entries before extraction`, { skip: process.platform !== "linux" }, async () => {
+      const f = await linuxFixture("malicious.tar.gz");
+      const source = join(f.root, "source");
+      await mkdir(source);
+      await writeFile(join(source, "entry"), "data");
+      if (kind === "symlink") {
+        await symlink("../../outside", join(source, "link"));
+      }
+      const transform = kind === "absolute" ? "s,^entry$,/outside," : "s,^entry$,../outside,";
+      const args = ["-czf", f.downloadedFile, "-C", source];
+      if (kind !== "symlink") args.push("--transform", transform);
+      args.push(kind === "symlink" ? "link" : "entry");
+      execFileSync("tar", args);
+      const fake = makeFakeInPlaceDeps();
+      let extracted = false;
+      const deps = { ...fake, async execFile(file: string, argv: readonly string[]) {
+        if (file === "tar" && argv[0] === "-xzf") extracted = true;
+        if (file === "tar" && argv[0] !== "-xzf") {
+          return { stdout: execFileSync(file, argv, { encoding: "utf8" }), stderr: "" };
+        }
+        return fake.execFile(file, argv);
+      } };
+      await assert.rejects(applyVerifiedUpdateInPlace(f.request, deps));
+      assert.equal(extracted, false, "unsafe archive must never be extracted");
+    });
+  }
+
+  it("accepts a contained symlink in a real archive listing", { skip: process.platform !== "linux" }, async () => {
+    const f = await linuxFixture("safe.tar.gz");
+    const source = join(f.root, "source");
+    await mkdir(source);
+    await writeFile(join(source, "entry"), "data");
+    await symlink("entry", join(source, "link"));
+    execFileSync("tar", ["-czf", f.downloadedFile, "-C", source, "entry", "link"]);
+    const fake = makeFakeInPlaceDeps();
+    const deps = { ...fake, async execFile(file: string, argv: readonly string[]) {
+      if (file === "tar" && argv[0] !== "-xzf") {
+        return { stdout: execFileSync(file, argv, { encoding: "utf8" }), stderr: "" };
+      }
+      return fake.execFile(file, argv);
+    } };
+    assert.equal((await applyVerifiedUpdateInPlace(f.request, deps)).kind, "helper-spawned");
   });
 
   it("keeps the old folder when it holds anything the new release does not, at any depth", async () => {
