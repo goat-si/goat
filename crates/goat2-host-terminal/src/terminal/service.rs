@@ -678,8 +678,10 @@ pub struct TerminalService {
     finished: Arc<tokio::sync::watch::Sender<u64>>,
     /// The `--terminal-tui` launcher; None = this goat2-host executable.
     launcher: Option<PathBuf>,
-    /// Start a stopped core from the data dir's stable copy of `hc_program` (paths::stable_hc):
-    /// macOS with the bundled hc, so the core's privacy grants survive updates.
+    /// Start a stopped core from the data dir's copy of `hc_program` (paths::stable_hc on macOS
+    /// and Linux, paths::versioned_hc on Windows) when it is the bundled hc: the core outlives the
+    /// host, so it must not run from a folder an update replaces, unmounts or locks (#4766), and on
+    /// macOS its privacy grants then survive updates.
     stable_hc: bool,
     /// Taken around every terminal open (see [OpenGuard]); unset in unit tests.
     open_guard: std::sync::OnceLock<OpenGuard>,
@@ -689,6 +691,12 @@ pub struct TerminalService {
     /// Set when this host tried to move an older core to its own `hc` ([Self::adopt_core]): at
     /// most one restart per host start, whatever it led to.
     older_core_restart_tried: AtomicBool,
+    /// When [Self::adopt_core] last kept a core it would have moved to this host's `hc` because
+    /// terminals ran in it (None: no such core). The next caller that may start a core and holds
+    /// the only handle checks again, at most once per [Self::adoption_recheck], and moves it once
+    /// none runs. Read and written under [Self::connection].
+    adoption_deferred: Mutex<Option<std::time::Instant>>,
+    adoption_recheck: Duration,
     /// The cached connection was made by a caller that never starts a core (close, reap) and has
     /// not been through [Self::adopt_core] yet: the next caller that may start a core does that,
     /// once, while nobody else holds the connection. Read and written under [Self::connection].
@@ -736,7 +744,7 @@ impl TerminalService {
     pub fn new(config: TerminalConfig) -> Self {
         super::tui::sweep_stale_relays();
         let data_label: Arc<str> = config.data_dir.display().to_string().into();
-        let stable_hc = cfg!(target_os = "macos")
+        let stable_hc = cfg!(any(unix, windows))
             && config.hc_program.as_deref().is_some_and(|program| {
                 let exe = std::env::current_exe().ok();
                 paths::is_bundled_hc(&paths::ProcessEnv, exe.as_deref(), program)
@@ -763,6 +771,8 @@ impl TerminalService {
             thread_gate: std::sync::OnceLock::new(),
             older_core_restart_tried: AtomicBool::new(false),
             adoption_pending: AtomicBool::new(false),
+            adoption_deferred: Mutex::new(None),
+            adoption_recheck: ADOPTION_RECHECK,
             started: std::time::Instant::now(),
             holder_restart_at: Mutex::new(None),
             holder_restart_window: HOLDER_RESTART_WINDOW,
@@ -775,8 +785,14 @@ impl TerminalService {
         self.holder_restart_window = window;
     }
 
-    /// Starts a stopped core from the data dir's stable copy of `hc_program` (tests; a host
-    /// decides this itself: macOS with the bundled hc).
+    /// Sets how often a kept core is checked again for running terminals (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_adoption_recheck(&mut self, every: Duration) {
+        self.adoption_recheck = every;
+    }
+
+    /// Starts a stopped core from the data dir's copy of `hc_program` (tests; a host decides
+    /// this itself: the bundled hc).
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_stable_hc(&mut self, on: bool) {
         self.stable_hc = on;
@@ -870,7 +886,7 @@ impl TerminalService {
             // start a core, once; a restart ends the connection, so it waits until only the cache
             // holds it.
             if !spawn_if_missing
-                || !self.adoption_pending.load(Ordering::SeqCst)
+                || !(self.adoption_pending.load(Ordering::SeqCst) || self.adoption_due())
                 || client.handles() > 1
             {
                 return Ok(Some(client.clone()));
@@ -896,6 +912,15 @@ impl TerminalService {
         self.install_connection(&mut connection, client)
             .await
             .map(Some)
+    }
+
+    /// A core [Self::adopt_core] kept while terminals ran in it is due for another look (#4766: a
+    /// kept core was never looked at again for the host's lifetime).
+    fn adoption_due(&self) -> bool {
+        self.adoption_deferred
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|at| at.elapsed() >= self.adoption_recheck)
     }
 
     /// Sets a new core connection up (diagnostics, the label watcher) and caches it.
@@ -959,10 +984,12 @@ impl TerminalService {
                         "{first}; no hc program to start it"
                     )));
                 };
-                let program = self.program_to_start(program).await;
-                start_core(&program).await?;
+                let staged = self.program_to_start(program).await;
+                start_core(&staged.program).await?;
                 self.adoption_pending.store(false, Ordering::SeqCst);
-                Ok(Some(connect_after_start(&self.config.socket).await?))
+                let client = connect_after_start(&self.config.socket).await?;
+                keep_staged(staged).await;
+                Ok(Some(client))
             }
             Err(e) => Err(e),
         }
@@ -975,7 +1002,8 @@ impl TerminalService {
     /// core running), or it started before this host, is not newer, and has no current holder
     /// (#4756: the next open must start a holder from the core's file, and after an update that
     /// file is another build, which the core refuses). Otherwise the same connection is returned
-    /// (`false`); when the restart fails the core is kept (a new connection to it) and its
+    /// (`false`); a core kept only because terminals ran in it is looked at again once none does
+    /// ([Self::adoption_deferred], #4766); when the restart fails the core is kept (a new connection to it) and its
     /// version drift stays in [Self::daemon_diagnostics]. A count that fails or times out keeps the
     /// core and uses up the attempt, so a core that hangs on it is asked once per host start.
     ///
@@ -984,6 +1012,11 @@ impl TerminalService {
     /// the count below and the restart keeps running; the count only narrows the restart to a
     /// core nobody is using. `server.stop` would end such a terminal, so it is never used.
     async fn adopt_core(&self, client: HcClient) -> Result<(HcClient, bool), HcError> {
+        // Looked at now; set again below when terminals still run.
+        *self
+            .adoption_deferred
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
         let status = client.version_status().clone();
         let Some(program) = self.config.hc_program.as_deref() else {
             return Ok((client, false));
@@ -1013,8 +1046,12 @@ impl TerminalService {
                     running_version = %running,
                     expected_version = super::HC_PINNED_VERSION,
                     running_terminals,
-                    "keeping herdr-core (hc) on its own hc while terminals run in it"
+                    "keeping herdr-core (hc) on its own hc while terminals run in it; checking again once none does"
                 );
+                *self
+                    .adoption_deferred
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(std::time::Instant::now());
                 return Ok((client, false));
             }
             Err(error) => {
@@ -1028,17 +1065,17 @@ impl TerminalService {
             }
         }
         self.older_core_restart_tried.store(true, Ordering::SeqCst);
-        let program = self.program_to_start(program).await;
+        let staged = self.program_to_start(program).await;
         tracing::info!(
             running_version = %running,
             expected_version = super::HC_PINNED_VERSION,
-            program = %program.display(),
+            program = %staged.program.display(),
             "restarting herdr-core (hc) on this host's hc: no terminal runs in it"
         );
         // The restart ends this connection; only this call holds it (a fresh connection, or the
         // cached one once nobody else held it).
         drop(client);
-        let client = self.restart_core(&program).await?;
+        let client = self.restart_core(staged).await?;
         if let Some(warning) = client.version_status().warning_message() {
             tracing::warn!(%warning, "herdr-core (hc) is still not this host's version after one restart; keeping it");
         }
@@ -1057,19 +1094,46 @@ impl TerminalService {
             && status.get("holder").is_some_and(Value::is_null))
     }
 
-    /// `hc server restart` from `program`, then a connection to the core that answers (one
-    /// started from `program` when the restart left none).
-    async fn restart_core(&self, program: &Path) -> Result<HcClient, HcError> {
-        if let Err(error) = run_core_command(program, "restart").await {
+    /// `hc server restart` from `staged`, then a connection to the core that answers (one
+    /// started from `staged` when the restart left none). When the restart failed, the file `staged`
+    /// replaced is put back (#4766: the core that still runs starts its holders from that path, and
+    /// would refuse every one of another build) unless the core that answers is known to have
+    /// started after the attempt (`server.status` `uptime_ms`); a restart that worked keeps the new
+    /// file.
+    async fn restart_core(&self, staged: paths::StagedHc) -> Result<HcClient, HcError> {
+        let program = staged.program.clone();
+        let began = std::time::Instant::now();
+        let restarted = run_core_command(&program, "restart").await;
+        if let Err(error) = &restarted {
             tracing::warn!(%error, "herdr-core (hc) restart failed; keeping the running core");
         }
         match connect_after_start(&self.config.socket).await {
-            Ok(client) => Ok(client),
+            Ok(client) => {
+                if restarted.is_err() && staged.replaced() && !started_after(&client, began).await {
+                    match tokio::task::spawn_blocking(move || staged.restore()).await {
+                        Ok(Ok(())) => tracing::info!(
+                            program = %program.display(),
+                            "put the running herdr-core (hc)'s own hc back after its restart failed"
+                        ),
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "could not put the running herdr-core (hc)'s own hc back")
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not put the running herdr-core (hc)'s own hc back")
+                        }
+                    }
+                } else {
+                    keep_staged(staged).await;
+                }
+                Ok(client)
+            }
             // The restart stopped the core and did not bring one up: start it as for a stopped core.
             Err(HcError::Unavailable(error)) => {
                 tracing::warn!(%error, "no herdr-core (hc) answered after the restart; starting it");
-                start_core(program).await?;
-                connect_after_start(&self.config.socket).await
+                start_core(&program).await?;
+                let client = connect_after_start(&self.config.socket).await?;
+                keep_staged(staged).await;
+                Ok(client)
             }
             Err(error) => Err(error),
         }
@@ -1121,24 +1185,24 @@ impl TerminalService {
         }
         let mut unfinished = Unfinished(&self.holder_restart_at, previous, false);
         connection.take();
-        let program = self.program_to_start(program).await;
+        let staged = self.program_to_start(program).await;
         tracing::warn!(
-            program = %program.display(),
+            program = %staged.program.display(),
             "herdr-core (hc) refused a holder of another build (its hc file was replaced); restarting it on this host's hc"
         );
-        let client = self.restart_core(&program).await?;
+        let client = self.restart_core(staged).await?;
         unfinished.2 = true;
         self.adoption_pending.store(false, Ordering::SeqCst);
         self.install_connection(&mut connection, client).await?;
         Ok(true)
     }
 
-    /// The `hc` that starts a stopped core: the data dir's stable copy when [Self::stable_hc]
-    /// (refreshed now, while no core runs, so nothing executes the file it replaces), else
+    /// The `hc` that starts or restarts a core: the data dir's copy when [Self::stable_hc]
+    /// (refreshed now; the caller keeps or restores what it replaced, see [paths::StagedHc]), else
     /// `program`. A copy that cannot be made leaves `program`, as before.
-    async fn program_to_start(&self, program: &Path) -> PathBuf {
+    async fn program_to_start(&self, program: &Path) -> paths::StagedHc {
         if !self.stable_hc {
-            return program.to_path_buf();
+            return paths::StagedHc::as_is(program.to_path_buf());
         }
         stable_program(program, &self.config.data_dir).await
     }
@@ -2838,24 +2902,48 @@ async fn connect_after_start(socket: &Path) -> Result<HcClient, HcError> {
     }
 }
 
-/// The data dir's stable copy of `program` (paths::stable_hc); `program` when it cannot be made.
-#[cfg(unix)]
-async fn stable_program(program: &Path, data_dir: &Path) -> PathBuf {
+/// The data dir's copy of `program` (paths::stable_hc on Unix, paths::versioned_hc on Windows);
+/// `program` when it cannot be made.
+async fn stable_program(program: &Path, data_dir: &Path) -> paths::StagedHc {
     let (bundled, data) = (program.to_path_buf(), data_dir.to_path_buf());
-    let error = match tokio::task::spawn_blocking(move || paths::stable_hc(&bundled, &data)).await {
-        Ok(Ok(stable)) => return stable,
+    let staged = tokio::task::spawn_blocking(move || {
+        #[cfg(unix)]
+        return paths::stable_hc(&bundled, &data);
+        #[cfg(windows)]
+        return paths::versioned_hc(&bundled, &data);
+        #[cfg(not(any(unix, windows)))]
+        return Ok::<_, String>(paths::StagedHc::as_is(bundled));
+    })
+    .await;
+    let error = match staged {
+        Ok(Ok(staged)) => return staged,
         Ok(Err(error)) => error,
         Err(error) => error.to_string(),
     };
     tracing::warn!(%error, "herdr-core starts from the bundled hc");
-    program.to_path_buf()
+    paths::StagedHc::as_is(program.to_path_buf())
 }
 
-/// No stable copy off Unix (no TCC): `program` as it is.
-#[cfg(not(unix))]
-async fn stable_program(program: &Path, _data_dir: &Path) -> PathBuf {
-    program.to_path_buf()
+/// A core runs from `staged` now: drop what it replaced (paths::StagedHc::keep).
+async fn keep_staged(staged: paths::StagedHc) {
+    let _ = tokio::task::spawn_blocking(move || staged.keep()).await;
 }
+
+/// Whether the core behind `client` is known to have started after `instant` (`server.status`
+/// `uptime_ms`; an answer without it, or none, reads as no).
+async fn started_after(client: &HcClient, instant: std::time::Instant) -> bool {
+    let since = u64::try_from(instant.elapsed().as_millis()).unwrap_or(u64::MAX);
+    client
+        .call_within("server.status", json!({}), COUNT_TIMEOUT)
+        .await
+        .ok()
+        .and_then(|status| status.get("uptime_ms").and_then(Value::as_u64))
+        .is_some_and(|uptime| uptime <= since)
+}
+
+/// How often a core kept while terminals ran in it is checked again (see
+/// [TerminalService::adopt_core]).
+const ADOPTION_RECHECK: Duration = Duration::from_secs(5);
 
 /// Each call of [running_terminals] gives up after this long (it runs under the connection lock).
 const COUNT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -2912,27 +3000,170 @@ async fn running_terminals(client: &HcClient) -> Result<u64, HcError> {
     Ok(live.max(held).max(listed))
 }
 
-/// Starts this machine's core with `hc server start` (it loads the login environment itself).
+/// Starts this machine's core with `hc server start` (it loads the login environment itself). A
+/// start in its own systemd scope that fails is tried once more as a plain child (the core then
+/// lives in this host's unit, as before #4766, and the warning says so).
 async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
-    run_core_command(program, "start").await
+    let placement = core_placement();
+    match run_core_command_in(program, "start", placement).await {
+        Err(error) if *placement != CorePlacement::Here => {
+            tracing::warn!(%error, "herdr-core (hc) did not start in its own systemd scope; starting it inside this host's service, which stops it with the service");
+            run_core_command_in(program, "start", &CorePlacement::Here).await
+        }
+        other => other,
+    }
 }
 
 /// Runs `hc server <action>` (`start`, or `restart` to move a running core to `program`) and
 /// waits for it, bounded.
 async fn run_core_command(program: &std::path::Path, action: &str) -> Result<(), HcError> {
-    let mut command = tokio::process::Command::new(program);
+    run_core_command_in(program, action, core_placement()).await
+}
+
+/// Where `hc server start|restart` runs, and so where the core it starts (and every holder and
+/// terminal it starts later) lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+enum CorePlacement {
+    /// A plain child of this host.
+    Here,
+    /// Its own transient systemd user scope (`systemd-run --user --scope`), outside this host's
+    /// service: the host's unit stops with `KillMode=mixed` and `SendSIGKILL=yes`, which would
+    /// SIGKILL a core left in its cgroup, and every terminal with it, at each server update (#4766).
+    /// `runtime_dir`: the user's runtime folder, set for `systemd-run` when this host lacks it.
+    Scope {
+        systemd_run: PathBuf,
+        runtime_dir: Option<PathBuf>,
+    },
+}
+
+/// This host's [CorePlacement], worked out once.
+fn core_placement() -> &'static CorePlacement {
+    static PLACEMENT: std::sync::OnceLock<CorePlacement> = std::sync::OnceLock::new();
+    PLACEMENT.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        {
+            let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok();
+            let env_runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            // SAFETY: getuid has no preconditions.
+            let uid = unsafe { libc::getuid() };
+            let runtime = env_runtime
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
+            let systemd_run = std::env::var_os("PATH").and_then(|path| {
+                goat2_engine_api::path_env::executable_folders(&path)
+                    .map(|dir| dir.join("systemd-run"))
+                    .find(|candidate| candidate.is_file())
+            });
+            let placement = placement_for(
+                cgroup.as_deref(),
+                runtime.join("bus").exists(),
+                systemd_run,
+                env_runtime.is_none().then_some(runtime),
+            );
+            if placement == CorePlacement::Here
+                && cgroup.as_deref().is_some_and(in_service_cgroup)
+            {
+                tracing::warn!("this host runs in a systemd service but cannot reach the user manager or systemd-run: herdr-core (hc) starts inside the service, and stopping the service ends every terminal");
+            }
+            placement
+        }
+        #[cfg(not(target_os = "linux"))]
+        CorePlacement::Here
+    })
+}
+
+/// [CorePlacement] from `/proc/self/cgroup` (None: unreadable), whether the user manager's bus
+/// socket is there, `systemd-run` on PATH, and the runtime folder to pass when this host has none.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn placement_for(
+    cgroup: Option<&str>,
+    bus: bool,
+    systemd_run: Option<PathBuf>,
+    runtime_dir: Option<PathBuf>,
+) -> CorePlacement {
+    match (cgroup.is_some_and(in_service_cgroup), bus, systemd_run) {
+        (true, true, Some(systemd_run)) => CorePlacement::Scope {
+            systemd_run,
+            runtime_dir,
+        },
+        _ => CorePlacement::Here,
+    }
+}
+
+/// Whether a `/proc/self/cgroup` text puts this process inside a systemd service (any `.service`
+/// in its path except the user manager `user@<uid>.service` that holds every user unit), as
+/// goat2-host-service's `auto_update::in_service_cgroup` reads it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn in_service_cgroup(cgroup: &str) -> bool {
+    cgroup
+        .lines()
+        .filter_map(|line| line.splitn(3, ':').nth(2))
+        .flat_map(|path| path.split('/'))
+        .any(|part| part.ends_with(".service") && !part.starts_with("user@"))
+}
+
+/// The command for `hc server <action>` at `placement`.
+fn core_command(
+    program: &std::path::Path,
+    action: &str,
+    placement: &CorePlacement,
+) -> tokio::process::Command {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    // No console window for hc or systemd-run (Windows).
+    match placement {
+        CorePlacement::Here => {
+            let mut command = tokio::process::Command::new(program);
+            command.no_console_window();
+            command.args(["server", action]);
+            command
+        }
+        CorePlacement::Scope {
+            systemd_run,
+            runtime_dir,
+        } => {
+            let mut command = tokio::process::Command::new(systemd_run);
+            command.no_console_window();
+            if let Some(runtime) = runtime_dir {
+                command.env("XDG_RUNTIME_DIR", runtime);
+                if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+                    let mut bus = std::ffi::OsString::from("unix:path=");
+                    bus.push(runtime.join("bus"));
+                    command.env("DBUS_SESSION_BUS_ADDRESS", bus);
+                }
+            }
+            let unit = format!(
+                "goat2-hc-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis())
+            );
+            command
+                .args(["--user", "--scope", "--collect", "--quiet", "--unit"])
+                .arg(unit)
+                .arg("--")
+                .arg(program)
+                .args(["server", action]);
+            command
+        }
+    }
+}
+
+async fn run_core_command_in(
+    program: &std::path::Path,
+    action: &str,
+    placement: &CorePlacement,
+) -> Result<(), HcError> {
+    let mut command = core_command(program, action, placement);
     command
-        .args(["server", action])
         .stdin(std::process::Stdio::null())
         // Both piped, as tokio's `output()` set them before it spawned.
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
     // The core inherits this environment and hands it to every terminal shell it starts: scrub
     // GOAT 2's host-runtime wiring (data dir, port, owner id, bundled helpers, tokens) and any
     // Node inspector options so user/agent drawer terminals stay isolated from this host.
@@ -3200,5 +3431,69 @@ mod resize_bookkeeping_tests {
             s.settled_at((80, 24)),
             "nothing queued: the core's grid decides"
         );
+    }
+}
+
+#[cfg(test)]
+mod core_placement_tests {
+    use super::*;
+
+    #[test]
+    fn hc_runs_in_its_own_scope_only_from_inside_a_systemd_service() {
+        let service =
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/goat2-host.service\n";
+        let session = "0::/user.slice/user-1000.slice/session-3.scope\n";
+        let manager =
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-goat2-77.scope\n";
+        assert!(in_service_cgroup(service));
+        assert!(!in_service_cgroup(session));
+        assert!(!in_service_cgroup(manager));
+        let run = || Some(PathBuf::from("/usr/bin/systemd-run"));
+        assert_eq!(
+            placement_for(Some(service), true, run(), None),
+            CorePlacement::Scope {
+                systemd_run: PathBuf::from("/usr/bin/systemd-run"),
+                runtime_dir: None
+            }
+        );
+        for (cgroup, bus, systemd_run) in [
+            (Some(session), true, run()),
+            (Some(manager), true, run()),
+            (Some(service), false, run()),
+            (Some(service), true, None),
+            (None, true, run()),
+        ] {
+            assert_eq!(
+                placement_for(cgroup, bus, systemd_run, None),
+                CorePlacement::Here,
+                "{cgroup:?} {bus}"
+            );
+        }
+
+        let scope = CorePlacement::Scope {
+            systemd_run: PathBuf::from("/usr/bin/systemd-run"),
+            runtime_dir: Some(PathBuf::from("/run/user/1000")),
+        };
+        let command = core_command(Path::new("/data/bin/hc"), "restart", &scope);
+        let std = command.as_std();
+        assert_eq!(std.get_program(), "/usr/bin/systemd-run");
+        let args: Vec<_> = std
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            &args[..5],
+            ["--user", "--scope", "--collect", "--quiet", "--unit"]
+        );
+        assert!(args[5].starts_with("goat2-hc-"), "{args:?}");
+        assert_eq!(&args[6..], ["--", "/data/bin/hc", "server", "restart"]);
+        assert!(
+            std.get_envs().any(|(k, v)| k == "XDG_RUNTIME_DIR"
+                && v == Some(std::ffi::OsStr::new("/run/user/1000")))
+        );
+        let here = core_command(Path::new("/data/bin/hc"), "start", &CorePlacement::Here);
+        assert_eq!(here.as_std().get_program(), "/data/bin/hc");
+        let args: Vec<_> = here.as_std().get_args().collect();
+        assert_eq!(args, ["server", "start"]);
     }
 }

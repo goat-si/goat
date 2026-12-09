@@ -41,6 +41,7 @@ mod host_lifecycle;
 mod host_maintenance;
 mod host_mcp;
 mod host_mesh;
+pub use host_mesh::PenServiceTask;
 mod host_open;
 mod host_options;
 mod host_pressure;
@@ -950,6 +951,8 @@ impl ToolOutput {
     }
 }
 
+#[cfg(test)]
+mod pen_shutdown_tests;
 #[cfg(test)]
 mod tool_output_seal_tests;
 

@@ -11,6 +11,7 @@ import {
   type HostRelayMetadata,
 } from "../../fleet/fleetControlMeta.ts";
 import { TailscaleProxyRoutingSection } from "../../fleet/TailscaleProxyRoutingSection.tsx";
+import { fleetMachineState } from "../../fleet/machineState.ts";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { ChevronRight, FAINT, INK, Laptop, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
 
@@ -396,7 +397,9 @@ export function MachinesHomeSubpage({
                 }}
               >
                 {voterRows.map((entry, index) => {
+                  // Home is chosen over Pen, so Set as home follows presence; the label says when the link is switched Off here.
                   const isOnline = entry.machine?.status.state === "online";
+                  const switchedOff = entry.machine != null && fleetMachineState(entry.machine.status) === "switched_off";
                   const canSetHome = !entry.isHome && onSetHome !== undefined && entry.machine !== null && isOnline;
                   const canStepDown = entry.isHome && onStepDown !== undefined;
                   return (
@@ -434,10 +437,10 @@ export function MachinesHomeSubpage({
                         <div style={mText(12, 16, MUTED)}>
                           {entry.machine === null
                             ? entry.nodeId
-                            : isOnline
-                              ? webT("settings.machines.status.online")
-                              : entry.machine.status.state === "goat_off"
-                                ? webT("settings.machines.status.switchedOff")
+                            : switchedOff || entry.machine.status.state === "goat_off"
+                              ? webT("settings.machines.status.switchedOff")
+                              : isOnline
+                                ? webT("settings.machines.status.online")
                                 : webT("settings.machines.status.offline")}
                         </div>
                       </div>

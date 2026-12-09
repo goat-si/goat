@@ -72,6 +72,10 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.fleetOverride = snapshot;
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot });
   }
+  /** Whether a scene or test already serves an exact fleet snapshot (demo presets must not hide it). */
+  hasFleetOverride(): boolean {
+    return this.fleetOverride !== null;
+  }
   /** subscribe_fleet_usage subscribers (lane goat2_p6_fleet_usage); the feed is served only after serveFleetUsage(). */
   protected fleetUsageSubs = new Set<string>();
   protected fleetUsageMachines: FleetMachineUsage[] | null = null;
@@ -135,6 +139,10 @@ export abstract class FakeHostScenes extends FakeHostState {
     const pairing = { inviteId: this.phoneInvite.inviteId, name, platform, code, expiresAt: this.phoneInvite.expiresAt };
     this.phonePairings.set(pairingId, pairing);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing", subId, pairingId, ...pairing });
+  }
+  /** Demo preset phone-scan: from now on this phone scans each new QR shortly after it is shown, as a person would. */
+  scanPhoneInvitesAutomatically(phone: { readonly name: string; readonly platform: string; readonly code: string }) {
+    this.phoneAutoScan = phone;
   }
   /** e2e: replace the served projects and push them to open subscribe_projects feeds, as goat2-host does on a change. */
   replaceProjects(projects: NonNullable<FakeWorld["projects"]>) {

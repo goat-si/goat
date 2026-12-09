@@ -14,10 +14,20 @@ All visual design, tokens, layout geometry, Settings IA, Memory editor, motion, 
 | `pnpm --filter @goat2/web build:prototype` | Static prototype bundle (`VITE_GOAT2_MODE=prototype`, relative base `./`) |
 | `pnpm --filter @goat2/web test` | Vitest suite: host store, outbox, UI seams, and component tests |
 | `pnpm --filter @goat2/web shots` | Playwright visual captures and click-through verification |
+| `pnpm --filter @goat2/web e2e:ui [spec]` | Playwright UI mode served on `127.0.0.1` (free port, printed): open it in any browser, GOAT's tab included, to watch a spec run |
 
 ## Host selection (`src/host/HostProvider.tsx`)
 
 `?fake=<scene>` -> deterministic fake host (verification only); `window.goat2Host` or `?host=` -> real `goat2-host`; prototype build flag -> demo fake host; anything else -> honest disconnected state (cached cards, queued outbox, zero fake data).
+
+## Checking the demo host in GOAT's browser
+
+GOAT's built-in tab (`screen.tab()` in `goat_screen_run`) navigates and clicks; it does not call the `window.__goat2FakeHost` hooks the specs use. Two things cover what it cannot do:
+
+- **Demo presets.** `?fake=<scene>&demo=<preset>[,<preset>]` puts the fake host into a hook state on load (`src/host/demoPresets.ts`), for example `/?fake=1&demo=lan-off,phone-scan`. Presets: `phones` (Devices section), `phone-scan` (Devices, and a demo phone scans each new QR after 1.5 s), `lan` / `lan-off` (the "Connections on this network" switch, on / off), `lan-relayless` (the switch on a host without a relay), `fleet` (several machines), `fleet-rows` (Full Mac / Quiet Mac), `identity-alerts`. One preset per group (phones, lan, fleet); an unknown name, a clash, a fleet preset on a scene with its own fleet, or presets on the prototype demo without `?fake=` show the error screen (the reason is under Error details) instead of the default demo. Without `?fake=` outside the prototype build there is no fake host, so `demo=` does nothing.
+- **Watching a spec.** `pnpm --filter @goat2/web e2e:ui e2e/<name>.spec.ts` serves Playwright UI mode on loopback and prints its address; open it in a GOAT tab to run the spec and watch each step with the spec's own viewport and `emulateMedia` theme. The dev server it starts uses `GOAT2_WEB_PORT` (default 5733, refused when busy), separate from the UI's own port, and Vite refuses to start while another `vite` dev server of the same worktree runs: stop that one first. The gate stays the CLI run: `pnpm --filter @goat2/web shots e2e/<name>.spec.ts` with its exit code.
+
+For an ad hoc look at light or dark, switch Settings > Appearance in the tab. Viewport size and reduced motion have no tab control; check those through a spec.
 
 ## Design System & Architecture
 
