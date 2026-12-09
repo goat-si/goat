@@ -75,4 +75,42 @@ React Compiler coverage (`apps/mobile/src/reactCompilerCoverage.test.ts`):
 7. **B6 Workspace & Home (P1 resolved):** Leave `WorkspaceNativeTabs.ios.tsx` (`RetainedWorkspaceTab`) UNTOUCHED (avoids stale outgoing layout effects and broken prewarm). In `WorkspaceRootScreen.tsx`, split `useKeyboardState((keyboard) => keyboard.height)` into a dedicated non-Muse-dock component/branch so iPhone (`usesMuseDock === true`) NEVER subscribes to keyboard height. In `HomeScreen.tsx:299`, initialize `swipeRowActivation` with `useState(createSwipeRowActivation)`.
 8. **B7 Persistence (P2 refined):** Leave `threadMethod.ts` `flushPendingText` UNTOUCHED (A-Gate confirmed `state.cursor` does not advance on `text_append`, so `persistCursorIfChanged` already short-circuits). In `apps/mobile/src/connection/runtime.ts:416`, add only the safe fast UTF-8 length bound (`encoded.length * 3 > MAX_SHELL_BASELINE_BYTES && (encoded.length > MAX_SHELL_BASELINE_BYTES || utf8ByteLength(encoded) > MAX_SHELL_BASELINE_BYTES)`) without any over-counting card pre-check.
 
-- Pending A-Gate Round 2 confirmation (`continueFrom: thr_373398060e8579d54e62b6f602effcc6`).
+- **A-Gate Round 2 (`thr_373398060e8579d54e62b6f602effcc6`, `codex / xai/grok-4.7 xhigh`) — GO (0 P0, 0 P1).**
+
+## 5. C-Gate Review Log
+
+- **C-Gate Round 1 (`thr_721f164a58019bab102e265ce056051c`, `codex / xai/grok-4.7 xhigh`) — NO-GO (0 P0, 1 P1):**
+  - **P1:** Collapsed 4-line reasoning preview in `ThreadWorkGroupToggle` still read `entry.thought` from the held timeline (`apps/mobile/src/lib/threadActivity.ts:1579-1587`), freezing the collapsed preview during active reasoning streams (and leaving it blank if the first snapshot had empty text).
+  - **Fix:** Added `liveThoughtItem?: OrchestrationV2ProjectedTurnItem` to `"work-toggle"` (`apps/mobile/src/lib/threadActivityTypes.ts`), populated it in `appendToolGroupRows` for any live collapsed streaming reasoning row (even when initial text is `""`), passed `detailRef` + `liveThoughtItem` through `renderFeedEntry.tsx`, and subscribed inside `ThreadWorkGroupToggle` via `useReasoningText` (formatting with `compactWorkEntryText(liveThoughtLine(...))` and falling back to `props.thought`). Added red-first regression test in `iphone-120fps-perf.test.tsx` driving empty initial text -> streaming deltas with 0 parent re-renders.
+  - **P2/P3 folded:** Merged `origin/goat2` (`db02716d031`) cleanly into the branch (1-line import resolution in `ComposerEditor.tsx`) and added `markedUnreadCompletionAt` / `wokeAt` active-run propagation assertions in `threadShell.test.ts`.
+- **C-Gate Round 2 (`continueFrom: thr_721f164a58019bab102e265ce056051c`, `codex / xai/grok-4.7 xhigh`) — GO (0 P0, 0 P1).**
+
+## 6. Before / After Quantitative Verification
+
+### Red-First Render & Fan-Out Counts (Proven Red Before Fix -> Green After Fix)
+| Metric | Before (`be05a99539b`) | After (Merged on `db02716d031`) | Test Proof |
+|---|---:|---:|---|
+| `quietThreadShellsAtom` notifications on active card `lastVisitedAt`/`latestAnswerExcerpt` tick | 1 (full Home list re-filter/sort + open thread shell churn) | **0** (while steer/unread/woke/completion still emit immediately) | `packages/v1/client-runtime/src/state/threadShell.test.ts` |
+| `timelineVisibleTurnItemsAtom` updates on streaming reasoning deltas | 1 per delta (rebuilds entire feed + 1,907-line `ThreadDetailScreen`) | **0** (updates leaf `reasoningTextAtom` only; advances on `streaming: false`) | `packages/v1/client-runtime/src/state/threadDetail.test.ts` |
+| Parent re-renders during live reasoning deltas (expanded `ThreadWorkLog` + collapsed `ThreadWorkGroupToggle`) | Re-rendered parent on every delta | **0 extra parent renders** (stays at 1 mount render while leaf updates live from `""`) | `apps/mobile/src/features/threads/iphone-120fps-perf.test.tsx` |
+| `React Compiler` `KNOWN_BAILOUTS` (`GoatComposerEditor.ios.tsx`, `.native.tsx`) | 2 files / 6 ref-in-render bailouts | **0 bailouts** (`1,714 / 1,714` compiled) | `apps/mobile/src/reactCompilerCoverage.test.ts` |
+| `composerDraftsAtom` notifications on `setComposerDraftContext` with unchanged context (plain typing) | 1 per keystroke | **0** | `apps/mobile/src/features/threads/iphone-120fps-perf.test.tsx` |
+| `ThreadWorkGroupList` `LegendList` `extraData` identity across appended tool rows | New closure identity every render (re-renders all visible rows) | **Stable `===` identity** (`rowConfig` memo) | `apps/mobile/src/features/threads/iphone-120fps-perf.test.tsx` |
+| `FileChangeInlineDiff` `parsePatchFiles` calls when `TurnItem` object identity changes with identical patch/paths | 2 (re-parses on every tick) | **1** | `apps/mobile/src/features/threads/iphone-120fps-perf.test.tsx` |
+| iPhone Muse Dock `WorkspaceRootScreen` `useKeyboardState` subscriptions | 1 per retained tab root | **0** | `apps/mobile/src/features/workspace/WorkspaceRootScreen.keyboard-perf.test.tsx` |
+
+### Full Verification Ledger
+- `pnpm --dir packages/v1/client-runtime run typecheck && pnpm --dir packages/v1/client-runtime run test`: **PASS** (`467/467` test files).
+- `pnpm --dir packages/goat2-client run test`: **PASS** (`77/77` test files, `612/612` tests).
+- `pnpm --dir apps/mobile run typecheck`: **PASS** (0 errors).
+- `pnpm --dir apps/mobile run test`: **PASS** (`847/847` files: 846/847 passed in full parallel run + `src/hermesRuntimeSafety.test.ts` 4/4 passed isolated and again post-merge; post-merge `src/reactCompilerCoverage.test.ts` `1,714/1,714` passed with `KNOWN_BAILOUTS = {}`; post-merge 8 targeted suites `100/100` passed).
+- `GOAT2_LONG_THREAD_PERF=1 pnpm --dir apps/mobile exec vp test run src/features/threads/long-thread-perf.test.tsx`: **PASS** (3x runs after fix; note fixture streams assistant + tool items without reasoning deltas, so `timelineVisibleItemsAtomUpdates` stayed at 53 structural/tool updates while `loudThreadAtomUpdates=253`, `quietThreadAtomUpdates=59`, `turnThreadTargetsMapChanges=0`).
+- `pnpm check:ratchets`: **PASS** (`file-lines-over-1000: 0/0`, `host-core-src-lines: 159036/159252`, `casts-to-any: 0/0`, `react-compiler-bailouts: 0/0`).
+- `pnpm check:i18n`: **PASS** (`8448 keys, 0 missing keys, 0 problems`).
+- `python3 scripts/v1-lift.py --check`: **PASS** (`0 problems`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: **PASS** (`0 finding(s)`).
+- Release Hermes iOS Simulator (`GOAT Dev iPhone`, `si.goat.goat2.mobile.dev`, built with `APP_VARIANT=development PEN_CHANNEL=dev` `-configuration Release -sdk iphonesimulator ARCHS=arm64`, strict `codesign --verify --deep --strict`): **PASS** — paired over real Pen 2 (`scripts/mobile-paired-e2e.ts --platform ios --open-thread fix`) to an isolated scratch seeded `GOAT Dev` host (4 seeded threads + GOAT Bot), visually verified populated General Thread Chat (`Fix flaky pairing retry`) and Home Threads list (`All machines · 1/1`, `Priority (3)`, `Threads`, iPhone Muse Dock) with **0 JS errors** in `com.facebook.react.log`. Simulator shut down and scratch derived data/artifacts removed.
+  - Phone Use note (`AGENTS.md` §8): `device.open` on `GOAT Dev iPhone` refused with `permission_denied` (device paused in Device panel), so `xcrun simctl openurl` + `xcrun simctl io screenshot` was used as the reported fallback.
+- `NOT RUN:`
+  - Physical iPhone 120Hz Instruments / CADisplayLink frame-time trace (no physical iPhone touched per mission rules; simulator + React Profiler + Hermes runtime checks run instead).
+  - Full 847-file mobile suite rerun after the 1-line `iphone-120fps-perf.test.tsx` TS narrowing commit (all 847 files passed immediately prior, and all affected suites + `reactCompilerCoverage` 1,714/1,714 + `hermesRuntimeSafety` 4/4 + `tsc --noEmit` + ratchets/i18n/v1-lift/discipline passed post-merge).

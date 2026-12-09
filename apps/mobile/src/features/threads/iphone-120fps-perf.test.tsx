@@ -639,8 +639,9 @@ describe("iPhone 120fps performance regressions", () => {
     const toggle = presented.find((entry) => entry.type === "work-toggle");
     expect(toggle?.type).toBe("work-toggle");
     if (!toggle || toggle.type !== "work-toggle") return;
-    expect(toggle.thought).toBeUndefined();
-    expect(toggle.liveThoughtItem).toBe(initialReasoningItem);
+    const toggleEntry = toggle;
+    expect(toggleEntry.thought).toBeUndefined();
+    expect(toggleEntry.liveThoughtItem).toBe(initialReasoningItem);
 
     let parentRenders = 0;
     function CollapsedToggleHost() {
@@ -649,17 +650,17 @@ describe("iPhone 120fps performance regressions", () => {
         <ThreadWorkGroupToggle
           environmentId={envId}
           rowSizing={{ textSizeKey: "15:1", estimatedRowHeight: 28, fixedRowHeight: 28 }}
-          expanded={toggle.expanded}
-          hiddenCount={toggle.hiddenCount}
+          expanded={toggleEntry.expanded}
+          hiddenCount={toggleEntry.hiddenCount}
           iconSubtleColor="#888"
-          summary={toggle.summary}
-          summaryKind={toggle.summaryKind}
+          summary={toggleEntry.summary}
+          summaryKind={toggleEntry.summaryKind}
           themeAppearance="dark"
-          hasFailure={toggle.hasFailure}
-          shimmer={toggle.shimmer}
-          thought={toggle.thought}
+          hasFailure={toggleEntry.hasFailure}
+          shimmer={toggleEntry.shimmer}
+          thought={toggleEntry.thought}
           detailRef={detailRef}
-          liveThoughtItem={toggle.liveThoughtItem}
+          liveThoughtItem={toggleEntry.liveThoughtItem}
           onToggle={vi.fn()}
         />
       );
