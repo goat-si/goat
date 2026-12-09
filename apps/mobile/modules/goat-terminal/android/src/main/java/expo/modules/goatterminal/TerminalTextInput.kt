@@ -3,6 +3,8 @@ package expo.modules.goatterminal
 import android.content.Context
 import android.text.Editable
 import android.text.Spannable
+import android.text.SpanWatcher
+import android.text.Spanned
 import android.text.TextWatcher
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.InputMethodManager
@@ -48,6 +50,8 @@ internal class TerminalTextInputMirror {
  * Mirrors [field] to the PTY and clears it once nothing is composing, so committed text never
  * piles up. The clear waits for the keyboard's batch edit to finish: clearing between Gboard's
  * commit and its next composing region would detach that region.
+ * finishComposingText() drops the composing span without editing the text, so the clear is also
+ * scheduled when a span leaves the field.
  */
 internal class TerminalTextInputWatcher(
   private val field: EditText,
@@ -57,6 +61,19 @@ internal class TerminalTextInputWatcher(
   private val mirror = TerminalTextInputMirror()
   private var resetting = false
   private var clearPosted = false
+  private val spanWatcher = object : SpanWatcher {
+    override fun onSpanAdded(text: Spannable, what: Any, start: Int, end: Int) = Unit
+
+    override fun onSpanChanged(text: Spannable, what: Any, ostart: Int, oend: Int, nstart: Int, nend: Int) = Unit
+
+    override fun onSpanRemoved(text: Spannable, what: Any, start: Int, end: Int) {
+      if (!resetting) scheduleClear()
+    }
+  }
+
+  init {
+    field.text?.let(::watchSpans)
+  }
 
   override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 
@@ -64,16 +81,27 @@ internal class TerminalTextInputWatcher(
 
   override fun afterTextChanged(editable: Editable?) {
     if (resetting || editable == null) return
+    watchSpans(editable)
     val output = mirror.update(editable.toString())
     if (output.isNotEmpty() && !isReadOnly()) emit(output)
-    if (editable.isNotEmpty() && !isComposing(editable) && !clearPosted) {
-      clearPosted = true
-      field.post {
-        clearPosted = false
-        val current = field.text
-        if (current != null && current.isNotEmpty() && !isComposing(current)) reset()
-      }
+    scheduleClear()
+  }
+
+  private fun scheduleClear() {
+    val editable = field.text ?: return
+    if (clearPosted || editable.isEmpty() || isComposing(editable)) return
+    clearPosted = true
+    field.post {
+      clearPosted = false
+      val current = field.text
+      if (current != null && current.isNotEmpty() && !isComposing(current)) reset()
     }
+  }
+
+  /** The field's Editable is replaced only by setText; watch whichever one it holds now. */
+  private fun watchSpans(editable: Editable) {
+    if (editable.getSpans(0, editable.length, spanWatcher.javaClass).isNotEmpty()) return
+    editable.setSpan(spanWatcher, 0, editable.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
   }
 
   /** Clears the field without sending anything: Return, a hardware key or a new terminal moved the shell line. */

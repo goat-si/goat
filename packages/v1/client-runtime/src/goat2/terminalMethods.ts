@@ -321,6 +321,8 @@ function subscribeTerminalStream(
     readonly rows: number;
   },
 ): Stream.Stream<TerminalAttachStreamEvent, TerminalError> {
+  // A replay keeps the shared grid the host last reported; the attach-time grid may be stale.
+  let grid = { cols: input.snapshot.cols, rows: input.snapshot.rows };
   const liveStream = wire
     .subscribe({
       type: "subscribe_terminal",
@@ -334,25 +336,30 @@ function subscribeTerminalStream(
     .pipe(
       Stream.flatMap((frame) => {
         if (frame.type === "terminal_output") {
-          const events: Array<TerminalAttachStreamEvent> = [];
-          if (frame.reset) {
-            events.push({
-              type: "cleared",
-              threadId: input.threadId,
-              terminalId: input.clientTerminalId,
-              sequence: frame.cursor.position,
+          // reset replays the terminal from the start of a new attach, and gap follows bytes this
+          // reader lost: either way a renderer must start over from this data, as the web drawer does
+          // (seam/state/terminal.ts). A later snapshot makes the output state report a reset, so
+          // native views reset their emulator instead of appending a replay onto stale screen modes.
+          if (frame.reset || frame.gap === true) {
+            return Stream.succeed<TerminalAttachStreamEvent>({
+              type: "snapshot",
+              snapshot: {
+                ...input.snapshot,
+                ...grid,
+                status: "running",
+                history: frame.data,
+                updatedAt: new Date().toISOString(),
+              },
             });
           }
-          if (frame.data.length > 0) {
-            events.push({
-              type: "output",
-              threadId: input.threadId,
-              terminalId: input.clientTerminalId,
-              data: frame.data,
-              sequence: frame.cursor.position,
-            });
-          }
-          return Stream.fromIterable(events);
+          if (frame.data.length === 0) return Stream.empty;
+          return Stream.succeed<TerminalAttachStreamEvent>({
+            type: "output",
+            threadId: input.threadId,
+            terminalId: input.clientTerminalId,
+            data: frame.data,
+            sequence: frame.cursor.position,
+          });
         }
         if (frame.type === "terminal_exited") {
           return Stream.succeed<TerminalAttachStreamEvent>({
@@ -364,6 +371,7 @@ function subscribeTerminalStream(
           });
         }
         if (frame.type === "terminal_resized") {
+          grid = { cols: frame.cols, rows: frame.rows };
           // v1 carries shared PTY grid changes on `activity` (contracts terminal.ts TerminalActivityEvent).
           return Stream.succeed<TerminalAttachStreamEvent>({
             type: "activity",
