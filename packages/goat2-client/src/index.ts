@@ -12,12 +12,25 @@ export {
   type ReconnectBackoffOptions,
 } from "./backoff.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
+export { askAnswer } from "./askAnswer.ts";
 export {
   BUILT_IN_SKILLS,
   isBuiltInSkillName,
   isMessageInvocableBuiltInSkill,
   type BuiltInSkillSpec,
 } from "./builtInSkills.ts";
+export {
+  BOT_RESULT_SEED_RANGES_KEPT,
+  USER_REQUEST_MESSAGE_ID_PREFIX,
+  botResultWatermarkSeed,
+  createBotNotifyDeduper,
+  createBotResultWatermarks,
+  normalizeBotBubbleText,
+  userMessageIdForRequest,
+  type BotNotifyDeduper,
+  type BotResultWatermarkSeed,
+  type BotResultWatermarks,
+} from "./botNotifyDedup.ts";
 export {
   GOAT2_PUSH_CAPABILITY,
   PHONE_PUSH_COALESCE_MS,
@@ -82,6 +95,23 @@ export {
   type ProjectedQuestionOption,
   type ProjectedUserInputQuestion,
 } from "./decisionProjection.ts";
+export {
+  FENCED_TEXT,
+  deriveThread,
+  presentFenced,
+  stoppedThread,
+  streamingEntries,
+  type DerivedThread,
+  type StartingInput,
+  type SteeringInput,
+  type TranscriptAsk,
+  type TranscriptBot,
+  type TranscriptChild,
+  type TranscriptEntry,
+  type TranscriptUser,
+  type TranscriptWork,
+  type WorkStep,
+} from "./deriveThread.ts";
 export { FAILED_START_SUMMARY, isFailedStartHold } from "./failedStart.ts";
 export {
   acceptPhoneHello,
@@ -95,6 +125,23 @@ export {
   type PhoneHelloRefusal,
   type RawHostFrame,
 } from "./handshake.ts";
+export {
+  apply,
+  appendStream as hostAppendStream,
+  clearEndedThreadTransient,
+  dropToolOutput,
+  emptyState,
+  emptyThread,
+  finishToolOutput,
+  isToolOutputFrame,
+  keepTail as hostKeepTail,
+  type ApplyResult,
+  type HostState,
+  type InheritedHistoryPage,
+  type InheritedHistoryState,
+  type ThreadView,
+  type ToolOutput as HostToolOutput,
+} from "./hostStore.ts";
 export {
   FLEET_SUMMARY_FIRST_FRAME_MS,
   VISIBLE_IDLE_MACHINES,
@@ -144,6 +191,7 @@ export {
   type LiveHeadsState,
   type MachineLiveHeads,
 } from "./liveHeads.ts";
+export { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 export {
   COUNTER_LIVE_MS,
   COUNTER_RECENT_MS,
