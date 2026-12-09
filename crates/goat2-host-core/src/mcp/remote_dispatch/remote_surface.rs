@@ -135,14 +135,15 @@ pub(super) async fn handle_remote_surface(
 /// The local read of `path` for `caller` (the thread being read).
 async fn thread_read_as(host: &Host, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
     use crate::api::McpHost;
-    fn typed<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, SurfaceResult> {
+    fn typed<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
         serde_json::from_value(args).map_err(|e| {
-            SurfaceResult::err(
-                ErrorCode::InvalidRequest,
+            let invalid = ErrorCode::InvalidRequest;
+            Box::new(SurfaceResult::err(
+                invalid,
                 "invalid_params",
                 e.to_string(),
                 false,
-            )
+            ))
         })
     }
     let answer = match path {
@@ -151,19 +152,19 @@ async fn thread_read_as(host: &Host, caller: &Caller, path: &str, args: Value) -
         }
         "thread.turn_diff" => Some(match typed(args) {
             Ok(a) => host.thread_turn_diff(caller, a).await,
-            Err(e) => e,
+            Err(e) => *e,
         }),
         "workspace.list" => Some(match typed(args) {
             Ok(a) => host.workspace_list(caller, a).await,
-            Err(e) => e,
+            Err(e) => *e,
         }),
         "workspace.read" => Some(match typed(args) {
             Ok(a) => host.workspace_read(caller, a).await,
-            Err(e) => e,
+            Err(e) => *e,
         }),
         "workspace.search" => Some(match typed(args) {
             Ok(a) => host.workspace_search(caller, a).await,
-            Err(e) => e,
+            Err(e) => *e,
         }),
         _ => crate::mcp::extra_dispatch::handle_host(host, caller, path, args).await,
     };
