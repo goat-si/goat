@@ -62,8 +62,22 @@ thread is local, on a linked machine over Pen 2, or behind a hub.
 
 ## Verification Proofs
 
-Filled in below as the gates run.
+On `996fdd9281` unless noted (merge base `3fa5fbeaa6`):
+
+- client-runtime `vp test run` remoteReports + threadLinkPaste: 13 passed; with `src/goat2` and threadReference (on `e184e067ac`): 75 files, 594 passed.
+- web `vitest --project unit`: RemoteReportsCard, pastedThreadChips, ComposerPromptEditor, threadMenu, palette parity, ComposerQueuedMessages, inlineThreadChip: all passed. Full `pnpm run test` on `e184e067ac`: 6346 passed, 2 failed (inlineThreadChip, fixed in `7568b1e7ce`; timelineEmbeds, passes alone: load flake).
+- mobile `vp test run`: RemoteReportCard, pastedThreadChips, ThreadHeader.memory, threadListV2.remotePriority, i18n catalogs: all passed. Full `pnpm run test` on `e184e067ac`: 8103 passed, 2 failed (remote menu order and header mocks, both updated in `7568b1e7ce`).
+- Red first: the forged-closer parser test failed before the line-start rule; the composer paste test fails on the base `ComposerPromptEditor.tsx` (raw link kept) and passes on the branch.
+- `apps/web` `pnpm run typecheck` (tsc + tsc-v1): 0 errors. `apps/mobile` `pnpm run typecheck`: 0 errors. client-runtime typecheck: 0 errors.
+- `pnpm check:i18n`: 9 languages, 0 missing, 0 new hard-coded text. `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts`: 0 findings.
+- `pnpm check:ratchets`: only `file-lines-over-1000` (6/4) fails, on files this branch does not touch (`apps/desktop/src/main.ts`, `AutomationPorts.ts`, `ScreenTabOps.ts`, `apps/web/src/paper/parts.tsx`, `RightPanelTabs.tsx`, `GeneralSettingsScreen.tsx`); `native-title-tooltips` from this branch was fixed.
+- Playwright `apps/web/e2e/remote-reports-ux.spec.ts` (Chromium, fake host), light and dark: 2 passed; before frames from the same spec with the base row and queue files.
+- A-Gate (codex xai/grok-4.7 xhigh) on `e184e067ac`: FAIL, 3 P1 (unheld report opened on a guessed machine on mobile; ambiguous pasted id chipped as local on web; mobile caret inside the new chip), all fixed in `996fdd9281` with tests, plus P2 single-holder machine check, remote snooze/auto-settle, P3 closer rule.
+
+NOT RUN: Hermes iOS Simulator screenshot (this Mac has no Xcode; a Mac with Xcode must boot `GOAT Dev iPhone` on the PR head and upload it with `scripts/pr-evidence-upload.sh`). NOT RUN: mobile paste on a device. NOT RUN: `pnpm -r typecheck` across every package (web, mobile and client-runtime ran).
 
 ## Open Gaps
 
+- Completed and failed use green and red accents because the owner's brief asked for them; DESIGN.md FE-COLOR-RESTRAINT-01 would draw both in neutral ink. Owner call.
+- The phone composer resolves pasted bare links with no context thread (P2, fix forward): a link held both here and on the composing thread's machine resolves to this machine.
 - Mobile chips have no on-chip remove button (they are drawn by the native iOS/Android editor); Backspace removes them.
