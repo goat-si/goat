@@ -162,6 +162,8 @@
   "deviceUi.tools.push.send": "Send",
   "deviceUi.tools.push.title": "Push notification",
   "deviceUi.tools.readingSettings": "Reading device settings…",
+  "deviceUi.tools.shake.action": "Shake device",
+  "deviceUi.tools.shake.title": "Shake",
   "deviceUi.tools.simulator.title": "Simulator",
   "deviceUi.tools.textSize.default": "Default",
   "deviceUi.tools.textSize.extraLarge": "Extra large",

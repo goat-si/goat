@@ -162,6 +162,8 @@
   "deviceUi.tools.push.send": "Senden",
   "deviceUi.tools.push.title": "Push-Benachrichtigung",
   "deviceUi.tools.readingSettings": "Geräteeinstellungen werden gelesen…",
+  "deviceUi.tools.shake.action": "Gerät schütteln",
+  "deviceUi.tools.shake.title": "Schütteln",
   "deviceUi.tools.simulator.title": "Simulator",
   "deviceUi.tools.textSize.default": "Standard",
   "deviceUi.tools.textSize.extraLarge": "Extra groß",

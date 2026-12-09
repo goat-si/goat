@@ -371,7 +371,16 @@ pub async fn run_action(
             .map_err(|err| DeviceError::operation_failed("push", "command_failed", err, true))?;
             check_command_ok("push", output)
         }
-        DeviceActionInput::Shake { .. } | DeviceActionInput::SetOrientation { .. } => {
+        // Simulator.app's Device > Shake posts this Darwin notification inside the simulator.
+        DeviceActionInput::Shake { device_id, .. } => {
+            run_simctl(
+                device_id,
+                &["spawn", "notifyutil", "-p", "com.apple.UIKit.SimulatorShake"],
+                "shake",
+            )
+            .await
+        }
+        DeviceActionInput::SetOrientation { .. } => {
             Err(DeviceError::action_unavailable(
                 input.action_type(),
                 DevicePlatform::Ios,
