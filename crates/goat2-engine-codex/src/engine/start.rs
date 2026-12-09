@@ -1,0 +1,490 @@
+//! Session start: launch, initialize, external MCP and skill roots, and thread start or resume.
+
+use super::*;
+
+/// GOAT's instructions go into Codex's developer instructions (its system slot) on thread/start
+/// and thread/resume. Codex has a system slot, so a first-message preamble goes there too.
+/// GOAT's instruction text for this session (the host's appended system prompt and first-message
+/// preamble), sent as turn/start additionalContext (crate::context).
+pub(super) fn goat_instructions(spec: &SessionSpec) -> Option<String> {
+    let parts: Vec<&str> = spec
+        .instructions
+        .iter()
+        .flat_map(|i| {
+            [
+                i.append_system_prompt.as_deref(),
+                i.first_message_preamble.as_deref(),
+            ]
+        })
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+pub(super) async fn start_session(
+    options: CodexEngineOptions,
+    spec: SessionSpec,
+    rejected: Arc<crate::auth::Rejections>,
+) -> Result<EngineHandle, EngineError> {
+    let (launch, redact) = launch_for(&options, &spec)?;
+    start_launched(options, spec, launch, redact.clone(), rejected)
+        .await
+        .map_err(|e| redact_error(&redact, e))
+}
+
+pub(super) async fn start_launched(
+    options: CodexEngineOptions,
+    spec: SessionSpec,
+    mut launch: Launch,
+    redact: Redactor,
+    rejected: Arc<crate::auth::Rejections>,
+) -> Result<EngineHandle, EngineError> {
+    // PERF-P1-07: the session's app-server gets its own memory-limited scope.
+    launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+    let route_env = launch_openai_base_url(&launch);
+    let mut child = ChildProcess::spawn(&launch).map_err(|error| {
+        EngineError::StartFailed(format!(
+            "spawn {}: {}",
+            launch.program.display(),
+            launch.spawn_error_detail(&error)
+        ))
+    })?;
+    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+        child.kill_group();
+        return Err(EngineError::StartFailed("codex stdio unavailable".into()));
+    };
+    let (conn, inbound) = Connection::start_with(
+        stdin,
+        stdout,
+        options.tap.clone(),
+        options.transport.clone(),
+    );
+
+    let opened = open_thread(&conn, &options, &spec).await;
+    let (codex_thread_id, opened_active, native_code_mode) = match opened {
+        Ok(opened) => opened,
+        Err((stage, error)) => {
+            conn.close_input();
+            let summary = child.terminate_group().await;
+            let details = diagnostic_ref(
+                &options,
+                &redact,
+                spec.thread_id.as_str(),
+                "start",
+                &child.stderr_tail(),
+            );
+            return Err(EngineError::StartFailed(format!(
+                "Codex could not start ({}): {stage}: {error}{details}",
+                status_text(&summary)
+            )));
+        }
+    };
+
+    let pgid = child.pid();
+    let (commands, command_rx) = mpsc::unbounded_channel();
+    let (events, event_rx) = mpsc::unbounded_channel();
+    let (internal, internal_rx) = mpsc::unbounded_channel();
+    let goal_delivery = Arc::new(std::sync::Mutex::new(GoalDelivery::default()));
+    if let Some(has_native_code_mode) = native_code_mode {
+        let _ = events.send(EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode,
+            source: "codex_config_read".into(),
+        });
+    }
+    // The provider instance the session runs as (its target, else the thread's instance).
+    let instance = spec
+        .instance
+        .as_ref()
+        .map(|t| t.instance_id.as_str().to_string())
+        .unwrap_or_else(|| spec.engine.provider_instance_id.as_str().to_string());
+    let output_redaction =
+        crate::output::OutputRedaction::new(&spec.mcp.bearer_token, redact.needles())
+            .with_extra_secrets(
+                spec.external_mcp_servers.iter().flat_map(
+                    goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values,
+                ),
+            );
+    let mut subagents = crate::subagents::Subagents::default();
+    subagents.set_default_model(&spec.engine.model_selection.model);
+    // Part 4 P4-D: the driver's own busy state ([Actor::is_quiet]), read by the host's idle reclaim.
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let terminal_recheck = options.terminal_recheck;
+    let actor = Actor {
+        busy: busy.clone(),
+        rejected,
+        instance,
+        redact: redact.clone(),
+        output_redaction: output_redaction.clone(),
+        options,
+        spec_thread: spec.thread_id.clone(),
+        cwd: spec.engine.cwd.clone(),
+        context: goat_instructions(&spec)
+            .and_then(|text| crate::context::additional_context(&text)),
+        process_generation: spec.process_generation,
+        codex_thread: codex_thread_id.clone(),
+        runtime_mode: spec.engine.runtime_mode,
+        child: Some(child),
+        conn: conn.clone(),
+        inbound,
+        commands: command_rx,
+        internal,
+        internal_rx,
+        events,
+        owned: None,
+        settled: VecDeque::new(),
+        dispatch: None,
+        next_attempt: 0,
+        interrupt_pending: false,
+        native_running: None,
+        // A resumed thread can already be running a turn GOAT does not own; the start guard
+        // lists turns before sending (v1 CodexTurnStartGuard.ts:58-73,113-116).
+        thread_active: opened_active,
+        goal_active: false,
+        goal_revision: 0,
+        goal_delivery: Arc::clone(&goal_delivery),
+        held_goal: None,
+        goal_activating: false,
+        goal_activation_stopped: false,
+        goal_activation_generation: 0,
+        stopped_goal_activations: HashSet::new(),
+        goal_pausing: 0,
+        next_direct_goal: 0,
+        direct_goals: HashMap::new(),
+        last_finished_host_turn: None,
+        turn_aliases: VecDeque::new(),
+        allowance_epoch: 0,
+        resume_busy: opened_active,
+        status_gen: 0,
+        stopped_turns: HashSet::new(),
+        usage: Default::default(),
+        usage_route: UsageRouteState::Pending,
+        subagents,
+        early: Vec::new(),
+        pending: HashMap::new(),
+        allowance: SessionAllowance::default(),
+        subagent_allowances: HashMap::new(),
+        file_change_kinds: HashMap::new(),
+        steers: HashMap::new(),
+        next_steer: 0,
+        stop_deadline: None,
+        late_stops: HashMap::new(),
+        late_deferred: HashSet::new(),
+        idle_deadline: None,
+        // A resumed thread that is still busy is asked once it is quiet.
+        terminals: terminal_watch::TerminalWatch::new(terminal_recheck, !opened_active),
+        native_code_mode_reported: native_code_mode,
+        start_hold: None,
+        exited: false,
+    };
+    let mut actor = actor;
+    actor.arm_idle();
+    actor.publish_busy();
+    read_usage(
+        actor.conn.clone(),
+        actor.internal.clone(),
+        actor.usage.generation(),
+        actor.cwd.clone(),
+        route_env,
+    )
+    .await;
+    read_goal(
+        actor.conn.clone(),
+        actor.internal.clone(),
+        actor.codex_thread.clone(),
+        actor.goal_revision,
+    )
+    .await;
+    tokio::spawn(actor.run());
+    Ok(EngineHandle {
+        session: Box::new(CodexSession {
+            commands,
+            busy,
+            goal_delivery,
+            pgid,
+            redact,
+            output_redaction,
+            conn,
+            cwd: spec.engine.cwd.clone(),
+            thread_id: spec.thread_id.clone(),
+            codex_thread_id: codex_thread_id.clone(),
+        }),
+        events: event_rx,
+        engine_ref: EngineRef {
+            driver: EngineDriver::Codex,
+            id: codex_thread_id,
+        },
+    })
+}
+
+/// Extracts `/config/mcp_servers` from a Codex `config/read` response (v1
+/// `goatCodexMcpServers.ts:74-81` @ `916b5ccc1b2`).
+///
+/// - `Ok(Some(map))`: user's `config.mcp_servers` object.
+/// - `Ok(None)`: `config` is an object and `mcp_servers` is absent (empty user map).
+/// - `Err(())`: `config` is missing/non-object or `mcp_servers` is not an object (fail-safe:
+///   skip all external MCP servers).
+pub(super) fn extract_codex_user_mcp_servers(
+    response: &Value,
+) -> Result<Option<&Map<String, Value>>, ()> {
+    let Some(config) = response.get("config").and_then(Value::as_object) else {
+        return Err(());
+    };
+    match config.get("mcp_servers") {
+        None => Ok(None),
+        Some(Value::Object(map)) => Ok(Some(map)),
+        Some(_) => Err(()),
+    }
+}
+
+/// Extracts Codex's native Code Mode feature flag from a `config/read` response
+/// (`D-2026-12-01-R` §9.5 #4 Layer-1 capability probe).
+///
+/// Checks, in priority order:
+/// - `/config/features/code_mode` (boolean)
+/// - `/config/features/codeMode` (boolean)
+/// - `/features/code_mode` (boolean)
+pub fn extract_codex_native_code_mode(config_read_reply: &Value) -> Option<bool> {
+    for pointer in [
+        "/config/features/code_mode",
+        "/config/features/codeMode",
+        "/features/code_mode",
+    ] {
+        if let Some(flag) = config_read_reply.pointer(pointer).and_then(Value::as_bool) {
+            return Some(flag);
+        }
+    }
+    None
+}
+
+/// Filters resolved external MCP servers against Codex's user-configured `config.mcp_servers`
+/// (v1 `goatCodexMcpServers.ts:82-95` @ `916b5ccc1b2`).
+///
+/// - `configured == None`: `config/read` failed or returned an unusable shape; fail-safe skips all.
+/// - `configured == Some(None)`: user has no `mcp_servers`; keep all non-`"goat"` servers.
+/// - `configured == Some(Some(map))`: skip any server whose `provider_name` already exists in `map`.
+/// - Always skips any entry whose `provider_name` equals `"goat"` (case-insensitive).
+pub(super) fn filter_external_mcp_servers(
+    servers: &[goat2_engine_api::ResolvedExternalMcpServer],
+    configured: Option<Option<&Map<String, Value>>>,
+) -> (
+    Vec<goat2_engine_api::ResolvedExternalMcpServer>,
+    Vec<String>,
+) {
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    for server in servers {
+        if server.provider_name.is_empty()
+            || server.provider_name.contains('.')
+            || server
+                .provider_name
+                .eq_ignore_ascii_case(crate::protocol::client::GOAT_MCP_SERVER)
+            || server
+                .provider_name
+                .eq_ignore_ascii_case(crate::protocol::client::GOAT_DIRECT_MCP_SERVER)
+        {
+            skipped.push(server.provider_name.clone());
+            continue;
+        }
+        let available = match configured {
+            None => false,
+            Some(None) => true,
+            Some(Some(map)) => !map.contains_key(&server.provider_name),
+        };
+        if available {
+            kept.push(server.clone());
+        } else {
+            skipped.push(server.provider_name.clone());
+        }
+    }
+    (kept, skipped)
+}
+
+/// Codex app-server v2 method that registers additional read-only skill root directories
+/// (`schema/codex-0.167.0/v2/SkillsExtraRootsSetParams.json`).
+pub(super) const SKILLS_EXTRA_ROOTS_SET: &str = "skills/extraRoots/set";
+
+/// Bounded wait for `skills/extraRoots/set` during thread open so an older or stalled server can
+/// never block startup indefinitely.
+pub(super) const SKILLS_EXTRA_ROOTS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Collect deduplicated, existing, absolute skill root directories from `SessionSkills` for
+/// Codex's `skills/extraRoots/set` (`SkillsExtraRootsSetParams.extraRoots: AbsolutePathBuf[]`).
+///
+/// Codex's `readOnly` and `workspaceWrite` sandboxes already allow reading these paths; we
+/// deliberately never add skill directories to `writableRoots` so built-in and global skills stay
+/// read-only.
+pub(super) fn collect_codex_skill_extra_roots(
+    skills: &goat2_engine_api::SessionSkills,
+) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut canonical_roots: Vec<PathBuf> = Vec::new();
+    let mut push_dir = |dir: &std::path::Path, skip_if_covered: bool| {
+        if dir.as_os_str().is_empty() || !dir.is_dir() {
+            return;
+        }
+        let Ok(absolute) = std::path::absolute(dir) else {
+            return;
+        };
+        let canonical = std::fs::canonicalize(&absolute).unwrap_or_else(|_| absolute.clone());
+        let duplicate = if skip_if_covered {
+            canonical_roots
+                .iter()
+                .any(|existing| canonical == *existing || canonical.starts_with(existing))
+        } else {
+            canonical_roots.contains(&canonical)
+        };
+        if !duplicate {
+            roots.push(absolute.to_string_lossy().into_owned());
+            canonical_roots.push(canonical);
+        }
+    };
+    for dir in &skills.skill_dirs {
+        push_dir(dir, false);
+    }
+    for path in [
+        skills.screen_code_skill_path.as_deref(),
+        skills.browser_skill_path.as_deref(),
+        skills.computer_use_skill_path.as_deref(),
+        skills.phone_use_skill_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(parent) = path.parent() {
+            push_dir(parent, true);
+        }
+    }
+    roots
+}
+
+/// initialize, initialized, config/read (when external MCP servers are present),
+/// skills/extraRoots/set (when host skill directories are present), thread/start or thread/resume.
+pub(super) async fn open_thread(
+    conn: &Connection,
+    options: &CodexEngineOptions,
+    spec: &SessionSpec,
+) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
+    let initialized: Value = conn
+        .request(
+            methods::INITIALIZE,
+            &InitializeParams::goat(&options.client_version),
+        )
+        .await
+        .map_err(|e| ("initialize", e.to_string()))?;
+    // The Codex version decides which subagent keys it accepts (v1 CodexAdapterV2.ts:951).
+    let codex_version = initialized
+        .get("userAgent")
+        .and_then(Value::as_str)
+        .and_then(crate::probe::version_from_user_agent);
+    conn.notify(methods::INITIALIZED, &Value::Null)
+        .map_err(|e| ("initialized", e.to_string()))?;
+    let mut native_code_mode = None;
+    let external_mcp = if spec.external_mcp_servers.is_empty() {
+        Vec::new()
+    } else {
+        let configured_result = conn
+            .request_value(
+                methods::CONFIG_READ,
+                &json!({ "cwd": spec.engine.cwd, "includeLayers": false }),
+            )
+            .await;
+        if let Ok(response) = &configured_result {
+            native_code_mode = extract_codex_native_code_mode(response);
+        }
+        let configured_map = match &configured_result {
+            Ok(response) => extract_codex_user_mcp_servers(response).ok(),
+            Err(_) => None,
+        };
+        let (kept, skipped) =
+            filter_external_mcp_servers(&spec.external_mcp_servers, configured_map);
+        if !skipped.is_empty()
+            && let Some(sink) = &options.diagnostics
+        {
+            // Log skipped provider names only — never log secret values or raw config bodies.
+            let _ = sink(CodexDiagnostic {
+                id: diagnostic_id(),
+                thread_id: spec.thread_id.to_string(),
+                what: "mcp_config",
+                text: format!(
+                    "GOAT MCP servers skipped (Codex configuration unavailable or name conflict): {}",
+                    skipped.join(", ")
+                ),
+            });
+        }
+        kept
+    };
+    let extra_skill_roots = collect_codex_skill_extra_roots(&spec.skills);
+    if !extra_skill_roots.is_empty() {
+        match tokio::time::timeout(
+            SKILLS_EXTRA_ROOTS_TIMEOUT,
+            conn.request_value(
+                SKILLS_EXTRA_ROOTS_SET,
+                &json!({ "extraRoots": extra_skill_roots }),
+            ),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(CallError::Rpc(_))) => {
+                // Older Codex versions may not implement `skills/extraRoots/set`; log a fixed
+                // non-path diagnostic and proceed with thread open.
+                if let Some(sink) = &options.diagnostics {
+                    let _ = sink(CodexDiagnostic {
+                        id: diagnostic_id(),
+                        thread_id: spec.thread_id.to_string(),
+                        what: "skills_config",
+                        text: "Codex skills/extraRoots/set skipped (not supported by this Codex version)"
+                            .to_string(),
+                    });
+                }
+            }
+            Err(_) => {
+                if let Some(sink) = &options.diagnostics {
+                    let _ = sink(CodexDiagnostic {
+                        id: diagnostic_id(),
+                        thread_id: spec.thread_id.to_string(),
+                        what: "skills_config",
+                        text: "Codex skills/extraRoots/set timed out; continuing thread open"
+                            .to_string(),
+                    });
+                }
+            }
+            Ok(Err(err)) => return Err((SKILLS_EXTRA_ROOTS_SET, err.to_string())),
+        }
+    }
+    let thread = ThreadOptions {
+        model: Some(spec.engine.model_selection.model.clone()),
+        cwd: spec.engine.cwd.clone(),
+        approval_policy: None,
+        sandbox: None,
+        // v1 never sets developerInstructions (model-catalog mode text overrides it): GOAT's
+        // instructions go with every turn as additionalContext (crate::context).
+        developer_instructions: None,
+        goat_mcp: Some((spec.mcp.url.clone(), spec.mcp.bearer_token.clone())),
+        thread_id: Some(spec.thread_id.to_string()),
+        external_mcp,
+        native_subagent_limit: spec.native_subagent_limit,
+        codex_version,
+    };
+    let opened: ThreadOpenResponse = match &spec.resume {
+        Some(engine_ref) => conn
+            .request(
+                methods::THREAD_RESUME,
+                &thread.resume_params(&engine_ref.id),
+            )
+            .await
+            .map_err(|e| ("thread/resume", e.to_string()))?,
+        None => conn
+            .request(methods::THREAD_START, &thread.start_params())
+            .await
+            .map_err(|e| ("thread/start", e.to_string()))?,
+    };
+    let active = opened
+        .thread
+        .status
+        .as_ref()
+        .is_some_and(ThreadStatusWire::is_active);
+    Ok((opened.thread.id, active, native_code_mode))
+}
