@@ -3330,11 +3330,13 @@ async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposa
                     id: "large-pro".to_owned(),
                     is_lightweight: false,
                     cost_rank: Some(10),
+                    ..DreamModelDescriptor::default()
                 },
                 DreamModelDescriptor {
                     id: "fast-mini".to_owned(),
                     is_lightweight: true,
                     cost_rank: Some(1),
+                    ..DreamModelDescriptor::default()
                 },
             ],
         }],

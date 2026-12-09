@@ -483,15 +483,14 @@ impl Host {
         struct HostDreamProviderPool(Arc<crate::providers::Providers>);
         impl crate::memory::dream::DreamProviderPool for HostDreamProviderPool {
             fn list_candidates(&self) -> Vec<crate::memory::dream::DreamProviderCandidate> {
-                self.0
-                    .current()
-                    .map(|entries| {
-                        crate::memory::dream::dream_candidates_from_provider_entries(&entries)
-                            .into_iter()
-                            .filter(|c| self.0.factory_for_start(&c.provider_instance_id).is_ok())
-                            .collect()
-                    })
-                    .unwrap_or_default()
+                let Some(entries) = self.0.current() else {
+                    return Vec::new();
+                };
+                let price = crate::providers::model_price_and_context;
+                crate::memory::dream::dream_candidates_with_metadata(&entries, price)
+                    .into_iter()
+                    .filter(|c| self.0.factory_for_start(&c.provider_instance_id).is_ok())
+                    .collect()
             }
         }
         struct HostDreamSemanticConsolidator {

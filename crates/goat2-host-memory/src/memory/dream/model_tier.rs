@@ -58,7 +58,7 @@ pub enum DreamExecutionTier {
 }
 
 /// Metadata for one model exposed by a provider candidate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DreamModelDescriptor {
     pub id: String,
@@ -66,6 +66,12 @@ pub struct DreamModelDescriptor {
     pub is_lightweight: bool,
     #[serde(default)]
     pub cost_rank: Option<u32>,
+    /// Context window in tokens, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
+    /// Input price in micro-USD per million tokens, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_cost_micros_per_mtok: Option<u64>,
 }
 
 /// Snapshot of one provider instance available to the Dreaming resolver.
@@ -250,6 +256,16 @@ pub fn driver_supports_tool_disabled_text_generation(driver: &str) -> bool {
 pub fn dream_candidates_from_provider_entries(
     entries: &[goat2_contracts::ServerProviderEntry],
 ) -> Vec<DreamProviderCandidate> {
+    dream_candidates_with_metadata(entries, |_| (None, None))
+}
+
+/// [`dream_candidates_from_provider_entries`] with per-model metadata for the Tier 1 `Auto`
+/// ranking: `metadata(slug)` returns the known input price in USD per million tokens and the known
+/// context window in tokens (`None` where unknown).
+pub fn dream_candidates_with_metadata(
+    entries: &[goat2_contracts::ServerProviderEntry],
+    metadata: impl Fn(&str) -> (Option<f64>, Option<u64>),
+) -> Vec<DreamProviderCandidate> {
     entries
         .iter()
         .map(|entry| {
@@ -266,10 +282,15 @@ pub fn dream_candidates_from_provider_entries(
                 .filter(|m| {
                     !m.is_legacy.unwrap_or(false) && m.supports_text_generation != Some(false)
                 })
-                .map(|m| DreamModelDescriptor {
-                    id: m.slug.clone(),
-                    is_lightweight: is_lightweight_model_id(&m.slug),
-                    cost_rank: None,
+                .map(|m| {
+                    let (input_usd_per_mtok, context_window_tokens) = metadata(&m.slug);
+                    DreamModelDescriptor {
+                        id: m.slug.clone(),
+                        is_lightweight: is_lightweight_model_id(&m.slug),
+                        cost_rank: None,
+                        context_window_tokens,
+                        input_cost_micros_per_mtok: input_cost_micros(input_usd_per_mtok),
+                    }
                 })
                 .collect();
             let isolated =
@@ -284,33 +305,6 @@ pub fn dream_candidates_from_provider_entries(
             }
         })
         .collect()
-}
-
-/// Returns `true` if a model slug appears to be a lightweight/fast/low-cost variant.
-pub fn is_lightweight_model_id(model_id: &str) -> bool {
-    let lower = model_id.to_ascii_lowercase();
-    [
-        "mini", "nano", "flash", "lite", "haiku", "fast", "small", "tiny", "light",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
-}
-
-fn pick_lightest_model(models: &[DreamModelDescriptor]) -> Option<String> {
-    if models.is_empty() {
-        return None;
-    }
-    models
-        .iter()
-        .min_by_key(|m| {
-            let light = if m.is_lightweight || is_lightweight_model_id(&m.id) {
-                0u8
-            } else {
-                1u8
-            };
-            (light, m.cost_rank.unwrap_or(u32::MAX), m.id.as_str())
-        })
-        .map(|m| m.id.clone())
 }
 
 /// Resolves the Dreaming execution tier without hardcoding any vendor or forcing a pinned model.
@@ -411,57 +405,70 @@ pub fn resolve_dream_model(
                 };
             }
 
-            // Prefer the active session's provider when authorized, selecting its lightest model
-            // (avoiding cost escalation) or reusing its active model when no cheaper sibling exists.
+            // Prefer the active session's provider when authorized: its best eligible model (known
+            // lowest input cost, else a lightweight sibling), or its active model when that model
+            // is itself eligible and no cheaper or lighter sibling is known.
             if let Some(hint) = active_hint
                 && let Some(cand) = authorized
                     .iter()
                     .find(|c| c.provider_instance_id == hint.provider_instance_id)
             {
-                let lightest = pick_lightest_model(&cand.models);
-                let chosen = match (lightest, hint.model_id.as_deref()) {
-                    (Some(light), Some(active)) if light != active => {
-                        if is_lightweight_model_id(&light)
-                            || cand
-                                .models
-                                .iter()
-                                .find(|m| m.id == light)
-                                .is_some_and(|m| m.is_lightweight)
-                        {
-                            (light, "active_provider_lightweight")
-                        } else {
-                            (active.to_owned(), "active_provider_reuse")
-                        }
+                let active_eligible = hint.model_id.as_deref().filter(|active| {
+                    match cand.models.iter().find(|m| m.id == *active) {
+                        Some(m) => is_tier1_eligible_model(m),
+                        None => cand.models.is_empty() && is_chat_model_id(active),
                     }
-                    (Some(light), _) => (light, "active_provider_lightweight"),
-                    (None, Some(active)) => (active.to_owned(), "active_provider_reuse"),
-                    (None, None) => (String::new(), ""),
+                });
+                let chosen = match (pick_best_model(&cand.models), active_eligible) {
+                    (Some(best), Some(active))
+                        if best.id != active
+                            && best.input_cost_micros_per_mtok.is_none()
+                            && !(best.is_lightweight || is_lightweight_model_id(&best.id)) =>
+                    {
+                        Some((active.to_owned(), "active_provider_reuse".to_owned()))
+                    }
+                    (Some(best), _) => {
+                        Some((best.id.clone(), ranked_reason("active_provider", best)))
+                    }
+                    (None, Some(active)) => {
+                        Some((active.to_owned(), "active_provider_reuse".to_owned()))
+                    }
+                    (None, None) => None,
                 };
-                if !chosen.0.is_empty() {
+                if let Some((model_id, selection_reason)) = chosen {
                     return DreamModelResolution {
                         tier: DreamExecutionTier::Tier1AutoProvider {
                             provider_instance_id: cand.provider_instance_id.clone(),
                             driver_kind: cand.driver_kind.clone(),
-                            model_id: chosen.0,
-                            selection_reason: chosen.1.to_owned(),
+                            model_id,
+                            selection_reason,
                         },
                         fallback_reason: None,
                     };
                 }
             }
 
-            for cand in authorized {
-                if let Some(model_id) = pick_lightest_model(&cand.models) {
-                    return DreamModelResolution {
-                        tier: DreamExecutionTier::Tier1AutoProvider {
-                            provider_instance_id: cand.provider_instance_id.clone(),
-                            driver_kind: cand.driver_kind.clone(),
-                            model_id,
-                            selection_reason: "authorized_pool_lightweight".to_owned(),
-                        },
-                        fallback_reason: None,
-                    };
-                }
+            // Otherwise rank every authorized provider's eligible models together; ties keep the
+            // pool order.
+            let best = authorized
+                .iter()
+                .enumerate()
+                .filter_map(|(order, cand)| pick_best_model(&cand.models).map(|m| (order, cand, m)))
+                .min_by(|a, b| {
+                    model_rank_key(a.2)
+                        .cmp(&model_rank_key(b.2))
+                        .then(a.0.cmp(&b.0))
+                });
+            if let Some((_, cand, model)) = best {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier1AutoProvider {
+                        provider_instance_id: cand.provider_instance_id.clone(),
+                        driver_kind: cand.driver_kind.clone(),
+                        model_id: model.id.clone(),
+                        selection_reason: ranked_reason("authorized_pool", model),
+                    },
+                    fallback_reason: None,
+                };
             }
 
             DreamModelResolution {
@@ -759,6 +766,19 @@ pub(super) struct SemanticTierOutcome {
     pub fallback_reason: Option<String>,
     pub accepted_rewrites: BTreeMap<String, String>,
     pub conflicts: Vec<MemoryDreamConflict>,
+}
+
+impl SemanticTierOutcome {
+    /// The outcome of a Pressure Dream, which never resolves or calls a model.
+    pub(super) fn pressure_tier0_only() -> Self {
+        Self {
+            executed_tier: DreamExecutionTier::Tier0Deterministic,
+            resolved_model: None,
+            fallback_reason: Some("pressure_dream_tier0_only".to_owned()),
+            accepted_rewrites: BTreeMap::new(),
+            conflicts: Vec::new(),
+        }
+    }
 }
 
 /// Resolves the Dreaming model tier and, when Tier 1 / Tier 2 is authorized and available, invokes

@@ -44,6 +44,10 @@ use super::service::{FamilyWrite, FamilyWriteOutcome, MemoryService};
 #[cfg(test)]
 mod family_tests;
 mod page_family;
+#[cfg(test)]
+mod pressure_tests;
+#[cfg(test)]
+mod tier_rank_tests;
 mod topic_routing;
 
 use page_family::PageFamily;
@@ -57,7 +61,9 @@ mod cycle;
 mod episodic;
 mod l1_plan;
 mod maintenance;
+mod model_rank;
 pub mod model_tier;
+mod pressure;
 mod recovery;
 mod scheduler;
 mod sentences;
@@ -75,7 +81,9 @@ pub use episodic::*;
 use l1_plan::*;
 pub use l1_plan::{USER_L1_DEMOTION_TARGET_CHARS, USER_L1_MAX_CHARS};
 use maintenance::*;
+pub use model_rank::*;
 pub use model_tier::*;
+pub use pressure::PressureDreamOutcome;
 pub use scheduler::*;
 pub use sentences::*;
 pub use stores::*;
@@ -291,6 +299,9 @@ pub struct MemoryDreamEngine {
     semantic_consolidator: Mutex<Arc<dyn DreamSemanticConsolidator>>,
     last_report: Mutex<Option<MemoryDreamReport>>,
     pending_l1_lock: tokio::sync::Mutex<()>,
+    /// Monotonic instant of the last admitted Pressure Dream in this process (wall-clock changes
+    /// cannot shorten the spacing while the process lives).
+    last_pressure_admit: Mutex<Option<std::time::Instant>>,
 }
 
 impl MemoryDreamEngine {
@@ -318,6 +329,7 @@ impl MemoryDreamEngine {
             semantic_consolidator: Mutex::new(Arc::new(NoopDreamSemanticConsolidator)),
             last_report: Mutex::new(None),
             pending_l1_lock: tokio::sync::Mutex::new(()),
+            last_pressure_admit: Mutex::new(None),
         }
     }
 
@@ -414,6 +426,21 @@ impl MemoryDreamEngine {
         self.running.load(Ordering::SeqCst)
     }
 
+    /// Monotonic time since the last Pressure Dream admitted in this process.
+    pub(super) fn since_last_pressure_admit(&self) -> Option<Duration> {
+        self.last_pressure_admit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .map(|at| at.elapsed())
+    }
+
+    fn mark_pressure_admitted(&self) {
+        *self
+            .last_pressure_admit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(std::time::Instant::now());
+    }
+
     /// Returns the most recently completed or skipped report, if any.
     pub fn last_report(&self) -> Option<MemoryDreamReport> {
         self.last_report
@@ -484,6 +511,10 @@ pub struct TransactionalDreamOptions {
     /// Optional per-run override of the persistent [`DreamModelPolicy`] (default `None` → uses
     /// `.dream/model_policy.json`, which defaults to `DreamModelPolicy::Auto`).
     pub model_policy: Option<DreamModelPolicy>,
+    /// Zero-LLM Pressure Dream: skips the idle cadence gate (the 1-hour pressure spacing applies
+    /// instead), episodic collection and the Tier 1 / Tier 2 semantic pass; runs only Tier 0 L1
+    /// dedup and pressure-mode demotion, and leaves the backlog cursor state untouched.
+    pub pressure_only: bool,
 }
 
 impl Default for TransactionalDreamOptions {
@@ -497,6 +528,7 @@ impl Default for TransactionalDreamOptions {
             auto_interval_secs: MEMORY_DREAM_INTERVAL_SECS,
             auto_min_sessions: MEMORY_DREAM_MIN_SESSIONS,
             model_policy: None,
+            pressure_only: false,
         }
     }
 }

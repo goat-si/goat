@@ -178,6 +178,10 @@ pub struct DreamCursor {
     /// consumed and removed from the unconsumed set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_attempted_sort_key: Option<String>,
+    /// RFC3339 stamp of the last admitted Pressure Dream (persisted before the run starts, so a
+    /// crash or restart cannot admit another one inside the spacing window).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_pressure_dream_at: Option<String>,
 }
 
 impl Default for DreamCursor {
@@ -194,6 +198,7 @@ impl Default for DreamCursor {
             next_eligible_at: None,
             last_attempted_after_id: None,
             last_attempted_sort_key: None,
+            last_pressure_dream_at: None,
         }
     }
 }
@@ -296,10 +301,15 @@ impl DreamCursor {
 }
 
 /// Symlink-safe atomic store for `<memory_root>/.dream/cursor.json`.
+///
+/// Every load-modify-save goes through [`DreamCursorStore::update`], which holds a process-wide
+/// lock, so turn settlement, Pressure Dream stamps and dream commits never overwrite each other.
 #[derive(Debug, Clone)]
 pub struct DreamCursorStore {
     memory_root: PathBuf,
 }
+
+static CURSOR_UPDATE_LOCK: Mutex<()> = Mutex::new(());
 
 impl DreamCursorStore {
     pub fn new(memory_root: PathBuf) -> Self {
@@ -339,10 +349,58 @@ impl DreamCursorStore {
 
     /// Increments the non-incognito completed session counter persisted in `.dream/cursor.json`.
     pub fn record_completed_session(&self) -> Result<u32, MemoryError> {
-        let mut cursor = self.load()?;
-        cursor.completed_sessions_since_dream =
-            cursor.completed_sessions_since_dream.saturating_add(1);
-        self.save(&cursor)?;
+        let cursor = self.update(|c| {
+            c.completed_sessions_since_dream = c.completed_sessions_since_dream.saturating_add(1);
+        })?;
         Ok(cursor.completed_sessions_since_dream)
     }
+
+    /// Loads the cursor, applies `f` and saves it under the process-wide cursor lock; returns the
+    /// saved cursor.
+    pub fn update(&self, f: impl FnOnce(&mut DreamCursor)) -> Result<DreamCursor, MemoryError> {
+        self.try_update(|c| {
+            f(c);
+            Ok(true)
+        })
+    }
+
+    /// Like [`Self::update`], but `f` decides whether to save (`Ok(false)` leaves the file alone).
+    pub fn try_update(
+        &self,
+        f: impl FnOnce(&mut DreamCursor) -> Result<bool, MemoryError>,
+    ) -> Result<DreamCursor, MemoryError> {
+        let _guard = CURSOR_UPDATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut cursor = self.load()?;
+        if f(&mut cursor)? {
+            self.save(&cursor)?;
+        }
+        Ok(cursor)
+    }
+}
+
+/// Commits a dream run's cursor into the latest cursor on disk. The run's own result wins for
+/// every field it owns, except that sessions settled while it ran (`fresh - sessions_at_load`) are
+/// added on top of the run's count (reset to 0 or preserved by `record_run_progress`), and a
+/// Pressure Dream stamp written meanwhile is kept.
+pub(super) fn commit_cursor_snapshot(
+    store: &DreamCursorStore,
+    run_cursor: &DreamCursor,
+    sessions_at_load: u32,
+) -> Result<DreamCursor, MemoryError> {
+    store.update(|fresh| {
+        let settled_during_run = fresh
+            .completed_sessions_since_dream
+            .saturating_sub(sessions_at_load);
+        let pressure_stamp = fresh
+            .last_pressure_dream_at
+            .clone()
+            .or_else(|| run_cursor.last_pressure_dream_at.clone());
+        let epoch = fresh.dream_epoch.max(run_cursor.dream_epoch);
+        *fresh = run_cursor.clone();
+        fresh.completed_sessions_since_dream = run_cursor
+            .completed_sessions_since_dream
+            .saturating_add(settled_during_run);
+        fresh.last_pressure_dream_at = pressure_stamp;
+        fresh.dream_epoch = epoch;
+    })
 }

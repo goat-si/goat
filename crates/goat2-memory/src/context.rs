@@ -385,27 +385,15 @@ fn load_v2_slot(
             );
         }
     };
-    let fm = parse_frontmatter(&raw);
-    if fm.is_unverified() {
-        return (
-            excluded_slot(slot_name, rel_path, chars_budget, "unverified"),
-            None,
-        );
-    }
-    let body = &raw[fm.body_start_offset..];
-    if body.trim().is_empty() {
-        return (
-            excluded_slot(slot_name, rel_path, chars_budget, "empty"),
-            None,
-        );
-    }
-    let filtered = filter_unverified_lines(body, filter);
-    if filtered.is_empty() {
-        return (
-            excluded_slot(slot_name, rel_path, chars_budget, "unverified"),
-            None,
-        );
-    }
+    let filtered = match filtered_slot_lines(&raw, filter) {
+        Ok(lines) => lines,
+        Err(reason) => {
+            return (
+                excluded_slot(slot_name, rel_path, chars_budget, reason),
+                None,
+            );
+        }
+    };
 
     let (slot_body, chars_used, truncated_chars) = truncate_slot_lines(filtered, chars_budget);
     let slot = MemoryEffectivePromptSlot {
@@ -418,6 +406,64 @@ fn load_v2_slot(
         reason: None,
     };
     (slot, Some(slot_body))
+}
+
+/// The lines of one slot file that reach the prompt (frontmatter, unverified files and unverified
+/// or metadata lines removed), or the reason the whole slot is excluded.
+fn filtered_slot_lines(raw: &str, filter: SlotFilter<'_>) -> Result<Vec<String>, &'static str> {
+    let fm = parse_frontmatter(raw);
+    if fm.is_unverified() {
+        return Err("unverified");
+    }
+    let body = &raw[fm.body_start_offset..];
+    if body.trim().is_empty() {
+        return Err("empty");
+    }
+    let filtered = filter_unverified_lines(body, filter);
+    if filtered.is_empty() {
+        return Err("unverified");
+    }
+    Ok(filtered)
+}
+
+/// Prompt-slot occupancy of one shared L1 file before truncation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct L1SlotOccupancy {
+    pub path: &'static str,
+    /// Characters the slot would inject before truncation (0 when the slot is excluded).
+    pub filtered_chars: usize,
+    pub chars_budget: usize,
+    /// Raw on-disk size of the file in bytes.
+    pub raw_bytes: usize,
+}
+
+/// Occupancy of the shared `USER.md` and `MEMORY.md` prompt slots, measured with the same filter
+/// the prompt builder uses and before truncation. Missing or unreadable files are left out.
+pub fn shared_l1_slot_occupancy(root: &Path) -> Vec<L1SlotOccupancy> {
+    let slots: [(&'static str, usize, bool); 2] = [
+        ("USER.md", MEMORY_USER_L1_MAX_CHARS, true),
+        ("MEMORY.md", MEMORY_RULES_L1_MAX_CHARS, false),
+    ];
+    let mut out = Vec::with_capacity(slots.len());
+    for (path, chars_budget, strip_role_prefixes) in slots {
+        let Ok(Some(raw)) = safe_read_to_string(root, Path::new(path)) else {
+            continue;
+        };
+        let filter = SlotFilter {
+            strip_role_prefixes,
+            superseded: None,
+        };
+        let filtered_chars = filtered_slot_lines(&raw, filter)
+            .map(|lines| lines.join("\n").chars().count())
+            .unwrap_or(0);
+        out.push(L1SlotOccupancy {
+            path,
+            filtered_chars,
+            chars_budget,
+            raw_bytes: raw.len(),
+        });
+    }
+    out
 }
 
 fn slot_truncation_suffix(truncated_chars: usize) -> String {

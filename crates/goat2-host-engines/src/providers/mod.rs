@@ -177,6 +177,16 @@ pub use usage::UsageProducer;
 
 use crate::skills::provider::merge_provider_skills;
 
+/// Known input price (USD per million tokens) and context window (tokens) of a model id, from the
+/// pinned offline pricing table and the documented context limits; `None` where unknown. Memory
+/// Dreaming ranks Tier 1 models with it.
+pub fn model_price_and_context(model: &str) -> (Option<f64>, Option<u64>) {
+    (
+        usage_ledger::pricing::lookup_pricing(model).map(|p| p.input_per_million),
+        goat2_engine_acp::context_limits::model_limits(model).max_tokens,
+    )
+}
+
 /// v1 `ProviderDriverKind` of registry agents: an instance names its agent with `acpAgentId`.
 #[doc(hidden)]
 pub const ACP_REGISTRY: &str = "acpRegistry";
@@ -836,3 +846,17 @@ mod model_elsewhere_tests;
 
 #[cfg(test)]
 mod deadline_tests;
+
+#[cfg(test)]
+mod price_context_tests {
+    use super::model_price_and_context;
+
+    #[test]
+    fn known_ids_carry_price_and_context_and_unknown_ids_carry_none() {
+        let (price, _) = model_price_and_context("claude-sonnet-4-5@20250929");
+        assert!(price.is_some_and(|usd| usd > 0.0), "dated alias is priced");
+        let (_, ctx) = model_price_and_context("claude-opus-5-5");
+        assert_eq!(ctx, Some(1_000_000));
+        assert_eq!(model_price_and_context("no-such-model-xyz"), (None, None));
+    }
+}
