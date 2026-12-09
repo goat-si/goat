@@ -73,32 +73,32 @@ Fix three user-visible defects in **Settings > Machines > + Add a machine** (and
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_add-machine-onboarding-redesign` | local Neon lane | Add Machine scroll, Pen 2 desktop pairing, Tailscale dedup & 1-click connect | base `fa78adffd97` (2026-12-09) |
+| `goat2_add-machine-onboarding-redesign` | local Neon lane | Add Machine scroll, Pen 2 desktop pairing, Tailscale dedup & 1-click connect | `92da3a806bd` on base `fa78adffd97` (2026-12-09) |
 
 ---
 
 ## Verification Proofs
 
-All commands run from the lane worktree against current changes:
+All commands run from the lane worktree against commit `92da3a806bd` (after C-Gate Round 1 fixes):
 
 - **Rust contracts & unit/integration tests** (via `cargo-slot.sh`, `.dSYM` count verified `0`):
-  - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` -> **6 passed, 0 failed**
-  - `cargo test -p goat2-contracts --test tailnet_contract` -> **4 passed, 0 failed**
+  - `cargo test -p goat2-contracts --test generated --test tailnet_contract` -> **11 passed, 0 failed** (6 generated + 5 tailnet/machine_invite contract)
   - `cargo test -p goat2-fleet naming` -> **9 passed, 0 failed**
-  - `cargo test -p goat2-host-peer` -> **58 passed, 0 failed**
+  - `cargo test -p goat2-host-peer` -> **58 passed, 0 failed** (including old-payload decode without `tailscaleIpv4`/`tailscaleDnsName`)
   - `cargo test -p goat2-host-mesh machine_invite` -> **4 passed, 0 failed**
-  - `cargo test -p goat2-host-mesh tailnet` -> **7 passed, 0 failed**
+  - `cargo test -p goat2-host-mesh tailnet` -> **7 passed, 0 failed** (including self-exclusion, 2-to-1 collision, tier disagreement, and distinct-MagicDNS non-match)
   - `cargo test -p goat2-host-service config_hosts` -> **5 passed, 0 failed**
   - `cargo test -p goat2-host-core ssh_connect` -> **9 passed, 0 failed**
   - `cargo test -p goat2-host --test code_join_magicdns_ws --test machine_invite_ws --test tailnet_peers_ws` -> **8 passed, 0 failed** (3 + 2 + 3)
-- **Web typecheck, ratchets, i18n, v1-lift**:
-  - `pnpm -r typecheck` -> **PASS** (exit 0 across all workspace packages)
+- **Web typecheck, ratchets, i18n, v1-lift, discipline**:
+  - `pnpm -r typecheck` / `pnpm --filter @goat2/web typecheck` -> **PASS** (exit 0)
   - `pnpm check:ratchets` -> **PASS** (`react-compiler-bailouts: 0/0`, `host-core-src-lines: 165306/165331`, `host-client-lines: 178/178`, `crate-layer-violations: 0/0`)
   - `pnpm check:i18n` -> **PASS** (9 languages, 8108 keys, 0 missing, 0 hardcoded, 0 problems)
   - `python3 scripts/v1-lift.py --check` -> **PASS** (0 problems)
+  - `node scripts/check-discipline.ts fa78adffd97 HEAD` -> **PASS** (0 findings)
 - **Web unit & browser E2E tests**:
-  - `pnpm --filter @goat2/web exec vitest run src/onboarding/machineSlug.test.ts src/onboarding/WelcomeMachines.test.tsx src/fleet/addSecondMac.test.tsx src/onboarding/codeJoin.test.tsx src/fleet/AddMachineDialog.test.tsx src/onboarding/FirstRunIdentity.test.tsx src/settings/MachinesSettingsPage.test.tsx` -> **7 files, 71 passed, 0 failed**
-  - `pnpm --filter @goat2/web exec playwright test e2e/add-machine.spec.ts` -> **2 passed, 0 failed** (Light & Dark at `1280x720`, `1280x800`, `1440x900` with 22 tailnet peers; zero clipping, full scrollability, tab switching, fleet dedup disclosure, Windows Pen 2 guided connect, SSH tab)
+  - `pnpm --filter @goat2/web exec vitest run src/onboarding/machineSlug.test.ts src/onboarding/WelcomeMachines.test.tsx src/fleet/addSecondMac.test.tsx src/onboarding/codeJoin.test.tsx src/fleet/AddMachineDialog.test.tsx src/onboarding/FirstRunIdentity.test.tsx src/settings/MachinesSettingsPage.test.tsx` -> **7 files, 74 passed, 0 failed**
+  - `pnpm --filter @goat2/web exec playwright test e2e/add-machine.spec.ts` -> **2 passed, 0 failed** (Light & Dark at `1280x720`, `1280x800`, `1440x900` with 22 tailnet peers)
   - Live interactive browser verification at `1280x720` in Light & Dark modes -> **5/5 checks passed, 0 console/page errors**
 - `NOT RUN:` Full `cargo test --workspace` and cross-platform CI (covered by GitHub Actions on PR head; targeted unit/WS tests above cover every modified crate).
 
@@ -111,9 +111,10 @@ All commands run from the lane worktree against current changes:
 
 ## C-Gate Review Log
 
-- Pending independent C-Gate review on committed branch diff.
+- **Round 1 (`xai/grok-4.7` xhigh, 2026-12-09, commit `5ae24d5d50c`)**: `REVISE` — 3 P1s (`CodeJoinGate` + loading-state `canUseCodeJoin` could issue `op: "join.code"` for account-bound/loading solo machines; client `linkedMember` could re-match host-cleared 2-to-1 collisions; Tier 2 `pen_name` arm ran even when member had its own distinct `tailscale_dns_name`) + 3 P2s (`closed_machine_join_invite` name grammar check, hide join form while identity loading, remove raw `rgb`/`rgba` backdrop fallbacks) + 2 P3s (explicit old-payload `PeerHostStatus` decode assertion, cleanroom test fixture). All fixed in `92da3a806bd`.
+- **Round 2 (`xai/grok-4.7` xhigh, `continueFrom`, 2026-12-09, commit `92da3a806bd`)**: **`PASS`** — all 3 Round 1 P1s and all P2/P3 items verified closed with zero new P0/P1 regressions.
 
 ## Open Gaps
 
-1. Pending independent C-Gate review and PR creation against `goat2`.
-2. Adding a second route to an already-joined machine remains out of scope (GOAT 2 models membership via Pen mesh + `addrs`).
+1. Adding a second route to an already-joined machine remains out of scope (GOAT 2 models membership via Pen mesh + `addrs`).
+2. `CodeJoins::start` in `crates/goat2-host-mesh/src/code_join.rs` still delegates the account-bound refusal to Pen daemon (`pen/internal/daemon/codejoin.go:469-475`); no UI path reaches it for account-bound or loading identities (non-blocking note from C-Gate Round 2).
