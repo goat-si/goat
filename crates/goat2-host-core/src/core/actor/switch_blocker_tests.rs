@@ -1059,14 +1059,10 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
         .unwrap()
         .unwrap()
         .unwrap();
-    host.command(ClientFrame::ResumeQueue {
-        machine: None,
-        req_id: "resume-after-cap".into(),
-        client_request_id: "resume-after-cap".into(),
-        thread_id: tid.clone(),
-    })
-    .await
-    .unwrap();
+    // Queue the next message while the capability stop still holds the queue: accepted on an idle
+    // thread it stays a queued follow-up and starts its own turn on the fresh session. Sent after
+    // the resume, it could land while the replayed turn runs and be steered into it; a steer
+    // racing that turn's end is held behind a resend request and never starts a fresh turn.
     host.command(ClientFrame::SendInput {
         machine: None,
         context_records: None,
@@ -1078,6 +1074,14 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
         attachments: None,
         workspace_strategy: None,
         model_override: None,
+    })
+    .await
+    .unwrap();
+    host.command(ClientFrame::ResumeQueue {
+        machine: None,
+        req_id: "resume-after-cap".into(),
+        client_request_id: "resume-after-cap".into(),
+        thread_id: tid.clone(),
     })
     .await
     .unwrap();

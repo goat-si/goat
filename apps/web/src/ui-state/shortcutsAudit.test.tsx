@@ -73,7 +73,7 @@ describe("shortcut overlay & Escape hygiene (#144 audit)", () => {
     expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, code: "KeyN" }), modalCtx, liveDailyShortcutLookup)).toBeNull();
   });
 
-  it("allows CUA Esc emergency stop when RightPanelSheet, Toast, hidden popup, or inline listbox is mounted, while open popover still blocks", () => {
+  it("CUA panic chords stop with a RightPanelSheet, Toast, hidden popup, inline listbox or open popover mounted, and bare Escape never stops", () => {
     const onStop = vi.fn();
     function Harness() {
       useEscEmergencyStop({ active: true, onEmergencyStop: onStop });
@@ -88,7 +88,7 @@ describe("shortcut overlay & Escape hygiene (#144 audit)", () => {
       container.remove();
     };
 
-    // Sheet popup, toast popup, hidden popup, and inline listbox must NOT block CUA Esc stop.
+    // Sheet popup, toast popup, hidden popup, and inline listbox never block the panic chords.
     const sheet = document.createElement("div");
     sheet.setAttribute("data-slot", "sheet-popup");
     const toast = document.createElement("div");
@@ -102,19 +102,38 @@ describe("shortcut overlay & Escape hygiene (#144 audit)", () => {
     inlineListbox.appendChild(option);
     document.body.append(sheet, toast, hiddenPopup, inlineListbox);
 
+    // #4688: bare Escape is never an emergency stop and stays unhandled for whatever owns it.
+    const bareEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     act(() => {
-      option.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      option.dispatchEvent(bareEscape);
+    });
+    expect(onStop).not.toHaveBeenCalled();
+    expect(bareEscape.defaultPrevented).toBe(false);
+
+    act(() => {
+      option.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
     });
     expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveBeenLastCalledWith("keyboard");
 
-    // Genuine visible popover popup still suppresses CUA Esc so Escape closes the popover first.
+    // A visible popover keeps bare Escape (it closes the popover), and the panic chords still stop.
     const openPopover = document.createElement("div");
     openPopover.setAttribute("data-slot", "popover-popup");
     document.body.appendChild(openPopover);
+    const popoverEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      window.dispatchEvent(popoverEscape);
     });
     expect(onStop).toHaveBeenCalledTimes(1);
+    expect(popoverEscape.defaultPrevented).toBe(false);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(2);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(3);
   });
 
   it("allows SplitThreadLayout Escape inside inline [data-state='open'] and [role='listbox'] while still guarding popovers and dialogs", () => {

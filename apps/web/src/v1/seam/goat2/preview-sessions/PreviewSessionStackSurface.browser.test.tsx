@@ -46,7 +46,7 @@ it("remeasures a Details portal mounted, resized and removed after the stack", a
   } finally { await act(async () => root.unmount()); portal.remove(); host.remove(); }
 });
 
-it("delivers desktop Escape to the production stop control across card states", async () => {
+it("delivers the desktop panic chords and the explicit Stop control, never bare Escape, to the production stop across card states", async () => {
   const { PreviewSessionCards } = await import("./PreviewSessionStack.tsx");
   const { useEscEmergencyStop } = await import("../cua/ComputerUseEscStopNotice.tsx");
   const { ThreadComputerUseStrip } = await import("../cua/ThreadComputerUseStrip.tsx");
@@ -56,15 +56,24 @@ it("delivers desktop Escape to the production stop control across card states", 
   let stops = 0;
   function View({ hidden, height, cards }: { hidden: boolean; height: number; cards: boolean }) {
     useEscEmergencyStop({ active: true, capture: true, onEmergencyStop: (source) => { if (source === "keyboard") stops++; } });
-    return <><ThreadComputerUseStrip emergencyStopped={false} cursorPhase="acting" cursorTargetId="native-app" onStopComputerUse={() => { stops++; }} onResumeComputerUse={() => {}} /><div data-agent-screen-stack-position hidden={hidden} style={{ height, overflow: "hidden" }}><PreviewSessionCards threadId="safety-thread" cards={cards ? [card] : []} desktopActive stopped={false} onStop={() => {}} onTakeOver={() => {}} onResume={() => {}} /></div></>;
+    return <><ThreadComputerUseStrip emergencyStopped={false} cursorPhase="acting" cursorTargetId="native-app" onStopComputerUse={() => { stops++; }} onResumeComputerUse={() => {}} /><div data-agent-screen-stack-position hidden={hidden} style={{ height, overflow: "hidden" }}><PreviewSessionCards threadId="safety-thread" cards={cards ? [card] : []} desktopActive stopped={false} onStop={() => { stops++; }} onTakeOver={() => {}} onResume={() => {}} /></div></>;
   }
   const render = async (hidden: boolean, height: number, cards = true) => { await act(async () => root.render(<View hidden={hidden} height={height} cards={cards} />)); };
   const click = async (label: string) => { await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()); };
-  const escape = async () => { const before = stops; await userEvent.keyboard("{Escape}"); await expect.poll(() => stops).toBe(before + 1); };
+  // #4688: bare Escape is never an emergency stop; Cmd/Ctrl+Shift+Escape and Cmd/Ctrl+. are.
+  const bareEscapeIgnored = async () => { const before = stops; await userEvent.keyboard("{Escape}"); await act(async () => {}); expect(stops).toBe(before); };
+  const chord = async (keys: string) => { const before = stops; await userEvent.keyboard(keys); await expect.poll(() => stops).toBe(before + 1); };
+  const escape = async () => {
+    await bareEscapeIgnored();
+    await chord("{Control>}{Shift>}{Escape}{/Shift}{/Control}");
+    await chord("{Control>}.{/Control}");
+  };
+  // The visible desktop card's Stop button is the explicit Stop control (the strip shows only a Stop hint).
+  const stopControl = async () => { const before = stops; await act(async () => host.querySelector<HTMLButtonElement>('article [aria-label="Stop"]')!.click()); expect(stops).toBe(before + 1); };
   try {
     usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {} });
-    await render(false, 500); await click("Pin"); expect(host.querySelector('[aria-label="Unpin"]')).not.toBeNull(); await escape();
-    await click("Expand"); expect(host.querySelector('[aria-label="Collapse"]')).not.toBeNull(); host.querySelector<HTMLButtonElement>('[aria-label="Collapse"]')!.focus(); await escape();
+    await render(false, 500); await click("Pin"); expect(host.querySelector('[aria-label="Unpin"]')).not.toBeNull(); await escape(); await stopControl();
+    await click("Expand"); expect(host.querySelector('[aria-label="Collapse"]')).not.toBeNull(); host.querySelector<HTMLButtonElement>('[aria-label="Collapse"]')!.focus(); await escape(); await stopControl();
     await click("Expand"); await render(true, 500); expect(host.querySelector<HTMLElement>("[data-agent-screen-stack-position]")!.hidden).toBe(true); document.body.focus(); await escape();
     await render(false, 0); expect(host.querySelector<HTMLElement>("[data-agent-screen-stack-position]")!.getBoundingClientRect().height).toBe(0); document.body.focus(); await escape();
     await render(false, 500); await click("Close"); expect(host.querySelector("article")).toBeNull(); document.body.focus(); await escape();
