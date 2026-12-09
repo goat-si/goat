@@ -29,8 +29,8 @@ pub(super) fn parse_file_items(content: &str) -> Vec<FileItem> {
         let line = lines[i];
         let trimmed = line.trim();
 
-        // Structured memory block: `<!-- mem:<id> ... -->` followed by bullet line(s).
-        if trimmed.starts_with("<!-- mem:")
+        // Structured memory block: `<!-- mem:<id> ... -->` or `<!-- dream:l1 ... -->` followed by bullet line(s).
+        if (trimmed.starts_with("<!-- mem:") || trimmed.starts_with("<!-- dream:l1"))
             && trimmed.ends_with("-->")
             && i + 1 < lines.len()
             && is_bullet_line(lines[i + 1])
@@ -41,6 +41,7 @@ pub(super) fn parse_file_items(content: &str) -> Vec<FileItem> {
                 let next_trimmed = lines[end].trim();
                 if next_trimmed.is_empty()
                     || next_trimmed.starts_with("<!-- mem:")
+                    || next_trimmed.starts_with("<!-- dream:l1")
                     || next_trimmed.starts_with('#')
                     || is_bullet_line(lines[end])
                 {
@@ -64,6 +65,7 @@ pub(super) fn parse_file_items(content: &str) -> Vec<FileItem> {
                 let next_trimmed = next.trim();
                 if next_trimmed.is_empty()
                     || next_trimmed.starts_with("<!-- mem:")
+                    || next_trimmed.starts_with("<!-- dream:l1")
                     || next_trimmed.starts_with('#')
                     || is_bullet_line(next)
                     || (!next.starts_with(' ') && !next.starts_with('\t'))
@@ -227,12 +229,27 @@ pub(super) fn strip_leading_date_tag(text: &str) -> &str {
     trimmed
 }
 
-/// Extracts dream ownership and provenance date exclusively from a `provenance:dream_verified@YYYY-MM-DD`
-/// (or `provenance:dream_verified_pinned@YYYY-MM-DD`) comment token, never from free-form fact text.
+/// Extracts dream ownership and provenance date exclusively from an explicit dream comment marker:
+/// - `provenance:dream_verified@YYYY-MM-DD` (or `provenance:dream_verified_pinned@YYYY-MM-DD`)
+/// - `<!-- dream:l1 observed:YYYY-MM-DD -->`
+///
+/// Plain hand-written bullets — even when dated like `- [2026-12-01] ...` — NEVER return
+/// `owned_by_dream = true`.
 pub(super) fn extract_dream_provenance(comment: Option<&str>) -> (bool, Option<NaiveDate>) {
     let Some(c) = comment else {
         return (false, None);
     };
+    let trimmed = c.trim();
+    if trimmed.starts_with("<!-- dream:l1") && trimmed.ends_with("-->") {
+        let mut date = None;
+        for token in trimmed.split_whitespace() {
+            let clean = token.trim_end_matches("-->");
+            if let Some(d) = clean.strip_prefix("observed:") {
+                date = parse_iso_date(d);
+            }
+        }
+        return (true, date);
+    }
     for token in c.split_whitespace() {
         let clean = token.trim_end_matches("-->");
         let Some(rest) = clean.strip_prefix("provenance:") else {
@@ -246,6 +263,16 @@ pub(super) fn extract_dream_provenance(comment: Option<&str>) -> (bool, Option<N
         }
     }
     (false, None)
+}
+
+/// Extracts a leading `[YYYY-MM-DD]` observation date from a bullet line if present (used only for
+/// duplicate winner tie-breaking, never to establish dream ownership).
+pub(super) fn extract_leading_date_tag(text: &str) -> Option<NaiveDate> {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('[') && trimmed.len() >= 12 && trimmed.as_bytes()[11] == b']' {
+        return parse_iso_date(&trimmed[1..11]);
+    }
+    None
 }
 
 pub(super) fn parse_iso_date(s: &str) -> Option<NaiveDate> {

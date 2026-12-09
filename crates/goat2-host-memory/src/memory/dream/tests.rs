@@ -151,6 +151,14 @@ async fn l1_demotion_sends_portal_mentions_without_url_to_concepts() {
 #[tokio::test]
 async fn oversized_l1_demotes_oldest_facts_without_losing_pins() {
     let (_dir, svc, root) = open_test_service(true);
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        false,
+        false,
+    );
     let mut original = String::from(
         "## Current\n<!-- mem:pin provenance:dream_verified_pinned@2026-06-01 -->\n- [pinned] Always keep this preference.\n",
     );
@@ -1186,6 +1194,14 @@ async fn respects_forget_tombstones_gracefully() {
 #[tokio::test]
 async fn maintenance_prunes_duplicates_and_decays_stale_unpinned_entries() {
     let (_dir, svc, mem_root) = open_test_service(true);
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        false,
+        false,
+    );
 
     let seed = "\
 # Memory
@@ -1378,6 +1394,14 @@ async fn scheduler_single_flight_disabled_skip_and_clean_shutdown() {
 #[tokio::test]
 async fn decay_never_removes_user_authored_bullets_with_old_dates() {
     let (_dir, svc, mem_root) = open_test_service(true);
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        false,
+        false,
+    );
 
     let seed = "\
 # Memory
@@ -2906,5 +2930,603 @@ async fn pending_l1_approval_accumulates_across_runs_and_refuses_stale_base() {
     assert!(
         svc.dream_engine().pending_l1_approval().unwrap().is_none(),
         "explicitly dismissed proposal entries must not reappear on subsequent runs"
+    );
+}
+
+#[tokio::test]
+async fn red_first_user_md_four_way_dated_duplicates_are_collapsed_and_new_date_deduped() {
+    let (_dir, svc, root) = open_test_service(true);
+    fs::write(
+        root.join("USER.md"),
+        "# User Profile\n\
+         - [2026-12-06] 나는 한국어를 선호한다.\n\
+         - [2026-12-07] 나는 한국어를 선호한다.\n\
+         - [2026-12-08] 나는 한국어 선호한다.\n\
+         - [2026-12-09] 나는 한국어를 선호한다.\n\
+         - [2026-12-09] 내 타임존은 Asia/Seoul이다.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
+    fs::write(
+        root.join("episodic/2026-12-09/dev.md"),
+        "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+         ## 10:00 UTC · thread:t-dup\n\
+         <!-- e:01JDXDUP000000000000000001 src:user observed:2026-12-09 scope:shared -->\n\
+         - 나는 한국어를 선호한다.\n",
+    )
+    .unwrap();
+
+    svc.run_transactional_dream_now(TransactionalDreamOptions {
+        force: true,
+        require_l1_approval: false,
+        episodic_retention: MemoryEpisodicRetention::Never,
+        ..TransactionalDreamOptions::default()
+    })
+    .await
+    .unwrap();
+
+    let user_md = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    let pref_count = user_md
+        .lines()
+        .filter(|l| l.contains("한국어") && l.contains("선호"))
+        .count();
+    assert_eq!(
+        pref_count, 1,
+        "USER.md must collapse 4-way dated/particle duplicates into 1 bullet:\n{user_md}"
+    );
+    assert!(user_md.contains("Asia/Seoul"));
+}
+
+#[tokio::test]
+async fn red_first_one_off_colloquial_imperatives_are_blocked_from_l1_promotion() {
+    let (_dir, svc, root) = open_test_service(true);
+    let mut digest = crate::memory::extract::TurnDigest {
+        source_kind: TurnOriginKind::HumanDirect,
+        thread_id: "t-imp".to_owned(),
+        run_id: "r-imp".to_owned(),
+        project_key: Some("goat2".to_owned()),
+        bot_id: None,
+        exclude_shared_memory: false,
+        is_incognito: false,
+        access_ceiling: goat2_contracts::MemoryAccessCeiling::ReadWrite,
+        user_messages: vec![
+            "계속 루프 돌려".to_owned(),
+            "한번 푸시해봐".to_owned(),
+            "내 브랜치 지금 푸시해줘".to_owned(),
+            "이거 먼저 테스트 돌려봐".to_owned(),
+            "keep looping until tests pass".to_owned(),
+        ],
+        final_assistant_answer: None,
+        explicit_decisions: Vec::new(),
+        touched_paths: Vec::new(),
+        observed_at: test_now(),
+    };
+    let extracted =
+        crate::memory::extract::extract_digest_now(&root, "dev", true, &digest).unwrap();
+    assert!(
+        !extracted.appended,
+        "one-off colloquial imperatives must not extract into episodic memory: {:?}",
+        extracted.entries
+    );
+
+    // Even if an episodic shard already contains one-off imperatives, dreaming must never promote them to USER.md or MEMORY.md.
+    fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
+    fs::write(
+        root.join("episodic/2026-12-09/dev.md"),
+        "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+         ## 11:00 UTC · thread:t-imp\n\
+         <!-- e:01JDXIMP000000000000000001 src:user observed:2026-12-09 scope:shared -->\n\
+         - 내 브랜치 지금 푸시해줘\n\
+         - 계속 루프 돌려봐\n\
+         - 한번 푸시해봐\n",
+    )
+    .unwrap();
+    digest.user_messages.clear();
+    svc.run_transactional_dream_now(TransactionalDreamOptions {
+        force: true,
+        require_l1_approval: false,
+        episodic_retention: MemoryEpisodicRetention::Never,
+        ..TransactionalDreamOptions::default()
+    })
+    .await
+    .unwrap();
+
+    let user_md = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .map(|d| d.content)
+        .unwrap_or_default();
+    let mem_md = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .map(|d| d.content)
+        .unwrap_or_default();
+    assert!(
+        !user_md.contains("푸시해"),
+        "USER.md leaked imperative: {user_md}"
+    );
+    assert!(
+        !mem_md.contains("루프 돌려"),
+        "MEMORY.md leaked imperative: {mem_md}"
+    );
+}
+
+#[tokio::test]
+async fn red_first_memory_md_over_2500_chars_demotes_dream_bullets_preserving_history_and_handwritten()
+ {
+    let (_dir, svc, root) = open_test_service(true);
+    let mut original = String::from(
+        "# Global Operating Rules\n\
+         - [2026-12-01] Hand-written dated manual note must stay untouched.\n\
+         <!-- pinned -->\n\
+         <!-- mem:pin1 provenance:dream_verified_pinned@2026-06-01 -->\n\
+         - [pinned] Always preserve pinned operating rule.\n",
+    );
+    // ~3,400 chars: exceeds MEMORY_RULES_L1_MAX_CHARS (2,500) but is far below old 12,000!
+    for i in 0..24 {
+        original.push_str(&format!(
+            "<!-- mem:rule{i:02} provenance:dream_verified@2026-06-{:02} -->\n\
+             - Operating rule {i:02}: always enforce strict deterministic verification before shipping release artifacts.\n",
+            1 + (i % 20)
+        ));
+    }
+    original.push_str("\n## History\n- [2026-01-01] Legacy immutable history line.\n");
+    assert!(original.chars().count() > MEMORY_RULES_L1_MAX_CHARS);
+    assert!(original.chars().count() < 12_000);
+    fs::write(root.join("MEMORY.md"), &original).unwrap();
+
+    // First verify with require_l1_approval = true: MEMORY.md must NOT be mutated directly!
+    let pending_res = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    let mem_before_approve = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(
+        mem_before_approve, original,
+        "require_l1_approval=true must not mutate MEMORY.md directly"
+    );
+    assert!(
+        pending_res.pending_l1_approval.is_some(),
+        "oversized MEMORY.md must stage a pending L1 approval proposal"
+    );
+
+    // Approving the staged proposal applies the demotion cleanly!
+    let approved = svc.approve_pending_l1_approval(None).await.unwrap();
+    assert!(approved.applied);
+
+    let mem_after = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert!(
+        mem_after.chars().count() <= MEMORY_RULES_L1_MAX_CHARS,
+        "MEMORY.md after demotion must fit prompt budget ({} > {}):\n{mem_after}",
+        mem_after.chars().count(),
+        MEMORY_RULES_L1_MAX_CHARS
+    );
+    assert!(mem_after.contains("Hand-written dated manual note must stay untouched."));
+    assert!(mem_after.contains("Always preserve pinned operating rule."));
+    assert!(mem_after.contains("Legacy immutable history line."));
+
+    // Verify the demoted dream-owned bullet was archived into L2 `## History` under `concepts/`.
+    let concept_files = svc
+        .list_files(Some("concepts/".into()), false)
+        .await
+        .unwrap();
+    let mut found_archived = false;
+    for entry in concept_files {
+        let content = svc.read_file(entry.path, false).await.unwrap().content;
+        if content.contains("## History") && content.contains("Operating rule 00") {
+            found_archived = true;
+            break;
+        }
+    }
+    assert!(
+        found_archived,
+        "demoted dream-owned bullet must be archived in L2 ## History"
+    );
+}
+
+#[test]
+fn ordered_equivalence_never_merges_swapped_roles_negation_numbers_or_repeated_words() {
+    // Equivalent: date tag difference + Korean particle difference in exact same word order.
+    assert!(are_ordered_equivalent_claims(
+        "[2026-12-06] 나는 한국어를 선호한다.",
+        "[2026-12-09] 나는 한국어 선호한다"
+    ));
+    // Swapped roles MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Service A depends on Service B.",
+        "Service B depends on Service A."
+    ));
+    assert!(!are_ordered_equivalent_claims(
+        "갑이 을을 호출한다.",
+        "을이 갑을 호출한다."
+    ));
+    // Polarity / negation MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Always use pnpm for workspace installs.",
+        "Never use pnpm for workspace installs."
+    ));
+    // Differing numbers MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Staging service listens on port 8080.",
+        "Staging service listens on port 8081."
+    ));
+    // Repeated words MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Check build pipeline step.",
+        "Check build build pipeline step."
+    ));
+    // Differing paths MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Config lives in config/prod.toml.",
+        "Config lives in config/dev.toml."
+    ));
+}
+
+#[tokio::test]
+async fn legacy_cycle_respects_require_l1_approval_and_dry_run_never_mutates() {
+    let (_dir, svc, root) = open_test_service(true);
+    // Default `dream_require_l1_approval == true`.
+    assert!(svc.dream_require_l1_approval());
+    let mut oversized = String::from("# Global Operating Rules\n");
+    for i in 0..24 {
+        oversized.push_str(&format!(
+            "<!-- mem:r{i:02} provenance:dream_verified@2026-06-{:02} -->\n\
+             - Consistent verification rule {i:02}: check formatting and tests carefully before merging.\n",
+            1 + (i % 20)
+        ));
+    }
+    fs::write(root.join("MEMORY.md"), &oversized).unwrap();
+
+    // Legacy `run_cycle` must NOT mutate MEMORY.md directly while `require_l1_approval` is true.
+    let engine = MemoryDreamEngine::new(root.clone(), DreamConfig::default());
+    let _ = engine.run_cycle(&svc, &[], test_now()).await.unwrap();
+    let after_cycle = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(after_cycle, oversized);
+
+    // Dry-run transactional dream must also leave MEMORY.md and L2 untouched.
+    let dry = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: true,
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(dry.note.as_deref(), Some("dry_run"));
+    let after_dry = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(after_dry, oversized);
+}
+
+struct StaticPool {
+    candidates: Vec<DreamProviderCandidate>,
+    hint: Option<DreamActiveProviderHint>,
+}
+
+impl DreamProviderPool for StaticPool {
+    fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+        self.candidates.clone()
+    }
+    fn active_provider_hint(&self) -> Option<DreamActiveProviderHint> {
+        self.hint.clone()
+    }
+}
+
+struct FailingSemanticConsolidator;
+
+#[async_trait::async_trait]
+impl DreamSemanticConsolidator for FailingSemanticConsolidator {
+    async fn propose(
+        &self,
+        _req: DreamSemanticRequest,
+    ) -> Result<DreamSemanticProposal, DreamSemanticError> {
+        Err(DreamSemanticError::ModelFailure {
+            reason: "quota_exceeded_429".to_owned(),
+        })
+    }
+}
+
+struct UnsafeProposalConsolidator;
+
+#[async_trait::async_trait]
+impl DreamSemanticConsolidator for UnsafeProposalConsolidator {
+    async fn propose(
+        &self,
+        _req: DreamSemanticRequest,
+    ) -> Result<DreamSemanticProposal, DreamSemanticError> {
+        Ok(DreamSemanticProposal {
+            files: vec![
+                // Disallowed path escape attempt
+                DreamSemanticFileProposal {
+                    path: "../outside.md".to_owned(),
+                    proposed_content: "escape".to_owned(),
+                },
+                // Attempt to delete USER.md content
+                DreamSemanticFileProposal {
+                    path: "USER.md".to_owned(),
+                    proposed_content: "# User Profile\n".to_owned(),
+                },
+            ],
+        })
+    }
+}
+
+#[tokio::test]
+async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposal_rejection() {
+    let (_dir, svc, root) = open_test_service(true);
+    fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
+    fs::write(
+        root.join("episodic/2026-12-09/dev.md"),
+        "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+         ## 10:00 UTC · thread:t-tier\n\
+         <!-- e:01JDXT00000000000000000001 src:user observed:2026-12-09 scope:shared -->\n\
+         - I prefer concise bullet summaries.\n",
+    )
+    .unwrap();
+
+    // 1. Zero providers / offline -> Auto completes cleanly at Tier 0 without error.
+    let res0 = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res0.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(res0.executed_tier, DreamExecutionTier::Tier0Deterministic);
+    assert_eq!(
+        res0.fallback_reason.as_deref(),
+        Some("no_authenticated_ready_provider")
+    );
+    let user_md = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert!(user_md.contains("I prefer concise bullet summaries."));
+
+    // 2. Authenticated & isolated provider WITHOUT explicit egress consent -> fail-closed Tier 0!
+    let pool = Arc::new(StaticPool {
+        candidates: vec![DreamProviderCandidate {
+            provider_instance_id: "primary-inst".to_owned(),
+            driver_kind: "generic".to_owned(),
+            authenticated: true,
+            ready: true,
+            supports_tool_disabled_isolation: true,
+            models: vec![
+                DreamModelDescriptor {
+                    id: "large-pro".to_owned(),
+                    is_lightweight: false,
+                    cost_rank: Some(10),
+                },
+                DreamModelDescriptor {
+                    id: "fast-mini".to_owned(),
+                    is_lightweight: true,
+                    cost_rank: Some(1),
+                },
+            ],
+        }],
+        hint: Some(DreamActiveProviderHint {
+            provider_instance_id: "primary-inst".to_owned(),
+            model_id: Some("large-pro".to_owned()),
+        }),
+    });
+    svc.dream_engine().set_provider_pool(pool.clone());
+
+    let consent_store = svc.dream_engine().model_consent_store();
+    let resolved_unconsented = resolve_dream_model(
+        &DreamModelPolicy::Auto,
+        &consent_store.load().unwrap(),
+        &pool.list_candidates(),
+        pool.active_provider_hint().as_ref(),
+    );
+    assert_eq!(
+        resolved_unconsented.tier,
+        DreamExecutionTier::Tier0Deterministic
+    );
+    assert_eq!(
+        resolved_unconsented.fallback_reason.as_deref(),
+        Some("no_authorized_memory_egress_provider")
+    );
+
+    // 3. Explicit consent granted -> Auto selects lightweight model (`fast-mini`) on active provider.
+    let granted = consent_store.grant_provider_egress("primary-inst").unwrap();
+    let resolved_consented = resolve_dream_model(
+        &DreamModelPolicy::Auto,
+        &granted,
+        &pool.list_candidates(),
+        pool.active_provider_hint().as_ref(),
+    );
+    assert_eq!(
+        resolved_consented.tier,
+        DreamExecutionTier::Tier1AutoProvider {
+            provider_instance_id: "primary-inst".to_owned(),
+            driver_kind: "generic".to_owned(),
+            model_id: "fast-mini".to_owned(),
+            selection_reason: "active_provider_lightweight".to_owned(),
+        }
+    );
+
+    // 4. Model failure falls back uninterrupted to Tier 0 while preserving Tier 0 output.
+    svc.dream_engine()
+        .set_semantic_consolidator(Arc::new(FailingSemanticConsolidator));
+    fs::write(
+        root.join("episodic/2026-12-09/dev2.md"),
+        "# Episodic Log — 2026-12-09 (device: dev2)\n\n\
+         ## 11:00 UTC · thread:t-tier2\n\
+         <!-- e:01JDXT00000000000000000002 src:user observed:2026-12-09 scope:shared -->\n\
+         - I prefer dark theme in editors.\n",
+    )
+    .unwrap();
+    let res_fail = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res_fail.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(
+        res_fail.executed_tier,
+        DreamExecutionTier::Tier0Deterministic
+    );
+    assert_eq!(
+        res_fail.fallback_reason.as_deref(),
+        Some("model_failure:quota_exceeded_429")
+    );
+    let user_md2 = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert!(user_md2.contains("I prefer dark theme in editors."));
+
+    // 5. Unsafe proposal is explicitly recorded as `rejected_unsafe_semantic_proposal` & blocked!
+    svc.dream_engine()
+        .set_semantic_consolidator(Arc::new(UnsafeProposalConsolidator));
+    fs::write(
+        root.join("episodic/2026-12-09/dev3.md"),
+        "# Episodic Log — 2026-12-09 (device: dev3)\n\n\
+         ## 12:00 UTC · thread:t-tier3\n\
+         <!-- e:01JDXT00000000000000000003 src:user observed:2026-12-09 scope:shared -->\n\
+         - I prefer UTC timestamps in logs.\n",
+    )
+    .unwrap();
+    let res_unsafe = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        res_unsafe
+            .report
+            .conflicts
+            .iter()
+            .any(|c| c.resolution == "rejected_unsafe_semantic_proposal"),
+        "unsafe semantic proposals must be recorded as explicit conflicts: {:?}",
+        res_unsafe.report.conflicts
+    );
+    let user_md3 = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert!(user_md3.contains("I prefer concise bullet summaries."));
+    assert!(user_md3.contains("I prefer UTC timestamps in logs."));
+
+    // 6. Revoking egress consent immediately drops back to fail-closed Tier 0.
+    let revoked = consent_store
+        .revoke_provider_egress("primary-inst")
+        .unwrap();
+    let resolved_revoked = resolve_dream_model(
+        &DreamModelPolicy::Auto,
+        &revoked,
+        &pool.list_candidates(),
+        pool.active_provider_hint().as_ref(),
+    );
+    assert_eq!(
+        resolved_revoked.tier,
+        DreamExecutionTier::Tier0Deterministic
+    );
+}
+
+#[test]
+fn bounded_backlog_progress_exponential_backoff_and_fair_traversal_past_500_failures() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("memory");
+    fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
+
+    // Seed 520 entries: first 510 fail/remain unconsumed, last 10 are healthy.
+    let mut shard = String::from("# Episodic Log — 2026-12-09 (device: dev)\n\n");
+    for i in 0..520 {
+        shard.push_str(&format!(
+            "## 10:00 UTC · thread:t{i:04}\n\
+             <!-- e:01JFAIR{i:019} src:user observed:2026-12-09 scope:shared -->\n\
+             - Durable preference item {i:04}.\n\n"
+        ));
+    }
+    fs::write(root.join("episodic/2026-12-09/dev.md"), shard).unwrap();
+
+    // Fair round-robin collector advances strictly past 510 unconsumed failing entries to reach 510..520!
+    let consumed = BTreeSet::new();
+    let (batch1, b1_bounded) =
+        collect_unconsumed_episodic_after(&root, &consumed, 200, None).unwrap();
+    assert!(b1_bounded);
+    assert_eq!(batch1.len(), 200);
+    let wm1 = batch1.last().map(|e| e.entry_id.clone());
+
+    let (batch2, _) =
+        collect_unconsumed_episodic_after(&root, &consumed, 200, wm1.as_deref()).unwrap();
+    let wm2 = batch2.last().map(|e| e.entry_id.clone());
+
+    let (batch3, _) =
+        collect_unconsumed_episodic_after(&root, &consumed, 200, wm2.as_deref()).unwrap();
+    assert!(
+        batch3
+            .iter()
+            .any(|e| e.entry_id == format!("01JFAIR{:019}", 515)),
+        "fair traversal must reach entry 515 without starvation past 510 unconsumed entries"
+    );
+
+    // Cursor progress & exponential backoff halt after 3 consecutive stalled runs.
+    let mut cursor = DreamCursor::default();
+    let t0 = test_now();
+    // Forward progress (`unique_consumed_count > 0`) schedules short 5m drain cooldown.
+    cursor.record_run_progress(t0, 50, true, wm1.clone());
+    assert!(cursor.backlog_remaining);
+    assert_eq!(cursor.consecutive_stalled_runs, 0);
+    assert!(!cursor.should_auto_dream(t0 + chrono::Duration::minutes(2), true, 86_400, 5));
+    assert!(cursor.should_auto_dream(t0 + chrono::Duration::minutes(6), true, 86_400, 5));
+
+    // Three stalled runs (0 unique consumed) apply exponential backoff and halt auto backlog drain.
+    cursor.record_run_progress(t0, 0, true, wm1.clone());
+    assert_eq!(cursor.consecutive_stalled_runs, 1);
+    assert!(!cursor.should_auto_dream(t0 + chrono::Duration::minutes(30), true, 86_400, 5));
+    assert!(cursor.should_auto_dream(t0 + chrono::Duration::hours(2), true, 86_400, 5));
+
+    cursor.record_run_progress(t0, 0, true, wm2.clone());
+    assert_eq!(cursor.consecutive_stalled_runs, 2);
+    assert!(!cursor.should_auto_dream(t0 + chrono::Duration::hours(1), true, 86_400, 5));
+    assert!(cursor.should_auto_dream(t0 + chrono::Duration::hours(3), true, 86_400, 5));
+
+    cursor.record_run_progress(t0, 0, true, wm2);
+    assert_eq!(cursor.consecutive_stalled_runs, 3);
+    assert!(
+        !cursor.backlog_remaining,
+        "3 consecutive stalled runs must halt automatic backlog drain to prevent tight loops"
     );
 }

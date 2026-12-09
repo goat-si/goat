@@ -110,10 +110,15 @@ pub fn prune_expired_episodic(
     Ok(pruned)
 }
 
-pub(super) fn collect_unconsumed_episodic(
+/// Fair round-robin episodic collector: sorts unconsumed entries (`src:user` first, then
+/// chronological `(observed_date, entry_id)`), and when `start_after_id` is set, rotates so
+/// entries strictly after that watermark are visited first (wrapping around to the head if
+/// needed). This guarantees zero starvation even when hundreds of older entries fail repeatedly.
+pub(super) fn collect_unconsumed_episodic_after(
     memory_root: &Path,
     consumed_ids: &BTreeSet<String>,
     max_entries: usize,
+    start_after_id: Option<&str>,
 ) -> Result<(Vec<CollectedEpisodicEntry>, bool), MemoryError> {
     let episodic_dir = resolve_no_symlinks(memory_root, Path::new("episodic"))?;
     if !episodic_dir.exists() {
@@ -169,6 +174,14 @@ pub(super) fn collect_unconsumed_episodic(
             .then_with(|| a.observed_date.cmp(&b.observed_date))
             .then_with(|| a.entry_id.cmp(&b.entry_id))
     });
+
+    if let Some(after_id) = start_after_id
+        && !after_id.is_empty()
+        && let Some(pos) = all.iter().position(|e| e.entry_id == after_id)
+        && pos + 1 < all.len()
+    {
+        all.rotate_left(pos + 1);
+    }
 
     let bounded = all.len() > max_entries;
     if bounded {

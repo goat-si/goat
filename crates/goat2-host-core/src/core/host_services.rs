@@ -480,7 +480,23 @@ impl Host {
     }
 
     pub(super) fn start_memory_v2_subsystems(&self) {
+        struct HostDreamProviderPool(Arc<crate::providers::Providers>);
+        impl crate::memory::dream::DreamProviderPool for HostDreamProviderPool {
+            fn list_candidates(&self) -> Vec<crate::memory::dream::DreamProviderCandidate> {
+                self.0
+                    .current()
+                    .map(|entries| {
+                        crate::memory::dream::dream_candidates_from_provider_entries(&entries)
+                    })
+                    .unwrap_or_default()
+            }
+        }
         let memory = self.inner.secrets.memory().clone();
+        memory
+            .dream_engine()
+            .set_provider_pool(Arc::new(HostDreamProviderPool(Arc::clone(
+                &self.inner.providers,
+            ))));
         let control_plane = self.control_plane();
         let pen_links = self.inner.mesh.pen_links_slot().clone();
 

@@ -130,6 +130,16 @@ pub(super) fn ensure_dir_no_symlinks(root: &Path, rel_dir: &Path) -> Result<Path
 // Memory v2 Home-Leader Transactional Dreaming
 // ---------------------------------------------------------------------------
 
+/// Maximum consecutive stalled backlog runs before automatic backlog drain pauses until the
+/// normal 24h + min_sessions cadence.
+pub const DREAM_MAX_CONSECUTIVE_STALLED_RUNS: u32 = 3;
+/// Short cooldown (5 minutes) between automatic backlog-drain batches when forward progress is made.
+pub const DREAM_BACKLOG_DRAIN_COOLDOWN_SECS: i64 = 5 * 60;
+/// Base exponential backoff (1 hour) when a bounded/deferred run consumes zero new entries.
+pub const DREAM_STALL_BACKOFF_BASE_SECS: i64 = 3_600;
+/// Maximum exponential backoff cap (24 hours) for stalled runs.
+pub const DREAM_STALL_BACKOFF_MAX_SECS: i64 = 24 * 3_600;
+
 /// Sidecar cursor persisted at `<memory_root>/.dream/cursor.json`.
 /// Tracks consumed episodic entry IDs without ever mutating append-only episodic shards.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +154,20 @@ pub struct DreamCursor {
     pub completed_sessions_since_dream: u32,
     #[serde(default)]
     pub consumed_entry_ids: BTreeSet<String>,
+    /// True when the last run left unconsumed episodic entries (bounded batch or deferred failures)
+    /// and automatic backlog drain is still active.
+    #[serde(default)]
+    pub backlog_remaining: bool,
+    /// Consecutive runs that consumed zero new unique entry IDs while backlog remained.
+    #[serde(default)]
+    pub consecutive_stalled_runs: u32,
+    /// Earliest RFC3339 timestamp when the next automatic backlog-drain or retry run may execute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_eligible_at: Option<String>,
+    /// Rolling fair-traversal watermark: next episodic scan starts strictly after this entry ID
+    /// (wrapping around at the tail) so perpetually failing entries never starve newer entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempted_after_id: Option<String>,
 }
 
 impl Default for DreamCursor {
@@ -154,13 +178,20 @@ impl Default for DreamCursor {
             last_dream_at: None,
             completed_sessions_since_dream: 0,
             consumed_entry_ids: BTreeSet::new(),
+            backlog_remaining: false,
+            consecutive_stalled_runs: 0,
+            next_eligible_at: None,
+            last_attempted_after_id: None,
         }
     }
 }
 
 impl DreamCursor {
-    /// Returns `true` when the automatic dreaming gate (`enabled && >= interval && >= min_sessions`)
-    /// is satisfied.
+    /// Returns `true` when the automatic dreaming gate is satisfied:
+    /// - Either active backlog drain (`backlog_remaining && consecutive_stalled_runs < 3`) has
+    ///   passed its durable `next_eligible_at` cooldown/backoff, OR
+    /// - The normal cadence (`enabled && >= interval && >= min_sessions`) is satisfied and not in
+    ///   backoff.
     pub fn should_auto_dream(
         &self,
         now: DateTime<Utc>,
@@ -168,7 +199,21 @@ impl DreamCursor {
         interval_secs: u64,
         min_sessions: u32,
     ) -> bool {
-        if !dream_enabled || self.completed_sessions_since_dream < min_sessions {
+        if !dream_enabled {
+            return false;
+        }
+        if let Some(ref eligible_str) = self.next_eligible_at
+            && let Ok(eligible_dt) = DateTime::parse_from_rfc3339(eligible_str)
+            && now < eligible_dt.with_timezone(&Utc)
+        {
+            return false;
+        }
+        if self.backlog_remaining
+            && self.consecutive_stalled_runs < DREAM_MAX_CONSECUTIVE_STALLED_RUNS
+        {
+            return true;
+        }
+        if self.completed_sessions_since_dream < min_sessions {
             return false;
         }
         let Some(ref last_str) = self.last_dream_at else {
@@ -179,6 +224,50 @@ impl DreamCursor {
         };
         let elapsed = now.signed_duration_since(last_dt.with_timezone(&Utc));
         elapsed.num_seconds() >= interval_secs as i64
+    }
+
+    /// Updates durable backlog-drain, progress, exponential backoff, and fair-traversal cursor
+    /// state after a transactional dream run completes.
+    ///
+    /// Progress is defined strictly as `unique_consumed_count > 0` (never transient file edits).
+    pub fn record_run_progress(
+        &mut self,
+        now: DateTime<Utc>,
+        unique_consumed_count: usize,
+        has_more_unconsumed: bool,
+        last_scanned_entry_id: Option<String>,
+    ) {
+        let made_progress = unique_consumed_count > 0;
+        if !has_more_unconsumed {
+            self.backlog_remaining = false;
+            self.consecutive_stalled_runs = 0;
+            self.next_eligible_at = None;
+            self.last_attempted_after_id = None;
+            self.completed_sessions_since_dream = 0;
+            return;
+        }
+        // Advance rolling watermark so next run starts after the batch we just attempted.
+        self.last_attempted_after_id = last_scanned_entry_id;
+        if made_progress {
+            self.backlog_remaining = true;
+            self.consecutive_stalled_runs = 0;
+            let next_dt = now + chrono::Duration::seconds(DREAM_BACKLOG_DRAIN_COOLDOWN_SECS);
+            self.next_eligible_at = Some(format_rfc3339(next_dt));
+            self.completed_sessions_since_dream = 0;
+        } else {
+            self.consecutive_stalled_runs = self.consecutive_stalled_runs.saturating_add(1);
+            let shift = self.consecutive_stalled_runs.saturating_sub(1).min(5);
+            let backoff_secs = (DREAM_STALL_BACKOFF_BASE_SECS.saturating_mul(1i64 << shift))
+                .min(DREAM_STALL_BACKOFF_MAX_SECS);
+            let next_dt = now + chrono::Duration::seconds(backoff_secs);
+            self.next_eligible_at = Some(format_rfc3339(next_dt));
+            if self.consecutive_stalled_runs >= DREAM_MAX_CONSECUTIVE_STALLED_RUNS {
+                // Halt automatic tight retry loops; resume on normal cadence after backoff.
+                self.backlog_remaining = false;
+            } else {
+                self.backlog_remaining = true;
+            }
+        }
     }
 }
 

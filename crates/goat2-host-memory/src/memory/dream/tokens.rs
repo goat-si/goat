@@ -18,6 +18,79 @@ pub(super) fn normalize_for_dedup(text: &str) -> String {
     out.trim().trim_end_matches('.').trim().to_owned()
 }
 
+/// Canonical deduplication key that strips any leading `[YYYY-MM-DD]` observation date tag
+/// before normalizing punctuation, Unicode NFC form, case, and whitespace.
+pub(super) fn canonical_dedup_key(text: &str) -> String {
+    normalize_for_dedup(strip_leading_date_tag(text.trim()))
+}
+
+/// Ordered, multiplicity-preserving sequence of normalized word tokens (with Hangul grammatical
+/// particles stripped in-place). Preserves exact token order and repeated words so swapped roles
+/// (`A depends on B` vs `B depends on A`) or repeated tokens never collide.
+pub(super) fn ordered_stemmed_tokens(text: &str) -> Vec<String> {
+    let stripped = strip_leading_date_tag(text.trim());
+    let lower: String = stripped.nfc().collect::<String>().to_lowercase();
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    for c in lower.chars() {
+        if is_word_char(c) {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            let tok = std::mem::take(&mut cur);
+            let stemmed = strip_hangul_suffix(&tok);
+            if !stemmed.is_empty() {
+                tokens.push(stemmed);
+            }
+        }
+    }
+    if !cur.is_empty() {
+        let stemmed = strip_hangul_suffix(&cur);
+        if !stemmed.is_empty() {
+            tokens.push(stemmed);
+        }
+    }
+    tokens
+}
+
+/// Conservative, strictly ordered claim equivalence check used for automatic deduplication and
+/// claim-gate duplicate-collapse verification.
+///
+/// Two claims are equivalent ONLY when:
+/// 1. Polarity matches (`detect_negative_polarity` agrees — never merges positive with negated).
+/// 2. All numeric literals match identically (never merges differing ports, versions, or counts).
+/// 3. All path/file and URL tokens match identically.
+/// 4. Either their date-stripped canonical strings match exactly, OR their ordered Hangul-stemmed
+///    token sequences match element-for-element in exact order and length (with `>= 3` tokens).
+pub(super) fn are_ordered_equivalent_claims(a: &str, b: &str) -> bool {
+    let a_clean = strip_leading_date_tag(a.trim());
+    let b_clean = strip_leading_date_tag(b.trim());
+    let key_a = normalize_for_dedup(a_clean);
+    let key_b = normalize_for_dedup(b_clean);
+    if key_a.is_empty() || key_b.is_empty() {
+        return false;
+    }
+    if detect_negative_polarity(a_clean) != detect_negative_polarity(b_clean) {
+        return false;
+    }
+    let a_lower: String = a_clean.nfc().collect::<String>().to_lowercase();
+    let b_lower: String = b_clean.nfc().collect::<String>().to_lowercase();
+    if extract_numeric_literals(&a_lower) != extract_numeric_literals(&b_lower) {
+        return false;
+    }
+    if extract_path_or_file_tokens(&a_lower) != extract_path_or_file_tokens(&b_lower) {
+        return false;
+    }
+    if extract_url_tokens(&a_lower) != extract_url_tokens(&b_lower) {
+        return false;
+    }
+    if key_a == key_b {
+        return true;
+    }
+    let toks_a = ordered_stemmed_tokens(a_clean);
+    let toks_b = ordered_stemmed_tokens(b_clean);
+    toks_a.len() >= 3 && toks_a == toks_b
+}
+
 pub(super) fn contains_ascii_word(haystack_lower: &str, word: &str) -> bool {
     let mut start = 0usize;
     while let Some(pos) = haystack_lower[start..].find(word) {

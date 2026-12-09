@@ -149,6 +149,9 @@ pub(super) fn memory_page_exists(service: &MemoryService) -> impl Fn(&str) -> bo
 }
 
 pub(super) fn is_user_profile_fact(text: &str) -> bool {
+    if is_ephemeral_session_imperative(text) {
+        return false;
+    }
     let lower = text.nfc().collect::<String>().to_lowercase();
     const MARKERS: &[&str] = &[
         "i prefer",
@@ -166,7 +169,7 @@ pub(super) fn is_user_profile_fact(text: &str) -> bool {
 }
 
 pub(super) fn is_operating_rule_fact(text: &str) -> bool {
-    has_durable_signal(text)
+    !is_ephemeral_session_imperative(text) && has_durable_signal(text)
 }
 
 #[derive(Debug, Clone)]

@@ -35,7 +35,7 @@ pub enum ClaimGateFailure {
 
 /// Validates a proposed topic or L1 file mutation against all Memory v2 safety gates:
 /// 1. Secret & PII scan (zero credentials or PII).
-/// 2. Byte shrink-gate (>50% drop on >4 KiB file).
+/// 2. Byte shrink-gate (>50% drop on >4 KiB file, unless verified archived demotion on L1).
 /// 3. **Zero `## History` deletions** (Invariant #3).
 /// 4. **Zero silent `## Current` drops** (every prior `## Current` claim stays in `Current`,
 ///    moves to `History`, or matches a forget tombstone).
@@ -46,11 +46,31 @@ pub fn validate_claim_level_diff_gate(
     new_content: &str,
     tombstones: &[ForgetTombstone],
 ) -> Result<(), ClaimGateFailure> {
+    validate_claim_level_diff_gate_with_archive(
+        path,
+        base_content,
+        new_content,
+        tombstones,
+        &BTreeSet::new(),
+    )
+}
+
+/// Same as [`validate_claim_level_diff_gate`], additionally accepting `archived_demoted_keys`
+/// (canonical keys of dream-owned L1 bullets proven persisted/staged into L2 `## History`).
+pub fn validate_claim_level_diff_gate_with_archive(
+    path: &str,
+    base_content: &str,
+    new_content: &str,
+    tombstones: &[ForgetTombstone],
+    archived_demoted_keys: &BTreeSet<String>,
+) -> Result<(), ClaimGateFailure> {
     if let Err(rules) = scan_for_secrets_and_pii(new_content) {
         return Err(ClaimGateFailure::SecretOrPii { rules });
     }
 
-    if violates_shrink_gate(base_content.len(), new_content.len()) {
+    let is_l1 = matches!(path, "USER.md" | "MEMORY.md");
+    let allow_archived_l1_shrink = is_l1 && !archived_demoted_keys.is_empty();
+    if !allow_archived_l1_shrink && violates_shrink_gate(base_content.len(), new_content.len()) {
         return Err(ClaimGateFailure::ShrinkGate {
             old_bytes: base_content.len(),
             new_bytes: new_content.len(),
@@ -77,26 +97,106 @@ pub fn validate_claim_level_diff_gate(
         }
     }
 
-    // L1 non-deletion gate: every non-empty line from prior USER.md / MEMORY.md (headings,
-    // prose paragraphs, numbered lists, and bullets) MUST survive verbatim unless tombstoned.
-    if matches!(path, "USER.md" | "MEMORY.md") && !base_content.is_empty() {
-        let new_lines: BTreeSet<String> = new_content
+    // L1 non-deletion gate:
+    // - All non-bullet lines (headings, prose, numbered lists, standalone comments) and `## History`
+    //   lines MUST survive verbatim unless tombstoned.
+    // - Pinned bullets MUST survive verbatim (or as an ordered-equivalent pinned bullet).
+    // - Non-pinned non-History bullets may be omitted ONLY when:
+    //   (a) tombstoned, OR
+    //   (b) an ordered-equivalent bullet survives in `new_content` (duplicate collapse), OR
+    //   (c) the bullet is explicitly dream-owned AND proven present in `archived_demoted_keys`.
+    if is_l1 && !base_content.is_empty() {
+        let old_items = parse_file_items(base_content);
+        let new_items = parse_file_items(new_content);
+        let new_trimmed_lines: BTreeSet<String> = new_content
             .lines()
             .map(|l| l.trim().to_owned())
             .filter(|l| !l.is_empty())
             .collect();
-        for old_line in base_content.lines() {
-            let trimmed = old_line.trim();
-            if trimmed.is_empty() {
-                continue;
+
+        // Collect surviving non-History bullets in `new_content` with their pin status.
+        let mut new_in_history = false;
+        let mut new_live_bullets: Vec<(&ParsedBullet, bool)> = Vec::new();
+        for (idx, item) in new_items.iter().enumerate() {
+            if let FileItem::RawLine(line) = item
+                && line.trim().starts_with("## ")
+            {
+                new_in_history = line.trim() == "## History";
             }
-            let is_tombstoned = tombstones
-                .iter()
-                .any(|t| t.matches_item(Some(path), None, None, trimmed));
-            if !is_tombstoned && !new_lines.contains(trimmed) {
+            if !new_in_history && let FileItem::Bullet(b) = item {
+                new_live_bullets.push((b, item_is_pinned(&new_items, idx)));
+            }
+        }
+
+        let mut old_in_history = false;
+        for (idx, item) in old_items.iter().enumerate() {
+            if let FileItem::RawLine(line) = item {
+                let trimmed = line.trim();
+                if trimmed.starts_with("## ") {
+                    old_in_history = trimmed == "## History";
+                }
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let is_tombstoned = tombstones
+                    .iter()
+                    .any(|t| t.matches_item(Some(path), None, None, trimmed));
+                if !is_tombstoned && !new_trimmed_lines.contains(trimmed) {
+                    return Err(ClaimGateFailure::L1ContentDeleted {
+                        path: path.to_owned(),
+                        missing_line: trimmed.to_owned(),
+                    });
+                }
+            } else if let FileItem::Bullet(old_b) = item {
+                let joined = old_b.raw_lines.join(" ");
+                let exact_survives = old_b
+                    .raw_lines
+                    .iter()
+                    .all(|l| l.trim().is_empty() || new_trimmed_lines.contains(l.trim()));
+                if exact_survives {
+                    continue;
+                }
+                let is_tombstoned = tombstones.iter().any(|t| {
+                    t.matches_item(
+                        Some(path),
+                        old_b.memory_id.as_deref(),
+                        None,
+                        &old_b.clean_text,
+                    ) || t.matches_item(Some(path), old_b.memory_id.as_deref(), None, &joined)
+                });
+                if is_tombstoned {
+                    continue;
+                }
+                if old_in_history {
+                    return Err(ClaimGateFailure::HistoryLineDeleted {
+                        missing_line: old_b
+                            .raw_lines
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| old_b.clean_text.clone()),
+                    });
+                }
+                let old_pinned = item_is_pinned(&old_items, idx);
+                let equiv_survives = new_live_bullets.iter().any(|(new_b, new_pinned)| {
+                    (!old_pinned || *new_pinned)
+                        && are_ordered_equivalent_claims(&old_b.clean_text, &new_b.clean_text)
+                });
+                if equiv_survives {
+                    continue;
+                }
+                let archived_demotion_proven = !old_pinned
+                    && old_b.owned_by_dream
+                    && archived_demoted_keys.contains(&canonical_dedup_key(&old_b.clean_text));
+                if archived_demotion_proven {
+                    continue;
+                }
                 return Err(ClaimGateFailure::L1ContentDeleted {
                     path: path.to_owned(),
-                    missing_line: trimmed.to_owned(),
+                    missing_line: old_b
+                        .raw_lines
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| old_b.clean_text.clone()),
                 });
             }
         }
@@ -156,6 +256,17 @@ pub fn validate_claim_level_diff_gate(
                 .any(|h| !h.is_empty() && h == &norm);
             if moved_to_history {
                 continue;
+            }
+            if is_l1 {
+                let equiv_in_current = new_sections
+                    .current_claims
+                    .iter()
+                    .any(|c| are_ordered_equivalent_claims(&old_claim.text, &c.text));
+                let archived_in_l2 =
+                    archived_demoted_keys.contains(&canonical_dedup_key(&old_claim.text));
+                if equiv_in_current || archived_in_l2 {
+                    continue;
+                }
             }
             let is_tombstoned = tombstones
                 .iter()

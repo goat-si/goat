@@ -195,20 +195,26 @@ impl MemoryDreamEngine {
                 current_content: current_content.to_owned(),
             });
         }
-        let root_for_tombstones = self.memory_root.clone();
-        let tombstones = tokio::task::spawn_blocking(move || read_tombstones(&root_for_tombstones))
-            .await
-            .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
-        if let Err(gate_err) = validate_claim_level_diff_gate(
+        let root_for_verify = self.memory_root.clone();
+        let (tombstones, archived_demoted_keys) = tokio::task::spawn_blocking(move || {
+            let tombstones = read_tombstones(&root_for_verify)?;
+            let archived = collect_archived_demoted_keys_from_disk(&root_for_verify);
+            Ok::<_, MemoryError>((tombstones, archived))
+        })
+        .await
+        .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
+        if let Err(gate_err) = validate_claim_level_diff_gate_with_archive(
             "MEMORY.md",
             current_content,
             &pending.proposed_content,
             &tombstones,
+            &archived_demoted_keys,
         ) {
             return Err(MemoryError::InvalidRequest(format!(
                 "pending MEMORY.md approval failed safety gate: {gate_err:?}"
             )));
         }
+        let allow_shrink = !archived_demoted_keys.is_empty();
         let (edit_res, _) = service
             .write_file_v2(
                 EditRequest {
@@ -216,7 +222,7 @@ impl MemoryDreamEngine {
                     content: pending.proposed_content,
                     base_revision: current.map(|d| d.revision),
                     require_base_if_exists: false,
-                    allow_shrink: false,
+                    allow_shrink,
                     actor: DREAM_ACTOR.to_owned(),
                     source: Some(format!("dream-l1-approved:{}", pending.run_id)),
                 },

@@ -140,6 +140,142 @@ pub(super) fn is_ephemeral_chatter(sentence: &str) -> bool {
     CHATTER.contains(&norm.as_str())
 }
 
+/// Returns `true` when `sentence` is a colloquial, one-off session-local imperative command
+/// (e.g., "계속 루프 돌려", "한번 푸시해봐", "내 브랜치 지금 푸시해줘", "keep looping until green")
+/// that should NOT be extracted into episodic memory or promoted into L1 `USER.md` / `MEMORY.md`.
+///
+/// Sentences anchored by an explicit durable rule/preference marker (`항상`, `절대`, `원칙`, `규칙`,
+/// `정책`, `금지`, `선호`, `always`, `never`, `policy:`, `rule:`, `prefer`, `forbid`, etc.) are
+/// never rejected as one-off imperatives.
+pub(crate) fn is_ephemeral_session_imperative(sentence: &str) -> bool {
+    let trimmed = sentence.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower: String = trimmed.nfc().collect::<String>().to_lowercase();
+
+    // Durable policy/preference anchors override the one-off imperative filter.
+    const DURABLE_ANCHORS_EN: &[&str] = &[
+        "always",
+        "never",
+        "prefer",
+        "prefers",
+        "preferred",
+        "preference",
+        "forbid",
+        "forbidden",
+        "prohibit",
+        "prohibited",
+        "policy",
+        "convention",
+        "invariant",
+        "standardize",
+    ];
+    if DURABLE_ANCHORS_EN
+        .iter()
+        .any(|w| contains_ascii_word(&lower, w))
+    {
+        return false;
+    }
+    const DURABLE_ANCHOR_PHRASES: &[&str] = &[
+        "rule:",
+        "policy:",
+        "constraint:",
+        "from now on",
+        "going forward",
+        "must not",
+        "do not",
+        "don't",
+        "default to",
+        "switched to",
+        "migrated to",
+        "항상",
+        "절대",
+        "원칙",
+        "규칙",
+        "정책",
+        "금지",
+        "선호",
+        "앞으로",
+        "기본값",
+        "기억해",
+        "메모해",
+        "하지 마",
+        "하지마",
+    ];
+    if DURABLE_ANCHOR_PHRASES.iter().any(|p| lower.contains(p)) {
+        return false;
+    }
+
+    const KO_ONE_OFF_IMPERATIVES: &[&str] = &[
+        "루프 돌려",
+        "루프돌려",
+        "계속 루프",
+        "계속 돌려",
+        "계속 진행",
+        "계속해봐",
+        "계속 해봐",
+        "푸시해",
+        "푸시 해",
+        "커밋해",
+        "커밋 해",
+        "머지해",
+        "머지 해",
+        "돌려봐",
+        "돌려줘",
+        "테스트 돌려",
+        "빌드 돌려",
+        "확인해봐",
+        "확인해줘",
+        "체크해봐",
+        "체크해줘",
+        "한번 해봐",
+        "한번 푸시",
+        "한번 돌려",
+        "한번 확인",
+        "지금 푸시",
+        "지금 커밋",
+        "지금 실행",
+        "지금 돌려",
+        "다시 해봐",
+        "다시 돌려",
+        "진행해봐",
+        "진행해줘",
+        "리뷰해봐",
+        "리뷰해줘",
+        "끝까지 해",
+        "마저 해",
+        "해보자",
+    ];
+    if KO_ONE_OFF_IMPERATIVES.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+
+    const EN_ONE_OFF_IMPERATIVES: &[&str] = &[
+        "keep looping",
+        "run the loop",
+        "continue the loop",
+        "push it",
+        "try pushing",
+        "push my branch",
+        "push the branch",
+        "commit and push",
+        "run the tests",
+        "run tests",
+        "run cargo",
+        "check this",
+        "check that",
+        "try again",
+        "go ahead and",
+        "let's push",
+        "merge it",
+        "merge this",
+        "just push",
+        "just run",
+    ];
+    EN_ONE_OFF_IMPERATIVES.iter().any(|p| lower.contains(p))
+}
+
 pub(super) fn has_durable_signal(sentence: &str) -> bool {
     let lower = sentence.nfc().collect::<String>().to_lowercase();
 

@@ -178,6 +178,9 @@ pub(super) fn cancelled_transactional_result(
         file_changes: Vec::new(),
         cancelled: true,
         note: Some("cancelled".to_owned()),
+        executed_tier: DreamExecutionTier::Tier0Deterministic,
+        resolved_model: None,
+        fallback_reason: None,
     }
 }
 

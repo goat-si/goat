@@ -31,6 +31,9 @@ impl MemoryDreamEngine {
                 file_changes: Vec::new(),
                 cancelled: false,
                 note: Some("memory_disabled".to_owned()),
+                executed_tier: DreamExecutionTier::Tier0Deterministic,
+                resolved_model: None,
+                fallback_reason: None,
             });
         }
 
@@ -51,6 +54,9 @@ impl MemoryDreamEngine {
                     "Queued on Home (leader: {})",
                     leader.leader_device.as_deref().unwrap_or("offline")
                 )),
+                executed_tier: DreamExecutionTier::Tier0Deterministic,
+                resolved_model: None,
+                fallback_reason: None,
             });
         }
 
@@ -68,6 +74,9 @@ impl MemoryDreamEngine {
                 file_changes: Vec::new(),
                 cancelled: false,
                 note: Some("already_running".to_owned()),
+                executed_tier: DreamExecutionTier::Tier0Deterministic,
+                resolved_model: None,
+                fallback_reason: None,
             });
         }
         self.cancel_flag.store(false, Ordering::SeqCst);
@@ -105,6 +114,9 @@ impl MemoryDreamEngine {
                 file_changes: Vec::new(),
                 cancelled: false,
                 note: Some("auto_gate_not_met".to_owned()),
+                executed_tier: DreamExecutionTier::Tier0Deterministic,
+                resolved_model: None,
+                fallback_reason: None,
             });
         }
 
@@ -120,17 +132,22 @@ impl MemoryDreamEngine {
         let max_entries = opts.max_entries_per_run.max(1);
         let root_for_collect = self.memory_root.clone();
         let consumed_snapshot = cursor.consumed_entry_ids.clone();
-        let (entries, bounded, tombstones) = tokio::task::spawn_blocking(move || {
-            let (entries, bounded) =
-                collect_unconsumed_episodic(&root_for_collect, &consumed_snapshot, max_entries)?;
+        let start_after = cursor.last_attempted_after_id.clone();
+        let (entries, bounded, tombstones, consent_cfg) = tokio::task::spawn_blocking(move || {
+            let (entries, bounded) = collect_unconsumed_episodic_after(
+                &root_for_collect,
+                &consumed_snapshot,
+                max_entries,
+                start_after.as_deref(),
+            )?;
             let tombstones = read_tombstones(&root_for_collect)?;
-            Ok::<_, MemoryError>((entries, bounded, tombstones))
+            let consent = DreamModelConsentStore::new(root_for_collect).load()?;
+            Ok::<_, MemoryError>((entries, bounded, tombstones, consent))
         })
         .await
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
 
         // ---- Stage 2: CONSOLIDATE ----
-        demote_oversized_l1(service, opts.dry_run).await?;
         self.stage_tx.send_replace(Some(DreamStage::Consolidate));
         if self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
@@ -202,24 +219,6 @@ impl MemoryDreamEngine {
             }
         }
 
-        struct CandidateFilePlan {
-            path: String,
-            is_l1: bool,
-            base_content: String,
-            base_revision: Option<String>,
-            base_sha256: String,
-            new_content: String,
-            facts_added: u32,
-            facts_moved_to_history: u32,
-            /// Main page of the page family this file belongs to (all members commit together, in
-            /// `family_order`, and are skipped together).
-            family: Option<String>,
-            family_order: u32,
-            /// `(base, new)` the claim gate checks instead of this file alone: the whole family.
-            gate: Option<(String, String)>,
-            allow_shrink: bool,
-        }
-
         let mut plans: Vec<CandidateFilePlan> = Vec::new();
         let mut deferred_entry_ids = BTreeSet::new();
         let mut deferred_contradictions: u32 = 0;
@@ -275,6 +274,8 @@ impl MemoryDreamEngine {
                     gate: Some((merged_base.clone(), consolidated.clone())),
                     // A split shrinks single files; the family gate above already proved no loss.
                     allow_shrink: is_family,
+                    archived_demoted_keys: BTreeSet::new(),
+                    archive_deps: BTreeSet::new(),
                 });
                 first = false;
             }
@@ -291,147 +292,86 @@ impl MemoryDreamEngine {
             .map(|(date, text, _)| (date, text))
             .collect();
 
-        let mut l1_conflicts: Vec<MemoryDreamConflict> = Vec::new();
+        let staged_l1 = stage_l1_and_archive_plans(
+            self,
+            service,
+            opts,
+            &run_id,
+            &ts_str,
+            &today,
+            &user_l1_candidates,
+            &rules_l1_candidates,
+            &tombstones,
+            &mut plans,
+        )
+        .await?;
+        let mut l1_conflicts = staged_l1.conflicts;
+        let duplicates_pruned = staged_l1.duplicates_pruned;
+        let mut pending_l1 = staged_l1.pending_l1;
+        let pending_l1_archived_keys = staged_l1.pending_l1_archived_keys;
+        let pending_l1_archive_deps = staged_l1.pending_l1_archive_deps;
+        let prior_pending_run_id = staged_l1.prior_pending_run_id;
 
-        // Regenerate bounded USER.md strictly from src:user claims (<= 2,000 chars), preserving
-        // all hand-written headings, prose, numbered lists, and bullets verbatim.
-        if !user_l1_candidates.is_empty() {
-            let (base_content, base_revision) =
-                match service.read_file("USER.md".to_owned(), false).await {
-                    Ok(doc) => (doc.content, Some(doc.revision)),
-                    Err(MemoryError::NotFound { .. }) => (String::new(), None),
-                    Err(e) => return Err(e),
+        // Optional Tier 1 / Tier 2 semantic consolidation (model-unpinned Auto / Pinned).
+        let effective_policy = opts
+            .model_policy
+            .clone()
+            .unwrap_or_else(|| consent_cfg.policy.clone());
+        let mut tier_inputs: Vec<(String, bool, String, String, BTreeSet<String>)> = plans
+            .iter()
+            .filter(|p| p.family.is_none())
+            .map(|p| {
+                (
+                    p.path.clone(),
+                    p.is_l1,
+                    p.base_content.clone(),
+                    p.new_content.clone(),
+                    p.archived_demoted_keys.clone(),
+                )
+            })
+            .collect();
+        if let Some(ref pend) = pending_l1 {
+            let base_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
+                Ok(doc) => doc.content,
+                Err(_) => String::new(),
+            };
+            tier_inputs.push((
+                "MEMORY.md".to_owned(),
+                true,
+                base_mem,
+                pend.proposed_content.clone(),
+                pending_l1_archived_keys.clone(),
+            ));
+        }
+        let pool = self.provider_pool();
+        let consolidator = self.semantic_consolidator();
+        let semantic_outcome = run_optional_semantic_tier(
+            &effective_policy,
+            &consent_cfg,
+            pool.as_ref(),
+            consolidator.as_ref(),
+            &tier_inputs,
+            &tombstones,
+        )
+        .await;
+        l1_conflicts.extend(semantic_outcome.conflicts);
+        for (path, rewritten) in semantic_outcome.accepted_rewrites {
+            if let Some(plan) = plans.iter_mut().find(|p| p.path == path) {
+                plan.new_content = rewritten;
+            } else if path == "MEMORY.md"
+                && let Some(ref mut pend) = pending_l1
+            {
+                let base_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
+                    Ok(doc) => doc.content,
+                    Err(_) => String::new(),
                 };
-            let base_sha256 = sha256_str_hex(&base_content);
-            let (new_content, added, budget_full) = regenerate_bounded_l1(
-                "# User Profile",
-                &base_content,
-                &user_l1_candidates,
-                MEMORY_USER_L1_MAX_CHARS,
-                &tombstones,
-            );
-            if budget_full {
-                l1_conflicts.push(MemoryDreamConflict {
-                    path: "USER.md".to_owned(),
-                    kind: MemoryDreamConflictKind::Duplicate,
-                    existing_fact: String::new(),
-                    candidate_fact: String::new(),
-                    source_turn_id: None,
-                    resolution: "l1_budget_full".to_owned(),
-                });
-            }
-            if new_content != base_content {
-                plans.push(CandidateFilePlan {
-                    path: "USER.md".to_owned(),
-                    is_l1: true,
-                    base_content,
-                    base_revision,
-                    base_sha256,
-                    new_content,
-                    facts_added: added,
-                    facts_moved_to_history: 0,
-                    family: None,
-                    family_order: 0,
-                    gate: None,
-                    allow_shrink: false,
-                });
+                pend.unified_diff = build_simple_unified_diff("MEMORY.md", &base_mem, &rewritten);
+                pend.proposed_content = rewritten;
             }
         }
-
-        // Regenerate bounded MEMORY.md strictly from src:user claims (<= 2,500 chars), preserving
-        // all hand-written headings, prose, numbered lists, and bullets verbatim.
-        let mut pending_l1: Option<PendingL1Approval> = None;
-        let existing_pending_l1 = if opts.require_l1_approval {
-            self.pending_l1_approval()?
-        } else {
-            None
-        };
-        let prior_pending_run_id = existing_pending_l1.as_ref().map(|p| p.run_id.clone());
-        if !rules_l1_candidates.is_empty() || existing_pending_l1.is_some() {
-            let (base_content, base_revision) =
-                match service.read_file("MEMORY.md".to_owned(), false).await {
-                    Ok(doc) => (doc.content, Some(doc.revision)),
-                    Err(MemoryError::NotFound { .. }) => (String::new(), None),
-                    Err(e) => return Err(e),
-                };
-            let base_sha256 = sha256_str_hex(&base_content);
-            // If approval is required and a prior unapproved proposal is already staged:
-            // - On the same MEMORY.md base SHA, build on top of its proposed content.
-            // - If the user edited MEMORY.md concurrently (base SHA changed), extract the
-            //   previously proposed rule bullets from its unified diff and rebase them cleanly
-            //   onto the user's edited base_content so earlier dreamed rules are never lost.
-            let mut combined_candidates: Vec<(String, String)> = Vec::new();
-            let mut seed_content = base_content.clone();
-            if let Some(ref existing) = existing_pending_l1 {
-                if existing.base_sha256 == base_sha256 {
-                    seed_content = existing.proposed_content.clone();
-                } else {
-                    for diff_line in existing.unified_diff.lines() {
-                        if let Some(added_bullet) = diff_line.strip_prefix("+- ") {
-                            let trimmed = added_bullet.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            if let Some(rest) = trimmed.strip_prefix('[')
-                                && let Some((date_part, body)) = rest.split_once("] ")
-                                && date_part.len() == 10
-                                && !body.trim().is_empty()
-                            {
-                                combined_candidates
-                                    .push((date_part.to_owned(), body.trim().to_owned()));
-                            } else {
-                                combined_candidates.push((today.clone(), trimmed.to_owned()));
-                            }
-                        }
-                    }
-                }
-            }
-            combined_candidates.extend(rules_l1_candidates.iter().cloned());
-            let (new_content, added, budget_full) = regenerate_bounded_l1(
-                "# Global Operating Rules",
-                &seed_content,
-                &combined_candidates,
-                MEMORY_RULES_L1_MAX_CHARS,
-                &tombstones,
-            );
-            if budget_full {
-                l1_conflicts.push(MemoryDreamConflict {
-                    path: "MEMORY.md".to_owned(),
-                    kind: MemoryDreamConflictKind::Duplicate,
-                    existing_fact: String::new(),
-                    candidate_fact: String::new(),
-                    source_turn_id: None,
-                    resolution: "l1_budget_full".to_owned(),
-                });
-            }
-            if new_content != base_content {
-                if opts.require_l1_approval {
-                    let diff = build_simple_unified_diff("MEMORY.md", &base_content, &new_content);
-                    pending_l1 = Some(PendingL1Approval {
-                        run_id: run_id.clone(),
-                        at: ts_str.clone(),
-                        base_sha256,
-                        proposed_content: new_content,
-                        unified_diff: diff,
-                    });
-                } else {
-                    plans.push(CandidateFilePlan {
-                        path: "MEMORY.md".to_owned(),
-                        is_l1: true,
-                        base_content,
-                        base_revision,
-                        base_sha256,
-                        new_content,
-                        facts_added: added,
-                        facts_moved_to_history: 0,
-                        family: None,
-                        family_order: 0,
-                        gate: None,
-                        allow_shrink: false,
-                    });
-                }
-            }
-        }
+        let executed_tier = semantic_outcome.executed_tier;
+        let resolved_model = semantic_outcome.resolved_model;
+        let fallback_reason = semantic_outcome.fallback_reason;
 
         // ---- Stage 3: GATE ----
         self.stage_tx.send_replace(Some(DreamStage::Gate));
@@ -465,9 +405,13 @@ impl MemoryDreamEngine {
                     plan.new_content.as_str(),
                 ),
             };
-            if let Err(gate_err) =
-                validate_claim_level_diff_gate(gate_path, gate_base, gate_new, &tombstones)
-            {
+            if let Err(gate_err) = validate_claim_level_diff_gate_with_archive(
+                gate_path,
+                gate_base,
+                gate_new,
+                &tombstones,
+                &plan.archived_demoted_keys,
+            ) {
                 facts_rejected = facts_rejected.saturating_add(1);
                 skipped_paths.insert(plan.path.clone());
                 if let Some(root) = &plan.family {
@@ -543,11 +487,12 @@ impl MemoryDreamEngine {
                     resolution: "skipped_concurrent_user_edit_or_proposal_change".to_owned(),
                 });
                 pending_l1 = None;
-            } else if let Err(gate_err) = validate_claim_level_diff_gate(
+            } else if let Err(gate_err) = validate_claim_level_diff_gate_with_archive(
                 "MEMORY.md",
                 &base_mem,
                 &pending.proposed_content,
                 &tombstones,
+                &pending_l1_archived_keys,
             ) {
                 facts_rejected = facts_rejected.saturating_add(1);
                 skipped_paths.insert("MEMORY.md".to_owned());
@@ -606,7 +551,7 @@ impl MemoryDreamEngine {
                 facts_verified: facts_written,
                 facts_rejected_unverified: facts_rejected,
                 facts_written: 0,
-                duplicates_pruned: 0,
+                duplicates_pruned,
                 stale_entries_decayed: 0,
                 deferred_contradictions,
                 conflicts,
@@ -623,6 +568,9 @@ impl MemoryDreamEngine {
                 file_changes,
                 cancelled: false,
                 note: Some("dry_run".to_owned()),
+                executed_tier,
+                resolved_model,
+                fallback_reason,
             });
         }
 
@@ -652,6 +600,9 @@ impl MemoryDreamEngine {
                 file_changes: Vec::new(),
                 cancelled: false,
                 note: Some("fenced_out_by_newer_epoch_or_lost_leadership".to_owned()),
+                executed_tier,
+                resolved_model,
+                fallback_reason,
             });
         }
 
@@ -715,6 +666,16 @@ impl MemoryDreamEngine {
             };
             let group = &gated_plans[idx..end];
             idx = end;
+            // Never shrink an L1 file if any of its L2 archive dependencies failed to commit!
+            if group
+                .iter()
+                .any(|p| p.archive_deps.iter().any(|dep| skipped_paths.contains(dep)))
+            {
+                for plan in group {
+                    skipped_paths.insert(plan.path.clone());
+                }
+                continue;
+            }
             // One Dreaming run for the whole commit is recorded by the service; each file pins
             // its pre- and after-image so 1-click revert can reverse-merge it later.
             let writes: Vec<FamilyWrite> = group
@@ -811,7 +772,15 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Persist pending MEMORY.md approval queue if enabled and MEMORY.md was not concurrently edited.
+        // Persist pending MEMORY.md approval queue if enabled, all L2 archive dependencies
+        // committed cleanly, and MEMORY.md was not concurrently edited.
+        if pending_l1_archive_deps
+            .iter()
+            .any(|dep| skipped_paths.contains(dep))
+        {
+            skipped_paths.insert("MEMORY.md".to_owned());
+            pending_l1 = None;
+        }
         if let Some(ref pending) = pending_l1 {
             let _pending_guard = self.lock_pending_l1()?;
             let live_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
@@ -851,17 +820,27 @@ impl MemoryDreamEngine {
         // so their facts are preserved and retried on the next dream cycle.
         cursor.dream_epoch = run_epoch;
         cursor.last_dream_at = Some(ts_str.clone());
-        cursor.completed_sessions_since_dream = 0;
         let mut consumed_count = 0usize;
+        let mut unique_consumed_count = 0usize;
         for entry in &entries {
             let any_skipped = entry_target_paths
                 .get(&entry.entry_id)
                 .is_some_and(|targets| targets.iter().any(|p| skipped_paths.contains(p)));
             if !any_skipped && !deferred_entry_ids.contains(&entry.entry_id) {
-                cursor.consumed_entry_ids.insert(entry.entry_id.clone());
+                if cursor.consumed_entry_ids.insert(entry.entry_id.clone()) {
+                    unique_consumed_count += 1;
+                }
                 consumed_count += 1;
             }
         }
+        let has_more_unconsumed = bounded || consumed_count < entries.len();
+        let last_scanned_id = entries.last().map(|e| e.entry_id.clone());
+        cursor.record_run_progress(
+            now,
+            unique_consumed_count,
+            has_more_unconsumed,
+            last_scanned_id,
+        );
         // Keep cursor bounded cleanly if very large.
         while cursor.consumed_entry_ids.len() > 50_000 {
             if let Some(first) = cursor.consumed_entry_ids.iter().next().cloned() {
@@ -907,7 +886,7 @@ impl MemoryDreamEngine {
             facts_verified: facts_written,
             facts_rejected_unverified: facts_rejected,
             facts_written,
-            duplicates_pruned: 0,
+            duplicates_pruned,
             stale_entries_decayed: pruned_episodic_shards,
             deferred_contradictions,
             conflicts,
@@ -925,6 +904,9 @@ impl MemoryDreamEngine {
             file_changes,
             cancelled: false,
             note: None,
+            executed_tier,
+            resolved_model,
+            fallback_reason,
         })
     }
 }

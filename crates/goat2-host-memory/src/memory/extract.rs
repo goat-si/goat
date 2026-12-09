@@ -698,7 +698,10 @@ fn collect_candidates(
         if trimmed.chars().count() < 8 {
             continue;
         }
-        if is_raw_dump_line(trimmed) || is_low_signal_chatter(trimmed) {
+        if is_raw_dump_line(trimmed)
+            || is_low_signal_chatter(trimmed)
+            || super::dream::is_ephemeral_session_imperative(trimmed)
+        {
             continue;
         }
 

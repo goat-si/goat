@@ -1,0 +1,771 @@
+//! Prompt-budget-aligned L1 deduplication, dream-owned demotion planning, and L2 `## History`
+//! archive helpers for `USER.md` and `MEMORY.md`.
+
+use super::*;
+
+/// On-disk maintenance threshold for `USER.md`, aligned to its prompt slot budget.
+pub const USER_L1_MAX_CHARS: usize = MEMORY_USER_L1_MAX_CHARS;
+/// Target size after demoting dream-owned `USER.md` bullets (90% of slot budget).
+pub const USER_L1_DEMOTION_TARGET_CHARS: usize = 1_800;
+
+/// Returns `(max_chars, target_chars)` aligned to the prompt slot budget for an L1 file.
+pub(super) fn l1_budget_for_path(path: &str) -> (usize, usize) {
+    if path == "USER.md" {
+        (USER_L1_MAX_CHARS, USER_L1_DEMOTION_TARGET_CHARS)
+    } else {
+        (L1_MAX_CHARS, L1_DEMOTION_TARGET_CHARS)
+    }
+}
+
+/// Planned L1 maintenance + consolidation update (pure in-memory, staged before commit).
+#[derive(Debug, Clone)]
+pub(super) struct L1PlanResult {
+    pub new_l1_content: String,
+    pub facts_added: u32,
+    pub duplicates_pruned: u32,
+    pub demoted_bullets: Vec<ParsedBullet>,
+    pub budget_full: bool,
+}
+
+/// Plans bounded L1 consolidation for `USER.md` or `MEMORY.md`:
+/// 1. Preserves all headings, prose, numbered lists, `## History` lines, pinned bullets, and
+///    hand-written bullets verbatim (except tombstoned lines).
+/// 2. Collapses strictly ordered-equivalent duplicate unpinned non-`## History` bullets
+///    (`are_ordered_equivalent_claims`), keeping the highest-priority survivor (pinned > user-owned
+///    > newest date > latest position).
+/// 3. Appends deduplicated new `src:user` claims stamped with `<!-- dream:l1 observed:YYYY-MM-DD -->`.
+/// 4. If the result exceeds `max_chars` (or `MEMORY_L1_FILE_MAX_BYTES`), demotes ONLY explicitly
+///    dream-owned unpinned non-`## History` bullets (oldest date first) down to `target_chars` so
+///    callers can archive them into L2 `## History` BEFORE committing L1. Hand-written bullets
+///    (even dated ones) are NEVER auto-demoted; if they alone exceed `max_chars`, `budget_full` is
+///    reported and no hand-written line is dropped.
+pub(super) fn plan_l1_consolidation(
+    path: &str,
+    heading: &str,
+    base_content: &str,
+    new_user_claims: &[(String, String)],
+    tombstones: &[ForgetTombstone],
+) -> L1PlanResult {
+    let (max_chars, target_chars) = l1_budget_for_path(path);
+    let raw_items = parse_file_items(base_content);
+
+    // Track `## History` lines so they are never deduplicated or demoted.
+    let mut in_history = false;
+    let mut history_flags = vec![false; raw_items.len()];
+    for (idx, item) in raw_items.iter().enumerate() {
+        if let FileItem::RawLine(line) = item
+            && line.trim().starts_with("## ")
+        {
+            in_history = line.trim() == "## History";
+        }
+        history_flags[idx] = in_history;
+    }
+
+    // 1. Scrub tombstoned items and identify exact/ordered-equivalent duplicate bullets outside
+    //    `## History`.
+    let mut keep = vec![true; raw_items.len()];
+    for (idx, item) in raw_items.iter().enumerate() {
+        let tombstoned = match item {
+            FileItem::RawLine(line) => {
+                let t = line.trim();
+                !t.is_empty()
+                    && tombstones
+                        .iter()
+                        .any(|ts| ts.matches_item(Some(path), None, None, t))
+            }
+            FileItem::Bullet(b) => {
+                let joined = b.raw_lines.join(" ");
+                tombstones.iter().any(|ts| {
+                    ts.matches_item(Some(path), b.memory_id.as_deref(), None, &b.clean_text)
+                        || ts.matches_item(Some(path), b.memory_id.as_deref(), None, &joined)
+                })
+            }
+        };
+        if tombstoned {
+            keep[idx] = false;
+        }
+    }
+
+    // Group non-History, non-tombstoned bullets by conservative ordered equivalence.
+    // Pinned bullets are NEVER removed; unpinned duplicates of a pinned bullet lose to the pin.
+    let mut dup_groups: Vec<Vec<usize>> = Vec::new();
+    for (idx, item) in raw_items.iter().enumerate() {
+        if !keep[idx] || history_flags[idx] {
+            continue;
+        }
+        let FileItem::Bullet(b) = item else {
+            continue;
+        };
+        if canonical_dedup_key(&b.clean_text).is_empty() {
+            continue;
+        }
+        let matching_group = dup_groups.iter_mut().find(|group| {
+            let FileItem::Bullet(rep) = &raw_items[group[0]] else {
+                return false;
+            };
+            are_ordered_equivalent_claims(&rep.clean_text, &b.clean_text)
+        });
+        if let Some(group) = matching_group {
+            group.push(idx);
+        } else {
+            dup_groups.push(vec![idx]);
+        }
+    }
+
+    let mut duplicates_pruned: u32 = 0;
+    for group in dup_groups {
+        if group.len() <= 1 {
+            continue;
+        }
+        let winner = group
+            .iter()
+            .copied()
+            .max_by(|&a, &b| {
+                let pa = item_is_pinned(&raw_items, a);
+                let pb = item_is_pinned(&raw_items, b);
+                let (ba, bb) = match (&raw_items[a], &raw_items[b]) {
+                    (FileItem::Bullet(x), FileItem::Bullet(y)) => (x, y),
+                    _ => unreachable!(),
+                };
+                let date_a = ba.dream_date.or_else(|| {
+                    ba.raw_lines
+                        .first()
+                        .and_then(|l| extract_leading_date_tag(strip_bullet_prefix(l.trim())))
+                });
+                let date_b = bb.dream_date.or_else(|| {
+                    bb.raw_lines
+                        .first()
+                        .and_then(|l| extract_leading_date_tag(strip_bullet_prefix(l.trim())))
+                });
+                pa.cmp(&pb)
+                    .then_with(|| (!ba.owned_by_dream).cmp(&(!bb.owned_by_dream)))
+                    .then_with(|| date_a.cmp(&date_b))
+                    .then_with(|| a.cmp(&b))
+            })
+            .expect("group has at least two elements");
+
+        for idx in group {
+            if idx != winner && !item_is_pinned(&raw_items, idx) {
+                keep[idx] = false;
+                duplicates_pruned = duplicates_pruned.saturating_add(1);
+            }
+        }
+    }
+
+    // Materialize surviving items, preserving original order.
+    let mut items: Vec<FileItem> = raw_items
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(item, k)| k.then_some(item))
+        .collect();
+
+    // Collect existing surviving bullet texts (outside `## History`) for duplicate screening of
+    // incoming `src:user` claims.
+    let mut existing_live_claims: Vec<String> = Vec::new();
+    let mut scan_history = false;
+    for item in &items {
+        if let FileItem::RawLine(l) = item
+            && l.trim().starts_with("## ")
+        {
+            scan_history = l.trim() == "## History";
+        }
+        if !scan_history {
+            match item {
+                FileItem::Bullet(b) => existing_live_claims.push(b.clean_text.clone()),
+                FileItem::RawLine(l) if !l.trim().is_empty() => {
+                    existing_live_claims.push(l.trim().to_owned());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 2. Prepare clean, deduplicated incoming `src:user` dream bullets.
+    let mut incoming_items: Vec<FileItem> = Vec::new();
+    for (observed, claim) in new_user_claims {
+        let clean = neutralize_memory_tags(claim.trim());
+        if clean.is_empty()
+            || is_ephemeral_session_imperative(&clean)
+            || scan_for_secrets_and_pii(&clean).is_err()
+        {
+            continue;
+        }
+        let lower = clean.to_lowercase();
+        if lower.contains("update supersedes") || lower.starts_with("dream run ") {
+            continue;
+        }
+        if tombstones
+            .iter()
+            .any(|t| t.matches_item(Some(path), None, None, &clean))
+        {
+            continue;
+        }
+        if canonical_dedup_key(&clean).is_empty() {
+            continue;
+        }
+        if existing_live_claims
+            .iter()
+            .any(|existing| are_ordered_equivalent_claims(existing, &clean))
+        {
+            continue;
+        }
+        existing_live_claims.push(clean.clone());
+
+        let (comment, bullet_line) = if parse_iso_date(observed).is_some() {
+            (
+                format!("<!-- dream:l1 observed:{observed} -->"),
+                format!("- [{observed}] {clean}"),
+            )
+        } else {
+            ("<!-- dream:l1 -->".to_owned(), format!("- {clean}"))
+        };
+        incoming_items.push(FileItem::Bullet(build_parsed_bullet(
+            Some(comment),
+            vec![bullet_line],
+        )));
+    }
+
+    if items.is_empty() && !incoming_items.is_empty() {
+        items.push(FileItem::RawLine(heading.to_owned()));
+        items.push(FileItem::RawLine(String::new()));
+    }
+
+    // 3. Demote oldest explicitly dream-owned unpinned non-`## History` bullets if the existing
+    //    file already exceeds `max_chars` (or byte cap) so L1 fits within its prompt slot budget.
+    let mut demoted_bullets: Vec<ParsedBullet> = Vec::new();
+    let current_rendered = render_file_items(&items);
+    if current_rendered.chars().count() > max_chars
+        || current_rendered.len() > goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
+    {
+        let mut hist = false;
+        let mut candidates: Vec<(Option<NaiveDate>, usize)> = Vec::new();
+        for (idx, item) in items.iter().enumerate() {
+            if let FileItem::RawLine(line) = item
+                && line.trim().starts_with("## ")
+            {
+                hist = line.trim() == "## History";
+            }
+            if !hist
+                && let FileItem::Bullet(b) = item
+                && b.owned_by_dream
+                && !item_is_pinned(&items, idx)
+            {
+                candidates.push((b.dream_date, idx));
+            }
+        }
+        // Oldest dream date first; ties break by earliest position in file.
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut keep_after_demote = vec![true; items.len()];
+        for (_, idx) in candidates {
+            let rendered = render_filtered_items(&items, &keep_after_demote);
+            if rendered.chars().count() <= target_chars
+                && rendered.len() <= goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
+            {
+                break;
+            }
+            keep_after_demote[idx] = false;
+            if let FileItem::Bullet(b) = &items[idx] {
+                demoted_bullets.push(b.clone());
+            }
+        }
+        items = items
+            .into_iter()
+            .zip(keep_after_demote)
+            .filter_map(|(item, k)| k.then_some(item))
+            .collect();
+    }
+
+    // 4. Append incoming bullets before any `## History` section while respecting `max_chars`.
+    let mut facts_added: u32 = 0;
+    let mut budget_full = false;
+    let base_rendered = render_file_items(&items);
+    if base_rendered.chars().count() > max_chars
+        || base_rendered.len() > goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
+    {
+        budget_full = true;
+    } else if !incoming_items.is_empty() {
+        for incoming in incoming_items {
+            let insert_pos = items
+                .iter()
+                .position(|it| matches!(it, FileItem::RawLine(line) if line.trim() == "## History"))
+                .unwrap_or(items.len());
+            let mut trial = items.clone();
+            trial.insert(insert_pos, incoming.clone());
+            let candidate_rendered = render_file_items(&trial);
+            if candidate_rendered.chars().count() > max_chars
+                || candidate_rendered.len() > goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
+            {
+                budget_full = true;
+                break;
+            }
+            items = trial;
+            facts_added = facts_added.saturating_add(1);
+        }
+    }
+
+    let final_rendered = if facts_added == 0 && duplicates_pruned == 0 && demoted_bullets.is_empty()
+    {
+        base_content.to_owned()
+    } else {
+        render_file_items(&items)
+    };
+
+    L1PlanResult {
+        new_l1_content: final_rendered,
+        facts_added,
+        duplicates_pruned,
+        demoted_bullets,
+        budget_full,
+    }
+}
+
+/// Groups demoted L1 bullets into their target L2 topic pages using the same routing rules as
+/// episodic consolidation.
+pub(super) async fn route_demoted_l1_bullets(
+    service: &MemoryService,
+    moved: Vec<ParsedBullet>,
+) -> Result<BTreeMap<String, Vec<ParsedBullet>>, MemoryError> {
+    let mut groups: BTreeMap<String, Vec<ParsedBullet>> = BTreeMap::new();
+    if moved.is_empty() {
+        return Ok(groups);
+    }
+    let page_exists = memory_page_exists(service);
+    let facts = ConceptFactIndex::load(service).await?;
+    for bullet in moved {
+        let entry = CollectedEpisodicEntry {
+            entry_id: String::new(),
+            provenance: EpisodicProvenance::User,
+            observed_date: String::new(),
+            scope: "shared".into(),
+            project_key: None,
+            thread_id: None,
+            bullets: vec![bullet.clean_text.clone()],
+        };
+        groups
+            .entry(topic_path_for_episodic(&entry, &page_exists, &facts))
+            .or_default()
+            .push(bullet);
+    }
+    Ok(groups)
+}
+
+/// Pure helper appending demoted L1 bullets into an L2 topic page's `## History` section with
+/// idempotent `<!-- demoted:<sha256> -->` markers. Returns `(updated_content, changed)`.
+pub(super) fn append_demoted_bullets_to_l2_content(
+    existing_l2: &str,
+    bullets: &[ParsedBullet],
+) -> (String, bool) {
+    let mut l2 = existing_l2.to_owned();
+    let mut in_history = false;
+    let mut existing_history = String::new();
+    for line in l2.lines() {
+        if line.trim().starts_with("## ") {
+            in_history = line.trim() == "## History";
+            continue;
+        }
+        if in_history {
+            existing_history.push_str(line);
+            existing_history.push('\n');
+        }
+    }
+    let mut blocks = String::new();
+    for bullet in bullets {
+        let block = render_file_items(&[FileItem::Bullet(bullet.clone())]);
+        let marker = format!("<!-- demoted:{} -->", sha256_str_hex(&block));
+        let complete = format!("{marker}\n{block}");
+        if !existing_history.contains(&complete) && !blocks.contains(&complete) {
+            blocks.push_str(&marker);
+            blocks.push('\n');
+            blocks.push_str(&block);
+            if !blocks.ends_with('\n') {
+                blocks.push('\n');
+            }
+        }
+    }
+    if blocks.is_empty() {
+        return (l2, false);
+    }
+    if let Some(start) = l2
+        .lines()
+        .scan(0usize, |offset, line| {
+            let current = *offset;
+            *offset += line.len() + 1;
+            Some((current, line))
+        })
+        .find_map(|(i, line)| (line.trim() == "## History").then_some(i + line.len()))
+    {
+        let end = l2[start..]
+            .lines()
+            .scan(start, |offset, line| {
+                let current = *offset;
+                *offset += line.len() + 1;
+                Some((current, line))
+            })
+            .find_map(|(i, line)| line.trim().starts_with("## ").then_some(i))
+            .unwrap_or(l2.len());
+        l2.insert_str(end, &format!("\n{blocks}"));
+    } else {
+        if !l2.is_empty() && !l2.ends_with('\n') {
+            l2.push('\n');
+        }
+        l2.push_str("\n## History\n");
+        l2.push_str(&blocks);
+    }
+    (l2, true)
+}
+
+/// Collects canonical keys of bullets archived under `## History` with `<!-- demoted:... -->`
+/// across all topic directories on disk (used to verify archive proof on pending L1 approval).
+pub(super) fn collect_archived_demoted_keys_from_disk(memory_root: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for sub in [
+        "concepts",
+        "projects",
+        "sites",
+        "people",
+        "machines",
+        "companies",
+    ] {
+        let Ok(dir) = resolve_no_symlinks(memory_root, Path::new(sub)) else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_file() {
+                continue;
+            }
+            if !entry.file_name().to_string_lossy().ends_with(".md") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            if !raw.contains("<!-- demoted:") {
+                continue;
+            }
+            collect_demoted_keys_from_markdown(&raw, &mut out);
+        }
+    }
+    out
+}
+
+pub(super) fn collect_demoted_keys_from_markdown(content: &str, out: &mut BTreeSet<String>) {
+    let mut in_history = false;
+    let mut saw_demoted_marker = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("## ") {
+            in_history = trimmed == "## History";
+            saw_demoted_marker = false;
+            continue;
+        }
+        if !in_history {
+            continue;
+        }
+        if trimmed.starts_with("<!-- demoted:") && trimmed.ends_with("-->") {
+            saw_demoted_marker = true;
+            continue;
+        }
+        if saw_demoted_marker && is_bullet_line(line) {
+            let key = canonical_dedup_key(strip_bullet_prefix(trimmed));
+            if !key.is_empty() {
+                out.insert(key);
+            }
+            saw_demoted_marker = false;
+        }
+    }
+}
+
+/// Candidate file mutation staged during Stage 2 of transactional dreaming.
+pub(super) struct CandidateFilePlan {
+    pub path: String,
+    pub is_l1: bool,
+    pub base_content: String,
+    pub base_revision: Option<String>,
+    pub base_sha256: String,
+    pub new_content: String,
+    pub facts_added: u32,
+    pub facts_moved_to_history: u32,
+    /// Main page of the page family this file belongs to (all members commit together, in
+    /// `family_order`, and are skipped together).
+    pub family: Option<String>,
+    pub family_order: u32,
+    /// `(base, new)` the claim gate checks instead of this file alone: the whole family.
+    pub gate: Option<(String, String)>,
+    pub allow_shrink: bool,
+    /// Canonical keys of dream-owned L1 bullets archived into L2 `## History` in this run.
+    pub archived_demoted_keys: BTreeSet<String>,
+    /// L2 target paths whose commit MUST succeed before this L1 file may shrink.
+    pub archive_deps: BTreeSet<String>,
+}
+
+/// Stage 2 L1 consolidation output (USER.md plan, MEMORY.md plan or pending approval, and L2
+/// archive plans).
+pub(super) struct StagedL1Outcome {
+    pub pending_l1: Option<PendingL1Approval>,
+    pub pending_l1_archived_keys: BTreeSet<String>,
+    pub pending_l1_archive_deps: BTreeSet<String>,
+    pub prior_pending_run_id: Option<String>,
+    pub duplicates_pruned: u32,
+    pub conflicts: Vec<MemoryDreamConflict>,
+}
+
+/// Stages bounded L1 consolidation for `USER.md` and `MEMORY.md` alongside their L2 `## History`
+/// demotion archive plans (which always commit before L1).
+#[allow(clippy::too_many_arguments)] // -- internal stage-2 helper aggregating transactional run inputs
+pub(super) async fn stage_l1_and_archive_plans(
+    engine: &MemoryDreamEngine,
+    service: &MemoryService,
+    opts: &TransactionalDreamOptions,
+    run_id: &str,
+    ts_str: &str,
+    today: &str,
+    user_l1_candidates: &[(String, String)],
+    rules_l1_candidates: &[(String, String)],
+    tombstones: &[ForgetTombstone],
+    plans: &mut Vec<CandidateFilePlan>,
+) -> Result<StagedL1Outcome, MemoryError> {
+    let mut conflicts = Vec::new();
+    let mut duplicates_pruned: u32 = 0;
+    let mut demoted_l2_groups: BTreeMap<String, Vec<ParsedBullet>> = BTreeMap::new();
+
+    // 1. Consolidate USER.md (<= 2,000 chars).
+    let user_base_doc = match service.read_file("USER.md".to_owned(), false).await {
+        Ok(doc) => Some(doc),
+        Err(MemoryError::NotFound { .. }) => None,
+        Err(e) => return Err(e),
+    };
+    if user_base_doc.is_some() || !user_l1_candidates.is_empty() {
+        let (base_content, base_revision) = match user_base_doc {
+            Some(doc) => (doc.content, Some(doc.revision)),
+            None => (String::new(), None),
+        };
+        let base_sha256 = sha256_str_hex(&base_content);
+        let l1_plan = plan_l1_consolidation(
+            "USER.md",
+            "# User Profile",
+            &base_content,
+            user_l1_candidates,
+            tombstones,
+        );
+        duplicates_pruned = duplicates_pruned.saturating_add(l1_plan.duplicates_pruned);
+        if l1_plan.budget_full {
+            conflicts.push(MemoryDreamConflict {
+                path: "USER.md".to_owned(),
+                kind: MemoryDreamConflictKind::Duplicate,
+                existing_fact: String::new(),
+                candidate_fact: String::new(),
+                source_turn_id: None,
+                resolution: "l1_budget_full".to_owned(),
+            });
+        }
+        let mut user_archived_keys = BTreeSet::new();
+        let mut user_archive_deps = BTreeSet::new();
+        if !l1_plan.demoted_bullets.is_empty() {
+            for b in &l1_plan.demoted_bullets {
+                let key = canonical_dedup_key(&b.clean_text);
+                if !key.is_empty() {
+                    user_archived_keys.insert(key);
+                }
+            }
+            let routed = route_demoted_l1_bullets(service, l1_plan.demoted_bullets).await?;
+            for (target, bullets) in routed {
+                user_archive_deps.insert(target.clone());
+                demoted_l2_groups.entry(target).or_default().extend(bullets);
+            }
+        }
+        if l1_plan.new_l1_content != base_content {
+            let allow_shrink = !user_archived_keys.is_empty() || l1_plan.duplicates_pruned > 0;
+            plans.push(CandidateFilePlan {
+                path: "USER.md".to_owned(),
+                is_l1: true,
+                base_content,
+                base_revision,
+                base_sha256,
+                new_content: l1_plan.new_l1_content,
+                facts_added: l1_plan.facts_added,
+                facts_moved_to_history: u32::try_from(user_archived_keys.len()).unwrap_or(u32::MAX),
+                family: None,
+                family_order: 0,
+                gate: None,
+                allow_shrink,
+                archived_demoted_keys: user_archived_keys,
+                archive_deps: user_archive_deps,
+            });
+        }
+    }
+
+    // 2. Consolidate MEMORY.md (<= 2,500 chars), honoring `opts.require_l1_approval`.
+    let mut pending_l1: Option<PendingL1Approval> = None;
+    let mut pending_l1_archived_keys = BTreeSet::new();
+    let mut pending_l1_archive_deps = BTreeSet::new();
+    let existing_pending_l1 = if opts.require_l1_approval {
+        engine.pending_l1_approval()?
+    } else {
+        None
+    };
+    let prior_pending_run_id = existing_pending_l1.as_ref().map(|p| p.run_id.clone());
+    let mem_base_doc = match service.read_file("MEMORY.md".to_owned(), false).await {
+        Ok(doc) => Some(doc),
+        Err(MemoryError::NotFound { .. }) => None,
+        Err(e) => return Err(e),
+    };
+    if mem_base_doc.is_some() || !rules_l1_candidates.is_empty() || existing_pending_l1.is_some() {
+        let (base_content, base_revision) = match mem_base_doc {
+            Some(doc) => (doc.content, Some(doc.revision)),
+            None => (String::new(), None),
+        };
+        let base_sha256 = sha256_str_hex(&base_content);
+        let mut combined_candidates: Vec<(String, String)> = Vec::new();
+        let mut seed_content = base_content.clone();
+        if let Some(ref existing) = existing_pending_l1 {
+            if existing.base_sha256 == base_sha256 {
+                seed_content = existing.proposed_content.clone();
+            } else {
+                for diff_line in existing.unified_diff.lines() {
+                    if let Some(added_bullet) = diff_line.strip_prefix("+- ") {
+                        let trimmed = added_bullet.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Some(rest) = trimmed.strip_prefix('[')
+                            && let Some((date_part, body)) = rest.split_once("] ")
+                            && date_part.len() == 10
+                            && !body.trim().is_empty()
+                        {
+                            combined_candidates
+                                .push((date_part.to_owned(), body.trim().to_owned()));
+                        } else {
+                            combined_candidates.push((today.to_owned(), trimmed.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        combined_candidates.extend(rules_l1_candidates.iter().cloned());
+        let l1_plan = plan_l1_consolidation(
+            "MEMORY.md",
+            "# Global Operating Rules",
+            &seed_content,
+            &combined_candidates,
+            tombstones,
+        );
+        duplicates_pruned = duplicates_pruned.saturating_add(l1_plan.duplicates_pruned);
+        if l1_plan.budget_full {
+            conflicts.push(MemoryDreamConflict {
+                path: "MEMORY.md".to_owned(),
+                kind: MemoryDreamConflictKind::Duplicate,
+                existing_fact: String::new(),
+                candidate_fact: String::new(),
+                source_turn_id: None,
+                resolution: "l1_budget_full".to_owned(),
+            });
+        }
+        let mut mem_archived_keys = BTreeSet::new();
+        let mut mem_archive_deps = BTreeSet::new();
+        if !l1_plan.demoted_bullets.is_empty() {
+            for b in &l1_plan.demoted_bullets {
+                let key = canonical_dedup_key(&b.clean_text);
+                if !key.is_empty() {
+                    mem_archived_keys.insert(key);
+                }
+            }
+            let routed = route_demoted_l1_bullets(service, l1_plan.demoted_bullets).await?;
+            for (target, bullets) in routed {
+                mem_archive_deps.insert(target.clone());
+                demoted_l2_groups.entry(target).or_default().extend(bullets);
+            }
+        }
+        if l1_plan.new_l1_content != base_content {
+            if opts.require_l1_approval {
+                let diff =
+                    build_simple_unified_diff("MEMORY.md", &base_content, &l1_plan.new_l1_content);
+                pending_l1_archived_keys = mem_archived_keys;
+                pending_l1_archive_deps = mem_archive_deps;
+                pending_l1 = Some(PendingL1Approval {
+                    run_id: run_id.to_owned(),
+                    at: ts_str.to_owned(),
+                    base_sha256,
+                    proposed_content: l1_plan.new_l1_content,
+                    unified_diff: diff,
+                });
+            } else {
+                let allow_shrink = !mem_archived_keys.is_empty() || l1_plan.duplicates_pruned > 0;
+                plans.push(CandidateFilePlan {
+                    path: "MEMORY.md".to_owned(),
+                    is_l1: true,
+                    base_content,
+                    base_revision,
+                    base_sha256,
+                    new_content: l1_plan.new_l1_content,
+                    facts_added: l1_plan.facts_added,
+                    facts_moved_to_history: u32::try_from(mem_archived_keys.len())
+                        .unwrap_or(u32::MAX),
+                    family: None,
+                    family_order: 0,
+                    gate: None,
+                    allow_shrink,
+                    archived_demoted_keys: mem_archived_keys,
+                    archive_deps: mem_archive_deps,
+                });
+            }
+        }
+    }
+
+    // 3. Merge demoted bullets into L2 `## History` archive plans (committed before L1).
+    for (target, bullets) in demoted_l2_groups {
+        if let Some(existing_plan) = plans.iter_mut().find(|p| p.path == target) {
+            let (updated, changed) =
+                append_demoted_bullets_to_l2_content(&existing_plan.new_content, &bullets);
+            if changed {
+                existing_plan.new_content = updated;
+                if let Some((_, ref mut gate_new)) = existing_plan.gate {
+                    let (gate_upd, _) = append_demoted_bullets_to_l2_content(gate_new, &bullets);
+                    *gate_new = gate_upd;
+                }
+            }
+        } else {
+            let (base_content, base_revision) = match service.read_file(target.clone(), false).await
+            {
+                Ok(doc) => (doc.content, Some(doc.revision)),
+                Err(MemoryError::NotFound { .. }) => (String::new(), None),
+                Err(e) => return Err(e),
+            };
+            let (updated, changed) = append_demoted_bullets_to_l2_content(&base_content, &bullets);
+            if changed {
+                let base_sha256 = sha256_str_hex(&base_content);
+                plans.push(CandidateFilePlan {
+                    path: target,
+                    is_l1: false,
+                    base_content,
+                    base_revision,
+                    base_sha256,
+                    new_content: updated,
+                    facts_added: 0,
+                    facts_moved_to_history: u32::try_from(bullets.len()).unwrap_or(u32::MAX),
+                    family: None,
+                    family_order: 0,
+                    gate: None,
+                    allow_shrink: false,
+                    archived_demoted_keys: BTreeSet::new(),
+                    archive_deps: BTreeSet::new(),
+                });
+            }
+        }
+    }
+
+    Ok(StagedL1Outcome {
+        pending_l1,
+        pending_l1_archived_keys,
+        pending_l1_archive_deps,
+        prior_pending_run_id,
+        duplicates_pruned,
+        conflicts,
+    })
+}
