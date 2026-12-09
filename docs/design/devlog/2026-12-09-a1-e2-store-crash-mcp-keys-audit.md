@@ -35,18 +35,18 @@ Fix: `index::is_damaged_row` (`InvalidColumnType`, `FromSqlConversionFailure`, `
 from the thread folders, as for any other corrupt index.
 
 Review round 1 (Codex gpt-6.1-terra xhigh on cc-03, APPROVE, no P0/P1) found a P2 of the same kind before
-\`load_all\`: a \`meta.complete\` value stored with the wrong type failed \`Index::open\`. Fixed forward red-first:
-\`Index::open\` also rebuilds on \`is_damaged_row\`, with a fourth case in the second test below. The reviewer notes
+`load_all`: a `meta.complete` value stored with the wrong type failed `Index::open`. Fixed forward red-first:
+`Index::open` also rebuilds on `is_damaged_row`, with a fourth case in the second test below. The reviewer notes
 the broad guard could hide a future query/type mistake as a rebuild; the index is a cache, so that costs a
-rebuild and no data. GOAT 1 has no cache index to compare: its update rollback runs \`integrity_check\` on its
-authoritative database (\`apps/server/src/serviceLauncherDatabase.ts:370-398\` @ origin/dev).
+rebuild and no data. GOAT 1 has no cache index to compare: its update rollback runs `integrity_check` on its
+authoritative database (`apps/server/src/serviceLauncherDatabase.ts:370-398` @ origin/dev).
 
 Red first, both on the unfixed tree with the production error:
 
 - `tests/index.rs` `an_index_cut_short_anywhere_still_opens_with_every_thread`: cuts at 10%, 50%, 90%, 99%,
   one page short and one byte short; every open succeeds with all 200 threads.
 - `tests/index.rs` `index_rows_with_the_wrong_column_types_are_rebuilt`: a NULL id, text in `dirty`, a BLOB
-  `doc`; each open reports `Rebuilt { reason: "corrupt: ...", complete: true }` with the same cards.
+  `doc`, a BLOB `meta.complete`; each open reports `Rebuilt { reason: "corrupt: ...", complete: true }` with the same cards.
 
 Limit kept: a crash between `atomic_write`'s temp file and its rename leaves an inert `.card.json.tmp-<pid>-<hex>`
 in the thread folder (the card itself stays old or new, never torn). Nothing sweeps it; it goes with the folder.
