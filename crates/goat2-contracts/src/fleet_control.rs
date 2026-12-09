@@ -83,9 +83,11 @@ pub struct FleetControlPlane {
     #[ts(optional, as = "Option<Vec<String>>")]
     #[schemars(length(max = 64), extend("uniqueItems" = true), inner(length(min = 1, max = 256)))]
     pub learner_node_ids: Vec<String>,
-    /// This host's own role, while it is a member of a running record; absent otherwise.
+    /// This host's own role, while it is a member of a running record; absent otherwise (null is
+    /// invalid).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(with = "FleetControlRole")]
     pub role: Option<FleetControlRole>,
     /// Whether a majority of voters answers. Only a leader can tell; absent elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,7 +169,7 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             voter_node_ids: Vec<String>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             learner_node_ids: Option<Vec<String>>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             role: Option<FleetControlRole>,
             #[serde(default)]
             has_quorum: Option<bool>,

@@ -96,3 +96,17 @@ the witness itself, so no client could derive it.
   the voters commit five more entries, the learner restarts from its folder with exactly the entries
   it had, then rejoins and catches up. Mutation: with the witness flag ignored in `metrics_view`
   the test fails at "members agree on roles"; reverted.
+- C-Gate round 1 (Codex gpt-6.1-terra xhigh): P1 `role: null` was accepted by serde and the
+  schema while the field is absent-only; fixed (refused by both, `a_null_role_is_refused`). P2: a
+  witness can still lead as a last resort, so the test no longer asserts it never leads. P2 left as
+  noted: like `voterNodeIds`, sorted order and control characters in learner ids are refused by
+  serde only (JSON Schema cannot express order); the host drops ids past 64.
+- Fresh after the fix: `cargo test -p goat2-control`; `-p goat2-contracts --no-fail-fast` (all
+  pass except `roundtrip::inventory_covers_all_tags`, which fails the same way on `bfed28103c`
+  without this change: three client-frame tags missing from the fixture inventory);
+  `-p goat2-host-mesh --lib control_plane` (23); the two disk failover tests 15 of 15 sequential
+  runs; clippy `--tests -D warnings` on goat2-control, -contracts, -host-mesh; `cargo fmt --all
+  --check`; `pnpm check:ratchets`; `python3 scripts/v1-lift.py --check`; typecheck of
+  contracts-rs, client and web; `node scripts/check-discipline.ts origin/goat2 HEAD`.
+- NOT RUN: full CI `lane=full`; macOS and Windows runs of the new tests; web/mobile UI for the new
+  fields (none added).

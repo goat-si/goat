@@ -29,7 +29,8 @@ voterNodeIds: Array<string>,
  */
 learnerNodeIds?: Array<string>,
 /**
- * This host's own role, while it is a member of a running record; absent otherwise.
+ * This host's own role, while it is a member of a running record; absent otherwise (null is
+ * invalid).
  */
 role?: FleetControlRole,
 /**

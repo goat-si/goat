@@ -6178,15 +6178,8 @@
           ]
         },
         "role": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FleetControlRole"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "This host's own role, while it is a member of a running record; absent otherwise."
+          "$ref": "#/$defs/FleetControlRole",
+          "description": "This host's own role, while it is a member of a running record; absent otherwise (null is\ninvalid)."
         },
         "state": {
           "$ref": "#/$defs/FleetControlPlaneState"

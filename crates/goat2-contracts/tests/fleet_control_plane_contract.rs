@@ -227,6 +227,18 @@ fn an_unknown_role_is_kept() {
     );
 }
 
+/// `role` is absent-only: null is refused by serde and the schema alike.
+#[test]
+fn a_null_role_is_refused() {
+    let schema = codegen::schema_value::<FleetSnapshot>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let mut cp = control_plane();
+    cp["role"] = json!(null);
+    let snapshot = json!({"machines":[machine()],"controlPlane":cp});
+    assert!(!validator.is_valid(&snapshot), "schema accepted {snapshot}");
+    assert!(serde_json::from_value::<FleetSnapshot>(snapshot).is_err());
+}
+
 #[test]
 fn learner_bounds_are_checked_on_read_and_on_write() {
     let schema = codegen::schema_value::<FleetSnapshot>();
