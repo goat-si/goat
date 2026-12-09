@@ -85,4 +85,13 @@ NOT RUN (planned): a real Windows update inside a `KILL_ON_JOB_CLOSE` job (no Wi
 NOT RUN: real Windows (Windows PowerShell 5.1 Add-Type, a `KILL_ON_JOB_CLOSE` job with and without breakaway, a Defender
 lock, `scripts/release/windows-update-e2e.ts`); no Windows host in this lane.
 
+## C-Gate review round 1 (codex gpt-6.1-terra xhigh) on `47fa020d2d`, fixed in `94fdd2919b`
+- P1 partial breakaway from nested jobs: `IsProcessInJob` now runs on every suspended start, breakaway or not.
+- P1 recovery killed between the move back and the registry write: the next run finds no app in the registered
+  `.update-old` and one in the default folder, and only registers it (test kills the installer after the rename).
+- P2 `-CurrentExe` is the long form of `execPath` (`realpath.native`), matching the long `InstallLocation` NSIS writes.
+- Re-verified on `94fdd2919b`: desktop updates 220/220, NSIS 31/31 (the new interruption test failed first), desktop
+  typecheck exit 0, ratchets exit 0, discipline 0 findings, pwsh parse 0 errors + spawner compiles.
+
+
 
