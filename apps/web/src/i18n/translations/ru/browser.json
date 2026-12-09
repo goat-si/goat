@@ -37,6 +37,7 @@
   "browser.find.noMatches": "Совпадений нет",
   "browser.find.placeholder": "Поиск на странице",
   "browser.find.previous": "Предыдущее совпадение",
+  "browser.live.thisHost": "хост GOAT 2",
   "browser.loadToAnnotate": "Загрузите страницу для аннотации",
   "browser.pageUnreachable": "Страница недоступна",
   "browser.permissions.allowOnce": "Разрешить один раз",

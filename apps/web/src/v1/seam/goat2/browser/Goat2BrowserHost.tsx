@@ -357,8 +357,11 @@ function useBrowserHostLifetime(): void {
       closeFinishedAgentBrowserTabs(before, after);
     });
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
-    // Tabs a thread on another machine opens there arrive in its screen_run cells, with or without the desktop bridge.
-    const unsubscribeRemoteTabs = client ? watchRemoteBrowserTabs(client) : undefined;
+    // Tabs a thread on another machine opens there arrive in its screen_run cells, with or without the desktop bridge;
+    // without the bridge (hosted web over WS) the host's own threads' tabs arrive the same way (Track 6A-3).
+    const unsubscribeRemoteTabs = client
+      ? watchRemoteBrowserTabs(client, { includeHostThreads: previewBridge === null })
+      : undefined;
     const unsubscribeHoldCursors = client?.subscribeBrowserOwners((event) => {
       if (event.type === "browser_tab_owner" && event.closed) {
         const previous = usePersonHeldBrowserTabs.getState().owners[event.tabId];
