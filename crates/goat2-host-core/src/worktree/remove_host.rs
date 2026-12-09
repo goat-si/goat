@@ -10,12 +10,12 @@
 
 use std::path::{Path, PathBuf};
 
-use goat2_contracts::{InventoryNote, ProjectText, WorktreeRemoval};
+use goat2_contracts::{ProjectText, WorktreeRemoval};
 
 use super::git::{Git, GitOptions};
 use super::inventory::{
-    CleanupEntry, CleanupPreview, InventoryError, WorktreeFacts, host_context, saved_by, scan_one,
-    scan_with, sweep_blocker, threads_within, unsaved_work,
+    CleanupEntry, CleanupPreview, InventoryError, WorktreeFacts, host_context, scan_one, scan_with,
+    sweep_blocker, threads_within, unsaved_work,
 };
 use super::removal::{BRAIN_PERMIT_RAN_OUT, RemovalInput, RemovalOutcome, remove};
 
@@ -44,48 +44,7 @@ pub(crate) mod test_hooks {
     }
 }
 
-/// Why a removal was refused (C5-39 reasons), or that its outcome is unknown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoveRefusal {
-    RemoteBranchDeletionUnsupported,
-    Busy(String),
-    MainCheckout(String),
-    ProjectFolder(String),
-    UnsavedWork(String),
-    InUse(String),
-    NotAWorktree(String),
-    Unavailable(String),
-    /// The clientRequestId was used for another removal.
-    Conflict(String),
-    /// deleteBranch refused: it is (or may be) the repository's default branch, whatever the flags.
-    DefaultBranch(String),
-    /// A step after the folder was moved failed; never retried.
-    Unknown(String),
-    /// The Pool's main bot (GOAT2_POOL=1): the brain permit of the MCP call ran out before this
-    /// step; nothing more was changed.
-    BrainFenced(String),
-}
-
-impl RemoveRefusal {
-    pub fn message(&self) -> &str {
-        match self {
-            Self::RemoteBranchDeletionUnsupported => {
-                "remote worktree removal cannot delete branches"
-            }
-            Self::Busy(m)
-            | Self::MainCheckout(m)
-            | Self::ProjectFolder(m)
-            | Self::UnsavedWork(m)
-            | Self::InUse(m)
-            | Self::NotAWorktree(m)
-            | Self::Unavailable(m)
-            | Self::Conflict(m)
-            | Self::DefaultBranch(m)
-            | Self::Unknown(m)
-            | Self::BrainFenced(m) => m,
-        }
-    }
-}
+pub use super::remove_core::*;
 
 /// Stop only eligible bound sessions, and only when every observed holder belongs to one of
 /// their process groups. The normal removal still acquires its lease and checks holders again.
@@ -203,41 +162,6 @@ fn resolve_user_home(host: &crate::core::Host) -> Option<PathBuf> {
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
         })
-}
-
-/// Computes all scratch directory paths associated with `worktree_path`:
-/// 1. The cache scratch directory (`~/.cache/goat2/scratch/<name>-<hash>`).
-/// 2. The legacy `<data_dir>/scratch/<name>-<hash>` directory.
-///
-/// Deduplicates when both resolve to the same path.
-pub(crate) fn worktree_scratch_dirs(
-    home: Option<&Path>,
-    data_dir: &Path,
-    worktree_path: &Path,
-) -> Vec<PathBuf> {
-    let default_worktrees = data_dir.join("worktrees");
-    let mut dirs = Vec::with_capacity(2);
-    if let Ok(cache_scratch) =
-        super::directory::resolve_worktree_scratch_dir(home, &default_worktrees, worktree_path)
-    {
-        dirs.push(cache_scratch);
-    }
-    let legacy_scratch = super::directory::scratch_dir(
-        &super::directory::scratch_root(&default_worktrees),
-        worktree_path,
-    );
-    if !dirs.iter().any(|existing| existing == &legacy_scratch) {
-        dirs.push(legacy_scratch);
-    }
-    dirs
-}
-
-fn note(text: String) -> InventoryNote {
-    let mut t = text;
-    while t.encode_utf16().count() > 1024 {
-        t.pop();
-    }
-    InventoryNote(t)
 }
 
 /// The threads bound to `path` that would make a removal unsafe now: busy (a run, a queue, an ask)
@@ -820,232 +744,6 @@ async fn host_remove_worktree_with_path_inner(
     ))
 }
 
-/// One line of `git` output, or None.
-pub(crate) async fn line(git: &Git, cwd: &Path, args: &[&str], secs: u64) -> Option<String> {
-    let out = git
-        .run(
-            "worktree.remove",
-            cwd,
-            args,
-            GitOptions {
-                allow_non_zero_exit: true,
-                timeout: Some(std::time::Duration::from_secs(secs)),
-                ..Default::default()
-            },
-        )
-        .await
-        .ok()?;
-    if !out.success() {
-        return None;
-    }
-    super::git::complete("worktree.remove", cwd, &out).ok()?;
-    Some(out.stdout)
-}
-
-/// v1 `remoteDefaultBranch` (WorktreeInventoryService.ts:544-562): the recorded remote HEAD, or
-/// the remote's own answer when none is recorded.
-pub(crate) async fn remote_default_branch(git: &Git, repo: &Path, remote: &str) -> Option<String> {
-    if let Some(recorded) = line(
-        git,
-        repo,
-        &[
-            "symbolic-ref",
-            "--quiet",
-            &format!("refs/remotes/{remote}/HEAD"),
-        ],
-        10,
-    )
-    .await
-        && let Some(b) = recorded
-            .trim()
-            .strip_prefix(&format!("refs/remotes/{remote}/"))
-        && !b.is_empty()
-    {
-        return Some(b.to_string());
-    }
-    let listed = line(git, repo, &["ls-remote", "--symref", remote, "HEAD"], 15).await?;
-    listed.lines().find_map(|l| {
-        let rest = l.strip_prefix("ref: refs/heads/")?;
-        let (name, tail) = rest.split_once('\t')?;
-        (tail == "HEAD" && !name.is_empty()).then(|| name.to_string())
-    })
-}
-
-/// v1 `branchBlocker` (WorktreeInventoryService.ts:565-605): why the branch must outlive its
-/// worktree, or None when deleting it loses nothing. The default branch is refused whatever the
-/// flags; when the remote cannot name its default, main/master and any branch the remote also has
-/// are treated as possibly the default. Commits nothing else holds need deleteUnsavedBranch.
-enum BranchRefusal {
-    Default(String),
-    Unsaved(String),
-}
-
-async fn branch_blocker(
-    git: &Git,
-    facts: &WorktreeFacts,
-    delete_unsaved: bool,
-) -> Option<BranchRefusal> {
-    let branch = facts.entry.branch.as_deref()?;
-    let repo = &facts.entry.repository;
-    let remotes: Vec<String> = line(git, repo, &["remote"], 10)
-        .await
-        .map(|s| {
-            s.lines()
-                .map(str::to_string)
-                .filter(|r| !r.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let remote = super::create::primary_remote(&remotes);
-    let default = match &remote {
-        Some(r) => remote_default_branch(git, repo, r).await,
-        None => None,
-    };
-    match default {
-        Some(d) if d == branch => {
-            return Some(BranchRefusal::Default(format!(
-                "branch {branch} is the repository's default branch"
-            )));
-        }
-        Some(_) => {}
-        None => {
-            if branch == "main" || branch == "master" {
-                return Some(BranchRefusal::Default(format!(
-                    "branch {branch} is the repository's default branch"
-                )));
-            }
-            if let Some(r) = &remote {
-                // A remote that cannot be asked counts as having the branch (fail closed, v1).
-                let on_remote = match line(
-                    git,
-                    repo,
-                    &["ls-remote", "--heads", r, &format!("refs/heads/{branch}")],
-                    15,
-                )
-                .await
-                {
-                    Some(out) => !out.trim().is_empty(),
-                    None => true,
-                };
-                if on_remote {
-                    return Some(BranchRefusal::Default(format!(
-                        "branch {branch} may be the repository's default branch: {r} could not be asked for its default and has a branch of this name"
-                    )));
-                }
-            }
-        }
-    }
-    if saved_by(git, facts).await.is_none() && !delete_unsaved {
-        return Some(BranchRefusal::Unsaved(format!(
-            "branch {branch} holds commits on no remote or other branch. Pass deleteUnsavedBranch to delete it anyway"
-        )));
-    }
-    None
-}
-
-/// One removal's durable answer by its clientRequestId (lane E P2 on 251d33ddf0d): a same-key retry
-/// after a restart, or after the in-memory command cache let the key go, gets the original answer
-/// (the folder is gone by then, so running again would say not_a_worktree). Kept in
-/// `<data dir>/worktree-removals.json`, the newest 500 for 30 days, written whole and atomically;
-/// like the C5-36 upload record. Only outcomes are kept: a refusal before the move passes and reruns.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Receipt {
-    pub key: String,
-    pub args: String,
-    pub at_ms: i64,
-    /// The answer, or the unknown outcome's text.
-    pub removal: Option<WorktreeRemoval>,
-    pub unknown: Option<String>,
-}
-
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct ReceiptsFile {
-    version: u32,
-    receipts: Vec<Receipt>,
-}
-
-static RECEIPTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-// Bound memory independently of the number of request keys. Collisions only serialize unrelated
-// removals; both local and peer callers take the same stripe before reading or writing receipts.
-static REMOVAL_KEYS: std::sync::LazyLock<Vec<std::sync::Arc<tokio::sync::Mutex<()>>>> =
-    std::sync::LazyLock::new(|| {
-        (0..64)
-            .map(|_| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-            .collect()
-    });
-
-fn removal_key_stripe(data_dir: &Path, key: &str) -> usize {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    data_dir.hash(&mut hash);
-    key.hash(&mut hash);
-    (hash.finish() % REMOVAL_KEYS.len() as u64) as usize
-}
-const RECEIPT_KEEP: usize = 500;
-const RECEIPT_DAYS_MS: i64 = 30 * 86_400_000;
-
-fn receipts_file(data_dir: &Path) -> PathBuf {
-    data_dir.join("worktree-removals.json")
-}
-
-fn read_receipts(file: &Path) -> Result<Vec<Receipt>, String> {
-    match std::fs::read(file) {
-        Ok(bytes) => {
-            let parsed: ReceiptsFile = serde_json::from_slice(&bytes)
-                .map_err(|e| format!("cannot read the worktree removal receipts: {e}"))?;
-            if parsed.version > 1 {
-                return Err("the worktree removal receipts are from a newer GOAT".into());
-            }
-            Ok(parsed.receipts)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("cannot read the worktree removal receipts: {e}")),
-    }
-}
-
-/// The receipt for `key`, if any. An unreadable file is an error, never "no receipt" (that would
-/// run a removal again).
-pub fn find_receipt(data_dir: &Path, key: &str) -> Result<Option<Receipt>, String> {
-    let _g = RECEIPTS.lock().unwrap();
-    Ok(read_receipts(&receipts_file(data_dir))?
-        .into_iter()
-        .find(|r| r.key == key))
-}
-
-pub fn record_receipt(data_dir: &Path, receipt: Receipt) -> Result<(), String> {
-    let _g = RECEIPTS.lock().unwrap();
-    let file = receipts_file(data_dir);
-    let mut receipts = read_receipts(&file)?;
-    let cutoff = receipt.at_ms - RECEIPT_DAYS_MS;
-    receipts.retain(|r| r.key != receipt.key && r.at_ms > cutoff);
-    receipts.push(receipt);
-    if receipts.len() > RECEIPT_KEEP {
-        let extra = receipts.len() - RECEIPT_KEEP;
-        receipts.drain(..extra);
-    }
-    write_receipts(data_dir, &file, receipts)
-}
-
-fn write_receipts(data_dir: &Path, file: &Path, receipts: Vec<Receipt>) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(&ReceiptsFile {
-        version: 1,
-        receipts,
-    })
-    .map_err(|e| e.to_string())?;
-    let tmp = file.with_extension("json.tmp");
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(&bytes).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
-    std::fs::rename(&tmp, file).map_err(|e| e.to_string())?;
-    super::snapshot::sync_dir_after_rename(data_dir);
-    Ok(())
-}
-
 /// Text of a pending receipt: written right before the folder moves, replaced by the outcome.
 const PENDING: &str = "the host stopped while this worktree was being removed; its folder may be in the trash folder under the data dir";
 
@@ -1159,19 +857,4 @@ async fn host_remove_worktree_keyed_inner(
         Err(e) => tracing::warn!(error = %e, "could not update a worktree removal receipt"),
     }
     result
-}
-
-/// Drops `key`'s receipt (a refusal before the move: nothing happened). If this fails (only
-/// logged), the pending receipt stays and a same-key retry answers unknown_outcome although nothing
-/// moved: the safe side; the person retries with a new key (cc-03 P3).
-pub fn forget_receipt(data_dir: &Path, key: &str) -> Result<(), String> {
-    let _g = RECEIPTS.lock().unwrap();
-    let file = receipts_file(data_dir);
-    let mut receipts = read_receipts(&file)?;
-    let before = receipts.len();
-    receipts.retain(|r| r.key != key);
-    if receipts.len() == before {
-        return Ok(());
-    }
-    write_receipts(data_dir, &file, receipts)
 }

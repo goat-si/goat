@@ -24,6 +24,7 @@ goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-secret-redaction.workspace = true
 chrono.workspace = true
+futures-util.workspace = true
 rand.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
