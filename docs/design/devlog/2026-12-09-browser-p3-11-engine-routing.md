@@ -88,4 +88,15 @@ Measured on this Mac (Aside CLI 1.26.1126.1735): `aside mcp` initialize 0.13 s, 
   schemas; the drift test passes.
 - Real Aside (opt-in `live_aside_round_trip`, `--include-ignored`): diagnose ready, open example.com in a
   background tab, read_page, close: passed in 0.81 s.
+- After the review fixes: `cargo test -p goat2-host-screen` 359 passed, 0 failed, 1 ignored (the live
+  test); `cargo test -p goat2-thread-store -p goat2-contracts` 1107 passed, 0 failed; the host-level
+  `screen::engine_choice_host_tests` passed; `cargo clippy` (`-D warnings`, the five touched crates,
+  all targets) and `cargo fmt --all --check` exit 0; `pnpm check:ratchets` exit 0 (`host-core-src-lines`
+  170116 / 170313); `python3 scripts/v1-lift.py --check` 0 problems; `node scripts/check-discipline.ts`
+  0 findings; `apps/web` typecheck exit 0; vitest unit `src/v1/seam/goat2/browser` +
+  `preview-sessions` 237 passed; vitest browser (Chromium) `ThreadBrowserEnginePill.browser.test.tsx` +
+  `V1BrowserTab.browser.test.tsx` 10 passed.
+- NOT RUN: full workspace `cargo test` and cross-OS CI (left to fast CI and the batched full run);
+  the packaged Dev app with `GOAT2_BROWSER_ENGINE=auto` (the pill evidence is the Chromium capture of the
+  real panel above).
 

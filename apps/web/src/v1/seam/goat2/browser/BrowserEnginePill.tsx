@@ -209,7 +209,7 @@ export function BrowserEnginePill({
                 <div className="text-muted-foreground">{t("browser.enginePill.attempts")}</div>
                 <ul className="space-y-0.5">
                   {choice.attempts.map((attempt, index) => (
-                    <li key={`${attempt.engine}-${index}`} className="truncate text-foreground">
+                    <li key={`${attempt.engine}-${index}`} className="break-words text-foreground">
                       {resolveEngineTitle(attempt.engine, builtinName)}
                       {attempt.reason ? ` · ${attempt.reason}` : ""}
                     </li>
