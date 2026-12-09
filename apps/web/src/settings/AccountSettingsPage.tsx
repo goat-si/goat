@@ -39,6 +39,7 @@ import {
   type EarlyAccessRedeemOutcome,
   type EarlyAccessSummary,
 } from "./EarlyAccessRedeemCard.tsx";
+import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsBanner.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -838,9 +839,13 @@ export function AccountSettingsMain({
           )}
 
           {actionError && effectiveSession.status !== "signing_in" ? (
-            <div role="alert" data-account-action-error="" style={ALERT_BOX_STYLE}>
-              <HostErrorText message={actionError} />
-            </div>
+            <OnboardingDiagnosticsBanner
+              error={actionError}
+              stage="auth"
+              primaryDataAttr="data-account-action-error"
+              preserveRawMessage
+              onDismiss={() => setScopedActionError(null)}
+            />
           ) : null}
         </section>
 

@@ -140,6 +140,11 @@ impl Host {
             screen_relay.clone(),
             opts.browser_helper.clone(),
         ));
+        // Cells reach GOAT browser through the engine router (GOAT2_BROWSER_ENGINE).
+        let engine_router = Arc::new(crate::screen::engines::host_routing_port(
+            tab_port.clone(),
+            "this machine",
+        ));
         let browser_preview_frames = opts.browser_preview_frames.clone().unwrap_or_else(|| {
             crate::screen::live_frames::BrowserLiveFramesHub::from_tabs(tab_port.clone())
         });
@@ -152,6 +157,14 @@ impl Host {
                 );
                 e.to_string()
             });
+        let mcp_oauth =
+            match goat2_host_mcp::oauth::McpOAuthBroker::open(&opts.data_dir, settings.clone()) {
+                Ok(broker) => Some(Arc::new(broker)),
+                Err(e) => {
+                    tracing::warn!(kind = e.kind(), "MCP OAuth token store is not available");
+                    None
+                }
+            };
         let terminals = Arc::new(crate::terminal::TerminalService::new(
             opts.terminal_config.clone().unwrap_or_else(|| {
                 crate::terminal::TerminalConfig::from_env(opts.data_dir.clone())
@@ -449,6 +462,7 @@ impl Host {
                     )),
                     external_mailboxes,
                     mcp_servers,
+                    mcp_oauth,
                 ),
                 screen: host_screen::ScreenState::new(
                     Arc::new(
@@ -478,15 +492,11 @@ impl Host {
                             crate::screen::phone_port::RoutingPhoneEngine::wrap(phone_engine),
                         ))
                         .with_tab_port(Some(
-                            tab_port.clone() as Arc<dyn crate::screen::relay::TabPort>
+                            engine_router.clone() as Arc<dyn crate::screen::relay::TabPort>
                         ))
                         .with_cursor_phases(Some(cursor_phases.clone()))
                         .with_site_notes(Some(site_notes.clone()))
-                        .with_browser_policy(Arc::new(
-                            crate::screen::browser_policy::SettingsBrowserPolicy::new(
-                                settings.watch(),
-                            ),
-                        ))
+                        .with_browser_policy(tab_port.install_browser_policy(settings.watch()))
                         .with_emergency_stop(Some(computer_use_state.subscribe())),
                     ),
                     cell_journals,
@@ -494,6 +504,7 @@ impl Host {
                     sandbox_probe,
                     screen_relay,
                     tab_port,
+                    engine_router,
                     browser_preview_frames,
                     devices,
                     cursor,
@@ -556,6 +567,7 @@ impl Host {
             }),
         };
         host_screen::attach_app_engine_observer(&host);
+        mcp_oauth_scope::install(&host);
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);
         }

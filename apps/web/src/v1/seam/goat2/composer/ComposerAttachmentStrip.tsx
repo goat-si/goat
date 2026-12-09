@@ -2,6 +2,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // Composer attachment preview strip (P5-U2 S24): image thumbnails + file rows above the editor.
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerAttachmentStrip.tsx (:110-308 image row, :406-500 file list).
 import { useState } from "react";
+import { classifyVideoDelivery, type VideoInputCapabilitiesLike } from "@goat2/client";
 import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
 import { videoMimeType } from "@goat/shared/video";
 import { CircleAlertIcon, PlayIcon, TextIcon, XIcon } from "../../../components/solar";
@@ -22,9 +23,11 @@ export function ComposerAttachmentStrip(props: {
   readonly items: ReadonlyArray<ComposerUploadItem>;
   readonly onRemove: (id: string) => void;
   readonly onRetry?: ((id: string) => void) | undefined;
+  readonly videoInput?: VideoInputCapabilitiesLike | null | undefined;
+  readonly showVideoDeliveryHint?: boolean | undefined;
 }) {
   const t = useWebT();
-  const { items, onRemove, onRetry } = props;
+  const { items, onRemove, onRetry, videoInput, showVideoDeliveryHint } = props;
   const { resolvedTheme } = useTheme();
   const [expandedPreview, setExpandedPreview] = useState<ExpandedImagePreview | null>(null);
 
@@ -230,12 +233,27 @@ export function ComposerAttachmentStrip(props: {
           })}
           {videos.map((video) => {
             const safeVideoUrl = sanitizeMediaUrl(video.previewUrl, "video");
+            const videoDelivery = showVideoDeliveryHint
+              ? classifyVideoDelivery(videoInput ?? null, {
+                  mimeType: videoMimeType(video) ?? video.mimeType,
+                  sizeBytes: video.sizeBytes,
+                })
+              : null;
+            const pathOnlyTooltip =
+              videoDelivery?.mode === "path-only"
+                ? videoDelivery.reason === "too-large" && videoDelivery.maxBytes !== null
+                  ? t("composer.videoPathOnlyTooLarge", { limit: formatAttachmentSize(videoDelivery.maxBytes) })
+                  : videoDelivery.reason === "unsupported-format"
+                    ? t("composer.videoPathOnlyFormat")
+                    : t("composer.videoPathOnlyModel")
+                : null;
             return (
               <div
                 key={video.id}
                 data-composer-attachment={video.id}
                 data-attachment-type="video"
                 data-attachment-status={video.status}
+                data-video-delivery={videoDelivery?.mode}
                 className="group/attachment relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border/80 bg-black"
               >
                 <button
@@ -265,6 +283,20 @@ export function ComposerAttachmentStrip(props: {
                   <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-background/85 px-1 text-center text-3xs text-foreground">
                     {formatAttachmentUploadProgress(video.progress ?? 0)}
                   </span>
+                ) : pathOnlyTooltip && video.status !== "failed" ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span
+                          data-video-path-only-badge="true"
+                          className="absolute inset-x-0 bottom-0 truncate bg-background/85 px-1 text-center text-3xs text-foreground"
+                        >
+                          {t("composer.videoPathOnly")}
+                        </span>
+                      }
+                    />
+                    <TooltipPopup side="top">{pathOnlyTooltip}</TooltipPopup>
+                  </Tooltip>
                 ) : null}
                 {video.status === "failed" && video.retryable && onRetry ? (
                   <Tooltip>

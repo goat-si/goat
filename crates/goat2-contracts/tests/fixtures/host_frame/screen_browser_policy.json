@@ -1,0 +1,8 @@
+{
+  "type": "screen_browser_policy",
+  "policy": {
+    "generation": 3,
+    "agentAccess": false,
+    "blockedBrowserHosts": ["example.com", "[::1]"]
+  }
+}

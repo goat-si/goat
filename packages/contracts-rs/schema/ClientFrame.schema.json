@@ -4878,7 +4878,9 @@
             "unsupported_op",
             "version_unsupported",
             "not_authorized",
-            "expired"
+            "expired",
+            "blocked_host",
+            "blocked_hosts_unsupported"
           ],
           "type": "string"
         },
@@ -7448,6 +7450,13 @@
         "automaticServerUpdates": {
           "description": "Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
           "type": "boolean"
+        },
+        "blockedBrowserHosts": {
+          "description": "Replaces [crate::HostSettings::blocked_browser_hosts] (whole list). Absent leaves it; null or an\nentry that is not a host name refuses the update. A person's setting.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "clientRequestId": {
           "maxLength": 256,
@@ -15886,6 +15895,73 @@
         "clientRequestId",
         "id",
         "accept"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mint a single-use Pen 2 machine invite token so another computer can join this fleet over relays.\nNever cached for replay (the reply holds a secret token). Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_invite_create",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Join another machine's Pen 2 fleet using a single-use invite token (`goat2pen1_...` / `goat2devpen1_...`).\nRefused by Pen if this machine is already in a multi-member fleet. Never replayed. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "Optional Pen name for this machine in the joined fleet.",
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "token": {
+          "description": "Single-use Pen 2 invite token minted by the target machine.",
+          "maxLength": 512,
+          "minLength": 8,
+          "pattern": "^[\\x21-\\x7e]{8,512}$",
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_join_invite",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "token"
       ],
       "type": "object"
     },

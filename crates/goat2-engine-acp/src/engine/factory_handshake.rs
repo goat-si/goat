@@ -534,19 +534,13 @@ impl AcpEngineFactory {
             opened
         };
         if shared.probe || shared.suppress_instance_notifications {
-            flavor.session_started_with_logout(
-                &opened,
-                resume_id.is_some(),
-                init.agent_version.as_deref(),
-                init.auth_logout,
-            );
+            flavor.session_started_with_init(&opened, resume_id.is_some(), &init);
         } else {
-            flavor.session_started_for_instance(
+            flavor.session_started_for_instance_with_init(
                 &shared.provider_instance_key,
                 &opened,
                 resume_id.is_some(),
-                init.agent_version.as_deref(),
-                init.auth_logout,
+                &init,
             );
         }
         // Commands can arrive before session/new completes. Publish again after the account

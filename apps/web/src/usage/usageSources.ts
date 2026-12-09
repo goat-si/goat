@@ -1,7 +1,7 @@
 // Usage page provider sources: one per machine, for buildFleetAccountQuotaView (split out of UsageMode.tsx, P3-2).
-// A remote machine's own provider feed (watchMachineProviderState) answers only while it is online. The host's
-// subscribe_fleet_usage feed keeps every machine's last readings with its state and lastSeenAt, so a machine that went
-// offline, or whose own feed has not answered yet, still shows its limits with their age instead of an empty card.
+// This machine reads its own providers list; every other machine comes from the host's one subscribe_fleet_usage
+// stream (Track C-2), which keeps each machine's last readings with its state and lastSeenAt, so a machine that went
+// offline still shows its limits with their age instead of an empty card. No provider stream is opened per machine.
 import type {
   FleetMachine,
   FleetMachineUsage,
@@ -11,7 +11,6 @@ import type {
   ProviderCapabilities,
   ServerProviderEntry,
 } from "@goat2/contracts-rs";
-import type { ProviderFeedState } from "../host/client.ts";
 import type { FleetMachineFeedStatus, FleetMachineProviderSource } from "./fleetAccountQuota.ts";
 
 export interface LocalUsageSourceInput {
@@ -31,9 +30,12 @@ export interface UsageSourcesInput {
    */
   readonly localNodeKnown: boolean;
   readonly fleetMachines: ReadonlyArray<FleetMachine>;
-  readonly remoteFeeds: Readonly<Record<string, ProviderFeedState>>;
-  /** The host's subscribe_fleet_usage machines (fleetUsageMachines), or null when the host does not serve it. */
-  readonly fleetUsage: ReadonlyArray<FleetMachineUsage> | null;
+  /** The host's subscribe_fleet_usage machines (fleetUsageMachines); kept while the feed reconnects. */
+  readonly fleetUsage: ReadonlyArray<FleetMachineUsage>;
+  /** The feed itself: loading until its first snapshot (and while it resubscribes), live, or refused by the host. */
+  readonly fleetUsageStatus: "loading" | "live" | "refused";
+  /** Why the host does not serve the feed (its message), shown on every remote machine while refused. */
+  readonly fleetUsageRefusal: string | null;
 }
 
 export interface UsageSources {
@@ -42,13 +44,6 @@ export interface UsageSources {
   readonly nodeIds: ReadonlySet<string>;
 }
 
-export function remoteFeedStatus(feed: ProviderFeedState | undefined, online: boolean): FleetMachineFeedStatus {
-  if (!online) return "offline";
-  if (!feed || feed.status === "idle" || feed.status === "connecting") return "loading";
-  if (feed.status === "refused") return "refused";
-  if (feed.status === "live") return "live";
-  return "offline";
-}
 
 /**
  * One fleet usage reading as a provider entry for the quota views (buildQuotaView, buildFleetAccountQuotaView), which
@@ -84,15 +79,42 @@ function readingEntries(usage: FleetMachineUsage | undefined): ReadonlyArray<Ser
 }
 
 /**
+ * A remote machine's source from the fleet usage feed: offline unless the fleet says it is online, else the feed's
+ * status. Its readings show in every state; a live machine without readings has no providers to show (the host lists
+ * only machines with readings), never an endless "loading".
+ */
+function remoteSource(
+  input: UsageSourcesInput,
+  machine: MachineRef,
+  state: MachineState,
+  lastSeenAt: string | null,
+  usage: FleetMachineUsage | undefined,
+): FleetMachineProviderSource {
+  const online = state === "online";
+  const feedStatus: FleetMachineFeedStatus = online ? input.fleetUsageStatus : "offline";
+  const readings = readingEntries(usage);
+  return {
+    machine,
+    isLocal: false,
+    state,
+    lastSeenAt,
+    feedStatus,
+    refusal: feedStatus === "refused" ? input.fleetUsageRefusal : null,
+    entries: readings ?? (feedStatus === "live" ? [] : null),
+    ...(readings !== null ? { entriesFrom: "fleetUsage" as const } : {}),
+  };
+}
+
+/**
  * The local host first, then every enabled machine in the fleet snapshot, then machines only the fleet usage feed
  * knows so far. The host's own fleet usage row is the local source, never a second row: matched by node id once the
  * fleet names this machine, else the row without lastSeenAt.
  */
 export function buildUsageSources(input: UsageSourcesInput): UsageSources {
-  const { local, localNodeKnown, fleetMachines, remoteFeeds, fleetUsage } = input;
+  const { local, localNodeKnown, fleetMachines, fleetUsage } = input;
   const usageByNode = new Map<string, FleetMachineUsage>();
   let selfUsage: FleetMachineUsage | undefined;
-  for (const usage of fleetUsage ?? []) {
+  for (const usage of fleetUsage) {
     const isSelf = localNodeKnown ? usage.machine.nodeId === local.machine.nodeId : usage.lastSeenAt === undefined;
     // Only one row is this host; any other row without lastSeenAt stays a remote machine of unknown age.
     if (isSelf && selfUsage === undefined) selfUsage = usage;
@@ -109,39 +131,14 @@ export function buildUsageSources(input: UsageSourcesInput): UsageSources {
     if (m.status.enabled === false) disabled.add(nodeId);
     if (nodeIds.has(nodeId) || m.status.enabled === false) continue;
     nodeIds.add(nodeId);
-    const online = m.status.state === "online";
-    const remoteFeed = remoteFeeds[nodeId];
-    const liveEntries = online && remoteFeed?.status === "live" ? (remoteFeed.providers ?? null) : null;
     const usage = usageByNode.get(nodeId);
-    const readings = liveEntries === null ? readingEntries(usage) : null;
-    sources.push({
-      machine: m.status.machine,
-      isLocal: false,
-      state: m.status.state,
-      lastSeenAt: m.status.lastSeenAt ?? usage?.lastSeenAt ?? null,
-      feedStatus: remoteFeedStatus(remoteFeed, online),
-      refusal: remoteFeed?.refusal ?? null,
-      entries: liveEntries ?? readings ?? (online ? (remoteFeed?.providers ?? null) : null),
-      ...(readings !== null ? { entriesFrom: "fleetUsage" as const } : {}),
-    });
+    sources.push(remoteSource(input, m.status.machine, m.status.state, m.status.lastSeenAt ?? usage?.lastSeenAt ?? null, usage));
   }
   for (const usage of usageByNode.values()) {
     const nodeId = usage.machine.nodeId;
     if (nodeIds.has(nodeId) || disabled.has(nodeId)) continue;
     nodeIds.add(nodeId);
-    const online = usage.state === "online";
-    const remoteFeed = remoteFeeds[nodeId];
-    const live = online && remoteFeed?.status === "live";
-    sources.push({
-      machine: usage.machine,
-      isLocal: false,
-      state: usage.state,
-      lastSeenAt: usage.lastSeenAt ?? null,
-      feedStatus: remoteFeedStatus(remoteFeed, online),
-      refusal: remoteFeed?.refusal ?? null,
-      entries: live ? (remoteFeed.providers ?? null) : readingEntries(usage),
-      ...(live ? {} : { entriesFrom: "fleetUsage" as const }),
-    });
+    sources.push(remoteSource(input, usage.machine, usage.state, usage.lastSeenAt ?? null, usage));
   }
   return { sources, nodeIds };
 }

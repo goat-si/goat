@@ -19,6 +19,11 @@ import { memo } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ViewStyle } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import {
+  BrowserUseIcon,
+  ComputerUseIcon,
+  PhoneUseIcon,
+} from "../../components/ui/SurfaceUseIcons";
 import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
@@ -81,6 +86,12 @@ export type ComposerCommandItem = (
       readonly harness: string;
       readonly count: number;
       readonly expanded: boolean;
+      readonly label: string;
+      readonly description: string;
+    }
+  | {
+      readonly id: "capability:phone";
+      readonly type: "phone-capability";
       readonly label: string;
       readonly description: string;
     }
@@ -171,7 +182,8 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
     case "thread":
       return "text.bubble";
     case "capability":
-      return item.capability === "computer-use" ? "desktopcomputer" : "globe";
+    case "phone-capability":
+      return null;
   }
 }
 
@@ -290,6 +302,16 @@ const CommandRow = memo(function CommandRow(props: {
           source={{ uri: props.item.app.icon }}
           style={{ width: 16, height: 16, borderRadius: 3 }}
         />
+      ) : props.item.type === "capability" ? (
+        props.item.capability === "browser" ? (
+          <BrowserUseIcon size={15} colorClassName="accent-icon-subtle" />
+        ) : (
+          <ComputerUseIcon size={15} colorClassName="accent-icon-subtle" />
+        )
+      ) : props.item.type === "phone-capability" ? (
+        <PhoneUseIcon size={15} colorClassName="accent-icon-subtle" />
+      ) : props.item.type === "category" && props.item.prefix === "@app:" ? (
+        <ComputerUseIcon size={15} colorClassName="accent-icon-subtle" />
       ) : iconName ? (
         <SymbolView
           name={iconName}

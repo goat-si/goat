@@ -1,5 +1,6 @@
 {
   "usage.fleet.exhaustedCount": "{count} 个已达上限",
+  "usage.fleet.feedUnsupported": "此主机不报告其他机器的限额。请在这台机器上更新 GOAT 以查看。",
   "usage.fleet.likelySameAccount": "可能是同一账号",
   "usage.fleet.likelySameAccountDetail": "这些机器上报的限额在同一秒重置。提供商未提供账号信息。",
   "usage.fleet.localAccount": "本地账号",

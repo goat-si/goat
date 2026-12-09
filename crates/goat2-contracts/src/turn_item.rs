@@ -632,6 +632,19 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         "tab_fill_secret" | "tab_fill_login" | "tab_fill_card" | "tab_fill_one_time_code" => {
             "fill secret"
         }
+        "phone_bind" | "phone_describe" | "phone_observe" | "phone_wait_for"
+        | "phone_wait_gone" | "phone_wait_stable" | "phone_wait_auth" => "observe",
+        "phone_tap" => "tap",
+        "phone_type" => "type",
+        "phone_swipe" => "swipe",
+        "phone_press" => "press",
+        "phone_press_key" => "press key",
+        "phone_open_app" => "open app",
+        "phone_fill_secret" => "fill secret",
+        "phone_claim_control" => "claim control",
+        "phone_release_control" => "release control",
+        "phone_emergency_stop" => "stop",
+        "phone_release_hid" => "release input",
         _ => return None,
     })
 }
@@ -734,10 +747,14 @@ pub fn sanitize_screen_run_meta(
         let kept: Vec<ScreenTargetLabel> = list
             .iter()
             .filter_map(|t| {
-                if !matches!(t.kind.as_str(), "app" | "tab") {
+                if !matches!(t.kind.as_str(), "app" | "tab" | "phone") {
                     return None;
                 }
                 let label = validate_safe_cell_title_str(Some(t.label.as_str()))?;
+                if t.kind == "phone" && (label.chars().count() > 40 || label.contains(['/', '\\']))
+                {
+                    return None;
+                }
                 let bundle_id = t.bundle_id.as_deref().and_then(|b| ascii_tok(b, 128));
                 let tab_id = (t.kind == "tab")
                     .then(|| t.tab_id.as_deref().and_then(|id| ascii_tok(id, 128)))
@@ -769,7 +786,7 @@ pub fn sanitize_screen_run_meta(
                 };
                 // Subject labels are already derived from host bindings, not call arguments.
                 let subject = call.subject.as_ref().and_then(|target| {
-                    if !matches!(target.kind.as_str(), "app" | "tab") {
+                    if !matches!(target.kind.as_str(), "app" | "tab" | "phone") {
                         return None;
                     }
                     let label = validate_safe_cell_title_str(Some(&target.label))?;
@@ -2385,6 +2402,11 @@ pub enum TurnItemBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         engine: Option<crate::screen::BrowserEngine>,
+        /// Why `engine` was picked and every engine tried before it (the engine pill's details).
+        /// Host-written from a fixed vocabulary: never a URL or page text. Absent on older rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine_choice: Option<crate::screen::EngineChoice>,
         #[serde(with = "crate::serde_util::safe_u64")]
         #[ts(as = "u64")]
         #[schemars(with = "u64")]
@@ -2644,5 +2666,80 @@ mod screen_call_privacy_tests {
         assert_eq!(targets[0].tab_id.as_deref(), Some("tab-uuid-1"));
         assert_eq!(targets[1].tab_id, None);
         assert_eq!(targets[2].tab_id, None);
+    }
+
+    #[test]
+    fn sanitize_screen_run_meta_supports_safe_phone_targets_and_verbs() {
+        let meta = ScreenRunMeta {
+            targets: Some(vec![
+                ScreenTargetLabel {
+                    kind: "phone".into(),
+                    label: "GOAT Dev iPhone · Settings".into(),
+                    bundle_id: Some("com.apple.Preferences".into()),
+                    tab_id: Some("should-strip".into()),
+                    extra: Default::default(),
+                },
+                ScreenTargetLabel {
+                    kind: "phone".into(),
+                    label: "bad/path/device".into(),
+                    bundle_id: None,
+                    tab_id: None,
+                    extra: Default::default(),
+                },
+                ScreenTargetLabel {
+                    kind: "phone".into(),
+                    label: "x".repeat(41),
+                    bundle_id: None,
+                    tab_id: None,
+                    extra: Default::default(),
+                },
+            ]),
+            calls: Some(vec![
+                ScreenCallMeta {
+                    method: "phone_tap".into(),
+                    verb: "ignored".into(),
+                    subject: Some(ScreenTargetLabel {
+                        kind: "phone".into(),
+                        label: "GOAT Dev iPhone".into(),
+                        bundle_id: None,
+                        tab_id: None,
+                        extra: Default::default(),
+                    }),
+                    shortcut: None,
+                    outcome: "confirmed".into(),
+                    error_code: None,
+                    duration_ms: 14,
+                },
+                ScreenCallMeta {
+                    method: "phone_open_app".into(),
+                    verb: "ignored".into(),
+                    subject: None,
+                    shortcut: None,
+                    outcome: "confirmed".into(),
+                    error_code: None,
+                    duration_ms: 20,
+                },
+            ]),
+            ..Default::default()
+        };
+        let sanitized = sanitize_screen_run_meta(&meta).unwrap();
+        let targets = sanitized.targets.unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].kind, "phone");
+        assert_eq!(targets[0].label, "GOAT Dev iPhone · Settings");
+        assert_eq!(
+            targets[0].bundle_id.as_deref(),
+            Some("com.apple.Preferences")
+        );
+        assert_eq!(targets[0].tab_id, None);
+
+        let calls = sanitized.calls.unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].verb, "tap");
+        assert_eq!(
+            calls[0].subject.as_ref().map(|s| s.label.as_str()),
+            Some("GOAT Dev iPhone")
+        );
+        assert_eq!(calls[1].verb, "open app");
     }
 }

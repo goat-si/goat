@@ -1776,6 +1776,7 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
         supports_text_generation: None,
         capabilities: Some(ModelCapabilities {
             option_descriptors: Some(descriptors),
+            video_input: None,
         }),
     })
 }

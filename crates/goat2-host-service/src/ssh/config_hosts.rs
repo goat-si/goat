@@ -196,6 +196,7 @@ struct Walk<'a> {
     goat_dir: PathBuf,
     seen_files: HashSet<PathBuf>,
     hosts: BTreeMap<String, SshHostSource>,
+    alias_hostnames: BTreeMap<String, Vec<String>>,
 }
 
 impl Walk<'_> {
@@ -211,12 +212,14 @@ impl Walk<'_> {
         let from_goat = key
             .parent()
             .is_some_and(|p| std::fs::canonicalize(&self.goat_dir).is_ok_and(|g| g == p));
+        let mut current_hosts: Vec<String> = Vec::new();
         for line in text.lines() {
             let Some((keyword, Some(args))) = split_config_line(line) else {
                 continue;
             };
             match keyword.as_str() {
                 "host" => {
+                    current_hosts.clear();
                     for name in args {
                         if name.contains('*')
                             || name.contains('?')
@@ -232,7 +235,22 @@ impl Walk<'_> {
                         } else {
                             SshHostSource::SshConfig
                         };
-                        self.hosts.entry(name).or_insert(source);
+                        self.hosts.entry(name.clone()).or_insert(source);
+                        current_hosts.push(name.to_ascii_lowercase());
+                    }
+                }
+                "match" => {
+                    current_hosts.clear();
+                }
+                "hostname" => {
+                    if let Some(target) = args.first().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                        let normalized = target.trim_end_matches('.').to_ascii_lowercase();
+                        for alias in &current_hosts {
+                            let list = self.alias_hostnames.entry(alias.clone()).or_default();
+                            if !list.contains(&normalized) {
+                                list.push(normalized.clone());
+                            }
+                        }
                     }
                 }
                 "include" => {
@@ -301,6 +319,7 @@ pub fn list_ssh_hosts(home: &Path) -> Vec<SshHostEntry> {
         goat_dir: ssh_dir.join(GOAT_HOSTS_DIR),
         seen_files: HashSet::new(),
         hosts: BTreeMap::new(),
+        alias_hostnames: BTreeMap::new(),
     };
     walk.file(&ssh_dir.join("config"), 0);
     if let Some(text) = read_small(&ssh_dir.join("known_hosts")) {
@@ -316,6 +335,22 @@ pub fn list_ssh_hosts(home: &Path) -> Vec<SshHostEntry> {
             source,
         })
         .collect()
+}
+
+/// Host-internal map from lowercased literal `Host` alias in `~/.ssh/config` (and included files)
+/// to its configured `HostName` value(s). Held strictly inside the host process for fleet-member
+/// deduplication; never serialized onto `SshHostEntry` or `TailnetPeer`.
+pub fn ssh_config_alias_hostnames(home: &Path) -> BTreeMap<String, Vec<String>> {
+    let ssh_dir = home.join(".ssh");
+    let mut walk = Walk {
+        home,
+        goat_dir: ssh_dir.join(GOAT_HOSTS_DIR),
+        seen_files: HashSet::new(),
+        hosts: BTreeMap::new(),
+        alias_hostnames: BTreeMap::new(),
+    };
+    walk.file(&ssh_dir.join("config"), 0);
+    walk.alias_hostnames
 }
 
 /// What `ssh -G <target>` resolved, the keys GOAT needs only. Held in memory, never printed.

@@ -1341,6 +1341,7 @@ describe("GOAT 2 mobile RPC methods", () => {
               computerUseEnabled: false,
               cuaStrictInputGuards: true,
               enableAgentBrowserAccess: false,
+              blockedBrowserHosts: ["example.com"],
             },
           });
           const configEvents = Array.from(yield* Fiber.join(configEventsFiber));
@@ -1383,12 +1384,15 @@ describe("GOAT 2 mobile RPC methods", () => {
     // Part 6A-4/6B-1: GOAT 2 host defaults, never the v1 decode defaults (strict guards false).
     expect(result.initialConfig.settings.cuaStrictInputGuards).toBe(true);
     expect(result.initialConfig.settings.enableAgentBrowserAccess).toBe(true);
-    expect(result.initialConfig.environment.capabilities.blockedBrowserHosts).toBe(false);
+    // Track 6A-2: GOAT 2 hosts enforce blocked hosts, so the capability is no longer denied.
+    expect(result.initialConfig.environment.capabilities.blockedBrowserHosts).toBeUndefined();
+    expect(result.initialConfig.settings.blockedBrowserHosts).toEqual([]);
 
     expect(result.configEvents.map((e) => e.type)).toEqual(["snapshot", "settingsUpdated"]);
     expect(result.updatedConfig.settings.enableCua).toBe(false);
     expect(result.updatedConfig.settings.cuaStrictInputGuards).toBe(true);
     expect(result.updatedConfig.settings.enableAgentBrowserAccess).toBe(false);
+    expect(result.updatedConfig.settings.blockedBrowserHosts).toEqual(["example.com"]);
     expect(result.updatedConfig.settings.disabledBuiltInSkills).toEqual(["goat-docs"]);
     expect(result.updatedConfig.settings.disabledGlobalSkills).toEqual(["goat:old"]);
 

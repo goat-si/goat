@@ -2,6 +2,33 @@
 use super::*;
 use crate::screen;
 
+fn safe_phone_platform_label(platform: Option<&str>) -> Option<&'static str> {
+    match platform?.trim().to_ascii_lowercase().as_str() {
+        "ios" | "iphone" | "ipad" | "ipados" | "ios_simulator" => Some("iPhone"),
+        "android" | "android_emulator" => Some("Android"),
+        _ => None,
+    }
+}
+
+fn safe_phone_device_label(value: &Value) -> Option<String> {
+    let device = value.get("device");
+    let raw_name = device
+        .and_then(|d| d.get("name"))
+        .and_then(Value::as_str)
+        .and_then(|s| goat2_contracts::validate_safe_cell_title_str(Some(s)))
+        .filter(|s| !s.contains(['/', '\\']))
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if raw_name.is_some() {
+        return raw_name;
+    }
+    let platform = device
+        .and_then(|d| d.get("platform"))
+        .and_then(Value::as_str)
+        .or_else(|| value.get("platform").and_then(Value::as_str));
+    safe_phone_platform_label(platform).map(str::to_owned)
+}
+
 impl CellState<'_> {
     /// A phone method: engine availability, halt gate, readiness, call and reply bookkeeping.
     pub(super) async fn on_phone_call(
@@ -210,6 +237,7 @@ impl CellState<'_> {
                                 poisoned: true,
                             }));
                         }
+                        let mut noted_phone_target: Option<(Option<String>, Option<String>)> = None;
                         if method == PhoneMethod::PhoneBind {
                             let parsed = serde_json::from_value::<PhoneBinding>(
                                 reply.value.get("binding").unwrap_or(&reply.value).clone(),
@@ -218,11 +246,14 @@ impl CellState<'_> {
                                 Ok(phone_binding) => {
                                     let id = crate::util::new_id("phone");
                                     let reference = json!({"kind":"phone","environmentId":thread,"runId":run_id,"turnId":turn_id,"id":id,"generation":1});
+                                    let device_label = safe_phone_device_label(&reply.value);
                                     bindings.lock().unwrap().mint_phone(
                                         id,
                                         reference.clone(),
                                         phone_binding,
+                                        device_label.clone(),
                                     );
+                                    noted_phone_target = Some((device_label, None));
                                     if let Some(object) = reply.value.as_object_mut() {
                                         object.insert("targetRef".into(), reference);
                                     }
@@ -237,6 +268,25 @@ impl CellState<'_> {
                         } else {
                             let mut table = bindings.lock().unwrap();
                             table.learn_phone(accepted.as_ref(), &reply.value);
+                            let cached_label = table
+                                .phone_display_label(accepted.as_ref())
+                                .or_else(|| safe_phone_device_label(&reply.value));
+                            let observed_bundle = match method {
+                                PhoneMethod::PhoneOpenApp => reply
+                                    .value
+                                    .get("bundleId")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                                PhoneMethod::PhoneObserve => reply
+                                    .value
+                                    .get("foregroundBundle")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                                _ => None,
+                            };
+                            if cached_label.is_some() || observed_bundle.is_some() {
+                                noted_phone_target = Some((cached_label, observed_bundle));
+                            }
                             if method == PhoneMethod::PhoneClaimControl {
                                 if let Some(epoch) =
                                     reply.value.get("controlEpoch").and_then(Value::as_u64)
@@ -288,9 +338,21 @@ impl CellState<'_> {
                                 json!({"error":{"code":"image_too_large","message":"The phone screenshot exceeded the cell's image limit.","nextStep":screen::phone_port::PHONE_IMAGE_BUDGET_NEXT_STEP,"limit":{"imageBytes":app_limits.image_bytes,"imageBytesRemaining":remaining},"effectStarted":landed_flag,"nothingSent":!landed_flag,"safety":{"possibleCommit":landed_flag}}})
                             } else {
                                 held.push(image);
+                                if let Some((ref dev_label, ref bundle_id)) = noted_phone_target {
+                                    actions.lock().unwrap().note_phone_target(
+                                        dev_label.as_deref(),
+                                        bundle_id.as_deref(),
+                                    );
+                                }
                                 wire_resp
                             }
                         } else {
+                            if let Some((ref dev_label, ref bundle_id)) = noted_phone_target {
+                                actions
+                                    .lock()
+                                    .unwrap()
+                                    .note_phone_target(dev_label.as_deref(), bundle_id.as_deref());
+                            }
                             wire_resp
                         }
                     }

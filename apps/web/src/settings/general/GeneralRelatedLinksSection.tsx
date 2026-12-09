@@ -6,6 +6,7 @@ import {
   V1SettingsSection,
 } from "@v1/surfaces";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
+import { openHelpDocs, openReportProblem } from "../../help/helpDialogsStore.ts";
 import type { SettingsPagePath } from "../settingsSearch.ts";
 import { useWebT } from "../../i18n/index.ts";
 
@@ -61,6 +62,28 @@ export function GeneralRelatedLinksSection({
               {webT("settings.general.related.openDeveloper")}
             </V1SettingsButton>
           ) : null
+        }
+      />
+
+      <V1SettingsRow
+        id="related-help-docs"
+        title={webT("help.docs.dialogTitle")}
+        description={webT("help.docs.dialogSubtitle")}
+        control={
+          <V1SettingsButton onClick={() => openHelpDocs()}>
+            {webT("help.docs.openButton")}
+          </V1SettingsButton>
+        }
+      />
+
+      <V1SettingsRow
+        id="related-report-problem"
+        title={webT("help.report.dialogTitle")}
+        description={webT("help.report.dialogSubtitle")}
+        control={
+          <V1SettingsButton onClick={() => openReportProblem()}>
+            {webT("help.report.openButton")}
+          </V1SettingsButton>
         }
       />
 
