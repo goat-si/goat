@@ -123,5 +123,11 @@ On `HEAD` after the fix commit:
 - `pnpm check:ratchets` exit 0: `host-client-lines` 2502 / 2502 (ceiling lowered from 5535; 2644 before this wave),
   `goat2-client-impure-imports` 0 / 0, `file-lines-over-1000` 9 / 9; no other ratchet changed.
 - `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
-- NOT RUN: app-level e2e and a simulator boot (no UI and no `apps/mobile` change); full web unit project outside `src/host`.
+- `apps/web` `vitest run --project unit` (whole unit project) on 9f8bc5d9e8: 837 files, 5807 tests pass, 1 skipped (existing).
+- C-gate review (Codex gpt-6.1-terra xhigh, exact head 9f8bc5d9e8): PASS, no P0/P1. Its P2 (an effect check compared with the
+  outer status instead of the current flags, so a nested status delivered by a storage watcher could repeat the Settings
+  refusal) is fixed forward: every effect check and the preview and outbox predicates read `this.hostFlags`, as the old code
+  read its fields; `src/host` (87 files, 553 tests) and `tsc` re-run clean after it.
+- NOT RUN: app-level e2e and a simulator boot (no UI and no `apps/mobile` change); a test that delivers a nested host status
+  from inside a storage watcher (the P2 path; the fix makes the code read the same fields the old code read).
 
