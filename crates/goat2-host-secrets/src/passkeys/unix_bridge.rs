@@ -89,6 +89,7 @@ impl UnixSocketMacPasskeyBridge {
         self.socket_path.as_deref()
     }
 
+    // discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
     #[allow(clippy::result_large_err)]
     fn verify_socket_security(path: &Path) -> Result<(), PasskeyError> {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -204,6 +205,7 @@ impl UnixSocketMacPasskeyBridge {
         Self::connect_unix_nonblocking(path).is_ok()
     }
 
+    // discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
     #[allow(clippy::result_large_err)]
     async fn verify_socket_security_async(path: PathBuf) -> Result<(), PasskeyError> {
         tokio::task::spawn_blocking(move || Self::verify_socket_security(&path))
@@ -387,6 +389,7 @@ impl MacPasskeyBridge for UnixSocketMacPasskeyBridge {
 }
 
 #[cfg(unix)]
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub(super) fn verify_peer_uid(peer_uid: u32, current_uid: u32) -> Result<(), PasskeyError> {
     if peer_uid != current_uid {

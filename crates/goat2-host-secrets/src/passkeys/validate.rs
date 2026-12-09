@@ -3,6 +3,7 @@
 use super::*;
 
 /// Validate a [`PasskeyAssertionRequest`] before invoking any platform bridge.
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub fn validate_assertion_request(request: &PasskeyAssertionRequest) -> Result<(), PasskeyError> {
     validate_rp_id(&request.rp_id)?;
@@ -33,6 +34,7 @@ pub fn validate_assertion_request(request: &PasskeyAssertionRequest) -> Result<(
 }
 
 /// Validate a [`PasskeyRegistrationRequest`] before invoking any platform bridge.
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub fn validate_registration_request(
     request: &PasskeyRegistrationRequest,
@@ -69,6 +71,7 @@ pub fn validate_registration_request(
 }
 
 /// Validate a [`PasskeyAssertionResponse`] returned by a platform bridge.
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub fn validate_assertion_response(
     response: &PasskeyAssertionResponse,
@@ -84,6 +87,7 @@ pub fn validate_assertion_response(
 }
 
 /// Validate a [`PasskeyRegistrationResponse`] returned by a platform bridge.
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub fn validate_registration_response(
     response: &PasskeyRegistrationResponse,
@@ -94,6 +98,7 @@ pub fn validate_registration_response(
     Ok(())
 }
 
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub(super) fn validate_response_b64url(
     encoded: &str,
@@ -117,6 +122,7 @@ pub(super) fn validate_response_b64url(
     Ok(())
 }
 
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub(super) fn validate_rp_id(rp_id: &str) -> Result<(), PasskeyError> {
     if rp_id.is_empty() || rp_id.len() > 253 {
@@ -185,6 +191,7 @@ pub(super) fn validate_rp_id(rp_id: &str) -> Result<(), PasskeyError> {
     Ok(())
 }
 
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub(super) fn validate_origin_and_policy(origin: &str, rp_id: &str) -> Result<(), PasskeyError> {
     if origin.is_empty() || origin.trim() != origin {
@@ -266,6 +273,7 @@ pub(super) fn validate_origin_and_policy(origin: &str, rp_id: &str) -> Result<()
     Ok(())
 }
 
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub(super) fn validate_b64url_bounds(
     encoded: &str,
@@ -282,6 +290,7 @@ pub(super) fn validate_b64url_bounds(
     Ok(())
 }
 
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub(super) fn validate_timeout(timeout_ms: u32) -> Result<(), PasskeyError> {
     if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
@@ -292,6 +301,7 @@ pub(super) fn validate_timeout(timeout_ms: u32) -> Result<(), PasskeyError> {
     Ok(())
 }
 
+// discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
 pub(super) fn validate_text_field(value: &str, reason: &'static str) -> Result<(), PasskeyError> {
     if value.trim().is_empty() || value.encode_utf16().count() > MAX_TEXT_UTF16_UNITS {
