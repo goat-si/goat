@@ -905,6 +905,7 @@ export type * from "./ScheduledTaskWebhookDedupe.ts";
 export type * from "./ScheduledTaskWebhookFilter.ts";
 export type * from "./ScheduledTaskWebhookFilterOp.ts";
 export type * from "./ScheduledTaskWebhookSignature.ts";
+export type * from "./ScreenBrowserPolicy.ts";
 export type * from "./ScreenCallMeta.ts";
 export type * from "./ScreenCellActionKind.ts";
 export type * from "./ScreenCellImageMime.ts";

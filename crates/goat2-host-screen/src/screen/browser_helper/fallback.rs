@@ -146,6 +146,12 @@ pub struct FallbackTabPort {
     pub(super) desktop: Arc<TabRelay>,
     pub(super) helper: Option<Arc<BrowserHelperClient>>,
     pub(super) tab_owners: Mutex<TabOwners>,
+    /// The person's live browser policy source (Track 6A-2).
+    pub(super) browser_policy:
+        OnceLock<Arc<dyn crate::screen::browser_policy::BrowserPolicySource>>,
+    /// The last policy handed to both browsers, with its generation (grows by one per change).
+    pub(super) sent_policy:
+        tokio::sync::Mutex<Option<goat2_contracts::screen_relay::ScreenBrowserPolicy>>,
 }
 
 impl std::fmt::Debug for FallbackTabPort {
@@ -163,6 +169,110 @@ impl FallbackTabPort {
             desktop,
             helper,
             tab_owners: Mutex::new(TabOwners::default()),
+            browser_policy: OnceLock::new(),
+            sent_policy: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// Installs the person's live browser policy (host_open, the same source as the supervisor's tab gate) and
+    /// applies every change to both browsers as it happens (Track 6A-2): the settings watch wakes
+    /// [Self::apply_browser_policy], so an open agent page loses access to a newly blocked host (or to everything,
+    /// when agent access is turned off) without waiting for the next tab call.
+    pub fn set_browser_policy(
+        self: &Arc<Self>,
+        policy: Arc<dyn crate::screen::browser_policy::BrowserPolicySource>,
+        mut changes: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
+    ) {
+        if self.browser_policy.set(policy).is_err() {
+            return;
+        }
+        // A host opened outside a Tokio runtime (sync tests) gets no watcher; every send still applies the live policy
+        // first ([Self::apply_browser_policy]), so no request ever carries an older one. Hosts run inside a runtime.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let port = Arc::downgrade(self);
+        let attached = self.desktop.attach_signal();
+        runtime.spawn(async move {
+            loop {
+                let Some(live) = port.upgrade() else { return };
+                live.apply_browser_policy().await;
+                drop(live);
+                tokio::select! {
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            // The settings store is gone: the source now denies; apply that once more and stop.
+                            if let Some(live) = port.upgrade() {
+                                live.apply_browser_policy().await;
+                            }
+                            return;
+                        }
+                    }
+                    () = attached.notified() => {
+                        // A desktop attached: one that cannot enforce a restrictive policy loses its agent tabs now.
+                        let Some(live) = port.upgrade() else { return };
+                        if !live.desktop.enforces_policy() {
+                            live.close_desktop_agent_tabs().await;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Builds the live policy over the settings watch, installs it here ([Self::set_browser_policy]) and returns it
+    /// for the supervisor's tab gate, so the gate and both browsers read one source (host_open).
+    pub fn install_browser_policy(
+        self: &Arc<Self>,
+        settings: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
+    ) -> Arc<dyn crate::screen::browser_policy::BrowserPolicySource> {
+        let policy: Arc<dyn crate::screen::browser_policy::BrowserPolicySource> = Arc::new(
+            crate::screen::browser_policy::SettingsBrowserPolicy::new(settings.clone()),
+        );
+        self.set_browser_policy(policy.clone(), settings);
+        policy
+    }
+
+    /// Reads the live policy and, when it changed, gives it the next generation and installs it in both browsers
+    /// (pushed to a capable desktop and helper; an incapable desktop's agent tabs are closed and an incapable helper
+    /// is retired). Also runs before every send, so a request never carries a policy older than the settings.
+    pub async fn apply_browser_policy(&self) {
+        let Some(source) = self.browser_policy.get() else {
+            return;
+        };
+        let live = source.browser_policy();
+        let mut sent = self.sent_policy.lock().await;
+        let (agent_access, hosts) = (live.allows_agents(), live.blocked_hosts);
+        if sent
+            .as_ref()
+            .is_some_and(|p| p.agent_access == agent_access && p.blocked_browser_hosts == hosts)
+        {
+            return;
+        }
+        let policy = goat2_contracts::screen_relay::ScreenBrowserPolicy {
+            generation: sent.as_ref().map_or(1, |p| p.generation + 1),
+            agent_access,
+            blocked_browser_hosts: hosts,
+        };
+        *sent = Some(policy.clone());
+        if !self.desktop.set_browser_policy(policy.clone()) {
+            self.close_desktop_agent_tabs().await;
+        }
+        if let Some(helper) = &self.helper {
+            helper.set_browser_policy(policy).await;
+        }
+    }
+
+    /// An older desktop cannot enforce the policy: close every agent tab it has shown (Close is still served to it).
+    async fn close_desktop_agent_tabs(&self) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        for tab_ref in self.desktop.open_tabs() {
+            if let Some(thread) = self.desktop.thread_of(tab_ref.thread_id.as_str()) {
+                let _ = self
+                    .desktop
+                    .send(&thread, ScreenTabRequest::Close { tab_ref }, deadline)
+                    .await;
+            }
         }
     }
 
@@ -401,6 +511,8 @@ impl TabPort for FallbackTabPort {
                 receipt: None,
             });
         }
+        // Never send under a policy older than the settings (the watch may not have woken yet).
+        self.apply_browser_policy().await;
         let sent = match backend {
             TabBackend::Desktop => self.desktop.send(thread, request, deadline).await,
             TabBackend::Helper => match &self.helper {

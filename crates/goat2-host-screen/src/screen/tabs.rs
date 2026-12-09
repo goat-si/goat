@@ -27,6 +27,7 @@ use tokio::time::Instant;
 mod annotate;
 mod args;
 mod binding;
+mod blocked_host;
 mod cookie_guard;
 mod cursor;
 mod images;
@@ -451,9 +452,14 @@ async fn call_impl(
             | TabMethod::FillCard
             | TabMethod::FillOneTimeCode
     ) {
-        let Some((_minted, tab_ref, _stored_url)) = resolve() else {
+        let Some((_minted, tab_ref, stored_url)) = resolve() else {
             return (stale(), false);
         };
+        if stored_url.is_some_and(|url| {
+            goat2_contracts::blocked_browser_hosts::url_is_blocked(&url, &policy.blocked_hosts)
+        }) {
+            return (blocked_host::blocked(), false);
+        }
         return handle_secret_fill(port, ctx, &thread, method, &args, tab_ref).await;
     }
 
@@ -1814,6 +1820,16 @@ async fn call_impl(
             (request, Some((minted, tab_ref)))
         }
     };
+    // Track 6A-2: a URL this call would load, or the page the tab was last seen on, is blocked.
+    let tab_url = target
+        .as_ref()
+        .and_then(|_| resolve())
+        .and_then(|(_, _, url)| url);
+    if let Some(refusal) =
+        blocked_host::refusal(&policy.blocked_hosts, &request, tab_url.as_deref())
+    {
+        return (refusal, false);
+    }
 
     let minted_id = target
         .as_ref()

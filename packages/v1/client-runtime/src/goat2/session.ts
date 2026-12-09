@@ -762,6 +762,7 @@ interface Goat2ServerSettingsInput {
   readonly enableCua: boolean;
   readonly cuaStrictInputGuards: boolean;
   readonly enableAgentBrowserAccess: boolean;
+  readonly blockedBrowserHosts: ReadonlyArray<string>;
   readonly disabledBuiltInSkills: ReadonlyArray<string>;
   readonly disabledGlobalSkills: ReadonlyArray<string>;
 }
@@ -774,6 +775,7 @@ function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSetting
     enableCua: hostSettings.computerUseEnabled ?? true,
     cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? true,
     enableAgentBrowserAccess: hostSettings.enableAgentBrowserAccess ?? true,
+    blockedBrowserHosts: [...(hostSettings.blockedBrowserHosts ?? [])],
     disabledBuiltInSkills: [...hostSettings.disabledBuiltInSkills],
     disabledGlobalSkills: [...hostSettings.disabledGlobalSkills],
   };
@@ -1044,6 +1046,7 @@ export const makeGoat2RpcSession = (
         enableCua: true,
         cuaStrictInputGuards: true,
         enableAgentBrowserAccess: true,
+        blockedBrowserHosts: [],
         disabledBuiltInSkills: [],
         disabledGlobalSkills: [],
       },
@@ -1177,8 +1180,8 @@ export const makeGoat2RpcSession = (
             builtInSkills: [...MESSAGE_NAMED_BUILTIN_SKILLS],
             devDisciplineSkill: true,
             inlineMessageContext: true,
-            // GOAT 2 hosts do not enforce blocked browser sites yet (Part 6A-4 defers it).
-            blockedBrowserHosts: false,
+            // GOAT 2 hosts enforce blocked browser hosts in both browsers (Track 6A-2), so the capability is not
+            // denied here; the host list is projected with the other person switches.
             serverResolvedCommandContext: true,
             threadStop: true,
             threadForkWorkspace: true,
