@@ -1124,9 +1124,10 @@ async fn locked_admission<'a>(
     // invite_already_created refusal BEFORE the invite is made, so a repeat, concurrent or later, gets that refusal
     // and never the QR; only this first call answers the QR. A refusal from making the invite replaces the
     // reservation (passing ones rerun).
-    if let (Command::CreatePhoneInvite { .. }, Some(phones)) =
-        (&frame, host.inner.mesh.phones().get().cloned())
-    {
+    let invite_early = matches!(frame, Command::MachineInviteCreate { .. })
+        || (matches!(frame, Command::CreatePhoneInvite { .. })
+            && host.inner.mesh.phones().get().is_some());
+    if invite_early {
         host.inner.dedupe.lock().expect("dedupe").insert(
             key.clone(),
             DedupeEntry {
@@ -1140,15 +1141,43 @@ async fn locked_admission<'a>(
             },
         );
         drop(guard);
-        let refused = match phones.create_invite().await {
-            Ok(invite) => {
-                tracing::info!(invite = %invite.invite_id, "phone invite made for the local UI");
-                return Ok(CommandValue {
-                    phone_invite: Some(invite),
-                    ..CommandValue::default()
-                });
+        let refused = match frame {
+            Command::CreatePhoneInvite { .. } => {
+                if let Some(phones) = host.inner.mesh.phones().get().cloned() {
+                    match phones.create_invite().await {
+                        Ok(invite) => {
+                            tracing::info!(invite = %invite.invite_id, "phone invite made for the local UI");
+                            return Ok(CommandValue {
+                                phone_invite: Some(invite),
+                                ..CommandValue::default()
+                            });
+                        }
+                        Err(e) => invite_refusal(e),
+                    }
+                } else {
+                    Refused::passing(
+                        Reason::NotAvailable,
+                        "phones are not available on this host",
+                    )
+                }
             }
-            Err(e) => invite_refusal(e),
+            Command::MachineInviteCreate { .. } => {
+                match crate::machine_invite::create_invite(&host.inner.opts.data_dir).await {
+                    Ok(invite) => {
+                        return Ok(CommandValue {
+                            machine_invite: Some(Box::new(invite)),
+                            ..CommandValue::default()
+                        });
+                    }
+                    Err(crate::machine_invite::MachineInviteError::Unavailable(m)) => {
+                        Refused::passing(Reason::NotAvailable, m)
+                    }
+                    Err(crate::machine_invite::MachineInviteError::Refused(m)) => {
+                        command_error(Reason::InvalidRequest, m).into()
+                    }
+                }
+            }
+            _ => unreachable!(),
         };
         let _guard = host.inner.command_lock.lock(command_label).await;
         let reply: CommandReply = Err(refused.error.clone());
@@ -1261,6 +1290,7 @@ async fn locked_admission<'a>(
             | Command::CodeJoinStart { .. }
             | Command::CodeJoinFinish { .. }
             | Command::CodeJoinAnswer { .. }
+            | Command::MachineJoinInvite { .. }
             // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
             // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
             | Command::LanLease { .. }
@@ -1432,6 +1462,8 @@ async fn locked_admission<'a>(
             // A code join is a live session with Pen: a repeat starts or ends that session again, never a replay.
             | Command::CodeJoinStart { .. }
             | Command::CodeJoinFinish { .. }
+            // Joining with an invite token talks to Pen directly: never replay a stale result.
+            | Command::MachineJoinInvite { .. }
             // A lease renewal is a fresh lease each time (rule 4 B), never a replay.
             | Command::LanLease { .. }
             );
@@ -1934,6 +1966,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CodeJoinStart { .. }
         | Command::CodeJoinFinish { .. }
         | Command::CodeJoinAnswer { .. }
+        | Command::MachineInviteCreate { .. }
+        | Command::MachineJoinInvite { .. }
         | Command::LanLease { .. }
         | Command::TailnetPeersList { .. }
         | Command::IdentityRead { .. }
@@ -2132,6 +2166,9 @@ impl WsHost for Host {
         true
     }
     fn serves_code_join(&self) -> bool {
+        true
+    }
+    fn serves_machine_invite(&self) -> bool {
         true
     }
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {

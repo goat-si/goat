@@ -1894,6 +1894,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-host-testkit",
  "goat2-mesh",
+ "goat2-secret-redaction",
  "goat2-thread-store",
  "libc",
  "rand 0.9.5",

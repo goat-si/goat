@@ -472,6 +472,11 @@ tailnetPeers?: boolean,
  */
 codeJoin?: boolean,
 /**
+ * True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop
+ * invite token pairing). Omitted when false, as a host before this field sends.
+ */
+machineInvite?: boolean,
+/**
  * Machines waiting to join this fleet through this machine with a code (the Home's dock, J4), soonest to
  * expire first; at most 4. Omitted when none.
  */
