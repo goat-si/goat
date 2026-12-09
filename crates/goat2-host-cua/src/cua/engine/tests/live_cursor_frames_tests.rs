@@ -646,6 +646,38 @@ async fn live_frames_engine_gate_enforces_narrowed_full_access_activity_and_exac
         FrameGate::Closed(goat2_contracts::PreviewFrameNoPicture::AppNotApproved)
     );
 
+    // Restore FullAccess, then simulate a mid-run untrusted steer (`active_run_full_access`
+    // flipping to `Some(false)`) WITHOUT any subsequent `engine.call`: BOTH live preview frames
+    // AND live control admission MUST immediately fail closed!
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    *desk.active_run_full_access_override.lock().unwrap() = Some(true);
+    let control = EngineDesktopLiveControlProvider(engine.clone());
+    assert!(
+        crate::cua::live_control::DesktopLiveControlProvider::resolve_admitted_target(
+            &control, &thread
+        )
+        .await
+        .is_ok(),
+        "live control must admit while active_run_full_access is Some(true)"
+    );
+    *desk.active_run_full_access_override.lock().unwrap() = Some(false);
+    let mut steered = provider.snapshot(&watch).await;
+    steered.frames_supported = true;
+    assert_eq!(
+        frame_gate(&steered, &mask),
+        FrameGate::Closed(goat2_contracts::PreviewFrameNoPicture::AppNotApproved),
+        "live frames must immediately close when active_run_full_access flips to Some(false)"
+    );
+    let control_err =
+        crate::cua::live_control::DesktopLiveControlProvider::resolve_admitted_target(
+            &control, &thread,
+        )
+        .await
+        .expect_err("live control must immediately fail closed after untrusted steer");
+    assert_eq!(control_err.code, "not_allowed");
+    *desk.active_run_full_access_override.lock().unwrap() = None;
+
     // Restore FullAccess, then expire CUA activity while the thread run is still open:
     // capture MUST stop so it never outlives the activity that arms physical Esc.
     desk.full_access

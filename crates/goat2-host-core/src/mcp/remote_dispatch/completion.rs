@@ -476,6 +476,7 @@ pub(super) fn spawn_local_completion_watcher(
                                 OriginReportStatus::Failed,
                                 &preparation_failure_summary(error, *can_retry, reason.as_ref()),
                                 format!("local-preparation:{correlation_id}:{}", completed.run_id),
+                                Some(&completed.run_id),
                             )
                             .await
                         }
@@ -568,6 +569,7 @@ pub(super) async fn deliver_local_run_completion(
         status,
         &summary,
         client_request_id,
+        Some(&finished.run_id),
     )
     .await;
     if settled {
@@ -612,12 +614,17 @@ pub(super) async fn deliver_local_question(
         OriginReportStatus::NeedsInput,
         &summary,
         client_request_id,
+        request.run_id.as_ref(),
     )
     .await
 }
 
 /// Appends one GOAT-observed wake to the launcher. True when settled: woken now or before, or
 /// the launcher is gone; false when the launcher did not take it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "carries the local wake fields plus authenticated source run provenance"
+)]
 pub(super) async fn deliver_local_wake(
     host: &Host,
     thread_id: &ThreadId,
@@ -626,6 +633,7 @@ pub(super) async fn deliver_local_wake(
     status: OriginReportStatus,
     summary: &str,
     client_request_id: String,
+    source_run_id: Option<&RunId>,
 ) -> bool {
     let local_label = crate::api::WsHost::this_machine(host)
         .map(|m| m.name)
@@ -674,6 +682,14 @@ pub(super) async fn deliver_local_wake(
         client_request_id,
         model_override: None,
     };
+    if let Some(run_id) = source_run_id {
+        host.inner.screen.record_pending_dispatched_input(
+            launcher_thread_id,
+            &wake.client_request_id,
+            thread_id,
+            run_id,
+        );
+    }
     // A completed run end is admitted under the launcher's wake admission lock and checked there,
     // right before it is enqueued: once `thread.unwatch` answered, none reaches the launcher.
     let admission = (status == OriginReportStatus::Completed).then(|| {

@@ -661,6 +661,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             client_request_id: first_key.clone(),
             model_override: None,
         };
+        if outside_client.is_none() {
+            host.inner.screen.record_pending_dispatched_input(
+                &card.id,
+                &input.client_request_id,
+                &caller.thread_id,
+                &caller.run_id,
+            );
+        }
         match crate::mcp::agent_attachments::deliver(
             host,
             &card.id,

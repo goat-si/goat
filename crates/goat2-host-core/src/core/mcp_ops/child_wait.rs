@@ -534,6 +534,12 @@ impl Host {
                 "this bot is archived; restore it before sending messages",
             );
         }
+        self.inner.screen.record_pending_dispatched_input(
+            &child.id,
+            &input.client_request_id,
+            &caller.thread_id,
+            &caller.run_id,
+        );
         if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
             return internal(r.message);
         }

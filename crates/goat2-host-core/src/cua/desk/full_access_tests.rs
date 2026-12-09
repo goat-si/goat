@@ -347,14 +347,28 @@ async fn full_access_desk_denies_child_threads_and_honors_same_run_decline() {
     .await
     .expect("user run started");
 
-    // Child/worker thread in FullAccess must NOT qualify for HostDesk::full_access().
+    // ApprovalRequired parent with a FullAccess worker must NOT qualify for HostDesk::full_access().
+    let ar_parent = host
+        .command(cmd(serde_json::json!({
+            "type": "start_thread",
+            "reqId": "s-ar-parent",
+            "clientRequestId": "start-ar-parent",
+            "kind": "user",
+            "title": "ar-parent",
+            "runtimeMode": "approval-required",
+            "modelSelection": {"instanceId": "codex", "model": "m"}
+        })))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
     let worker_thread = host
         .command(cmd(serde_json::json!({
             "type": "start_thread",
             "reqId": "s-worker",
             "clientRequestId": "start-worker-fa",
             "kind": "worker",
-            "parent": user_thread,
+            "parent": ar_parent,
             "title": "worker-fa",
             "runtimeMode": "full-access",
             "modelSelection": {"instanceId": "codex", "model": "m"}
@@ -410,7 +424,7 @@ async fn full_access_desk_denies_child_threads_and_honors_same_run_decline() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     };
 
-    // Worker thread in FullAccess must ask for human approval, never silently auto-admit.
+    // Worker thread under a non-FullAccess parent must ask for human approval, never auto-admit.
     let worker_err = engine
         .call(
             mk_ctx(&worker_thread, &worker_run),
@@ -418,7 +432,7 @@ async fn full_access_desk_denies_child_threads_and_honors_same_run_decline() {
             serde_json::json!({"bundle_id": "com.apple.TextEdit"}),
         )
         .await
-        .expect_err("worker must require approval");
+        .expect_err("worker under non-FullAccess parent must require approval");
     assert_eq!(worker_err.code(), "app_needs_approval");
 
     // Record an explicit same-run Decline on the FullAccess user thread -> engine must return
