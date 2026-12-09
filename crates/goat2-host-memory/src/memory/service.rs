@@ -52,6 +52,7 @@ mod background;
 mod dreams;
 mod notes;
 mod policy;
+mod pressure;
 mod semantic;
 mod store_ops;
 mod sync;
@@ -289,6 +290,12 @@ pub struct MemoryService {
     label_resolver: std::sync::RwLock<Option<Arc<dyn super::labels::MemoryLabelResolver>>>,
     #[cfg(test)]
     after_blocking_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Weak handle to this service, for background work started from `&self` methods.
+    self_weak: std::sync::Weak<MemoryService>,
+    /// A Pressure Dream check is wanted ([Self::maybe_trigger_pressure_dream]).
+    pressure_pending: AtomicBool,
+    /// A Pressure Dream worker task owns the pending flag.
+    pressure_worker: AtomicBool,
 }
 
 struct AtomicFlagResetGuard(Arc<AtomicBool>);
@@ -549,7 +556,7 @@ impl MemoryService {
         let (sync_triggers, _) = broadcast::channel(64);
         let receipts = Arc::new(TurnMemoryReceiptStore::with_memory_root(root.clone()));
         let policy_stamps = read_policy_stamps(&data_dir);
-        Ok(Arc::new(Self {
+        Ok(Arc::new_cyclic(|self_weak| Self {
             data_dir,
             memory_root: root,
             device_id: sanitized_device,
@@ -586,6 +593,9 @@ impl MemoryService {
             label_resolver: std::sync::RwLock::new(None),
             #[cfg(test)]
             after_blocking_hook: Mutex::new(None),
+            self_weak: self_weak.clone(),
+            pressure_pending: AtomicBool::new(false),
+            pressure_worker: AtomicBool::new(false),
         }))
     }
 

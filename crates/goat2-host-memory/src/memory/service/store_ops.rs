@@ -90,7 +90,7 @@ impl MemoryService {
     }
 
     #[cfg(test)]
-    pub(super) fn set_after_blocking_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+    pub(crate) fn set_after_blocking_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
         *self
             .after_blocking_hook
             .lock()
@@ -243,6 +243,9 @@ impl MemoryService {
         self.model_manager.mark_files_stale(1);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        if pressure::is_shared_l1_path(&res.0.path) {
+            self.maybe_trigger_pressure_dream();
+        }
         Ok(res)
     }
 
@@ -309,6 +312,9 @@ impl MemoryService {
         self.model_manager.mark_files_stale(1);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        if pressure::is_shared_l1_path(&res.path) {
+            self.maybe_trigger_pressure_dream();
+        }
         Ok(res)
     }
 

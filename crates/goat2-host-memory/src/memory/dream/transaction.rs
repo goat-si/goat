@@ -99,8 +99,21 @@ impl MemoryDreamEngine {
                 .await
                 .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??
         };
+        let sessions_at_load = cursor.completed_sessions_since_dream;
 
-        if !opts.force
+        if opts.pressure_only {
+            let Some(stamped) = self
+                .admit_pressure_dream(&cursor_store, now, &ts_str)
+                .await?
+            else {
+                let mut res = cancelled_transactional_result(run_id, &ts_str, cursor.dream_epoch);
+                res.cancelled = false;
+                res.note = Some("pressure_spacing_not_met".to_owned());
+                self.store_last_report(res.report.clone());
+                return Ok(res);
+            };
+            cursor = stamped;
+        } else if !opts.force
             && !cursor.should_auto_dream(now, true, opts.auto_interval_secs, opts.auto_min_sessions)
         {
             let report = skipped_report(run_id, &ts_str);
@@ -134,15 +147,21 @@ impl MemoryDreamEngine {
         let consumed_snapshot = cursor.consumed_entry_ids.clone();
         let start_after_sort_key = cursor.last_attempted_sort_key.clone();
         let start_after = cursor.last_attempted_after_id.clone();
+        let pressure_only = opts.pressure_only;
         let (entries, bounded, reached_tail, tombstones, consent_cfg) =
             tokio::task::spawn_blocking(move || {
-                let (entries, bounded, reached_tail) = collect_unconsumed_episodic_after(
-                    &root_for_collect,
-                    &consumed_snapshot,
-                    max_entries,
-                    start_after_sort_key.as_deref(),
-                    start_after.as_deref(),
-                )?;
+                // A Pressure Dream maintains L1 only: it never consumes episodic entries.
+                let (entries, bounded, reached_tail) = if pressure_only {
+                    (Vec::new(), false, false)
+                } else {
+                    collect_unconsumed_episodic_after(
+                        &root_for_collect,
+                        &consumed_snapshot,
+                        max_entries,
+                        start_after_sort_key.as_deref(),
+                        start_after.as_deref(),
+                    )?
+                };
                 let tombstones = read_tombstones(&root_for_collect)?;
                 let consent = DreamModelConsentStore::new(root_for_collect).load()?;
                 Ok::<_, MemoryError>((entries, bounded, reached_tail, tombstones, consent))
@@ -316,47 +335,52 @@ impl MemoryDreamEngine {
         let prior_pending_run_id = staged_l1.prior_pending_run_id;
 
         // Optional Tier 1 / Tier 2 semantic consolidation (model-unpinned Auto / Pinned).
-        let effective_policy = opts
-            .model_policy
-            .clone()
-            .unwrap_or_else(|| consent_cfg.policy.clone());
-        let mut tier_inputs: Vec<(String, bool, String, String, BTreeSet<String>)> = plans
-            .iter()
-            .filter(|p| p.family.is_none())
-            .map(|p| {
-                (
-                    p.path.clone(),
-                    p.is_l1,
-                    p.base_content.clone(),
-                    p.new_content.clone(),
-                    p.archived_demoted_keys.clone(),
-                )
-            })
-            .collect();
-        if let Some(ref pend) = pending_l1 {
-            let base_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
-                Ok(doc) => doc.content,
-                Err(_) => String::new(),
-            };
-            tier_inputs.push((
-                "MEMORY.md".to_owned(),
-                true,
-                base_mem,
-                pend.proposed_content.clone(),
-                pending_l1_archived_keys.clone(),
-            ));
-        }
-        let pool = self.provider_pool();
-        let consolidator = self.semantic_consolidator();
-        let semantic_outcome = run_optional_semantic_tier(
-            &effective_policy,
-            &consent_cfg,
-            pool.as_ref(),
-            consolidator.as_ref(),
-            &tier_inputs,
-            &tombstones,
-        )
-        .await;
+        // A Pressure Dream is Tier 0 only: neither the provider pool nor the consolidator is touched.
+        let semantic_outcome = if opts.pressure_only {
+            SemanticTierOutcome::pressure_tier0_only()
+        } else {
+            let effective_policy = opts
+                .model_policy
+                .clone()
+                .unwrap_or_else(|| consent_cfg.policy.clone());
+            let mut tier_inputs: Vec<(String, bool, String, String, BTreeSet<String>)> = plans
+                .iter()
+                .filter(|p| p.family.is_none())
+                .map(|p| {
+                    (
+                        p.path.clone(),
+                        p.is_l1,
+                        p.base_content.clone(),
+                        p.new_content.clone(),
+                        p.archived_demoted_keys.clone(),
+                    )
+                })
+                .collect();
+            if let Some(ref pend) = pending_l1 {
+                let base_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
+                    Ok(doc) => doc.content,
+                    Err(_) => String::new(),
+                };
+                tier_inputs.push((
+                    "MEMORY.md".to_owned(),
+                    true,
+                    base_mem,
+                    pend.proposed_content.clone(),
+                    pending_l1_archived_keys.clone(),
+                ));
+            }
+            let pool = self.provider_pool();
+            let consolidator = self.semantic_consolidator();
+            run_optional_semantic_tier(
+                &effective_policy,
+                &consent_cfg,
+                pool.as_ref(),
+                consolidator.as_ref(),
+                &tier_inputs,
+                &tombstones,
+            )
+            .await
+        };
         l1_conflicts.extend(semantic_outcome.conflicts);
         for (path, rewritten) in semantic_outcome.accepted_rewrites {
             if let Some(plan) = plans.iter_mut().find(|p| p.path == path) {
@@ -843,47 +867,56 @@ impl MemoryDreamEngine {
         // Do NOT mark entries consumed if any target file they feed (topic page or L1 file) was
         // skipped in Stage 3 or Stage 4 (concurrent edit, conflict, write error, or gate refusal)
         // so their facts are preserved and retried on the next dream cycle.
-        cursor.dream_epoch = run_epoch;
-        cursor.last_dream_at = Some(ts_str.clone());
-        let mut consumed_count = 0usize;
-        let mut unique_consumed_count = 0usize;
-        for entry in &entries {
-            let any_skipped = entry_target_paths
-                .get(&entry.entry_id)
-                .is_some_and(|targets| targets.iter().any(|p| skipped_paths.contains(p)));
-            if !any_skipped && !deferred_entry_ids.contains(&entry.entry_id) {
-                if cursor.consumed_entry_ids.insert(entry.entry_id.clone()) {
-                    unique_consumed_count += 1;
+        let (consumed_count, has_more_unconsumed) = if opts.pressure_only {
+            self.commit_pressure_cursor(&cursor_store, run_epoch)
+                .await?;
+            (0, true)
+        } else {
+            cursor.dream_epoch = run_epoch;
+            cursor.last_dream_at = Some(ts_str.clone());
+            let mut consumed_count = 0usize;
+            let mut unique_consumed_count = 0usize;
+            for entry in &entries {
+                let any_skipped = entry_target_paths
+                    .get(&entry.entry_id)
+                    .is_some_and(|targets| targets.iter().any(|p| skipped_paths.contains(p)));
+                if !any_skipped && !deferred_entry_ids.contains(&entry.entry_id) {
+                    if cursor.consumed_entry_ids.insert(entry.entry_id.clone()) {
+                        unique_consumed_count += 1;
+                    }
+                    consumed_count += 1;
                 }
-                consumed_count += 1;
             }
-        }
-        let has_more_unconsumed = bounded || consumed_count < entries.len();
-        let last_scanned_id = entries.last().map(|e| e.entry_id.clone());
-        let last_scanned_sort_key = entries.last().map(entry_sort_key);
-        cursor.record_run_progress(
-            now,
-            unique_consumed_count,
-            has_more_unconsumed,
-            reached_tail,
-            last_scanned_sort_key,
-            last_scanned_id,
-        );
-        // Keep cursor bounded cleanly if very large.
-        while cursor.consumed_entry_ids.len() > 50_000 {
-            if let Some(first) = cursor.consumed_entry_ids.iter().next().cloned() {
-                cursor.consumed_entry_ids.remove(&first);
-            } else {
-                break;
+            let has_more_unconsumed = bounded || consumed_count < entries.len();
+            let last_scanned_id = entries.last().map(|e| e.entry_id.clone());
+            let last_scanned_sort_key = entries.last().map(entry_sort_key);
+            cursor.record_run_progress(
+                now,
+                unique_consumed_count,
+                has_more_unconsumed,
+                reached_tail,
+                last_scanned_sort_key,
+                last_scanned_id,
+            );
+            // Keep cursor bounded cleanly if very large.
+            while cursor.consumed_entry_ids.len() > 50_000 {
+                if let Some(first) = cursor.consumed_entry_ids.iter().next().cloned() {
+                    cursor.consumed_entry_ids.remove(&first);
+                } else {
+                    break;
+                }
             }
-        }
-        {
-            let cs = cursor_store.clone();
-            let c_snap = cursor.clone();
-            tokio::task::spawn_blocking(move || cs.save(&c_snap))
+            {
+                let cs = cursor_store.clone();
+                let c_snap = cursor.clone();
+                tokio::task::spawn_blocking(move || {
+                    commit_cursor_snapshot(&cs, &c_snap, sessions_at_load)
+                })
                 .await
                 .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
-        }
+            }
+            (consumed_count, has_more_unconsumed)
+        };
 
         // Remove committed staging dir.
         let _ = fs::remove_dir_all(&staging_dir);
@@ -896,14 +929,15 @@ impl MemoryDreamEngine {
         // Only prune expired episodic shards once NO unconsumed backlog remains anywhere
         // (`!has_more_unconsumed`, i.e., `!bounded && consumed_count == entries.len()`) and zero
         // contradictions were deferred, so a bounded batch never erases unscanned expired shards.
-        let pruned_episodic_shards = if deferred_contradictions == 0 && !has_more_unconsumed {
-            service
-                .prune_expired_episodic(opts.episodic_retention, now)
-                .await?
-                .pruned_shards
-        } else {
-            0
-        };
+        let pruned_episodic_shards =
+            if !opts.pressure_only && deferred_contradictions == 0 && !has_more_unconsumed {
+                service
+                    .prune_expired_episodic(opts.episodic_retention, now)
+                    .await?
+                    .pruned_shards
+            } else {
+                0
+            };
 
         let report = MemoryDreamReport {
             run_id,
@@ -933,7 +967,7 @@ impl MemoryDreamEngine {
             pending_l1_approval: pending_l1,
             file_changes,
             cancelled: false,
-            note: None,
+            note: opts.pressure_only.then(|| "pressure_dream".to_owned()),
             executed_tier,
             resolved_model,
             fallback_reason,

@@ -88,7 +88,15 @@ impl MemoryService {
         &self,
         opts: TransactionalDreamOptions,
     ) -> Result<TransactionalDreamResult, MemoryError> {
-        let now = Utc::now();
+        self.run_transactional_dream_at(opts, Utc::now()).await
+    }
+
+    /// [`Self::run_transactional_dream_now`] at an explicit wall-clock time.
+    pub async fn run_transactional_dream_at(
+        &self,
+        opts: TransactionalDreamOptions,
+        now: DateTime<Utc>,
+    ) -> Result<TransactionalDreamResult, MemoryError> {
         let outcome = self.dream.run_transactional_dream(self, now, &opts).await?;
         if !opts.dry_run && !outcome.cancelled && !outcome.file_changes.is_empty() {
             let total_added: u32 = outcome.file_changes.iter().map(|f| f.facts_added).sum();

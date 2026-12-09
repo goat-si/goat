@@ -17,6 +17,17 @@ pub(super) fn l1_budget_for_path(path: &str) -> (usize, usize) {
     }
 }
 
+/// `(max_chars, target_chars)` for an L1 file: the slot budget, or the 80% -> 70% Pressure Dream
+/// band of that budget when `pressure` is set.
+fn l1_plan_budget(path: &str, pressure: bool) -> (usize, usize) {
+    let budget = l1_budget_for_path(path);
+    if pressure {
+        goat2_memory::l1_pressure::pressure_demotion_budget(budget.0)
+    } else {
+        budget
+    }
+}
+
 /// Planned L1 maintenance + consolidation update (pure in-memory, staged before commit).
 #[derive(Debug, Clone)]
 pub(super) struct L1PlanResult {
@@ -45,8 +56,9 @@ pub(super) fn plan_l1_consolidation(
     base_content: &str,
     new_user_claims: &[(String, String)],
     tombstones: &[ForgetTombstone],
+    pressure: bool,
 ) -> L1PlanResult {
-    let (max_chars, target_chars) = l1_budget_for_path(path);
+    let (max_chars, target_chars) = l1_plan_budget(path, pressure);
     let raw_items = parse_file_items(base_content);
 
     // Track `## History` lines so they are never deduplicated or demoted.
@@ -581,6 +593,7 @@ pub(super) async fn stage_l1_and_archive_plans(
             &base_content,
             user_l1_candidates,
             tombstones,
+            opts.pressure_only,
         );
         duplicates_pruned = duplicates_pruned.saturating_add(l1_plan.duplicates_pruned);
         if l1_plan.budget_full {
@@ -683,6 +696,7 @@ pub(super) async fn stage_l1_and_archive_plans(
             &seed_content,
             &combined_candidates,
             tombstones,
+            opts.pressure_only,
         );
         duplicates_pruned = duplicates_pruned.saturating_add(l1_plan.duplicates_pruned);
         if l1_plan.budget_full {

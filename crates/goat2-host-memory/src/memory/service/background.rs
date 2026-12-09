@@ -88,6 +88,7 @@ impl MemoryService {
         if !digest.is_incognito {
             let _ = self.dream.cursor_store().record_completed_session();
             self.mark_status_dirty();
+            self.maybe_trigger_pressure_dream();
         }
         self.ensure_extractor_started();
         let guard = self.extractor.lock().unwrap_or_else(|p| p.into_inner());
