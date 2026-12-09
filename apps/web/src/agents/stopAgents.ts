@@ -22,7 +22,8 @@ export function createStopAgentsPort(client: HostClient, parentThreadId: string)
     if (results === undefined) return []
     if (!Array.isArray(results) || results.length > requests.length) throw new Error('stop_agents: malformed or extra results')
     return results.map((result, index) => {
-      const expected = targets[index]!
+      const expected = targets[index]
+      if (!expected) throw new Error(`stop_agents: missing target ${index}`)
       const target = result?.target
       const keys = expected.kind === 'thread' ? ['kind', 'threadId', 'expectedRunId'] : ['kind', 'driver', 'subagentId', 'expectedRunId']
       if (!result || typeof result !== 'object' || Object.keys(result).some(key => !['target', 'status', 'runId'].includes(key))) throw new Error(`stop_agents: malformed result ${index}`)
@@ -34,7 +35,9 @@ export function createStopAgentsPort(client: HostClient, parentThreadId: string)
           (['stopped', 'stopping'].includes(result.status) ? result.runId !== expected.expectedRunId : result.runId !== undefined)) {
         throw new Error(`stop_agents: malformed status or runId at result ${index}`)
       }
-      return { key: requests[index]!.key, status: result.status as StopStatus }
+      const request = requests[index]
+      if (!request) throw new Error(`stop_agents: missing request ${index}`)
+      return { key: request.key, status: result.status as StopStatus }
     })
   }
 }
@@ -63,7 +66,9 @@ export class StopAgentsController {
       const target = stopTarget(entry)
       const identity = target && JSON.stringify(target)
       if (identity && aliases.has(identity)) {
-        aliases.get(identity)!.push(entry.key)
+        const known = aliases.get(identity)
+        if (!known) continue
+        known.push(entry.key)
         continue
       }
       if (target && identity && !this.pending.has(entry.key) && !this.pendingTargets.has(identity)) {
@@ -78,10 +83,11 @@ export class StopAgentsController {
       const results = await this.port(requests)
       return requests.flatMap(({ key, target }) => {
         const result = results.find(result => result.key === key) ?? { key, status: 'failed' as const, message: webT('agents.stop.noResult') }
-        return aliases.get(JSON.stringify(target))!.map(alias => ({ ...result, key: alias }))
+        const aliased = aliases.get(JSON.stringify(target)) ?? []
+        return aliased.map(alias => ({ ...result, key: alias }))
       })
     } catch (error) {
-      return requests.flatMap(({ target }) => aliases.get(JSON.stringify(target))!.map(key => ({ key, status: 'failed' as const, message: error instanceof Error ? error.message : String(error) })))
+      return requests.flatMap(({ target }) => (aliases.get(JSON.stringify(target)) ?? []).map(key => ({ key, status: 'failed' as const, message: error instanceof Error ? error.message : String(error) })))
     } finally {
       for (const { key, target } of requests) {
         this.pending.delete(key)
