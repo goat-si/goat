@@ -53,7 +53,7 @@ that never happens again. They are not optional.
   on a clean target; old bundles stay until each lane's one-time `cargo clean`.
 - Enforced: `scripts/dev-machine-check.sh` (run by `scripts/disk-preflight.sh`) refuses a machine whose
   environment or cargo config turns dev debug info back on (`CARGO_PROFILE_DEV_DEBUG`, `profile.dev.debug`,
-  `-g`, `-C debuginfo` or `-C split-debuginfo=packed` in rustflags), and the preflight warns with the count and
+  `-g`, `-C debuginfo` or `-C split-debuginfo=packed` in any build or target rustflags), and the preflight warns with the count and
   size of leftover `.dSYM` bundles in the worktree's `target/` (it never deletes them).
 
 ### 2. Where builds may live (fixed folders, never `mktemp`)

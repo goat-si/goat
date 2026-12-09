@@ -158,8 +158,7 @@ esac
 # test or bin executable built with any debug info (line-tables-only included), and on 2026-11-29 hundreds of them
 # filled the build Macs. Root Cargo.toml sets [profile.dev] debug = false; refuse whatever turns it back on, in
 # cargo's order: CARGO_PROFILE_DEV_DEBUG, then profile.dev.debug in cargo config, then the workspace Cargo.toml; and
-# rustc flags (CARGO_ENCODED_RUSTFLAGS, RUSTFLAGS, CARGO_BUILD_RUSTFLAGS, then build.rustflags) with -g, a nonzero
-# -C debuginfo or -C split-debuginfo=packed.
+# rustc flags with -g, a nonzero -C debuginfo or -C split-debuginfo=packed.
 debug=""; debug_from=""
 if [ -n "${CARGO_PROFILE_DEV_DEBUG+set}" ]; then debug="$CARGO_PROFILE_DEV_DEBUG"; debug_from="CARGO_PROFILE_DEV_DEBUG"
 elif got="$(cargo_config_get profile.dev.debug)"; then debug="$(sed -n 1p <<<"$got")"; debug_from="profile.dev.debug in $(sed -n 2p <<<"$got")"
@@ -184,13 +183,38 @@ debug_flag() {
     }
   }'
 }
-flags=""; flags_from=""
-if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then flags="$CARGO_ENCODED_RUSTFLAGS"; flags_from="CARGO_ENCODED_RUSTFLAGS"
-elif [ -n "${RUSTFLAGS+set}" ]; then flags="$RUSTFLAGS"; flags_from="RUSTFLAGS"
-elif [ -n "${CARGO_BUILD_RUSTFLAGS+set}" ]; then flags="$CARGO_BUILD_RUSTFLAGS"; flags_from="CARGO_BUILD_RUSTFLAGS"
-elif got="$(cargo_config_get build.rustflags)"; then flags="$(sed -n 1p <<<"$got")"; flags_from="build.rustflags in $(sed -n 2p <<<"$got")"
+# rustflags_entries <file>: "<key><TAB><value>" for every build.rustflags and target.<triple or cfg>.rustflags in a
+# cargo config file: table, dotted and inline-table keys, multiline arrays joined onto one line.
+rustflags_entries() {
+  awk -v q="'" '
+    function norm(x) { gsub(/"/, "", x); gsub(q, "", x); gsub(/[[:space:]]*\.[[:space:]]*/, ".", x); sub(/^[[:space:]]+/, "", x); sub(/[[:space:]]+$/, "", x); return x }
+    function depth(s,   t, o) { t = s; o = gsub(/\[/, "", t); t = s; return o - gsub(/\]/, "", t) }
+    function emit() { if (key ~ /^(build\.rustflags$|target\.)/) print key "\t" val }
+    open > 0 { if ($0 !~ /^[[:space:]]*#/) { val = val " " $0; open += depth($0) } if (open <= 0) { open = 0; emit() } next }
+    /^[[:space:]]*(#|$)/ { next }
+    /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[/, "", s); sub(/\][^\]]*$/, "", s); sect = norm(s); next }
+    match($0, /(^|[^A-Za-z0-9_-])rustflags[[:space:]"\047]*=/) {
+      lhs = norm(substr($0, 1, index($0, "=") - 1)); key = (sect == "" ? lhs : sect "." lhs)
+      if (key !~ /rustflags$/) key = key ".rustflags"
+      val = substr($0, RSTART + RLENGTH); open = depth(val)
+      if (open <= 0) { open = 0; emit() }
+    }' "$1" 2>/dev/null
+}
+# Precedence (cargo): CARGO_ENCODED_RUSTFLAGS, then RUSTFLAGS, then every matching target.<triple>/<cfg>.rustflags
+# (CARGO_TARGET_<TRIPLE>_RUSTFLAGS included), then build.rustflags (CARGO_BUILD_RUSTFLAGS included), array values merged
+# across every config layer. Which target tables apply depends on the target, so below the two variables every target
+# and build entry in every layer counts (fail closed).
+bad_flag=""; flags_from=""
+check_flags() { local f; f="$(debug_flag "$2")"; [ -n "$f" ] && [ -z "$bad_flag" ] && { bad_flag="$f"; flags_from="$1"; }; return 0; }
+if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then check_flags CARGO_ENCODED_RUSTFLAGS "$CARGO_ENCODED_RUSTFLAGS"
+elif [ -n "${RUSTFLAGS+set}" ]; then check_flags RUSTFLAGS "$RUSTFLAGS"
+else
+  for name in $(compgen -e | grep -E '^CARGO_TARGET_.+_RUSTFLAGS$'); do check_flags "$name" "${!name}"; done
+  [ -n "${CARGO_BUILD_RUSTFLAGS+set}" ] && check_flags CARGO_BUILD_RUSTFLAGS "$CARGO_BUILD_RUSTFLAGS"
+  while IFS= read -r file; do
+    while IFS="$(printf '\t')" read -r key val; do check_flags "$key in $file" "$val"; done < <(rustflags_entries "$file")
+  done < <(cargo_config_files)
 fi
-bad_flag="$(debug_flag "$flags")"
 if [ -n "$bad_flag" ]; then
   add "dev builds carry debug info ($flags_from has $bad_flag): on macOS every test and bin build writes a .dSYM" \
     "remove $bad_flag from $flags_from (AGENTS.md section 1: no RUSTFLAGS that bring debug info back)"

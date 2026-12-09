@@ -168,6 +168,28 @@ newhome dbgrf; printf '%s\n' "$WRAP" 'rustflags = ["-C", "debuginfo=2"]' > "$H/.
 check "config build.rustflags with debuginfo=2: refused" 1 "debug info .*build.rustflags in "
 check "RUSTFLAGS wins over build.rustflags: ok" 0 "^dev-machine-check: ok" RUSTFLAGS=-Wunused
 
+newhome dbgtgt; printf '%s\n' "$WRAP" '' '[target.aarch64-apple-darwin]' 'rustflags = ["-g"]' > "$H/.cargo/config.toml"
+check "config target.<triple>.rustflags with -g: refused" 1 "debug info .*target.aarch64-apple-darwin.rustflags in "
+check "RUSTFLAGS wins over target rustflags: ok" 0 "^dev-machine-check: ok" RUSTFLAGS=-Wunused
+
+newhome dbgcfgt; printf '%s\n' "$WRAP" '' "[target.'cfg(target_os = \"macos\")']" 'rustflags = [' '  "-C",' '  "debuginfo=2",' ']' \
+  > "$H/.cargo/config.toml"
+check "config target.<cfg>.rustflags as a multiline array: refused" 1 "debug info .*target.cfg.*rustflags in "
+
+newhome dbginl; printf '%s\n' 'target.x86_64-unknown-linux-gnu = { rustflags = ["-Cdebuginfo=1"] }' "$WRAP" > "$H/.cargo/config.toml"
+check "config inline-table target rustflags: refused" 1 "debug info .*target.x86_64-unknown-linux-gnu.rustflags in "
+
+newhome dbgtenv; printf '%s\n' "$WRAP" > "$H/.cargo/config.toml"
+check "CARGO_TARGET_<TRIPLE>_RUSTFLAGS=-g: refused" 1 "debug info .*CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS" \
+  CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS=-g
+
+newhome dbglayer; printf '%s\n' '[build]' 'rustflags = ["-Wunused"]' > "$H/.cargo/config.toml"
+mkdir -p "$REPO/.cargo"; printf '%s\n' "$WRAP" 'rustflags = ["-W", "dead_code"]' > "$REPO/.cargo/config.toml"
+check "build.rustflags in two layers, neither with debug info: ok" 0 "^dev-machine-check: ok"
+printf '%s\n' '[build]' 'rustflags = ["-g"]' > "$H/.cargo/config.toml"
+check "build.rustflags merged across layers (debug info only in CARGO_HOME): refused" 1 "debug info .*build.rustflags in .*home.dbglayer"
+rm -rf "$REPO/.cargo"
+
 newhome dbgroot; printf '%s\n' "$WRAP" > "$H/.cargo/config.toml"
 cp "$REPO/Cargo.toml" "$WORK/Cargo.toml.real"
 sed 's/^debug = false$/debug = "line-tables-only"/' "$WORK/Cargo.toml.real" > "$REPO/Cargo.toml"
