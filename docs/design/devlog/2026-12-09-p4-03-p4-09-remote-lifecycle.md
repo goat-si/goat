@@ -54,5 +54,18 @@ Red first: the three tests in `crates/goat2-host/tests/remote_dispatch_pen2/stop
 `stopCascade is not available yet`, then passed. They use the in-process loopback mesh and a fake older peer; the
 new waits follow card updates (no new sleeps; setup reuses the harness's bounded waits).
 
-See the lane report for the full command list and results.
+Fresh on the branch head (Linux):
+
+- \`cargo test -p goat2-host --test remote_dispatch_pen2 --test mcp_interrupt\`: 120 + 1 passed.
+- \`cargo test -p goat2-host-core\` lib: 1411 passed, 1 failed (an exact-answer test that now also gets
+  \`childrenStopped\`), fixed; \`--lib remote_dispatch\` then 92 passed.
+- \`cargo test -p goat2-host-ports -p goat2-host-mcp -p goat2-host-api\`: 41, 225, 186 passed.
+- \`cargo clippy -p goat2-host-ports -p goat2-host-api -p goat2-host-mcp -p goat2-host-core -p goat2-host --tests -- -D warnings\`: clean.
+- \`cargo fmt --all --check\`, \`pnpm check:ratchets\` (\`unwired-stub-placeholders\` 35/35, \`host-core-src-lines\`
+  159241/159252, \`prompt-budget\` within its ceiling), \`python3 scripts/v1-lift.py --check\` (0 problems),
+  \`node scripts/check-discipline.ts origin/goat2 HEAD\` (0 findings).
+- The queue-hold assertions failed with the hold turned off (\`hold: false\`) and pass with it.
+
+NOT RUN: \`cargo test --workspace\`; macOS and Windows; a live two-machine Pen 2 run (the tests use the in-process
+loopback mesh); a test for the outside-client refusal (no outside-client fixture in this harness); full CI.
 
