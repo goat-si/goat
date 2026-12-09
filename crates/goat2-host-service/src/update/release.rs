@@ -42,6 +42,10 @@ pub(super) fn curl_args_for_url_capped(
         "0",
         "--max-filesize",
         max_bytes,
+        "--speed-time",
+        "30",
+        "--speed-limit",
+        "1024",
         "-w",
         "%{http_code} %{redirect_url}",
         "-o",
@@ -157,7 +161,7 @@ pub(super) fn fetch_hops(
     for _ in 0..4 {
         let owned_args = curl_args_for_url_capped(&current, path, &max_arg, fail_http)?;
         let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
-        let timeout = std::time::Duration::from_secs(120);
+        let timeout = std::time::Duration::from_secs(3600);
         let written = ProcessRunner
             .run("curl", &arg_refs, timeout)
             .map(|out| out.stdout)
