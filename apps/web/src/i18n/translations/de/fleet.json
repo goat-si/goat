@@ -28,6 +28,8 @@
   "fleet.add.source.knownHosts": "known_hosts",
   "fleet.add.source.pen": "Pen",
   "fleet.add.source.sshConfig": "~/.ssh/config",
+  "fleet.add.tailnetGoat": "GOAT läuft",
+  "fleet.add.tailnetTitle": "In deinem Tailnet",
   "fleet.add.tailscaleMissing": "Tailscale ist auf diesem Gerät nicht installiert. Installiere es, um Geräte über dein Tailnet zu verbinden.",
   "fleet.add.tailscaleOff": "Tailscale ist auf diesem Gerät aus. Schalte es ein, um Geräte über dein Tailnet zu verbinden.",
   "fleet.add.title": "Maschine hinzufügen",

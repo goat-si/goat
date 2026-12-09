@@ -222,3 +222,61 @@ describe("Add a machine › connections on this network (pen-lan-off rule 4 B)",
     expect(container.querySelector("[data-add-machine-lan-lease]")).toBeNull();
   });
 });
+
+// P0 20261209.1: the dialog lists the computers Tailscale found so a person never copies a 100.x address by hand.
+describe("Add a machine › computers on your tailnet", () => {
+  it("lists tailnet computers (no phones) and connects to one in one click", async () => {
+    const connect = vi.fn<AddMachinePort["connect"]>().mockResolvedValue({ ok: true, value: { target: "100.64.0.21", alias: "goat2-mini-1a2b3c4d", outcome: "needs_trust", step: "host_key", hostKey: { fingerprint: FP, algorithm: "ssh-ed25519" }, trustToken: TOKEN } });
+    const { container } = mount({
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      listTailnetPeers: async () => ({
+        ok: true,
+        value: {
+          tailscale: "running",
+          peers: [
+            { name: "studio", address: "100.64.0.20", goat: true, os: "macos" },
+            { name: "mini", address: "100.64.0.21", goat: false, os: "linux" },
+            { name: "phone", address: "100.64.0.23", goat: false, os: "other" },
+          ],
+        },
+      }),
+      connect,
+    });
+    await flush();
+    const rows = [...container.querySelectorAll<HTMLButtonElement>("[data-add-machine-tailnet-peer]")];
+    expect(rows.map((r) => r.getAttribute("data-add-machine-tailnet-peer"))).toEqual(["100.64.0.20", "100.64.0.21"]);
+    expect(container.querySelector("[data-add-machine-tailnet]")?.textContent).toContain("On your tailnet");
+    expect(rows[0]?.textContent).toContain("GOAT is running");
+    await act(async () => rows[1]!.click());
+    await flush();
+    expect(connect).toHaveBeenCalledWith({ target: "100.64.0.21" });
+    expect(container.textContent).toContain("Trust this SSH host?");
+    await act(async () => button(container, "Decline").click());
+    expect(container.querySelector<HTMLInputElement>('input[name="ssh-host"]')?.value).toBe("100.64.0.21");
+  });
+
+  it("keeps the user and port typed before the click", async () => {
+    const connect = vi.fn<AddMachinePort["connect"]>().mockResolvedValue({ ok: false, message: "unused" });
+    const { container } = mount({
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      listTailnetPeers: async () => ({ ok: true, value: { tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: false, os: "linux" }] } }),
+      connect,
+    });
+    await flush();
+    setValue(container.querySelector<HTMLInputElement>('input[name="ssh-user"]')!, "jun");
+    setValue(container.querySelector<HTMLInputElement>('input[name="ssh-port"]')!, "2222");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-peer="100.64.0.21"]')!.click());
+    await flush();
+    expect(connect).toHaveBeenCalledWith({ target: "100.64.0.21", user: "jun", port: 2222 });
+  });
+
+  it("shows no tailnet list when the host has none or cannot read it", async () => {
+    const { container } = mount({
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      listTailnetPeers: async () => ({ ok: false, message: "Tailscale is not running." }),
+      connect: async () => ({ ok: false, message: "unused" }),
+    });
+    await flush();
+    expect(container.querySelector("[data-add-machine-tailnet]")).toBeNull();
+  });
+});

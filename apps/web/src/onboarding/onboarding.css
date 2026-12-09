@@ -8,6 +8,10 @@
   background-color: var(--goat2-surface-muted);
 }
 
+:is([data-onboarding-surface], [data-residency-surface]) [data-peer-row]:hover:not(:disabled) {
+  background-color: var(--goat2-surface-muted);
+}
+
 :is([data-onboarding-surface], [data-residency-surface]) [data-onboarding-btn="ghost"]:hover:not(:disabled) {
   background-color: var(--goat2-surface-muted);
 }

@@ -7,6 +7,7 @@
 // on this computer. Nothing shows on a host without host_status.codeJoin and tailnetPeers.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { TailnetPeer } from "@goat2/contracts-rs";
+import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useWebT } from "../i18n/index.ts";
@@ -72,6 +73,8 @@ export function CodeJoinGate() {
   const { state, refresh } = useMachineIdentity();
   const codeJoin = useCapability(client, "codeJoin");
   const tailnet = useCapability(client, "tailnetPeers");
+  // A computer that does not answer a code join yet can still be added over SSH at its tailnet address (P0 20261209.1).
+  const addMachine = useAddMachine();
   const [dismissed, setDismissed] = useState(readDismissed);
   const [joined, setJoined] = useState(false);
   const [peers, setPeers] = useState<ReadonlyArray<TailnetPeer> | null>(null);
@@ -100,8 +103,10 @@ export function CodeJoinGate() {
     const timer = setTimeout(() => setRound((n) => n + 1), 30_000);
     return () => clearTimeout(timer);
   }, [eligible, peers]);
-  if (!eligible || client === null || peers === null) return null;
-  if (peers.length === 0 && phase.kind === "list") return null;
+  // The Add a machine dialog this gate opened outlives it: once its machine joins, this Mac is no longer alone and the
+  // gate goes away, but the dialog still says the machine joined.
+  if (!eligible || client === null || peers === null) return <>{null}{addMachine.dialog}</>;
+  if (peers.length === 0 && phase.kind === "list") return <>{null}{addMachine.dialog}</>;
 
   const dismiss = () => {
     try {
@@ -164,7 +169,9 @@ export function CodeJoinGate() {
     setPhase({ kind: "list" });
   };
 
+  // Same two slots on every render (overlay, dialog), so the dialog keeps its state when the overlay goes away.
   return (
+    <>
     <div
       data-code-join-overlay=""
       style={{
@@ -184,6 +191,7 @@ export function CodeJoinGate() {
           unreachable={unreachable}
           connectingPeerId={connecting}
           onRescan={() => setRound((n) => n + 1)}
+          onSshPeer={addMachine.available ? (peer) => addMachine.openWithTarget(peer.id) : undefined}
           subtitle={webT("onboarding.j2.tailnetSubtitle")}
           backLabel={webT("onboarding.j2.standalone")}
           notice={notice}
@@ -202,5 +210,7 @@ export function CodeJoinGate() {
         />
       )}
     </div>
+    {addMachine.dialog}
+    </>
   );
 }

@@ -50,6 +50,7 @@
   "onboarding.j2.peerTailnetTag": "Tailscale",
   "onboarding.j2.rescan": "Volver a escanear",
   "onboarding.j2.scanning": "Buscando equipos en tu red local…",
+  "onboarding.j2.sshAction": "Conectar por SSH",
   "onboarding.j2.standalone": "Usar este {machineNoun} por separado",
   "onboarding.j2.subtitle": "Elige tu equipo Home en esta red local o entre tus equipos con sesión iniciada.",
   "onboarding.j2.tailnetSection": "En tu tailnet",

@@ -167,6 +167,57 @@ describe("code join without an account (Part 10 #2b)", () => {
     expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
   });
 
+  // P0 20261209.1: a discovered Tailscale machine was listed but clicking it did nothing. The whole row of a GOAT
+  // machine starts the join; a computer that does not answer a code join yet offers SSH (prefilled with its tailnet
+  // address) where this host can add machines over SSH, and a fresh scan otherwise.
+  it("clicking anywhere on a GOAT machine's row starts the join", async () => {
+    const fake = newMac("joined");
+    const container = await mount(fake);
+    const name = [...container.querySelectorAll('[data-peer-id="100.64.0.20"] span')].find((s) => s.textContent === "studio");
+    expect(name, "the peer's name").toBeDefined();
+    act(() => (name as HTMLElement).click());
+    await settle();
+    expect(fake.codeJoinCalls[0]).toMatchObject({ type: "code_join_start", address: "100.64.0.20" });
+    expect(container.querySelector("[data-onboarding-sas-code]")?.textContent).toBe("042 917");
+  });
+
+  it("a computer that does not answer yet hands off to Add a machine over SSH with its tailnet address", async () => {
+    const fake = newMac("joined");
+    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: false, os: "macos" }] });
+    fake.serveSshConnect([], { "100.64.0.21": { nodeId: "mini-node", name: "mini" } });
+    const container = await mount(fake);
+    click(container, '[data-peer-ssh="100.64.0.21"]');
+    await settle();
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Add a machine");
+    expect(dialog?.querySelector<HTMLInputElement>('input[name="ssh-host"]')?.value).toBe("100.64.0.21");
+    const press = (label: string) => {
+      const found = [...(container.querySelector('[role="dialog"]')?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.trim() === label);
+      expect(found, label).toBeDefined();
+      act(() => found?.click());
+    };
+    press("Connect");
+    await settle();
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Trust this SSH host?");
+    press("Approve");
+    await settle();
+    // The machine joined, so this Mac is no longer alone: the gate goes away but the dialog stays to say so.
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain("mini joined your fleet.");
+    press("Done");
+    await settle();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("without SSH on this host, a computer that does not answer yet scans again when clicked", async () => {
+    const fake = newMac("joined");
+    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: false, os: "macos" }] });
+    const container = await mount(fake);
+    expect(container.querySelector("[data-peer-ssh]")).toBeNull();
+    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: true, os: "macos" }] });
+    click(container, '[data-peer-recheck="100.64.0.21"]');
+    await settle();
+    expect(container.querySelector('[data-peer-connect="100.64.0.21"]')).not.toBeNull();
+  });
 
   it("the Home shows the waiting machine with its code and allows it", async () => {
     const fake = new FakeHost(demoWorld(), { now: () => NOW });

@@ -8,53 +8,76 @@ import { tailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { AddMachineDialog, type AddMachinePort } from "./AddMachineDialog.tsx";
 
 type CapabilityStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => boolean };
-const stores = new WeakMap<HostClient, CapabilityStore>();
+type Capability = "sshConnect" | "tailnetPeers";
+const stores = new WeakMap<HostClient, Partial<Record<Capability, CapabilityStore>>>();
 
-function capabilityStore(client: HostClient): CapabilityStore {
-  let store = stores.get(client);
+function capabilityStore(client: HostClient, field: Capability): CapabilityStore {
+  const byField = stores.get(client) ?? {};
+  stores.set(client, byField);
+  let store = byField[field];
   if (!store) {
     let enabled = false;
+    const watch = field === "sshConnect" ? client.watchSshConnectCapability.bind(client) : client.watchTailnetPeersCapability.bind(client);
     store = {
       subscribe: (cb) =>
-        client.watchSshConnectCapability((value) => {
+        watch((value) => {
           enabled = value === true;
           cb();
         }),
       get: () => enabled,
     };
-    stores.set(client, store);
+    byField[field] = store;
   }
   return store;
 }
 
 const NONE: CapabilityStore = { subscribe: () => () => {}, get: () => false };
 
-export function hostAddMachinePort(client: HostClient): AddMachinePort {
+function useCapability(client: HostClient | null, field: Capability): boolean {
+  const store = client ? capabilityStore(client, field) : NONE;
+  return useSyncExternalStore(store.subscribe, store.get, store.get);
+}
+
+export function hostAddMachinePort(client: HostClient, tailnetPeers = false): AddMachinePort {
   return {
     listHosts: () => client.sshHostsList(),
+    ...(tailnetPeers ? { listTailnetPeers: () => client.tailnetPeersList() } : {}),
     connect: (input) => client.sshConnect(input),
     forget: (alias) => client.sshForget(alias),
     lease: (leaseId, release) => client.lanLease(leaseId, release),
   };
 }
 
-/** Whether this host can add machines, a function that opens the dialog, and the dialog to render. */
-export function useAddMachine(): { readonly available: boolean; readonly open: () => void; readonly dialog: ReactNode } {
+/** Whether this host can add machines, functions that open the dialog (empty, or with a host filled in), and the dialog
+ * to render. */
+export function useAddMachine(): {
+  readonly available: boolean;
+  readonly open: () => void;
+  readonly openWithTarget: (target: string) => void;
+  readonly dialog: ReactNode;
+} {
   const client = useOptionalHostClient();
-  const store = client ? capabilityStore(client) : NONE;
-  const available = useSyncExternalStore(store.subscribe, store.get, store.get);
-  const [isOpen, setOpen] = useState(false);
+  const available = useCapability(client, "sshConnect");
+  const tailnetPeers = useCapability(client, "tailnetPeers");
+  // null while closed; the host field's first value while open.
+  const [openTarget, setOpenTarget] = useState<string | null>(null);
   // Tailscale may have been turned on or off since the host last answered: read it again when the dialog opens.
   const identity = useMachineIdentity();
   const tailscaleOff = tailscaleOffKey(identity.state);
   const dialog =
-    isOpen && client ? (
-      <AddMachineDialog port={hostAddMachinePort(client)} tailscaleOff={tailscaleOff} onClose={() => setOpen(false)} />
+    openTarget !== null && client ? (
+      <AddMachineDialog
+        port={hostAddMachinePort(client, tailnetPeers)}
+        tailscaleOff={tailscaleOff}
+        initialTarget={openTarget}
+        onClose={() => setOpenTarget(null)}
+      />
     ) : null;
-  const open = () => {
-    setOpen(true);
+  const openWithTarget = (target: string) => {
+    setOpenTarget(target);
     // A read already under way may predate the change: a new read supersedes it (the store keeps the latest).
     if (identity.state.status !== "unsupported") void identity.refresh();
   };
-  return { available, open, dialog };
+  const open = () => openWithTarget("");
+  return { available, open, openWithTarget, dialog };
 }
