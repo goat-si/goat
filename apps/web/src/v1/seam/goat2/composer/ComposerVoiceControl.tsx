@@ -5,7 +5,7 @@ import { raise } from "../../../../lib/raise.ts";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { runThenCleanup } from "../../../../lib/runThenCleanup.ts";
 import { ComposerVoiceButton, transcribeSpeechAudio } from "../../components/chat/ComposerVoiceButton.tsx";
-import { encodeMonoPcm16Wav, uint8ArrayToBase64 } from "../../../../../../../packages/v1/contracts/src/voiceWav.ts";
+import { encodeMonoPcm16Wav, uint8ArrayToBase64 } from "./voiceWav.ts";
 import { hostAuthToken, hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { startVoiceCapture, voiceCaptureSupported, VoiceCaptureCancelled, type VoiceCapture } from "../../../../voice/voiceCapture.ts";
 import { openSpeechStream, type SpeechStream } from "../../../../voice/speechStream.ts";

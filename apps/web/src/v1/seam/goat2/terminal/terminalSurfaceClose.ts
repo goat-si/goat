@@ -9,12 +9,12 @@
 // Other surface kinds keep P3-W's store closes (V1ThreadRightPanel.tsx). When side chat tabs are among a multi-tab close
 // they leave through their archive path and the rest close here with closeListed. Listed in docs/PROVENANCE.md (P3-T panel move).
 import type { ScopedThreadRef } from "@goat/contracts";
-import { getTerminalLabel, resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
 import { confirmTerminalClose } from "../../../lib/terminalCloseConfirm";
 import { focusPanelTerminalAfterClose } from "../../../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore, type RightPanelSurface } from "../../../rightPanelStore";
 import { useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import type { ThreadTerminals } from "../../state/threadTerminals";
+import { getTerminalLabel, resolveTerminalSessionLabel } from "./terminalLabels";
 
 type TerminalSurface = Extract<RightPanelSurface, { kind: "terminal" }>;
 

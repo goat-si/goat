@@ -1,5 +1,5 @@
-import { formatDuration } from "@goat/shared/orchestrationTiming";
 import { tickTextContent } from "~/lib/tickTextContent";
+import { formatDuration } from "./agentDuration";
 
 export function V1AgentTimeLabel({ startedAt, endedAt = null, live }: {
   readonly startedAt: number | null;
