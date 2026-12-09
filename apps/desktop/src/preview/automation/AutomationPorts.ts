@@ -2,17 +2,13 @@
 // leased CDP calls (admitLeaseCall + closed param/result schemas), observe() snapshots, ring logs, and popup adoption.
 // dispose() ends only one port's subscriptions; the ledger and tabs survive across reconnects.
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
-import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
-import { agentInputOptionsForCdp, type AgentInputInjectionOptions, type RemoteInputEcho } from "../Input.ts";
-import type { RedactedCaptureOptions } from "../Screencast.ts";
-import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
+import { agentInputOptionsForCdp } from "../Input.ts";
 import { createDocIdentityReader, createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
-import type { Cookies } from "./pageSecrets.ts";
 import { createDeliverySessions } from "./DeliverySession.ts";
-import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, MASK_LOOKAHEAD, observationSlots, type LogEntry, type LogKind, type ObservationDraft, type ObservationLimits } from "./Observation.ts";
-import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
+import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, observationSlots, type LogEntry, type LogKind, type ObservationLimits } from "./Observation.ts";
+import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
@@ -20,148 +16,10 @@ import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
 import { admitLeaseCall, AUTOMATION_PORT_VERSION, CDP_ALLOWED_EVENTS, createBoundedQueue, createReceiptLedger, deadlineClock, DispatchExpiredError, EFFECTING_CDP_METHODS, newAutomationEpoch, projectCdpEvent, projectCdpResult, refusal, relayDeadlinePassed, toAutomationNavState, type AgentTabRef, type AutomationController, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal, type CdpLease, type SurfaceResetReason } from "./AutomationPort.ts";
+import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentTabRenderer, type AutomationTabSource } from "./AutomationPortsContract.ts";
+import { CONSOLE_KINDS, consoleText, cut, LOG_TIMESTAMP_THRESHOLD_MS, MAX_TRACKED_REQUESTS, type LogCollector } from "./AutomationPortLogs.ts";
 
-/** Main -> renderer: open or close a thread's agent Browser tab (preview:agent-tab). */
-export interface AgentTabRenderer {
-  /**
-   * deadlineAt (deadlineClock, P3-S): the renderer must not act past it (Manager.ts stamps it for the renderer).
-   * false: the deadline had already passed, so nothing was sent to the renderer (the port answers refused expired).
-   */
-  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly deadlineAt?: number }): boolean | void;
-  close(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): boolean | void;
-}
-
-/** A tab's debugger session (the shared ControlSession), as the lease sees it. */
-export interface AutomationCdpSession {
-  send(method: string, params: Record<string, unknown>, frameId?: string): Promise<unknown>;
-  onEvent(listener: (method: string, params: unknown) => void): () => void;
-  onDetach(listener: () => void): () => void;
-  /** DevTools holds (or is opening on) the guest. */
-  devtoolsOpen(): boolean;
-}
-
-/** What observe() reads from a tab (internal debugger calls; see ObservationDraftBuilder.ts). */
-export interface ObserveSources {
-  readonly snapshot: DomSnapshot;
-  readonly ax: ReadonlyArray<AxNode>;
-  readonly frameTree: FrameTreeNode;
-  readonly title: string;
-  readonly cookies: Cookies;
-  /** Explicit completeness evidence required for automatic owner metadata. */
-  readonly cookiesComplete?: boolean;
-  readonly metadataSourcesComplete?: boolean;
-  /** Optional OOPIF stitcher wired to collectSafeOopifObservations (BD-201). */
-  readonly stitchOopifs?: (baseDraft: ObservationDraft) => Promise<{
-    readonly draft: ObservationDraft;
-    readonly sensitiveValues: ReadonlyArray<string>;
-    readonly cookies?: Cookies;
-  }>;
-}
-
-/** The Manager surface the port needs (runtime tab ids). */
-export interface AutomationTabSource {
-  observeSources(runtimeTabId: string): Promise<ObserveSources | "devtools_open" | "unavailable" | null>;
-  readCookies?(runtimeTabId: string): Promise<Cookies | null>;
-  cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
-  state(runtimeTabId: string): DesktopPreviewTabState | null;
-  subscribe(listener: (runtimeTabId: string, state: DesktopPreviewTabState) => void): () => void;
-  noteRemoteInput?(runtimeTabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) | void;
-  withAgentInputInjection?<T>(runtimeTabId: string, run: () => Promise<T>, options?: AgentInputInjectionOptions): Promise<T>;
-  isIncidentalHumanInput?(runtimeTabId: string): boolean;
-  isExplicitHumanTakeover?(runtimeTabId: string): boolean;
-  dispatchDirectInput?(runtimeTabId: string, method: string, params: Record<string, unknown>): Promise<boolean>;
-  answerJavaScriptDialog?(runtimeTabId: string, answer: { readonly accept: boolean; readonly promptText?: string }): boolean;
-  hasOpenDialog?(runtimeTabId: string): boolean; waitForDialogOpen?(runtimeTabId: string): { readonly promise: Promise<{ readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string }>; readonly cancel: () => void };
-  observedDialog?(runtimeTabId: string): { readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;
-  scrollByAt?(runtimeTabId: string, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number }): Promise<"ok" | "devtools_open" | "unavailable" | null>;
-  /** Offsets of the scrollable container under a point (see scrollOffsetsAtPointViaCdp). */
-  scrollOffsetsAt?(runtimeTabId: string, point: { readonly x: number; readonly y: number }): Promise<{ readonly left: number; readonly top: number } | "devtools_open" | "unavailable" | null>;
-  /** deadlineAt: throw DispatchExpiredError instead of acting once it has passed (checked right before acting). */
-  navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
-  goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
-  goForward(runtimeTabId: string, deadlineAt?: number): Promise<void>;
-  /** Redacted PNG/JPEG capture through CaptureRedaction (in-memory, no disk write). */
-  captureRedactedPng?(runtimeTabId: string, options?: RedactedCaptureOptions): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly mimeType?: "image/png" | "image/jpeg" } | "devtools_open" | "redaction_refused" | "transient_frame_navigation" | "capture_timeout" | "capture_surface_unavailable" | "unavailable" | null>;
-  /** Safe internal DOM/action helpers gated by Manager.sessionFor. */
-  querySelector?(runtimeTabId: string, selector: string): Promise<{ readonly backendNodeId: number | null } | "devtools_open" | "unavailable" | null>;
-  uploadFiles?(runtimeTabId: string, backendNodeId: number, files: ReadonlyArray<string>, frameId?: string): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  selectOption?(runtimeTabId: string, backendNodeId: number, opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string }): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  selectTextInNode?(runtimeTabId: string, backendNodeId: number, opts: { readonly text: string; readonly occurrence?: number; readonly prefix?: string; readonly suffix?: string; readonly selection?: "text" | "cursor_before" | "cursor_after"; readonly frameId?: string }): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  evaluateExpression?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<{ readonly value: unknown } | { readonly error: "evaluation_failed"; readonly syntaxError: boolean } | "devtools_open" | "unavailable" | "expired" | null>;
-  fetchInTab?(runtimeTabId: string, url: string, opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number }): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
-  mainFrameLoaderId?(runtimeTabId: string): Promise<string | null>;
-  mainFrameHistoryEntryId?(runtimeTabId: string): Promise<number | null>;
-  matchElementValue?(runtimeTabId: string, backendNodeId: number, expectedValue: string, frameId?: string): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
-  probeElementState?(runtimeTabId: string, backendNodeId: number, frameId?: string): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
-  probeDraggableAtPoint?(runtimeTabId: string, x: number, y: number, timeoutMs?: number): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null>;
-  fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code"): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
-  fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
-  fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
-  listPopups?(openerTabId?: string): ReadonlyArray<ManagedPopupTabRecord>;
-  getPopup?(popupTabId: string): ManagedPopupTabRecord | undefined;
-  adoptPopup?(popupTabId: string): boolean;
-}
-
-/** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */
-export function parseThreadKey(threadKey: string): { readonly environmentId: string; readonly threadId: string } | null {
-  const at = threadKey.indexOf(":");
-  if (at <= 0 || at >= threadKey.length - 1) return null;
-  return { environmentId: threadKey.slice(0, at), threadId: threadKey.slice(at + 1) };
-}
-
-/** The desktop tab id the web gives a thread's Browser tab (v1 previewRuntimeTabId with no server epoch). */
-export function runtimeTabIdFor(threadKey: string, tabId: string): string | null {
-  const parsed = parseThreadKey(threadKey);
-  return parsed ? JSON.stringify([parsed.environmentId, parsed.threadId, null, tabId]) : null;
-}
-
-/** Agent tabs per thread and per desktop process (review P2 on ba281b4: each one starts a page process at once). */
-export const MAX_AGENT_TABS_PER_THREAD = 6;
-export const MAX_AGENT_TABS = 24;
-
-/** Requests remembered per tab to name a failed one (url, method) (bounded). */
-const MAX_TRACKED_REQUESTS = 512;
-const CONSOLE_KINDS: Readonly<Record<string, LogKind>> = {
-  log: "console.log", info: "console.info", warning: "console.warn", warn: "console.warn", error: "console.error",
-  debug: "console.debug", assert: "console.error", trace: "console.debug",
-};
-
-/** One agent tab's logs: a ring of LOG_BUFFER entries fed by its debugger (I3b). */
-interface LogCollector {
-  readonly entries: LogEntry[];
-  dropped: number;
-  seq: number;
-  stop: () => void;
-}
-
-/**
- * Text kept per entry: what finalizeLogs reads before masking (its cap plus the mask lookahead), so a cut here never
- * splits a value the full text would have masked; a page cannot make the main process hold more (review P1 on
- * a2706b1). URLs longer than the logs URL cap are not kept (scrubLogUrl would drop them anyway).
- */
-const MAX_STORED_TEXT = DEFAULT_LOGS_LIMITS.maxEntryChars + MASK_LOOKAHEAD;
-const cut = (text: string) => (text.length > MAX_STORED_TEXT ? text.slice(0, MAX_STORED_TEXT) : text);
-
-/** Console arguments as text: primitives only (objects are their CDP description, never expanded), each cut. */
-function consoleText(params: unknown): string {
-  const args = (params as { args?: Array<{ type?: string; value?: unknown; description?: string }> })?.args ?? [];
-  return cut(
-    args
-      .slice(0, 16)
-      .map((arg) =>
-        cut(
-          arg.type === "string" || arg.type === "number" || arg.type === "boolean"
-            ? String(arg.value)
-            : typeof arg.description === "string"
-              ? arg.description
-              : (arg.type ?? ""),
-        ),
-      )
-      .join(" "),
-  );
-}
-
-const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
+export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
 interface AgentTab {
   readonly threadKey: string;

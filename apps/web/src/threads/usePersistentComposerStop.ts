@@ -20,6 +20,11 @@ interface InFlightComposerStop {
 }
 
 let nextStopToken = 1;
+function takeStopToken(): number {
+  const token = nextStopToken;
+  nextStopToken = token + 1;
+  return token;
+}
 const pendingStopsByThreadKey = new Map<string, PendingComposerStop>();
 const inFlightStopsByThreadKey = new Map<string, InFlightComposerStop>();
 const listeners = new Set<() => void>();
@@ -153,7 +158,7 @@ export function usePersistentComposerStop(input: {
     ) {
       return;
     }
-    const token = nextStopToken++;
+    const token = takeStopToken();
     inFlightStopsByThreadKey.set(key, { token, runId: input.activeRunId });
     if (input.activeRunId !== null) {
       pendingStopsByThreadKey.set(key, {

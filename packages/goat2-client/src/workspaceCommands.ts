@@ -87,7 +87,7 @@ export function legacyWorktreeWriteBlocked(
 }
 
 /** The value a command must answer under key, or the host's error, or an internal error saying what was missing. */
-export function commandValueAnswer<K extends keyof CommandValue>(
+export function workspaceValueAnswer<K extends keyof CommandValue>(
   result: CommandResult,
   key: K,
   missing: string,
@@ -165,11 +165,11 @@ export function createWorkspaceCommands(port: WorkspaceCommandPort): WorkspaceCo
           ...(options?.retainWhileConnected !== undefined ? { retainWhileConnected: options.retainWhileConnected } : {}),
         },
       );
-      return commandValueAnswer(result, "listRefs", "list_refs without refs");
+      return workspaceValueAnswer(result, "listRefs", "list_refs without refs");
     },
-    searchThreads: async (input) => commandValueAnswer(await send(searchThreadsBody(input)), "searchThreads", "search_threads without results"),
+    searchThreads: async (input) => workspaceValueAnswer(await send(searchThreadsBody(input)), "searchThreads", "search_threads without results"),
     locateThread: async (threadId) =>
-      commandValueAnswer(await send({ type: "locate_thread", threadId }), "threadLocation", "locate_thread without a location"),
+      workspaceValueAnswer(await send({ type: "locate_thread", threadId }), "threadLocation", "locate_thread without a location"),
     terminalClose: async (terminalId, scope) => {
       const result = await send({ type: "terminal_close", terminalId, ...port.resolveTerminalScope(terminalId, scope) });
       if (result.ok) port.forgetTerminal(terminalId);

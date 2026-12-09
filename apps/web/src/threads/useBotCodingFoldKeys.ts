@@ -1,8 +1,9 @@
 // The "Bots · N running" fold's membership (D5): one set the fold (BotCodingFold.tsx) and the Threads list
-// (listCards.ts hiddenAsBotConversation) both read, so a bot's coding thread is in exactly one of them on every frame.
+// (listCards.ts listCardOf) both read, so a bot's coding thread is never in both on any frame (with bot conversations
+// hidden, the list never shows it; with them shown, the list takes it when the fold lets it go).
 // A thread joins while its run is active (activeRunId) and stays BOT_CODING_HOLD_MS after the run ends: between two
-// turns, or while a launch settles, the run clears for a moment, and without the hold the thread jumped to Priority and
-// back and the fold blinked out with the list shifting under it. Only a run seen on settled live cards is held: a
+// turns, or while a launch settles, the run clears for a moment, and without the hold the fold blinked out (and, with bot
+// conversations shown, the thread jumped to the list and back). Only a run seen on settled live cards is held: a
 // cached or replaying card's run may have ended long ago, and holding it would draw the line for a moment at startup.
 //
 // An external store per host client (no effects): it listens to the client while React reads it, owns one timer per

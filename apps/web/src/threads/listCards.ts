@@ -43,17 +43,18 @@ type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostR
 const noMarks = Object.freeze({});
 export const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? noMarks, firstSeen: ui.firstSeenAnswers ?? noMarks, hostReadState: ui.hostReadState ?? false });
 /** One card as the list shows it, or null when the list leaves it out. Bot conversations stay out unless this device's
- * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
- * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
- * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). localNodeId: this machine's node id
- * (useLocalNodeId), so the walk never takes another machine's launcher for a same-id thread here. */
+ * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread
+ * and everything under it, coding work too, running or finished (the "Bots · N running" line at the top shows running
+ * coding work, BotCodingFold.tsx; botCodingFold.ts walks the lineage). When it is on, the fold's coding work still stays
+ * out of the list. localNodeId: this machine's node id (useLocalNodeId), so the walk never takes another machine's
+ * launcher for a same-id thread here. */
 export function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReadMarks, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>, live: ThreadCard = c, foldKeys?: ReadonlySet<string>, localNodeId?: string | null): ThreadCard | null {
   if (c.archivedAt) return null;
-  // foldKeys: the fold's own membership (useBotCodingFoldKeys), so a coding thread the fold holds between turns stays out.
   if (!showBotConversations) {
-    if (c.kind === "bot" || hiddenAsBotConversation(c, cards, foldKeys, localNodeId)) return null;
+    if (c.kind === "bot" || hiddenAsBotConversation(c, cards, localNodeId)) return null;
   } else if (inFoldWithSubagents(c, cards, foldKeys, localNodeId)) {
-    // Shown bot conversations still leave the fold's coding work (and its subagents) to the fold: never in both.
+    // Shown bot conversations still leave the fold's coding work (and its subagents) to the fold: never in both. foldKeys
+    // is the fold's own membership (useBotCodingFoldKeys), so a coding thread it holds between turns stays out too.
     return null;
   }
   const unread = unreadOf(live, ui.threadId, marks, manualUnread);

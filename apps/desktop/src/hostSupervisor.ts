@@ -28,8 +28,7 @@
 //   hosts never overlap. Quitting does not wait for it.
 // - stdin stays an open pipe the shell never writes. If the shell dies without running stop(),
 //   the host sees EOF and exits (host-side rule, lane E).
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import type { Writable } from "node:stream";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   emptyRecoveryRecord,
   recordRestart,
@@ -43,214 +42,15 @@ import {
   processAlive,
   readHostRecord,
   readHostRecordState,
-  type HostOwner,
   type HostRecord,
 } from "./hostAttach.ts";
-import { processIdentity, proveReplaceable, type ReplaceProof } from "./hostOwnership.ts";
+import { processIdentity, proveReplaceable } from "./hostOwnership.ts";
 import { applyPasskeyBridgeEnv } from "./passkeys/passkeyBridgeEnv.ts";
-import type { PasskeyBridgeConnection } from "./passkeys/types.ts";
+import { ALREADY_RUNNING_EXIT, parseAnnounce, type HostAnnounce, type HostState, type HostSupervisorOptions, type ReplaceOutcome } from "./hostSupervisorContract.ts";
+import { killGroup, sleep } from "./hostProcessGroup.ts";
 
-/** goat2-host's exit code when another host already serves the data dir (server.rs ALREADY_RUNNING_EXIT). */
-export const ALREADY_RUNNING_EXIT = 75;
-
-export type HostPhase =
-  | "starting"
-  | "ready"
-  | "restarting"
-  | "blocked"
-  | "stuck"
-  | "crash-loop"
-  | "exited"
-  | "stopping"
-  | "stopped";
-
-export interface HostState {
-  readonly phase: HostPhase;
-  readonly pid: number | null;
-  /** Restarts counted inside the current recovery window. */
-  readonly restarts: number;
-  /** "code=1", "signal=SIGSEGV", "spawn error: ENOENT", ... */
-  readonly lastExit: string | null;
-  /** The host's start line for the current process, once printed. */
-  readonly announce: HostAnnounce | null;
-  /** Process group of an ended host that is still alive after SIGKILL; no new host starts meanwhile. */
-  readonly stuckGroup: number | null;
-  /** "owned": this app started the host. "attached": it was already running (service or headless). */
-  readonly mode: "owned" | "attached" | null;
-  /** UI token of the current server start (from host.json); null until known. */
-  readonly token: string | null;
-  readonly owner: HostOwner | null;
-  /** The attached host runs another version than the one this app ships. */
-  readonly updateNeeded: boolean;
-  /** "Restart GOAT host" waits for the attached host's running work to finish, then replaces it. */
-  readonly replaceQueued: boolean;
-  /** Why the app is waiting instead of starting a host (phase "blocked"); null otherwise. */
-  readonly blockedBy: string | null;
-}
-
-/** What "Restart GOAT host" did with an attached host. */
-export type ReplaceOutcome = ReplaceProof | { readonly kind: "replaced"; readonly previousPid: number };
-
-/** First JSON line the host prints on stdout (owner contract 2026-11-28). */
-export interface HostAnnounce {
-  readonly wsUrl: string;
-  readonly mcpUrl: string | null;
-  readonly port: number | null;
-  readonly generation: number | string | null;
-}
-
-/** Parses one stdout line; null when it is not the start line. */
-export function parseAnnounce(line: string): HostAnnounce | null {
-  const text = line.trim();
-  if (!text.startsWith("{")) return null;
-  try {
-    const value = JSON.parse(text) as Record<string, unknown>;
-    if (typeof value.wsUrl !== "string") return null;
-    return {
-      wsUrl: value.wsUrl,
-      mcpUrl: typeof value.mcpUrl === "string" ? value.mcpUrl : null,
-      port: typeof value.port === "number" ? value.port : null,
-      generation: typeof value.generation === "number" || typeof value.generation === "string" ? value.generation : null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-export interface HostSupervisorOptions {
-  readonly command: string;
-  readonly args?: ReadonlyArray<string>;
-  readonly env: NodeJS.ProcessEnv;
-  /**
-   * Adds host-only variables to the copy of env each spawn gets (macOS allocator settings,
-   * backend/hostMallocEnv.ts); env itself is shared with other launchers and stays as it is.
-   */
-  readonly prepareSpawnEnv?: (env: NodeJS.ProcessEnv) => void;
-  readonly cwd?: string;
-  /** The host's data dir: enables attach-or-spawn and the token from host.json. */
-  readonly dataDir?: string;
-  /** Version of the host this app ships (`goat2-host version`); null/absent = do not compare. */
-  readonly expectedVersion?: string | null;
-  /** This app install's owner id; replace a mismatched host only when it is proven ours and idle. */
-  readonly autoReplaceOwnerId?: string;
-  /** How often an attached host's /health is checked (default 5 s). */
-  readonly attachWatchMs?: number;
-  /** First wait before looking again after a spawned host found the data dir served (default 1 s). */
-  readonly blockedRetryMs?: number;
-  /**
-   * /health of the host that printed this start line. Polled only after the start line, so a 200
-   * always comes from the announced host (no latched answer from whatever held the port earlier).
-   */
-  readonly healthUrl: (announce: HostAnnounce) => string;
-  /** Receives the host's stdout and stderr. */
-  readonly output?: Writable;
-  readonly log?: (line: string) => void;
-  readonly onState?: (state: HostState) => void;
-  readonly stopGraceMs?: number;
-  readonly killWaitMs?: number;
-  /** How often "Restart GOAT host … after the current runs finish" asks again (default 5 s). */
-  readonly idleRetryMs?: number;
-  /** How often a group that survived SIGKILL is signalled again (default 5 s). */
-  readonly stuckRetryMs?: number;
-  /** Overrides killGroup (tests simulate a group that survives SIGKILL). */
-  readonly killGroup?: (pgid: number, graceMs: number, killWaitMs?: number, options?: KillGroupOptions) => Promise<boolean>;
-  readonly healthIntervalMs?: number;
-  /** Overrides v1's jittered delay (tests). */
-  readonly restartDelayMs?: (attempt: number) => number;
-  readonly now?: () => number;
-  /** Optional supplier of the live macOS passkey bridge Unix socket and session bearer token. */
-  readonly getPasskeyBridgeConnection?: () => PasskeyBridgeConnection | null;
-}
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-/**
- * True while any process is still in the group (ESRCH = empty). Windows has no process groups:
- * there the "group" is the host's pid and its process tree (taskkill /T), and alive means the pid.
- */
-export function groupAlive(pgid: number, platform: NodeJS.Platform = process.platform): boolean {
-  try {
-    process.kill(platform === "win32" ? pgid : -pgid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-function signalGroup(pgid: number, signal: NodeJS.Signals, platform: NodeJS.Platform = process.platform): void {
-  if (platform === "win32") {
-    // Node cannot signal a tree on Windows: taskkill ends the host and the agents it started.
-    const args = ["/PID", String(pgid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])];
-    try {
-      execFileSync("taskkill", args, { stdio: "ignore", timeout: 10_000, windowsHide: true });
-    } catch {
-      // Already gone, or refused: the caller checks groupAlive.
-    }
-    return;
-  }
-  try {
-    process.kill(-pgid, signal);
-  } catch {
-    // Group already empty.
-  }
-}
-
-/** How killGroup reaches processes; tests pass another platform's (Windows: pid + taskkill /T). */
-export interface ProcessTreeOps {
-  readonly platform: NodeJS.Platform;
-  readonly alive: (pgid: number) => boolean;
-  readonly signal: (pgid: number, signal: NodeJS.Signals) => void;
-}
-
-export interface KillGroupOptions {
-  readonly ops?: ProcessTreeOps;
-  /**
-   * Whether the group's leader (the host this app spawned) has been seen to exit. On Windows the
-   * tree is reached by the leader's pid; once Node reported its exit that pid is no longer held
-   * and may already name an unrelated process (corpus windows-fast-pid-reuse), so the tree then
-   * counts as gone and nothing is signalled. Ignored on POSIX: the group outlives its leader while
-   * agents remain in it, and the signal goes to the group.
-   */
-  readonly leaderExited?: () => boolean;
-}
-
-const platformTreeOps = (): ProcessTreeOps => ({
-  platform: process.platform,
-  alive: (pgid) => groupAlive(pgid),
-  signal: (pgid, signal) => signalGroup(pgid, signal),
-});
-
-async function waitUntil(check: () => boolean, timeoutMs: number, stepMs = 25): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (check()) return true;
-    await sleep(stepMs);
-  }
-  return check();
-}
-
-/**
- * SIGTERM the group, wait up to graceMs, SIGKILL what is left. Resolves true once the group is empty.
- * Windows: every probe and signal first asks leaderExited. While Node has not reported the exit, its
- * own handle to the process is open (libuv closes it only when it delivers the exit, and no JS runs
- * in between: exitCode is set in that callback), and Windows does not reuse the pid of a process
- * with an open handle; taskkill runs synchronously right after the check, so no exit is delivered
- * between the two. Limits: an exited host's agents cannot be reached by pid on Windows (that needs a
- * Job Object), and taskkill /T walks parent pids, so a process whose recorded parent pid is the live
- * host's reused pid would be included.
- */
-export async function killGroup(pgid: number, graceMs: number, killWaitMs = 2_000, options: KillGroupOptions = {}): Promise<boolean> {
-  const ops = options.ops ?? platformTreeOps();
-  const ours = () => ops.platform !== "win32" || options.leaderExited?.() !== true;
-  const alive = () => ours() && ops.alive(pgid);
-  if (!alive()) return true;
-  ops.signal(pgid, "SIGTERM");
-  if (await waitUntil(() => !alive(), graceMs)) return true;
-  // Checked again right before the signal: the leader may have exited during the grace wait.
-  if (!alive()) return true;
-  ops.signal(pgid, "SIGKILL");
-  return waitUntil(() => !alive(), killWaitMs);
-}
+export { ALREADY_RUNNING_EXIT, parseAnnounce, type HostAnnounce, type HostPhase, type HostState, type HostSupervisorOptions, type ReplaceOutcome } from "./hostSupervisorContract.ts";
+export { groupAlive, killGroup, type KillGroupOptions, type ProcessTreeOps } from "./hostProcessGroup.ts";
 
 /** leaderExited for a child this app spawned: Node sets exitCode or signalCode when it reports the exit. */
 const exitSeen = (child: ChildProcess) => () => child.exitCode !== null || child.signalCode !== null;
