@@ -490,7 +490,11 @@ mod posix {
             .into_iter()
             .chain(inherited)
             .flat_map(|p| p.split(':'))
-            .filter(|p| !p.is_empty())
+            .filter(|p| {
+                !p.is_empty()
+                    && !p.contains("/fnm_multishells/")
+                    && !p.ends_with("/fnm_multishells")
+            })
             .filter(|p| {
                 !stale.is_some_and(|s| {
                     *p == s || p.strip_prefix(s).is_some_and(|rest| rest.starts_with('/'))
@@ -508,18 +512,17 @@ mod posix {
             .map(|s| s.trim_end_matches('/'))
             .filter(|h| h.starts_with('/') && !h.is_empty() && !h.contains(':'))
         {
-            dirs.push(format!("{home}/.local/bin"));
-            dirs.push(format!("{home}/.bun/bin"));
+            dirs.extend([format!("{home}/.local/bin"), format!("{home}/.bun/bin")]);
         }
-        dirs.push(
-            if cfg!(target_os = "macos") {
+        dirs.extend([
+            (if cfg!(target_os = "macos") {
                 "/opt/homebrew/bin"
             } else {
                 "/home/linuxbrew/.linuxbrew/bin"
-            }
+            })
             .into(),
-        );
-        dirs.push("/usr/local/bin".into());
+            "/usr/local/bin".into(),
+        ]);
         for dir in dirs {
             if !path.split(':').any(|p| p.trim_end_matches('/') == dir) {
                 path.push(':');

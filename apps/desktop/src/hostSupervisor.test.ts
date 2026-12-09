@@ -528,3 +528,59 @@ test("self-hosted GOAT env vars are scrubbed so fake hosts never touch an inheri
     assert.equal(cleaned[key], undefined, `${key} must be scrubbed`);
   }
 });
+
+test("O1-01: hung host spawn times out into start-timeout without crash-looping", async () => {
+  const { hostEndpointOf } = await import("./app/hostEndpoint.ts");
+  const phases: string[] = [];
+  const supervisor = new HostSupervisor({
+    command: process.execPath,
+    args: ["-e", "process.stderr.write('waiting on firewall bind\\n'); setInterval(() => {}, 1000);"],
+    env: cleanHostTestEnv({ PATH: process.env.PATH }),
+    healthUrl: (a) => a.wsUrl.replace(/^ws:/, "http:").replace(/\/ws$/, "/health"),
+    readyTimeoutMs: 250,
+    stopGraceMs: 200,
+    killWaitMs: 200,
+    onState: (s) => phases.push(s.phase),
+  });
+  supervisors.push(supervisor);
+  try {
+    supervisor.start();
+    await until(() => supervisor.state.phase === "start-timeout", 5_000);
+    assert.equal(supervisor.state.phase, "start-timeout");
+    assert.equal(supervisor.state.restarts, 0);
+    assert.ok(supervisor.state.lastError?.includes("waiting on firewall bind") || supervisor.state.lastError?.includes("did not become ready"));
+    const ep = hostEndpointOf(supervisor.state);
+    assert.equal(ep.status, "down");
+    assert.ok(typeof ep.reason === "string" && ep.reason.length > 0);
+    assert.equal(phases.includes("crash-loop"), false);
+  } finally {
+    await supervisor.stop();
+  }
+});
+
+test("O1-02: stderr diagnostics are redacted before entering HostState and HostEndpoint", async () => {
+  const { hostEndpointOf } = await import("./app/hostEndpoint.ts");
+  const supervisor = new HostSupervisor({
+    command: process.execPath,
+    args: ["-e", "process.stderr.write('port 4193 already used Bearer secret_abc123 sk-test1234567890 ?token=leak999\\n'); process.exit(0);"],
+    env: cleanHostTestEnv({ PATH: process.env.PATH }),
+    healthUrl: (a) => a.wsUrl.replace(/^ws:/, "http:").replace(/\/ws$/, "/health"),
+    readyTimeoutMs: 5_000,
+  });
+  supervisors.push(supervisor);
+  try {
+    supervisor.start();
+    await until(() => supervisor.state.phase === "exited" && supervisor.state.lastError !== null, 5_000);
+    assert.equal(supervisor.state.phase, "exited");
+    const err = supervisor.state.lastError ?? "";
+    assert.ok(err.includes("port 4193 already used"));
+    assert.equal(err.includes("secret_abc123"), false);
+    assert.equal(err.includes("sk-test1234567890"), false);
+    assert.equal(err.includes("leak999"), false);
+    const ep = hostEndpointOf(supervisor.state);
+    assert.equal(ep.status, "down");
+    assert.equal(ep.reason, err);
+  } finally {
+    await supervisor.stop();
+  }
+});

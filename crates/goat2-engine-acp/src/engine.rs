@@ -643,3 +643,5 @@ use turn::*;
 mod external_mcp_redaction_tests;
 #[cfg(test)]
 mod protocol_v2_tests;
+#[cfg(test)]
+mod workspace_trust_tests;

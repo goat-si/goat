@@ -9,6 +9,7 @@ export interface DesktopHostEndpoint {
   /** pending: the host is starting; ready: wsUrl and token are set; down: the host is not coming by itself. */
   readonly status?: "pending" | "ready" | "down";
   readonly serviceVersion?: string;
+  readonly reason?: string;
 }
 
 /** The part of `window.goat2Host` this module reads. */
@@ -27,10 +28,16 @@ function bridgeOf(bridge?: DesktopHostEndpointBridge | null): DesktopHostEndpoin
   return typeof window !== "undefined" ? (window.goat2Host as DesktopHostEndpointBridge | undefined) : undefined;
 }
 
-function normalize(value: { readonly wsUrl?: unknown; readonly token?: unknown; readonly status?: unknown; readonly serviceVersion?: unknown } | null | undefined): DesktopHostEndpoint {
+function normalize(value: { readonly wsUrl?: unknown; readonly token?: unknown; readonly status?: unknown; readonly serviceVersion?: unknown; readonly reason?: unknown } | null | undefined): DesktopHostEndpoint {
   const wsUrl = value?.wsUrl;
   const token = value?.token;
-  if (typeof wsUrl !== "string" || wsUrl.length === 0) return value?.status === "down" ? DOWN : PENDING;
+  if (typeof wsUrl !== "string" || wsUrl.length === 0) {
+    if (value?.status === "down") {
+      const reason = typeof value.reason === "string" && value.reason.trim().length > 0 ? value.reason.trim() : undefined;
+      return reason ? { wsUrl: null, token: null, status: "down", reason } : DOWN;
+    }
+    return PENDING;
+  }
   return { wsUrl, token: typeof token === "string" && token.length > 0 ? token : null, status: "ready", ...(typeof value?.serviceVersion === "string" ? { serviceVersion: value.serviceVersion } : {}) };
 }
 

@@ -75,6 +75,7 @@ export class HostSupervisor {
     updateNeeded: false,
     replaceQueued: false,
     blockedBy: null,
+    lastError: null,
   };
   #stopping = false;
   #stopPromise: Promise<void> | null = null;
@@ -84,6 +85,10 @@ export class HostSupervisor {
   #looking = false;
   #attachTimer: ReturnType<typeof setTimeout> | null = null;
   #blockedTimer: ReturnType<typeof setTimeout> | null = null;
+  #clearWatch: (() => void) | null = null;
+  #watchMod: typeof import("./hostErrorRedaction.ts") | null = null;
+  #watchLoading: Promise<typeof import("./hostErrorRedaction.ts")> | null = null;
+  #timedOutGeneration: number | null = null;
   #blockedTries = 0;
   /** A detach request in flight; stop() waits for it. */
   #detaching: Promise<boolean> | null = null;
@@ -128,6 +133,7 @@ export class HostSupervisor {
       ...(notifiedKey === undefined ? {} : { notifiedKey }),
     };
     this.#set({ restarts: 0 });
+    this.#watchLoading ??= import("./hostErrorRedaction.ts").then((m) => (this.#watchMod = m));
     this.#attachOrSpawn();
   }
 
@@ -235,6 +241,54 @@ export class HostSupervisor {
     }, this.#opts.attachWatchMs ?? 5_000);
   }
 
+  #clearReadyTimer(): void {
+    this.#clearWatch?.();
+    this.#clearWatch = null;
+  }
+
+  #watchStart(generation: number, child: ChildProcess): void {
+    let cancelled = false;
+    const chunks: string[] = [];
+    let ended = false;
+    const onData = (b: Buffer) => chunks.push(b.toString("utf8"));
+    const onEnd = () => { ended = true; };
+    const offEarly = () => { child.stderr?.off("data", onData); child.stderr?.off("end", onEnd); };
+    this.#clearWatch = () => { cancelled = true; offEarly(); };
+    const attach = (mod: typeof import("./hostErrorRedaction.ts"), early: string[]) => {
+      if (generation !== this.#generation) return;
+      const clearTimer = mod.attachHostStartWatch({
+        stderr: child.stderr, earlyChunks: early, isCurrent: () => generation === this.#generation,
+        activeToken: () => this.#state.token, onError: (line) => this.#set({ lastError: line }),
+        readyTimeoutMs: cancelled ? 0 : (this.#opts.readyTimeoutMs ?? 30_000),
+        onTimeout: (fallback) => {
+          if (generation !== this.#generation || this.#stopping || this.#state.phase !== "starting" || this.#healthy) return;
+          this.#timedOutGeneration = generation;
+          const reason = this.#state.lastError ?? fallback;
+          this.#log(`host start timed out: ${reason}`);
+          const hung = this.#child;
+          this.#child = null;
+          this.#set({ phase: "start-timeout", pid: null, announce: null, token: null, lastError: reason });
+          if (hung?.pid !== undefined) {
+            this.#recoveryActive = true;
+            this.#recovering = this.#endGroup(hung.pid, exitSeen(hung)).then(() => undefined).finally(() => { this.#recoveryActive = false; });
+          }
+        },
+      });
+      if (cancelled) clearTimer(); else this.#clearWatch = clearTimer;
+    };
+    if (this.#watchMod !== null) { attach(this.#watchMod, []); return; }
+    child.stderr?.on("data", onData);
+    child.stderr?.once("end", onEnd);
+    void (this.#watchLoading ??= import("./hostErrorRedaction.ts").then((m) => (this.#watchMod = m))).then((mod) => {
+      offEarly();
+      attach(mod, ended ? [...chunks, "\n"] : chunks);
+    }, (error: unknown) => {
+      offEarly();
+      this.#watchLoading = null;
+      this.#log(`host start watch unavailable: ${String(error)}`);
+    });
+  }
+
   #clearBlocked(): void {
     if (this.#blockedTimer !== null) {
       clearTimeout(this.#blockedTimer);
@@ -246,6 +300,7 @@ export class HostSupervisor {
     this.#lookup += 1;
     this.#looking = false;
     this.#clearBlocked();
+    this.#clearReadyTimer();
     if (this.#attachTimer !== null) {
       clearTimeout(this.#attachTimer);
       this.#attachTimer = null;
@@ -714,10 +769,12 @@ export class HostSupervisor {
 
   #spawn(): void {
     const generation = ++this.#generation;
+    this.#clearReadyTimer();
+    this.#timedOutGeneration = null;
     this.#healthy = false;
     this.#reachedReady = false;
     this.#healthIdentity = null;
-    this.#set({ phase: "starting", pid: null, announce: null, mode: "owned", token: null, owner: null, updateNeeded: false });
+    this.#set({ phase: "starting", pid: null, announce: null, mode: "owned", token: null, owner: null, updateNeeded: false, lastError: null });
     let child: ChildProcess;
     try {
       const spawnEnv =
@@ -746,9 +803,8 @@ export class HostSupervisor {
     if (this.#opts.output !== undefined) {
       child.stdout?.pipe(this.#opts.output, { end: false });
       child.stderr?.pipe(this.#opts.output, { end: false });
-    } else {
-      child.stderr?.resume();
     }
+    this.#watchStart(generation, child);
     let pending = "";
     child.stdout?.on("data", (chunk: Buffer) => {
       if (this.#state.announce !== null || generation !== this.#generation) return;
@@ -848,15 +904,22 @@ export class HostSupervisor {
       this.#published.set(child, record);
       this.#set({ token: record.token, owner: record.owner });
     }
+    this.#clearReadyTimer();
     this.#reachedReady = true;
     this.#blockedTries = 0;
-    this.#set({ blockedBy: null });
+    this.#set({ blockedBy: null, lastError: null });
     this.#log("host ready");
     this.#set({ phase: "ready" });
   }
 
   #onExit(generation: number, reason: string, pid: number | null): void {
     if (generation !== this.#generation) return;
+    this.#clearReadyTimer();
+    if (this.#timedOutGeneration === generation) {
+      this.#child = null;
+      this.#set({ lastExit: reason, pid: null });
+      return;
+    }
     const wasUp = this.#reachedReady;
     this.#child = null;
     this.#log(`host exited ${reason}`);
