@@ -1,5 +1,6 @@
 import { fromBase64Url, toBase64Url } from "../../../../packages/v1/pen-protocol/src/client/bytes";
-import { runPairing, resumePairing, noteSessionIssued, type PairingDeps, type PairingRecord, type PairingStore, type PairingView, type PairResponse } from "../../../../packages/v1/pen-protocol/src/client/pairingFlow";
+import { PenError } from "../../../../packages/v1/pen-protocol/src/client/errors";
+import { discardPairing, runPairing, resumePairing, noteSessionIssued, type PairingDeps, type PairingRecord, type PairingStore, type PairingView, type PairResponse } from "../../../../packages/v1/pen-protocol/src/client/pairingFlow";
 import type { Clock, Random } from "../../../../packages/v1/pen-protocol/src/client/runtime";
 import { allowedPenRelays, decodeMobilePenPairQr, loadPenRelays } from "./penRelays";
 import { createPenMachines } from "./penMachines";
@@ -49,6 +50,39 @@ export function relaylessUnreachableReason(direct: readonly string[]): string {
 /** A pairing, recovery or identity completion is already running on this storage; retry after it ends. */
 export class PenPairingBusyError extends Error {
   constructor() { super("Pen pairing already in progress"); this.name = "PenPairingBusyError"; }
+}
+
+export type PenPairingDecodeErrorCode =
+  | "qr/expired"
+  | "qr/relay-not-allowed"
+  | "qr/version"
+  | "qr/link"
+  | "qr/corrupt";
+
+/**
+ * Thrown when a scanned or pasted Pen pairing QR fails validation before any network dial.
+ * Keeps `message = "Pen pairing failed"` and carries only a closed reason code (never a payload or cause)
+ * so callers can show specific recovery copy without risking secret leakage.
+ */
+export class PenPairingDecodeError extends Error {
+  readonly code: PenPairingDecodeErrorCode;
+  constructor(code: PenPairingDecodeErrorCode) {
+    super("Pen pairing failed");
+    this.name = "PenPairingDecodeError";
+    this.code = code;
+  }
+}
+
+function mapPenQrDecodeCode(errorCode: string): PenPairingDecodeErrorCode {
+  switch (errorCode) {
+    case "qr/expired":
+    case "qr/relay-not-allowed":
+    case "qr/version":
+    case "qr/link":
+      return errorCode;
+    default:
+      return "qr/corrupt";
+  }
 }
 
 // The goat2 host answers 400 unless the name is 1-64 characters, trimmed, with no control or line/paragraph separator
@@ -194,15 +228,55 @@ export function createPenPairing(options: PenPairingOptions) {
   let unreachableReason: string | undefined;
   let closing: Promise<void> = Promise.resolve();
   let closeFailed = false;
+  let cancelled = false;
+  let activeNodeId: string | null = null;
+  let lastNodeId: string | null = null;
+  let activePairingId: string | null = null;
+  let activePairPromise: Promise<PairingView> | null = null;
+  // Tracked timers from checking()'s sleep/deadline so cancelActivePairing wakes checking() immediately after discard.
+  const activeTimers = new Set<{ readonly cancel: () => void; readonly fire: () => void }>();
+  const wrappedClock: Clock = {
+    now: () => options.clock.now(),
+    setTimer(ms, fn) {
+      let fired = false;
+      const entry = {
+        cancel() {
+          if (fired) return;
+          fired = true;
+          activeTimers.delete(entry);
+          inner.cancel();
+        },
+        fire() {
+          if (fired) return;
+          fired = true;
+          activeTimers.delete(entry);
+          inner.cancel();
+          fn();
+        },
+      };
+      const inner = options.clock.setTimer(ms, () => {
+        if (fired) return;
+        fired = true;
+        activeTimers.delete(entry);
+        fn();
+      });
+      activeTimers.add(entry);
+      return { cancel: entry.cancel };
+    },
+  };
+  const flushTimers = () => {
+    for (const timer of [...activeTimers]) timer.fire();
+  };
   const explain = (view: PairingView): PairingView => {
     if (view.tag !== "not-paired") return view;
     if (refusedAtDial) return { tag: "not-paired", reason: REFUSED_INVITE };
     return view.reason === UNREACHABLE && unreachableReason !== undefined && !dialAnswered ? { tag: "not-paired", reason: unreachableReason } : view;
   };
   const deps: PairingDeps = {
-    store: pairingStore, random: options.random, clock: options.clock, device: pairingDevice(options.device),
-    show: (view) => { if (view.tag !== "paired") options.show(explain(view)); },
+    store: pairingStore, random: options.random, clock: wrappedClock, device: pairingDevice(options.device),
+    show: (view) => { if (!cancelled && view.tag !== "paired") options.show(explain(view)); },
     async openPairing({ qr, key }) {
+      if (cancelled) throw new Error("pairing cancelled");
       // inviteId/psk from v1's flow use v1's "pen/1" labels; Pen 2 derives both in Go from the raw invite secret.
       let opened: Awaited<ReturnType<NativePen["pair"]>>;
       try {
@@ -216,14 +290,25 @@ export function createPenPairing(options: PenPairingOptions) {
         refusedAtDial = refusedByNode(error);
         throw error;
       }
+      activePairingId = opened.pairingId;
+      if (cancelled) {
+        activePairingId = null;
+        await options.native.closePairing(opened.pairingId).catch(() => undefined);
+        throw new Error("pairing cancelled");
+      }
       dialAnswered = true;
       const hash = fromBase64Url(opened.handshakeHash);
       if (hash === null || hash.length !== 32) {
+        activePairingId = null;
         await options.native.closePairing(opened.pairingId);
         throw new Error("invalid Pen handshake hash");
       }
       const response = async (method: "GET" | "POST", path: string, body: string): Promise<PairResponse> => {
+        if (cancelled) throw new Error("pairing cancelled");
         const result = await options.native.pairRequest(opened.pairingId, method, path, body, PAIR_REQUEST_TIMEOUT_MS);
+        // Once cancelled is set, reject every response (including 200) still inside the wrapper.
+        // Only a 200 that already returned into promoteAttempt before cancel still commits.
+        if (cancelled) throw new Error("pairing cancelled");
         if (result.status === 202 || result.status === 204) return { status: result.status };
         if (result.status === 409) {
           let body: unknown;
@@ -247,10 +332,16 @@ export function createPenPairing(options: PenPairingOptions) {
         handshakeHash: hash,
         request: (body) => response("POST", "/api/pen/pair", JSON.stringify(body)),
         poll: () => response("GET", "/api/pen/pair/result", ""),
-        close: () => { closing = options.native.closePairing(opened.pairingId).catch(() => { closeFailed = true; }); },
+        close: () => {
+          if (activePairingId === opened.pairingId) activePairingId = null;
+          closing = options.native.closePairing(opened.pairingId).catch(() => {
+            if (!cancelled) closeFailed = true;
+          });
+        },
       };
     },
     async probe({ server, key }) {
+      if (cancelled) return { issued: false };
       let socket: string;
       try {
         socket = await options.native.openSocket({ nodeId: server.nodeId, noisePub: server.noisePub,
@@ -262,6 +353,7 @@ export function createPenPairing(options: PenPairingOptions) {
         throw new Error("Pen probe failed");
       }
       await options.native.closeSocket(socket, 1000, "");
+      if (cancelled) return { issued: false };
       probedKey = key.publicKey;
       return { issued: true };
     },
@@ -358,23 +450,74 @@ export function createPenPairing(options: PenPairingOptions) {
     async pair(input: string | Uint8Array): Promise<PairingView> {
       if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
       pairingBusy.add(options.storage);
-      try {
-        const qr = decodeMobilePenPairQr(input, { nowSeconds: Math.floor(options.clock.now() / 1000), compiledRelays: await (options.relays ?? loadPenRelays)() });
-        identity = undefined;
-        probedKey = undefined;
-        refusedAtDial = false;
-        dialAnswered = false;
-        unreachableReason = qr.relays.length === 0 ? relaylessUnreachableReason(qr.direct) : undefined;
-        closeFailed = false;
-        closing = Promise.resolve();
-        const view = await runPairing(deps, qr);
-        await closing;
-        if (closeFailed) throw new Error("could not close Pen pairing");
-        return await persistPaired(qr.nodeId, explain(view));
-      } catch (error) {
-        if (error instanceof Error && error.message === "this build has no Pen relay list") throw error;
-        throw new Error("Pen pairing failed");
-      } finally { pairingBusy.delete(options.storage); }
+      cancelled = false;
+      activeNodeId = null;
+      activePairingId = null;
+      const run = (async (): Promise<PairingView> => {
+        try {
+          const compiledRelays = await (options.relays ?? loadPenRelays)();
+          if (cancelled) return { tag: "superseded" };
+          const qr = decodeMobilePenPairQr(input, { nowSeconds: Math.floor(options.clock.now() / 1000), compiledRelays });
+          // Stored synchronously right after decode and before runPairing so a cancel during dial never skips discard.
+          activeNodeId = qr.nodeId;
+          lastNodeId = qr.nodeId;
+          identity = undefined;
+          probedKey = undefined;
+          refusedAtDial = false;
+          dialAnswered = false;
+          unreachableReason = qr.relays.length === 0 ? relaylessUnreachableReason(qr.direct) : undefined;
+          closeFailed = false;
+          closing = Promise.resolve();
+          const view = await runPairing(deps, qr);
+          await closing;
+          if (closeFailed && !cancelled) throw new Error("could not close Pen pairing");
+          return await persistPaired(qr.nodeId, explain(view));
+        } catch (error) {
+          if (cancelled) return { tag: "superseded" };
+          if (error instanceof Error && error.message === "this build has no Pen relay list") throw error;
+          if (error instanceof PenError && error.code.startsWith("qr/")) {
+            throw new PenPairingDecodeError(mapPenQrDecodeCode(error.code));
+          }
+          throw new Error("Pen pairing failed");
+        } finally {
+          activeNodeId = null;
+          activePairingId = null;
+          activePairPromise = null;
+          pairingBusy.delete(options.storage);
+        }
+      })();
+      activePairPromise = run;
+      return run;
+    },
+    /**
+     * Cancels an active pairing attempt cleanly. Always runs `discardPairing` before `closePairing` when
+     * `discardPending` is true so `checking()` exits as `superseded` immediately instead of polling for 10 min.
+     * Leaves `pairingBusy` held until the original `pair()` settles in `finally`.
+     * Residual: if `promoteAttempt`'s `update()` already committed a 200 before discard queued, the pairing commits.
+     */
+    async cancelActivePairing(cancelOptions?: { readonly discardPending?: boolean }): Promise<void> {
+      cancelled = true;
+      const nodeId = activeNodeId ?? lastNodeId;
+      const pairingId = activePairingId;
+      const pendingPromise = activePairPromise;
+      if (cancelOptions?.discardPending && nodeId !== null) {
+        await discardPairing(deps, nodeId).catch(() => undefined);
+      }
+      // Wake any checking() sleep/deadline timers now that pending has been discarded so pair() exits immediately.
+      flushTimers();
+      if (pairingId !== null) {
+        activePairingId = null;
+        await options.native.closePairing(pairingId).catch(() => undefined);
+      }
+      if (pendingPromise !== null) {
+        await pendingPromise.catch(() => undefined);
+      }
+    },
+    /** Discards a stuck pending pairing record (e.g. `pending-unresolved` or `not-confirmed`) for `nodeId` or the last QR's node. */
+    async discardPending(nodeId?: string): Promise<PairingView | undefined> {
+      const target = nodeId ?? activeNodeId ?? lastNodeId;
+      if (target === null || !validNodeId(target)) return undefined;
+      return await discardPairing(deps, target);
     },
     async resume(nodeId: string): Promise<PairingView | undefined> {
       if (!validNodeId(nodeId)) throw new Error("invalid Pen node id");

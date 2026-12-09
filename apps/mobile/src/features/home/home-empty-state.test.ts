@@ -101,4 +101,35 @@ describe("home empty state", () => {
     const { title, loading, showsAddEnvironment } = deriveHomeEmptyState(state, projectCount);
     expect({ title, loading, showsAddEnvironment }).toEqual(expected);
   });
+
+  it("maps actionKind cleanly for pair, retry, manage-machines, and new-thread", () => {
+    expect(
+      deriveHomeEmptyState(
+        workspaceState({ hasConnections: false, hasReadyEnvironment: false, hasLoadedShellSnapshot: false }),
+        0,
+      ).actionKind,
+    ).toBe("pair");
+    expect(
+      deriveHomeEmptyState(
+        workspaceState({
+          hasLoadedShellSnapshot: false,
+          hasReadyEnvironment: false,
+          connectionState: "error",
+        }),
+        0,
+      ).actionKind,
+    ).toBe("retry");
+    expect(
+      deriveHomeEmptyState(
+        workspaceState({
+          hasLoadedShellSnapshot: false,
+          hasReadyEnvironment: false,
+          connectionState: "unsupported",
+        }),
+        0,
+      ).actionKind,
+    ).toBe("manage-machines");
+    expect(deriveHomeEmptyState(workspaceState(), 0).actionKind).toBe("new-thread");
+    expect(deriveHomeEmptyState(workspaceState(), 2).actionKind).toBe("new-thread");
+  });
 });

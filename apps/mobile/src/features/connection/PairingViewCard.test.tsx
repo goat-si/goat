@@ -12,6 +12,7 @@ const { Children } = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => <span data-testid="spinner">Loading</span>,
+  Platform: { OS: "ios" },
   View: Children,
   Pressable: ({
     children,
@@ -235,7 +236,11 @@ describe("PairingViewCard", () => {
   it("renders not-paired, not-confirmed, connect-once, pending-unresolved, replacement-pending, and discarded views", () => {
     const onScanAgain = vi.fn();
     const cases: Array<[PairingView, string, boolean]> = [
-      [{ tag: "not-paired", reason: "could not reach the server for pairing" }, "could not reach the server for pairing", true],
+      [
+        { tag: "not-paired", reason: "could not reach the server for pairing" },
+        "Could not reach the machine for pairing.",
+        true,
+      ],
       [{ tag: "not-confirmed" }, "Pairing was not confirmed in time.", true],
       [{ tag: "connect-once" }, "Open a connection to this machine once before pairing again.", false],
       [{ tag: "pending-unresolved" }, "An earlier pairing attempt is still pending for this machine.", false],
@@ -260,6 +265,81 @@ describe("PairingViewCard", () => {
         expect(scanAgain).toBeUndefined();
       }
     }
+  });
+
+  it("preserves the 6-digit SAS code while checking and exposes cancel/discard/Local Network/notification recovery actions", () => {
+    const onCancel = vi.fn();
+    const onDiscard = vi.fn();
+    const onOpenSettings = vi.fn();
+    const onEnableNotifications = vi.fn();
+
+    using checkingView = render(
+      <PairingViewCard
+        view={{ tag: "checking", until: Date.now() + 60_000 }}
+        error={null}
+        lastPairingCode="482917"
+        networkNotice="Network switched. Checking connection with GOAT Desktop…"
+        onCancelPairing={onCancel}
+      />,
+    );
+    expect(checkingView.container.textContent).toContain("482 917");
+    expect(checkingView.container.textContent).toContain("Network switched");
+    const cancelBtn = Array.from(checkingView.container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Cancel pairing"),
+    );
+    expect(cancelBtn).toBeDefined();
+    act(() => cancelBtn?.click());
+    expect(onCancel).toHaveBeenCalledOnce();
+
+    using lanView = render(
+      <PairingViewCard
+        view={{
+          tag: "not-paired",
+          reason:
+            "Can't reach this machine. Check the phone is on the same network as the machine, or turn on Tailscale on both and pair again.",
+        }}
+        error={null}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+    expect(lanView.container.textContent).toContain("Local Network");
+    const settingsBtn = Array.from(lanView.container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Open Settings"),
+    );
+    expect(settingsBtn).toBeDefined();
+    act(() => settingsBtn?.click());
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+
+    using pendingView = render(
+      <PairingViewCard
+        view={{ tag: "pending-unresolved" }}
+        error={null}
+        onDiscardPending={onDiscard}
+      />,
+    );
+    const discardBtn = Array.from(pendingView.container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Discard and scan again"),
+    );
+    expect(discardBtn).toBeDefined();
+    act(() => discardBtn?.click());
+    expect(onDiscard).toHaveBeenCalledOnce();
+
+    using pairedView = render(
+      <PairingViewCard
+        view={{ tag: "paired", deviceId: "dev-1" }}
+        error={null}
+        identityState="completed"
+        notificationStatus="disabled"
+        onEnableNotifications={onEnableNotifications}
+      />,
+    );
+    expect(pairedView.container.textContent).toContain("Notifications are off");
+    const notifBtn = Array.from(pairedView.container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Enable notifications"),
+    );
+    expect(notifBtn).toBeDefined();
+    act(() => notifBtn?.click());
+    expect(onEnableNotifications).toHaveBeenCalledOnce();
   });
 });
 
