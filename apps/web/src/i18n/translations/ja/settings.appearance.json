@@ -76,5 +76,7 @@
   "settings.appearance.reducedMotion.resetLabel": "モーションを減らす",
   "settings.appearance.reducedMotion.title": "モーションを減らす",
   "settings.appearance.storageWarning": "このセッションではテーマを適用しましたが、このデバイスではブラウザーのストレージを利用できません。",
+  "settings.appearance.themeCss.invalid": "このテーマの CSS はサポートされていないため、色だけを適用しています。",
+  "settings.appearance.themeCss.resource": "テーマの CSS では画像を読み込めないため、このテーマの色だけを適用しています。",
   "settings.appearance.themeSection": "テーマ"
 }

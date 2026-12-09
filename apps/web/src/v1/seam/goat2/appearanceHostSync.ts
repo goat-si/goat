@@ -26,6 +26,7 @@ import {
   parseColorToRgba,
   readStoredActivePaletteId,
   readStoredCustomThemes,
+  readThemeCss,
   sanitizeThemeColorMap,
   writeStoredActivePaletteId,
   writeStoredCustomThemes,
@@ -116,6 +117,7 @@ function recordToImportedTheme(
     return sanitized;
   };
 
+  const css = readThemeCss(record.css);
   let variants: Partial<Record<ThemeAppearance, Readonly<Record<string, string>>>> | undefined;
   if (record.variants) {
     const light = validateVariantColors(record.variants.light);
@@ -134,6 +136,7 @@ function recordToImportedTheme(
     appearance,
     colors: safeColors,
     ...(variants ? { variants } : {}),
+    ...(css ? { css } : {}),
     source,
   };
 }
@@ -155,6 +158,7 @@ function importedThemeToRecord(theme: ImportedThemePalette): EnvironmentThemeRec
           },
         }
       : {}),
+    ...(theme.css ? { css: theme.css } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -463,6 +467,7 @@ function themeKey(theme: ImportedThemePalette | null): string {
     normalized.appearance,
     normalized.colors,
     normalized.variants ?? null,
+    normalized.css ?? null,
   ]);
 }
 

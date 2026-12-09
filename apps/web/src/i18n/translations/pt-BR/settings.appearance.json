@@ -76,5 +76,7 @@
   "settings.appearance.reducedMotion.resetLabel": "reduzir movimento",
   "settings.appearance.reducedMotion.title": "Reduzir movimento",
   "settings.appearance.storageWarning": "Tema aplicado nesta sessão, mas o armazenamento do navegador não está disponível neste dispositivo.",
+  "settings.appearance.themeCss.invalid": "O CSS deste tema não é compatível, então apenas as cores dele são aplicadas.",
+  "settings.appearance.themeCss.resource": "O CSS de um tema não pode carregar imagens, então apenas as cores deste tema são aplicadas.",
   "settings.appearance.themeSection": "Tema"
 }

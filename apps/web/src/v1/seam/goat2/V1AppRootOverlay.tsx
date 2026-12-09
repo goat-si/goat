@@ -9,6 +9,7 @@ import { V1Boundary } from "../V1Boundary";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
 import { HistorySearchDialogHost } from "./historySearch/HistorySearchDialog";
 import { RenameThreadDialogHost } from "./RenameThreadDialog";
+import { ThemeCssRejectionNotice } from "./ThemeCssRejectionNotice";
 
 registerSettingsScopeToast((type, title, description) => {
   toastManager.add({
@@ -67,6 +68,7 @@ export function V1AppRootOverlay({ children }: { readonly children?: ReactNode }
             <ConfirmDialogHost />
             <RenameThreadDialogHost />
             <HistorySearchDialogHost />
+            <ThemeCssRejectionNotice />
           </AnchoredToastProvider>
         </ToastProvider>
       </V1Boundary>
