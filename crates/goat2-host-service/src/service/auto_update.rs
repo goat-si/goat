@@ -1032,11 +1032,14 @@ pub fn server_update_argv(
     argv
 }
 
-/// Where the Linux updater runs (see [updater_placement]).
+/// Where the detached updater runs (see [updater_placement]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UpdaterPlacement {
     /// Its own transient systemd user unit (`systemd-run --user`).
     TransientUnit,
+    /// Its own one-shot Windows scheduled task, in a Job Object of its own
+    /// ([super::windows_detached::start_transient_task]).
+    TransientTask,
     /// Its own process group, in this process's cgroup.
     ProcessGroup,
     /// Nowhere: it would die with the service it restarts.
@@ -1049,12 +1052,21 @@ pub(crate) enum UpdaterPlacement {
 /// it runs in a transient unit of its own. A process group does not leave the cgroup: it is only
 /// safe when this process is not inside a systemd service (a plain `serve` in a login session, a
 /// container keepalive). Inside one, or when that cannot be read, the update is refused.
+///
+/// On Windows a host that runs as a scheduled task (`windows_task`) is inside the task's Job Object,
+/// which refuses breakaway: the updater runs as a one-shot task of its own (the counterpart of the
+/// transient unit). Any other host starts it directly in its own process group
+/// ([super::windows_detached::spawn_detached]).
 pub(crate) fn updater_placement(
     linux: bool,
+    windows_task: bool,
     user_manager: bool,
     systemd_run: bool,
     cgroup: Option<&str>,
 ) -> UpdaterPlacement {
+    if windows_task {
+        return UpdaterPlacement::TransientTask;
+    }
     if !linux {
         return UpdaterPlacement::ProcessGroup;
     }
@@ -1075,6 +1087,19 @@ pub(crate) fn in_service_cgroup(cgroup: &str) -> bool {
         .filter_map(|line| line.splitn(3, ':').nth(2))
         .flat_map(|path| path.split('/'))
         .any(|part| part.ends_with(".service") && !part.starts_with("user@"))
+}
+
+/// Whether this host runs as a Windows scheduled task: the task passes `--service-unit`, which
+/// `goat2-host` turns into `GOAT2_SERVICE_UNIT` before anything else runs.
+fn in_windows_service_task() -> bool {
+    cfg!(windows) && std::env::var_os("GOAT2_SERVICE_UNIT").is_some_and(|unit| !unit.is_empty())
+}
+
+/// Milliseconds since the Unix epoch now.
+fn unix_ms_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The environment that reaches this user's systemd manager, when its session bus is there: the
@@ -1105,10 +1130,11 @@ fn with_manager_env(cmd: &mut std::process::Command, env: &super::systemd::Manag
 /// Starts [server_update_argv] so it outlives the service restart it triggers: on Linux in its
 /// own transient systemd user unit when `systemd-run` and the user manager are there (see
 /// [updater_placement]; the unit is confirmed created before this returns), else in its own
-/// process group where that is safe; on Windows as a detached process outside the scheduled
-/// task's job. Output goes to `log`. The receiver resolves when the updater has ended: the process
-/// itself, or its systemd unit (read with `systemctl --user show`; a read that fails never counts
-/// as ended).
+/// process group where that is safe; on Windows, from a host running as a scheduled task, as a
+/// one-shot task of its own, else as a detached process. Output goes to `log`. The receiver
+/// resolves when the updater has ended: the process itself, its systemd unit (read with
+/// `systemctl --user show`) or its task (read through the Task Scheduler COM API); a read that
+/// fails never counts as ended.
 pub fn start_detached_server_update(
     exe: &std::path::Path,
     data_dir: &std::path::Path,
@@ -1198,12 +1224,16 @@ pub fn start_detached_server_update_from(
     let bus_env = user_bus_env();
     let placement = updater_placement(
         cfg!(target_os = "linux"),
+        in_windows_service_task(),
         bus_env.is_some(),
         which("systemd-run").is_some(),
         std::fs::read_to_string("/proc/self/cgroup").ok().as_deref(),
     );
     if placement == UpdaterPlacement::Refuse {
         return Err("cannot start the server update outside this service: no reachable systemd user manager or systemd-run, and an updater left in the service would be killed by the restart it triggers".into());
+    }
+    if placement == UpdaterPlacement::TransientTask {
+        return start_server_update_task(&argv, log, not_after_ms, claim);
     }
     let in_unit = placement == UpdaterPlacement::TransientUnit;
     let bus_env = bus_env.unwrap_or_default();
@@ -1225,6 +1255,11 @@ pub fn start_detached_server_update_from(
     } else {
         cmd.args(&argv[1..]);
     }
+    {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        // No console window anywhere; on Windows spawn_detached adds its own group and breakaway.
+        cmd.no_console_window();
+    }
     cmd.stdin(Stdio::null()).stdout(out).stderr(err);
     #[cfg(unix)]
     {
@@ -1232,16 +1267,12 @@ pub fn start_detached_server_update_from(
         // Its own process group: a service manager stopping this host's group (launchd) leaves it.
         cmd.process_group(0);
     }
-    #[cfg(windows)]
-    {
-        use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        cmd.no_console_window_with(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-    }
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-        .map_err(|e| format!("could not start the server update: {e}"))?;
+    #[cfg(windows)]
+    let spawned = super::windows_detached::spawn_detached(&mut cmd);
+    #[cfg(not(windows))]
+    let spawned = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
+    let mut child = spawned.map_err(|e| format!("could not start the server update: {e}"))?;
     let mut confirmed = true;
     if in_unit {
         // systemd-run exits 0 once the manager has created and started the unit. Any other end
@@ -1297,6 +1328,55 @@ pub fn start_detached_server_update_from(
             SERVER_UPDATER.store(false, std::sync::atomic::Ordering::SeqCst);
             let _ = ended.send(());
         }
+    });
+    Ok(UpdaterWatch { done })
+}
+
+/// [start_detached_server_update_from] from a host that runs as a Windows scheduled task: the
+/// updater runs as a one-shot task of its own. A start Task Scheduler did not confirm may still
+/// come up, so new runs stay held until the updater's deadline has passed and the task reads ended
+/// or never started. The task is removed once it is over.
+fn start_server_update_task(
+    argv: &[String],
+    log: &std::path::Path,
+    not_after_ms: u64,
+    mut claim: UpdaterClaim,
+) -> Result<UpdaterWatch, String> {
+    use super::windows_detached as detached;
+    const PREFIX: &str = "goat2-auto-update";
+    let name = detached::transient_task_name(PREFIX, std::process::id(), unix_ms_now().into());
+    let task =
+        detached::start_transient_task(&super::task::ProcessRunner, argv, log, PREFIX, &name)
+            .map_err(|e| format!("could not start the server update: {e}"))?;
+    if !task.confirmed {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(log) {
+            let _ = writeln!(
+                file,
+                "Task Scheduler did not confirm the server update task {name}; new runs stay held until its deadline ({not_after_ms} ms) has passed and the task has ended"
+            );
+        }
+        tracing::warn!(
+            task = name,
+            "auto-update: Task Scheduler did not confirm the updater task; holding new runs until its deadline"
+        );
+    }
+    let (ended, done) = tokio::sync::oneshot::channel();
+    // From here the watcher owns the claim: it is released only once the task is over.
+    claim.armed = false;
+    std::thread::spawn(move || {
+        let runner = super::task::ProcessRunner;
+        loop {
+            if let Ok(end) = detached::task_end(&runner, &task.name)
+                && detached::task_is_over(end, task.confirmed, unix_ms_now(), not_after_ms)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        detached::delete_task(&runner, &task.name);
+        SERVER_UPDATER.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = ended.send(());
     });
     Ok(UpdaterWatch { done })
 }
@@ -1421,8 +1501,9 @@ mod tests;
 
 /// Starts `argv` detached so it outlives a stop of this host's service (#4437, the decommission finalizer):
 /// the same placement as the server updater ([updater_placement]): its own transient systemd user unit on Linux
-/// when the user manager is reachable, else its own process group where that is safe; on Windows a detached
-/// process outside the scheduled task's job. Output goes to `log`. Answers where it runs.
+/// when the user manager is reachable, else its own process group where that is safe; on Windows a one-shot
+/// task of its own from a host that runs as a scheduled task, else a detached process. Output goes to `log`.
+/// Answers where it runs.
 pub fn start_detached_command(
     argv: &[String],
     log: &std::path::Path,
@@ -1441,12 +1522,33 @@ pub fn start_detached_command(
     let bus_env = user_bus_env();
     let placement = updater_placement(
         cfg!(target_os = "linux"),
+        in_windows_service_task(),
         bus_env.is_some(),
         which("systemd-run").is_some(),
         std::fs::read_to_string("/proc/self/cgroup").ok().as_deref(),
     );
     if placement == UpdaterPlacement::Refuse {
         return Err("cannot start a process that outlives this service: no reachable systemd user manager or systemd-run, and a process left in the service would be killed when it stops".into());
+    }
+    if placement == UpdaterPlacement::TransientTask {
+        use super::windows_detached as detached;
+        let name =
+            detached::transient_task_name(unit_prefix, std::process::id(), unix_ms_now().into());
+        let task = detached::start_transient_task(
+            &super::task::ProcessRunner,
+            argv,
+            log,
+            unit_prefix,
+            &name,
+        )
+        .map_err(|e| format!("could not start {program}: {e}"))?;
+        // Like systemd-run above: an unconfirmed start is reported, never assumed.
+        if !task.confirmed {
+            return Err(format!(
+                "Task Scheduler did not confirm the task {name}; it may still start"
+            ));
+        }
+        return Ok(format!("scheduled task {name}"));
     }
     let in_unit = placement == UpdaterPlacement::TransientUnit;
     let bus_env = bus_env.unwrap_or_default();
@@ -1471,6 +1573,11 @@ pub fn start_detached_command(
     } else {
         cmd.args(&argv[1..]);
     }
+    {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        // No console window anywhere; on Windows spawn_detached adds its own group and breakaway.
+        cmd.no_console_window();
+    }
     cmd.stdin(Stdio::null()).stdout(out).stderr(err);
     #[cfg(unix)]
     {
@@ -1478,14 +1585,10 @@ pub fn start_detached_command(
         cmd.process_group(0);
     }
     #[cfg(windows)]
-    {
-        use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        cmd.no_console_window_with(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-    }
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-        .map_err(|e| format!("could not start {program}: {e}"))?;
+    let spawned = super::windows_detached::spawn_detached(&mut cmd);
+    #[cfg(not(windows))]
+    let spawned = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
+    let mut child = spawned.map_err(|e| format!("could not start {program}: {e}"))?;
     if in_unit {
         // systemd-run exits once the manager created the unit; anything else is reported, never assumed.
         let started = confirm_unit_started(&mut child, Duration::from_secs(15), || {});

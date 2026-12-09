@@ -1,0 +1,408 @@
+//! Windows detached starts: the breakaway retry, the one-shot task and its log flag, against a scripted
+//! Task Scheduler (these run on every platform; the Task Scheduler calls are the scripted seam).
+use super::*;
+use crate::service::task::CommandOutput;
+use base64::Engine as _;
+use std::cell::RefCell;
+use std::io::{Error, ErrorKind};
+
+#[test]
+fn breakaway_is_dropped_only_when_the_job_refuses_it_with_os_error_5() {
+    // Task Scheduler's job: os error 5 with breakaway, a start without it.
+    let mut seen = Vec::new();
+    let child = spawn_with_breakaway_fallback(|flags| {
+        seen.push(flags);
+        if flags & CREATE_BREAKAWAY_FROM_JOB != 0 {
+            Err(Error::from_raw_os_error(5))
+        } else {
+            Ok("started")
+        }
+    });
+    assert_eq!(child.unwrap(), "started");
+    assert_eq!(
+        seen,
+        [
+            CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+            CREATE_NEW_PROCESS_GROUP
+        ]
+    );
+    // A job that allows breakaway (or none): one start, with breakaway.
+    let mut seen = Vec::new();
+    spawn_with_breakaway_fallback(|flags| {
+        seen.push(flags);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, [CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB]);
+    // Any other error is returned unchanged, without a second start.
+    // (Not found, elevation required, and a permission error that is not os error 5.)
+    for make in [
+        (|| Error::from_raw_os_error(2)) as fn() -> Error,
+        || Error::from_raw_os_error(740),
+        || Error::from(ErrorKind::PermissionDenied),
+    ] {
+        let (kind, code) = (make().kind(), make().raw_os_error());
+        let mut calls = 0;
+        let got = spawn_with_breakaway_fallback(|_| -> std::io::Result<()> {
+            calls += 1;
+            Err(make())
+        })
+        .unwrap_err();
+        assert_eq!(calls, 1, "{kind:?} {code:?}");
+        assert_eq!(got.raw_os_error(), code);
+        assert_eq!(got.kind(), kind);
+    }
+    // The retry's own error is what the caller sees.
+    let got = spawn_with_breakaway_fallback(|flags| -> std::io::Result<()> {
+        Err(Error::from_raw_os_error(
+            if flags & CREATE_BREAKAWAY_FROM_JOB != 0 {
+                5
+            } else {
+                2
+            },
+        ))
+    })
+    .unwrap_err();
+    assert_eq!(got.raw_os_error(), Some(2));
+}
+
+#[test]
+fn the_detached_log_flag_is_taken_only_in_front() {
+    let mut args: Vec<String> = [
+        "--detached-log",
+        "C:\\사용자 폴더\\update.log",
+        "update",
+        "--yes",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_eq!(
+        take_detached_log(&mut args).unwrap(),
+        Some(PathBuf::from("C:\\사용자 폴더\\update.log"))
+    );
+    assert_eq!(args, ["update", "--yes"]);
+    let mut args: Vec<String> = ["update", "--detached-log", "x"]
+        .map(str::to_owned)
+        .to_vec();
+    assert_eq!(take_detached_log(&mut args).unwrap(), None);
+    assert_eq!(args.len(), 3);
+    for bad in [
+        vec!["--detached-log"],
+        vec!["--detached-log", ""],
+        vec!["--detached-log", "--yes"],
+    ] {
+        let mut args: Vec<String> = bad.iter().map(|s| (*s).to_owned()).collect();
+        assert!(take_detached_log(&mut args).is_err(), "{bad:?}");
+    }
+}
+
+fn exe() -> String {
+    if cfg!(windows) {
+        "C:\\Program Files\\GOAT 2\\goat2-host.exe".to_owned()
+    } else {
+        "/opt/GOAT 2/goat2-host".to_owned()
+    }
+}
+
+fn updater_argv() -> Vec<String> {
+    vec![
+        exe(),
+        "update".to_owned(),
+        "--yes".to_owned(),
+        "--data-dir".to_owned(),
+        "C:\\Users\\김 & \"q\"\\.goat2\\".to_owned(),
+    ]
+}
+
+#[test]
+fn the_one_shot_task_runs_the_command_once_and_is_never_stopped_by_task_scheduler() {
+    let log = Path::new("C:\\Users\\김\\.goat2\\auto-update.log");
+    let argv = task_argv(&updater_argv(), log).unwrap();
+    assert_eq!(argv[0], exe());
+    assert_eq!(
+        argv[1..3],
+        [DETACHED_LOG_FLAG, "C:\\Users\\김\\.goat2\\auto-update.log"]
+    );
+    assert_eq!(argv[3], "update");
+    let xml = render_transient_task(&argv, "DESKTOP\\김&b").unwrap();
+    // The strict parser the service uses reads it back, command included.
+    assert_eq!(
+        crate::service::task::task_executable(&xml).unwrap(),
+        PathBuf::from(exe())
+    );
+    assert!(xml.contains("<UserId>DESKTOP\\김&amp;b</UserId>"));
+    for setting in [
+        "<LogonType>InteractiveToken</LogonType>",
+        "<RunLevel>LeastPrivilege</RunLevel>",
+        "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+        "<AllowHardTerminate>false</AllowHardTerminate>",
+        "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+        "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+        "<StopOnIdleEnd>false</StopOnIdleEnd>",
+        "<AllowStartOnDemand>true</AllowStartOnDemand>",
+    ] {
+        assert!(xml.contains(setting), "{setting}");
+    }
+    // Started on demand only: no trigger that could start it again, no restart on failure.
+    assert!(!xml.contains("Trigger"));
+    assert!(!xml.contains("RestartOnFailure"));
+    // Each argument quoted by CommandLineToArgvW rules, then XML-escaped: the trailing backslash
+    // doubles before the closing quote, an inner quote is escaped.
+    assert!(xml.contains(
+        "<Arguments>&quot;--detached-log&quot; &quot;C:\\Users\\김\\.goat2\\auto-update.log&quot; &quot;update&quot; &quot;--yes&quot; &quot;--data-dir&quot; &quot;C:\\Users\\김 &amp; \\&quot;q\\&quot;\\.goat2\\\\&quot;</Arguments>"
+    ), "{xml}");
+    // Refused: %VAR% expansion, control characters, a relative program, an empty account.
+    let mut percent = argv.clone();
+    percent.push("https://example.test/a%20b".to_owned());
+    assert!(
+        render_transient_task(&percent, "a")
+            .unwrap_err()
+            .contains('%')
+    );
+    let mut newline = argv.clone();
+    newline.push("a\nb".to_owned());
+    assert!(render_transient_task(&newline, "a").is_err());
+    let mut relative = argv.clone();
+    relative[0] = "goat2-host.exe".to_owned();
+    assert!(render_transient_task(&relative, "a").is_err());
+    assert!(render_transient_task(&argv, "").is_err());
+    assert!(task_argv(&[], log).is_err());
+    assert_eq!(
+        transient_task_name("goat2-auto-update", 42, 1_700_000_000_000),
+        "\\goat2-auto-update-42-1700000000000"
+    );
+}
+
+/// A scripted Task Scheduler: identity, sweep and state scripts by their content, schtasks verbs.
+#[derive(Default)]
+struct Scheduler {
+    calls: RefCell<Vec<String>>,
+    xml: RefCell<Option<String>>,
+    sweep: RefCell<Option<String>>,
+    identity_fails: bool,
+    create_code: Option<i32>,
+    run: Option<Result<i32, String>>,
+    state: Option<(Option<i32>, String)>,
+}
+
+fn script(args: &[&str]) -> String {
+    let encoded = args[args.iter().position(|a| *a == "-EncodedCommand").unwrap() + 1];
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    String::from_utf16(&units).unwrap()
+}
+
+impl Runner for Scheduler {
+    fn run(&self, program: &str, args: &[&str], _: Duration) -> Result<CommandOutput, String> {
+        let output = |code: i32, stdout: &str| CommandOutput {
+            code: Some(code),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        };
+        if program == "powershell.exe" {
+            let text = script(args);
+            if text.contains("WindowsIdentity") {
+                self.calls.borrow_mut().push("identity".into());
+                return if self.identity_fails {
+                    Ok(output(1, ""))
+                } else {
+                    Ok(output(0, "DESKTOP\\김\r\nS-1-5-21-1-2-3-1001\r\n"))
+                };
+            }
+            if text.contains("GetTasks(1)") {
+                self.calls.borrow_mut().push("sweep".into());
+                *self.sweep.borrow_mut() = Some(text);
+                return Ok(output(0, ""));
+            }
+            if text.contains("LastTaskResult") {
+                self.calls.borrow_mut().push("state".into());
+                let (code, stdout) = self.state.clone().unwrap();
+                return code.map_or_else(
+                    || Err("powershell.exe timed out".into()),
+                    |code| Ok(output(code, &stdout)),
+                );
+            }
+            return Err(format!("unexpected script {text}"));
+        }
+        assert_eq!(program, "schtasks.exe");
+        self.calls.borrow_mut().push(args[0].to_owned());
+        assert_eq!(args[1..3], ["/TN", "\\goat2-auto-update-1-2"]);
+        match args[0] {
+            "/Create" => {
+                let file = args[args.iter().position(|a| *a == "/XML").unwrap() + 1];
+                let bytes = std::fs::read(file).unwrap();
+                *self.xml.borrow_mut() = Some(crate::service::task::decode_output(&bytes).unwrap());
+                Ok(output(self.create_code.unwrap_or(0), ""))
+            }
+            "/Run" => match self.run.clone().unwrap_or(Ok(0)) {
+                Ok(code) => Ok(output(code, "")),
+                Err(e) => Err(e),
+            },
+            "/Delete" => Ok(output(0, "")),
+            other => Err(format!("unexpected schtasks {other}")),
+        }
+    }
+}
+
+const NAME: &str = "\\goat2-auto-update-1-2";
+
+fn start(scheduler: &Scheduler, dir: &Path) -> Result<TransientTask, String> {
+    start_transient_task(
+        scheduler,
+        &updater_argv(),
+        &dir.join("auto-update.log"),
+        "goat2-auto-update",
+        NAME,
+    )
+}
+
+fn temp_files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn the_one_shot_task_is_registered_then_started_and_confirmed_by_exit_codes_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let scheduler = Scheduler::default();
+    let task = start(&scheduler, dir.path()).unwrap();
+    assert_eq!(
+        task,
+        TransientTask {
+            name: NAME.to_owned(),
+            confirmed: true
+        }
+    );
+    assert_eq!(
+        *scheduler.calls.borrow(),
+        ["identity", "sweep", "/Create", "/Run"]
+    );
+    let xml = scheduler.xml.borrow().clone().unwrap();
+    assert!(xml.contains("<UserId>DESKTOP\\김</UserId>"));
+    let log = dir.path().join("auto-update.log");
+    assert!(xml.contains(&format!(
+        "&quot;--detached-log&quot; &quot;{}&quot;",
+        log.display()
+    )));
+    // The definition file is gone once registered.
+    assert!(temp_files(dir.path()).is_empty());
+    // The sweep removes only this prefix's tasks that ran and ended.
+    let sweep = scheduler.sweep.borrow().clone().unwrap();
+    assert!(sweep.contains("StartsWith('goat2-auto-update-'"));
+    assert!(sweep.contains("$t.State -eq 1 -or $t.State -eq 3"));
+    assert!(sweep.contains("[int]($t.LastRunTime.Year -ge 2000) -eq 1"));
+    for result in ["267009", "267045"] {
+        assert!(sweep.contains(&format!("$r -ne {result}")), "{result}");
+    }
+}
+
+#[test]
+fn a_start_task_scheduler_did_not_confirm_is_reported_as_uncertain() {
+    let dir = tempfile::tempdir().unwrap();
+    for run in [Ok(1), Err("schtasks.exe timed out".to_owned())] {
+        let scheduler = Scheduler {
+            run: Some(run),
+            ..Scheduler::default()
+        };
+        let task = start(&scheduler, dir.path()).unwrap();
+        assert!(!task.confirmed);
+        // It may have started: never removed here (the watcher removes it once it is over).
+        assert_eq!(
+            *scheduler.calls.borrow(),
+            ["identity", "sweep", "/Create", "/Run"]
+        );
+    }
+}
+
+#[test]
+fn a_refused_registration_starts_nothing_and_leaves_no_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let scheduler = Scheduler {
+        create_code: Some(1),
+        ..Scheduler::default()
+    };
+    let err = start(&scheduler, dir.path()).unwrap_err();
+    assert!(err.contains("refused to register"), "{err}");
+    assert_eq!(
+        *scheduler.calls.borrow(),
+        ["identity", "sweep", "/Create", "/Delete"]
+    );
+    assert!(temp_files(dir.path()).is_empty());
+    // No identity: nothing is registered.
+    let scheduler = Scheduler {
+        identity_fails: true,
+        ..Scheduler::default()
+    };
+    assert!(start(&scheduler, dir.path()).is_err());
+    assert_eq!(*scheduler.calls.borrow(), ["identity"]);
+}
+
+#[test]
+fn the_task_state_is_read_by_numbers_and_a_failed_read_is_never_an_end() {
+    // "<State> <ran> <LastTaskResult>": queued or running whatever the rest says.
+    assert_eq!(parse_task_end("4 1 267009\r\n").unwrap(), TaskEnd::Running);
+    assert_eq!(parse_task_end("2 0 267045").unwrap(), TaskEnd::Running);
+    // Ready after a run: still running or queued by its result, else its process ended.
+    assert_eq!(parse_task_end("3 1 267009").unwrap(), TaskEnd::Running);
+    assert_eq!(parse_task_end("3 1 267045").unwrap(), TaskEnd::Running);
+    assert_eq!(parse_task_end("3 1 0").unwrap(), TaskEnd::Ended);
+    assert_eq!(parse_task_end("3 1 1").unwrap(), TaskEnd::Ended);
+    assert_eq!(parse_task_end("3 1 -1073741510").unwrap(), TaskEnd::Ended);
+    assert_eq!(parse_task_end("1 1 0").unwrap(), TaskEnd::Ended);
+    // Never started: not an end, whatever status code a task without a trigger holds
+    // (has not run 0x41303, no valid triggers 0x41307, ready 0x41300, no more runs 0x41304, 0).
+    for result in ["267011", "267015", "267008", "267012", "0"] {
+        assert_eq!(
+            parse_task_end(&format!("3 0 {result}")).unwrap(),
+            TaskEnd::NotStarted,
+            "{result}"
+        );
+    }
+    assert_eq!(parse_task_end("absent\r\n").unwrap(), TaskEnd::Absent);
+    for bad in [
+        "",
+        "0 1 0",
+        "3 1",
+        "3 0",
+        "3 2 0",
+        "3 1 x",
+        "4 1 0\r\n3 1 0",
+        "실행 중 1 0",
+        "Ready 1 0",
+    ] {
+        assert!(parse_task_end(bad).is_err(), "{bad:?}");
+    }
+    // Over: a confirmed start once it ended or is gone; an unconfirmed start, or one that never
+    // started, only past the updater's deadline as well.
+    assert!(task_is_over(TaskEnd::Ended, true, 0, 10));
+    assert!(task_is_over(TaskEnd::Absent, true, 0, 10));
+    assert!(!task_is_over(TaskEnd::Ended, false, 10, 10));
+    assert!(!task_is_over(TaskEnd::Absent, false, 10, 10));
+    assert!(task_is_over(TaskEnd::Ended, false, 11, 10));
+    assert!(task_is_over(TaskEnd::Absent, false, 11, 10));
+    for confirmed in [true, false] {
+        assert!(!task_is_over(TaskEnd::Running, confirmed, 99, 10));
+        assert!(!task_is_over(TaskEnd::NotStarted, confirmed, 10, 10));
+        assert!(task_is_over(TaskEnd::NotStarted, confirmed, 11, 10));
+    }
+
+    let read = |state: (Option<i32>, &str)| {
+        let scheduler = Scheduler {
+            state: Some((state.0, state.1.to_owned())),
+            ..Scheduler::default()
+        };
+        task_end(&scheduler, NAME)
+    };
+    assert_eq!(read((Some(0), "absent")).unwrap(), TaskEnd::Absent);
+    assert_eq!(read((Some(0), "3 1 0")).unwrap(), TaskEnd::Ended);
+    assert_eq!(read((Some(0), "3 0 267015")).unwrap(), TaskEnd::NotStarted);
+    assert!(read((Some(1), "absent")).is_err());
+    assert!(read((None, "")).is_err());
+}

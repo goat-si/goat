@@ -1,8 +1,6 @@
 //! `goat2-host`: started by GOAT 2's Electron main (lane G), or `goat2-host serve` as this
 //! machine's service. See README.md.
 
-#[cfg(windows)]
-mod service_console;
 mod shell_environment;
 
 use std::io::Read;
@@ -62,6 +60,11 @@ fn main() {
     }
     shell_environment::restore_home();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // A one-shot scheduled task (service::windows_detached) names its log: stdout and stderr go there.
+    if let Err(err) = goat2_host_service::service::windows_detached::apply_detached_log(&mut args) {
+        eprintln!("goat2-host: {err}");
+        std::process::exit(2);
+    }
     // #4437: the decommission finalizer a retiring host starts detached (stop and uninstall it, then wipe).
     if args.first().map(String::as_str)
         == Some(goat2_host_service::decommission::FINALIZE_SUBCOMMAND)
@@ -71,7 +74,9 @@ fn main() {
     match goat2_host::service::env::take_service_unit(&mut args) {
         Ok(Some(unit)) => {
             #[cfg(windows)]
-            if let Err(error) = service_console::detach_private_console() {
+            if let Err(error) =
+                goat2_host_service::service::windows_console::detach_private_console()
+            {
                 eprintln!("goat2-host: cannot detach service console: {error}");
                 std::process::exit(1);
             }
