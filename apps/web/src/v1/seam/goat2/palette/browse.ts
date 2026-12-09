@@ -1,6 +1,6 @@
 // Verbatim functions from packages/client-runtime/src/state/filesystem.ts:79-169 @ 916b5ccc1b2; entry type adapted to the GOAT 2 contract.
 import type { DirectoryBrowseEntry } from "@goat2/contracts-rs";
-import { scoreQueryMatch } from "@goat/shared/searchRanking";
+import { scoreQueryMatch } from "../searchRanking";
 
 export function browseRequestPath(directoryPath: string, filterQuery: string, truncated: boolean): string {
   return truncated && filterQuery ? `${directoryPath}${filterQuery}` : directoryPath;

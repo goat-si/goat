@@ -1,12 +1,10 @@
-// Multi-token + NFKD diacritic-folded composer trigger search & ranking built on lifted GOAT v1
-// `searchRanking.ts` (`scoreQueryMatch`, `normalizeSearchQuery`) and `providerSkillSearch.ts`
-// (`scoreProviderSkill`), plus prompt-position slash filtering (`composerSlashCommandSearch.ts` @916b5ccc1b2).
+// Multi-token + NFKD diacritic-folded composer trigger search & ranking built on GOAT v1's
+// `searchRanking.ts` (`scoreQueryMatch`, `normalizeSearchQuery`; local copy in `../searchRanking.ts`) and
+// `providerSkillSearch.ts` (`scoreProviderSkill`), plus prompt-position slash filtering
+// (`composerSlashCommandSearch.ts` @916b5ccc1b2).
 import type { ServerProviderSkill } from "@goat/contracts";
 import { formatProviderSkillDisplayName } from "../../../../../../../packages/v1/shared/src/inlineSkills.ts";
-import {
-  normalizeSearchQuery,
-  scoreQueryMatch,
-} from "../../../../../../../packages/v1/shared/src/searchRanking.ts";
+import { normalizeSearchQuery, scoreQueryMatch } from "../searchRanking";
 import { scoreProviderSkill } from "../../../providerSkillSearch.ts";
 
 /** Strips leading Unicode currency symbols (`$`, `€`, `£`, `¥`, `₹`, `₩`, `₿`, etc.) from skill queries. */

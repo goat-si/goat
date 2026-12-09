@@ -12,7 +12,7 @@ import { TextSelection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "./videoMime";
 import { cn, isMacPlatform } from "../../../lib/utils";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import {
