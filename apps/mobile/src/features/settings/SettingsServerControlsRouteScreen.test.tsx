@@ -384,13 +384,10 @@ function buttonStartingWith(label: string) {
   return result;
 }
 
-it("lets a person enable confirmed browser text retention", async () => {
+it("offers strict input guards and no typed-text retention a GOAT 2 host does not have", () => {
   act(() => render(<SettingsEnvironmentAgentBehaviorRouteScreen />));
-  await act(async () => button("Keep typed text").click());
-  expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
-    environmentId: "local",
-    input: { patch: { computerUseKeepTypedText: true } },
-  });
+  expect(buttonStartingWith("Strict input guards")).toBeTruthy();
+  expect(container.textContent).not.toContain("Keep typed text");
 });
 
 it("says why an allowed app could not be removed, and removes it when pressed again (#3556)", async () => {

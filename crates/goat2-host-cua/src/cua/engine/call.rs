@@ -421,8 +421,13 @@ impl CuaAppEngine {
             AppMethod::EndForeground | AppMethod::WaitFor => unreachable!("handled above"),
             AppMethod::ListMenuBarExtras => self.list_menu_bar_extras(inner, &ctx, &args).await,
             AppMethod::Hover => {
+                if !hover::hover_route_exists(std::env::consts::OS) {
+                    Self::bound_window(inner, &ctx)?;
+                    return Ok(hover::hover_unavailable_on_this_os());
+                }
                 self.input(inner, &ctx, "move_cursor", &args, batch_info)
                     .await
+                    .map(hover::hover_reply)
             }
             AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,

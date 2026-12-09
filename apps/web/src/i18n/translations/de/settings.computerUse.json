@@ -87,6 +87,8 @@
   "settings.computerUse.helper.titleDriver": "Driver & helper",
   "settings.computerUse.helper.waiting": "Warte auf die Helfer-Diagnose des Hosts.",
   "settings.computerUse.helper.zeroRegrant": "Ohne erneute Freigabe",
+  "settings.computerUse.inputGuards.description": "Standardmäßig an. Agenten können nicht in Apps einfügen, und das Senden von Chatnachrichten, Klicks außerhalb des Fensters und Bearbeitungen von Tabellenzellen werden vorher geprüft. Aus entfernt diese Eingabeprüfungen.",
+  "settings.computerUse.inputGuards.title": "Strenge Eingabeschutzregeln",
   "settings.computerUse.linux.atspiDetail": "Reads UI trees via AT-SPI accessibility. If apps appear empty, enable toolkit accessibility and restart Chrome or Electron apps.",
   "settings.computerUse.linux.atspiTitle": "App controls (AT-SPI)",
   "settings.computerUse.linux.captureDetail": "Wayland requires desktop portal screen-sharing consent (check Remember when prompted). X11 needs a running compositor for offscreen capture.",

@@ -359,3 +359,5 @@ packages/contracts/src/worktreePreparation.ts
 packages/contracts/src/worktreeRetention.ts
 packages/contracts/src/worktreeSetup.ts
 packages/contracts/src/worktreesDirectoryStatus.ts
+adapted:packages/contracts/src/computerUseSettings.ts 30b4276dfbaca0e4c943de0d06d7f45563863fb0c25aa4aa972dbca6f3bf7bab  # GOAT 2 Track 6B: cuaStrictInputGuards decodes on by default as on the host; computerUseKeepTypedText removed (no GOAT 2 host setting)
+adapted:packages/contracts/src/agentSurface/settingsAccess.ts 6ab09edee2bc65b77a0c9372d47f63989f55884f5c6d54eb6e524cc98390c6af  # GOAT 2 Track 6B: computerUseKeepTypedText removed (no GOAT 2 host setting)

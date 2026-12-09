@@ -87,6 +87,8 @@
   "settings.computerUse.helper.titleDriver": "Driver & helper",
   "settings.computerUse.helper.waiting": "Waiting for host helper diagnostics.",
   "settings.computerUse.helper.zeroRegrant": "Zero re-grant",
+  "settings.computerUse.inputGuards.description": "On by default. Agents cannot paste into apps, and sending chat messages, clicks outside the window and table-cell edits are checked first. Off removes these input checks.",
+  "settings.computerUse.inputGuards.title": "Strict input guards",
   "settings.computerUse.linux.atspiDetail": "Reads UI trees via AT-SPI accessibility. If apps appear empty, enable toolkit accessibility and restart Chrome or Electron apps.",
   "settings.computerUse.linux.atspiTitle": "App controls (AT-SPI)",
   "settings.computerUse.linux.captureDetail": "Wayland requires desktop portal screen-sharing consent (check Remember when prompted). X11 needs a running compositor for offscreen capture.",

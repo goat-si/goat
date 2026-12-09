@@ -116,6 +116,9 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
 interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; launch(): Promise<Done>;
   bringToFront(): Promise<Done | RefusedResult>; endForeground(): Promise<Done | RefusedResult>; // foreground handoff when background input does not land
   selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done | RefusedResult>;
+  hover(t: Target, o?: { throwOnRefusal?: boolean }): Promise<(Done & { hovered: true | "unknown"; hoverRoute?: string }) | RefusedResult>;
+  // hover never moves your pointer: it answers hovered only when the app saw it (macOS AX/Electron/Chromium, Linux Hyprland), else
+  // RefusedResult hover_not_delivered (only GOAT's cursor moved; Windows always): act on the control's element ref instead.
   // selectText (macOS): selects text in a field named by number, id or role and name (never a point) without changing its value; the text must match once
   // unless a zero-based occurrence picks one (prefix and suffix narrow matches); cursor_before or cursor_after places the caret instead.
   windowId?: number; launched: boolean } // launched: screen.app started or reopened it
@@ -179,7 +182,7 @@ type Shot = {imageRef:string;pixelWidth:number;pixelHeight:number;omitted?:boole
 // Tier 2/unknown -> RefusedResult ({throwOnRefusal:true} throws); Tier 1 -> ScreenError.
 interface TargetBase {kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot():Promise<Shot>;click(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c)}
 interface Tab extends TargetBase {status();claim();keep(r?);hover(t,o?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillLogin(r,t?);fillCard(r,t?);fillOneTimeCode(r,t?);fillSecret(t,r);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze()}
-interface App extends TargetBase {menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);windowId?:number;launched:boolean}
+interface App extends TargetBase {menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);hover(t,o?);windowId?:number;launched:boolean}
 interface Phone {kind:"phone";deviceId?:string;controlEpoch?:number;describe();observe(o?);tap(t);type(t,text:string);swipe(a,b,o?);press(btn);pressKey(k);openApp(id);fillSecret(h,m?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop()}
 declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover(): Promise<any>;state: object;values:object;debug: boolean;cursor:{state();setEnabled(on)}};
 // Traps: tab/app.type(text,target) vs phone.type(target,text) vs setValue/select/upload(target,val).

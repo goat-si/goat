@@ -87,6 +87,8 @@
   "settings.computerUse.helper.titleDriver": "드라이버 및 헬퍼",
   "settings.computerUse.helper.waiting": "호스트 헬퍼 진단을 기다리고 있어요.",
   "settings.computerUse.helper.zeroRegrant": "다시 허용 불필요",
+  "settings.computerUse.inputGuards.description": "기본값은 켜짐이에요. 에이전트는 앱에 붙여넣을 수 없고, 채팅 메시지 보내기, 창 밖 클릭, 표 셀 편집은 먼저 검사해요. 끄면 이 입력 검사가 사라져요.",
+  "settings.computerUse.inputGuards.title": "엄격한 입력 보호",
   "settings.computerUse.linux.atspiDetail": "AT-SPI 접근성으로 UI 트리를 읽어요. 앱 컨트롤이 비어 보이면 toolkit 접근성을 켜고 Chrome이나 Electron 앱을 다시 시작해 주세요.",
   "settings.computerUse.linux.atspiTitle": "앱 컨트롤 (AT-SPI)",
   "settings.computerUse.linux.captureDetail": "Wayland에서는 데스크톱 포털 화면 공유 동의가 필요해요(선택 기억하기 체크 권장). X11에서는 가려진 창 캡처를 위해 컴포지터가 실행 중이어야 해요.",

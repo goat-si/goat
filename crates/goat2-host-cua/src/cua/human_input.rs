@@ -1,19 +1,35 @@
-//! A person's own keyboard and pointer use while computer use runs: port of the polling path of
-//! v1 apps/desktop/native/computer-use-helper/HumanInput.swift @ 916b5ccc1b2 (InputActivity,
-//! PolledKind). Each kind's newest event is read every [POLL] from the window server
-//! (CGEventSourceSecondsSinceLastEventType, HID system state), which needs no grant; v1 used the
-//! same polling for the keyboard, and for the pointer when it could not make a listen-only tap.
-//! The driver's own background input does not pass through the HID system; anything else it
-//! posts is told apart by the screen pause from the agents' call spans (cua::leases::ScreenPause,
-//! v1 agentInputLog.ts). Nothing listens after the monitor is dropped.
+//! A person's own keyboard and pointer use while computer use runs. The monitor exists only while
+//! the engine holds it (`ensure_input_monitor_locked`, dropped on stop), so nothing polls while
+//! computer use is idle, and nothing listens after the monitor is dropped.
+//!
+//! - macOS: port of the polling path of v1
+//!   apps/desktop/native/computer-use-helper/HumanInput.swift @ 916b5ccc1b2 (InputActivity,
+//!   PolledKind). Each kind's newest event is read every [POLL] from the window server
+//!   (CGEventSourceSecondsSinceLastEventType, HID system state), which needs no grant.
+//! - Linux (X11): the MIT-SCREEN-SAVER extension's time since the last user input
+//!   (XScreenSaverQueryInfo, libXss) plus XQueryPointer for the kind, both loaded at run time so
+//!   a host without X still starts. Xlib would exit the process when the X server goes away; the
+//!   monitor needs libX11 1.7's XSetIOErrorExitHandler to stop on its own instead, and refuses to
+//!   start without it. No X display, a Wayland session (XWayland only sees X clients' input) or a
+//!   missing library start nothing: `None`, reported by the caller.
+//! - Windows: GetLastInputInfo (the session's last keyboard or pointer input) plus GetCursorPos
+//!   and the mouse buttons' state for the kind.
+//!
+//! Linux and Windows report one "any input" time, so each new event's kind comes from the pointer:
+//! moved or a button held is pointer, else keyboard ([AnyInputPoll]). Input the driver posts
+//! itself is told apart by the screen pause from the agents' call spans (cua::leases::ScreenPause,
+//! v1 agentInputLog.ts), as on macOS.
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 #[cfg(target_os = "macos")]
 use std::time::Instant;
 
 use super::input_log::InputKind;
+
+mod any_input;
+pub use any_input::{AnyInputPoll, PointerState, linux_x11_session};
 
 /// v1 PolledKind.interval (25 ms): short enough that a person's key and an agent's next one
 /// rarely share a poll.
@@ -109,7 +125,7 @@ fn seconds_since(types: &[u32]) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn wall_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -119,14 +135,14 @@ fn wall_millis() -> i64 {
 
 /// Polls both kinds on its own thread and reports each new event as (wall ms, kind).
 pub struct InputMonitor {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     _stop: PollStop,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 struct PollStop(Arc<(Mutex<bool>, Condvar)>);
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 impl Drop for PollStop {
     fn drop(&mut self) {
         let (lock, wake) = &*self.0;
@@ -135,7 +151,7 @@ impl Drop for PollStop {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 fn polling_loop(
     stop: Arc<(Mutex<bool>, Condvar)>,
     interval: Duration,
@@ -162,22 +178,37 @@ fn polling_loop(
 }
 
 impl InputMonitor {
-    /// True when OS-level host human-input polling is implemented on this platform.
+    /// True when OS-level host human-input polling is implemented on this platform (it can still
+    /// not start: a headless or Wayland Linux session, a missing X library).
     pub const fn is_supported() -> bool {
-        cfg!(target_os = "macos")
+        cfg!(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        ))
     }
 
     /// Pure platform support check for [InputMonitor::is_supported] (testable across OS targets).
     #[cfg(test)]
     pub(crate) fn is_supported_for_os(os: &str) -> bool {
-        os == "macos"
+        matches!(os, "macos" | "linux" | "windows")
     }
 
     /// Starts polling; returns `None` when OS-level human-input monitoring is unavailable on this
     /// platform or the polling thread cannot start (then nothing pauses on a person's input, which
     /// the caller reports honestly).
     pub fn start(report: impl Fn(i64, InputKind) + Send + 'static) -> Option<Self> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            any_input::start_any_input(any_input::x11::X11Source::open, report)
+                .map(|stop| Self { _stop: stop })
+        }
+        #[cfg(target_os = "windows")]
+        {
+            any_input::start_any_input(any_input::win32::Win32Source::open, report)
+                .map(|stop| Self { _stop: stop })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = report;
             tracing::debug!(
@@ -264,16 +295,24 @@ mod tests {
     }
 
     #[test]
-    fn platform_support_reports_only_macos_as_supported() {
+    fn platform_support_covers_the_three_desktop_oses() {
         assert!(InputMonitor::is_supported_for_os("macos"));
-        assert!(!InputMonitor::is_supported_for_os("windows"));
-        assert!(!InputMonitor::is_supported_for_os("linux"));
-        assert_eq!(InputMonitor::is_supported(), cfg!(target_os = "macos"));
+        assert!(InputMonitor::is_supported_for_os("windows"));
+        assert!(InputMonitor::is_supported_for_os("linux"));
+        assert!(!InputMonitor::is_supported_for_os("freebsd"));
+        assert_eq!(
+            InputMonitor::is_supported(),
+            cfg!(any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
+            ))
+        );
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     #[test]
-    fn non_macos_monitor_returns_none_honestly_without_spawning_polling_thread() {
+    fn unsupported_os_monitor_returns_none_honestly_without_spawning_polling_thread() {
         #[cfg(target_os = "linux")]
         fn monitor_threads() -> usize {
             std::fs::read_dir("/proc/self/task")
