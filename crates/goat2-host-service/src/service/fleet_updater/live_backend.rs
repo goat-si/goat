@@ -372,12 +372,23 @@ impl LiveFleetBackend {
         }
         let go_arg = go.clone();
         // It may wait for systemd-run to confirm its unit (up to 15 s): off the async workers.
+        // The release --stage-only kept beside its signed checksums is verified again offline; it is
+        // not downloaded a second time (#4768). Without it, the release source is read again.
+        let kept = crate::update::default_prefix()
+            .ok()
+            .and_then(|prefix| crate::update::activation::kept_release(&prefix, &version));
         tokio::task::spawn_blocking(move || {
-            crate::service::auto_update::start_detached_server_update_from(
+            use crate::service::auto_update::UpdateSource;
+            let source = match (&kept, &base_url) {
+                (Some(archive), _) => Some(UpdateSource::Archive(archive)),
+                (None, Some(base)) => Some(UpdateSource::BaseUrl(base)),
+                (None, None) => None,
+            };
+            crate::service::auto_update::start_detached_server_update_with(
                 &exe,
                 &data_dir,
                 &version,
-                base_url.as_deref(),
+                source,
                 &data_dir.join("server-update.log"),
                 not_after_ms,
                 Some(crate::service::auto_update::DialogRelease {

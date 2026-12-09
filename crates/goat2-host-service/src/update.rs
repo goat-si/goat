@@ -71,17 +71,25 @@ pub struct Options {
     pub interrupt_running: bool,
 }
 
-impl Options {
-    pub fn parse(args: Vec<String>) -> Result<Self, String> {
-        #[cfg(not(windows))]
+/// The install prefix `update` uses without `--prefix`.
+pub fn default_prefix() -> Result<PathBuf, String> {
+    #[cfg(not(windows))]
+    {
         let home = crate::config::home_dir().ok_or("no HOME for the default prefix")?;
-        #[cfg(windows)]
-        let prefix = std::env::var_os("LOCALAPPDATA")
+        Ok(home.join(".local/share/goat2-host"))
+    }
+    #[cfg(windows)]
+    {
+        Ok(std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .ok_or("no LOCALAPPDATA for the default prefix")?
-            .join("goat2-host");
-        #[cfg(not(windows))]
-        let prefix = home.join(".local/share/goat2-host");
+            .join("goat2-host"))
+    }
+}
+
+impl Options {
+    pub fn parse(args: Vec<String>) -> Result<Self, String> {
+        let prefix = default_prefix()?;
         let mut o = Self {
             archive: None,
             sha256: None,
