@@ -68,8 +68,9 @@ pub(super) fn stored_item(
 pub(super) const ITEM_SEARCH_PAGES: usize = 50;
 
 /// Posts a card for each open request of the conversation that has none yet: one opened now, one
-/// whose earlier post surely never reached Slack, or one still open after a restart (the bridge
-/// start scans every conversation). `filed` holds the waiting items the scan read.
+/// whose earlier post surely never reached Slack; one still open after a restart has its durable
+/// record and is not posted again, and one that closed while the host was down loses its buttons.
+/// `filed` holds the waiting items the scan read.
 pub(crate) fn reconcile_cards(
     host: &Host,
     rt: &Arc<SlackRuntime>,
@@ -78,16 +79,10 @@ pub(crate) fn reconcile_cards(
     open: &[RequestOpened],
     filed: &HashMap<goat2_contracts::ItemId, TurnItem>,
 ) {
-    rt.agent.lock().carded.retain(|request_id, thread| {
-        thread != &conversation.thread_id
-            || open.iter().any(|r| r.request_id.as_str() == request_id)
-    });
-    {
-        let mut inner = rt.agent.lock();
-        inner.card_attempts.retain(|request_id, (thread, _)| {
-            thread != &conversation.thread_id
-                || open.iter().any(|r| r.request_id.as_str() == request_id)
-        });
+    let ids: Vec<String> = open.iter().map(|r| r.request_id.to_string()).collect();
+    let thread = &conversation.thread_id;
+    for id in rt.agent.retain_open_cards(&rt.conversations, thread, &ids) {
+        request_resolved(rt, &conversation.connection_id, lease_seq, &id);
     }
     for request in open {
         if matches!(
@@ -120,14 +115,8 @@ pub(super) fn request_opened(
     filed: Option<TurnItem>,
 ) {
     let request_id = request.request_id.as_str().to_owned();
-    {
-        let mut inner = rt.agent.lock();
-        if inner.carded.contains_key(&request_id) {
-            return;
-        }
-        inner
-            .carded
-            .insert(request_id.clone(), conversation.thread_id.clone());
+    if !rt.agent.claim_card(&request_id, &conversation.thread_id) {
+        return;
     }
     let (bot_name, target) = {
         let inner = rt.agent.lock();
@@ -151,6 +140,18 @@ pub(super) fn request_opened(
     let connection_id = conversation.connection_id.clone();
     let thread_id = ThreadId::new(conversation.thread_id.clone());
     rt.spawn_owned(async move {
+        let (agent, store, tid) = (
+            owner.agent.clone(),
+            owner.conversations.clone(),
+            thread_id.to_string(),
+        );
+        if !agent
+            .clone()
+            .claim_card_durably(store.clone(), tid.clone(), request_id.clone(), now_ms())
+            .await
+        {
+            return;
+        }
         let posted = post_card(
             &host,
             &owner,
@@ -165,11 +166,9 @@ pub(super) fn request_opened(
         .await;
         match posted {
             CardPost::Posted(card) => {
-                {
-                    let mut inner = owner.agent.lock();
-                    inner.cards.insert(request_id.clone(), card.clone());
-                    inner.card_attempts.remove(&request_id);
-                }
+                agent
+                    .card_posted(store, tid, request_id.clone(), card)
+                    .await;
                 // Closed while the post was on its way (and no click is resolving it): the card
                 // loses its buttons now, since the scan that read the close found no card.
                 if !request_open(&host, &owner, &thread_id, &request_id).await {
@@ -179,22 +178,8 @@ pub(super) fn request_opened(
             // Surely not in Slack: a scan of the conversation posts it again (any card change,
             // or this backoff, as Slack's retry-after asks), while the request is open.
             CardPost::NotSent { retry_after_ms } => {
-                let attempt = {
-                    let mut inner = owner.agent.lock();
-                    inner.carded.remove(&request_id);
-                    let entry = inner
-                        .card_attempts
-                        .entry(request_id.clone())
-                        .or_insert_with(|| (thread_id.as_str().to_owned(), 0));
-                    entry.1 += 1;
-                    entry.1
-                };
-                let backoff = CARD_RETRY_BASE
-                    .saturating_mul(1 << (attempt - 1).min(6))
-                    .min(CARD_RETRY_MAX);
-                let delay = retry_after_ms
-                    .map(Duration::from_millis)
-                    .map_or(backoff, |after| after.min(RETRY_AFTER_MAX));
+                let attempt = agent.card_not_sent(store, tid, request_id.clone()).await;
+                let delay = card_retry_delay(attempt, retry_after_ms);
                 let rescan_host = host.clone();
                 let rescan_rt = owner.clone();
                 let id = thread_id.as_str().to_owned();
@@ -203,19 +188,13 @@ pub(super) fn request_opened(
                     super::flow::scan_thread(&rescan_host, &rescan_rt, &id).await;
                 });
             }
-            // Slack refused it for good, the outcome is unknown (never posted twice), or the
-            // request needs GOAT to answer it.
+            // Nothing reached Slack and nothing is retried now: a restart may try again.
+            CardPost::Refused => agent.card_refused(store, tid, request_id).await,
+            // The outcome is unknown: never posted twice, after a restart either.
             CardPost::Settled => {}
         }
     });
 }
-
-/// A card that surely never reached Slack is tried again on its own while its request is open
-/// (and the bridge runs): 1 s doubling to at most a minute apart, or when Slack's retry-after says.
-pub(super) const CARD_RETRY_BASE: Duration = Duration::from_secs(1);
-pub(super) const CARD_RETRY_MAX: Duration = Duration::from_secs(60);
-/// A safety bound on Slack's retry-after only.
-pub(super) const RETRY_AFTER_MAX: Duration = Duration::from_secs(60 * 60);
 
 /// The request is still open in the thread (a fresh read of its fold).
 pub(super) async fn request_open(
@@ -240,6 +219,7 @@ pub(super) async fn request_open(
 pub(crate) enum CardPost {
     Posted(Card),
     NotSent { retry_after_ms: Option<u64> },
+    Refused,
     Settled,
 }
 
@@ -275,36 +255,9 @@ pub(crate) async fn post_card(
             });
     }
     let Some((text, buttons, question)) = card_of(host, thread_id, request, filed.as_ref()) else {
-        return CardPost::Settled;
+        return CardPost::Refused;
     };
-    let blocks = if buttons.is_empty() {
-        json!([section(&text)])
-    } else {
-        json!([
-            section(&text),
-            { "type": "actions", "block_id": "goat_request", "elements": buttons },
-        ])
-    };
-    let lead = if request.kind == RequestKind::Approval {
-        "Approval needed:"
-    } else if is_goat_only_fallback_kind(&request.kind)
-        || (request.kind == RequestKind::Question && buttons.is_empty())
-    {
-        "Needs you in GOAT:"
-    } else {
-        "Question:"
-    };
-    let fallback = if request.kind == RequestKind::Secret {
-        clamp(
-            "Needs you in GOAT: Open GOAT to enter the requested secret securely.",
-            SECTION_TEXT_LIMIT,
-        )
-    } else {
-        clamp(
-            &format!("{lead} {}", request.summary.trim()),
-            SECTION_TEXT_LIMIT,
-        )
-    };
+    let (blocks, fallback) = card_message(request, &text, &buttons);
     let params = |text: String, username: Option<&str>| {
         let mut params = json!({
             "connectionId": connection_id,
@@ -331,12 +284,6 @@ pub(crate) async fn post_card(
         params(fallback.clone(), bot_name.as_deref().filter(|_| customized)),
     )
     .await;
-    let refused_scope = |answer: &Result<Value, SlackTransportError>| {
-        answer.as_ref().is_ok_and(|a| {
-            a.get("outcome").and_then(Value::as_str) == Some("permanent")
-                && a.get("code").and_then(Value::as_str) == Some("missing_scope")
-        })
-    };
     if customized
         && refused_scope(&answer)
         && let Some(name) = &bot_name
@@ -364,6 +311,7 @@ pub(crate) async fn post_card(
             Some("retryable") => CardPost::NotSent {
                 retry_after_ms: answer.get("retryAfterMs").and_then(Value::as_u64),
             },
+            Some("permanent") => CardPost::Refused,
             outcome => {
                 tracing::debug!(connection = %connection_id, ?outcome, "Slack request card not posted");
                 CardPost::Settled

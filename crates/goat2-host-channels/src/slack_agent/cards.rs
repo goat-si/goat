@@ -9,6 +9,7 @@
 //! `goat_request_*` and the value names the request, so a click answers the request itself.
 
 use std::borrow::Borrow;
+use std::time::Duration;
 
 use goat2_contracts::{
     ApprovalDecision, ItemId, RequestId, RequestKind, RequestOpened, RequestOutcome, TurnItem,
@@ -20,6 +21,59 @@ use super::{
     ACTION_APPROVE, ACTION_APPROVE_SESSION, ACTION_DENY, ACTION_OPTION, BUTTON_TEXT_LIMIT,
     BUTTON_VALUE_LIMIT, MAX_BUTTONS, SECTION_TEXT_LIMIT,
 };
+use crate::slack_helper::SlackTransportError;
+
+/// A card that surely never reached Slack is tried again on its own while its request is open
+/// (and the bridge runs): 1 s doubling to at most a minute apart, or when Slack's retry-after says.
+pub const CARD_RETRY_BASE: Duration = Duration::from_secs(1);
+pub const CARD_RETRY_MAX: Duration = Duration::from_secs(60);
+/// A safety bound on Slack's retry-after only.
+pub const RETRY_AFTER_MAX: Duration = Duration::from_secs(60 * 60);
+
+/// How long the `attempt`th failed post of a card waits before the next ([CARD_RETRY_BASE]).
+pub fn card_retry_delay(attempt: u32, retry_after_ms: Option<u64>) -> Duration {
+    let backoff = CARD_RETRY_BASE
+        .saturating_mul(1 << attempt.saturating_sub(1).min(6))
+        .min(CARD_RETRY_MAX);
+    retry_after_ms
+        .map(Duration::from_millis)
+        .map_or(backoff, |after| after.min(RETRY_AFTER_MAX))
+}
+
+/// A card's Block Kit blocks (its text, and its buttons if any) and the post's plain `text`.
+pub fn card_message(request: &RequestOpened, text: &str, buttons: &[Value]) -> (Value, String) {
+    let blocks = if buttons.is_empty() {
+        json!([section(text)])
+    } else {
+        json!([
+            section(text),
+            { "type": "actions", "block_id": "goat_request", "elements": buttons },
+        ])
+    };
+    let lead = if request.kind == RequestKind::Approval {
+        "Approval needed:"
+    } else if is_goat_only_fallback_kind(&request.kind)
+        || (request.kind == RequestKind::Question && buttons.is_empty())
+    {
+        "Needs you in GOAT:"
+    } else {
+        "Question:"
+    };
+    let fallback = if request.kind == RequestKind::Secret {
+        "Needs you in GOAT: Open GOAT to enter the requested secret securely.".to_owned()
+    } else {
+        format!("{lead} {}", request.summary.trim())
+    };
+    (blocks, clamp(&fallback, SECTION_TEXT_LIMIT))
+}
+
+/// Slack refused the bot's name (no `chat:write.customize`): nothing was posted.
+pub fn refused_scope(answer: &Result<Value, SlackTransportError>) -> bool {
+    answer.as_ref().is_ok_and(|a| {
+        a.get("outcome").and_then(Value::as_str) == Some("permanent")
+            && a.get("code").and_then(Value::as_str) == Some("missing_scope")
+    })
+}
 
 pub fn clamp(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
