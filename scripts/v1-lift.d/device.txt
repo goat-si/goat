@@ -31,7 +31,7 @@ adapted:apps/web/src/components/device/DeviceDuoViewport.tsx fa55df1c9d4f5a8c1c9
 apps/web/src/components/device/DeviceDuoControls.tsx
 apps/web/src/components/device/DeviceDuoGlyph.tsx
 apps/web/src/components/device/DeviceAndroidFoldControls.tsx
-adapted:apps/web/src/components/device/DeviceToolsPanel.tsx 8699557819f91169adec5fe057c5e53b7908d808c23adc58f1a306524c770b4a  # localized strings (descriptive i18n keys)
+adapted:apps/web/src/components/device/DeviceToolsPanel.tsx b0879b7ab6ac1acb6bbab97e97c4b765c0060851183a8390a517f6a80245cf15  # localized strings (descriptive i18n keys); simulator/emulator Shake control
 adapted:apps/web/src/components/device/DeviceOwnership.tsx 038849ea0b04faf25bf064107c5fe2c4aaca5576be32bcc7c5bae82eb3008eb3  # localized strings (descriptive i18n keys)
 adapted:apps/web/src/components/device/DeviceHostUpdates.tsx 737fabd460afc9e2bfc5483410e4314b60fc3aa226b1fedec2f30cde81b91761  # localize host status and keep internal details in diagnostics
 apps/web/src/components/device/deviceHubApi.ts

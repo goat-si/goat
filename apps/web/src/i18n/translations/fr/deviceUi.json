@@ -162,6 +162,8 @@
   "deviceUi.tools.push.send": "Envoyer",
   "deviceUi.tools.push.title": "Notification push",
   "deviceUi.tools.readingSettings": "Lecture des paramètres de l'appareil…",
+  "deviceUi.tools.shake.action": "Secouer l’appareil",
+  "deviceUi.tools.shake.title": "Secouer",
   "deviceUi.tools.simulator.title": "Simulateur",
   "deviceUi.tools.textSize.default": "Défaut",
   "deviceUi.tools.textSize.extraLarge": "Très grand",

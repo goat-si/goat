@@ -162,6 +162,8 @@
   "deviceUi.tools.push.send": "送信",
   "deviceUi.tools.push.title": "プッシュ通知",
   "deviceUi.tools.readingSettings": "デバイス設定を読み取り中…",
+  "deviceUi.tools.shake.action": "デバイスをシェイク",
+  "deviceUi.tools.shake.title": "シェイク",
   "deviceUi.tools.simulator.title": "シミュレーター",
   "deviceUi.tools.textSize.default": "デフォルト",
   "deviceUi.tools.textSize.extraLarge": "特大",

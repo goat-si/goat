@@ -162,6 +162,8 @@
   "deviceUi.tools.push.send": "Enviar",
   "deviceUi.tools.push.title": "Notificación push",
   "deviceUi.tools.readingSettings": "Leyendo la configuración del dispositivo...",
+  "deviceUi.tools.shake.action": "Agitar dispositivo",
+  "deviceUi.tools.shake.title": "Agitar",
   "deviceUi.tools.simulator.title": "Simulador",
   "deviceUi.tools.textSize.default": "Por defecto",
   "deviceUi.tools.textSize.extraLarge": "Extra grande",

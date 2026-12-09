@@ -2,12 +2,9 @@
   "baselineCommit": "6c49e20b8fe",
   "seams": {
     "phone-command-wiring": {
-      "count": 2,
+      "count": 0,
       "description": "PhoneCommand variants (goat2-phone protocol.rs) missing from the phone adapter/engine, the screen-run phone port or the screen.phone() prelude",
-      "items": [
-        "prelude:WaitAuth (phone_wait_auth)",
-        "screen_run:WaitAuth (phone_wait_auth)"
-      ]
+      "items": []
     },
     "builtin-skill-core-wiring": {
       "count": 0,
@@ -15,11 +12,9 @@
       "items": []
     },
     "device-action-and-frame-parity": {
-      "count": 1,
+      "count": 0,
       "description": "DeviceActionInput, ClientFrame and HostFrame variants with no production Rust use or no shipped TypeScript use",
-      "items": [
-        "ts:device_action:shake"
-      ]
+      "items": []
     },
     "ts-orphan-exports-and-stubs": {
       "count": 303,

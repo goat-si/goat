@@ -238,14 +238,54 @@ impl crate::cua::desktop::launch::LaunchDriver for LaunchVia<'_> {
 }
 
 /// The driver as `app.waitFor` reads it: acquires `engine.inner` only for each individual poll
-/// tick, releases `inner` across every sleep interval, and fails fast if `connection_generation`
-/// changes (driver recycled or restarted) or if the host pauses/stops/locks mid-wait.
+/// tick, releases `inner` across every sleep interval, and fails fast if the host
+/// pauses/stops/locks mid-wait or the transport is suspect. After a driver restart
+/// (`connection_generation` changed) it rebinds like v1 `boundRequest`
+/// (`DesktopTargetHost.ts:307-365`): a wait needs nothing of the old driver, so it goes on once the
+/// new driver still lists the bound window, and fails when the window is gone.
 pub(super) struct UnlockedWaitVia<'a> {
     pub(super) engine: &'a CuaAppEngine,
     pub(super) thread: &'a ThreadId,
     pub(super) target_pid: Option<u32>,
-    pub(super) initial_generation: u64,
+    pub(super) target_window_id: u64,
+    /// The driver generation the wait is bound to; a rebind moves it to the new driver's.
+    pub(super) generation: std::sync::atomic::AtomicU64,
     pub(super) deadline: tokio::time::Instant,
+}
+
+impl UnlockedWaitVia<'_> {
+    /// v1 `boundRequest` rebind: asks the restarted driver for the bound process's windows and
+    /// adopts its generation only when the bound window is still listed.
+    async fn rebind_locked(&self, inner: &mut Inner) -> bool {
+        let (Some(pid), Some(driver)) = (self.target_pid, inner.driver.as_ref()) else {
+            return false;
+        };
+        if driver.is_connection_lost() || self.target_window_id == 0 {
+            return false;
+        }
+        let args = json!({ "pid": pid });
+        let reply = driver
+            .call_envelope("list_windows", args.clone(), self.deadline)
+            .await;
+        CuaAppEngine::record_driver_call_outcome(inner, &reply.envelope);
+        if driver_error(&reply.envelope, Some("list_windows"), Some(&args)).is_some() {
+            return false;
+        }
+        let still_listed = crate::cua::desktop::driver_replies::driver_value(&reply.envelope)
+            .and_then(|value| value.get("windows"))
+            .and_then(Value::as_array)
+            .is_some_and(|windows| {
+                windows.iter().any(|window| {
+                    window.get("window_id").and_then(Value::as_u64) == Some(self.target_window_id)
+                        && window.get("pid").and_then(Value::as_u64) == Some(u64::from(pid))
+                })
+            });
+        if still_listed {
+            self.generation
+                .store(inner.generation, std::sync::atomic::Ordering::Release);
+        }
+        still_listed
+    }
 }
 
 #[async_trait]
@@ -273,12 +313,6 @@ impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
                 "The person is currently controlling this app from live view.",
             )));
         }
-        let session = host_cursor_session_for_generation(self.initial_generation);
-        let forwarded = if tool == "list_windows" {
-            args
-        } else {
-            with_cursor_session_for(args, &session)
-        };
         let Ok(mut inner) = tokio::time::timeout_at(self.deadline, self.engine.inner.lock()).await
         else {
             return Err(Box::new(fail(
@@ -296,12 +330,44 @@ impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
                 "The person is currently controlling this app from live view.",
             )));
         }
-        if inner.generation != self.initial_generation || inner.timeout_suspect {
+        if inner.timeout_suspect {
             return Err(Box::new(fail(
                 "unavailable",
                 "The computer use driver connection recycled during waitFor; observe again.",
             )));
         }
+        if inner.generation != self.generation.load(std::sync::atomic::Ordering::Acquire)
+            && !self.rebind_locked(&mut inner).await
+        {
+            return Err(Box::new(fail(
+                "unavailable",
+                "The computer use driver restarted during waitFor and no longer lists this window; observe again.",
+            )));
+        }
+        // The rebind awaited the driver: the person may have stopped, locked or paused meanwhile.
+        if self.engine.is_emergency_stopped() {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
+        if self.engine.is_session_locked() {
+            return Err(Box::new(fail("screen_locked", "The screen is locked.")));
+        }
+        if self.engine.pause().is_paused() {
+            return Err(Box::new(fail(
+                "screen_paused",
+                "Paused, you used the screen.",
+            )));
+        }
+        let session = host_cursor_session_for_generation(
+            self.generation.load(std::sync::atomic::Ordering::Acquire),
+        );
+        let forwarded = if tool == "list_windows" {
+            args
+        } else {
+            with_cursor_session_for(args, &session)
+        };
         let Some(driver) = inner.driver.as_ref() else {
             return Err(Box::new(fail(
                 "unavailable",

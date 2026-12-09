@@ -223,6 +223,16 @@ export function DeviceToolsPanel(props: {
               />
             </Row>
           )}
+          <Row label={t("deviceUi.tools.shake.title")}>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => void act({ type: "shake" })}
+            >
+              {t("deviceUi.tools.shake.action")}
+            </Button>
+          </Row>
           <SwitchRow
             label={t("deviceUi.tools.accessibility.reduceMotion")}
             checked={settings?.reduceMotion}
