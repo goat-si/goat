@@ -2,9 +2,9 @@
 
 - **Date:** 2026-12-09
 - **Branch:** `goat2_bot-act-first-global-rules-feedback`
-- **Base SHA:** `e7c0fe49406` (`origin/goat2`)
+- **Base SHA:** `e7c0fe49406` (merged latest `origin/goat2` `e02c13d8e75` at `8bac7fe3c01`)
 - **Work Class:** C3 (host prompt/delegation behavior, HTTP diagnostics/redaction route, shared client, multi-locale web UI)
-- **Status:** Phase C (Deliverables 1–4 built and verified locally via Rust/Web/Playwright/Aside; preparing C-Gate review)
+- **Status:** Phase D (C-Gate **APPROVE** on `8bac7fe3c01`; P2 polish applied; opening PR against `goat2`)
 
 ## Context & Observed Failures
 
@@ -85,4 +85,7 @@ A real non-developer user session on GOAT 2 Nightly `.2` surfaced four concrete 
   4. P1-4: Global Instructions writes exact `MEMORY.md` with `expectedRevision` + `allowShrink: true`, shows 2,500-char L1 budget + isolated-thread disclaimer, and keeps 4-group/13-page Settings IA intact.
   - All 4 P1s and P2s incorporated into the revised table above.
 - **A-Gate R2** (`thr_0e667ab3eee9ac31d97790c94a8980aa`, `codex / xai/grok-4.7 xhigh`): P1-1, P1-3, P1-4 **CLOSED**; caught 1 remaining P1 in P1-2 (`thread.start`/`thread.send` queue `InputSource::System + Actor::Agent + sender_thread_id`, so blanket non-`System` deny would reject real parent delegations; fixed to allow `InputSource::System` ONLY inside the full `Worker + Actor::Agent + direct parent + non-Slack + !remote-other + live thread_capabilities(history && !external_boundary)` conjunction, and clarified the brief wording accordingly) plus 3 precision notes (`baseRevision` in `memory_write_file`, static bundled allowlist for `GET /help/docs`, private-literal min length 4 and no `/` or `\` needle). Incorporated into spec before Phase B build.
-- **C-Gate**: pending (`codex / xai/grok-4.7 xhigh`).
+- **C-Gate** (`thr_885217fcfc1e4d17bc4ffc2e62a1c01b`, `codex / xai/grok-4.7 xhigh`, against `origin/goat2` `e02c13d8e75`..`8bac7fe3c01`): **APPROVE** (zero P0/P1 findings). Applied 3 optional P2 polish fixes in follow-up commit:
+  - Replaced bare `"포트"` in `WORK_STEMS_KO` with `"포트번호"`/`"포트 번호"`/`"포트가"`/`"포트를"` so `리포트`/`포트폴리오` stay FastTier.
+  - Added `reply_may_be_unexecuted_immediate_intent` fast precheck before `store.read_after(thread, 0)` in `guards::check_promise` so normal turns do zero log scans under the thread fence.
+  - Extended `scrub_http_url_queries` to strip `userinfo@` credentials from `http(s)://user:pass@host/...` URLs as well as `?…`/`#…`.

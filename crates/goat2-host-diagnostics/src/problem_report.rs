@@ -390,7 +390,7 @@ fn is_url_terminating(b: u8) -> bool {
         )
 }
 
-/// Linear-time scrubber stripping `?…` and `#…` from `http://` and `https://` URLs.
+/// Linear-time scrubber stripping `userinfo@` and `?…` / `#…` from `http://` and `https://` URLs.
 fn scrub_http_url_queries(input: &str) -> (String, usize) {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -414,25 +414,49 @@ fn scrub_http_url_queries(input: &str) -> (String, usize) {
             None
         };
         if let Some(slen) = scheme_len {
-            let mut end = i + slen;
+            let auth_start = i + slen;
+            let mut end = auth_start;
+            let mut auth_end = None;
+            let mut at_pos = None;
             let mut query_pos = None;
             while end < bytes.len() && !is_url_terminating(bytes[end]) {
-                if query_pos.is_none() && (bytes[end] == b'?' || bytes[end] == b'#') {
+                let b = bytes[end];
+                if auth_end.is_none() {
+                    if b == b'/' || b == b'?' || b == b'#' {
+                        auth_end = Some(end);
+                    } else if b == b'@' {
+                        at_pos = Some(end);
+                    }
+                }
+                if query_pos.is_none() && (b == b'?' || b == b'#') {
                     query_pos = Some(end);
                 }
                 end += 1;
             }
+            let body_start = if let Some(apos) = at_pos {
+                let userinfo = &input[auth_start..apos];
+                if userinfo != "[REDACTED]" {
+                    out.push_str(&input[i..auth_start]);
+                    out.push_str("[REDACTED]@");
+                    hits += 1;
+                    apos + 1
+                } else {
+                    i
+                }
+            } else {
+                i
+            };
             if let Some(qpos) = query_pos {
                 let tail = &input[qpos..end];
                 if tail != REDACTED_URL_PARAMS {
-                    out.push_str(&input[i..qpos]);
+                    out.push_str(&input[body_start..qpos]);
                     out.push_str(REDACTED_URL_PARAMS);
                     hits += 1;
                     i = end;
                     continue;
                 }
             }
-            out.push_str(&input[i..end]);
+            out.push_str(&input[body_start..end]);
             i = end;
             continue;
         }

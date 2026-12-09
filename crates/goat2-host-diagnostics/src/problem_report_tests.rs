@@ -76,7 +76,7 @@ fn scrubs_secrets_paths_emails_urls_private_literals_and_json_keys() {
         transcript_turns: vec![RawTranscriptTurn {
             role: "user".into(),
             seq: 1,
-            text: "My home is /Users/dave and C:\\Users\\dave and my host is daves-macbook.local and email is bob@company.org".into(),
+            text: "My home is /Users/dave and C:\\Users\\dave and my host is daves-macbook.local and email is bob@company.org and url is https://alice:hunter2@internal.example/path?token=xyz".into(),
         }],
         private_literals: PrivateLiterals {
             paths: vec!["/Users/dave".into(), "/".into(), "\\".into()],
@@ -96,6 +96,8 @@ fn scrubs_secrets_paths_emails_urls_private_literals_and_json_keys() {
         "C:\\Users\\dave",
         "daves-macbook.local",
         "token=abc123",
+        "alice:hunter2",
+        "token=xyz",
         "sk-proj-1234567890",
         "super-secret-value-999",
         "eyJhbGciOiJIUzI1NiI",

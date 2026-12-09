@@ -327,7 +327,10 @@ const WORK_STEMS_KO: &[&str] = &[
     "채워",
     "적용",
     "호스트",
-    "포트",
+    "포트번호",
+    "포트 번호",
+    "포트가",
+    "포트를",
     "원문",
     "긁어",
 ];
@@ -403,6 +406,8 @@ mod tests {
             "what is the description of that?",
             "내 블로그 어때?",
             "로그인 화면이 뭐야?",
+            "이 리포트 괜찮아?",
+            "내 포트폴리오 어때?",
         ] {
             assert_eq!(
                 classify_fast_tier(&fast_input(msg)),

@@ -117,6 +117,27 @@ pub fn check_unbacked_async_promise(reply_text: &str, open: OpenObligations) -> 
     PromiseCheck::Clean
 }
 
+/// Fast precheck before scanning the thread log under the fence: returns `true` only when the
+/// reply text itself could plausibly trigger [check_unexecuted_immediate_intent].
+pub fn reply_may_be_unexecuted_immediate_intent(
+    reply_text: &str,
+    open: OpenObligations,
+    is_fast_tier: bool,
+) -> bool {
+    if is_fast_tier || open.any() {
+        return false;
+    }
+    let trimmed = reply_text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_IMMEDIATE_INTENT_REPLY_CHARS {
+        return false;
+    }
+    let masked = mask_shielded(reply_text);
+    if masked.contains('?') || masked.contains('？') || OFFER.is_match(&masked) {
+        return false;
+    }
+    IMMEDIATE_INTENT.is_match(&masked)
+}
+
 /// Separate immediate-intent check (never armed on fast-tier turns or non-work chat).
 /// Fires ONLY when:
 /// - the turn is NOT fast-tier,

@@ -250,7 +250,7 @@ pub(crate) fn mark_fast_tier(host: &Host, run: &RunId) {
 pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
     use super::async_promise::{
         OpenObligations, PromiseCheck, check_unbacked_async_promise,
-        check_unexecuted_immediate_intent,
+        check_unexecuted_immediate_intent, reply_may_be_unexecuted_immediate_intent,
     };
     let fence = host.fence_lock(thread);
     let _held = fence.lock_owned().await;
@@ -313,22 +313,30 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
     if open.any() {
         return;
     }
+    let async_check = check_unbacked_async_promise(answer, open);
+    let needs_immediate_check = matches!(async_check, PromiseCheck::Clean)
+        && reply_may_be_unexecuted_immediate_intent(answer, open, is_fast_tier);
+    if matches!(async_check, PromiseCheck::Clean) && !needs_immediate_check {
+        return;
+    }
     let Ok(lines) = host.store().read_after(thread, 0) else {
         return;
     };
     let mut in_run = false;
     let mut did_real_work = false;
-    for line in &lines {
-        match &line.event {
-            LogEvent::RunStarted(started) if &started.run_id == run => in_run = true,
-            LogEvent::RunFinished(finished) if &finished.run_id == run => in_run = false,
-            LogEvent::ChildStarted(_) if in_run => did_real_work = true,
-            LogEvent::ItemCompleted(done)
-                if &done.run_id == run && work_step(&done.item.body).is_some() =>
-            {
-                did_real_work = true;
+    if needs_immediate_check {
+        for line in &lines {
+            match &line.event {
+                LogEvent::RunStarted(started) if &started.run_id == run => in_run = true,
+                LogEvent::RunFinished(finished) if &finished.run_id == run => in_run = false,
+                LogEvent::ChildStarted(_) if in_run => did_real_work = true,
+                LogEvent::ItemCompleted(done)
+                    if &done.run_id == run && work_step(&done.item.body).is_some() =>
+                {
+                    did_real_work = true;
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     let inputs = lines.iter().find_map(|line| match &line.event {
@@ -357,7 +365,7 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
         .rev()
         .find(|input| input.from.is_human())
         .map_or("", |input| input.text.as_str());
-    let check = match check_unbacked_async_promise(answer, open) {
+    let check = match async_check {
         PromiseCheck::Clean => {
             check_unexecuted_immediate_intent(user_text, answer, open, did_real_work, is_fast_tier)
         }
