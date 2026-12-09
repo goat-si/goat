@@ -102,7 +102,7 @@ mod tests {
                 ),
                 entry("claudeAgent", "claudeAgent", Some("claude"), true),
                 entry("pi", "pi", Some("/opt/pi"), false),
-                entry("grok", "grok", Some("/opt/grok"), true),
+                entry("someAcp", "someAcp", Some("/opt/some-acp"), true),
             ],
         );
         assert_eq!(record.login_path, "/login/bin:/usr/bin");
