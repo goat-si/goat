@@ -517,6 +517,45 @@ describe("Settings › Machines", () => {
     act(() => {
       peerBtn?.click();
     });
+    expect(container.querySelector("[data-machine-route-badge]")).toBeNull();
+  });
+
+  // TS-2: the detail header names the path the host reported (Tailnet direct, LAN direct, Relay); a route the host only
+  // assumed (path direct, no directRoute) and this machine get no badge.
+  it.each([
+    ["remote-tailnet", { path: "direct", directRoute: "tailscale" }, "tailnet", "Tailnet direct"],
+    ["remote-lan", { path: "direct", directRoute: "lan" }, "lan", "LAN direct"],
+    ["remote-relay", { path: "relay" }, "relay", "Relay"],
+    ["remote-guess", { path: "direct" }, null, null],
+  ] as const)("shows the route badge for %s", (id, status, kind, label) => {
+    const { container } = mountMachines(
+      { machines: [makeMachine("local-0", "Studio Box"), makeMachine(id, "Peer", status)] },
+      { initialMachineId: id },
+    );
+    const badge = container.querySelector("[data-machine-route-badge]");
+    expect(badge?.getAttribute("data-machine-route-badge") ?? null).toBe(kind);
+    expect(badge?.textContent ?? null).toBe(label);
+  });
+
+  it("shows no route badge for this machine", () => {
+    const { container } = mountMachines({ machines: [makeMachine("local-0", "Studio Box", { path: "direct", directRoute: "lan" })] });
+    expect(container.querySelector("[data-machine-route-badge]")).toBeNull();
+  });
+
+  it("names no route in Details for a connected peer whose route the host did not name (an older Pen), never Direct", () => {
+    const { container } = mountMachines({
+      machines: [
+        makeMachine("local-0", "Studio Box"),
+        makeMachine("remote-old-pen", "Old Pen Peer", { lastSeenAt: "2026-12-05T00:00:00Z" }),
+      ],
+      home: { nodeId: "local-0", name: "Studio Box", voterCount: 1, voterNodeIds: ["local-0"] },
+    });
+    const peerBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent?.includes("Old Pen Peer"),
+    );
+    act(() => {
+      peerBtn?.click();
+    });
     act(() => {
       container.querySelector<HTMLButtonElement>("[data-machine-details] button")?.click();
     });

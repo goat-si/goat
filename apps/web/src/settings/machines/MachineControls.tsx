@@ -1,6 +1,6 @@
 // Machine setting controls and live diagnostics disclosure for Settings › Machines.
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { FleetMachine } from "@goat2/contracts-rs";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import type { DirectMode, FleetMachine } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useLanConnections } from "./lanConnectionsStore.ts";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
@@ -240,8 +240,168 @@ function LanConnectionsSwitchRow({ client, lan }: { readonly client: LanClient; 
   );
 }
 
-/** Settings › Machines › On this computer: the switches this host serves (today only connections on this network), absent
- * on a host that serves none. */
+const DIRECT_MODES: readonly DirectMode[] = ["off", "tailnet", "lan"];
+
+const DIRECT_MODE_LABEL = {
+  off: "settings.machines.direct.off",
+  tailnet: "settings.machines.direct.tailnet",
+  lan: "settings.machines.direct.lan",
+} as const satisfies Record<DirectMode, string>;
+
+const DIRECT_MODE_HINT = {
+  off: "settings.machines.direct.offHint",
+  tailnet: "settings.machines.direct.tailnetHint",
+  lan: "settings.machines.direct.lanHint",
+} as const satisfies Record<DirectMode, string>;
+
+/** Pen's listener address from lanConnections.direct ("off", "failed" or an address); null when it listens nowhere. */
+function listenerAddress(direct: string | undefined): string | null {
+  if (direct === undefined) return null;
+  const value = direct.trim();
+  return value === "" || value === "off" || value === "failed" ? null : value;
+}
+
+/** Settings › Machines › On this computer: direct connections in three modes (TS-1 HostSettings.directMode, Pen op
+ * direct.set mode; docs/design/pen-lan-off.md "Tailscale and Pen 2 coexistence"). Off is relay only; Tailnet direct
+ * listens on this machine's Tailscale addresses only (no LAN discovery, no Local Network prompt); LAN + Tailnet listens
+ * on every interface. Shown on a host that reports host_status.lanConnections.mode; Windows is fixed to Off. */
+function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; readonly lan: LanState; readonly mode: DirectMode }) {
+  const webT = useWebT();
+  const [pending, setPending] = useState<DirectMode | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const optionRefs = useRef<Partial<Record<DirectMode, HTMLButtonElement | null>>>({});
+  // Only the latest save's answer counts: an older one answering late must not clear a newer choice.
+  const saveSeq = useRef(0);
+  const current: DirectMode = lan.relayOnly === true ? "off" : mode;
+  // The choice shows at once and stays until the host reports it (no flicker back while the status frame is on its way).
+  if (pending !== null && pending === current) setPending(null);
+  const shown = pending ?? current;
+  const locked = lan.relayOnly === true;
+
+  const choose = async (next: DirectMode) => {
+    if (locked || next === shown) return;
+    setPending(next);
+    setSaveError(null);
+    const seq = ++saveSeq.current;
+    const result = await client.updateSettings({ directMode: next });
+    if (seq !== saveSeq.current) return;
+    if (!result.ok) {
+      setPending(null);
+      setSaveError(webT("settings.machines.lan.saveFailed", { message: result.error?.message ?? "" }));
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, from: DirectMode) => {
+    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    if (step === 0 || locked) return;
+    event.preventDefault();
+    const index = DIRECT_MODES.indexOf(from);
+    const next = DIRECT_MODES[(index + step + DIRECT_MODES.length) % DIRECT_MODES.length];
+    if (next === undefined) return;
+    optionRefs.current[next]?.focus();
+    void choose(next);
+  };
+
+  const notes: string[] = [];
+  if (locked) {
+    notes.push(webT("settings.machines.lan.relayOnly"));
+  } else {
+    if (current !== "off" && lan.reason === "relayless") notes.push(webT("settings.machines.lan.relayless"));
+    if (current !== "lan" && lan.leased) notes.push(webT("settings.machines.lan.leased"));
+    const address = listenerAddress(lan.direct);
+    if (lan.direct === "failed") notes.push(webT("settings.machines.direct.failed", { message: lan.directError ?? "" }));
+    else if (address !== null && (current !== "off" || lan.leased)) notes.push(webT("settings.machines.direct.listening", { address }));
+  }
+  if (saveError !== null) notes.push(saveError);
+  const title = webT("settings.machines.direct.title");
+
+  return (
+    <Row
+      title={title}
+      line={webT("settings.machines.direct.line")}
+      last
+      control={null}
+      extra={
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div
+            role="radiogroup"
+            aria-label={title}
+            data-machine-control="direct-mode"
+            data-direct-mode={shown}
+            style={{
+              backgroundColor: "var(--goat2-surface-muted)",
+              borderRadius: 8,
+              boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
+              boxSizing: "border-box",
+              display: "flex",
+              gap: 2,
+              padding: 2,
+            }}
+          >
+            {DIRECT_MODES.map((option) => {
+              const selected = option === shown;
+              return (
+                <button
+                  key={option}
+                  ref={(node) => {
+                    optionRefs.current[option] = node;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  tabIndex={selected ? 0 : -1}
+                  // aria-disabled keeps the checked option in the tab order on Windows; choose() ignores clicks there.
+                  aria-disabled={locked || undefined}
+                  data-direct-mode-option={option}
+                  onClick={() => void choose(option)}
+                  onKeyDown={(event) => onKeyDown(event, option)}
+                  style={{
+                    all: "unset",
+                    ...mText(12, 16, selected ? INK : MUTED, selected ? 600 : 500),
+                    backgroundColor: selected ? "var(--goat2-surface)" : undefined,
+                    borderRadius: 6,
+                    boxShadow: selected ? "var(--goat2-border) 0px 0px 0px 1px inset" : undefined,
+                    cursor: locked ? "default" : "pointer",
+                    flex: "1 1 0%",
+                    minWidth: 0,
+                    opacity: locked && !selected ? 0.6 : 1,
+                    overflow: "hidden",
+                    paddingBlock: 6,
+                    paddingInline: 8,
+                    textAlign: "center",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {webT(DIRECT_MODE_LABEL[option])}
+                </button>
+              );
+            })}
+          </div>
+          {/* While an Add a machine lease holds the listener on LAN, Off and Tailnet's "nothing listens" is not true
+              now; the leased note says why. */}
+          {lan.leased && shown !== "lan" ? null : (
+            <div data-direct-mode-hint={shown} style={mText(12, 16, MUTED)}>
+              {webT(DIRECT_MODE_HINT[shown])}
+            </div>
+          )}
+          {notes.length === 0 ? null : (
+            <div data-lan-connections-notes="" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {notes.map((note) => (
+                <div key={note} role="status" style={mText(12, 16, FAINT)}>
+                  {note}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      }
+    />
+  );
+}
+
+/** Settings › Machines › On this computer: the switches this host serves (today only direct connections), absent on a
+ * host that serves none. A host that reports the person's direct mode gets the three modes; one that does not (before
+ * TS-1, or before its first start after the update decided the setting) keeps the on/off switch. */
 export function OnThisMachineSection() {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -262,7 +422,11 @@ export function OnThisMachineSection() {
           overflow: "clip",
         }}
       >
-        <LanConnectionsSwitchRow client={client} lan={lan} />
+        {lan.mode !== undefined ? (
+          <DirectModeRow client={client} lan={lan} mode={lan.mode} />
+        ) : (
+          <LanConnectionsSwitchRow client={client} lan={lan} />
+        )}
       </div>
     </section>
   );

@@ -110,7 +110,10 @@ export function OnboardingJoinPeer({
   const lanPeers = peers.filter((peer) => peer.source === "lan");
   const accountPeers = peers.filter((peer) => peer.source === "account");
   const tailnetPeers = peers.filter((peer) => peer.source === "tailnet");
-  const isEmpty = !scanning && peers.length === 0 && unreachable.length === 0;
+  // Every row is a button (TS-2): a computer whose GOAT does not answer yet shows only when a person can act on it (Add
+  // a machine over SSH, or scan again); with neither it would be a row that does nothing.
+  const actionableUnreachable = onSshPeer || onRescan ? unreachable : [];
+  const isEmpty = !scanning && peers.length === 0 && actionableUnreachable.length === 0;
   const showManualForm = Boolean(onSubmitInviteCode) && (manualOpen || isEmpty);
   const isConnecting = connectingPeerId !== null;
   const trimmedCode = inviteCode.trim();
@@ -347,13 +350,13 @@ export function OnboardingJoinPeer({
           {renderPeerGroup("tailnet", webT("onboarding.j2.tailnetSection"), tailnetPeers)}
           {renderPeerGroup("lan", webT("onboarding.j2.lanSection"), lanPeers)}
           {renderPeerGroup("account", webT("onboarding.j2.accountSection"), accountPeers)}
-          {unreachable.length > 0 ? (
+          {actionableUnreachable.length > 0 ? (
             <div data-peer-group="unreachable" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <h2 style={{ margin: 0, fontSize: 12, lineHeight: "16px", fontWeight: 600, color: "var(--goat2-muted)" }}>
                 {webT("onboarding.j2.unreachableSection")}
               </h2>
               <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
-                {unreachable.map((peer) => {
+                {actionableUnreachable.map((peer) => {
                   const hint = onSshPeer
                     ? webT("onboarding.j2.sshHint")
                     : peer.windows
@@ -394,7 +397,7 @@ export function OnboardingJoinPeer({
                           {details}
                           <span style={peerRowPillStyle}>{webT("onboarding.j2.sshAction")}</span>
                         </button>
-                      ) : onRescan ? (
+                      ) : (
                         <button
                           type="button"
                           data-peer-row=""
@@ -406,8 +409,6 @@ export function OnboardingJoinPeer({
                           {details}
                           <span style={peerRowPillStyle}>{webT("onboarding.j2.rescan")}</span>
                         </button>
-                      ) : (
-                        <div style={{ ...peerRowButtonStyle, cursor: "default" }}>{details}</div>
                       )}
                     </li>
                   );

@@ -297,7 +297,13 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (frame.lanConnections !== undefined) {
-          this.settings = { ...this.settings, lanConnections: frame.lanConnections };
+          // An older UI's switch: the mode it stored goes (HostSettings.direct_mode doc, TS-1).
+          const { directMode: _cleared, ...rest } = this.settings;
+          this.settings = { ...rest, lanConnections: frame.lanConnections };
+          if (this.lanScene !== null) queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
+        }
+        if (frame.directMode !== undefined) {
+          this.settings = { ...this.settings, directMode: frame.directMode, lanConnections: frame.directMode === "lan" };
           if (this.lanScene !== null) queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
         }
         if (instructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: instructions };
