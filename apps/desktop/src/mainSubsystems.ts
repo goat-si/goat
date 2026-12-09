@@ -45,3 +45,8 @@ export {
 export { installDesktopPasskeyIpc } from "./passkeys/DesktopPasskeyIpc.ts";
 export { MacPasskeyExecutor } from "./passkeys/MacPasskeyExecutor.ts";
 export { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";
+export {
+  buildEarlyDesktopSubsystems,
+  buildLateDesktopSubsystems,
+  type DesktopSubsystemInstallDeps,
+} from "./mainSubsystemInstall.ts";
