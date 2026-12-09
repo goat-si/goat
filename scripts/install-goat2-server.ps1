@@ -14,6 +14,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# A strict caller's Set-StrictMode would turn the checks for a missing property (feed tag, host status running) into
+# PropertyNotFoundStrict; this scope only (docs/design/windows-landmine-audit.md strictmode-missing-property).
+Set-StrictMode -Off
 function Fail([string]$message) { throw "goat2 install: $message" }
 # Windows PowerShell 5.1 passes a native argument holding a space as "value", so goat2-host.exe reads 'C:\a b\' as
 # C:\a b" (docs/design/windows-landmine-audit.md backslash-quote-ends-span): -DataDir goes without trailing separators
