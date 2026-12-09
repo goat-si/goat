@@ -1,0 +1,269 @@
+//! Running and stopping project script processes: the tracked-child stop and the `runOnSettle` /
+//! `runAsCheck` shell runner.
+
+use super::*;
+
+/// Safely stops and reaps an owned tracked child process without any PID-reuse risk.
+///
+/// Because the host owns the unreaped `Child`, the OS cannot reuse its PID before `try_wait`
+/// or `wait` reaps it. If the child has already exited, it is reaped without sending any signal
+/// and this returns `false`.
+pub(super) async fn stop_tracked_child(
+    child_slot: &Arc<Mutex<Option<tokio::process::Child>>>,
+    pgid: u32,
+    reaped: &Arc<AtomicBool>,
+) -> bool {
+    let mut child = {
+        let mut guard = child_slot.lock().unwrap_or_else(|p| p.into_inner());
+        if reaped.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Some(mut child) = guard.take() else {
+            reaped.store(true, Ordering::SeqCst);
+            return false;
+        };
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                // Already exited: reaped by try_wait; never send any signal.
+                reaped.store(true, Ordering::SeqCst);
+                return false;
+            }
+            Ok(None) => child,
+            Err(_) => {
+                reaped.store(true, Ordering::SeqCst);
+                return false;
+            }
+        }
+    };
+
+    #[cfg(unix)]
+    {
+        if pgid > 0 && pgid != std::process::id() {
+            let neg_pgid = -(pgid as libc::pid_t);
+            // SAFETY: `child` is still unreaped, so its process group ID cannot have been reused.
+            let _ = unsafe { libc::kill(neg_pgid, libc::SIGTERM) };
+        }
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    reaped.store(true, Ordering::SeqCst);
+                    return true;
+                }
+                Ok(None) => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(_) => {
+                    reaped.store(true, Ordering::SeqCst);
+                    return true;
+                }
+            }
+        }
+        if pgid > 0 && pgid != std::process::id() {
+            let neg_pgid = -(pgid as libc::pid_t);
+            // SAFETY: `child` is still unreaped; escalate to SIGKILL on its process group.
+            let _ = unsafe { libc::kill(neg_pgid, libc::SIGKILL) };
+        }
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        reaped.store(true, Ordering::SeqCst);
+        true
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        reaped.store(true, Ordering::SeqCst);
+        true
+    }
+}
+
+pub type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+// Only the Unix runner produces outcomes; elsewhere run_shell_script always returns an error.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub enum ScriptOutcome {
+    Completed {
+        exit_code: Option<i32>,
+        duration: Duration,
+    },
+    TimedOut {
+        duration: Duration,
+    },
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink and both timeouts are separate inputs
+pub async fn run_shell_script(
+    shell: &Path,
+    command: &str,
+    project_root: &Path,
+    worktree: Option<&Path>,
+    cwd: &Path,
+    data_dir: &Path,
+    on_line: Option<LineSink>,
+    timeout: Option<Duration>,
+    timeout_after_output: bool,
+) -> std::io::Result<ScriptOutcome> {
+    use tokio::io::AsyncReadExt;
+
+    let started = Instant::now();
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let mut cmd = tokio::process::Command::new(shell);
+    cmd.no_console_window();
+    cmd.arg("-l").arg("-c").arg(command).current_dir(cwd);
+    let home = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let scratch_target = worktree.unwrap_or(cwd);
+    let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
+        home.as_deref(),
+        &data_dir.join("worktrees"),
+        scratch_target,
+    )
+    .ok();
+    if let Some(scratch) = &scratch_dir {
+        let _ = fs::create_dir_all(scratch);
+    }
+    let env_opts = crate::worktree::setup_script::SetupScriptEnvOptions {
+        scratch_dir: scratch_dir.as_deref(),
+        home: home.as_deref(),
+    };
+    for (k, v) in crate::worktree::setup_script::setup_script_env_with_options(
+        project_root,
+        worktree,
+        &env_opts,
+    ) {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::null()).kill_on_drop(true);
+    // The merged output pipe is made, and the child spawned, under the host's spawn lock
+    // (goat2_engine_api::spawn_guard) in two separate calls.
+    let (merged, writer) = goat2_engine_api::spawn_guard::create_locked(std::io::pipe)?;
+    cmd.stdout(Stdio::from(writer.try_clone()?))
+        .stderr(Stdio::from(writer));
+    cmd.process_group(0);
+    goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
+    drop(cmd);
+
+    let mut group_guard = crate::worktree::git::GroupGuard::new(child.id());
+    let forward = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let state = Arc::new(Mutex::new(crate::worktree::redact::LineState::default()));
+    // Oneshot signal cannot lose a wakeup between read_task emitting the first line and wait_res polling.
+    let (first_output_tx, first_output_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut reader =
+        tokio::net::unix::pipe::Receiver::from_owned_fd(std::os::fd::OwnedFd::from(merged))?;
+    let forward_reader = forward.clone();
+    let state_reader = state.clone();
+    let read_task = tokio::spawn(async move {
+        let mut first_output_tx = Some(first_output_tx);
+        let mut lines = crate::worktree::git::LineSplitter::new(PARTIAL_LINE_MAX);
+        let mut buf = vec![0u8; 8192];
+        let mut sink = |raw: &str, cut: bool| {
+            if let Some(tx) = first_output_tx.take() {
+                let _ = tx.send(());
+            }
+            let Some(cb) = &on_line else {
+                return;
+            };
+            let mut st = state_reader.lock().unwrap_or_else(|p| p.into_inner());
+            let line = crate::worktree::redact::redact_log_line(raw, &mut st);
+            if cut {
+                st.hide_rest();
+            }
+            if !line.trim().is_empty() && forward_reader.load(std::sync::atomic::Ordering::SeqCst) {
+                cb(&line);
+            }
+        };
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+                Ok(n) => {
+                    lines.push(&buf[..n], &mut sink);
+                    if lines.partial_names_credential() {
+                        state_reader
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .hide_rest();
+                    }
+                }
+            }
+        }
+        lines.emit(&mut sink);
+        if let Some(tx) = first_output_tx.take() {
+            let _ = tx.send(());
+        }
+    });
+
+    let wait_res = match timeout {
+        Some(limit) if timeout_after_output => {
+            // Wait (bounded to 10s) for the child to prove it started via its first output line,
+            // then arm the short deadline (AGENTS.md fake-child deadline rule).
+            let ready = async {
+                let _ = tokio::time::timeout(Duration::from_secs(10), first_output_rx).await;
+            };
+            tokio::select! {
+                res = child.wait() => Ok(res?),
+                () = ready => {
+                    match tokio::time::timeout(limit, child.wait()).await {
+                        Ok(res) => Ok(res?),
+                        Err(_) => Err(limit),
+                    }
+                }
+            }
+        }
+        Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
+            Ok(res) => Ok(res?),
+            Err(_) => Err(limit),
+        },
+        None => Ok(child.wait().await?),
+    };
+
+    match wait_res {
+        Ok(status) => {
+            group_guard.disarm();
+            let _ = tokio::time::timeout(EXIT_DRAIN, read_task).await;
+            {
+                let _st = state.lock().unwrap_or_else(|p| p.into_inner());
+                forward.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(ScriptOutcome::Completed {
+                exit_code: status.code(),
+                duration: started.elapsed(),
+            })
+        }
+        Err(limit) => {
+            // Drop group_guard to kill the entire process group, then reap the shell child.
+            drop(group_guard);
+            let _ = child.wait().await;
+            let _ = tokio::time::timeout(EXIT_DRAIN, read_task).await;
+            {
+                let _st = state.lock().unwrap_or_else(|p| p.into_inner());
+                forward.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(ScriptOutcome::TimedOut { duration: limit })
+        }
+    }
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink and both timeouts are separate inputs
+pub async fn run_shell_script(
+    _shell: &Path,
+    _command: &str,
+    _project_root: &Path,
+    _worktree: Option<&Path>,
+    _cwd: &Path,
+    _data_dir: &Path,
+    _on_line: Option<LineSink>,
+    _timeout: Option<Duration>,
+    _timeout_after_output: bool,
+) -> std::io::Result<ScriptOutcome> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Project lifecycle scripts run on macOS and Linux for now; this host cannot run them yet.",
+    ))
+}

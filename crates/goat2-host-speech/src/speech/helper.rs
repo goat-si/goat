@@ -33,9 +33,81 @@ pub struct HelperSpeechBackend {
     run_as_node: bool,
     request_timeout: Duration,
     sessions: Mutex<HashMap<String, Slot>>,
+    procs: Arc<HelperProcs>,
+}
+
+/// Every live engine process, reachable without the session's lock (a session stuck in a
+/// request holds it), so shutdown can end them all.
+#[derive(Default)]
+struct HelperProcs {
+    next: std::sync::atomic::AtomicU64,
+    live: Mutex<HashMap<u64, HelperProc>>,
+}
+
+struct HelperProc {
+    tree: goat2_engine_api::spawn_guard::ProcessTree,
+    pid: Option<u32>,
+}
+
+impl HelperProc {
+    /// Ends the engine and everything it started: the Windows job, or the Unix process group.
+    /// Called with the registry lock held, while the owning [Session] (which reaps the leader
+    /// only when it drops, after leaving the registry) keeps the group id ours.
+    fn kill(&self) {
+        self.tree.close();
+        #[cfg(unix)]
+        if let Some(pgid) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok())
+            && pgid > 1
+        {
+            // SAFETY: signals only the group led by our unreaped child (see above).
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+impl HelperProcs {
+    fn register(self: &Arc<Self>, proc: HelperProc) -> Registration {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.live
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id, proc);
+        Registration {
+            procs: self.clone(),
+            id,
+        }
+    }
+
+    fn kill_all(&self) -> usize {
+        let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        for proc in live.values() {
+            proc.kill();
+        }
+        live.len()
+    }
+}
+
+/// A session's entry in [HelperProcs]. It is the first field of [Session], so it drops before the
+/// child: the group is ended while its leader is still unreaped, then the child is killed and
+/// reaped (kill_on_drop).
+struct Registration {
+    procs: Arc<HelperProcs>,
+    id: u64,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut live = self.procs.live.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(proc) = live.remove(&self.id) {
+            proc.kill();
+        }
+    }
 }
 
 struct Session {
+    _registration: Registration,
     _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -62,6 +134,7 @@ impl HelperSpeechBackend {
             run_as_node,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             sessions: Mutex::new(HashMap::new()),
+            procs: Arc::default(),
         }
     }
 
@@ -150,9 +223,19 @@ impl HelperSpeechBackend {
             command.env("ELECTRON_RUN_AS_NODE", "1");
         }
         let mut command = tokio::process::Command::from(command);
-        command.kill_on_drop(true);
-        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+        // Its own process group (Unix) or job (Windows): ending the engine ends the native
+        // transcriber processes it starts too.
+        #[cfg(unix)]
+        command.process_group(0);
+        let (mut child, tree) =
+            goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut command, |command| {
+                goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            })
             .map_err(|_| failed("Could not start speech engine."))?;
+        let registration = self.procs.register(HelperProc {
+            tree,
+            pid: child.id(),
+        });
         let stdin = child
             .stdin
             .take()
@@ -162,6 +245,7 @@ impl HelperSpeechBackend {
             .take()
             .ok_or_else(|| failed("Speech engine output unavailable."))?;
         let mut session = Session {
+            _registration: registration,
             _child: child,
             stdin,
             stdout: BufReader::new(stdout),
@@ -239,6 +323,16 @@ impl Session {
 impl SpeechBackend for HelperSpeechBackend {
     fn requires_installed_model(&self) -> bool {
         true
+    }
+
+    fn kill_all_sessions(&self) {
+        let killed = self.procs.kill_all();
+        if killed > 0 {
+            tracing::warn!(
+                killed,
+                "ended speech engines that outlived the shutdown drain"
+            );
+        }
     }
 
     fn supports_direct_oneshot(&self) -> bool {

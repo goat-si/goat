@@ -21,7 +21,8 @@ const NOT_A_FRAME: Record<InboundFrameRejection, string> = {
 };
 const REFUSED: Record<PhoneHelloRefusal, string> = {
   not_phone_hello: "Expected phone_hello as the first frame",
-  unsupported_version: "Unsupported host protocol version",
+  server_too_old: "This host is too old. Update GOAT on the host.",
+  server_too_new: "This host requires a newer app. Update this app.",
 };
 
 /**

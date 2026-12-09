@@ -214,6 +214,7 @@ test("version: a host of another version is attached and marked, never ended, wh
     await until(() => marked.supervisor.state.phase === "ready");
     assert.equal(marked.supervisor.state.mode, "attached", owner);
     assert.equal(marked.supervisor.state.updateNeeded, true, owner);
+    assert.equal(marked.supervisor.state.announce?.serviceVersion, owner === "service" ? "0.0.0+old" : undefined, owner);
     assert.equal(marked.spawned(), 0, owner);
     await marked.supervisor.stop();
     assert.equal(alive(host.pid!), true, owner);
