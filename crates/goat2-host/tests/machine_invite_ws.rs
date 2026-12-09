@@ -47,7 +47,10 @@ fn spawn_fake_pen(dir: &Path, replies: Vec<&'static str>) {
 
 #[tokio::test]
 async fn machine_invite_create_is_never_replayed_and_refused_for_phones() {
-    let dir = tempfile::Builder::new().prefix("p10miw").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p10miw")
+        .tempdir_in("/tmp")
+        .unwrap();
     spawn_fake_pen(
         dir.path(),
         vec![
@@ -77,7 +80,10 @@ async fn machine_invite_create_is_never_replayed_and_refused_for_phones() {
 
 #[tokio::test]
 async fn machine_join_invite_runs_on_host_and_is_refused_for_phones() {
-    let dir = tempfile::Builder::new().prefix("p10mjw").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p10mjw")
+        .tempdir_in("/tmp")
+        .unwrap();
     spawn_fake_pen(
         dir.path(),
         vec![

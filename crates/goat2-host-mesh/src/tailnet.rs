@@ -367,39 +367,38 @@ pub async fn list_with_fleet(
         .map(|(_, ip)| read.peers.iter().find(|d| d.ips.contains(ip)))
         .collect();
     let matched_ids = match_fleet_members(&device_for, self_device_id, fleet_members);
-    let answers = futures_util::future::join_all(
-        found
-            .iter()
-            .zip(matched_ids.iter())
-            .map(|((_, ip), fleet_node_id)| {
-                let goat = goat.clone();
-                let addr = SocketAddr::new(*ip, port);
-                let skip = fleet_node_id.is_some();
-                async move {
-                    if skip {
-                        false
-                    } else {
-                        goat.goat_at(addr).await
-                    }
+    let answers = futures_util::future::join_all(found.iter().zip(matched_ids.iter()).map(
+        |((_, ip), fleet_node_id)| {
+            let goat = goat.clone();
+            let addr = SocketAddr::new(*ip, port);
+            let skip = fleet_node_id.is_some();
+            async move {
+                if skip {
+                    false
+                } else {
+                    goat.goat_at(addr).await
                 }
-            }),
-    )
+            }
+        },
+    ))
     .await;
     let mut peers: Vec<TailnetPeer> = found
         .into_iter()
         .zip(device_for)
         .zip(matched_ids)
         .zip(answers)
-        .map(|((((name, ip), device), fleet_node_id), goat)| TailnetPeer {
-            os: device
-                .filter(|d| !d.os.is_empty())
-                .map(|d| TailnetOs::from_tailscale(&d.os)),
-            dns_name: device.and_then(|d| d.dns_name.clone()),
-            fleet_node_id,
-            name,
-            address: ip.to_string(),
-            goat,
-        })
+        .map(
+            |((((name, ip), device), fleet_node_id), goat)| TailnetPeer {
+                os: device
+                    .filter(|d| !d.os.is_empty())
+                    .map(|d| TailnetOs::from_tailscale(&d.os)),
+                dns_name: device.and_then(|d| d.dns_name.clone()),
+                fleet_node_id,
+                name,
+                address: ip.to_string(),
+                goat,
+            },
+        )
         .collect();
     peers.sort_by(|a, b| {
         a.fleet_node_id

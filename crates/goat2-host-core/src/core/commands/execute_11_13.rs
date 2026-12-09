@@ -579,7 +579,11 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
                 Some(links) => {
                     let ssh_aliases = tokio::task::spawn_blocking(|| {
                         goat2_host_service::config::ssh_home_dir()
-                            .map(|h| goat2_host_service::ssh::config_hosts::ssh_config_alias_hostnames(&h))
+                            .map(|h| {
+                                goat2_host_service::ssh::config_hosts::ssh_config_alias_hostnames(
+                                    &h,
+                                )
+                            })
                             .unwrap_or_default()
                     })
                     .await

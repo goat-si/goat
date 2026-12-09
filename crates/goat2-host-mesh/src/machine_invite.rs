@@ -116,8 +116,8 @@ async fn pen_roundtrip(
         .map_err(|_| MachineInviteError::Unavailable("this machine's Pen did not answer".into()))?
         .map_err(|_| MachineInviteError::Unavailable("this machine's Pen is not running".into()))?;
     let (read, mut write) = tokio::io::split(stream);
-    let mut line = serde_json::to_vec(request)
-        .map_err(|e| MachineInviteError::Refused(e.to_string()))?;
+    let mut line =
+        serde_json::to_vec(request).map_err(|e| MachineInviteError::Refused(e.to_string()))?;
     line.push(b'\n');
     let answer = tokio::time::timeout(timeout, async {
         write
@@ -134,8 +134,9 @@ async fn pen_roundtrip(
     })
     .await
     .map_err(|_| MachineInviteError::Unavailable("this machine's Pen did not answer".into()))??;
-    serde_json::from_slice::<Value>(&answer)
-        .map_err(|_| MachineInviteError::Unavailable("this machine's Pen gave an answer GOAT cannot read".into()))
+    serde_json::from_slice::<Value>(&answer).map_err(|_| {
+        MachineInviteError::Unavailable("this machine's Pen gave an answer GOAT cannot read".into())
+    })
 }
 
 /// Ask this machine's Pen node for a single-use invite token and install commands (`op: "invite"`).
@@ -202,9 +203,7 @@ pub async fn join_invite(
 ) -> Result<MachineJoinResult, MachineInviteError> {
     const PREFIX: &str = "this machine's Pen refused to join with that invite";
     let trimmed = token.trim();
-    if trimmed.len() < 8
-        || trimmed.len() > 512
-        || !trimmed.bytes().all(|b| (33..=126).contains(&b))
+    if trimmed.len() < 8 || trimmed.len() > 512 || !trimmed.bytes().all(|b| (33..=126).contains(&b))
     {
         return Err(MachineInviteError::Refused(
             "Invalid invite code format.".into(),
@@ -218,10 +217,11 @@ pub async fn join_invite(
     if let Some(error) = value.get("error") {
         return Err(MachineInviteError::Refused(pen_refusal(PREFIX, error)));
     }
-    let machines = crate::identity::pen_ls(data_dir)
-        .await
-        .ok()
-        .and_then(|ls| ls.get("members").and_then(Value::as_array).map(|a| a.len() as u32));
+    let machines = crate::identity::pen_ls(data_dir).await.ok().and_then(|ls| {
+        ls.get("members")
+            .and_then(Value::as_array)
+            .map(|a| a.len() as u32)
+    });
     Ok(MachineJoinResult { machines })
 }
 

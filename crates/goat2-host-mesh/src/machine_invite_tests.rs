@@ -5,7 +5,10 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::*;
 
-async fn fake_pen(data_dir: &Path, replies: Vec<&'static str>) -> tokio::task::JoinHandle<Vec<String>> {
+async fn fake_pen(
+    data_dir: &Path,
+    replies: Vec<&'static str>,
+) -> tokio::task::JoinHandle<Vec<String>> {
     let node = goat2_host_peer::pen::pen_node(data_dir);
     std::fs::create_dir_all(&node.dir).unwrap();
     let record = match node.channel {
@@ -37,7 +40,10 @@ async fn finish(pen: tokio::task::JoinHandle<Vec<String>>) -> Vec<String> {
 
 #[tokio::test]
 async fn create_invite_returns_token_relay_expiry_and_os_commands() {
-    let dir = tempfile::Builder::new().prefix("p10mi").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p10mi")
+        .tempdir_in("/tmp")
+        .unwrap();
     let pen = fake_pen(
         dir.path(),
         vec![
@@ -63,7 +69,10 @@ async fn create_invite_returns_token_relay_expiry_and_os_commands() {
 
 #[tokio::test]
 async fn create_invite_refusal_redacts_embedded_pen_tokens() {
-    let dir = tempfile::Builder::new().prefix("p10mi").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p10mi")
+        .tempdir_in("/tmp")
+        .unwrap();
     let pen = fake_pen(
         dir.path(),
         vec!["{\"error\":\"bad token goat2pen1_SecretTokenValue1234 and goat2devpen1_DevSecret99\"}\n"],
@@ -78,7 +87,10 @@ async fn create_invite_refusal_redacts_embedded_pen_tokens() {
 
 #[tokio::test]
 async fn join_invite_sends_join_op_and_returns_member_count() {
-    let dir = tempfile::Builder::new().prefix("p10mi").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p10mi")
+        .tempdir_in("/tmp")
+        .unwrap();
     let pen = fake_pen(
         dir.path(),
         vec![
@@ -99,7 +111,10 @@ async fn join_invite_sends_join_op_and_returns_member_count() {
 
 #[tokio::test]
 async fn join_invite_surfaces_multi_member_refusal_without_echoing_token() {
-    let dir = tempfile::Builder::new().prefix("p10mi").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p10mi")
+        .tempdir_in("/tmp")
+        .unwrap();
     let pen = fake_pen(
         dir.path(),
         vec![

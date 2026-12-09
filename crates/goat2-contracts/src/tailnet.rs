@@ -119,10 +119,7 @@ fn optional_dns_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, 
         return Ok(None);
     };
     let s = raw.trim().trim_end_matches('.').to_ascii_lowercase();
-    if !s.is_empty()
-        && s.len() <= 253
-        && !s.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    if !s.is_empty() && s.len() <= 253 && !s.chars().any(|c| c.is_control() || c.is_whitespace()) {
         Ok(Some(s))
     } else {
         Err(serde::de::Error::custom("invalid tailnet dnsName"))

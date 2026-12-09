@@ -1125,14 +1125,18 @@ async fn locked_admission<'a>(
     // and never the QR; only this first call answers the QR. A refusal from making the invite replaces the
     // reservation (passing ones rerun).
     let invite_early = matches!(frame, Command::MachineInviteCreate { .. })
-        || (matches!(frame, Command::CreatePhoneInvite { .. }) && host.inner.mesh.phones().get().is_some());
+        || (matches!(frame, Command::CreatePhoneInvite { .. })
+            && host.inner.mesh.phones().get().is_some());
     if invite_early {
         host.inner.dedupe.lock().expect("dedupe").insert(
             key.clone(),
             DedupeEntry {
                 args: Some(args.clone()),
                 rebuilt: None,
-                reply: Err(command_error(Reason::InviteAlreadyCreated, "an invite was already made for this request")),
+                reply: Err(command_error(
+                    Reason::InviteAlreadyCreated,
+                    "an invite was already made for this request",
+                )),
                 rerun: false,
             },
         );
@@ -1143,26 +1147,49 @@ async fn locked_admission<'a>(
                     match phones.create_invite().await {
                         Ok(invite) => {
                             tracing::info!(invite = %invite.invite_id, "phone invite made for the local UI");
-                            return Ok(CommandValue { phone_invite: Some(invite), ..CommandValue::default() });
+                            return Ok(CommandValue {
+                                phone_invite: Some(invite),
+                                ..CommandValue::default()
+                            });
                         }
                         Err(e) => invite_refusal(e),
                     }
                 } else {
-                    Refused::passing(Reason::NotAvailable, "phones are not available on this host")
+                    Refused::passing(
+                        Reason::NotAvailable,
+                        "phones are not available on this host",
+                    )
                 }
             }
             Command::MachineInviteCreate { .. } => {
                 match crate::machine_invite::create_invite(&host.inner.opts.data_dir).await {
-                    Ok(invite) => return Ok(CommandValue { machine_invite: Some(Box::new(invite)), ..CommandValue::default() }),
-                    Err(crate::machine_invite::MachineInviteError::Unavailable(m)) => Refused::passing(Reason::NotAvailable, m),
-                    Err(crate::machine_invite::MachineInviteError::Refused(m)) => command_error(Reason::InvalidRequest, m).into(),
+                    Ok(invite) => {
+                        return Ok(CommandValue {
+                            machine_invite: Some(Box::new(invite)),
+                            ..CommandValue::default()
+                        });
+                    }
+                    Err(crate::machine_invite::MachineInviteError::Unavailable(m)) => {
+                        Refused::passing(Reason::NotAvailable, m)
+                    }
+                    Err(crate::machine_invite::MachineInviteError::Refused(m)) => {
+                        command_error(Reason::InvalidRequest, m).into()
+                    }
                 }
             }
             _ => unreachable!(),
         };
         let _guard = host.inner.command_lock.lock(command_label).await;
         let reply: CommandReply = Err(refused.error.clone());
-        host.inner.dedupe.lock().expect("dedupe").insert(key, DedupeEntry { args: Some(args), rebuilt: None, reply: reply.clone(), rerun: refused.passing });
+        host.inner.dedupe.lock().expect("dedupe").insert(
+            key,
+            DedupeEntry {
+                args: Some(args),
+                rebuilt: None,
+                reply: reply.clone(),
+                rerun: refused.passing,
+            },
+        );
         return reply;
     }
     if let Command::HandoffTakeOver {

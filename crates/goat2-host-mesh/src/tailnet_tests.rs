@@ -260,12 +260,37 @@ async fn the_health_probe_reads_pens_answer() {
 
 #[test]
 fn fleet_matcher_uses_4_tiers_excludes_self_and_fails_closed() {
-    let self_peer = device_with_dns("Workstation", Some("laptop.tail1.ts.net"), &["100.64.0.10"], true);
-    let by_ip = device_with_dns("Localized Studio", Some("other.tail1.ts.net"), &["100.64.0.11"], true);
-    let by_dns = device_with_dns("Localized Mini", Some("mini.tail1.ts.net"), &["100.64.0.12"], true);
-    let by_ssh = device_with_dns("Localized Air", Some("air-box.tail1.ts.net"), &["100.64.0.13"], true);
+    let self_peer = device_with_dns(
+        "Workstation",
+        Some("laptop.tail1.ts.net"),
+        &["100.64.0.10"],
+        true,
+    );
+    let by_ip = device_with_dns(
+        "Localized Studio",
+        Some("other.tail1.ts.net"),
+        &["100.64.0.11"],
+        true,
+    );
+    let by_dns = device_with_dns(
+        "Localized Mini",
+        Some("mini.tail1.ts.net"),
+        &["100.64.0.12"],
+        true,
+    );
+    let by_ssh = device_with_dns(
+        "Localized Air",
+        Some("air-box.tail1.ts.net"),
+        &["100.64.0.13"],
+        true,
+    );
     let by_host = device_with_dns("DESKTOP-ABC", None, &["100.64.0.14"], true);
-    let disagree = device_with_dns("desktop-abc", Some("mini.tail1.ts.net"), &["100.64.0.15"], true);
+    let disagree = device_with_dns(
+        "desktop-abc",
+        Some("mini.tail1.ts.net"),
+        &["100.64.0.15"],
+        true,
+    );
     let dup_a = device_with_dns("dup-node", None, &["100.64.0.16"], true);
     let dup_b = device_with_dns("dup-node", None, &["100.64.0.17"], true);
     let pen_name_collision =
@@ -349,10 +374,10 @@ fn fleet_matcher_uses_4_tiers_excludes_self_and_fails_closed() {
             Some("dev-mini".into()),   // tier 2 MagicDNS
             Some("dev-air".into()),    // tier 3 SSH HostName
             Some("dev-win".into()),    // tier 4 normalized HostName
-            None,                      // tier 2 (dev-mini) vs tier 4 (dev-win) disagreed -> fail closed
-            None,                      // 2-to-1 peer collision on dev-dup -> fail closed
-            None,                      // 2-to-1 peer collision on dev-dup -> fail closed
-            None,                      // dev-lab has its own distinct MagicDNS -> do not match by pen_name
+            None, // tier 2 (dev-mini) vs tier 4 (dev-win) disagreed -> fail closed
+            None, // 2-to-1 peer collision on dev-dup -> fail closed
+            None, // 2-to-1 peer collision on dev-dup -> fail closed
+            None, // dev-lab has its own distinct MagicDNS -> do not match by pen_name
         ]
     );
 }
