@@ -5,8 +5,9 @@ Part 3 `v1-lift`, after #4965 (usage number formatting) and #4978 (changed-file 
 
 ## Audit of the remaining seam imports
 
-Observed with `rg` over `apps/web/src/v1/seam/goat2/` at the base: 48 distinct packages/v1 modules are still imported
-(through `@goat/shared/*` or relative `packages/v1/*` paths). The largest groups are `keybindings` (12 imports),
+Observed with `git grep` over `apps/web/src/v1/seam/goat2/` at the base: non-test seam files import 41 distinct
+packages/v1 modules (46 with tests), through `@goat/shared/*` or relative `packages/v1/*` paths; after this change 39
+(the two parity tests add `@goat/shared/image` on purpose). The largest groups are `keybindings` (12 imports),
 `themePalettes` (7), `contracts/src/server.ts` (5, mostly types), `inlineSkills` (4) and
 `goatMcpToolPresentation` (4). Most of the rest are single imports of larger modules with their own packages/v1
 dependencies (`paletteSearch`, `toolOutput`, `threadLinks`, `usageLimits`, `markdownPipeline`) or composer
