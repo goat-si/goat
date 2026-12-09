@@ -19,63 +19,69 @@ Out of scope (left listed):
 - `threads/useSidebarCards.ts` and the sidebar render caches (`useClosedLaunchGroups`, `ThreadSidebarArchivedView`,
   `ThreadSidebarListShown`, `useListProps`): render-time caches read and written on purpose.
 
-Compiler facts checked on a probe file with `oxc-transform-react` (the compiler apps/web ships):
+Compiler facts checked on probe files with `oxc-transform-react` (the compiler apps/web ships). They guide the
+rewrites; each changed function is still checked on its own compiled output (plan audit round 1, P2):
 
-1. `try { ... } catch (e) { cleanup(); throw e; } cleanup();` compiles; so does `promise.finally(cleanup)`.
-   `try/finally` does not, and a `throw` statement inside a `try` block that has a `catch` does not.
-2. With a `react-hooks` suppression comment removed, `useEffect(fn, deps)` keeps the hand-written `deps` array
-   (the callback is memoized on what it captures, the effect still fires only when `deps` change).
-3. A `useMemo` whose hand-written deps leave out values the body reads is rebuilt on the values the body reads, with
-   no diagnostic. A suppressed `useMemo` keyed on a version signal it never reads (`assetUrls.ts` `useAssetUrls`) would
-   go stale, and `ComposerPromptEditor`'s mount-only `initialContent` would be recomputed on every `value` change.
-4. No `react-hooks` lint rule runs in this repository, so the suppression comments only switch the compiler off.
+1. A nested `try/catch` compiles; `try/finally` does not, and neither does a `throw` statement inside a `try`
+   block that has a `catch`. A call that throws inside that block compiles.
+2. With a `react-hooks` suppression comment removed, `useEffect(fn, deps)` keeps the hand-written `deps` array.
+3. A `useMemo` whose deps leave out what the body reads is either rebuilt on the values it reads (no diagnostic) or
+   reported as "Existing memoization could not be preserved". Suppressed `useMemo` sites are out of scope here.
+4. No `react-hooks` lint rule is configured in this repository (no oxlint/eslint config names it).
 
-## Plan
+## Plan (revised after plan audit round 1)
 
-Rewrite rules, one per bailout reason:
+Out of scope in addition to the list above, because their render reads or writes mutable state outside React and
+compiling them would change which reads happen on rerender (audit P1): `host/steerHandoff.ts#useSteerHandoff`
+(clock and `seen` mutation), `composerReply.tsx#useReplyToResponseAvailable` (another component's ref),
+`useHtmlRenderTheme` (shared module cache), `HostProvider` (module write every render), `assetUrls.ts` (cache and clock
+reads in render, plus a suppressed `useMemo`), `ComposerPromptEditor` (mount-time `useMemo`), `ThreadFind` (ref read in
+render), `PresentRightPanel` (closer called from UI handlers, so `useEffectEvent` does not fit) and the other
+latest-value refs read from ordinary event handlers.
+
+Rewrite rules:
 
 - **try/finally** (HandoffCard, SecretRequestCard, ThreadAutomationsPanel, UserVideoAttachment, SidebarOpenSubagent,
   SidebarThreadUndoNotice, WorktreeTableSection#Inventory, MergeBackControl, ComputerUseAppsSection,
   RemoteWorktreeRemove, DeviceAuthModal, DeviceSettingsControls, PublishRepositoryDialog, InitializeGitRow,
   LocalGitActionsControl, V1ThreadPrChip, useGitHubPullRequestSearch, SetupRefusalPrompt, useForkPaletteItems,
-  storageSettingsHost, VoiceModelDialog, useViewedFiles):
-  - `try {B} catch (e) {C} finally {F}` where C cannot throw (state setters, message formatting): F moves after the
-    statement and in front of every `return` inside B (and C).
-  - `try {B} finally {F}` (no catch): `try {B} catch (error) { F; throw error; } F`, with F in front of every
-    `return` in B. Same order of effects on success, early return and rejection.
-  - Where the guard must release synchronously in the same tick (ComputerUseAppsSection's revoke guard), the same
-    inline rewrite keeps it synchronous; no helper that adds a microtask.
-- **throw inside try** (usePrDiscussion, usePrPeople, V1UsageScreen, PrAssignees, PrMilestone): the guard that
-  throws becomes an explicit branch that runs the catch's handling directly, or moves into a module-level function
-  that throws (outside the compiled function).
-- **react-hooks suppression on an effect** (useAssetUrlState, useAssetUrls, FileChangeInlineDiff, TurnArtifactCard,
-  useComposerTriggers, Navigate, usePaginatedBranches, useProjectPathSearch, useGoat2BranchRefs): remove the comment,
-  keep the deps array byte for byte (fact 2). A suppressed `useMemo` is restructured so the compiler keys it the same
-  way as today: `useAssetUrls` reads the cache through a module function that takes `version` as an argument;
-  `ComposerPromptEditor` keeps the mount-time content in state keyed on `richText`/`hasChipExtensions`.
+  usePrDiscussion, usePrPeople, V1UsageScreen): every site is an async function. Its `try {B} catch {C} finally {F}`
+  becomes `return withCleanup(async () => { try {B} catch {C} }, () => {F})` (or `x = await withCleanup(...)` when code
+  follows). `withCleanup` (new `apps/web/src/lib/withCleanup.ts`) is a plain module function holding a real
+  `try { return await run(); } finally { cleanup(); }`, so the compiler never sees the `finally` and its semantics stay
+  exact: return expressions are evaluated before cleanup, a throwing `catch` still runs cleanup and rethrows, a throwing
+  cleanup wins, cleanup runs once. The one timing difference: cleanup runs one microtask after the body settles, still
+  before any caller awaiting the handler resumes. The only guard this touches synchronously is
+  ComputerUseAppsSection's `inFlightRevokeByThreadRef`, read once at the start of a click-started revoke
+  (`ComputerUseAppsSection.tsx:638`); no click can land between two microtasks. A unit test pins every path
+  (success, rejection, early return, throwing return expression, throwing catch, throwing cleanup, caller ordering).
+- **throw inside try** (usePrDiscussion, usePrPeople, V1UsageScreen): `throw x` becomes `raise(x)` (new
+  `apps/web/src/lib/raise.ts`, `function raise(error: unknown): never { throw error; }`). Same exception, same catch.
+- **react-hooks suppression on an effect** (FileChangeInlineDiff, TurnArtifactCard, useComposerTriggers, Navigate,
+  usePaginatedBranches, useProjectPathSearch, useGoat2BranchRefs): remove the comment, keep the deps array byte for byte;
+  the compiled output is checked to pass the same deps array.
 - **manual memo not preservable** (ProviderUpdatesTrigger, useComposerAttachmentUploads, useThreadSearch): read the
-  object fields the memo depends on into locals (or drop the manual memo where the compiler keys on the same values).
-- **reassign module variable** (HostProvider, useHtmlRenderTheme): move the module write into a module-level setter
-  function called at the same point in render.
-- **frozen value / ref naming** (V1ThreadDetailsPopover `anchor`, branchDelete `ref.current` on a VcsRef,
-  livePictureSource default parameter, TimelineOverlays, SidebarResizeHandle, RailMorePopover, ThreadFind,
-  steerHandoff, composerReply): rename so the compiler sees what is a ref and what is a value, or move a default
-  parameter into the body; each checked against the compiled output.
-- **latest-value refs written in render** (V1FilesSurface, skillsMcpHost, storageSettingsHost, VoiceModelDialog,
-  InboxDetail, GeneralSettingsScreen#SnoozePresetsRow): only where the ref is read solely from event handlers or
-  effects, replace with `useEffectEvent` (React 19.3) or pass the value through; otherwise leave listed.
+  fields the memo depends on into locals so the compiler keys on the same values, or drop a memo whose deps already
+  equal what the compiler keys on.
+- **naming the compiler misreads** (V1ThreadDetailsPopover `anchor` is a ref, branchDelete `ref.current` is a VcsRef
+  field, livePictureSource default parameter, ScrollToEndButton `props.buttonRef`, SidebarResizeHandle `drag.ref`):
+  destructure or rename; no behavior change.
+- **latest-value ref read only inside an effect's listener** (V1FilesSurface `toggleTreeRef` read in the keydown listener
+  its effect adds): `useEffectEvent`. Any further ref case is taken only when the ref is read solely by effect logic.
 
 Safety check for every function that starts compiling: read its compiled output and confirm no render-time read of
-mutable module or external state (caches, stores, `Date.now()`) is now memoized on fewer inputs than before, and every
-effect keeps its dependency array. Stop and leave a function listed when it does.
-
-Expected result: 45 or fewer (about 45 functions converted).
+mutable module or external state is now memoized on fewer inputs, and every effect keeps its dependency array. A
+function that fails this stays listed. Expected result: about 40-43 functions converted, 44-47 left; more ref cases are
+taken only if they pass the same checks.
 
 ## Verification Plan
 
 `pnpm --filter @goat2/web typecheck`; `pnpm check:ratchets` exit 0 with `react-compiler-unlisted-bailouts` 0/0 and
-`react-effect-hooks`/`manual-memo-hooks` not higher; vitest for the touched folders plus browser-mode tests next to
-touched components; `python3 scripts/v1-lift.py --check` 0 problems; `node scripts/check-discipline.ts origin/goat2 HEAD`.
+`react-effect-hooks`/`manual-memo-hooks` not higher; `python3 scripts/v1-lift.py --check` 0 problems;
+`node scripts/check-discipline.ts origin/goat2 HEAD`. Tests through the compiler (audit P1): every unit test file next
+to a touched file runs twice, once in the `unit` project and once under a scratch config (outside the repo) that adds
+`react({ compiler: true })` like the browser project; the `browser` project (compiler on) runs every
+`*.browser.test.tsx` next to a touched file. `withCleanup` gets its own unit test.
 
 ## Active Branches/SHAs
 
