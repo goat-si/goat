@@ -200,10 +200,15 @@ pub fn sh_quote(value: &str) -> String {
 }
 
 /// awk reading a `#!/bin/sh` wrapper cmd-shim writes (pnpm `add -g` puts one per program in
-/// `PNPM_HOME`, @zkochan/cmd-shim `generateShShim`): every `exec <prog> [args] <target> [progArgs]
-/// "$@"` branch names the same target (`"$basedir/<rel>"`, `"$basedir_win/<rel>"` or absolute).
-/// Prints that target, or nothing without a `basedir=` line or when the branches disagree.
-const CMD_SHIM_AWK: &str = r#"'NR==1 && $0 !~ /^#!\/bin\/sh/ {exit} /^basedir=/ {b=1} /^[ \t]*exec[ \t]/ {l=$0; sub(/^[ \t]*exec[ \t]+/, "", l); n=split(l, q, "\""); s=2; if (substr(l, 1, 1) == "\"") s=4; t=""; for (i=s; i<=n; i+=2) if (q[i] != "$@") {t=q[i]; break}; if (t == "") next; sub(/^\$basedir_win\//, "$basedir/", t); if (seen == "") seen=t; else if (seen != t) bad=1} END {if (b && seen != "" && !bad) print seen}'"#;
+/// `PNPM_HOME`, @zkochan/cmd-shim `generateShShim`). The wrapper counts only in cmd-shim's own shape:
+/// `basedir` set only by cmd-shim's lines (`dirname "$0"`, or `$link` then `${basedir%/*}`), and
+/// every `exec <prog> [args] "<target>" [progArgs] "$@"` naming the same `"$basedir/<rel>"`,
+/// `"$basedir_win/<rel>"` or absolute target. Prints that target; nothing for any other script, an
+/// `exec` without such a target, or branches that disagree. (`\047` is a single quote.)
+const CMD_SHIM_AWK: &str = r#"'NR==1 && $0 !~ /^#!\/bin\/sh/ {exit}
+/^[ \t]*basedir=/ {if ($0 == "basedir=$(dirname \"$(echo \"$0\" | sed -e \047s,\\\\,/,g\047)\")" || $0 == "basedir=$(echo \"$link\" | command -p sed -e \047s,\\\\,/,g\047)") b=1; else if ($0 != "basedir=\"${basedir%/*}\"") bad=1}
+/^[ \t]*exec[ \t]/ {l=$0; sub(/^[ \t]*exec[ \t]+/, "", l); n=split(l, q, "\""); s=2; if (substr(l, 1, 1) == "\"") s=4; t=""; for (i=s; i<=n; i+=2) if (q[i] != "$@") {t=q[i]; break}; if (t !~ /^(\$basedir\/|\$basedir_win\/|\/)/ || q[n-1] != "$@") {bad=1; next}; sub(/^\$basedir_win\//, "$basedir/", t); if (seen == "") seen=t; else if (seen != t) bad=1}
+END {if (b && seen != "" && !bad) print seen}'"#;
 
 /// The probe script. `record` names the record file (this machine); `None` finds it through
 /// `goat2-host status` on the machine the script runs on (on PATH, else in `~/.local/bin` or

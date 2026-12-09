@@ -1385,6 +1385,24 @@ fn pnpm_global_wrapper_scripts_are_classified_by_the_package_they_start() {
         &linux.join("claude"),
         &pnpm9_wrapper(claude_target, "global/5/node_modules/other/cli.js"),
     );
+    // A conditional wrapper that may start another program, and one that sets basedir itself, are
+    // not cmd-shim's: their npm-looking branch does not make them that package.
+    let pi_target = "global/5/node_modules/@earendil-works/pi-coding-agent/dist/cli.js";
+    exe(&linux.join(pi_target), "#!/usr/bin/env node\n");
+    exe(
+        &linux.join("pi"),
+        &pnpm9_wrapper(pi_target, pi_target).replace(
+            "else\n",
+            "elif [ -x /opt/pi/bin/pi ]; then\n  exec /opt/pi/bin/pi \"$@\"\nelse\n",
+        ),
+    );
+    let opencode_target = "global/5/node_modules/opencode-ai/bin/opencode";
+    exe(&linux.join(opencode_target), "#!/usr/bin/env node\n");
+    exe(
+        &linux.join("opencode"),
+        &pnpm9_wrapper(opencode_target, opencode_target)
+            .replace("\ncase ", "\nbasedir=/srv/elsewhere\ncase "),
+    );
     m.record(&[&mac, &linux], &[]);
     let rows = installs(&m.probe());
     let ocx = row(&rows, OPENCODEX);
@@ -1403,6 +1421,15 @@ fn pnpm_global_wrapper_scripts_are_classified_by_the_package_they_start() {
     let claude = row(&rows, "claude");
     assert_eq!(claude.real, linux.join("claude").display().to_string());
     refused_by(claude.kind.clone(), "installed with pnpm");
+    for name in ["pi", "opencode"] {
+        let install = row(&rows, name);
+        assert_eq!(
+            install.real,
+            linux.join(name).display().to_string(),
+            "{name}"
+        );
+        refused_by(install.kind.clone(), "installed with pnpm");
+    }
 }
 
 /// #4770: Homebrew's npm lives in the Cellar, but its global prefix is Homebrew's own; OpenCodex

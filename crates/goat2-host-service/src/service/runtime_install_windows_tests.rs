@@ -414,18 +414,25 @@ fn a_cmd_shim_with_node_flags_still_names_its_target() {
     );
 }
 
-/// PATHEXT listing .PS1 before .CMD finds npm's .cmd beside the .ps1, and a PATH entry with
-/// spaces around it is still that folder.
+/// PATHEXT listing .PS1 before .CMD makes PATH find npm's .ps1, which GOAT's launcher cannot start
+/// either: it is refused naming PATHEXT. A PATH entry with spaces around it is still that folder.
 #[test]
-fn powershell_first_pathext_and_padded_path_entries_find_npms_cmd_shim() {
+fn powershell_first_pathext_is_refused_and_padded_path_entries_are_folders() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a");
     std::fs::create_dir_all(&a).unwrap();
     std::fs::write(a.join("codex.ps1"), "").unwrap();
     std::fs::write(a.join("codex.cmd"), "").unwrap();
-    let exts = path_extensions(Some(OsStr::new(".PS1;.CMD")));
+    let ps1_first = path_extensions(Some(OsStr::new(".PS1;.CMD")));
     let path = std::env::join_paths([&a]).unwrap();
-    assert_eq!(path_hits("codex", &path, &exts), [a.join("codex.cmd")]);
+    let hits = path_hits("codex", &path, &ps1_first);
+    assert_eq!(hits, [a.join("codex.ps1")]);
+    let ps1 = hits[0].to_string_lossy().into_owned();
+    refused_by(
+        classify("codex", &cand("codex", &ps1, &ps1, None)),
+        "PATHEXT lists .PS1 before .CMD",
+    );
+    let exts = path_extensions(None);
     let padded = format!("  {}  ", a.display());
     assert_eq!(
         path_hits("codex", OsStr::new(&padded), &exts),
@@ -560,6 +567,13 @@ async fn npm_prefixes_compare_as_real_paths_and_shims_report_their_node() {
         Some(image.join("node.exe").to_string_lossy().as_ref())
     );
     assert_eq!(facts.reported_prefix, prefix.display().to_string());
+    // A regular node with its own npm later on PATH does not hide the shim's.
+    let path = std::env::join_paths([&volta, &b]).unwrap();
+    let facts = npm_facts(&prefix, &path, &exts).await;
+    assert_eq!(
+        facts.node.as_deref(),
+        Some(image.join("node.exe").to_string_lossy().as_ref())
+    );
 }
 
 /// After an update, an npm install whose .cmd shim is gone does not count as updated.

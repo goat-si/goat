@@ -173,6 +173,12 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
     if let Some(reason) = managed_elsewhere(name, &cand.command, &cand.real) {
         return InstallKind::Refused(reason);
     }
+    if extension_of(Path::new(&cand.command)) == "ps1" {
+        return InstallKind::Refused(format!(
+            "PATHEXT lists .PS1 before .CMD here, so {} is what PATH finds for {name}; GOAT does not start PowerShell scripts. Put .PS1 after .CMD in PATHEXT.",
+            cand.command
+        ));
+    }
     if let Some(package) = npm_package(runtime)
         && let Some(npm) = cand.npm.as_ref()
     {
@@ -303,7 +309,8 @@ fn path_dirs(path: &OsStr) -> Vec<PathBuf> {
 
 /// Every file on `path` Windows would start for `program`, in PATH order: per absolute folder the
 /// first PATHEXT hit (lower- or upper-case extension, as a case-sensitive folder may hold either).
-/// A `.ps1` hit (PATHEXT listing `.PS1` before `.CMD`) counts as the `.cmd` npm writes beside it.
+/// A `.ps1` hit (PATHEXT listing `.PS1` before `.CMD`) stays one: GOAT's launcher stops there too
+/// (goat2-engine-acp windows_shim::resolve), and [classify] says why it is not updated.
 #[must_use]
 pub fn path_hits(program: &str, path: &OsStr, extensions: &[String]) -> Vec<PathBuf> {
     let mut hits = Vec::new();
@@ -313,16 +320,6 @@ pub fn path_hits(program: &str, path: &OsStr, extensions: &[String]) -> Vec<Path
                 .into_iter()
                 .map(|e| dir.join(format!("{program}.{e}")))
                 .find(|p| p.is_file())
-        });
-        let hit = hit.map(|hit| {
-            if extension_of(&hit) != "ps1" {
-                return hit;
-            }
-            ["cmd", "CMD"]
-                .into_iter()
-                .map(|e| hit.with_extension(e))
-                .find(|p| p.is_file())
-                .unwrap_or(hit)
         });
         if let Some(hit) = hit
             && !hits.contains(&hit)
@@ -486,11 +483,7 @@ pub fn npm_candidates(
         .into_iter()
         .filter(|n| matches!(extension_of(n).as_str(), "exe" | "com"))
     {
-        let real = Some(PathBuf::from(real_path(&hit))).filter(|r| !r.as_os_str().is_empty());
-        for node in [real, scoop_shim_target(&hit), Some(hit)]
-            .into_iter()
-            .flatten()
-        {
+        for node in static_nodes(&hit) {
             if !nodes.contains(&node) {
                 nodes.push(node);
             }
@@ -508,6 +501,16 @@ pub fn npm_candidates(
         }
     }
     out
+}
+
+/// The node.exe files a PATH hit stands for without running it: its real file (a link), the program
+/// its Scoop `.shim` names, then the hit itself.
+fn static_nodes(hit: &Path) -> Vec<PathBuf> {
+    let real = Some(PathBuf::from(real_path(hit))).filter(|r| !r.as_os_str().is_empty());
+    [real, scoop_shim_target(hit), Some(hit.to_path_buf())]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn npm_cli_in(root: &Path) -> Option<PathBuf> {
@@ -599,8 +602,11 @@ async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFac
         writable: false,
     };
     let mut candidates = npm_candidates(prefix, path, extensions);
-    if candidates.is_empty() {
-        candidates = exec_path_candidates(prefix, path, extensions).await;
+    // A shim GOAT cannot read may own the prefix although another node on PATH has an npm.
+    for found in exec_path_candidates(prefix, path, extensions).await {
+        if !candidates.iter().any(|(_, cli)| *cli == found.1) {
+            candidates.push(found);
+        }
     }
     let own = same_path_key(&facts.prefix);
     for (node, cli) in candidates {
@@ -636,8 +642,8 @@ fn same_path_key(path: &str) -> String {
     normalized(if real.is_empty() { path } else { &real })
 }
 
-/// [npm_candidates] for node.exe shims GOAT cannot read: the npm beside the real node each one
-/// reports (`node -p process.execPath`).
+/// For each node.exe on PATH with no npm beside it or beside the file it links or shims to (Volta,
+/// Chocolatey, mise), the npm beside the real node it reports (`node -p process.execPath`).
 async fn exec_path_candidates(
     prefix: &Path,
     path: &OsStr,
@@ -648,6 +654,12 @@ async fn exec_path_candidates(
         .into_iter()
         .filter(|n| matches!(extension_of(n).as_str(), "exe" | "com"))
     {
+        if static_nodes(&hit)
+            .iter()
+            .any(|node| node.parent().and_then(npm_cli_in).is_some())
+        {
+            continue;
+        }
         let path_with_node = with_first(hit.parent(), path);
         let Some(out) = read_output(
             &hit,

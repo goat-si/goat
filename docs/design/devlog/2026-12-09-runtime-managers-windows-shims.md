@@ -75,6 +75,17 @@ their test files. Parts of #4770 that live elsewhere stay with their lanes and a
   rustfmt check: 0. `pnpm check:ratchets`: pass. `python3 scripts/v1-lift.py --check`: 0 problems.
 - NOT RUN: Windows host run of the Windows probe (tests run the path rules on Linux; `path_hits_survive_an_unmatched_quote` is cfg(windows)).
 
+## C-Gate (Terra xhigh) round 1 on b5c75e05a7: CHANGES, all folded
+- P1 cmd-shim parser followed a conditional wrapper (`exec /other/program "$@"` branch skipped, any
+  `basedir=` accepted): now only cmd-shim's own `basedir` lines count and every `exec` must name a
+  `$basedir`/`$basedir_win`/absolute target before `"$@"`. Red: with the round-1 awk the new `pi`
+  negative fixture was taken for the npm package (test FAILED); passes now.
+- P2 `.ps1` -> `.cmd` disagreed with `windows_shim::resolve` (stops at `.ps1`): the hit stays `.ps1`
+  and is refused naming PATHEXT.
+- P2 `process.execPath` ran only without any static npm: now every node.exe hit with no readable npm is
+  asked; mixed PATH (Volta shim, then a regular Node) test added.
+- Gates after: lib 554 passed / 1 ignored, fleet_updater_parsers 1 passed, clippy -D warnings 0, rustfmt 0.
+
 ## Verification floor (C3)
 Red-first unit/fixture tests per item; `cargo test -p goat2-host-service runtime_install`,
 `cargo test -p goat2-host --test fleet_updater_parsers`, clippy `-D warnings`, fmt,
