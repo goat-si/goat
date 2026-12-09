@@ -157,3 +157,11 @@ their new-tab placeholder and the panel's open or closed state stay as they are,
 "no guest until shown" rule does not apply to agent tabs; at most 6 per thread and 24 per app). v1 ran agent tabs as
 server Playwright sessions. After an app restart an agent tab comes back as an ordinary Browser tab of the thread (no
 guest until shown); the port no longer drives it, and the agent opens a new one.
+
+A `<a target="_blank">` link or `window.open` popup opened from an agent tab becomes a managed popup tab named
+`<openerTabId>:popup:<n>` (`PopupLifecycle.ts`): each opener numbers its popups from 1, never reuses a number, and a
+popup opened by a popup counts against the same top-level opener. It shows up in `list_tabs` with `isPopup`,
+`openerTabId`, `adopted` and `hidden`, and `select_tab` by its `tabId` (or URL) adopts it so the returned tab ref
+drives every tab op. There are no separate popup list or adopt ops. The headless server browser
+(`apps/browser-helper`, Playwright) names, lists and adopts its popups the same way, without `hidden` since it has no
+windows to show (`apps/browser-helper/PROTOCOL.md`).

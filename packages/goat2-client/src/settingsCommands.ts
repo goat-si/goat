@@ -73,6 +73,10 @@ export const MACHINE_COMMAND_TIMEOUT_MS = {
   code_join_start: 60_000,
   /** Waits up to 10 minutes for the other machine's person. */
   code_join_finish: 12 * 60_000,
+  /** Mints a single-use Pen 2 invite token via Pen control socket. */
+  machine_invite_create: 20_000,
+  /** Joins another machine's Pen 2 fleet over relay using a single-use invite token. */
+  machine_join_invite: 60_000,
   /** Two Pen writes (up to 30 s each on the host) and a read. */
   identity_set: 90_000,
 } as const;

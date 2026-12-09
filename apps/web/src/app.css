@@ -58,6 +58,7 @@
   --goat2-seg-track: #F4F4F5;
   --goat2-seg-active: #FFFFFF;
   --goat2-backdrop: #F2F2F3;
+  --goat2-backdrop-scrim: rgb(16 16 18 / 38%);
   --goat2-ink: #111215;
   --goat2-ink-soft: rgb(17 18 21 / 82%);
   --goat2-ink-body: rgb(17 18 21 / 92%);
@@ -169,6 +170,7 @@ html.dark {
   --goat2-seg-track: #0E0E10;
   --goat2-seg-active: #1C1C20;
   --goat2-backdrop: rgb(0 0 0 / 68%);
+  --goat2-backdrop-scrim: rgb(0 0 0 / 68%);
   --goat2-ink: #F1F2F4;
   --goat2-ink-soft: rgb(241 242 244 / 84%);
   --goat2-ink-body: rgb(241 242 244 / 92%);

@@ -6,9 +6,13 @@ import { localizeHostError } from "../../../../i18n/hostErrors";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import {
+  BrowserUseIcon,
+  ComputerUseIcon,
+  PhoneUseIcon,
+} from "../../../../components/icons/SurfaceUseIcons.tsx";
+import {
   BlocksIcon,
   BotIcon,
-  BrowserIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CodeIcon,
@@ -17,12 +21,10 @@ import {
   FolderIcon,
   GitForkIcon,
   GitPullRequestArrowIcon,
-  GlobeIcon,
   InfoIcon,
   LayersIcon,
   LoaderCircleIcon,
   MessagesSquareIcon,
-  MonitorIcon,
   PackageIcon,
   SettingsIcon,
   ShieldAlertIcon,
@@ -130,9 +132,11 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
   switch (item.kind) {
     case "capability":
       return item.capability === "browser" ? (
-        <GlobeIcon className={iconClass} aria-hidden="true" />
+        <BrowserUseIcon className={iconClass} aria-hidden="true" />
+      ) : item.capability === "phone" ? (
+        <PhoneUseIcon className={iconClass} aria-hidden="true" />
       ) : (
-        <MonitorIcon className={iconClass} aria-hidden="true" />
+        <ComputerUseIcon className={iconClass} aria-hidden="true" />
       );
     case "path":
       return item.pathKind === "directory" ? (
@@ -151,7 +155,7 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
             })}
             iconUrl={item.iconUrl}
             className="size-3.5"
-            fallback={<MonitorIcon className={iconClass} aria-hidden="true" />}
+            fallback={<ComputerUseIcon className={iconClass} aria-hidden="true" />}
           />
           {item.running ? (
             <span
@@ -172,7 +176,7 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
           })}
           iconUrl={item.iconUrl}
           className="size-3.5"
-          fallback={<BrowserIcon className={iconClass} aria-hidden="true" />}
+          fallback={<BrowserUseIcon className={iconClass} aria-hidden="true" />}
         />
       );
     case "category":
@@ -180,19 +184,19 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
         case "@skill:":
           return <SparklesIcon className={iconClass} aria-hidden="true" />;
         case "@app:":
-          return <MonitorIcon className={iconClass} aria-hidden="true" />;
+          return <ComputerUseIcon className={iconClass} aria-hidden="true" />;
         case "@file:":
           return <FolderIcon className={iconClass} aria-hidden="true" />;
         case "@thread:":
           return <MessagesSquareIcon className={iconClass} aria-hidden="true" />;
         case "@tab:":
-          return <GlobeIcon className={iconClass} aria-hidden="true" />;
+          return <BrowserUseIcon className={iconClass} aria-hidden="true" />;
       }
       return <LayersIcon className={iconClass} aria-hidden="true" />;
     case "cua-notice":
       return <ShieldAlertIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />;
     case "tab":
-      return <GlobeIcon className={iconClass} aria-hidden="true" />;
+      return <BrowserUseIcon className={iconClass} aria-hidden="true" />;
     case "thread":
       return <MessagesSquareIcon className={iconClass} aria-hidden="true" />;
     case "model":
@@ -581,7 +585,13 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                   const itemLabel = item.kind === "category" ? t(categoryKeys[item.prefix][0]) : item.label;
                   const secondaryText =
                     item.kind === "category" ? t(categoryKeys[item.prefix][1]) :
-                    item.kind === "capability" ? t(item.capability === "browser" ? "composer.browserDescription" : "composer.computerDescription") :
+                    item.kind === "capability" ? t(
+                      item.capability === "browser"
+                        ? "composer.browserDescription"
+                        : item.capability === "phone"
+                          ? "composer.phoneDescription"
+                          : "composer.computerDescription",
+                    ) :
                     item.kind === "skill" && shadowedHint
                       ? item.description
                         ? `${item.description} · ${shadowedHint}`
@@ -640,7 +650,15 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                             {item.name}
                           </>
                         ) : (
-                          item.kind === "capability" ? t(item.capability === "browser" ? "settings.skillsMcp.builtin.browser.label" : "composer.computer") : item.kind === "cua-notice" ? t("composer.computerUnavailable") : itemLabel
+                          item.kind === "capability"
+                            ? t(
+                                item.capability === "browser"
+                                  ? "settings.skillsMcp.builtin.browser.label"
+                                  : item.capability === "phone"
+                                    ? "composer.phone"
+                                    : "composer.computer",
+                              )
+                            : item.kind === "cua-notice" ? t("composer.computerUnavailable") : itemLabel
                         )}
                       </span>
                       {showDescription ? (

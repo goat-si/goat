@@ -39,6 +39,7 @@ import ns_fleetUpdates from "./pt-BR/fleetUpdates.json";
 import ns_forge from "./pt-BR/forge.json";
 import ns_fork from "./pt-BR/fork.json";
 import ns_handoff from "./pt-BR/handoff.json";
+import ns_help from "./pt-BR/help.json";
 import ns_hostError from "./pt-BR/hostError.json";
 import ns_hosted from "./pt-BR/hosted.json";
 import ns_inbox from "./pt-BR/inbox.json";
@@ -54,6 +55,7 @@ import ns_outbox from "./pt-BR/outbox.json";
 import ns_passkeys from "./pt-BR/passkeys.json";
 import ns_planned from "./pt-BR/planned.json";
 import ns_prLink from "./pt-BR/prLink.json";
+import ns_prWatch from "./pt-BR/prWatch.json";
 import ns_preview from "./pt-BR/preview.json";
 import ns_previewSessions from "./pt-BR/previewSessions.json";
 import ns_providers from "./pt-BR/providers.json";
@@ -163,6 +165,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_handoff,
+  ...ns_help,
   ...ns_hostError,
   ...ns_hosted,
   ...ns_inbox,
@@ -178,6 +181,7 @@ const catalog = {
   ...ns_passkeys,
   ...ns_planned,
   ...ns_prLink,
+  ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_providers,

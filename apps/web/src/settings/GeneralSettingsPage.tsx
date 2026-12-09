@@ -29,6 +29,7 @@ import { GeneralDevImportSection } from "./general/GeneralDevImportSection.tsx";
 import { GeneralDiffSection } from "./general/GeneralDiffSection.tsx";
 import { GeneralDisplayReadingSection } from "./general/GeneralDisplayReadingSection.tsx";
 import { GeneralRelatedLinksSection } from "./general/GeneralRelatedLinksSection.tsx";
+import { GlobalInstructionsCard } from "./general/GlobalInstructionsCard.tsx";
 import { GeneralSideChatConfirmRow } from "./general/GeneralSideChatConfirmRow.tsx";
 import { GeneralSidebarSection } from "./general/GeneralSidebarSection.tsx";
 import { SetupChecklistSection } from "./onboarding/SetupChecklistSection.tsx";
@@ -199,6 +200,7 @@ export function GeneralSettingsMain({
             afterGeneralSlot={
               <>
                 <SetupChecklistSection onOpenSettings={onOpenSettings} />
+                <GlobalInstructionsCard onOpenSettings={onOpenSettings} />
                 <V1SettingsSection id="welcome" title={webT("welcome.flow.dialog")}>
                   <V1SettingsRow
                     id="welcome-replay"

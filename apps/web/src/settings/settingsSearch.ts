@@ -134,6 +134,17 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
     keywords: ["onboarding", "setup", "checklist", "welcome", "skipped", "pairing", "providers", "account"],
   }),
   defineSettingsSearchEntry({
+    id: "general-global-instructions",
+    titleKey: "help.globalInstructions.title",
+    descriptionKey: "help.globalInstructions.description",
+    sectionKey: "settings.group.general",
+    path: "/settings/general",
+    pageLabelKey: "settings.section.general",
+    targetId: "global-instructions",
+    scope: "host",
+    keywords: ["global instructions", "custom instructions", "all bots", "all threads", "memory.md", "rules", "전역 지침", "공통 지침"],
+  }),
+  defineSettingsSearchEntry({
     id: "general-tool-call-visibility",
     titleKey: "settings.search.toolCallVisibility.title",
     descriptionKey: "settings.search.toolCallVisibility.description",

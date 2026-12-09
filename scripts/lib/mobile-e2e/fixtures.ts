@@ -1,0 +1,156 @@
+// Seed data for isolated GOAT Dev hosts (scripts/mobile-paired-e2e.ts): the threads, GOAT Bot conversation and live
+// turn a paired phone shows, and the Replay (dev) script that answers them. Every prompt carries the match of its
+// replay turn, so the host's real start_thread path produces each turn through the scripted agent.
+import * as zlib from "node:zlib";
+
+import type { ReplayScript, ReplayStep } from "./replay-acp-agent.ts";
+
+export const SEED_PROJECT_TITLE = "goat-mobile-demo";
+
+export interface SeedThread {
+  /** Stable key for --open-thread. */
+  readonly key: string;
+  readonly title: string;
+  readonly prompt: string;
+}
+
+/** A PNG of a phone screen mock (dark frame, header bar, cards), standing in for a goat_screen_run screenshot. */
+export function mockScreenshotPng(width = 180, height = 360): Buffer {
+  const rows: Buffer[] = [];
+  for (let y = 0; y < height; y++) {
+    const row = Buffer.alloc(1 + width * 3);
+    for (let x = 0; x < width; x++) {
+      let rgb: [number, number, number] = [11, 11, 12];
+      const inset = x >= 10 && x < width - 10;
+      if (inset && y >= 14 && y < 40) rgb = [38, 38, 42]; // header
+      for (const top of [56, 120, 184, 248]) {
+        if (inset && y >= top && y < top + 52) rgb = top === 120 ? [24, 70, 52] : [28, 28, 31]; // cards, one "done"
+      }
+      if (x >= width - 46 && x < width - 14 && y >= 20 && y < 34) rgb = [230, 230, 230]; // chip
+      row.set(rgb, 1 + x * 3);
+    }
+    rows.push(row);
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, "ascii");
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(Buffer.concat([head.subarray(4), data])) >>> 0, 0);
+    return Buffer.concat([head, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8); // 8-bit RGB
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", zlib.deflateSync(Buffer.concat(rows))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+export const SEED_THREADS: ReadonlyArray<SeedThread> = [
+  {
+    key: "fix",
+    title: "Fix flaky pairing retry",
+    prompt:
+      "[seed:fix] The phone pairing retry test fails about 1 in 20 runs on the Mac mini. Find the race, fix it and run the test 50 times under load.",
+  },
+  {
+    key: "simulator",
+    title: "Check Settings on GOAT Dev iPhone",
+    prompt:
+      "[seed:simulator] Open Settings > Machines on the GOAT Dev iPhone simulator and confirm the paired machine row shows its status chip. Take a screenshot.",
+  },
+  {
+    key: "reports",
+    title: "Collect lane reports",
+    prompt: [
+      "[seed:reports] Summarize what the lanes reported overnight.",
+      "",
+      "<remote_reports>",
+      '<report thread="lane-mesh" machine="mac-studio" status="completed">Pen direct dial retries now back off 250 ms to 4 s; 50/50 runs green under load.</report>',
+      '<report thread="lane-mobile" machine="macmini-ts" status="progress">Hermes build boots past splash on GOAT Dev iPhone; Android emulator pending.</report>',
+      '<report thread="lane-web" machine="mbp-hub" status="needs_input">Settings > Devices copy needs an owner decision: "Phones" or "Devices".</report>',
+      "</remote_reports>",
+    ].join("\n"),
+  },
+  {
+    key: "pr",
+    title: "Watch PR #4875 checks",
+    prompt: "[seed:pr] Watch PR #4875 until fast CI finishes and tell me what changed.",
+  },
+];
+
+export const SEED_BOT_NAME = "GOAT Bot";
+export const SEED_BOT_PROMPT = "[seed:bot] What is running right now, and what finished since this morning?";
+export const LIVE_TURN_PROMPT = "[live] Walk through the pairing flow once more and stream your reasoning.";
+
+const tool = (id: string, title: string, kind: string, rawInput: unknown, output: string): ReplayStep => ({
+  tool: { id, title, kind, rawInput, output },
+});
+
+/** The Replay (dev) script answering every seed prompt and the live turn. */
+export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplayScript {
+  return {
+    turns: [
+      {
+        match: "[seed:fix]",
+        steps: [
+          { thought: "The retry test arms its 2 s deadline before the fake relay child has written its ready file, so on a loaded machine the deadline fires first. I should wait for the child to prove it started, then arm the deadline." },
+          { text: "Looking at the retry path and the test harness first." },
+          tool("t1", "rg -n \"arm_deadline\" crates/goat2-mesh", "search", { command: "rg -n arm_deadline crates/goat2-mesh" },
+            "crates/goat2-mesh/src/pen/dial.rs:212:    let deadline = arm_deadline(RETRY_WINDOW);\ncrates/goat2-mesh/src/pen/dial_tests.rs:88:    let deadline = arm_deadline(Duration::from_secs(2));"),
+          tool("t2", "Edit crates/goat2-mesh/src/pen/dial_tests.rs", "edit", { path: "crates/goat2-mesh/src/pen/dial_tests.rs" },
+            "@@ -85,6 +85,9 @@\n     let child = spawn_fake_relay(&dir);\n+    // Bounded wait for the child's ready file before the deadline under test starts.\n+    wait_for_file(&dir.join(\"ready\"), Duration::from_secs(10)).await?;\n     let deadline = arm_deadline(Duration::from_secs(2));"),
+          tool("t3", "cargo test -p goat2-mesh dial_retry (50x, RUST_TEST_THREADS=4)", "execute", { command: "for i in $(seq 50); do cargo test -q -p goat2-mesh dial_retry; done" },
+            "test pen::dial_tests::dial_retry_backs_off ... ok\n50 runs, 0 failures (load 9.8 on 10 cores)"),
+          { text: "Fixed. The test now waits up to 10 s for the fake relay's ready file before it arms the 2 s deadline it measures, so a slow start no longer counts as a missed retry.\n\n- **Root cause:** deadline armed before the child proved it started\n- **Proof:** 50/50 runs green under CPU load\n- **Changed:** `crates/goat2-mesh/src/pen/dial_tests.rs` (+3 lines)" },
+        ],
+      },
+      {
+        match: "[seed:simulator]",
+        steps: [
+          { thought: "Open the Machines page through Phone Use, observe, then capture the screen." },
+          tool("s1", "goat_screen_run: phone.open(\"GOAT Dev iPhone\") > Settings > Machines", "other", { code: "const phone = await screen.phone('GOAT Dev iPhone'); await phone.tap('Settings'); await phone.tap('Machines');" },
+            "observed 14 elements; row \"goat-mobile-demo host\" status chip \"Online\""),
+          { tool: { id: "s2", title: "goat_screen_run: phone.screenshot()", kind: "other", rawInput: { code: "return phone.screenshot()" }, output: "screenshot 1179x2556", image: { mimeType: "image/png", data: screenshot.toString("base64") } } },
+          { text: "The machine row shows the **Online** chip, the last-seen time and the Pen route. Screenshot attached above." },
+        ],
+      },
+      {
+        match: "[seed:reports]",
+        steps: [
+          { thought: "Three reports: one completed, one in progress, one waiting on the owner. Lead with the one that needs a decision." },
+          { text: "**Needs you:** lane-web asks whether Settings › Devices should say \"Phones\" or \"Devices\".\n\n**Done:** lane-mesh landed Pen direct dial backoff (250 ms → 4 s), 50/50 runs green.\n\n**In progress:** lane-mobile boots the Hermes build past splash on GOAT Dev iPhone; the Android emulator run is next." },
+        ],
+      },
+      {
+        match: "[seed:pr]",
+        steps: [
+          tool("p1", "pull_request.watch #4875", "fetch", { url: "https://github.com/goat-si/goat/pull/4875" }, "watching goat-si/goat#4875 head 3f9c2e1"),
+          { text: "PR watch updates for #4875:\n\n1. Repo Hygiene ✅\n2. Fast TypeScript checks ✅ (typecheck, ratchets)\n3. Fast Rust check ✅ (goat2-mesh, goat2-host-device)\n4. PR Fast Gate ✅\n\nAll fast checks are green on head `3f9c2e1`. The change adds a bounded ready wait to the Pen dial test and a Replay (dev) provider for mobile E2E." },
+        ],
+      },
+      {
+        match: "[seed:bot]",
+        steps: [
+          { thought: "List running work first, then what finished, with the thread each lives in." },
+          { text: "**Running (2)**\n- *Check Settings on GOAT Dev iPhone* — simulator pass, screenshot taken\n- *Watch PR #4875 checks* — waiting for fast CI\n\n**Finished today (3)**\n- *Fix flaky pairing retry* — 50/50 green under load\n- *Collect lane reports* — one decision waiting for you\n- Nightly build `20261209.2` installed on this Mac" },
+        ],
+      },
+      {
+        match: "[live]",
+        slow: true,
+        steps: [
+          { thought: "Pairing: the phone dials the Pen invite, the host shows a six-digit code, the person accepts, then the phone router sends its first frame with this machine's id and name." },
+          tool("l1", "Read crates/goat2-host-ws/src/phone_pairing.rs", "read", { path: "crates/goat2-host-ws/src/phone_pairing.rs" }, "POST /api/pen/pair -> 202; GET /api/pen/pair/result held 25 s -> 200 {deviceId, environmentId, label}"),
+          { text: "The phone posts its name and platform, the host raises the pairing with the six-digit code, and once you accept, the held result answers with this machine's id. From then on the phone talks to the host over the same Pen session." },
+        ],
+      },
+      { steps: [{ text: "Replay (dev) answered this prompt with its default turn." }] },
+    ],
+  };
+}

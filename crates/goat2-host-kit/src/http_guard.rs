@@ -448,6 +448,7 @@ pub fn log_route_label(path: &str) -> &'static str {
         "/debug/overflow" => "/debug/overflow",
         "/debug/mesh/remove" => "/debug/mesh/remove",
         OAUTH_CALLBACK_PATH => OAUTH_CALLBACK_PATH,
+        goat2_contracts::MCP_OAUTH_CALLBACK_PATH => goat2_contracts::MCP_OAUTH_CALLBACK_PATH,
         _ if path == "/ws/speech" || path.starts_with("/ws/speech/") => "/ws/speech/<session>",
         _ if path == "/api/assets" || path.starts_with("/api/assets/") => "/api/assets/<redacted>",
         _ if path == "/api/attachments/upload" || path.starts_with("/api/attachments/upload/") => {
@@ -730,12 +731,16 @@ fn single_trimmed_ascii_header<'a>(headers: &'a HeaderMap, name: &'static str) -
 
 /// Narrow Fetch-Metadata exception for the top-level browser redirect from the cloud OAuth
 /// callback (`https://auth.trygoat.ai/v1/oauth/<provider>/callback`) back to loopback
-/// `GET /api/account/oauth/callback?state=<nonce>&handoff=<handoffCode>`.
+/// `GET /api/account/oauth/callback?state=<nonce>&handoff=<handoffCode>`, and from an external
+/// MCP server's authorization server back to `GET /api/mcp/oauth/callback?state=..&code=..`
+/// (W4-5; single-use state plus PKCE protect it).
 ///
 /// Requires exact `GET`, exact path, `Sec-Fetch-Mode: navigate`, and `Sec-Fetch-Dest: document`,
 /// blocking cross-site `fetch`/`XHR`, `<img>`, `<iframe>`, `<script>`, and `POST` probes.
 fn is_oauth_callback_navigation(method: &Method, path: &str, headers: &HeaderMap) -> bool {
-    if *method != Method::GET || path != OAUTH_CALLBACK_PATH {
+    if *method != Method::GET
+        || (path != OAUTH_CALLBACK_PATH && path != goat2_contracts::MCP_OAUTH_CALLBACK_PATH)
+    {
         return false;
     }
     let mode_ok = single_trimmed_ascii_header(headers, "sec-fetch-mode")
@@ -2164,6 +2169,47 @@ mod tests {
                 "bad physical-ios path must be rejected cross-site: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn mcp_oauth_callback_and_gateway_follow_the_guard_rules() {
+        let guard = HttpGuard::for_server(4242);
+        let mcp_cb: Uri = "/api/mcp/oauth/callback?state=s&code=c".parse().unwrap();
+        assert_eq!(log_route_label(mcp_cb.path()), "/api/mcp/oauth/callback");
+        let nav = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "document"),
+        ]);
+        assert_eq!(guard.check_request(&Method::GET, &mcp_cb, &nav), Ok(()));
+        for (mode, dest) in [
+            ("cors", "empty"),
+            ("navigate", "iframe"),
+            ("no-cors", "image"),
+        ] {
+            let probe = req_headers(&[
+                ("host", "127.0.0.1:4242"),
+                ("sec-fetch-site", "cross-site"),
+                ("sec-fetch-mode", mode),
+                ("sec-fetch-dest", dest),
+            ]);
+            assert!(
+                guard.check_request(&Method::GET, &mcp_cb, &probe).is_err(),
+                "{mode}/{dest}"
+            );
+        }
+        assert!(guard.check_request(&Method::POST, &mcp_cb, &nav).is_err());
+        // The engine gateway is an MCP path: any Origin is refused before its handler.
+        let gw: Uri = "/mcp/gateway/linear".parse().unwrap();
+        let browser = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "http://127.0.0.1:4242"),
+        ]);
+        assert_eq!(
+            guard.check_request(&Method::POST, &gw, &browser),
+            Err(GuardRejection::OriginNotAllowed)
+        );
     }
 
     #[test]

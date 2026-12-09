@@ -58,7 +58,7 @@ function makeMockPage(overrides?: Partial<PageLike>): PageLike {
   };
 }
 
-describe("R3-A-P1-1: browser-helper list_popups and adopt_popup parity", () => {
+describe("6A-4: browser-helper popups are automatic <openerTabId>:popup:<n> tabs (Electron parity)", () => {
   it("scrubs credentials, query, and fragment from popup URLs", () => {
     assert.equal(
       scrubPopupUrl("https://user:pass@oauth.example.com/callback?code=SECRET_123&state=xyz#access_token=abc"),
@@ -68,7 +68,7 @@ describe("R3-A-P1-1: browser-helper list_popups and adopt_popup parity", () => {
     assert.equal(scrubPopupUrl(""), "");
   });
 
-  it("supports list_popups (with openerTabId filter + URL scrubbing), adopt_popup, and strict thread isolation", async () => {
+  it("names popups per opener, lists them in list_tabs, adopts on select_tab, isolates threads, and refuses the removed popup ops", async () => {
     const popupHandlers: Array<(popup: PageLike, opener?: PageLike | null) => void> = [];
     const createdPages: PageLike[] = [];
     const fakeBrowser: BrowserLike = {
@@ -95,137 +95,104 @@ describe("R3-A-P1-1: browser-helper list_popups and adopt_popup parity", () => {
       egressProxyFactory: async () => ({ port: 1080, proxyUrl: "socks5://127.0.0.1:1080", close: async () => undefined }),
       discoveryOptions: { env: {}, platform: "darwin", existsSync: () => true },
     });
+    let seq = 0;
+    const call = (threadKey: string, request: Record<string, unknown>) =>
+      manager.handleTabRequest({ id: `${manager.epoch}.t:${++seq}`, threadKey, request });
+    const tabsOf = async (threadKey: string) => {
+      const res = await call(threadKey, { op: "list_tabs" });
+      assert.equal(res.outcome.kind, "ok");
+      return (res.outcome.value as { tabs: ReadonlyArray<Record<string, unknown>> }).tabs;
+    };
 
-    // Thread A opens two regular tabs; Thread B opens one tab.
-    const openA1 = await manager.handleTabRequest({
-      id: `${manager.epoch}.a:1`,
-      threadKey: "local:thread-a",
-      request: { op: "open", url: "https://app.example.com/one" },
-    });
-    const openA2 = await manager.handleTabRequest({
-      id: `${manager.epoch}.a:2`,
-      threadKey: "local:thread-a",
-      request: { op: "open", url: "https://app.example.com/two" },
-    });
-    const openB1 = await manager.handleTabRequest({
-      id: `${manager.epoch}.b:1`,
-      threadKey: "local:thread-b",
-      request: { op: "open", url: "https://other.example.com/" },
-    });
-    assert.equal(openA1.outcome.kind, "ok");
-    assert.equal(openA2.outcome.kind, "ok");
-    assert.equal(openB1.outcome.kind, "ok");
-    const tabA1Id = openA1.outcome.tabRef!.tabId;
-    const tabA2Id = openA2.outcome.tabRef!.tabId;
-    const pageA1 = createdPages[0]!;
-    const pageA2 = createdPages[1]!;
+    try {
+      const openA1 = await call("local:thread-a", { op: "open", url: "https://app.example.com/one" });
+      const openA2 = await call("local:thread-a", { op: "open", url: "https://app.example.com/two" });
+      const openB1 = await call("local:thread-b", { op: "open", url: "https://other.example.com/" });
+      assert.equal(openA1.outcome.kind, "ok");
+      assert.equal(openA2.outcome.kind, "ok");
+      assert.equal(openB1.outcome.kind, "ok");
+      const tabA1Id = openA1.outcome.tabRef!.tabId;
+      const tabA2Id = openA2.outcome.tabRef!.tabId;
+      const pageA1 = createdPages[0]!;
+      const pageA2 = createdPages[1]!;
 
-    // Emit two popups in thread A (one from pageA1, one from pageA2) with OAuth query/hash/credentials.
-    const popupA1 = makeMockPage({
-      url: () => "https://user:pw@accounts.example.com/oauth?code=SECRET_OAUTH_CODE#frag",
-      title: async () => "Sign In A1",
-    });
-    const popupA2 = makeMockPage({
-      url: () => "https://pay.example.com/checkout?token=SECRET_TOK",
-      title: async () => "Checkout A2",
-    });
-    popupHandlers[0]!(popupA1, pageA1);
-    popupHandlers[0]!(popupA2, pageA2);
+      const popupA1 = makeMockPage({
+        url: () => "https://user:pw@accounts.example.com/oauth?code=SECRET_OAUTH_CODE#frag",
+        title: async () => "Sign In A1",
+      });
+      const popupA1b = makeMockPage({ url: () => "https://help.example.com/", title: async () => "Help" });
+      const popupA2 = makeMockPage({
+        url: () => "https://pay.example.com/checkout?token=SECRET_TOK",
+        title: async () => "Checkout A2",
+      });
+      const nested = makeMockPage({ url: () => "https://accounts.example.com/2fa", title: async () => "2FA" });
+      popupHandlers[0]!(popupA1, pageA1);
+      popupHandlers[0]!(popupA2, pageA2);
+      popupHandlers[0]!(popupA1b, pageA1);
+      // A popup opened by a popup counts against its root opener, as Electron's per-opener popup lifecycle does.
+      popupHandlers[0]!(nested, popupA1);
 
-    // 1. list_popups on thread A returns both popups with scrubbed URLs, isPopup=true, adopted=false, exact openerTabId.
-    const listedAll = await manager.handleTabRequest({
-      id: `${manager.epoch}.a:3`,
-      threadKey: "local:thread-a",
-      request: { op: "list_popups" },
-    });
-    assert.equal(listedAll.outcome.kind, "ok");
-    const allPopups = (listedAll.outcome.value as { popups: ReadonlyArray<Record<string, unknown>> }).popups;
-    assert.equal(allPopups.length, 2);
-    const p1 = allPopups.find((p) => p["openerTabId"] === tabA1Id);
-    const p2 = allPopups.find((p) => p["openerTabId"] === tabA2Id);
-    assert.ok(p1 && p2);
-    assert.equal(p1["url"], "https://accounts.example.com/oauth");
-    assert.equal(p1["isPopup"], true);
-    assert.equal(p1["adopted"], false);
-    assert.equal(p2["url"], "https://pay.example.com/checkout");
+      // 1. Each opener numbers its own popups from 1; nested popups never stack a second :popup: suffix.
+      const tabsA = await tabsOf("local:thread-a");
+      const popups = tabsA.filter((t) => t["isPopup"] === true);
+      assert.deepEqual(
+        popups.map((p) => [p["tabId"], p["openerTabId"], p["adopted"]]).sort(),
+        [
+          [`${tabA1Id}:popup:1`, tabA1Id, false],
+          [`${tabA1Id}:popup:2`, tabA1Id, false],
+          [`${tabA1Id}:popup:3`, tabA1Id, false],
+          [`${tabA2Id}:popup:1`, tabA2Id, false],
+        ].sort(),
+      );
+      for (const p of popups) assert.match(String(p["tabId"]), /^[^:]+:popup:[0-9]+$/);
+      const p1 = popups.find((p) => p["tabId"] === `${tabA1Id}:popup:1`)!;
+      assert.equal(p1["url"], "https://accounts.example.com/oauth");
+      assert.equal(popups.find((p) => p["tabId"] === `${tabA2Id}:popup:1`)?.["url"], "https://pay.example.com/checkout");
 
-    // 2. list_popups with openerTabId filter returns only matching opener's popup.
-    const filtered = await manager.handleTabRequest({
-      id: `${manager.epoch}.a:4`,
-      threadKey: "local:thread-a",
-      request: { op: "list_popups", openerTabId: tabA1Id },
-    });
-    assert.equal(filtered.outcome.kind, "ok");
-    const filteredPopups = (filtered.outcome.value as { popups: ReadonlyArray<Record<string, unknown>> }).popups;
-    assert.equal(filteredPopups.length, 1);
-    assert.equal(filteredPopups[0]?.["tabId"], p1["tabId"]);
+      // 2. Thread B sees none of thread A's popups and cannot bind one.
+      assert.equal((await tabsOf("local:thread-b")).some((t) => t["isPopup"] === true), false);
+      const crossSelect = await call("local:thread-b", { op: "select_tab", tabId: `${tabA1Id}:popup:1` });
+      assert.deepEqual(crossSelect.outcome, { kind: "refused", reason: "tab_closed" });
 
-    // 3. Cross-thread isolation: thread B sees zero popups and cannot adopt thread A's popup!
-    const listedB = await manager.handleTabRequest({
-      id: `${manager.epoch}.b:2`,
-      threadKey: "local:thread-b",
-      request: { op: "list_popups" },
-    });
-    assert.deepEqual(listedB.outcome, { kind: "ok", value: { popups: [] } });
+      // 3. The removed popup RPCs are unsupported ops, for every thread and argument shape.
+      for (const request of [
+        { op: "list_popups" },
+        { op: "list_popups", openerTabId: tabA1Id },
+        { op: "adopt_popup", popupTabId: `${tabA1Id}:popup:1` },
+      ]) {
+        const res = await call("local:thread-a", request);
+        assert.deepEqual(res.outcome, { kind: "refused", reason: "unsupported_op" });
+      }
 
-    const crossAdopt = await manager.handleTabRequest({
-      id: `${manager.epoch}.b:3`,
-      threadKey: "local:thread-b",
-      request: { op: "adopt_popup", popupTabId: p1["tabId"] },
-    });
-    assert.deepEqual(crossAdopt.outcome, { kind: "refused", reason: "tab_closed" });
+      // 4. select_tab by the popup tabId adopts it, and the tabRef drives normal tab ops.
+      const selected = await call("local:thread-a", { op: "select_tab", tabId: `${tabA1Id}:popup:1` });
+      assert.equal(selected.outcome.kind, "ok");
+      assert.deepEqual(selected.outcome.tabRef, { threadId: "local:thread-a", tabId: `${tabA1Id}:popup:1`, generation: 1 });
+      assert.deepEqual(selected.outcome.value, {
+        owner: "local:thread-a",
+        url: "https://accounts.example.com/oauth",
+        title: "Sign In A1",
+      });
+      const status = await call("local:thread-a", { op: "status", tabRef: selected.outcome.tabRef });
+      assert.equal(status.outcome.kind, "ok");
+      const after = (await tabsOf("local:thread-a")).find((t) => t["tabId"] === `${tabA1Id}:popup:1`);
+      assert.equal(after?.["adopted"], true);
 
-    // 4. adopt_popup on a regular non-popup tab is refused tab_closed; invalid params refused params_not_allowed.
-    const adoptNonPopup = await manager.handleTabRequest({
-      id: `${manager.epoch}.a:5`,
-      threadKey: "local:thread-a",
-      request: { op: "adopt_popup", popupTabId: tabA1Id },
-    });
-    assert.deepEqual(adoptNonPopup.outcome, { kind: "refused", reason: "tab_closed" });
-
-    const badParams = await manager.handleTabRequest({
-      id: `${manager.epoch}.a:6`,
-      threadKey: "local:thread-a",
-      request: { op: "adopt_popup", popupTabId: "" },
-    });
-    assert.deepEqual(badParams.outcome, { kind: "refused", reason: "params_not_allowed" });
-
-    // 5. adopt_popup by owner thread succeeds with Desktop ScreenRelay parity shape and marks adopted=true.
-    const adopted = await manager.handleTabRequest({
-      id: `${manager.epoch}.a:7`,
-      threadKey: "local:thread-a",
-      request: { op: "adopt_popup", popupTabId: p1["tabId"] },
-    });
-    assert.equal(adopted.outcome.kind, "ok");
-    assert.deepEqual(adopted.outcome.tabRef, {
-      threadId: "local:thread-a",
-      tabId: p1["tabId"],
-      generation: 1,
-    });
-    assert.deepEqual(adopted.outcome.value, {
-      owner: "local:thread-a",
-      openerTabId: tabA1Id,
-      url: "https://accounts.example.com/oauth",
-      title: "Sign In A1",
-      adopted: true,
-    });
-
-    // list_popups and list_tabs now reflect adopted: true on p1!
-    const listedAfter = await manager.handleTabRequest({
-      id: `${manager.epoch}.a:8`,
-      threadKey: "local:thread-a",
-      request: { op: "list_popups", openerTabId: tabA1Id },
-    });
-    assert.equal(listedAfter.outcome.kind, "ok");
-    const afterPopups = (listedAfter.outcome.value as { popups: ReadonlyArray<Record<string, unknown>> }).popups;
-    assert.equal(afterPopups[0]?.["adopted"], true);
-
-    await manager.shutdown();
+      // 5. Numbers are never reused after a popup closes.
+      await popupA1b.close();
+      const late = makeMockPage({ url: () => "https://late.example.com/", title: async () => "Late" });
+      popupHandlers[0]!(late, pageA1);
+      const ids = (await tabsOf("local:thread-a")).map((t) => t["tabId"]);
+      assert.equal(ids.includes(`${tabA1Id}:popup:2`), false);
+      assert.equal(ids.includes(`${tabA1Id}:popup:4`), true);
+    } finally {
+      await manager.shutdown();
+    }
   });
 
   const chromiumDiscovery = discoverBrowserExecutable();
   it.skipIf(!chromiumDiscovery.available)(
-    "real headless Chromium: window.open popup is discoverable via list_popups with openerTabId and adoptable via adopt_popup",
+    "real headless Chromium: window.open popup appears in list_tabs as <opener>:popup:1 and binds via select_tab",
     async () => {
       const server = NodeHttp.createServer((req, res) => {
         res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -257,34 +224,33 @@ describe("R3-A-P1-1: browser-helper list_popups and adopt_popup parity", () => {
         });
         assert.equal(clicked.outcome.kind, "ok");
 
-        // Poll briefly for Chromium's async page/guard event to register the popup.
+        // Chromium registers the popup asynchronously; poll list_tabs (bounded) until it shows up with its URL.
         let popups: ReadonlyArray<Record<string, unknown>> = [];
         for (let i = 0; i < 40; i += 1) {
           const res = await manager.handleTabRequest({
             id: `hc-pop-list-${i}`,
             threadKey: "env:hc-popup",
-            request: { op: "list_popups", openerTabId: openerRef.tabId },
+            request: { op: "list_tabs" },
           });
           assert.equal(res.outcome.kind, "ok");
-          popups = (res.outcome.value as { popups: ReadonlyArray<Record<string, unknown>> }).popups;
+          popups = (res.outcome.value as { tabs: ReadonlyArray<Record<string, unknown>> }).tabs.filter((t) => t["isPopup"] === true);
           if (popups.length > 0 && String(popups[0]?.["url"] ?? "").includes("/oauth")) break;
           await new Promise((r) => setTimeout(r, 50));
         }
         assert.equal(popups.length, 1);
+        assert.equal(popups[0]?.["tabId"], `${openerRef.tabId}:popup:1`);
         assert.equal(popups[0]?.["openerTabId"], openerRef.tabId);
         assert.equal(popups[0]?.["url"], `${origin}/oauth`);
         assert.equal(String(popups[0]?.["url"]).includes("SECRET_999"), false);
 
-        const adopted = await manager.handleTabRequest({
-          id: "hc-pop-adopt",
+        const selected = await manager.handleTabRequest({
+          id: "hc-pop-select",
           threadKey: "env:hc-popup",
-          request: { op: "adopt_popup", popupTabId: popups[0]?.["tabId"] },
+          request: { op: "select_tab", tabId: `${openerRef.tabId}:popup:1` },
         });
-        assert.equal(adopted.outcome.kind, "ok");
-        assert.equal((adopted.outcome.value as { adopted?: boolean }).adopted, true);
-        const popupRef = adopted.outcome.tabRef!;
+        assert.equal(selected.outcome.kind, "ok");
+        const popupRef = selected.outcome.tabRef!;
 
-        // Adopted popup tabRef works with observe/evaluate!
         const evalRes = await manager.handleTabRequest({
           id: "hc-pop-eval",
           threadKey: "env:hc-popup",
