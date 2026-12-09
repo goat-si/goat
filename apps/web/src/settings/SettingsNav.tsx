@@ -1,6 +1,7 @@
 // 4-group · 13-page Settings sidebar + universal `← Back to [prev] (Esc)` (IA-RULE-03/04).
 // Uses unified 1.75px monochrome SVG glyphs and the single Settings search registry (no vertical scroll on 13" screens).
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useLatestRef } from "../lib/useLatest.ts";
 import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
 import { XIcon } from "@v1/solar";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
@@ -209,8 +210,7 @@ export function SettingsNav({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  const returnRef = useRef(returnControl);
-  returnRef.current = returnControl;
+  const returnRef = useLatestRef(returnControl);
 
   const resolvedActive = resolveSettingsRoute(path);
   const canonicalActivePath = resolvedActive.kind === "settings" ? resolvedActive.canonicalPath : path;

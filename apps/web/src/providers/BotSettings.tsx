@@ -6,7 +6,7 @@ import { useState, type ReactNode } from "react";
 import type { BotProfile, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
-import { hasUnsavedDrafts, orderBots, resolveBot, type BotDrafts } from "../settings/bot/botSettingsModel.ts";
+import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "../settings/bot/botSettingsModel.ts";
 import { BotPicker } from "../settings/bot/BotPicker.tsx";
 import { IdentityCard, InstructionsCard } from "../settings/bot/editCards.tsx";
 import { ArchivedBanner, LifecycleCard } from "../settings/bot/LifecycleCard.tsx";
@@ -104,11 +104,7 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
   // Unsaved edits per bot: switching bots keeps them until they are saved or discarded.
   const [drafts, setDrafts] = useState<Readonly<Record<string, BotDrafts>>>({});
   const updateDraft = <K extends keyof BotDrafts>(id: string, key: K) => (update: (current: BotDrafts[K] | undefined) => BotDrafts[K] | undefined) =>
-    setDrafts((all) => {
-      const { [key]: current, ...rest } = all[id] ?? {};
-      const next = update(current as BotDrafts[K] | undefined);
-      return { ...all, [id]: next === undefined ? rest : { ...rest, [key]: next } };
-    });
+    setDrafts((all) => updateBotDraft(all, id, key, update));
   const unsavedIds = new Set(Object.keys(drafts).filter((id) => { const b = bots[id]; return b !== undefined && hasUnsavedDrafts(b, drafts[id]); }));
   const ordered = orderBots(bots);
   const bot = resolveBot(bots, botId);

@@ -102,22 +102,24 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
     inFlightRef.current = true;
     setRotatePending(true);
     setRotateError(null);
-    try {
-      const result = await onRotate(entry.id, rawValue);
-      if (result.ok) {
-        clearRotateInput();
-        setRotatingOpen(false);
-      } else {
+    await (async () => {
+      try {
+        const result = await onRotate(entry.id, rawValue);
+        if (result.ok) {
+          clearRotateInput();
+          setRotatingOpen(false);
+        } else {
+          if (forgetOnFailure) clearRotateInput();
+          setRotateError(result.message || copy.genericRotateError);
+        }
+      } catch {
         if (forgetOnFailure) clearRotateInput();
-        setRotateError(result.message || copy.genericRotateError);
+        setRotateError(copy.genericRotateError);
       }
-    } catch {
-      if (forgetOnFailure) clearRotateInput();
-      setRotateError(copy.genericRotateError);
-    } finally {
+    })().finally(() => {
       inFlightRef.current = false;
       setRotatePending(false);
-    }
+    });
   };
 
   const handleConfirmRevoke = async () => {
@@ -125,17 +127,19 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
     inFlightRef.current = true;
     setRevokePending(true);
     setRevokeError(null);
-    try {
-      const result = await onRevoke(entry.id);
-      if (!result.ok) {
-        setRevokeError(result.message || copy.genericRevokeError);
+    await (async () => {
+      try {
+        const result = await onRevoke(entry.id);
+        if (!result.ok) {
+          setRevokeError(result.message || copy.genericRevokeError);
+        }
+      } catch {
+        setRevokeError(copy.genericRevokeError);
       }
-    } catch {
-      setRevokeError(copy.genericRevokeError);
-    } finally {
+    })().finally(() => {
       inFlightRef.current = false;
       setRevokePending(false);
-    }
+    });
   };
 
   const sourceLabel = entry.providerHint

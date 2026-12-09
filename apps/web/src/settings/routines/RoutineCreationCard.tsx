@@ -73,14 +73,16 @@ export function RoutineCreationCard({
     inFlightRef.current = true;
     setToggling(true);
     setError(null);
-    try {
-      await onToggleEnabled(routine.id, !routine.enabled);
-    } catch {
-      setError(copy.genericToggleError);
-    } finally {
+    await (async () => {
+      try {
+        await onToggleEnabled(routine.id, !routine.enabled);
+      } catch {
+        setError(copy.genericToggleError);
+      }
+    })().finally(() => {
       inFlightRef.current = false;
       setToggling(false);
-    }
+    });
   };
 
   const handleRunNow = async () => {
@@ -88,14 +90,16 @@ export function RoutineCreationCard({
     inFlightRef.current = true;
     setRunning(true);
     setError(null);
-    try {
-      await onRunNow(routine.id);
-    } catch {
-      setError(copy.genericRunNowError);
-    } finally {
+    await (async () => {
+      try {
+        await onRunNow(routine.id);
+      } catch {
+        setError(copy.genericRunNowError);
+      }
+    })().finally(() => {
       inFlightRef.current = false;
       setRunning(false);
-    }
+    });
   };
 
   return (

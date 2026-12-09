@@ -63,6 +63,14 @@ const ALERT_BOX_STYLE: CSSProperties = {
   ...text(12, "var(--goat2-danger, #D83A3A)"),
 };
 
+/** Copies to the system clipboard; rejects where the page has no clipboard access. */
+async function writeClipboardText(code: string): Promise<void> {
+  if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+    throw new Error("clipboard unavailable");
+  }
+  await navigator.clipboard.writeText(code);
+}
+
 function isLoopbackHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower === "[::1]";
@@ -136,10 +144,7 @@ export function AccountSignInSheet({
   const handleCopyCode = async (code: string) => {
     setScopedCopyError(null);
     try {
-      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-        throw new Error("clipboard unavailable");
-      }
-      await navigator.clipboard.writeText(code);
+      await writeClipboardText(code);
       setScopedCopied({ scope: flowKey, code });
     } catch {
       setScopedCopied(null);

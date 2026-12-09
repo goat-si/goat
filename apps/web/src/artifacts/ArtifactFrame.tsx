@@ -248,14 +248,17 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
   const artifactId = artifact.artifactId;
   const machine = artifact.machine;
   const machineKey = machine?.nodeId ?? "";
+  // machine is named by machineKey: a new object for the same machine opens nothing new, so the effect reads it here.
+  const machineRef = useLatestRef(machine);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Opens a render (a new frame generation) for each artifact version shown; the host answers asynchronously.
   useEffect(() => {
     let cancelled = false;
+    const target = machineRef.current;
     setError(null);
-    void openArtifactRender(client, { artifactId, machine }, version, storage).then((answer) => {
+    void openArtifactRender(client, { artifactId, machine: target }, version, storage).then((answer) => {
       if (cancelled) return;
-      if (!answer.ok) { setError({ message: answer.message, offline: machine !== null && isMachineOfflineReason(answer.reason) }); return; }
+      if (!answer.ok) { setError({ message: answer.message, offline: target !== null && isMachineOfflineReason(answer.reason) }); return; }
       // The hosted web reads the document through its Pen session into its own frame page; elsewhere the frame loads the
       // host's render route.
       const hosted = isHostedWeb() ? hostedHttp() : null;
@@ -268,9 +271,7 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
       setFrames((current) => [...current.filter((f) => f.key === visibleKeyRef.current), slot]);
     });
     return () => { cancelled = true; };
-    // machine is named by machineKey: a new object for the same machine opens nothing new.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- machine is keyed by machineKey.
-  }, [client, artifactId, machineKey, version, storage]);
+  }, [client, artifactId, machineKey, version, storage, machineRef, visibleKeyRef]);
 
   const onLoaded = (key: number) => {
     setVisibleKey(key);

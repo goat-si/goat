@@ -330,31 +330,31 @@ export function SlackSettingsPage({
     setSaveError(null);
     setSaveStatus(null);
     setSaving(true);
-    try {
-      await onSave({
-        ...(config ? { connectionId: config.connectionId } : {}),
-        enabled: payloadSettings.enabled,
-        authMode: payloadSettings.authMode,
-        unlinkedRuntimeModeCeiling: payloadSettings.unlinkedRuntimeModeCeiling,
-        channelScope: payloadSettings.channelScope,
-        allowedChannelIds: [...payloadSettings.allowedChannelIds],
-        botBindings: payloadSettings.botBindings.map((item) => ({ ...item })),
-        ...(credentialsPatch ? { credentials: credentialsPatch } : {}),
-      });
-      setSavedBaseline(payloadSettings);
-      if (syncDraft) setDraft(payloadSettings);
-      else setDraft((current) => ({ ...current, enabled: payloadSettings.enabled }));
-      setCreds(EMPTY_CREDS);
-      setRevealed(EMPTY_REVEALED);
-      setConfirmClear(false);
-      setSaveStatus(successText);
-      return true;
-    } catch (error) {
-      setSaveError(errorMessageOf(error, failureFallback));
-      return false;
-    } finally {
-      setSaving(false);
-    }
+    return await (async () => {
+      try {
+        await onSave({
+          ...(config ? { connectionId: config.connectionId } : {}),
+          enabled: payloadSettings.enabled,
+          authMode: payloadSettings.authMode,
+          unlinkedRuntimeModeCeiling: payloadSettings.unlinkedRuntimeModeCeiling,
+          channelScope: payloadSettings.channelScope,
+          allowedChannelIds: [...payloadSettings.allowedChannelIds],
+          botBindings: payloadSettings.botBindings.map((item) => ({ ...item })),
+          ...(credentialsPatch ? { credentials: credentialsPatch } : {}),
+        });
+        setSavedBaseline(payloadSettings);
+        if (syncDraft) setDraft(payloadSettings);
+        else setDraft((current) => ({ ...current, enabled: payloadSettings.enabled }));
+        setCreds(EMPTY_CREDS);
+        setRevealed(EMPTY_REVEALED);
+        setConfirmClear(false);
+        setSaveStatus(successText);
+        return true;
+      } catch (error) {
+        setSaveError(errorMessageOf(error, failureFallback));
+        return false;
+      }
+    })().finally(() => setSaving(false));
   };
 
   const handleSave = async () => {
@@ -416,54 +416,54 @@ export function SlackSettingsPage({
     if (!config || !onGenerateLinkCode) return;
     setGeneratingLinkCode(true);
     setLinkCodeError(null);
-    try {
-      setLinkCode(await onGenerateLinkCode(config.connectionId));
-    } catch (error) {
-      setLinkCode(null);
-      setLinkCodeError(errorMessageOf(error, t("settings.slack.linking.generateFailed")));
-    } finally {
-      setGeneratingLinkCode(false);
-    }
+    await (async () => {
+      try {
+        setLinkCode(await onGenerateLinkCode(config.connectionId));
+      } catch (error) {
+        setLinkCode(null);
+        setLinkCodeError(errorMessageOf(error, t("settings.slack.linking.generateFailed")));
+      }
+    })().finally(() => setGeneratingLinkCode(false));
   };
 
   const handleUnlinkUser = async (slackUserId: string) => {
     if (!config || !onUnlinkUser) return;
     setUnlinkingUserId(slackUserId);
     setUnlinkError(null);
-    try {
-      await onUnlinkUser(config.connectionId, slackUserId);
-    } catch (error) {
-      setUnlinkError(errorMessageOf(error, t("settings.slack.linking.unlinkFailed", { id: slackUserId })));
-    } finally {
-      setUnlinkingUserId(null);
-    }
+    await (async () => {
+      try {
+        await onUnlinkUser(config.connectionId, slackUserId);
+      } catch (error) {
+        setUnlinkError(errorMessageOf(error, t("settings.slack.linking.unlinkFailed", { id: slackUserId })));
+      }
+    })().finally(() => setUnlinkingUserId(null));
   };
 
   const runAction = async (kind: "ping" | "reconnect" | "disconnect") => {
     if (!config) return;
     setActionBusy(kind);
     setActionFeedback(null);
-    try {
-      if (kind === "ping" && onTestPing) {
-        setActionFeedback(formatSlackPingFeedback(await onTestPing(config.connectionId)));
-      } else if (kind === "reconnect" && onReconnect) {
-        await onReconnect(config.connectionId);
-        setActionFeedback({ tone: "neutral", text: t("settings.slack.action.reconnectRequested") });
-      } else if (kind === "disconnect" && onDisconnect) {
-        await onDisconnect(config.connectionId);
-        setActionFeedback({ tone: "neutral", text: t("settings.slack.action.disconnected") });
+    await (async () => {
+      try {
+        if (kind === "ping" && onTestPing) {
+          setActionFeedback(formatSlackPingFeedback(await onTestPing(config.connectionId)));
+        } else if (kind === "reconnect" && onReconnect) {
+          await onReconnect(config.connectionId);
+          setActionFeedback({ tone: "neutral", text: t("settings.slack.action.reconnectRequested") });
+        } else if (kind === "disconnect" && onDisconnect) {
+          await onDisconnect(config.connectionId);
+          setActionFeedback({ tone: "neutral", text: t("settings.slack.action.disconnected") });
+        }
+      } catch (error) {
+        const fallback =
+          kind === "ping"
+            ? t("settings.slack.action.pingFailed")
+            : kind === "reconnect"
+              ? t("settings.slack.action.reconnectFailed")
+              : t("settings.slack.action.disconnectFailed");
+        setActionFeedback({ tone: "error", text: errorMessageOf(error, fallback) });
       }
-    } catch (error) {
-      const fallback =
-        kind === "ping"
-          ? t("settings.slack.action.pingFailed")
-          : kind === "reconnect"
-            ? t("settings.slack.action.reconnectFailed")
-            : t("settings.slack.action.disconnectFailed");
-      setActionFeedback({ tone: "error", text: errorMessageOf(error, fallback) });
-    } finally {
-      setActionBusy(null);
-    }
+    })().finally(() => setActionBusy(null));
   };
 
   const botNameById = (botId: string): string => {

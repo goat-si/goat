@@ -168,32 +168,34 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
 
     submittingRef.current = true;
     setSubmitting(true);
-    try {
-      const result = await onSubmit({
-        title: trimmedTitle,
-        prompt: trimmedPrompt,
-        enabled: true,
-        schedule,
-        notificationPolicy: policyFor(notificationPolicy, botThreadId),
-        boundThreadId: botThreadId,
-      });
-      if (result.ok) {
-        setTitle("");
-        setPrompt("");
-        setIntervalMinutes("30");
-        setTimeOfDay("09:00");
-        setWeekdays([]);
-        setWebhookHeader("");
-        setFormError(null);
-      } else {
-        setFormError(result.message || copy.genericCreateError);
+    await (async () => {
+      try {
+        const result = await onSubmit({
+          title: trimmedTitle,
+          prompt: trimmedPrompt,
+          enabled: true,
+          schedule,
+          notificationPolicy: policyFor(notificationPolicy, botThreadId),
+          boundThreadId: botThreadId,
+        });
+        if (result.ok) {
+          setTitle("");
+          setPrompt("");
+          setIntervalMinutes("30");
+          setTimeOfDay("09:00");
+          setWeekdays([]);
+          setWebhookHeader("");
+          setFormError(null);
+        } else {
+          setFormError(result.message || copy.genericCreateError);
+        }
+      } catch {
+        setFormError(copy.genericCreateError);
       }
-    } catch {
-      setFormError(copy.genericCreateError);
-    } finally {
+    })().finally(() => {
       submittingRef.current = false;
       setSubmitting(false);
-    }
+    });
   };
 
   return (

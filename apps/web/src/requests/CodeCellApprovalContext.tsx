@@ -2,7 +2,8 @@ import { useWebT, webT } from "../i18n/index.ts";
 // Full-script approval context card for GOAT 2 Universal Code Mode (`goat_run`, D-2026-12-01-R §9.5 #3).
 // Primary focus is ALWAYS the single blocked call and its effective arguments; the redacted full script is
 // collapsed by default and fetched on demand from the host's ephemeral blob endpoint.
-import { useRef, useState } from "react";
+import { useState } from "react";
+import { useLatestRef } from "../lib/useLatest.ts";
 import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 
@@ -75,8 +76,7 @@ export function CodeCellApprovalContext({
 }: CodeCellApprovalContextProps) {
   const t = useWebT();
   const currentKey = `${threadId ?? ""}:${meta.cellId}:${meta.scriptBlobId ?? ""}`;
-  const activeKeyRef = useRef(currentKey);
-  activeKeyRef.current = currentKey;
+  const activeKeyRef = useLatestRef(currentKey);
 
   const [rawState, setState] = useState<ScriptDisclosureState>(() => emptyState(currentKey));
   const state = rawState.key === currentKey ? rawState : emptyState(currentKey);

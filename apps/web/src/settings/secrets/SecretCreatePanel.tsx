@@ -97,35 +97,37 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
 
     submittingRef.current = true;
     setSubmitting(true);
-    try {
-      const trimmedDomain = domain.trim();
-      const trimmedDesc = description.trim();
-      const result = await onSubmit({
-        name: name.trim(),
-        scope,
-        ...(trimmedDomain.length > 0 ? { domain: trimmedDomain } : {}),
-        ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
-        value: rawValue,
-      });
-      if (result.ok) {
-        // Clear write-only secret material immediately from the uncontrolled DOM input after saving.
-        clearSecretInput();
-        setName("");
-        setDomain("");
-        setDescription("");
-        setScope("global");
-        setFormError(null);
-      } else {
+    await (async () => {
+      try {
+        const trimmedDomain = domain.trim();
+        const trimmedDesc = description.trim();
+        const result = await onSubmit({
+          name: name.trim(),
+          scope,
+          ...(trimmedDomain.length > 0 ? { domain: trimmedDomain } : {}),
+          ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
+          value: rawValue,
+        });
+        if (result.ok) {
+          // Clear write-only secret material immediately from the uncontrolled DOM input after saving.
+          clearSecretInput();
+          setName("");
+          setDomain("");
+          setDescription("");
+          setScope("global");
+          setFormError(null);
+        } else {
+          if (forgetOnFailure) clearSecretInput();
+          setFormError(result.message || copy.genericSaveError);
+        }
+      } catch {
         if (forgetOnFailure) clearSecretInput();
-        setFormError(result.message || copy.genericSaveError);
+        setFormError(copy.genericSaveError);
       }
-    } catch {
-      if (forgetOnFailure) clearSecretInput();
-      setFormError(copy.genericSaveError);
-    } finally {
+    })().finally(() => {
       submittingRef.current = false;
       setSubmitting(false);
-    }
+    });
   };
 
   return (

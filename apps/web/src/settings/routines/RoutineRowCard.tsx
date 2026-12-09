@@ -101,22 +101,24 @@ export function RoutineRowCard({
     inFlightRef.current = true;
     setBotPending(true);
     setActionError(null);
-    try {
-      // Important updates post into a chat: the host refuses to unbind such a routine unless the policy changes too.
-      const input: UpdateRoutineInput =
-        next === null && routine.notificationPolicy === "important_updates"
-          ? { boundThreadId: null, notificationPolicy: "all_runs" }
-          : { boundThreadId: next };
-      const result = await onChangeBot(routine.id, input);
-      if (!result.ok) {
-        setActionError(result.message || copy.genericBotUpdateError);
+    await (async () => {
+      try {
+        // Important updates post into a chat: the host refuses to unbind such a routine unless the policy changes too.
+        const input: UpdateRoutineInput =
+          next === null && routine.notificationPolicy === "important_updates"
+            ? { boundThreadId: null, notificationPolicy: "all_runs" }
+            : { boundThreadId: next };
+        const result = await onChangeBot(routine.id, input);
+        if (!result.ok) {
+          setActionError(result.message || copy.genericBotUpdateError);
+        }
+      } catch {
+        setActionError(copy.genericBotUpdateError);
       }
-    } catch {
-      setActionError(copy.genericBotUpdateError);
-    } finally {
+    })().finally(() => {
       inFlightRef.current = false;
       setBotPending(false);
-    }
+    });
   };
   const botChoices = routineBotChoices(bots, routine.boundThreadId, { none: copy.botNone, otherThread: copy.botOtherThread });
   const ownerLabel = botChoices.find((choice) => choice.value === (routine.boundThreadId ?? ""))?.label ?? copy.botNone;
@@ -126,17 +128,19 @@ export function RoutineRowCard({
     inFlightRef.current = true;
     setTogglePending(true);
     setActionError(null);
-    try {
-      const result = await onToggleEnabled(routine.id, nextEnabled);
-      if (!result.ok) {
-        setActionError(result.message || copy.genericToggleError);
+    await (async () => {
+      try {
+        const result = await onToggleEnabled(routine.id, nextEnabled);
+        if (!result.ok) {
+          setActionError(result.message || copy.genericToggleError);
+        }
+      } catch {
+        setActionError(copy.genericToggleError);
       }
-    } catch {
-      setActionError(copy.genericToggleError);
-    } finally {
+    })().finally(() => {
       inFlightRef.current = false;
       setTogglePending(false);
-    }
+    });
   };
 
   const handleRunNow = async () => {
@@ -144,17 +148,19 @@ export function RoutineRowCard({
     inFlightRef.current = true;
     setRunPending(true);
     setActionError(null);
-    try {
-      const result = await onRunNow(routine.id);
-      if (!result.ok) {
-        setActionError(result.message || copy.genericRunNowError);
+    await (async () => {
+      try {
+        const result = await onRunNow(routine.id);
+        if (!result.ok) {
+          setActionError(result.message || copy.genericRunNowError);
+        }
+      } catch {
+        setActionError(copy.genericRunNowError);
       }
-    } catch {
-      setActionError(copy.genericRunNowError);
-    } finally {
+    })().finally(() => {
       inFlightRef.current = false;
       setRunPending(false);
-    }
+    });
   };
 
   const handleConfirmDelete = async () => {
@@ -162,17 +168,19 @@ export function RoutineRowCard({
     inFlightRef.current = true;
     setDeletePending(true);
     setActionError(null);
-    try {
-      const result = await onDelete(routine.id);
-      if (!result.ok) {
-        setActionError(result.message || copy.genericDeleteError);
+    await (async () => {
+      try {
+        const result = await onDelete(routine.id);
+        if (!result.ok) {
+          setActionError(result.message || copy.genericDeleteError);
+        }
+      } catch {
+        setActionError(copy.genericDeleteError);
       }
-    } catch {
-      setActionError(copy.genericDeleteError);
-    } finally {
+    })().finally(() => {
       inFlightRef.current = false;
       setDeletePending(false);
-    }
+    });
   };
 
   const scheduleSummary = formatRoutineSchedule(routine.schedule, locale);

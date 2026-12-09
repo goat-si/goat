@@ -23,13 +23,15 @@ export function WelcomePreferences({ onContinue }: { readonly onContinue: () => 
   const changeSharing = async (next: boolean) => {
     if (!client || !ready || busy) return;
     setBusy(true); setError(null);
-    try {
-      const result = await updateMemorySettings(client, { memorySyncEnabled: next });
-      if (result.ok) setSaved(next);
-      else setError(result.message);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("welcome.preferences.saveError"));
-    } finally { setBusy(false); }
+    await (async () => {
+      try {
+        const result = await updateMemorySettings(client, { memorySyncEnabled: next });
+        if (result.ok) setSaved(next);
+        else setError(result.message);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t("welcome.preferences.saveError"));
+      }
+    })().finally(() => setBusy(false));
   };
 
   return <section data-onboarding-surface="true" data-welcome-preferences="" className="welcome-preferences">

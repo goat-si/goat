@@ -248,11 +248,17 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   // start reply (phase starting, then waiting with authorizationUrl in a providers frame), so it opens once on arrival.
   const started = useRef(new Set<string>());
   const opened = useRef(new Set<string>());
+  // The flows whose page was opened, for the labels: opened stays the synchronous once-only guard.
+  const [openedFlowIds, setOpenedFlowIds] = useState<ReadonlySet<string>>(() => new Set());
+  const markOpened = (flowId: string) => {
+    opened.current.add(flowId);
+    setOpenedFlowIds((current) => (current.has(flowId) ? current : new Set(current).add(flowId)));
+  };
   const needsConsent = (st: { interaction?: { type: string; requiresConsent?: boolean } | null } | null | undefined) =>
     st?.interaction?.type === "browser" && st.interaction.requiresConsent === true;
   const openOnce = (flowId: string | null, url: string | null | undefined) => {
     if (!flowId || !url || opened.current.has(flowId)) return;
-    opened.current.add(flowId);
+    markOpened(flowId);
     openUrl(url);
   };
   const start = (methodId?: string) => act.run("start", async () => {
@@ -284,12 +290,12 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     const cancel = <Button onClick={() => { setSecrets({}); setTerminalLine(""); void act.run("cancel", () => call("providerAuth.cancel", { instanceId: e.instanceId, flowId: flow.flowId ?? "" })); }}>{tr("providers.action.cancel")}</Button>;
     const respond = (interactionId: string, response: unknown) => call("providerAuth.respond", { instanceId: e.instanceId, flowId: flow.flowId ?? "", interactionId, response });
     const signInUrl = flow.authorizationUrl ?? (step?.type === "browser" ? step.url : null);
-    const pageOpened = flow.flowId !== null && opened.current.has(flow.flowId);
+    const pageOpened = flow.flowId !== null && openedFlowIds.has(flow.flowId);
     let heading = flow.phase === "verifying" ? tr("providers.auth.checking") : flow.phase === "starting" && !flow.authorizationUrl ? tr("providers.auth.starting") : tr("providers.auth.finishInBrowser");
     let detail: ReactNode = <div style={text(13, MUTED)}>{flow.message ?? (pageOpened ? tr("providers.auth.pageOpened") : tr("providers.auth.openPage"))}</div>;
     let actions: ReactNode = (
       <>
-        {signInUrl ? <Button primary onClick={() => { if (flow.flowId) opened.current.add(flow.flowId); openUrl(signInUrl); }}>{pageOpened ? tr("providers.auth.openBrowserAgain") : tr("providers.auth.openBrowser")}</Button> : null}
+        {signInUrl ? <Button primary onClick={() => { if (flow.flowId) markOpened(flow.flowId); openUrl(signInUrl); }}>{pageOpened ? tr("providers.auth.openBrowserAgain") : tr("providers.auth.openBrowser")}</Button> : null}
         {signInUrl ? <Button onClick={() => void navigator.clipboard?.writeText(signInUrl)}>{tr("providers.auth.copyLink")}</Button> : null}
         {cancel}
       </>
