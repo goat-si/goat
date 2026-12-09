@@ -73,7 +73,28 @@ MCP-ATT-TARGET (open by design):
 | `goat2_p5-mbfence-att-target` | P5 MB-FENCE/ATT-TARGET audit | test + docs | see push (2026-12-09) |
 
 ## Verification Proofs
-Filled in below as checks run.
+All observed on this branch (base `989a6c43d7`, test commit `6198542823`) on a Linux lane VM, 2026-12-09:
+
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host --test mcp_attachments` -> 5 passed (new assertions green).
+- Mutation: `attachment_target` cross-thread refusal disabled -> `an_upload_prepared_over_mcp_reaches_the_engine`
+  failed at `mcp_attachments.rs:488` (`attachment_not_uploaded` != `not_available`); restored. The upload
+  record still refused the foreign id with the guard off.
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host --no-fail-fast` -> 141 targets ok, 3 failed, none touched by
+  this branch (the branch changes only `mcp_attachments.rs` and docs, so these binaries equal the base's):
+  `control_cli` `cli_controls_running_host_without_leaking_credentials` (config keys 47 vs expected 46, base
+  drift); `service_cli` `service_install_is_enabled_without_opt_in` (no systemd user manager on this VM);
+  `card_order_tests::heartbeat_pings_between_live_cards_are_answered_and_skipped` (flaky: passed in the first
+  full run and 5/5 alone).
+- `cargo fmt --all --check` -> ok. `cargo clippy -p goat2-host --all-targets --no-deps -- -D warnings` -> ok.
+  `cargo check --workspace --all-targets --locked` -> ok.
+- `pnpm check:ratchets` -> pass. `python3 scripts/v1-lift.py --check` -> 0 problems.
+  `node scripts/check-discipline.ts 989a6c43d7` -> 0 findings.
+- `crates/goat2-host-core/src` net lines vs base: 0.
+- Review: Codex `gpt-6.1-terra` xhigh, round 1 FAIL (two P1 residuals, answered above), round 2 PASS on
+  `77bbc9e8c6`.
+
+NOT RUN: macOS/Windows host run; runtime race reproduction of the two residuals; full workspace `cargo test`
+(only the touched crate, per the slice).
 
 ## Open Gaps
 - MCP-ATT-TARGET: cross-thread `send_attachments` (v1 parity) needs a one-lock-at-a-time claim handoff
