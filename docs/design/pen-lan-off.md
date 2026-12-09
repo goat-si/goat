@@ -265,8 +265,10 @@ Windows machine anyway, without a firewall prompt:
   per-address handshake bucket (64, 16 per second), pending and connection caps, and the code join's one pre-hello place
   per source hold the whole tailnet together, the way the rendezvous counts as one source. The global caps are
   unchanged and nothing trusts a loopback source (`PrivatePeer` only gates the listener, which serves tailnet traffic
-  here), so one tailnet device that keeps handshaking without an admitted key can push the others onto the relays,
-  and nothing more. Splitting them needs Tailscale's PROXY protocol (`tailscale serve --proxy-protocol=2`, a
+  here), so one tailnet device that keeps handshaking without an admitted key can make the others' direct sessions
+  fail: a client session then goes on through its relays, but a code join that already opened the direct socket ends
+  with an error when its handshake is refused or its pre-hello place is taken (it does not retry through the
+  rendezvous), and the person starts it again. Splitting them needs Tailscale's PROXY protocol (`tailscale serve --proxy-protocol=2`, a
   `ProxyProtocol` field GOAT's route recognizer must then accept) with a fallback for older Tailscale clients; that is
   follow-up work and needs a Windows run with a real `tailscale serve`.
 

@@ -442,6 +442,58 @@ async fn a_magicdns_target_gets_the_rendezvous_of_the_peer_with_that_name() {
     v6_only.peers[1].ips = vec![ip("fd7a:115c:a1e0::2")];
     let probes: Arc<dyn crate::identity::IdentityProbes> = Arc::new(Status(v6_only));
     assert_eq!(rendezvous_for(probes, &target).await, None);
+
+    // An IPv4 outside 100.64.0.0/10 listed first is skipped, as the peer's own status read skips it.
+    let mut odd = joiner.clone();
+    odd.peers[1].ips = vec![ip("192.168.1.7"), ip("100.101.1.2")];
+    let probes: Arc<dyn crate::identity::IdentityProbes> = Arc::new(Status(odd));
+    assert_eq!(rendezvous_for(probes, &target).await, want);
+}
+
+/// The whole host path: `code_join_start` with a MagicDNS name sends Pen the name and the rendezvous label of the
+/// peer listed under it, so Pen can meet that machine on the relays when its listener does not answer (Pen's side:
+/// TestCodeJoinMagicDNSUnreachableUsesTheRendezvous and TestCodeJoinRefusesAMagicDNSRebinding).
+#[cfg(unix)]
+#[tokio::test]
+async fn code_join_start_by_name_sends_the_peers_rendezvous() {
+    use goat2_fleet::naming::TailnetDevice;
+    let script: Script = Arc::new(|v, _| match v["op"].as_str() {
+        Some("status") => {
+            vec![json!({"name": "n2", "features": ["join.code.relay/1", "join.code.magicdns/1"]})]
+        }
+        Some("join.code") => {
+            vec![json!({"t": "code", "code": "042917", "node": "aaaaaaaaaaaaaaaaaaaaaaaaaa"})]
+        }
+        _ => vec![json!({"error": "unexpected"})],
+    });
+    let (dir, seen) = scripted_pen(script);
+    let mut joiner = TailscaleRead::missing();
+    joiner.magic_dns = Some("office-mac.tail1234.ts.net".into());
+    joiner.peers = vec![TailnetDevice {
+        host_name: "win-box".into(),
+        dns_name: Some("win-box.tail1234.ts.net".into()),
+        ips: vec![ip("100.101.1.2")],
+        online: true,
+        os: "windows".into(),
+    }];
+    let joins = Arc::new(CodeJoins::default());
+    let value = joins
+        .start_value(
+            dir.path(),
+            Arc::new(Status(joiner)),
+            "Win-Box.Tail1234.ts.net:47021",
+            Some("office-mac".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(value.code_join_started.unwrap().code, "042917");
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![
+            json!({"op": "status"}),
+            json!({"op": "join.code", "address": "win-box.tail1234.ts.net:47021", "name": "office-mac", "rendezvous": "tail1234.ts.net/100.101.1.2"}),
+        ]
+    );
 }
 
 #[cfg(unix)]

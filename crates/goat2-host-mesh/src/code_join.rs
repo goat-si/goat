@@ -169,22 +169,22 @@ pub fn own_rendezvous(read: &TailscaleRead) -> Option<String> {
 pub fn rendezvous_toward(read: &TailscaleRead, address: IpAddr) -> Option<String> {
     let ip = match address {
         IpAddr::V4(v4) => v4,
-        IpAddr::V6(_) => read
-            .peers
-            .iter()
-            .find(|d| d.ips.contains(&address))?
-            .ips
-            .iter()
-            .find_map(|ip| match ip {
-                IpAddr::V4(v4) => Some(*v4),
-                IpAddr::V6(_) => None,
-            })?,
+        IpAddr::V6(_) => peer_ipv4(read.peers.iter().find(|d| d.ips.contains(&address))?)?,
     };
     rendezvous_label(read.magic_dns.as_deref(), ip)
 }
 
+/// A peer's first Tailscale IPv4 (100.64.0.0/10), as the peer's own own_rendezvous picks it from its status.
+fn peer_ipv4(peer: &goat2_fleet::naming::TailnetDevice) -> Option<Ipv4Addr> {
+    peer.ips.iter().find_map(|ip| match ip {
+        IpAddr::V4(v4) if goat2_fleet::naming::is_tailscale_cgnat_ipv4(*v4) => Some(*v4),
+        _ => None,
+    })
+}
+
 /// The rendezvous label of the tailnet peer this machine's `tailscale status` lists under the MagicDNS name `name`
-/// (lowercase, no trailing dot, as code_join_address returns it): that peer's own name and its first Tailscale IPv4,
+/// (lowercase, no trailing dot, as code_join_address returns it): that peer's own name and its first Tailscale IPv4
+/// (100.64.0.0/10),
 /// the label it computes for itself (own_rendezvous). Nothing resolves the name; a name no listed peer carries, or a
 /// peer listed without an IPv4, has none (the join is direct only).
 pub fn rendezvous_toward_name(read: &TailscaleRead, name: &str) -> Option<String> {
@@ -193,11 +193,7 @@ pub fn rendezvous_toward_name(read: &TailscaleRead, name: &str) -> Option<String
             .as_deref()
             .is_some_and(|n| n.trim_end_matches('.').eq_ignore_ascii_case(name))
     })?;
-    let ip = peer.ips.iter().find_map(|ip| match ip {
-        IpAddr::V4(v4) => Some(*v4),
-        IpAddr::V6(_) => None,
-    })?;
-    rendezvous_label(Some(name), ip)
+    rendezvous_label(Some(name), peer_ipv4(peer)?)
 }
 
 /// rendezvous_toward (an IP) or rendezvous_toward_name (a MagicDNS name) with this computer's `tailscale status`
