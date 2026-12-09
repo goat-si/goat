@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use tempfile::tempdir;
 
 use super::*;
+use super::metered::{OS_METERED_PROBE_TIMEOUT, finish_metered_probe, parse_linux_nm_metered_output, parse_macos_default_interface, parse_macos_ifconfig_metered, parse_windows_netsh_metered, parse_windows_wlan_profile, run_metered_probe, spawn_metered_probe};
 
 mod support;
 use self::support::{
