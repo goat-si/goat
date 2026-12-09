@@ -140,3 +140,21 @@ Observed ACP shape of agy's lazy proxy: `name: "call_mcp_tool"`, `kind: "execute
 - Parsing: GOAT's MCP server receives an object and rejects unknown fields; if agy forwarded a string
   unchanged, the call fails at the server after an approval that named its decoded target. The strict
   rules only ever resolve a string the server would read the same way when decoded.
+
+## C-Gate round 1 (FAIL) fixes
+
+- P1 (also on origin/goat2): `ToolName: goat_call` with a foreign `tool_name` alias and
+  `Arguments: {path: code.run}` counted as Code Mode and could be auto-allowed. `is_code_run_tool_call`
+  now needs every identity alias to name the dispatcher, and `screen_class` returns Unresolved when
+  GOAT's server is named but an alias names another tool (a foreign server keeps the Screen class).
+- P2: the exit-code exemption by name needs an object rawInput without shell fields; a bare result
+  update is judged as on origin/goat2.
+
+## C-Gate round 2 (FAIL) fix
+
+- P1 (also on origin/goat2): identity aliases naming different tools (`ToolName: goat_call` or
+  `goat_run` beside `tool_name: goat_screen_run`) were read one alias at a time, so a screen mark could
+  accompany a Code Mode identity and be auto-allowed. `mcp_tool::identity_aliases_conflict`
+  (server/ServerName; ToolName/tool_name/tool-with-server must agree) makes `mcp_call` name no tool,
+  and `Claim.alias_conflict` (latched in the record) refuses with ALIAS_CONFLICT_REASON before any
+  identity is accepted. Contracts calls a dispatcher alias mix an unresolved goat_call.

@@ -214,3 +214,14 @@ fn one_foreign_identity_alias_makes_a_route_unresolved_never_code_mode() {
     assert!(is_screen_tool_call(Some("goat_call"), &foreign));
     assert!(!is_unresolved_goat_call(Some("goat_call"), &foreign));
 }
+
+#[test]
+fn a_screen_alias_beside_goat_call_is_unresolved_never_code_mode() {
+    let input = json!({"ServerName": "goat", "ToolName": "goat_call",
+        "tool_name": "goat_screen_run", "Arguments": {"path": "code.run", "args": {"code": "x"}}});
+    for name in PROXY_NAMES {
+        assert!(!is_code_run_tool_call(name, &input), "{name:?}");
+        assert!(is_screen_tool_call(name, &input), "{name:?}");
+        assert!(is_unresolved_goat_call(name, &input), "{name:?}");
+    }
+}

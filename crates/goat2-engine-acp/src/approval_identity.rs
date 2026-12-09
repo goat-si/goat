@@ -49,6 +49,8 @@ pub const MAX_RECORDED_CALLS_TOTAL: usize = 4 * MAX_RECORDED_CALLS;
 const MAX_RECORDED_INPUT_BYTES: usize = 64 * 1024;
 /// Longest server, tool, target or call id an approval shows.
 const MAX_LABEL_PART_CHARS: usize = 120;
+/// Why a call whose input names two different servers or tools is refused.
+pub const ALIAS_CONFLICT_REASON: &str = "the tool call's input names more than one server or tool";
 /// Why a goat_call whose target GOAT cannot resolve is refused (it could be screen.run, so it is
 /// handled as fail closed as a screen call, but it is not one).
 pub const UNRESOLVED_GOAT_CALL_REASON: &str =
@@ -163,6 +165,9 @@ pub struct Claim {
     /// ([goat2_contracts::is_unresolved_goat_call]). Always refused with
     /// [UNRESOLVED_GOAT_CALL_REASON], whatever identity another source names.
     pub unresolved: bool,
+    /// The input names its server or tool in two fields that disagree
+    /// ([crate::mcp_tool::identity_aliases_conflict]). Always refused.
+    pub alias_conflict: bool,
 }
 
 /// Two complete identities are the same tool when both are GOAT's screen tool (directly or
@@ -309,6 +314,10 @@ pub fn claim_of(state: &ToolState) -> Claim {
     let mut claim = Claim {
         screen: state.is_screen || state.is_code_run,
         unresolved: state.is_unresolved_goat_call,
+        alias_conflict: state
+            .raw_input
+            .as_ref()
+            .is_some_and(crate::mcp_tool::identity_aliases_conflict),
         ..Claim::default()
     };
     if let Some(call) = mcp_call(state) {
@@ -389,6 +398,7 @@ struct Recorded {
     partial: Option<(Option<String>, Option<String>)>,
     screen: bool,
     unresolved: bool,
+    alias_conflict: bool,
     conflict: bool,
 }
 
@@ -426,6 +436,7 @@ impl RecordView {
                     || tool.as_ref().is_some_and(|t| *t != identity.tool)
             })
             || self.claim.unresolved
+            || self.claim.alias_conflict
             || (self.claim.screen && !identity.is_redacted_code_tool())
     }
 }
@@ -477,6 +488,7 @@ impl CallRecords {
                     partial: None,
                     screen: false,
                     unresolved: false,
+                    alias_conflict: false,
                     conflict: false,
                 });
                 self.calls.len() - 1
@@ -493,6 +505,7 @@ impl CallRecords {
         let claim = claim_of(&normalize(entry.state.clone()));
         entry.screen |= claim.screen;
         entry.unresolved |= claim.unresolved;
+        entry.alias_conflict |= claim.alias_conflict;
         if let Some(full) = claim.full {
             match &entry.first {
                 None => entry.first = Some(full),
@@ -522,6 +535,7 @@ impl CallRecords {
                     partial: c.partial.clone(),
                     screen: c.screen,
                     unresolved: c.unresolved,
+                    alias_conflict: c.alias_conflict,
                 },
                 conflict: c.conflict,
             })
@@ -557,6 +571,9 @@ pub fn resolve(
     // A goat_call whose route does not resolve is refused whatever identity a source names: its
     // own payload disagrees with itself (missing, split or conflicting route), so no single source
     // can be trusted to say which GOAT tool it runs.
+    if claims.iter().any(|c| c.alias_conflict) {
+        return Resolution::Refused(ALIAS_CONFLICT_REASON);
+    }
     if claims.iter().any(|c| c.unresolved) {
         return Resolution::Refused(UNRESOLVED_GOAT_CALL_REASON);
     }
@@ -1364,6 +1381,45 @@ mod tests {
                     call_id: "c1".into(),
                 };
                 assert!(recorded.contradicts(&code_run), "{call}");
+            }
+        }
+    }
+
+    #[test]
+    fn identity_aliases_that_name_different_tools_are_refused_even_without_a_record() {
+        // C-gate round 2: a screen alias beside goat_call / goat_run must not let one alias
+        // pass as Code Mode or describe (auto-allowed) while another names the screen tool.
+        for raw in [
+            json!({"ServerName":"goat", "ToolName":"goat_call", "tool_name":"goat_screen_run",
+                "Arguments":{"path":"code.run", "args":{"code":"x"}}}),
+            json!({"ServerName":"goat", "ToolName":"goat_run", "tool_name":"goat_screen_run",
+                "Arguments":{"code":"x"}}),
+            json!({"ServerName":"goat", "ToolName":"goat_describe", "tool_name":"goat_screen_run",
+                "Arguments":{}}),
+            json!({"ServerName":"goat", "server":"other", "ToolName":"goat_run",
+                "Arguments":{"code":"x"}}),
+            json!({"ServerName":"goat", "ToolName":"goat_call", "tool":"goat_screen_run",
+                "Arguments":{"path":"surface.describe"}}),
+        ] {
+            for (kind, title) in AGY_SPELLINGS {
+                let mut call = agy_call(kind, title, Value::Null);
+                call["rawInput"] = raw.clone();
+                let permission = payload(call.clone());
+                assert!(permission.alias_conflict, "{call}");
+                assert_eq!(
+                    resolve(Some("c1"), &permission, None, None),
+                    Resolution::Refused(ALIAS_CONFLICT_REASON),
+                    "{call}"
+                );
+                let mut update = call.clone();
+                update["sessionUpdate"] = json!("tool_call");
+                let recorded = record(&[update]);
+                let quiet = payload(json!({"toolCallId":"c1"}));
+                assert_eq!(
+                    resolve(Some("c1"), &quiet, Some(&recorded), None),
+                    Resolution::Refused(ALIAS_CONFLICT_REASON),
+                    "{call}"
+                );
             }
         }
     }

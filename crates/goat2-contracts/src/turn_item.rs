@@ -1430,6 +1430,18 @@ fn screen_class(name: Option<&str>, input: &serde_json::Value) -> ScreenClass {
         get("ToolName"),
         if has_server { get("tool") } else { None },
     ];
+    // Identity aliases that name different tools, one of them GOAT's dispatcher: which tool runs
+    // is unknown, so it is an unresolved goat_call even if another alias names the screen tool.
+    {
+        let named: Vec<&Value> = identities.iter().flatten().copied().collect();
+        if named.windows(2).any(|pair| pair[0] != pair[1])
+            && named
+                .iter()
+                .any(|v| v.as_str().is_some_and(|s| is_dispatcher_identity(s.trim())))
+        {
+            return ScreenClass::Unresolved;
+        }
+    }
     if ["tool", "name"]
         .iter()
         .any(|key| get(key).and_then(Value::as_str).is_some_and(direct))

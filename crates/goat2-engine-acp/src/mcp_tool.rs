@@ -307,6 +307,27 @@ pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
     mcp_call_with_commands(state, &[])
 }
 
+/// True when a tool call's input names its MCP server, or its tool, in more than one field and
+/// those fields disagree (`server` vs `ServerName`; `ToolName` vs `tool_name` vs `tool` when a
+/// server is named, since `tool` alone is a goat_call route spelling). Two or more present fields
+/// must be equal.
+pub fn identity_aliases_conflict(raw_input: &Value) -> bool {
+    let Some(input) = raw_input.as_object() else {
+        return false;
+    };
+    let disagree = |keys: &[&str]| {
+        let values: Vec<&Value> = keys.iter().filter_map(|key| input.get(*key)).collect();
+        values.windows(2).any(|pair| pair[0] != pair[1])
+    };
+    let has_server = input.contains_key("server") || input.contains_key("ServerName");
+    let tool_keys: &[&str] = if has_server {
+        &["ToolName", "tool_name", "tool"]
+    } else {
+        &["ToolName", "tool_name"]
+    };
+    disagree(&["server", "ServerName"]) || disagree(tool_keys)
+}
+
 fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     text.get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(prefix))
@@ -317,6 +338,11 @@ fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 /// fallback invocations (v1 `extractMcpToolCallIdentity` with `embeddedTerminalCommands`).
 pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> Option<McpCall> {
     let raw_input = state.raw_input.as_ref().filter(|v| v.is_object());
+    // One input naming two servers or two tools is no one MCP call (C-gate review): reading one
+    // alias would let it pass as whichever tool that alias names.
+    if raw_input.is_some_and(identity_aliases_conflict) {
+        return None;
+    }
     let meta = state.meta.as_ref().filter(|v| v.is_object());
     let input = |key: &str| trimmed(raw_input.and_then(|i| i.get(key)));
     let has_shell_command = !embedded_commands.is_empty()
