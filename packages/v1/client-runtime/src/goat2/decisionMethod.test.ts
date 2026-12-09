@@ -185,6 +185,21 @@ describe("GOAT 2 decisionSubscribe", () => {
     expect(list[0]?.items.map((i) => i.id)).toEqual(["part-0", "part-1", "part-2"]);
   });
 
+  it("resubscribes on a malformed inbox list instead of failing the feed", async () => {
+    let subAttempts = 0;
+    const host = makeHostDouble({
+      onSend(frame, { push }) {
+        if (frame.type !== "subscribe_inbox") return;
+        subAttempts += 1;
+        if (subAttempts === 1) push({ type: "inbox", subId: frame.subId, items: null as never });
+        else push({ type: "inbox", subId: frame.subId, items: [makeDecision({ id: "after-malformed" })] });
+      },
+    });
+    const feeds = await runScoped(host, (wire) => Stream.runCollect(subscribeGoat2Decisions(wire, {}).pipe(Stream.take(1))));
+    expect(subAttempts).toBe(2);
+    expect(Array.from(feeds)[0]?.items.map((i) => i.id)).toEqual(["after-malformed"]);
+  });
+
   it("recovers from transient store_error and malformed part sequences, while propagating fatal errors", async () => {
     let subAttempts = 0;
     const recoveryHost = makeHostDouble({
