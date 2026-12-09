@@ -16,6 +16,9 @@ pub const MAX_PATCH_BYTES_CAP: usize = 262_144;
 pub struct WorktreeStatusArgs {
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `worktree.handoff` arguments.
@@ -82,6 +85,9 @@ pub struct ThreadDiffArgs {
     pub include_patch: Option<bool>,
     #[serde(default)]
     pub max_patch_bytes: Option<u32>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `queue.promote_to_steer` arguments.

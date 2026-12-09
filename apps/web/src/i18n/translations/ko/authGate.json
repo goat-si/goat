@@ -1,4 +1,5 @@
 {
+  "authGate.browserOpenFailed": "GOAT 2가 브라우저를 열지 못했어요. 로그인 링크를 복사해 브라우저에서 여세요.",
   "authGate.checkLocalHost": "호스트 상태 확인",
   "authGate.codeExpired": "코드 만료됨",
   "authGate.codeExpiredHint": "브라우저 로그인이 끝나기 전에 인증 코드가 만료되었습니다. 새 코드를 발급해 다시 시도하세요.",

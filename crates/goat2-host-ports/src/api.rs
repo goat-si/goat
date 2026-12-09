@@ -1031,6 +1031,18 @@ pub trait McpHost: Send + Sync + 'static {
     async fn project_update(&self, caller: &Caller, args: ProjectUpdateArgs) -> SurfaceResult;
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult;
     async fn thread_turn_diff(&self, caller: &Caller, args: ThreadTurnDiffArgs) -> SurfaceResult;
+    /// A remote surface path (`goat2_host_peer::remote_surface`: a thread's diff, workspace,
+    /// worktree or pull requests, or the schedules) whose `host` (`machine` on `pull_request.list`)
+    /// names another machine: that machine's answer. `None` runs the call here (no such argument,
+    /// or it names this machine). Called after the call's gates and key reservation.
+    async fn surface_remote(
+        &self,
+        _caller: &Caller,
+        _path: &str,
+        _args: &serde_json::Value,
+    ) -> Option<SurfaceResult> {
+        None
+    }
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
     /// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): the outside MCP client's replies after

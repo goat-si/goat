@@ -44,7 +44,7 @@ pub enum ControlError {
 }
 
 #[cfg(unix)]
-pub(crate) type ControlStream = tokio::net::UnixStream;
+pub type ControlStream = tokio::net::UnixStream;
 
 /// Connects to the node's control socket after checking the folder belongs to the node's channel.
 #[cfg(unix)]
@@ -62,10 +62,10 @@ pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
 }
 
 #[cfg(windows)]
-pub(crate) type ControlStream = windows::ControlStream;
+pub type ControlStream = windows::ControlStream;
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) type ControlStream = tokio::io::DuplexStream;
+pub type ControlStream = tokio::io::DuplexStream;
 
 #[cfg(windows)]
 #[path = "control_windows.rs"]

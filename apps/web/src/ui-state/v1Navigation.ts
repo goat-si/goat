@@ -76,7 +76,9 @@ export function resolveV1Navigation(
   // Must run BEFORE the two-segment thread regex so "/projects/<projectKey>" never false-matches as a threadId.
   const projectMatch = /^\/projects\/([^/]+)$/.exec(pathname);
   if (projectMatch) {
-    const decodedKey = decodeURIComponent(projectMatch[1]!);
+    const projectKey = projectMatch[1];
+    if (projectKey === undefined) return null;
+    const decodedKey = decodeURIComponent(projectKey);
     const matched =
       ctx.projects.find(
         (p) =>
@@ -93,8 +95,11 @@ export function resolveV1Navigation(
 
   const threadMatch = /^\/([^/]+)\/([^/]+)$/.exec(pathname);
   if (threadMatch) {
-    const envId = decodeURIComponent(threadMatch[1]!);
-    const decoded = decodeURIComponent(threadMatch[2]!);
+    const rawEnv = threadMatch[1];
+    const rawThread = threadMatch[2];
+    if (rawEnv === undefined || rawThread === undefined) return null;
+    const envId = decodeURIComponent(rawEnv);
+    const decoded = decodeURIComponent(rawThread);
     const isRemote = envId.length > 0 && envId !== GOAT2_LOCAL_ENVIRONMENT_ID;
     if (!isRemote) {
       const matchBot = ctx.bots.find((b) => b.threadId === decoded);

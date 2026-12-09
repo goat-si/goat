@@ -628,7 +628,9 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
   context.fillStyle = "#fff";
   context.fillRect(0, 0, canvas.width, canvas.height);
   for (let i = backdrops.length - 1; i >= 0; i -= 1) {
-    context.fillStyle = backdrops[i]!;
+    const backdrop = backdrops[i];
+    if (backdrop === undefined) continue;
+    context.fillStyle = backdrop;
     context.fillRect(0, 0, canvas.width, canvas.height);
   }
   context.scale(scale, scale);

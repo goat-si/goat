@@ -1,4 +1,5 @@
 {
+  "authGate.browserOpenFailed": "GOAT 2 no pudo abrir tu navegador. Copia el enlace de inicio de sesión y ábrelo en tu navegador.",
   "authGate.checkLocalHost": "Detalles del host",
   "authGate.codeExpired": "Código expirado",
   "authGate.codeExpiredHint": "Este código de verificación expiró antes de completar el inicio de sesión. Genera un nuevo código.",

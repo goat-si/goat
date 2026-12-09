@@ -318,8 +318,10 @@ export function createServer(options: ServerOptions) {
   const restore = async (params: unknown, credential: CredentialSnapshot | undefined, signal: AbortSignal) => {
     if (!isObject(params) || !Object.hasOwn(params, "pauses")) return;
     const pauses = parsePauses(params.pauses);
-    if (pauses.length && (!credential || !driver?.restorePauses)) throw new ForgeError("bad_request");
-    if (credential && pauses.length) await driver!.restorePauses!(credential, pauses, signal);
+    if (!pauses.length) return;
+    const restorePauses = driver?.restorePauses;
+    if (!credential || !restorePauses) throw new ForgeError("bad_request");
+    await restorePauses(credential, pauses, signal);
   };
 
   const dispatch = (method: string, params: unknown, signal: AbortSignal, hold: (credential: CredentialSnapshot | undefined) => void): unknown => {
@@ -482,13 +484,14 @@ export function createServer(options: ServerOptions) {
       case "pr.detail":
       case "pr.activity": {
         if (driver === undefined) throw new ForgeError("bad_request");
+        const bound = driver;
         const { key, context } = parsePullRequestRequest(params);
         hold(context.credential);
         const run = (): Promise<unknown> => {
           const operation = method === "pr.get"
-            ? driver!.getPullRequest(key, signal, context)
-            : method === "pr.detail" ? driver!.getPullRequestDetail?.(key, signal, context)
-              : driver!.getPullRequestActivity?.(key, signal, context);
+            ? bound.getPullRequest(key, signal, context)
+            : method === "pr.detail" ? bound.getPullRequestDetail?.(key, signal, context)
+              : bound.getPullRequestActivity?.(key, signal, context);
           if (operation === undefined) throw new ForgeError("unavailable");
           return operation;
         };
@@ -545,10 +548,11 @@ export function createServer(options: ServerOptions) {
       }
       case "forge.providers": {
         if (driver === undefined) throw new ForgeError("bad_request");
+        const statusDriver = driver;
         const context = parseProviderRequest(params);
         hold(context.credential);
         const run = () => {
-          const operation = driver!.getProviderStatus?.(context, signal);
+          const operation = statusDriver.getProviderStatus?.(context, signal);
           if (operation === undefined) throw new ForgeError("unavailable");
           return operation;
         };

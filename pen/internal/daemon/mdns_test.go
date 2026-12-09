@@ -111,10 +111,8 @@ func TestDaemonMDNSDiscoveryMeshFilterAndDirectCandidates(t *testing.T) {
 	if len(peersOnB) != 1 || peersOnB[0].NodeID != a.d.NodeID() {
 		t.Fatalf("expected only node A on B, got %+v", peersOnB)
 	}
-	if len(peersOnB[0].Addresses) != 2 ||
-		!slices.Contains(peersOnB[0].Addresses, netip.MustParseAddr("192.168.50.10")) ||
-		!slices.Contains(peersOnB[0].Addresses, netip.MustParseAddr("fe80::1")) {
-		t.Fatalf("expected valid LAN/link-local addresses [192.168.50.10 fe80::1] for A (no loopback/metadata), got %v", peersOnB[0].Addresses)
+	if !slices.Equal(peersOnB[0].Addresses, []netip.Addr{netip.MustParseAddr("192.168.50.10")}) {
+		t.Fatalf("expected only the LAN address 192.168.50.10 for A (no loopback, metadata or link-local), got %v", peersOnB[0].Addresses)
 	}
 
 	// Verify directURLsForMember includes A's dialable LAN endpoint and excludes loopback, metadata, and link-local.

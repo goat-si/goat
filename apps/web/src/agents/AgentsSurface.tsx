@@ -44,7 +44,7 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
   const [outcomes, setOutcomes] = useState<Map<string, { runId: string | null; result: StopResult }>>(() => new Map())
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  const controller = useMemo(() => stopAgents ? new StopAgentsController(stopAgents) : null, [stopAgents])
+  const controller = stopAgents ? new StopAgentsController(stopAgents) : null
   const entries = projection.entries
   const orderedEntries = orderAgentsForList(entries)
   const activeIndex = activeKey ? orderedEntries.findIndex(entry => entry.key === activeKey) : -1

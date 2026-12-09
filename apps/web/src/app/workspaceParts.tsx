@@ -21,6 +21,7 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
   const keepAwakeWhileAgentsWork = useLocalKeepAwakeSetting(client, tracksPower);
   useDesktopBridges({
     readCards: () => client.getSnapshot().state.cards,
+    readBots: () => client.getSnapshot().state.bots,
     hasRunningLocal, rows, activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi,
     ready: cardsCaughtUp, keepAwakeWhileAgentsWork,
   });

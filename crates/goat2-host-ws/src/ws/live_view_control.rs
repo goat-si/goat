@@ -71,7 +71,9 @@ impl Drop for LiveViewControlQueue {
 }
 
 impl LiveViewControlQueue {
-    pub(super) fn spawn(host: Arc<dyn WsHost>, tx: Tx, conn_id: u64) -> Self {
+    /// local_person: this connection is the person at this host (the local UI socket, not a phone
+    /// or a peer), whose desktop Take over keeps the hold while they use their own keyboard and mouse.
+    pub(super) fn spawn(host: Arc<dyn WsHost>, tx: Tx, conn_id: u64, local_person: bool) -> Self {
         let (op_tx, mut op_rx) = mpsc::channel::<LiveViewControlOp>(LIVE_VIEW_CONTROL_QUEUE_CAP);
         let worker_host = host.clone();
         let worker_tx = tx.clone();
@@ -151,10 +153,16 @@ impl LiveViewControlQueue {
                                                 HostFrame::LiveViewControlChanged { control },
                                             );
                                         });
-                                        match hub
-                                            .take_control(conn_id, alive, &thread_id, on_revoked)
+                                        let taken = if local_person {
+                                            hub.take_control_local(
+                                                conn_id, alive, &thread_id, on_revoked,
+                                            )
                                             .await
-                                        {
+                                        } else {
+                                            hub.take_control(conn_id, alive, &thread_id, on_revoked)
+                                                .await
+                                        };
+                                        match taken {
                                             Ok(control) => HostFrame::command_ok(
                                                 req_id,
                                                 goat2_contracts::CommandValue {

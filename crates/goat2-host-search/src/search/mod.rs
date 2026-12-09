@@ -30,8 +30,11 @@ pub mod backfill;
 pub mod federated;
 mod query;
 pub mod rules;
+pub mod scope;
 mod wrapper;
 
+#[cfg(test)]
+mod scope_tests;
 #[cfg(test)]
 mod tests;
 
@@ -103,6 +106,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(
 CREATE VIRTUAL TABLE IF NOT EXISTS pair_search USING fts5(
   terms, content = '', contentless_delete = 1
 );
+-- A thread's messages in time order (an index holds the rowid): the neighbours of a hit
+-- (W4-1 context). Created in place on an existing file, which keeps its rows.
+CREATE INDEX IF NOT EXISTS messages_thread_time ON messages (thread_id, rowid);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -146,6 +152,77 @@ pub struct SearchRequest {
     /// Page size (v1 default 50, at most 50 over MCP).
     pub limit: usize,
     pub offset: usize,
+    /// Only these threads (a `thread` or `subtree` search, see [scope]); None searches every
+    /// thread, an empty list none.
+    pub thread_ids: Option<Vec<ThreadId>>,
+    /// RFC 3339 bounds on the message's own time: `>= message_after`, `< message_before`.
+    pub message_after: Option<String>,
+    pub message_before: Option<String>,
+    /// Only messages by these roles.
+    pub roles: Option<Vec<MessageRole>>,
+    /// Hits kept per thread: 0 or 1 is v1's one best hit per thread, threads newest first; more keeps
+    /// up to that many best hits of each thread, newest message first.
+    pub hits_per_thread: usize,
+    /// Messages returned on each side of a message hit, at most [CONTEXT_MAX] (0: none).
+    pub context: usize,
+}
+
+/// At most this many neighbouring messages on each side of a hit.
+pub const CONTEXT_MAX: usize = 3;
+/// At most this many hits of one thread.
+pub const HITS_PER_THREAD_MAX: usize = 20;
+/// A neighbouring message's text is cut to this many characters.
+pub const CONTEXT_TEXT_CHARS: usize = 160;
+
+impl SearchRequest {
+    /// A message filter (time or role) is set: titles are not matched, only messages.
+    pub fn filters_messages(&self) -> bool {
+        self.message_after.is_some() || self.message_before.is_some() || self.roles.is_some()
+    }
+
+    /// The request uses what `/mesh/search` (`search_threads/1`) cannot carry: thread ids of this
+    /// machine, message filters, several hits per thread or context. Such a search never fans out,
+    /// since an older peer would ignore the fields and answer a wider search.
+    pub fn local_only(&self) -> bool {
+        self.thread_ids.is_some()
+            || self.filters_messages()
+            || self.hits_per_thread > 1
+            || self.context > 0
+    }
+}
+
+/// Who wrote an indexed message (tool output is never indexed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+impl MessageRole {
+    /// The `messages.role` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+}
+
+/// A message next to a hit in its thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextMessage {
+    pub message_id: String,
+    pub role: MessageRole,
+    pub created_at: String,
+    /// The start of the message, at most [CONTEXT_TEXT_CHARS] characters on one line.
+    pub text: String,
+}
+
+/// The messages before and after a hit, oldest first on each side.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MatchContext {
+    pub before: Vec<ContextMessage>,
+    pub after: Vec<ContextMessage>,
 }
 
 /// One matching thread.
@@ -171,6 +248,8 @@ pub struct SearchMatch {
     pub host_name: Option<String>,
     pub kind: Option<ThreadKind>,
     pub side_chat: Option<bool>,
+    /// The hit's neighbouring messages, when the request asked for context.
+    pub context: Option<MatchContext>,
 }
 
 /// How far the backfill of an incomplete index got, for "Indexing 120 of 980 threads".
@@ -198,6 +277,9 @@ pub struct SearchResults {
     pub peer_warnings: Vec<String>,
     /// Structured remote machines that did not answer (`offline` or `timed_out`).
     pub unavailable_hosts: Vec<goat2_contracts::UnavailableSearchHost>,
+    /// Peers were connected but not asked, because the request is [SearchRequest::local_only]:
+    /// the matches are this machine's only.
+    pub local_only: bool,
 }
 
 /// What a start-up catch-up did.

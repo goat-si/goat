@@ -1,0 +1,576 @@
+//! Browser 4.1 host calls (2026-12-09): locators, openTab profiles, waitForFunction, waitFor
+//! download, pdf, annotatedScreenshot, exportHar and route / unroute (fail-open at cell end).
+
+use super::*;
+
+fn collect(
+    relay: &Arc<TabRelay>,
+    answer: impl Fn(&ScreenTabRequest) -> Option<ScreenTabOutcome> + Send + Sync + 'static,
+) -> (FakeDesktop, Arc<std::sync::Mutex<Vec<Value>>>) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let seen_c = seen.clone();
+    let desktop = FakeDesktop::attach(relay, move |req| {
+        let wire = serde_json::to_value(req).unwrap();
+        if wire["op"] != "open" {
+            seen_c.lock().unwrap().push(wire);
+        }
+        answer(req)
+    });
+    (desktop, seen)
+}
+
+fn without_tab_ref(mut v: Value) -> Value {
+    v.as_object_mut().map(|o| o.remove("tabRef"));
+    v
+}
+
+#[tokio::test]
+async fn text_label_placeholder_and_test_id_locators_resolve_through_the_read_only_chain() {
+    let relay = relay();
+    let (_desktop, seen) = collect(&relay, |req| match req {
+        ScreenTabRequest::Evaluate { .. } => Some(ok(Some(
+            json!({"result": {"status": "ok", "selector": "html > :nth-child(2) > :nth-child(1)", "count": 1, "text": "Save"}}),
+        ))),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-locators",
+        "c-locators",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.getByText('Save', { exact: true }).click();
+            await t.getByLabel('Email').fill('ada@example.com');
+            await t.getByPlaceholder('Search').type('goat');
+            const n = await t.locator('form').getByTestId('submit').count();
+            const bad = [];
+            for (const call of [() => t.getByText(''), () => t.getByLabel('x', { exact: 1 }), () => t.getByTestId(5), () => t.getByPlaceholder('x', { name: 'y' })]) {
+                try { call(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            return { n, bad };
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let refused = json!(["invalid_argument", true]);
+    assert_eq!(
+        res.frame["value"]["bad"],
+        json!([refused, refused, refused, refused])
+    );
+    let seen = seen.lock().unwrap().clone();
+    let expressions: Vec<&str> = seen
+        .iter()
+        .filter(|r| r["op"] == "evaluate")
+        .map(|r| r["expression"].as_str().unwrap())
+        .collect();
+    assert_eq!(expressions.len(), 4, "{seen:?}");
+    assert!(expressions[0].contains(r#""kind":"text","text":"Save","exact":true"#));
+    assert!(expressions[1].contains(r#""kind":"label","text":"Email","exact":false"#));
+    assert!(expressions[2].contains(r#""kind":"placeholder","text":"Search""#));
+    assert!(
+        expressions[3]
+            .contains(r#"{"kind":"css","selector":"form"},{"kind":"testid","id":"submit"}"#)
+    );
+    for expression in &expressions {
+        assert!(!expression.contains("document.cookie"));
+    }
+    // Each resolved locator acted on the selector it resolved to.
+    let acted: Vec<&str> = seen
+        .iter()
+        .filter(|r| ["click", "set_value", "type_text"].contains(&r["op"].as_str().unwrap()))
+        .map(|r| r["op"].as_str().unwrap())
+        .collect();
+    assert!(
+        acted.contains(&"click") && acted.contains(&"set_value"),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn open_tab_with_a_profile_uses_its_own_op_and_refuses_ambiguous_choices_unsent() {
+    let relay = relay();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let seen_c = seen.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| {
+        seen_c
+            .lock()
+            .unwrap()
+            .push(serde_json::to_value(req).unwrap());
+        match req {
+            ScreenTabRequest::OpenWithProfile { .. } => desktop(&ScreenTabRequest::Open {
+                url: goat2_contracts::screen_relay::ScreenRelayUrl::new("http://x").unwrap(),
+            }),
+            other => desktop(other),
+        }
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-profile",
+        "c-profile",
+        r#"
+            const a = await screen.openTab({ url: 'http://localhost:3000', incognito: true });
+            const b = await screen.openTab({ url: 'http://localhost:3000', profileId: 'work' });
+            await screen.openTab({ url: 'http://localhost:3000' });
+            const bad = [];
+            for (const q of [{ url: 'http://localhost:3000', profileId: 'work', incognito: true }, { url: 'http://localhost:3000', profileId: '../x' }, { url: 'http://localhost:3000', incognito: false }, { url: 'http://localhost:3000', partition: 'persist:x' }]) {
+                try { await screen.openTab(q); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            return { a: a.kind, b: b.kind, bad };
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let refused = json!(["invalid_argument", true]);
+    assert_eq!(
+        res.frame["value"]["bad"],
+        json!([refused, refused, refused, refused])
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![
+            json!({"op":"open_with_profile","url":"http://localhost:3000","profile":{"incognito":true}}),
+            json!({"op":"open_with_profile","url":"http://localhost:3000","profile":{"profileId":"work"}}),
+            json!({"op":"open","url":"http://localhost:3000"}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn wait_for_function_keeps_the_cookie_fence_and_bounds_and_download_waits_get_their_own_op() {
+    let relay = relay();
+    let (desktop_fake, seen) = collect(&relay, |req| match req {
+        ScreenTabRequest::WaitForFunction { .. } => Some(ok(Some(
+            json!({"status": "met", "met": true, "value": true, "polls": 3}),
+        ))),
+        ScreenTabRequest::WaitForDownload { .. } => Some(ok(Some(
+            json!({"status": "met", "met": true, "download": {"filename": "report.csv", "path": "/tmp/goat2-downloads/report.csv", "bytes": 12, "state": "completed"}}),
+        ))),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-wait-fn",
+        "c-wait-fn",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const ready = await t.waitForFunction('window.appReady === true', { timeoutMs: 5000, pollingMs: 100 });
+            const dl = await t.waitFor({ download: { filename: '.csv' } }, { timeoutMs: 60000 });
+            await t.waitFor({ download: true });
+            const bad = [];
+            for (const call of [
+                () => t.waitForFunction('document.cookie.length > 0'),
+                () => t.waitForFunction('window["coo" + "kieStore"]', { timeoutMs: 40000 }),
+                () => t.waitForFunction('1', { pollingMs: 5 }),
+                () => t.waitForFunction(() => true),
+                () => t.waitFor({ download: true, text: 'x' }),
+                () => t.waitFor({ download: { saveAs: '/etc/passwd' } }),
+                () => t.waitFor({ download: true }, { timeoutMs: 200000 }),
+                () => t.verify({ download: true }),
+            ]) {
+                try { await call(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            return { ready: ready.met, file: dl.download.filename, met: dl.met, bad };
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let value = &res.frame["value"];
+    assert_eq!(value["ready"], true);
+    assert_eq!(value["met"], true);
+    assert_eq!(value["file"], "report.csv");
+    let invalid = json!(["invalid_argument", true]);
+    assert_eq!(
+        value["bad"],
+        json!([
+            ["redaction_refused", true],
+            invalid,
+            invalid,
+            invalid,
+            invalid,
+            invalid,
+            invalid,
+            "ok"
+        ]),
+        "{value}"
+    );
+    let seen: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .map(without_tab_ref)
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            json!({"op":"wait_for_function","expression":"window.appReady === true","timeoutMs":5000,"pollingMs":100}),
+            json!({"op":"wait_for_download","filename":".csv","timeoutMs":60000}),
+            json!({"op":"wait_for_download","timeoutMs":30000}),
+            // verify({ download }) is a short download check (the prelude verifies with 250 ms).
+            json!({"op":"wait_for_download","timeoutMs":250}),
+        ]
+    );
+    // Only the open could have landed: the waits are reads.
+    assert_eq!(res.possibly_landed_call_ids, vec![1]);
+    drop(desktop_fake);
+}
+
+#[tokio::test]
+async fn pdf_is_saved_owner_only_on_the_host_and_a_non_pdf_reply_is_refused() {
+    let relay = relay();
+    let pdf = b"%PDF-1.7\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n".to_vec();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&pdf);
+    let flip = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flip_c = flip.clone();
+    let (_desktop, seen) = collect(&relay, move |req| match req {
+        ScreenTabRequest::Pdf { .. } => {
+            if flip_c.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                Some(ok(Some(
+                    json!({"base64": base64::engine::general_purpose::STANDARD.encode(b"<html>not a pdf</html>")}),
+                )))
+            } else {
+                Some(ok(Some(json!({"base64": encoded, "pages": 1}))))
+            }
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-pdf",
+        "c-pdf",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const saved = await t.pdf({ paper: 'a4', landscape: true, pageRanges: '1-2' });
+            let second;
+            try { await t.pdf(); second = 'ok'; } catch (e) { second = e.code; }
+            let bad;
+            try { await t.pdf({ headerTemplate: '<span class=url></span>' }); bad = 'ok'; } catch (e) { bad = [e.code, e.nothingSent]; }
+            return { saved, second, bad };
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let value = &res.frame["value"];
+    assert_eq!(value["second"], "invalid_reply");
+    assert_eq!(value["bad"], json!(["invalid_argument", true]));
+    assert_eq!(value["saved"]["bytes"], pdf.len());
+    assert_eq!(value["saved"]["pages"], 1);
+    let path = std::path::PathBuf::from(value["saved"]["path"].as_str().unwrap());
+    assert!(
+        path.starts_with(std::env::temp_dir().join("goat2-screen-pdf")),
+        "{path:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), pdf);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let _ = std::fs::remove_file(&path);
+    let seen: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .map(without_tab_ref)
+        .collect();
+    assert_eq!(
+        seen[0],
+        json!({"op":"pdf","pdf":{"landscape":true,"paper":"a4","pageRanges":"1-2"}})
+    );
+    assert_eq!(
+        seen.len(),
+        2,
+        "the header template call was refused before sending"
+    );
+}
+
+fn png_base64(width: u32, height: u32) -> String {
+    let img = image::RgbaImage::from_pixel(width, height, image::Rgba([255, 255, 255, 255]));
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    base64::engine::general_purpose::STANDARD.encode(out)
+}
+
+#[tokio::test]
+async fn annotated_screenshot_numbers_boxes_as_the_observation_and_uses_the_redacted_capture() {
+    let relay = relay();
+    let (_desktop, seen) = collect(&relay, |req| match req {
+        ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
+            "version": 1, "ref": {"threadId": "env:t", "tabId": "tab-1", "generation": 1}, "surfaceGeneration": 2,
+            "url": "http://localhost:3000/", "title": "Home", "frames": [],
+            "elements": [
+                {"frameId": "f", "backendNodeId": 5, "role": "button", "name": "Save", "bounds": {"x": 10, "y": 20, "width": 80, "height": 30}},
+                {"frameId": "f", "backendNodeId": 6, "role": "textbox", "omitted": "sensitive", "bounds": {"x": 10, "y": 80, "width": 200, "height": 30}},
+                {"frameId": "f", "backendNodeId": 7, "role": "link", "name": "Help", "bounds": {"x": 300, "y": 20, "width": 40, "height": 20}}
+            ],
+            "truncated": false, "omitted": {"total": 1, "byReason": {"sensitive": 1}}, "limits": {}, "delivery": {}
+        })))),
+        ScreenTabRequest::Screenshot { .. } => Some(ok(Some(json!({
+            "base64": png_base64(800, 600), "mimeType": "image/png", "width": 800, "height": 600,
+            "cssWidth": 400, "cssHeight": 300
+        })))),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-annotate",
+        "c-annotate",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const shot = await t.annotatedScreenshot();
+            await t.click(3);
+            let bad;
+            try { await t.observe({ annotate: true }); bad = 'ok'; } catch (e) { bad = [e.code, e.nothingSent]; }
+            return { marks: shot.marks, hasImage: typeof shot.imageRef === 'string', text: shot.text, bad };
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let value = &res.frame["value"];
+    assert_eq!(
+        value["marks"],
+        json!([
+            {"n": 1, "box": {"x": 10, "y": 20, "width": 80, "height": 30}},
+            {"n": 3, "box": {"x": 300, "y": 20, "width": 40, "height": 20}}
+        ]),
+        "the sensitive field gets no box; numbers are the observation's [N]"
+    );
+    assert_eq!(value["hasImage"], true, "{value}");
+    assert!(
+        value["text"]
+            .as_str()
+            .unwrap()
+            .contains("[3] link \"Help\"")
+    );
+    assert_eq!(value["bad"], json!(["invalid_argument", true]));
+    let seen = seen.lock().unwrap().clone();
+    let ops: Vec<&str> = seen.iter().map(|r| r["op"].as_str().unwrap()).collect();
+    assert_eq!(
+        ops,
+        vec!["observe", "screenshot", "click"],
+        "annotate is never sent to the desktop"
+    );
+    assert!(seen[0].get("annotate").is_none());
+    assert_eq!(
+        seen[2]["target"]["elementRef"]["backendNodeId"], 7,
+        "mark 3 clicks element [3]"
+    );
+}
+
+#[tokio::test]
+async fn export_har_forwards_filters_and_fits_the_return_budget_oldest_first() {
+    let relay = relay();
+    let (_desktop, seen) = collect(&relay, |req| match req {
+        ScreenTabRequest::ExportHar { .. } => {
+            let entries: Vec<Value> = (0..200)
+                .map(|i| json!({"request": {"url": format!("https://example.test/api/{i}")}, "pad": "x".repeat(1024)}))
+                .collect();
+            Some(ok(Some(
+                json!({"har": {"log": {"version": "1.2", "entries": entries}}}),
+            )))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-har",
+        "c-har",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const out = await t.exportHar({ url: '/api/', limit: 200 });
+            const entries = out.har.log.entries;
+            let bad;
+            try { await t.exportHar({ includeBodies: true }); bad = 'ok'; } catch (e) { bad = [e.code, e.nothingSent]; }
+            return { kept: entries.length, truncated: out.truncated, last: entries[entries.length - 1].request.url, bad };
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let value = &res.frame["value"];
+    assert_eq!(value["truncated"], true);
+    assert!(value["kept"].as_u64().unwrap() < 200);
+    assert_eq!(value["last"], "https://example.test/api/199");
+    assert_eq!(value["bad"], json!(["invalid_argument", true]));
+    let seen: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .map(without_tab_ref)
+        .collect();
+    assert_eq!(
+        seen,
+        vec![json!({"op":"export_har","query":{"url":"/api/","limit":200}})]
+    );
+}
+
+#[tokio::test]
+async fn routes_are_sent_target_scoped_refused_on_blocked_hosts_and_cleared_when_the_cell_ends() {
+    let relay = relay();
+    let (_desktop, seen) = collect(&relay, |req| match req {
+        ScreenTabRequest::Route { .. } | ScreenTabRequest::Unroute { .. } => {
+            Some(ok(Some(json!({"routes": 1}))))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-route",
+        "c-route",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.route('*/api/user', { fulfill: { json: { name: 'Ada' } } }, { times: 1 });
+            await t.route('*.png', 'abort');
+            await t.route('*/api/*', { continue: { headers: { 'x-trace': 'abc' }, removeHeaders: ['x-debug'] } });
+            await t.route('*/slow/*', { delay: 250 });
+            await t.unroute('*.png');
+            const bad = [];
+            for (const call of [
+                () => t.route('https://accounts.google.com/*', 'abort'),
+                () => t.route('https://github.com/login*', { fulfill: { body: 'fake' } }),
+                () => t.route('https://www.paypal.com/*', 'continue'),
+                () => t.route('*', { continue: { headers: { Cookie: 'sid=1' } } }),
+                () => t.route('*', { continue: { headers: { Authorization: 'Bearer x' } } }),
+                () => t.route('*', { fulfill: { headers: { 'Set-Cookie': 'sid=1' } } }),
+                () => t.route('*', { continue: { url: 'https://evil.example/' } }),
+                () => t.route('*', { delay: 60000 }),
+                () => t.route('*', { redirect: 'x' }),
+            ]) {
+                try { await call(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            return bad;
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let invalid = json!(["invalid_argument", true]);
+    let blocked = json!(["blocked_host", true]);
+    assert_eq!(
+        res.frame["value"],
+        json!([
+            blocked, blocked, blocked, invalid, invalid, invalid, invalid, invalid, invalid
+        ])
+    );
+    let seen: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .map(without_tab_ref)
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            json!({"op":"route","route":{"pattern":"*/api/user","action":{"kind":"fulfill","status":200,"body":"{\"name\":\"Ada\"}","contentType":"application/json"},"times":1}}),
+            json!({"op":"route","route":{"pattern":"*.png","action":{"kind":"abort"}}}),
+            json!({"op":"route","route":{"pattern":"*/api/*","action":{"kind":"continue","setHeaders":[{"name":"x-trace","value":"abc"}],"removeHeaders":["x-debug"]}}}),
+            json!({"op":"route","route":{"pattern":"*/slow/*","action":{"kind":"delay","ms":250}}}),
+            json!({"op":"unroute","pattern":"*.png"}),
+            // The cell ended: every route on the tab is cleared.
+            json!({"op":"unroute"}),
+        ]
+    );
+    // A later cell that never routed sends no clear.
+    let res = cell(
+        &s,
+        "turn-route",
+        "c-no-route",
+        "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.analyze(); return 1;",
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        seen_count(&_desktop, "unroute"),
+        2,
+        "the explicit unroute and one end-of-cell clear"
+    );
+}
+
+fn seen_count(desktop: &FakeDesktop, op: &str) -> usize {
+    desktop
+        .requests()
+        .iter()
+        .filter(|(_, _, req)| serde_json::to_value(req).unwrap()["op"] == op)
+        .count()
+}
+
+#[tokio::test]
+async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
+    let relay = relay();
+    let (desktop_fake, _seen) = collect(&relay, |req| match req {
+        ScreenTabRequest::Route { .. } | ScreenTabRequest::Unroute { .. } => {
+            Some(ok(Some(json!({}))))
+        }
+        other => desktop(other),
+    });
+    let s = Arc::new(supervisor(&relay, None));
+    // A cell that throws after routing.
+    let res = cell(
+        &s,
+        "turn-route-err",
+        "c-route-err",
+        "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.route('*', 'abort'); throw new Error('boom');",
+    )
+    .await;
+    assert_ne!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        seen_count(&desktop_fake, "unroute"),
+        1,
+        "an errored cell clears its routes"
+    );
+
+    // A stopped cell.
+    let runner = s.clone();
+    let run = tokio::spawn(async move {
+        let request = CellRequest {
+            brain_deadline: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            run_id: "run",
+            turn_id: "turn-route-stop",
+            cell_id: "c-route-stop",
+            code: "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.route('*/api/*', { delay: 10000 }); await new Promise(() => {});",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: crate::screen::goat_port::CellMode::Screen,
+            code_ctx: None,
+        };
+        runner.run(runner.admit("t").unwrap(), request).await
+    });
+    // The cell proves it routed before it is stopped (bounded wait, no fixed sleep).
+    let started = tokio::time::Instant::now();
+    while seen_count(&desktop_fake, "route") < 2 {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the cell never routed"
+        );
+        // discipline-allow: test-fixed-sleep poll interval inside a bounded 10 s wait for the cell's own proof
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    s.cancel("t");
+    let _ = run.await;
+    let started = tokio::time::Instant::now();
+    while seen_count(&desktop_fake, "unroute") < 2 {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "a stopped cell must clear its routes"
+        );
+        // discipline-allow: test-fixed-sleep poll interval inside a bounded 10 s wait for the cell's own proof
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}

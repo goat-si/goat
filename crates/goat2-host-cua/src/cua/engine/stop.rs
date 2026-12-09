@@ -424,8 +424,8 @@ impl CuaAppEngine {
     pub(super) fn disabled_error() -> AppError {
         not_sent(
             "computer_use_disabled",
-            "Computer use is turned off in Settings > Permissions; no app was touched.",
-            "Turn on Computer Use in Settings > Permissions, then make a new request.",
+            "Computer use is turned off in Settings > Computer use; no app was touched.",
+            super::COMPUTER_USE_DISABLED_NEXT_STEP,
         )
     }
 

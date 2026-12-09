@@ -1125,6 +1125,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
         app.host.clone(),
         tx.clone(),
         conn_id,
+        phone.is_none(),
     ));
     let preview_sub_counts: PreviewSubCounts = Arc::new(std::sync::Mutex::new(HashMap::new()));
     // A paired phone is a remote viewer: this host's remote live access governs its live views

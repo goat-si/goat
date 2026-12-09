@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { LegendList } from '@legendapp/list/react'
 import { V1AgentTimeLabel } from '@v1/surfaces'
 import { HintTooltip } from '@v1/hint-tooltip'
@@ -27,7 +27,7 @@ export function AgentTimelineSection({
 }) {
   const t = useWebT()
   const [local, setLocal] = useState(false)
-  const controller = useMemo(() => stopAgents ? new StopAgentsController(stopAgents) : null, [stopAgents])
+  const controller = stopAgents ? new StopAgentsController(stopAgents) : null
   const [stopping, setStopping] = useState(false)
   const [outcomes, setOutcomes] = useState<(StopResult & { runId: string | null })[]>([])
   const currentOutcomes = outcomes.filter(outcome => projection.entries.some(entry => entry.key === outcome.key && entry.runId === outcome.runId))
