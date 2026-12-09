@@ -253,6 +253,8 @@ pub struct Running {
     pub data_dir: PathBuf,
     pub instance: String,
     server: tokio::task::JoinHandle<()>,
+    /// Restart recovery (`Host::start`) and the search catch-up, after the listener answers.
+    recovery: tokio::task::JoinHandle<()>,
     ticker: tokio::task::JoinHandle<()>,
     keep_awake_stop: tokio::sync::watch::Sender<bool>,
     keep_awake: tokio::task::JoinHandle<()>,
@@ -268,6 +270,8 @@ pub struct Running {
 impl Running {
     /// Stop engines and the server.
     pub async fn shutdown(self) {
+        // A recovery in flight ends first, as when start itself ran it (never cut halfway).
+        let _ = self.recovery.await;
         self.keep_awake_stop.send_replace(true);
         let _ = self.keep_awake.await;
         self.speech.shutdown().await;
@@ -297,7 +301,8 @@ fn own_pgid() -> i32 {
 /// Identity of a process (group leader): its start time and executable, read from the kernel
 /// (goat2_host_service::host_process::process_identity). `None` when it is not alive.
 pub(crate) fn process_identity(pid: i32) -> Option<String> {
-    u32::try_from(pid).ok().and_then(goat2_host_service::host_process::process_identity)
+    let pid = u32::try_from(pid).ok()?;
+    goat2_host_service::host_process::process_identity(pid)
 }
 
 /// Kill process groups a previous host left behind. Called only after this host holds the
@@ -406,7 +411,7 @@ async fn start_inner(
     };
     let previous = read_host_json(&host_json);
     let stall = StallRecorder::open(&data_dir).map_err(|e| format!("stall log: {e}"))?;
-    let ticker = stall.spawn_ticker();
+    let ticker_stall = stall.clone();
     if let Some(previous) = &previous {
         stall.note("leftover_groups", kill_leftovers(previous));
     }
@@ -495,9 +500,10 @@ async fn start_inner(
         fake_preview_cua_stop = Some((emergency_stopped, signal));
     }
     if real_engine && crate::cua::status::serves() {
-        let engine = std::sync::Arc::new(
-            crate::cua::engine::CuaAppEngine::for_host(&data_dir, cua_desk.clone()).await,
-        );
+        let engine = std::sync::Arc::new(crate::cua::engine::CuaAppEngine::for_host_deferred(
+            &data_dir,
+            cua_desk.clone(),
+        ));
         if opts.preview_frames.is_none() {
             opts.preview_frames = Some(engine.build_live_frames_hub());
         }
@@ -532,6 +538,10 @@ async fn start_inner(
     }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
+    // P4-B: new runs and commands wait for restart recovery, which runs once the listener answers.
+    let sched = host.scheduler();
+    sched.startup.begin(Box::new(sched.hold_new_runs()));
+    let ticker = ticker_stall.spawn_ticker_while(host.watch_active_runs());
     if let Some(cfg) = goat2_host_core::push::config::PushRelayConfig::load(&data_dir) {
         let creds = goat2_host_core::push::doorbell::PenCredentials {
             pen_home: crate::pen_service::pen_node(&data_dir).dir,
@@ -576,9 +586,8 @@ async fn start_inner(
     if let (Some(engine), Some(relay)) = (&cua_engine, crate::api::WsHost::screen_relay(&host)) {
         engine.set_guide(std::sync::Arc::new(RelayGuide(relay)));
     }
-    if let Some(index) = search {
+    if let Some(index) = &search {
         host.set_search(index.clone());
-        crate::search::catch_up_at_start(index, host.store().clone()).await;
     }
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
     // under the data dir. The fake engine stands in for Codex alone and has none.
@@ -639,7 +648,7 @@ async fn start_inner(
     {
         let snapshots = snapshots.clone();
         host.on_engine_groups(move |seq, groups| {
-            // Identities are read with `ps` off the async runtime.
+            // Identities are read from the kernel off the async runtime.
             let snapshots = snapshots.clone();
             std::thread::spawn(move || {
                 let records: Vec<GroupRecord> = groups
@@ -656,13 +665,8 @@ async fn start_inner(
         });
     }
 
-    host.start(&settled)
-        .await
-        .map_err(|e| format!("startup: {e}"))?;
     let (gateway_router, gateway_store) =
         crate::gateway::production(&host, ui_token.clone()).map_err(|e| format!("gateway: {e}"))?;
-    host.scheduled_tasks()
-        .start_webhook_consumer(&host, gateway_store);
     // Test remotes and the mesh debug routes (debug builds only, logged; R-D S10). Real remotes come from the mesh
     // in a later slice.
     let test_remotes = crate::remote_links::test_remotes_from_env()?;
@@ -760,6 +764,7 @@ async fn start_inner(
     let http_guard = crate::http_guard::HttpGuard::for_server(port);
     let ws_tickets = crate::auth::ws_ticket::WsTicketStore::default();
     let health_lifecycle = lifecycle.clone();
+    let health_host = host.clone();
     let health_control_plane = control_plane.clone();
     let health_get_guard = http_guard.clone();
     let health_options_guard = http_guard.clone();
@@ -779,6 +784,7 @@ async fn start_inner(
                     } else {
                         HostOwner::App
                     });
+                    health["startup"] = json!(health_host.scheduler().startup.phase());
                     let cp_health = match tokio::time::timeout(
                         std::time::Duration::from_millis(500),
                         health_control_plane.health_snapshot(),
@@ -871,6 +877,19 @@ async fn start_inner(
             tracing::error!(%err, "server stopped");
         }
     });
+    // OperationalReady: recovery opens the startup barrier (or keeps it closed when it fails).
+    let recovering = host.clone();
+    let recovery = tokio::spawn(async move {
+        let store = recovering.store().clone();
+        let catch_up = search.map(|index| crate::search::catch_up_at_start(index, store));
+        let catch_up = futures_util::future::OptionFuture::from(catch_up);
+        let (_, started) = tokio::join!(catch_up, recovering.start(&settled));
+        let tasks = recovering.scheduled_tasks();
+        match started {
+            Ok(()) => tasks.start_webhook_consumer(&recovering, gateway_store),
+            Err(err) => tracing::error!(%err, "recovery failed: writes and new runs stay closed"),
+        }
+    });
     let mut runs = host.watch_active_runs();
     let (activity_tx, activity_rx) = tokio::sync::watch::channel(*runs.borrow() > 0);
     let (enabled_rx, settings_bridge) =
@@ -908,6 +927,7 @@ async fn start_inner(
         data_dir,
         instance,
         server,
+        recovery,
         ticker,
         keep_awake_stop,
         keep_awake,
