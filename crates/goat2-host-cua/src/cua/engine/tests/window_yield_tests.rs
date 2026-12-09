@@ -47,12 +47,12 @@ fn assert_needs_observe(err: &AppError) {
 }
 
 #[cfg(unix)]
-async fn yield_click(engine: &CuaAppEngine, window_id: u64) -> Result<AppReply, AppError> {
+async fn yield_input(engine: &CuaAppEngine, window_id: u64) -> Result<AppReply, AppError> {
     engine
         .call(
             yield_window_ctx(window_id),
-            AppMethod::Click,
-            json!({"x": 12, "y": 12}),
+            AppMethod::PressKey,
+            json!({"key": "a"}),
         )
         .await
 }
@@ -143,63 +143,63 @@ async fn human_input_yields_only_the_driven_window() {
     // observation during the yield does not unlock input.
     engine.set_window_yield_now(1_000);
     note_person(&engine, super::super::input_log::InputKind::Pointer);
-    assert_yielded(&yield_click(&engine, 7).await.unwrap_err(), 750);
-    assert_yielded(&yield_click(&engine, 8).await.unwrap_err(), 750);
+    assert_yielded(&yield_input(&engine, 7).await.unwrap_err(), 750);
+    assert_yielded(&yield_input(&engine, 8).await.unwrap_err(), 750);
     yield_observe(&engine, 7).await.expect("read during yield");
-    assert_yielded(&yield_click(&engine, 7).await.unwrap_err(), 750);
+    assert_yielded(&yield_input(&engine, 7).await.unwrap_err(), 750);
     engine.clear_window_yields();
 
-    yield_click(&engine, 7).await.expect("agent starts driving window A");
+    yield_input(&engine, 7).await.expect("agent starts driving window A");
 
     // Pointer: refuse for 750 ms, then until a fresh observation, then allow.
     engine.set_window_yield_now(5_000);
     note_person(&engine, super::super::input_log::InputKind::Pointer);
-    assert_yielded(&yield_click(&engine, 7).await.unwrap_err(), 750);
+    assert_yielded(&yield_input(&engine, 7).await.unwrap_err(), 750);
     engine.set_window_yield_now(5_100);
     yield_observe(&engine, 7)
         .await
         .expect("observe during the yield");
-    assert_yielded(&yield_click(&engine, 7).await.unwrap_err(), 750);
+    assert_yielded(&yield_input(&engine, 7).await.unwrap_err(), 750);
     engine.set_window_yield_now(5_750);
-    assert_needs_observe(&yield_click(&engine, 7).await.unwrap_err());
+    assert_needs_observe(&yield_input(&engine, 7).await.unwrap_err());
     yield_observe(&engine, 7)
         .await
         .expect("fresh observe of A");
-    yield_click(&engine, 7)
+    yield_input(&engine, 7)
         .await
         .expect("input to A after observe");
 
     // Keyboard: 3_000 ms from the last key.
     engine.set_window_yield_now(10_000);
     note_person(&engine, super::super::input_log::InputKind::Keyboard);
-    let first = yield_click(&engine, 7).await.unwrap_err();
+    let first = yield_input(&engine, 7).await.unwrap_err();
     assert_eq!(first.retry_after_ms(), Some(3_000));
     engine.set_window_yield_now(10_400);
     note_person(&engine, super::super::input_log::InputKind::Keyboard);
-    let extended = yield_click(&engine, 7).await.unwrap_err();
+    let extended = yield_input(&engine, 7).await.unwrap_err();
     assert_eq!(extended.retry_after_ms(), Some(3_000));
     engine.set_window_yield_now(13_399);
     assert_eq!(
-        yield_click(&engine, 7).await.unwrap_err().retry_after_ms(),
+        yield_input(&engine, 7).await.unwrap_err().retry_after_ms(),
         Some(1)
     );
     engine.set_window_yield_now(13_400);
-    assert_needs_observe(&yield_click(&engine, 7).await.unwrap_err());
+    assert_needs_observe(&yield_input(&engine, 7).await.unwrap_err());
     yield_observe(&engine, 7).await.expect("observe after typing");
-    yield_click(&engine, 7)
+    yield_input(&engine, 7)
         .await
         .expect("input after the typing settle");
 
     // While A is yielded, B's input and A's read both proceed.
     engine.set_window_yield_now(20_000);
     note_person(&engine, super::super::input_log::InputKind::Pointer);
-    yield_click(&engine, 8)
+    yield_input(&engine, 8)
         .await
         .expect("input to window B during A's yield");
     yield_observe(&engine, 7)
         .await
         .expect("read of A during its yield");
-    assert_yielded(&yield_click(&engine, 7).await.unwrap_err(), 750);
+    assert_yielded(&yield_input(&engine, 7).await.unwrap_err(), 750);
     // Launching an app takes focus from every window: it waits for any running yield.
     let launch = engine
         .call(
