@@ -97,4 +97,18 @@ CHANGES, folded in before the build was committed:
   0 findings.
 - Hermes: the change adds no Intl, structuredClone or other API missing on Hermes (plain Effect fibers and refs).
 
+## Review (C-Gate, codex xai/grok-4.7 xhigh)
+
+Round 1 on `e7f08a838b`: CHANGES.
+
+- P1: a race that handed off its winner as the device went offline returns true; the next lease adopts the winner while
+  offline and never arms the offline probe (its `NetworkChanged offline` was consumed, or dropped by the run loop's
+  `Queue.clear`). Fixed: the monitor arms the offline probe when it starts on a device that already reports offline.
+  The same arm covers a lease a long resume opened while the device reports offline. Test: "a lease that starts while
+  the device reports offline is checked at once and parks when silent" fails with the arm removed, passes with it.
+- P2 (kept as designed): an rpc probe that fails with an error reply does not park; an error reply proves the host reads
+  the socket, so only a silent probe parks.
+- Confirmed: no leak around the race interrupt and handoff; the A-Gate items are in place.
+- After the fix: `packages/v1/client-runtime` 465 files, 5187 tests passed, `tsc` exit 0; `apps/mobile` `tsc` exit 0.
+
 

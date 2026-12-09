@@ -287,6 +287,24 @@ export function makeConnectedLeaseMonitor<
     // arriving meanwhile cannot cancel it. If the socket stays silent while the device still
     // reports offline, the lease ends instead of showing connected until the silence watchdog.
     let offlineProbe: Fiber.Fiber<ProbeResult> | undefined;
+    const startOfflineProbe = Effect.gen(function* () {
+      yield* Ref.set(probeUnanswered, true);
+      offlineProbe = yield* Effect.forkChild(
+        lease.session.probe.pipe(
+          Effect.exit,
+          Effect.timeoutOption(loopbackBudget(loopback, "3 seconds")),
+          Effect.map((exit): ProbeResult =>
+            Option.isNone(exit) ? "silent" : Exit.isSuccess(exit.value) ? "answered" : "failed",
+          ),
+        ),
+      );
+    });
+    // A lease can start while the device already reports offline (an adopted replacement whose
+    // race won as the network dropped, or a long resume that ignores offline): the offline
+    // signal it would need was consumed before this monitor ran, so check the socket now.
+    if (parksWhenOffline && (yield* currentNetwork) === "offline" && (yield* isActiveSocket)) {
+      yield* startOfflineProbe;
+    }
     let replacement: Fiber.Fiber<boolean> | undefined;
     let replacementFrames: number | undefined;
     let race: Fiber.Fiber<ResumeRaceOutcome> | undefined;
@@ -423,18 +441,7 @@ export function makeConnectedLeaseMonitor<
           const exit = yield* Fiber.await(stopped);
           if (Exit.isSuccess(exit) && exit.value === "replaced") return true;
         }
-        if (offlineProbe === undefined) {
-          yield* Ref.set(probeUnanswered, true);
-          offlineProbe = yield* Effect.forkChild(
-            lease.session.probe.pipe(
-              Effect.exit,
-              Effect.timeoutOption(loopbackBudget(loopback, "3 seconds")),
-              Effect.map((exit): ProbeResult =>
-                Option.isNone(exit) ? "silent" : Exit.isSuccess(exit.value) ? "answered" : "failed",
-              ),
-            ),
-          );
-        }
+        if (offlineProbe === undefined) yield* startOfflineProbe;
         continue;
       }
       if (active && mayReplace(next) && (yield* currentNetwork) !== "offline") {

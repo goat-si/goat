@@ -166,6 +166,34 @@ describe("connected lease while the device is offline in the foreground", () => 
       expect(yield* openSessions(h)).toBe(1);
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  it.effect("a lease that starts while the device reports offline is checked at once and parks when silent", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        networkStatus: "offline",
+        prepare: () => Effect.succeed(PEN_PREPARED),
+        probe: (session) => (session === 1 ? Effect.never : Effect.void),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(
+        { target: PEN_TARGET, profile: Option.none(), enabled: true },
+        { initiallyDesired: true },
+      ).pipe(Effect.provide(harness.dependencies));
+      const h = { ...harness, supervisor };
+      yield* TestClock.adjust("1 second");
+      expect(yield* phase(h)).toBe("offline");
+      expect(yield* Ref.get(h.sessionCount)).toBe(0);
+      // A long resume ignores the offline report and dials (an adopted race winner starts the same way).
+      yield* h.wake("application-active-long");
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+      // No offline signal reaches this lease, yet its silent socket ends at the 3 s check.
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* phase(h)).toBe("offline");
+      expect(yield* openSessions(h)).toBe(0);
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
 });
 
 describe("Pen stale-request suspicion starts the 150 ms speculative race", () => {
