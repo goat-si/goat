@@ -49,6 +49,13 @@ fn bad_code_join_frames_are_refused() {
     let start = |address: &str| json!({"type": "code_join_start", "reqId": "r", "clientRequestId": "c", "address": address});
     assert!(serde_json::from_value::<ClientFrame>(start(&longest)).is_ok());
     assert!(validator.is_valid(&start(&longest)));
+    // Schema and deserializer both count characters: 260 two-byte characters pass both, 261 neither.
+    let wide = "é".repeat(260);
+    assert!(serde_json::from_value::<ClientFrame>(start(&wide)).is_ok());
+    assert!(validator.is_valid(&start(&wide)));
+    let wider = "é".repeat(261);
+    assert!(serde_json::from_value::<ClientFrame>(start(&wider)).is_err());
+    assert!(!validator.is_valid(&start(&wider)));
     for address in [
         format!("a{longest}"),
         String::new(),

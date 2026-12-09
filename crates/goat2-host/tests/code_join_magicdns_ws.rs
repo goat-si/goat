@@ -8,6 +8,7 @@ use goat2_host_testkit as _;
 #[cfg(unix)]
 mod unix {
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use goat2_contracts::ClientFrame;
@@ -74,13 +75,20 @@ mod unix {
         (dir, host, seen)
     }
 
+    /// The frame as the UI socket sends it: decoded from JSON by the closed wire contract, then checked by the host.
+    /// Phones never send it.
     fn start(address: &str) -> ClientFrame {
-        ClientFrame::CodeJoinStart {
-            req_id: "r1".into(),
-            client_request_id: format!("start-{address}"),
-            address: address.into(),
-            name: Some("office-mac".into()),
-        }
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let frame: ClientFrame = serde_json::from_value(json!({
+            "type": "code_join_start",
+            "reqId": "r1",
+            "clientRequestId": format!("start-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            "address": address,
+            "name": "office-mac",
+        }))
+        .unwrap_or_else(|e| panic!("wire refused {address:?}: {e}"));
+        assert!(!goat2_host::ws::phone::phone_frame_allowed(&frame));
+        frame
     }
 
     #[tokio::test]

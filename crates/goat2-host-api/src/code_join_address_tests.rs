@@ -228,6 +228,8 @@ fn a_name_needs_a_pen_that_lists_the_magicdns_feature() {
         json!({"name": "n", "features": "join.code.magicdns/1"}),
         json!({"name": "n", "features": {"join.code.magicdns/1": true}}),
         json!({"name": "n", "features": [["join.code.magicdns/1"]]}),
+        json!({"name": "n", "features": ["join.code.magicdns/1", 3]}),
+        json!({"name": "n", "features": ["join.code.magicdns/1", null]}),
         json!({"name": "n", "features": ["join.code.magicdns/2", "JOIN.CODE.MAGICDNS/1", " join.code.magicdns/1"]}),
         json!(null),
     ] {

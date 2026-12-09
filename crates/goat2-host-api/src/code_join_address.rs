@@ -186,7 +186,8 @@ fn allowed_ip(ip: IpAddr) -> bool {
 }
 
 /// Whether this machine's Pen `status` answer lets the host send target: a name needs [MAGICDNS_FEATURE] in a
-/// `features` array of strings; anything else (absent, not an array, another spelling) reads as an older Pen.
+/// `features` array of strings only; anything else (absent, not an array, a non-string entry, another spelling)
+/// reads as an older Pen.
 pub fn check_pen_supports(target: &CodeJoinTarget, status: &Value) -> Result<(), CodeJoinRefusal> {
     if !target.needs_magicdns() {
         return Ok(());
@@ -194,7 +195,9 @@ pub fn check_pen_supports(target: &CodeJoinTarget, status: &Value) -> Result<(),
     let listed = status
         .get("features")
         .and_then(Value::as_array)
-        .is_some_and(|f| f.iter().any(|v| v.as_str() == Some(MAGICDNS_FEATURE)));
+        .is_some_and(|f| {
+            f.iter().all(Value::is_string) && f.iter().any(|v| v.as_str() == Some(MAGICDNS_FEATURE))
+        });
     if listed {
         Ok(())
     } else {
