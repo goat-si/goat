@@ -31,7 +31,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
-import { storedHubIdAtom } from "../features/connection/hubEnvironment";
+import { storedHubIdAtom } from "./storedHubId";
 import {
   defaultCoalescedCursorKvStore,
   registerAppBackgroundFlushHook,

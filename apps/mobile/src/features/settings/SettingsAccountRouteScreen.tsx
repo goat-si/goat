@@ -87,9 +87,8 @@ export function SettingsAccountRouteScreen() {
       cacheMobileAccountStatus(primaryEnv.environmentId, next);
     } catch (err) {
       setError(err instanceof Error ? err.message : gt("Could not load account status."));
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }, [gt, primaryEnv, target]);
 
   useFocusEffect(

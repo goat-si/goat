@@ -2947,7 +2947,7 @@
   "d62f81bf567ccc90": "Als Hub festlegen",
   "dbe39d4491ed649f": "Wechsle jetzt zu {standby} oder lege es als primären Hub fest.",
   "de369eeb5035d41a": "{current} ist derzeit offline. {target} als primären Hub festlegen? {current} bleibt gespeichert und verbindet sich später neu.",
-  "efe6ca37623b1d3b": "Laptops gehen beim Zuklappen in den Ruhezustand — ein Hub läuft am besten auf einem dauerhaft eingeschalteten Gerät (Mac Studio, Mac mini oder Linux-Server).",
+  "a21de8c9f7679ed8": "Laptops gehen beim Zuklappen in den Ruhezustand. Ein Hub läuft am besten auf einem dauerhaft eingeschalteten Gerät (Mac Studio, Mac mini oder Linux-Server).",
   "f4b9eb821d758d89": "{target} als primären Hub festlegen? {current} bleibt gespeichert und verbindet sich bei Rückkehr automatisch neu.",
   "f54067c4081c96ed": "{name} verwenden",
   "fc03f98b8462409c": "Kein Hub ausgewählt",

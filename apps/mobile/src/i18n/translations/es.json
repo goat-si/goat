@@ -2947,7 +2947,7 @@
   "d62f81bf567ccc90": "Establecer como Hub",
   "dbe39d4491ed649f": "Cambia a {standby} ahora o promuévelo como tu Hub principal.",
   "de369eeb5035d41a": "{current} está sin conexión. ¿Establecer {target} como Hub principal? {current} seguirá guardado y se reconectará al volver.",
-  "efe6ca37623b1d3b": "Los portátiles se suspenden al cerrarse — el Hub funciona mejor en una máquina siempre encendida como un Mac Studio, Mac mini o servidor Linux.",
+  "a21de8c9f7679ed8": "Los portátiles se suspenden al cerrarse. El Hub funciona mejor en una máquina siempre encendida como un Mac Studio, Mac mini o servidor Linux.",
   "f4b9eb821d758d89": "¿Establecer {target} como Hub principal? {current} seguirá guardado en este teléfono y se reconectará al volver.",
   "f54067c4081c96ed": "Usar {name}",
   "fc03f98b8462409c": "Ningún Hub seleccionado",

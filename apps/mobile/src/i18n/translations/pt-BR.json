@@ -2947,7 +2947,7 @@
   "d62f81bf567ccc90": "Definir como Hub",
   "dbe39d4491ed649f": "Mude para {standby} agora ou promova-o como seu Hub principal.",
   "de369eeb5035d41a": "{current} está offline. Definir {target} como Hub principal? {current} continua salvo e reconectará ao voltar.",
-  "efe6ca37623b1d3b": "Notebooks entram em repouso ao fechar — o Hub funciona melhor em uma máquina sempre ligada como Mac Studio, Mac mini ou servidor Linux.",
+  "a21de8c9f7679ed8": "Notebooks entram em repouso ao fechar. O Hub funciona melhor em uma máquina sempre ligada como Mac Studio, Mac mini ou servidor Linux.",
   "f4b9eb821d758d89": "Tornar {target} seu Hub principal? {current} continua salvo neste telefone e reconectará automaticamente ao voltar.",
   "f54067c4081c96ed": "Usar {name}",
   "fc03f98b8462409c": "Nenhum Hub selecionado",

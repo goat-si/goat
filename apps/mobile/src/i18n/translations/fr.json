@@ -2947,7 +2947,7 @@
   "d62f81bf567ccc90": "Définir comme Hub",
   "dbe39d4491ed649f": "Basculez sur {standby} maintenant ou définissez-le comme Hub principal.",
   "de369eeb5035d41a": "{current} est hors ligne. Définir {target} comme Hub principal ? {current} reste enregistré et se reconnectera à son retour.",
-  "efe6ca37623b1d3b": "Les portables se mettent en veille lorsqu'ils sont fermés — le Hub fonctionne mieux sur une machine toujours allumée (Mac Studio, Mac mini ou serveur Linux).",
+  "a21de8c9f7679ed8": "Les portables se mettent en veille lorsqu'ils sont fermés. Le Hub fonctionne mieux sur une machine toujours allumée (Mac Studio, Mac mini ou serveur Linux).",
   "f4b9eb821d758d89": "Définir {target} comme Hub principal ? {current} reste enregistré sur ce téléphone et se reconnectera automatiquement.",
   "f54067c4081c96ed": "Utiliser {name}",
   "fc03f98b8462409c": "Aucun Hub sélectionné",
