@@ -45,7 +45,8 @@ use super::manifest::app_key;
 mod start_menu;
 #[cfg(any(windows, test))]
 mod win_windows;
-#[cfg(any(target_os = "linux", test))]
+// XDG paths are POSIX paths: the module and its tests build only where those hold.
+#[cfg(any(target_os = "linux", all(test, unix)))]
 mod xdg;
 
 /// Cache TTL for Spotlight + `/Applications` installed-app scans.

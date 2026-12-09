@@ -38,6 +38,11 @@ so `host_status.desktopApps` was false and the picker hidden; the live snapshot 
 - `serves()` is true on all three OSes; only macOS gates the listing on grants, since Windows
   and Linux have none the listing could read and their session readiness is reported by
   computer use status.
+- `manifest.rs`: the Windows and Linux settings apps (`SystemSettings.exe`, `control.exe`,
+  `gnome-control-center` / `org.gnome.Settings`, KDE `systemsettings`) are protected like
+  macOS System Settings. Found by the Linux live run listing GNOME Settings as a target; added
+  through `PROTECTED_EXECUTABLES` and the name pattern (the bundle-id lists mirror Swift and
+  stay unchanged).
 
 Not listed: packaged (UWP) Windows apps (finding them needs WinRT PackageManager) and Linux
 window titles / frontmost app (needs the display server).
@@ -51,3 +56,10 @@ window titles / frontmost app (needs the display server).
   `cargo clippy -p goat2-host-cua --all-targets -- -D warnings` clean; `cargo fmt --check` clean;
   `pnpm check:ratchets` pass (allowlist entry for the launcher name list, like `manifest.rs`);
   `python3 scripts/v1-lift.py --check` 0 problems.
+- Linux (lidge, x86_64, at `43d3a33878`): `desktop_apps` 20 passed; live listing 53 apps, 1
+  running, 25 ms; clippy `-D warnings` clean; full crate 702 passed, 0 failed.
+- Windows (x86_64, at `43d3a33878`): live listing 107 apps, 5 running with 5 window titles,
+  1.05 s cold (the Start Menu scan is then cached for 30 s). It found two defects, both fixed
+  after: the XDG module was built into Windows tests (POSIX path assertions; now built only on
+  Linux and Unix tests) and `GetWindowThreadProcessId` was declared with a pointer window
+  handle while `uipi.rs` declares `isize` (`clashing_extern_declarations`; now `isize`).

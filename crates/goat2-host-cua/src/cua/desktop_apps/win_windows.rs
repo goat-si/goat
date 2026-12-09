@@ -85,7 +85,9 @@ mod ffi {
 
     use super::RawWindow;
 
-    type Hwnd = *mut c_void;
+    /// Window handles as an integer, the same declaration `cua/uipi.rs` gives
+    /// `GetWindowThreadProcessId` (one signature per extern name).
+    type Hwnd = isize;
     type Handle = *mut c_void;
 
     /// Most top-level windows read in one listing.
@@ -160,7 +162,7 @@ mod ffi {
         // SAFETY (whole body): read-only user32/dwmapi queries on a window handle EnumWindows
         // handed out; buffers are sized and passed with their lengths.
         unsafe {
-            if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() {
+            if IsWindowVisible(hwnd) == 0 || GetWindow(hwnd, GW_OWNER) != 0 {
                 return None;
             }
             if GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW != 0 {
@@ -204,7 +206,7 @@ mod ffi {
         // SAFETY: read-only user32 queries; a null window yields no pid.
         unsafe {
             let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
+            if hwnd == 0 {
                 return None;
             }
             let mut pid: u32 = 0;
