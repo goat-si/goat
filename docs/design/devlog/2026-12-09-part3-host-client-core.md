@@ -88,3 +88,10 @@ On head 8c42c599d9 (rebased onto 4dec1ea490; the rebase brought no TypeScript ch
 - `packages/v1/client-runtime` and `apps/mobile` `pnpm typecheck` exit 0 (both import `@goat2/client`).
 - NOT RUN: Playwright/e2e and a simulator boot (no UI change and no `apps/mobile` change); cross-platform full CI.
 
+C-Gate (Codex xai/grok-4.7 xhigh, read-only on d67a6b032c): PASS, no P0/P1; it reran the package suite and typecheck,
+web `src/host`, `check:ratchets`, v1-lift and discipline with the numbers above. Its P3 (`ClientSettingsPatch` was an
+open index type, so a misspelled welcome field would typecheck at the `HostClient` boundary) is fixed forward:
+`ClientSettingsPatch` restates the three welcome fields (`hostClient/settings.ts`); a literal with a misspelled field
+now fails `tsc` (TS2561, checked with a throwaway probe file), `apps/web` `pnpm typecheck` exit 0, web
+`vitest run --project unit src/host src/onboarding` 103 files, 668 tests pass.
+

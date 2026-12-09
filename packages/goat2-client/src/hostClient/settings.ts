@@ -19,8 +19,17 @@ import { type AppearanceSettingsPatch, type AppearanceReadAnswer, type Appearanc
 import { HostClientState } from "./state.ts";
 import { HostClientWatches } from "./watches.ts";
 
-/** A client_settings_update patch (Web: onboarding/welcomeSettings.ts WelcomeSettingsPatch); the host validates its fields. */
-export type ClientSettingsPatch = { readonly [field: string]: unknown };
+/** A client_settings_update patch: the welcome fields the host keeps (Web: onboarding/welcomeSettings.ts
+ * WelcomeSettingsPatch, whose default selection is providers/defaultSelection.ts Selection). */
+export type ClientSettingsPatch = {
+  readonly onboardingStartedAt?: string;
+  readonly onboardingCompletedAt?: string;
+  readonly defaultModelSelection?: {
+    readonly instanceId: string;
+    readonly model: string;
+    readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
+  } | null;
+};
 
 type ForwardReadBody =
   | CommandBody<"rescan_global_skills" | "list_desktop_apps">
