@@ -43,7 +43,7 @@ Windows 11 machine at `origin/goat2`, and fix every Windows-only failure found t
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 | --- | --- | --- | --- |
-| `goat2_win2-device-python-probe` | WIN-2 Windows native suites | `crates/goat2-host-device/src/device/physical_ios_wiring_tests.rs`, `scripts/lib/asc-testflight.test.ts`, `scripts/mobile-testflight.test.ts`, `scripts/lib/ratchets.ts`, `scripts/lib/layers-python.ts`, devlog | based on `7cc3109adb2` (2026-12-09) |
+| `goat2_win2-windows-native` | WIN-2 Windows native suites | `crates/goat2-host-device/src/device/physical_ios_wiring_tests.rs`, `scripts/lib/asc-testflight.test.ts`, `scripts/mobile-testflight.test.ts`, `scripts/lib/ratchets.ts`, `scripts/lib/layers-python.ts`, devlog | based on `7cc3109adb2` (2026-12-09) |
 
 ## Verification Proofs (Windows 11, after the fix)
 - `cargo test -p goat2-engine-api -p goat2-host-terminal -p goat2-host-cua -p goat2-host-device --no-fail-fast`: all
@@ -53,6 +53,9 @@ Windows 11 machine at `origin/goat2`, and fix every Windows-only failure found t
 - Node 26.12.1: `node --test scripts/mobile-testflight.test.ts scripts/lib/asc-testflight.test.ts` 42/42;
   `pnpm check:ratchets` exit 0 with the stock PATH (no `python3` shim); strict `tsc --noEmit` on the changed files exit 0;
   `node scripts/check-discipline.ts origin/goat2` 0 findings.
-- Reviews: Grok 4.7 xhigh C-Gate on `b0c4d667529`: no P0/P1 (P3 only). Second review on `2e3863d8c4` below.
+- Reviews (Grok 4.7 xhigh, one round each, all no P0/P1): device test `b0c4d667529` (P3 only); TestFlight tests
+  `2e3863d8c4` (P3 fixed forward: off macOS the upload dry-run now asserts the refusal); ratchet Python `bd00f1e4f1`
+  (P2 fixed forward: the Windows probe requires Python 3 and has a 10 s timeout). Open P3: `expandHomePath` with a
+  backslash `~` prefix or a drive-letter home stays untested.
 - `NOT RUN:` the device test's skip branch on a Windows machine without `py` (Windows always searches its own folder,
   where `py.exe` lives); the TestFlight tests and `check:ratchets` on macOS/Linux after the change.
