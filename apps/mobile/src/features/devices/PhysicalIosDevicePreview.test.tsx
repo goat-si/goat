@@ -93,6 +93,10 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ goBack: vi.fn() }),
 }));
 vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
+// The paired host's remote live access has its own test (DevicePreviewRouteScreen.liveAccess.test.tsx).
+vi.mock("../settings/remoteLiveAccess/useRemoteLiveAccess", () => ({
+  useRemoteLiveAccess: () => ({ status: "loading" }),
+}));
 vi.mock("expo-sensors", () => ({
   Accelerometer: {
     setUpdateInterval: vi.fn(),
