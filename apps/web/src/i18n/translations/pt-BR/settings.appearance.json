@@ -29,6 +29,8 @@
   "settings.appearance.import.apply": "Importar e aplicar",
   "settings.appearance.import.clear": "Limpar",
   "settings.appearance.import.description": "Envie ou cole um tema de cores do VS Code ou um arquivo JSON de tema do GOAT. Escolha juntos os arquivos claro e escuro de um tema para ter um único tema para os dois modos.",
+  "settings.appearance.import.errorCssInvalid": "O CSS deste tema não é compatível, então o tema não foi importado. O CSS de um tema só pode alterar as cores dos elementos de tema compatíveis.",
+  "settings.appearance.import.errorCssResource": "O CSS de um tema não pode carregar imagens, então o tema não foi importado.",
   "settings.appearance.import.errorInvalidColor": "Valor de cor não compatível ({detail}).",
   "settings.appearance.import.errorInvalidJson": "Sintaxe JSON inválida ({detail}). Verifique vírgulas e aspas e tente novamente.",
   "settings.appearance.import.errorLowContrast": "O contraste do tema é baixo demais para uma leitura confortável ({detail}).",

@@ -13,8 +13,8 @@ import {
 } from "./appearanceHostSync.ts";
 import type { ImportedThemePalette, ThemeImportErrorCode } from "./appearanceThemeImport.ts";
 import {
-  parseImportedThemeFiles,
-  parseImportedThemeJson,
+  importThemeFiles,
+  importThemeJson,
   modeToShowTheme,
   withFreeThemeName,
 } from "./themeFileImport.ts";
@@ -36,6 +36,8 @@ export function ThemeImportRow({
   const [importError, setImportError] = useState<string | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Theme CSS is checked asynchronously; only the latest import may report or save (GOAT 1 isCurrentRequest).
+  const importRequestRef = useRef(0);
 
   const formatImportError = (code: ThemeImportErrorCode, detail: string): string => {
     switch (code) {
@@ -51,11 +53,17 @@ export function ThemeImportRow({
         return webT("settings.appearance.import.errorLowContrast", { detail });
       case "unreadable_theme":
         return webT("settings.appearance.import.errorUnreadable", { detail });
+      case "css_invalid":
+        return webT("settings.appearance.import.errorCssInvalid");
+      case "css_resource":
+        return webT("settings.appearance.import.errorCssResource");
     }
   };
 
-  const handleImportJsonText = (rawText: string, fileName?: string) => {
-    const result = parseImportedThemeJson(rawText, fileName);
+  const handleImportJsonText = async (rawText: string, fileName?: string) => {
+    const requestId = ++importRequestRef.current;
+    const result = await importThemeJson(rawText, fileName);
+    if (requestId !== importRequestRef.current) return;
     if (!result.ok) {
       setImportStatus(null);
       setImportError(formatImportError(result.errorCode, result.detail));
@@ -78,8 +86,10 @@ export function ThemeImportRow({
     return mode ? setAppearanceMode(mode) : true;
   };
 
-  const handleImportFiles = (files: ReadonlyArray<{ name: string; text: string }>) => {
-    const { themes, failures } = parseImportedThemeFiles(files);
+  const handleImportFiles = async (files: ReadonlyArray<{ name: string; text: string }>) => {
+    const requestId = ++importRequestRef.current;
+    const { themes, failures } = await importThemeFiles(files);
+    if (requestId !== importRequestRef.current) return;
     setImportError(
       failures.length > 0
         ? failures
@@ -203,7 +213,7 @@ export function ThemeImportRow({
               type="button"
               data-theme-import-apply=""
               disabled={importDraft.trim().length === 0}
-              onClick={() => handleImportJsonText(importDraft)}
+              onClick={() => void handleImportJsonText(importDraft)}
               className="rounded-md border border-border bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-opacity disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring"
             >
               {webT("settings.appearance.import.apply")}
