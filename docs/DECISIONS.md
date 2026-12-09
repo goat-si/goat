@@ -241,7 +241,10 @@ Newest at the bottom.
   listeners stay allowed; a relay-less Windows host with a phone paired directly loses that phone until it signs in.
   (4) Code join: works when the existing machine has the switch on, and the existing machine opens its listener while its
   person has the Add a machine dialog open (a renewable lease, 10 minutes without renewal); never on Windows, whose
-  screen points to signing in on both machines; relay-based code join is a backlog item. (5) Migration, decided once on
+  screen points to signing in on both machines; relay-based code join is a backlog item. (TS-3, 2026-12-09: the
+  Add a machine dialog also keeps a code join rendezvous on the relays open on every platform, so a Windows machine
+  takes a code join through a relay, and Windows tailnet mode runs behind `tailscale serve` to a loopback
+  listener; docs/design/pen-lan-off.md "Stage TS-3".) (5) Migration, decided once on
   the first start after the update from Pen's `lanAdvice`: a machine with a usable relay (an uplink reached up this run,
   no deletion hold) gets the switch off and keeps working through the relay; a machine without one that something
   reaches directly (another member, a paired phone, a live invite) keeps it on (macOS/Linux) and Settings says why; a

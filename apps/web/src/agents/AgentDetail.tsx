@@ -363,34 +363,35 @@ function AgentDetailDockedComposer({
     if (returningToBotRef.current) return;
     returningToBotRef.current = true;
     setCuaError(null);
+    // The flag clears on every path right where finally would (React Compiler cannot lower try/finally).
     try {
       if (dock.resumeComputerUsePause) {
         await dock.resumeComputerUsePause();
-        return;
+      } else {
+        const openHandoff = childThread.openRequests.find((req) => req.kind === 'handoff');
+        if (hostClient && openHandoff) {
+          const result = await hostClient.command({
+            type: 'resolve_request',
+            threadId: dockThreadId,
+            requestId: openHandoff.requestId,
+            outcome: 'accept',
+            ...(childCard?.machine ? { machine: childCard.machine } : {}),
+          });
+          if (result.ok) hostClient.clearThreadAgentCursor(cursorThreadKey);
+          else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
+        } else if (effectiveCuaStop.emergencyStopped) {
+          const result = await sendCuaControl('resume');
+          if (result.ok) hostClient?.clearThreadAgentCursor(cursorThreadKey);
+          else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
+        } else {
+          setCuaError(webT('cua.returnToBot.noActiveHandoff', undefined, locale));
+        }
       }
-      const openHandoff = childThread.openRequests.find((req) => req.kind === 'handoff');
-      if (hostClient && openHandoff) {
-        const result = await hostClient.command({
-          type: 'resolve_request',
-          threadId: dockThreadId,
-          requestId: openHandoff.requestId,
-          outcome: 'accept',
-          ...(childCard?.machine ? { machine: childCard.machine } : {}),
-        });
-        if (result.ok) hostClient.clearThreadAgentCursor(cursorThreadKey);
-        else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
-        return;
-      }
-      if (effectiveCuaStop.emergencyStopped) {
-        const result = await sendCuaControl('resume');
-        if (result.ok) hostClient?.clearThreadAgentCursor(cursorThreadKey);
-        else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
-        return;
-      }
-      setCuaError(webT('cua.returnToBot.noActiveHandoff', undefined, locale));
-    } finally {
+    } catch (error) {
       returningToBotRef.current = false;
+      throw error;
     }
+    returningToBotRef.current = false;
   };
   const submitWithDock = async () => {
     const text = (editorRef.current?.getValue() ?? draft).trim();
@@ -564,8 +565,13 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
         editorRef.current.setValue('')
       }
     }
-    catch (error) { setSendError(error instanceof Error ? error.message : String(error)) }
-    finally { sendingRef.current = false; setSending(false) }
+    catch (error) {
+      // Inline cleanup as finally did, also when reporting the error throws (React Compiler cannot lower finally).
+      try { setSendError(error instanceof Error ? error.message : String(error)) }
+      catch (reportError) { sendingRef.current = false; setSending(false); throw reportError }
+    }
+    sendingRef.current = false
+    setSending(false)
   }
   const submit = () => submitText()
   const showStepper = (agentCount === undefined || agentCount > 1) && (onPreviousAgent !== undefined || onNextAgent !== undefined)

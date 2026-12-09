@@ -57,7 +57,7 @@ export declare function getThreadConfirmations(): {
 /** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts). */
 export declare const V1Fixture: ComponentType;
 /** Prepares the thread list's v1 shells for these cards ahead of its next draw (a hidden window does not render). */
-export declare function prepareThreadShells(cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>, all?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>): void;
+export declare function prepareThreadShells(cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>, all?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>, localNodeId?: string | null): void;
 /** Optional identity block shown at the top of the compact rail account popover. */
 export interface RailAccountIdentity {
   readonly name: string;
@@ -680,6 +680,8 @@ export declare const V1ThreadRightPanel: ComponentType<{
   /** P3-B: Ask in a Browser tab hands its page here (the thread's composer). Absent: no composer, Ask is hidden. */
   readonly onAsk?: ((page: { readonly url: string; readonly title: string }) => void) | undefined;
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
+  /** Opens a store key a surface already resolved (a space's thread, spaceThreadKey) as it is; onOpenThread when absent. */
+  readonly onOpenThreadKey?: ((threadKey: string) => void) | undefined;
   readonly agentsCount?: number | undefined;
   readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
 }>;
@@ -1048,12 +1050,15 @@ export declare function pendingBackgroundWorkHoldsTurn(input: {
   readonly runningItems?: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>> | null;
   readonly isParentRunning: boolean;
   readonly fenced: boolean;
+  /** This machine's node id (a task another machine delegated never holds a same-id thread here). */
+  readonly localNodeId?: string | null | undefined;
 }): boolean;
 
 /** Stops pending local direct children via `stop_agents` and pending remote children directly via `stop_thread` with `machine`. */
 export declare function stopParentBackgroundWork(input: {
   readonly parentCard: import("@goat2/contracts-rs").ThreadCard;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly localNodeId?: string | null | undefined;
   readonly run: (
     frame:
       | { readonly type: "stop_agents"; readonly threadId: string; readonly targets: import("@goat2/contracts-rs").StopAgentTarget[]; readonly machine?: import("@goat2/contracts-rs").MachineRef }

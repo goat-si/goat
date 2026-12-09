@@ -145,6 +145,9 @@ pub(super) async fn cards_answer(
     if let Some(r) = remote.as_deref_mut() {
         r.answer(tx, sub_id, client.cursor.as_ref(), known.as_ref());
     }
+    // P4-B: the cards above go out at once; the bots are loaded by restart recovery, so they (and
+    // the caught-up marker after this answer) wait for it.
+    let _ = host.wait_operational().await;
     let bots = host.bots();
     let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
     let serves_work = host.serves_bot_work_ledger();

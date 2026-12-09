@@ -20,8 +20,14 @@ use crate::{MemoryError, SearchRequest};
 
 /// Reciprocal Rank Fusion smoothing constant (`k = 60`).
 pub const RRF_K: f32 = 60.0;
-/// Minimum standalone cosine similarity to clear the absolute relevance gate.
+/// Minimum standalone cosine similarity to clear the absolute relevance gate on topic/L1/bot pages.
 pub const ABSOLUTE_COSINE_GATE: f32 = 0.42;
+/// Stricter standalone cosine floor for pure-semantic (zero lexical overlap) episodic chunks.
+pub const ABSOLUTE_EPISODIC_COSINE_GATE: f32 = 0.50;
+/// Maximum drop below the top pure-semantic cosine before pruning weak trailing pure-semantic hits.
+const PURE_SEMANTIC_TAIL_DELTA: f32 = 0.12;
+/// Pure-semantic hits at or above this cosine are never pruned by the relative tail margin.
+const PURE_SEMANTIC_STRONG_FLOOR: f32 = 0.55;
 /// Minimum normalized FTS5 BM25 score when paired with semantic support (or FTS fallback).
 pub const ABSOLUTE_FTS_BM25_NORM_GATE: f32 = 0.55;
 /// Minimum cosine similarity supporting an FTS5 hit when vectors are available.
@@ -1188,9 +1194,14 @@ pub fn run_hybrid_search_v2(
         let cosine = vec_info.map_or(0.0, |v| v.1);
 
         // Absolute relevance gate: drop low-signal noise completely!
+        let cosine_floor = if item.doc.kind == MemoryFileKind::Episodic {
+            ABSOLUTE_EPISODIC_COSINE_GATE
+        } else {
+            ABSOLUTE_COSINE_GATE
+        };
         let passes_gate = exact_hit
             || meta_rank.is_some()
-            || cosine >= ABSOLUTE_COSINE_GATE
+            || cosine >= cosine_floor
             || (fts_bm25_norm >= ABSOLUTE_FTS_BM25_NORM_GATE
                 && (cosine >= ABSOLUTE_FTS_COSINE_SUPPORT_GATE || vec_unavailable));
         if !passes_gate {
@@ -1221,7 +1232,7 @@ pub fn run_hybrid_search_v2(
         let mut weighted_rrf = rrf * item.chunk.section_kind.weight();
         if let Some(boost) = meta_boost {
             weighted_rrf *= boost;
-        } else if cosine < ABSOLUTE_COSINE_GATE
+        } else if cosine < cosine_floor
             && lexical_match_only_in_boilerplate(&item.chunk.body, &substantive_tokens)
         {
             weighted_rrf *= BOILERPLATE_ONLY_PENALTY;
@@ -1231,7 +1242,7 @@ pub fn run_hybrid_search_v2(
             MemoryMatchKind::Hybrid
         } else if exact_hit || meta_rank.is_some() {
             MemoryMatchKind::Exact
-        } else if vec_info.is_some() && cosine >= ABSOLUTE_COSINE_GATE {
+        } else if vec_info.is_some() && cosine >= cosine_floor {
             MemoryMatchKind::Semantic
         } else {
             MemoryMatchKind::Fts
@@ -1299,6 +1310,26 @@ pub fn run_hybrid_search_v2(
         }
         true
     });
+
+    // Scoped relative margin: prune weak trailing pure-semantic hits (zero lexical overlap) that
+    // sit far below the best pure-semantic hit, while NEVER dropping Exact, FTS, Hybrid, or
+    // strong (`>= 0.55`) semantic hits.
+    let top_pure_semantic_cosine = gated_hits
+        .iter()
+        .filter(|h| {
+            !h.exact_hit && h.fts_bm25_norm == 0.0 && h.match_kind == MemoryMatchKind::Semantic
+        })
+        .map(|h| h.cosine)
+        .fold(0.0f32, f32::max);
+    if top_pure_semantic_cosine > 0.0 {
+        let tail_floor =
+            (top_pure_semantic_cosine - PURE_SEMANTIC_TAIL_DELTA).max(ABSOLUTE_COSINE_GATE);
+        gated_hits.retain(|h| {
+            let is_pure_semantic =
+                !h.exact_hit && h.fts_bm25_norm == 0.0 && h.match_kind == MemoryMatchKind::Semantic;
+            !is_pure_semantic || h.cosine >= PURE_SEMANTIC_STRONG_FLOOR || h.cosine >= tail_floor
+        });
+    }
 
     gated_hits.sort_by(|a, b| {
         b.rrf_score
@@ -1412,6 +1443,24 @@ const STOPWORDS_KO: &[&str] = &[
     "그냥",
     "정말",
     "진짜",
+    "어때",
+    "어떻게",
+    "뭐야",
+    "됐어",
+    "있어",
+    "없어",
+    "해줘",
+    "해봐",
+    "알려줘",
+    "보여줘",
+    "지금",
+    "잠깐",
+    "잠깐만",
+    "한번",
+    "다시",
+    "계속",
+    "진행해",
+    "확인해",
 ];
 
 fn is_stopword(tok: &str) -> bool {

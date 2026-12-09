@@ -48,6 +48,42 @@ fn next_tick_backoff(current: Option<Duration>) -> Duration {
     }
 }
 
+/// A deleted task's firings that may still wait in a thread's queue: (thread, firing ids).
+pub(crate) type ScheduleWakes = Vec<(ThreadId, Vec<String>)>;
+
+#[cfg(test)]
+mod test_hooks {
+    use super::*;
+
+    impl ScheduledTaskService {
+        /// The ticker's dispatch of a task it claimed earlier (`claimed` is that claim's
+        /// record): the dispatch guard is taken only now, after the claim.
+        pub(crate) async fn dispatch_claimed_for_test(
+            &self,
+            host: &Host,
+            claimed: TaskRecord,
+        ) -> Result<RunNowOutcome, ScheduleError> {
+            let guard = DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, &claimed.id)
+                .expect("no other dispatch of this task");
+            self.dispatch_task_with_guard(host, claimed, self.now_ms(), None, guard, true)
+                .await
+        }
+
+        pub(crate) fn task_record_for_test(&self, id: &str) -> TaskRecord {
+            let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            store.get_task(id).unwrap().unwrap()
+        }
+    }
+}
+
+fn add_wake(wakes: &mut ScheduleWakes, thread: ThreadId, firing: &str) {
+    match wakes.iter_mut().find(|(t, _)| *t == thread) {
+        Some((_, ids)) if ids.iter().any(|id| id == firing) => {}
+        Some((_, ids)) => ids.push(firing.to_owned()),
+        None => wakes.push((thread, vec![firing.to_owned()])),
+    }
+}
+
 /// In-flight scheduled task firing tracked for recursive-create prevention and manual coalescing.
 #[derive(Debug, Clone)]
 struct ActiveScheduledRun {
@@ -803,6 +839,70 @@ impl ScheduledTaskService {
         Ok(deleted)
     }
 
+    /// [Self::delete_task] that also returns the stored, unfinished firings of the deleted task
+    /// (its records go with it); the caller hands them to [Self::purge_wakes] after letting go of
+    /// any thread fence it holds.
+    pub(crate) fn delete_task_with_wakes(
+        &self,
+        id: &str,
+        caller_project_id: Option<&str>,
+    ) -> Result<Option<ScheduleWakes>, ScheduleError> {
+        let task = self
+            .store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_task(id)?;
+        if !self.delete_task(id, caller_project_id)? {
+            return Ok(None);
+        }
+        let open = task
+            .iter()
+            .flat_map(|t| t.recent_runs.iter().chain(&t.last_run));
+        let mut wakes = ScheduleWakes::new();
+        for run in open.filter(|run| run.completed_at.is_none()) {
+            if let Some(thread) = &run.thread_id {
+                add_wake(&mut wakes, ThreadId::new(thread.clone()), &run.firing_id);
+            }
+        }
+        Ok(Some(wakes))
+    }
+
+    /// Cancels the deleted task's firings still waiting in a thread's queue, so a deleted schedule
+    /// leaves no ghost wake. A dispatch that claimed the task before the delete finishes first, so
+    /// its firing is among the live ones read here; no new dispatch starts for a deleted task.
+    pub(crate) async fn purge_wakes(&self, host: &Host, task_id: &str, mut wakes: ScheduleWakes) {
+        loop {
+            let notified = self.dispatch_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id).is_some()
+                || host.is_shutting_down()
+            {
+                break;
+            }
+            notified.await;
+        }
+        for (firing, run) in self
+            .active_runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+        {
+            if run.task_id == task_id {
+                add_wake(&mut wakes, run.thread_id.clone(), firing);
+            }
+        }
+        for (thread, ids) in wakes {
+            let cancelled =
+                crate::core::commands::ask(host, &thread, |tx| Msg::CancelWatchWakes(ids, tx));
+            if let Err(error) = cancelled.await
+                && error.code != crate::api::Reason::ThreadNotFound
+            {
+                tracing::warn!(thread = %thread, task = task_id, reason = %error.message, "a deleted schedule's queued wake was not cancelled");
+            }
+        }
+    }
+
     /// Pause all currently enabled scheduled tasks bound to `thread_id`.
     /// Returns the IDs of tasks transitioned from enabled to disabled so a later restore
     /// re-enables only those tasks (leaving manually disabled tasks off).
@@ -1440,6 +1540,16 @@ nothing_to_do: None,
     ) -> Result<RunNowOutcome, ScheduleError> {
         if host.is_shutting_down() {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
+        }
+        // A task deleted after its claim never fires (checked under the guard purge_wakes awaits).
+        if (self.store.lock().unwrap_or_else(|p| p.into_inner()))
+            .get_task(&task.id)?
+            .is_none()
+        {
+            return Err(ScheduleError::NotFound(format!(
+                "scheduled task '{}' was deleted",
+                task.id
+            )));
         }
 
         let firing_id = webhook_id

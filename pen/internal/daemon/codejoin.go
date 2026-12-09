@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/magicdns"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
@@ -67,12 +68,19 @@ func peerKeyOf(c relay.Conn) string {
 
 // validateCodeJoinAddress restricts outbound code-join targets fail-closed to private LAN (RFC 1918, ULA fc00::/7)
 // and Tailscale CGNAT (100.64.0.0/10) literal ip:port endpoints. Loopback, unspecified, link-local / cloud metadata,
-// multicast, IPv4-mapped IPv6, zoned IPv6, port 0, hostnames, and public routed IPs are rejected.
+// multicast, IPv4-mapped IPv6, zoned IPv6, port 0, hostnames, and public routed IPs are rejected. The one name it takes
+// is a MagicDNS name (`<node>.<tailnet>.ts.net:<port>`, returned lowercase), which codeJoinDirect resolves only at the
+// tailnet's resolver and dials pinned to a tailnet address (package magicdns).
 // allowLoopback is strictly for package-internal unit tests.
 func validateCodeJoinAddress(raw string, allowLoopback bool) (string, error) {
 	ap, err := netip.ParseAddrPort(raw)
+	if err != nil {
+		if name, port, nerr := magicdns.SplitHostPort(raw); nerr == nil {
+			return magicdns.JoinHostPort(name, port), nil
+		}
+	}
 	if err != nil || ap.Port() == 0 {
-		return "", errors.New("address must be an IP address and port")
+		return "", errors.New("address must be an IP address and port, or a MagicDNS name and port")
 	}
 	addr := ap.Addr()
 	if addr.Zone() != "" || addr.Is4In6() {
@@ -121,7 +129,7 @@ func (b *codeJoinBook) publish() {
 	}
 }
 func (d *Daemon) reserveCodeJoin(remote []byte, name string, c relay.Conn) (*codeJoinRequest, error) {
-	if relayOf(c) != relay.DirectLabel || !ident.ValidName(name) || d.isAccountDeleting() || d.joiningOut.Load() != 0 {
+	if !d.codeJoinPathOK(c) || !ident.ValidName(name) || d.isAccountDeleting() || d.joiningOut.Load() != 0 {
 		return nil, errNotAdmitted
 	}
 	v := d.view()
@@ -509,8 +517,68 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 		fail(err)
 		return
 	}
+	if req.Rendezvous != "" && !validRendezvousLabel(req.Rendezvous) {
+		fail(errors.New("invalid rendezvous"))
+		return
+	}
+	conn, nodeID, noise, path, err := d.codeJoinOpen(ctx, target, req.Rendezvous)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer conn.Close(wire.CodeNormal)
+	sec, err := session.Initiate(ctx, conn, session.KindSession, nodeID, noise, d.id, nil, session.Payload{V: 1, Stream: "join-code", Name: name})
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer sec.Close(wire.CodeNormal)
+	lines := &mesh.Lines{L: sec}
+	if err = lines.Write(mesh.Msg{T: "hello", SignPub: ident.B64.EncodeToString(d.id.SignPub)}); err != nil {
+		fail(err)
+		return
+	}
+	reply(map[string]string{"t": "code", "code": session.PairCode(session.PairSAS(sec.HandshakeHash)), "node": nodeID, "path": path})
+	d.codeJoinWait(ctx, c, r, sec, lines, name, stillAlone, clear, reply, fail)
+}
+
+// codeJoinOpen opens the code join's link: the direct listener at target, else, when rendezvous names the other
+// machine's rendezvous, through a relay (codeJoinViaRelay). path is "direct" or "relay".
+func (d *Daemon) codeJoinOpen(ctx context.Context, target, rendezvous string) (relay.Conn, string, []byte, string, error) {
+	conn, nodeID, noise, err := d.codeJoinDirect(ctx, target)
+	if err == nil {
+		return conn, nodeID, noise, "direct", nil
+	}
+	// A MagicDNS answer outside the tailnet is a rebinding attempt or a broken tailnet: the join ends there.
+	if rendezvous == "" || ctx.Err() != nil || errors.Is(err, magicdns.ErrNotTailnet) {
+		return nil, "", nil, "", err
+	}
+	d.opt.Logf("code join: %s did not answer directly (%v); trying its rendezvous on the relays", target, err)
+	conn, nodeID, noise, rerr := d.codeJoinViaRelay(ctx, rendezvous)
+	if rerr != nil {
+		return nil, "", nil, "", fmt.Errorf("the other machine did not answer directly (%v) or through a relay (%v)", err, rerr)
+	}
+	return conn, nodeID, noise, "relay", nil
+}
+
+// codeJoinDirect reads /v1/node at target's direct listener (within 5 s) and opens a client socket there. A MagicDNS
+// target is resolved once, at the tailnet's resolver, and both the read and the socket dial its checked tailnet
+// addresses (magicdns.Dialer.Pinned), so nothing resolves the name again or through the system resolver.
+func (d *Daemon) codeJoinDirect(ctx context.Context, target string) (relay.Conn, string, []byte, error) {
 	dialCtx := d.codeJoinDial
-	if dialCtx == nil {
+	var wsDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	if name, port, nerr := magicdns.SplitHostPort(target); nerr == nil {
+		md := d.magicDNS
+		if md == nil {
+			md = &magicdns.Dialer{}
+		}
+		addrs, err := md.Resolve(ctx, name, magicdns.Any)
+		if err != nil {
+			return nil, "", nil, fmt.Errorf("MagicDNS lookup of %s: %w", name, err)
+		}
+		dialCtx = md.Pinned(name, port, addrs)
+		wsDial = dialCtx
+	} else if dialCtx == nil {
 		baseDialer := &net.Dialer{Timeout: 5 * time.Second}
 		dialCtx = func(dctx context.Context, network, address string) (net.Conn, error) {
 			checked, err := validateCodeJoinAddress(address, d.allowLoopbackCodeJoin)
@@ -525,13 +593,11 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+target+"/v1/node", nil)
 	if err != nil {
-		fail(err)
-		return
+		return nil, "", nil, err
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		fail(err)
-		return
+		return nil, "", nil, err
 	}
 	defer resp.Body.Close()
 	var node struct {
@@ -540,32 +606,28 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
 	if err != nil || len(raw) > 4096 || resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &node) != nil || !ident.ValidNodeID(node.Node) {
-		fail(errors.New("invalid node discovery response"))
-		return
+		return nil, "", nil, errors.New("invalid node discovery response")
 	}
 	noise, err := ident.DecodeKey(node.NoisePub)
 	if err != nil || ident.B64.EncodeToString(noise) != node.NoisePub {
-		fail(errors.New("invalid node discovery key"))
-		return
+		return nil, "", nil, errors.New("invalid node discovery key")
 	}
-	conn, err := relay.DialDirect(ctx, "ws://"+target, node.Node)
+	var conn relay.Conn
+	if wsDial != nil {
+		conn, err = relay.DialDirectVia(ctx, "ws://"+target, node.Node, wsDial)
+	} else {
+		conn, err = relay.DialDirect(ctx, "ws://"+target, node.Node)
+	}
 	if err != nil {
-		fail(err)
-		return
+		return nil, "", nil, err
 	}
-	defer conn.Close(wire.CodeNormal)
-	sec, err := session.Initiate(ctx, conn, session.KindSession, node.Node, noise, d.id, nil, session.Payload{V: 1, Stream: "join-code", Name: name})
-	if err != nil {
-		fail(err)
-		return
-	}
-	defer sec.Close(wire.CodeNormal)
-	lines := &mesh.Lines{L: sec}
-	if err = lines.Write(mesh.Msg{T: "hello", SignPub: ident.B64.EncodeToString(d.id.SignPub)}); err != nil {
-		fail(err)
-		return
-	}
-	reply(map[string]string{"t": "code", "code": session.PairCode(session.PairSAS(sec.HandshakeHash)), "node": node.Node})
+	return conn, node.Node, noise, nil
+}
+
+// codeJoinWait is the joiner's side once the code went out: the person's confirm or cancel on the control
+// connection, the other machine's wait, refused or go, and after go the join itself.
+func (d *Daemon) codeJoinWait(ctx context.Context, c net.Conn, r *bufio.Reader, sec *session.Secure, lines *mesh.Lines, name string, stillAlone func() bool, clear func(), reply func(any), fail func(error)) {
+	var err error
 	readCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Unblock the control-socket reader goroutine if controlJoinCode exits before the client writes or closes.

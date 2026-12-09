@@ -104,7 +104,13 @@ impl Actor {
                 });
             }
         }
-        match session.steer(&turn_id, inputs).await {
+        let result = match session.steer(&turn_id, inputs).await {
+            SteerResult::RefusedUnowned { reason } if self.steering_watch_wake => {
+                SteerResult::Declined { reason }
+            }
+            result => result,
+        };
+        match result {
             SteerResult::Accepted => {
                 // If an early `SteerUpdated(Completed)` already recorded this input as read while
                 // the steer call was in flight, append `input.steer_read` in the same validated
@@ -430,6 +436,8 @@ impl Actor {
         }
     }
 
+    /// Cancels this thread's queued pull request watch wakes (all of them, or the named ones) and
+    /// the named scheduled task firings (`schedule.delete` purges a deleted task's wakes).
     pub(super) fn cancel_watch_wakes(&self, wake_ids: Option<&[String]>) -> Result<(), Refusal> {
         if wake_ids.is_some_and(|ids| ids.is_empty()) {
             return Ok(());
@@ -444,7 +452,12 @@ impl Actor {
             .into_iter()
             .filter_map(|line| match line.event {
                 LogEvent::InputAccepted(input)
-                    if input.client_request_id.starts_with("pr-watch:")
+                    if (input.client_request_id.starts_with("pr-watch:")
+                        || (wake_ids.is_some()
+                            && input.from == InputSource::System
+                            && crate::scheduled_tasks::is_scheduled_firing_id(
+                                &input.client_request_id,
+                            )))
                         && wake_ids.is_none_or(|ids| ids.contains(&input.client_request_id))
                         && pending.iter().any(|q| q.input_id == input.input_id) =>
                 {

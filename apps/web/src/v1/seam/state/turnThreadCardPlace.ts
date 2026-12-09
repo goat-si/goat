@@ -2,7 +2,7 @@
 // machine whose card the host relays under its machine-scoped key (L1 S2). A host label resolves the way the host
 // resolves a host argument (extra_dispatch.rs select_ssh_host_match): an exact node id, else one machine by name in any
 // case; a name two machines share resolves to none.
-import { useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import type { FleetSnapshot, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@goat/contracts";
@@ -109,6 +109,11 @@ export function lookupTurnThreadCard(
 
 const NO_SUBSCRIBE = () => () => {};
 
+/** The machine of the thread whose timeline draws the turn cards (null: this machine). The lifted timeline names every
+ * thread's environment as this host's, so the seam timeline provides it: a turn of a thread on another machine then
+ * names a thread on that machine first (lookupTurnThreadCard), never a same-id thread here. */
+export const TurnThreadContextNode = createContext<string | null>(null);
+
 function knownMachinesOfFleet(snapshot: FleetSnapshot | null): KnownMachines | undefined {
   if (snapshot === null) return undefined;
   const local = findLocalFleetMachine(snapshot);
@@ -131,7 +136,8 @@ export function useTurnThreadCardPlace(place: TurnThreadPlace | null, localEnvir
   const nodeId = place?.nodeId ?? null;
   const present = place !== null;
   // The timeline's own environment: a thread on another machine when it is not this one.
-  const contextNodeId = localEnvironmentId === GOAT2_ENVIRONMENT_ID ? null : String(localEnvironmentId);
+  const timelineNodeId = useContext(TurnThreadContextNode);
+  const contextNodeId = localEnvironmentId === GOAT2_ENVIRONMENT_ID ? timelineNodeId : String(localEnvironmentId);
   const needsFleet = present && (host !== null || nodeId !== null) && client !== null && typeof client.watchFleet === "function";
   const fleetSnapshot = useSyncExternalStore(
     needsFleet ? watchFleetSnapshot(client) : NO_SUBSCRIBE,

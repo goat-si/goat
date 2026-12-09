@@ -21,8 +21,12 @@ import (
 
 // Request is one control request line.
 type Request struct {
-	Op          string `json:"op"`
-	Address     string `json:"address,omitempty"`
+	Op      string `json:"op"`
+	Address string `json:"address,omitempty"`
+	// Rendezvous (op join.code, v1.17) names the other machine's code join rendezvous: the join goes through a relay
+	// when its address does not answer. Label (op join.code.relay) opens this node's rendezvous, "" closes it.
+	Rendezvous  string `json:"rendezvous,omitempty"`
+	Label       string `json:"label,omitempty"`
 	ID          string `json:"id,omitempty"`
 	Accept      bool   `json:"accept,omitempty"`
 	TTLMs       int64  `json:"ttlMs,omitempty"`
@@ -314,6 +318,8 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	switch req.Op {
 	case "join.code.answer":
 		return d.answerCodeJoin(req.ID, req.Accept), nil
+	case "join.code.relay":
+		return d.setRendezvous(req.Label)
 	case "direct.set":
 		mode, err := parseDirectMode(req)
 		if err != nil {
@@ -325,7 +331,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		s.Direct, s.DirectError, s.DirectMode = d.directReport()
 		s.LANAdvice = d.currentLANAdvice()
 		s.Version = Version
-		s.Features = Features
+		s.Features = statusFeatures()
 		s.Owner = d.ownerStatus()
 		return s, nil
 	case "ls":

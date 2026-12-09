@@ -40,8 +40,9 @@ const QUEUED_INPUT_DRAG_TYPE = "application/x-goat-queued-input";
 
 /**
  * A wake the host made itself (a pull request watch update, a routine, a continuation): no person
- * or agent wrote it, so it shows as a compact notice like a child's report, with only Remove and,
- * at the head of a paused queue, Send now.
+ * or agent wrote it, so it shows as a compact notice like a child's report: never edited or
+ * reordered, with Steer now while a steerable turn runs, Remove and, at the head of a paused
+ * queue, Send now.
  */
 export function isSystemNotice(item: QueuedInput): boolean {
   return item.source.kind === "system" && item.createdBy === undefined && item.senderThreadId === undefined;
@@ -132,6 +133,34 @@ export function ComposerQueuedMessages({
     void run({ type: "reorder_queued", threadId, ...scope, inputIds: ids });
   };
 
+  const steer = (inputId: string) => {
+    void run({ type: "promote_to_steer", threadId, ...scope, inputId }).then((result) => {
+      if (!result.ok && result.error?.reason === "steer_refused") {
+        setRefused({ threadId, inputId, message: result.error.message });
+      } else {
+        setRefused(null);
+      }
+    });
+  };
+  const canSteer = (item: QueuedInput) => running && canPromoteToSteer !== false && !item.modelOverride;
+  const refusedBody = (item: QueuedInput) =>
+    refused?.threadId === threadId && refused.inputId === item.inputId ? (
+      <ComposerBanner.Body role="status" className="pb-1 text-muted-foreground">
+        {refused.message ? refused.message : webT("composer.queued.steerRefused")}{" "}
+        <button
+          type="button"
+          className="cursor-pointer underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => {
+            void run({ type: "resume_queue", threadId, ...scope }).then((result) => {
+              if (result.ok) setRefused(null);
+            });
+          }}
+        >
+          {webT("composer.queued.sendNextTurn")}
+        </button>
+      </ComposerBanner.Body>
+    ) : null;
+
   const completeDrag = (inputId: string, insertIndex: number | null) => {
     updateDragState(null);
     dragArmedInputIdRef.current = null;
@@ -213,6 +242,23 @@ export function ComposerQueuedMessages({
                         </Tooltip>
                       </ComposerBanner.Content>
                       <ComposerBanner.Actions>
+                        {canSteer(q) ? (
+                          <Tooltip>
+                            <TooltipTrigger render={<span className="flex shrink-0" />}>
+                              <Button
+                                size="xs"
+                                variant="ghost-muted"
+                                aria-label={webT("composer.queued.steerNowAria")}
+                                data-queued-steer={threadId}
+                                onClick={() => steer(q.inputId)}
+                              >
+                                <CornerUpRightIcon />
+                                {webT("composer.queued.steer")}
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipPopup>{remoteLockedReason ?? webT("composer.queued.steerTooltip")}</TooltipPopup>
+                          </Tooltip>
+                        ) : null}
                         {canResumeHere ? (
                           <Button
                             size="xs"
@@ -239,10 +285,10 @@ export function ComposerQueuedMessages({
                         </Tooltip>
                       </ComposerBanner.Actions>
                     </ComposerBanner.Row>
+                    {refusedBody(q)}
                   </li>
                 );
               }
-              const showRefused = refused?.threadId === threadId && refused.inputId === q.inputId;
               const isEditing = editingInputId !== null && editingInputId === q.inputId;
               const canDragRow = reorderableHumanCount > 1;
               const showDropBefore = dragState?.insertIndex === index;
@@ -378,7 +424,7 @@ export function ComposerQueuedMessages({
                             </TooltipTrigger>
                             <TooltipPopup>{remoteLockedReason ?? webT("composer.queued.editTooltip")}</TooltipPopup>
                           </Tooltip>
-                          {(running && canPromoteToSteer !== false && !q.modelOverride) || canResumeHere ? (
+                          {canSteer(q) || canResumeHere ? (
                             <Tooltip>
                               <TooltipTrigger render={<span className="flex shrink-0" />}>
                                 <Button
@@ -396,22 +442,7 @@ export function ComposerQueuedMessages({
                                       void run({ type: "resume_queue", threadId, ...scope });
                                       return;
                                     }
-                                    void run({
-                                      type: "promote_to_steer",
-                                      threadId,
-                                      ...scope,
-                                      inputId: q.inputId,
-                                    }).then((result) => {
-                                      if (!result.ok && result.error?.reason === "steer_refused") {
-                                        setRefused({
-                                          threadId,
-                                          inputId: q.inputId,
-                                          message: result.error.message,
-                                        });
-                                      } else {
-                                        setRefused(null);
-                                      }
-                                    });
+                                    steer(q.inputId);
                                   }}
                                 >
                                   <CornerUpRightIcon />
@@ -451,24 +482,7 @@ export function ComposerQueuedMessages({
                       {webT("composer.queued.waitingForChild")}
                     </ComposerBanner.Body>
                   ) : null}
-                  {showRefused ? (
-                    <ComposerBanner.Body role="status" className="pb-1 text-muted-foreground">
-                      {refused.message
-                        ? refused.message
-                        : webT("composer.queued.steerRefused")}{" "}
-                      <button
-                        type="button"
-                        className="cursor-pointer underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        onClick={() => {
-                          void run({ type: "resume_queue", threadId, ...scope }).then((result) => {
-                            if (result.ok) setRefused(null);
-                          });
-                        }}
-                      >
-                        {webT("composer.queued.sendNextTurn")}
-                      </button>
-                    </ComposerBanner.Body>
-                  ) : null}
+                  {refusedBody(q)}
                 </li>
               );
             })}

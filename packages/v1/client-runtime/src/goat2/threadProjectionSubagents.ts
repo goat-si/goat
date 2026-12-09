@@ -32,6 +32,7 @@ import {
   resolveChildCardSubagentStatus,
   resolveChildWakeTitle,
   resolveEffectiveChildTiming,
+  trimNonEmpty,
   validProviderSlug,
   type ChildNotificationOutcome,
   type ChildSubagentDraft as SharedChildSubagentDraft,
@@ -63,12 +64,8 @@ const decodeSubagent = Schema.decodeUnknownOption(OrchestrationV2Subagent);
 
 export type ChildSubagentDraft = SharedChildSubagentDraft<DateTime.Utc>;
 
-const optStr = (v: string | null | undefined): string | undefined => {
-  const s = typeof v === "string" ? v.trim() : "";
-  return s.length > 0 ? s : undefined;
-};
 
-const nonBlank = (v: string | null | undefined, fb: string): string => optStr(v) ?? fb;
+const nonBlank = (v: string | null | undefined, fb: string): string => trimNonEmpty(v) ?? fb;
 
 const slug = (v: string | null | undefined, fb = "unknown"): string => validProviderSlug(v, fb);
 
@@ -105,7 +102,7 @@ function scopeChildId(parentThreadId: string, childId: string, card?: ThreadCard
 function sanitizeCardModelSelection(card: ThreadCard | undefined) {
   if (!card) return undefined;
   const instanceId = slug(card.engine.modelSelection.instanceId, slug(card.engine.providerInstanceId, "codex"));
-  const model = optStr(card.engine.modelSelection.model);
+  const model = trimNonEmpty(card.engine.modelSelection.model);
   if (!model) return undefined;
   const candidate =
     card.engine.modelSelection.options != null
@@ -265,7 +262,7 @@ export function projectGoat2Subagents(input: {
       input.resolveProviderDriver,
     );
     const modelSelection = sanitizeCardModelSelection(card);
-    const model = optStr(card?.engine.modelSelection.model) ?? null;
+    const model = trimNonEmpty(card?.engine.modelSelection.model) ?? null;
     const timing = draft
       ? effectiveChildTimingAndStatus(draft, card)
       : (() => {
@@ -275,7 +272,7 @@ export function projectGoat2Subagents(input: {
             ? (parseDate(card?.latestRunCompletedAt) ?? parseDate(card?.updatedAt))
             : null;
           const updatedAt = parseDate(card?.updatedAt) ?? input.effectiveUpdatedAt;
-          const result = isTerminalSubagentStatus(status) ? (optStr(card?.latestAnswerExcerpt) ?? null) : null;
+          const result = isTerminalSubagentStatus(status) ? (trimNonEmpty(card?.latestAnswerExcerpt) ?? null) : null;
           return { status, startedAt, completedAt, updatedAt, result };
         })();
     const runId =
@@ -360,18 +357,18 @@ export function projectGoat2Subagents(input: {
     const status = mapTurnItemStatusToSubagentStatus(summary.status);
     const firstAt = parseDate(summary.firstAt);
     const lastAt = parseDate(summary.lastAt) ?? firstAt ?? input.effectiveUpdatedAt;
-    const childThreadId = optStr(summary.childThreadId) ?? null;
+    const childThreadId = trimNonEmpty(summary.childThreadId) ?? null;
     upsertNative({
       subagentId: nonBlank(summary.subagentId, "subagent"),
       origin: "provider_native",
       driver,
       providerInstanceId,
-      runId: optStr(summary.runId) ?? null,
+      runId: trimNonEmpty(summary.runId) ?? null,
       childThreadId: childThreadId ? scopeChildId(input.threadId, childThreadId) : null,
       status,
-      title: optStr(summary.title) ?? null,
+      title: trimNonEmpty(summary.title) ?? null,
       prompt: summary.task ?? "",
-      model: optStr(summary.model) ?? null,
+      model: trimNonEmpty(summary.model) ?? null,
       result: null,
       startedAt: firstAt,
       completedAt: isTerminalSubagentStatus(status) ? lastAt : null,
@@ -393,19 +390,19 @@ export function projectGoat2Subagents(input: {
     const updatedAt = parseDate(item.updatedAt) ?? input.effectiveUpdatedAt;
     const startedAt = parseDate(item.startedAt) ?? updatedAt;
     const completedAt = parseDate(item.completedAt) ?? (isTerminalSubagentStatus(status) ? updatedAt : null);
-    const childThreadId = optStr(item.childThreadId) ?? null;
+    const childThreadId = trimNonEmpty(item.childThreadId) ?? null;
     const scopedChild = childThreadId ? scopeChildId(input.threadId, childThreadId) : null;
     return {
       subagentId: nonBlank(item.subagentId, item.id),
       origin,
       driver,
       providerInstanceId,
-      runId: optStr(item.runId) ?? fallbackRunId,
+      runId: trimNonEmpty(item.runId) ?? fallbackRunId,
       childThreadId: scopedChild,
       status,
-      title: optStr(item.title) ?? null,
+      title: trimNonEmpty(item.title) ?? null,
       prompt: item.prompt,
-      model: optStr((item as { readonly model?: string | null }).model) ?? null,
+      model: trimNonEmpty((item as { readonly model?: string | null }).model) ?? null,
       ...(item.progress !== undefined ? { progress: item.progress } : {}),
       result: item.result ?? null,
       startedAt,

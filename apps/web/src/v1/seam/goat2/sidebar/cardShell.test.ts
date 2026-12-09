@@ -495,3 +495,33 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
     expect(localShell.branch).toBe("main");
   });
 });
+
+describe("cardShell with this machine's node id", () => {
+  it("never folds another machine's launch under this machine's same-id thread", () => {
+    const all = cards();
+    const local = Object.values(all).find((c) => c.kind === "user" && !c.machine)!;
+    const peer = { nodeId: "peer", name: "Peer" };
+    // Launched from the thread with the local thread's id on "studio", whose card this map does not hold.
+    const foreign: Goat2SidebarCard = { ...local, id: "x-foreign-launch", machine: peer, parent: null, pinnedAt: undefined,
+      launchedBy: { kind: "launch", threadId: local.id, environmentId: "studio", environmentLabel: null, threadTitle: "Studio thread" } };
+    const map = { ...all, [threadKey(foreign.id, peer)]: foreign };
+    const launchedBy = cardShell(foreign, map, "this-mac")!.source.launchedBy!;
+    expect(launchedBy.environmentId).toBe("studio");
+    expect(launchedBy.threadTitle).toBe("Studio thread");
+    // Named by this machine's own node id, it is the local thread.
+    const mine: Goat2SidebarCard = { ...foreign, id: "x-mine-launch", launchedBy: { ...foreign.launchedBy!, environmentId: "this-mac" } };
+    const mineShell = cardShell(mine, { ...map, [threadKey(mine.id, peer)]: mine }, "this-mac")!;
+    expect(mineShell.source.launchedBy!.environmentId).toBe(GOAT2_ENVIRONMENT_ID);
+    expect(mineShell.source.launchedBy!.threadTitle).toBe(local.title);
+  });
+
+  it("never counts another machine's delegated task as a same-id local thread's background work", () => {
+    const all = cards();
+    const local: Goat2SidebarCard = { ...Object.values(all).find((c) => c.kind === "user" && !c.machine)!, id: "x-shared-parent", status: "idle", fenced: undefined, children: { running: 0, waiting: 0, total: 0 } };
+    const peer = { nodeId: "peer", name: "Peer" };
+    const task: Goat2SidebarCard = { ...local, id: "x-foreign-task", machine: peer, status: "running", activeRunId: "run-1",
+      launchedBy: { kind: "launch", threadId: local.id, environmentId: "studio", environmentLabel: null, threadTitle: null, via: "delegate_task" } };
+    const map = { ...all, [local.id]: local, [threadKey(task.id, peer)]: task };
+    expect(cardShell(local, map, "this-mac")!.source.pendingBackgroundTasks ?? []).toEqual([]);
+  });
+});

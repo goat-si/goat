@@ -21,6 +21,7 @@ import {
   type OrchestrationV2TurnItemStatus,
   type ThreadTokenUsageSnapshot,
 } from "@goat/contracts";
+import { trimNonEmpty } from "@goat2/client";
 import type {
   EngineRef,
   NativeAgentSummary,
@@ -55,13 +56,9 @@ export interface RequestProjectionRecord {
 
 const SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 
-const optStr = (v: string | null | undefined): string | undefined => {
-  const s = typeof v === "string" ? v.trim() : "";
-  return s.length > 0 ? s : undefined;
-};
-const nonBlank = (v: string | null | undefined, fb: string): string => optStr(v) ?? fb;
+const nonBlank = (v: string | null | undefined, fb: string): string => trimNonEmpty(v) ?? fb;
 const slug = (v: string | null | undefined, fb: string): string => {
-  const s = optStr(v) ?? "";
+  const s = trimNonEmpty(v) ?? "";
   return s.length > 0 && s.length <= 64 && SLUG_RE.test(s) ? s : fb;
 };
 const parseDate = (v: string | null | undefined): DateTime.Utc | null => {
@@ -77,7 +74,7 @@ export function projectScreenCellItem(
   item: Extract<TurnItem, { type: "screen_cell" }>,
   base: Record<string, unknown>,
 ): Record<string, unknown> {
-  const label = optStr(item.title) ?? item.action;
+  const label = trimNonEmpty(item.title) ?? item.action;
   const duration = Number.isFinite(item.durationMs) ? `${item.durationMs}ms` : "";
   const summary = [label, item.cellStatus, duration].filter((part) => part.length > 0).join(" · ");
   const input: Record<string, unknown> = {
@@ -103,7 +100,7 @@ export function projectWorkspacePreparationItem(
   item: Extract<TurnItem, { type: "workspace_preparation" }>,
   base: Record<string, unknown>,
 ): Record<string, unknown> {
-  const code = optStr(item.reason)?.slice(0, 128) ?? "workspace_preparation";
+  const code = trimNonEmpty(item.reason)?.slice(0, 128) ?? "workspace_preparation";
   const failure: Record<string, unknown> = {
     class: "unknown",
     message: nonBlank(item.error, "Workspace preparation failed").slice(0, 4096),
@@ -157,7 +154,7 @@ export function buildSpecialRequestCard(input: {
   const base = {
     id: cardId,
     threadId,
-    runId: optStr(req.opened.runId) ?? null,
+    runId: trimNonEmpty(req.opened.runId) ?? null,
     nodeId: null,
     providerThreadId: null,
     providerTurnId: null,
@@ -165,7 +162,7 @@ export function buildSpecialRequestCard(input: {
     parentItemId: null,
     ordinal,
     status: statusForRequestCard(req),
-    title: optStr(req.opened.summary) ?? null,
+    title: trimNonEmpty(req.opened.summary) ?? null,
     startedAt: req.createdAt,
     completedAt: req.resolvedAt,
     updatedAt: req.resolvedAt ?? req.createdAt,
@@ -245,7 +242,7 @@ export function projectCheckpoints(input: {
   const lastCheckpointInScope = new Map<string, string>();
   const checkpoints: Array<Record<string, unknown>> = [];
   const runCheckpointIds = new Map<string, string>();
-  const effectiveCwd = optStr(input.cwd) ?? "/";
+  const effectiveCwd = trimNonEmpty(input.cwd) ?? "/";
 
   for (const item of input.items) {
     if (item.type !== "checkpoint") continue;
@@ -446,7 +443,7 @@ export function projectProviderSessionsAndThreads(input: {
       ? input.engineRef.driver
       : input.providerInstanceId;
   const driver = slug(rawDriver, slug(input.providerInstanceId, "codex"));
-  const nativeId = optStr(input.engineRef?.id);
+  const nativeId = trimNonEmpty(input.engineRef?.id);
   const providerThreadId = nativeId ?? `${input.threadId}:provider`;
   const providerSessionId = `${input.threadId}:session:${input.providerInstanceId}`;
   const providerCapabilities =
@@ -462,8 +459,8 @@ export function projectProviderSessionsAndThreads(input: {
       driver,
       providerInstanceId: input.providerInstanceId,
       status: input.activeRunId !== null ? "running" : "ready",
-      cwd: optStr(input.cwd) ?? "/",
-      model: optStr(input.model) ?? null,
+      cwd: trimNonEmpty(input.cwd) ?? "/",
+      model: trimNonEmpty(input.model) ?? null,
       capabilities: buildProviderCapabilities(providerCapabilities, providerHandoff),
       extensionStatuses: [],
       createdAt: input.createdAt,

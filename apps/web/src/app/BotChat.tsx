@@ -3,7 +3,7 @@ import { useStableCallback } from "../lib/useLatest.ts";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { Button as ProviderButton } from "../providers/ui.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useV1ProviderCommands } from "@v1/surfaces";
@@ -25,6 +25,7 @@ import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "../bot-h
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEmptyState.tsx";
 import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "../bot-home/botActiveWork.ts";
+import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 import { hasVisibleBotChatActivity } from "../bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
 import { Face } from "../bot-home/Face.tsx";
@@ -118,6 +119,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const botAgentThreadKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
   const agents = useAgents(client, botAgentThreadKey);
   const activeWork = useBotActiveWork(botAgentThreadKey);
+  // As the Active Work pill: a worker another machine launched never counts for this bot's same-id thread.
+  const localNodeId = useLocalNodeId();
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const thread = useThread(bot.threadId);
   const view = useThreadView(bot.threadId);
@@ -136,7 +139,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
   const [confirmModel, setConfirmModel] = useState<{ alternateModifier?: boolean; draftSignature: string; sendAfter: boolean } | null>(null);
   useEffect(() => subscribeModelPickerToggle(() => { if (document.activeElement?.closest("[data-split-thread-pane]")) return false; setModelPickerNonce((n) => n + 1); return true; }), []);
-  const timelinePrompts = useMemo(() => {
+  const timelinePrompts = (() => {
     if (!view) return [];
     const out: string[] = [];
     for (const line of view.lines) {
@@ -145,7 +148,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       }
     }
     return out;
-  }, [view]);
+  })();
   // A chat tab (#4246) keeps its own draft; the session thread keeps the bot's draft key from before tabs.
   const botDraftKey = bot.tabThreadId ? `bot:${bot.botId}:${bot.tabThreadId}` : `bot:${bot.botId}`;
   const composer = useV1ThreadComposerState({
@@ -157,6 +160,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   });
   const draft = composer.draft;
   const setDraft = composer.setDraft;
+  // Kept by hand: outbox reaches function calls past later hooks, so React Compiler cannot cache it (nor pending below).
   const outbox = useMemo(
     () =>
       snap.outbox.filter(
@@ -188,11 +192,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const computerUseState = useHostSelector((s) => s.computerUseState ?? INITIAL_COMPUTER_USE_STATE, Object.is);
   const botCursorThreadKey = bot.threadId ? threadKey(bot.threadId, bot.card?.machine) : null;
   const desktopCursor = useDesktopAgentCursor(client, botCursorThreadKey);
-  const openHandoffRequestId = useMemo(
-    () => thread.openRequests.find((r) => r.kind === "handoff")?.requestId ?? null,
-    [thread.openRequests],
-  );
-  const handleReturnToBot = useCallback(async () => {
+  const openHandoffRequestId = thread.openRequests.find((r) => r.kind === "handoff")?.requestId ?? null;
+  const handleReturnToBot = async () => {
     await executeReturnToBotAction({
       cardId: bot.threadId,
       cursorThreadKey: botCursorThreadKey,
@@ -206,7 +207,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       setError,
       translate: (key) => webTForLocale(key, undefined, locale),
     });
-  }, [bot.card, bot.threadId, botCursorThreadKey, client, computerUseState.emergencyStopped, dock.resumeComputerUsePause, locale, openHandoffRequestId]);
+  };
   const showCuaStrip = hasActiveComputerUseStrip({
     emergencyStopped: computerUseState.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
@@ -274,6 +275,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     await (async () => stopParentBackgroundWork({
         parentCard,
         cards: effectiveBotCards,
+        localNodeId,
         run: runCommand as Parameters<typeof stopParentBackgroundWork>[0]["run"],
       }))().finally(() => setStoppingBackgroundWork(false));
   };
@@ -342,22 +344,18 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines, viewResultSeed), [viewLines, viewResultSeed]);
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
-  const statusBanners = useMemo(
-    () =>
-      deriveStatusBanners({
-        connection: snap.connection,
-        everConnected: snap.everConnected,
-        disconnectCount: snap.disconnectCount,
-        intentionallyClosed: snap.intentionallyClosed,
-        demo: snap.demo,
-        fenced,
-        providerUsage,
-        lines: view?.lines,
-        cardStatus: bot.card?.status ?? null,
-        locale,
-      }),
-    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, providerUsage, view?.lines, bot.card?.status, locale],
-  );
+  const statusBanners = deriveStatusBanners({
+    connection: snap.connection,
+    everConnected: snap.everConnected,
+    disconnectCount: snap.disconnectCount,
+    intentionallyClosed: snap.intentionallyClosed,
+    demo: snap.demo,
+    fenced,
+    providerUsage,
+    lines: view?.lines,
+    cardStatus: bot.card?.status ?? null,
+    locale,
+  });
   const followUpBehavior = useFollowUpBehavior();
   // S5c-C2: the model/offline dock above the composer and the reply captions (bot-home/BotModelDock.tsx).
   const modelDock = useBotModelDock({ bot, lines: view?.lines, outbox, locale, mode: followUpModeOf(bot.card, { followUpBehavior, running }), onOpenModelPicker: () => setModelPickerNonce((n) => n + 1), onOpenBotSettings, onOpenProviderSettings });
@@ -498,7 +496,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   // there, and subagents hold the idle turn, so "holds" is exactly "the banner shows that work".
   const composerShowsBackgroundWork =
     activeWork.length > 0 && bot.card && botAgentThreadKey && view
-      ? pendingBackgroundWorkHoldsTurn({ parentThreadId: botAgentThreadKey, cards: effectiveBotCards, parentCard: bot.card, agents: agents.entries, runningItems: fenced ? BOT_NO_RUNNING : view.running, isParentRunning: running, fenced })
+      ? pendingBackgroundWorkHoldsTurn({ parentThreadId: botAgentThreadKey, cards: effectiveBotCards, parentCard: bot.card, agents: agents.entries, runningItems: fenced ? BOT_NO_RUNNING : view.running, isParentRunning: running, fenced, localNodeId })
       : false;
   const showEmptyState = isBotChatEmpty({
     hasThread: botThreadId !== null,

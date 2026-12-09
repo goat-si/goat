@@ -317,16 +317,17 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
             }
-            let deleted = svc
-                .delete_task(&scheduled_task_id, None)
+            let wakes = svc
+                .delete_task_with_wakes(&scheduled_task_id, None)
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
-            if !deleted {
+            let Some(wakes) = wakes else {
                 return Err(command_error(
                     Reason::ScheduledTaskNotFound,
                     format!("scheduled task '{scheduled_task_id}' not found"),
                 )
                 .into());
-            }
+            };
+            svc.purge_wakes(host, &scheduled_task_id, wakes).await;
             Ok(CommandValue {
                 scheduled_task_deleted: Some(true),
                 ..CommandValue::default()
@@ -478,9 +479,12 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             let address = address
                 .parse::<std::net::IpAddr>()
                 .map_err(|_| command_error(Reason::InvalidRequest, "invalid address"))?;
+            // Option C: the peer's rendezvous on the relays, for when its address does not answer (TS-3).
+            let rendezvous =
+                crate::code_join::rendezvous_for(host.identity_probes(), address).await;
             let started = host
                 .code_join_state()
-                .start(&host.inner.opts.data_dir, address, name)
+                .start(&host.inner.opts.data_dir, address, name, rendezvous)
                 .await
                 .map_err(code_join_error)?;
             Ok(CommandValue {
@@ -508,12 +512,13 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
         Command::LanLease {
             lease_id, release, ..
         } => {
-            // docs/design/pen-lan-off.md rule 4 B: an open Add a machine dialog keeps connections on this network open.
+            // docs/design/pen-lan-off.md rule 4 B: an open Add a machine dialog keeps connections on this network open
+            // (never on Windows) and the code join rendezvous on the relays (option C, every platform).
             let lan = &host.inner.mesh.lan();
-            if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH || lan.is_relay_only() {
+            if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH {
                 return Err(command_error(
                     Reason::NotAvailable,
-                    "This machine does not open connections on this network (relay only).",
+                    "This machine does not open connections for Add a machine.",
                 )
                 .into());
             }

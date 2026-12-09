@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/magicdns"
 	"github.com/goat-si/goat/apps/pen/internal/mdns"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
@@ -31,8 +32,10 @@ type Options struct {
 	CodeJoinTTL time.Duration
 	// CodeJoinHelloTimeout bounds the wait for a code joiner's initial hello frame; zero uses five seconds.
 	CodeJoinHelloTimeout time.Duration
-	Store                *state.Store
-	Logf                 func(format string, args ...any)
+	// RendezvousTTL is how long one join.code.relay keeps the code join rendezvous open; zero uses ten minutes.
+	RendezvousTTL time.Duration
+	Store         *state.Store
+	Logf          func(format string, args ...any)
 	// HostKeyGlob finds the local sshd public keys; "none" disables host key records.
 	HostKeyGlob string
 	// KnownHosts is the known_hosts file written from the view; "none" disables it.
@@ -138,6 +141,9 @@ type Options struct {
 	TailnetEvery, DirectSettle time.Duration
 	// ListenTCP, when set, replaces net.Listen for the direct listeners (tests).
 	ListenTCP func(addr string) (net.Listener, error)
+	// TailscaleCLI, when set, replaces running Tailscale's CLI for the tailscale serve route of the Windows tailnet
+	// backend (tests; serve.go).
+	TailscaleCLI func(ctx context.Context, args ...string) ([]byte, error)
 	// LANAdviceWindow bounds how long the node waits for a relay uplink before it advises keeping connections on this
 	// network on (docs/design/pen-lan-off.md rule 5); 0 means defaultLANAdviceWindow.
 	LANAdviceWindow time.Duration
@@ -218,6 +224,8 @@ type Daemon struct {
 
 	direct    directState
 	codeJoins codeJoinBook
+	// rendezvous is the code join rendezvous on the relays while the host keeps it open (codejoin_relay.go).
+	rendezvous rendezvousBook
 	// joiningOut is 1 while this node runs an outgoing join (invite or code, beginOutgoingJoin): it admits nobody,
 	// binds no account and adopts no other mesh meanwhile, so the one-member mesh it is about to replace stays as it is.
 	joiningOut atomic.Int32
@@ -286,6 +294,8 @@ type Daemon struct {
 	pushFunc func(context.Context, mesh.Member, time.Duration) string
 	// allowLoopbackCodeJoin permits loopback join.code targets in package daemon tests only.
 	allowLoopbackCodeJoin bool
+	// magicDNS resolves and dials a join.code MagicDNS address; nil is magicdns.Dialer's defaults (tests replace it).
+	magicDNS *magicdns.Dialer
 	// codeJoinDial, when set by package daemon tests, replaces the TCP dialer used for /v1/node discovery.
 	codeJoinDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	lastView     *mesh.View

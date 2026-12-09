@@ -1,13 +1,27 @@
 // HostClient layer 6: host capability watches, computer use, and pull request, VCS status/branch, preview frame and live view subscriptions.
+// Command bodies, subscription lifecycles and frames live in @goat2/client (watchCommands.ts); this layer plugs this client in.
 import type { HostCapabilityField } from "../computerUsePermissions.ts";
-import { remoteThreadOp } from "@goat2/contracts-rs";
+import { remoteThreadOp, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef } from "@goat2/contracts-rs";
+import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, awaitHostAnswer, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type PendingAnswerPort, type WatchError, type WatchLifecyclePort } from "@goat2/client";
 import type { CommandResult, ThreadId } from "../wire.ts";
-import type { KeybindingEntry, MachineRef } from "@goat2/contracts-rs";
 import { newId, type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewTargetInput, type PreviewFrameWatch } from "./shared.ts";
 import { HostClientFeeds } from "./feeds.ts";
 import type { PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
 
+type PanelInput = { readonly cwd: string; readonly threadId?: ThreadId; readonly machine?: MachineRef };
+
 export abstract class HostClientWatches extends HostClientFeeds {
+  /** This client's socket for @goat2/client watch lifecycles. */
+  protected get watchPort(): WatchLifecyclePort {
+    return { isOpen: () => this.snapshot.connection === "open", send: (frame) => this.send(frame), nextSubId: (prefix) => `${prefix}-${++this.subCounter}` };
+  }
+  /** This client's pending map for @goat2/client requests answered by reqId. */
+  protected get answerPort(): PendingAnswerPort {
+    return { isOpen: () => this.snapshot.connection === "open", newId, send: (frame) => this.send(frame), pending: this.pending, timers: { setTimeout: (cb, ms) => setTimeout(cb, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) } };
+  }
+  private get panelGate(): PanelGate {
+    return { remotePanels: this.hostFlags.remotePanels, remotePanelsSupported: this.hostFlags.remotePanelsSupported, outdatedError: (machine) => this.remotePanelsOutdatedError(machine) };
+  }
   /** The pending computer-use permission capability, watched only while its page is open. */
   watchPermissionsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb); }
   /** True when the host advertises per-thread computer-use app list/revoke on `host_status.computerUseApps` (C5-47). */
@@ -20,39 +34,27 @@ export abstract class HostClientWatches extends HostClientFeeds {
   watchComputerUseTargetsCapability(cb: (enabled: boolean | null) => void): () => void { return this.watchDesktopAppsCapability(cb); }
   listComputerUseApps(threadId: ThreadId): Promise<CommandResult> { return this.command({ type: "list_computer_use_apps", threadId }); }
   /** Zero-TCC-prompt running + installed desktop apps listing for the `@` picker (G37). */
-  listDesktopApps(threadId?: ThreadId, clientRequestId?: string): Promise<CommandResult> {
-    return this.command({ type: "list_desktop_apps", ...(threadId !== undefined ? { threadId } : {}) }, clientRequestId);
-  }
+  listDesktopApps(threadId?: ThreadId, clientRequestId?: string): Promise<CommandResult> { return this.command(listDesktopAppsBody(threadId), clientRequestId); }
   revokeComputerUseApp(threadId: ThreadId, app: string, clientRequestId?: string): Promise<CommandResult> { return this.command({ type: "revoke_computer_use_app", threadId, app }, clientRequestId); }
   /** Stops all active computer-use automation on the host (emergency stop). */
-  stopComputerUse(reason?: string, clientRequestId = newId()): Promise<CommandResult> {
-    return this.command(
-      {
-        type: "stop_computer_use",
-        ...(reason !== undefined && reason.trim().length > 0 ? { reason } : {}),
-      },
-      clientRequestId,
-    );
-  }
+  stopComputerUse(reason?: string, clientRequestId = newId()): Promise<CommandResult> { return this.command(stopComputerUseBody(reason), clientRequestId); }
   /** Resumes computer use on the host after an explicit emergency stop. */
-  resumeComputerUse(clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "resume_computer_use" }, clientRequestId);
-  }
+  resumeComputerUse(clientRequestId = newId()): Promise<CommandResult> { return this.command({ type: "resume_computer_use" }, clientRequestId); }
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
   /** True when the host advertises forge + git-actions support on `host_status.forge` (S12 / P3-G). */
   watchForgeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "forge"); }
   /** True when the host advertises live VCS status/branch subscriptions and isolated upstream refresh. */
   watchVcsLiveStatusCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "vcsLiveStatus"); }
   /** Returns whether the current host status advertised `vcsLiveStatus: true`. */
-  hasVcsLiveStatusCapability(): boolean { return this.vcsLiveStatusSupported === true; }
+  hasVcsLiveStatusCapability(): boolean { return this.hostFlags.vcsLiveStatusSupported === true; }
   /** True when the host advertises remote-thread Files, terminal, and Git/Version Control routing (`host_status.remotePanels`). */
   watchRemotePanelsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remotePanels"); }
   /** Returns whether the current host status advertised `remotePanels: true`. */
-  hasRemotePanelsCapability(): boolean { return this.remotePanels; }
+  hasRemotePanelsCapability(): boolean { return this.hostFlags.remotePanels; }
   /** True when the host advertises machine-scoped remote settings & providers (`host_status.remoteSettings`). */
   watchRemoteSettingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteSettings"); }
   /** Returns whether the current host status advertised `remoteSettings: true`. */
-  hasRemoteSettingsCapability(): boolean { return this.remoteSettings; }
+  hasRemoteSettingsCapability(): boolean { return this.hostFlags.remoteSettings; }
   /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
   /** host_status.keybindings: this host keeps Settings > Shortcuts' rules in <dataDir>/keybindings.json (P6-K). */
@@ -60,23 +62,14 @@ export abstract class HostClientWatches extends HostClientFeeds {
   /** Whether this host advertises storage measurement. */
   watchStorageMeasureCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "storageMeasure"); }
   /** Measures this host's storage without changing it. */
-  measureStorage(clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "measure_storage" }, clientRequestId, { readOnly: true });
-  }
+  measureStorage(clientRequestId = newId()): Promise<CommandResult> { return this.command({ type: "measure_storage" }, clientRequestId, { readOnly: true }); }
   /** This machine's custom keybindings and the file that holds them (`keybindings_get`). */
-  getKeybindings(clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "keybindings_get" }, clientRequestId, { readOnly: true });
-  }
+  getKeybindings(clientRequestId = newId()): Promise<CommandResult> { return this.command({ type: "keybindings_get" }, clientRequestId, { readOnly: true }); }
   /** Replaces this machine's custom keybindings (`keybindings_save`); every local window then hears `keybindings_updated`.
    * `ifAbsent`: only when the host has no keybindings file yet; otherwise it answers the rules it keeps. */
-  saveKeybindings(rules: ReadonlyArray<KeybindingEntry>, options?: { readonly ifAbsent?: boolean }, clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "keybindings_save", rules: rules.map((rule) => ({ ...rule })), ...(options?.ifAbsent === true ? { ifAbsent: true } : {}) }, clientRequestId);
-  }
+  saveKeybindings(rules: ReadonlyArray<KeybindingEntry>, options?: { readonly ifAbsent?: boolean }, clientRequestId = newId()): Promise<CommandResult> { return this.command(keybindingsSaveBody(rules, options), clientRequestId); }
   /** Subscribes to `keybindings_updated` pushes (a save from any window on this machine). */
-  watchKeybindingsUpdated(cb: (rules: ReadonlyArray<KeybindingEntry>) => void): () => void {
-    this.keybindingsWatchers.add(cb);
-    return () => { this.keybindingsWatchers.delete(cb); };
-  }
+  watchKeybindingsUpdated(cb: (rules: ReadonlyArray<KeybindingEntry>) => void): () => void { this.keybindingsWatchers.add(cb); return () => { this.keybindingsWatchers.delete(cb); }; }
   /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
   watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
   /** host_status.machineIdentity: this host answers identity_read / identity_set (owner and machine name). */
@@ -85,7 +78,7 @@ export abstract class HostClientWatches extends HostClientFeeds {
   watchTailnetPeersCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "tailnetPeers"); }
   /** host_status.codeJoin: this host answers code_join_start / code_join_finish / code_join_answer (Pen v1.10). */
   watchCodeJoinCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "codeJoin"); }
-  getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
+  getRemoteThreadContextSupported(): boolean | null { return this.hostFlags.remoteThreadContextSupported; }
   /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
   watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
   /** host_status.botTools (goat2_p7_host_events S1): the host keeps BotProfile.tools and takes update_bot.tools. */
@@ -96,314 +89,72 @@ export abstract class HostClientWatches extends HostClientFeeds {
    * pull request data again whenever `revision` moves. Subscribed only while host_status advertises threadPrTracking. */
   watchPullRequestRefreshes(cb: (feed: PullRequestRefreshesFeed) => void): () => void { return this.pullRequestRefreshesFeed.watch(cb); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
-  subscribePullRequest(
-    input: {
-      readonly cwd: string;
-      readonly pullRequest: import("@goat2/contracts-rs").PullRequestRef;
-      readonly threadId?: import("@goat2/contracts-rs").ThreadId;
-      readonly machine?: MachineRef;
-    },
-    cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void,
-    onError?: (error: { readonly code: string; readonly message: string }) => void,
-  ): () => void {
-    const scope = this.panelThreadFields(input.threadId, input.machine);
-    const watch: PullRequestWatch = {
-      cwd: input.cwd,
-      pullRequest: input.pullRequest,
-      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
-      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
-      subId: null,
-      cb,
-      ...(onError !== undefined ? { onError } : {}),
-    };
-    this.pullRequestWatches.add(watch);
-    if (this.snapshot.connection === "open") this.subscribePullRequestWatch(watch);
-    return () => {
-      this.pullRequestWatches.delete(watch);
-      if (watch.subId !== null) {
-        this.pullRequestSubs.delete(watch.subId);
-        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
-        watch.subId = null;
-      }
-    };
+  subscribePullRequest(input: PanelInput & { readonly pullRequest: PullRequestRef }, cb: (detail: PullRequestDetail) => void, onError?: (error: WatchError) => void): () => void {
+    const watch = createPullRequestWatch(input, this.panelThreadFields(input.threadId, input.machine), cb, onError);
+    return attachWatch({ watches: this.pullRequestWatches, subs: this.pullRequestSubs }, watch, this.watchPort, (w) => this.subscribePullRequestWatch(w));
   }
   protected subscribePullRequestWatch(watch: PullRequestWatch) {
     const scope = this.panelThreadFields(watch.threadId, watch.machine);
-    if (scope.machine && !this.remotePanels) {
-      if (this.remotePanelsSupported === false) {
-        const err = this.remotePanelsOutdatedError(scope.machine);
-        watch.onError?.({ code: err.reason, message: err.message });
-      }
-      return;
-    }
-    const subId = `pr-${++this.subCounter}`;
-    watch.subId = subId;
-    this.pullRequestSubs.set(subId, watch);
-    this.send({
-      type: "subscribe_pull_request",
-      subId,
-      cwd: watch.cwd,
-      pullRequest: watch.pullRequest,
-      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
-      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
-    });
+    subscribePanelWatch({ watches: this.pullRequestWatches, subs: this.pullRequestSubs }, watch, this.watchPort, this.panelGate, "pr", scope, (subId) => pullRequestSubscribeFrame(subId, watch, scope));
   }
   /** Live `subscribe_vcs_status` / `vcs_status_changed` subscription (OS watchers + automatic upstream fetch). */
-  subscribeVcsStatus(
-    input: {
-      readonly cwd: string;
-      readonly includePr?: boolean;
-      readonly includeBranchChanges?: boolean;
-      readonly threadId?: import("@goat2/contracts-rs").ThreadId;
-      readonly machine?: MachineRef;
-    },
-    cb: (event: VcsStatusUpdateEvent) => void,
-    onError?: (error: { readonly code: string; readonly message: string }) => void,
-  ): () => void {
-    const scope = this.panelThreadFields(input.threadId, input.machine);
-    const watch: VcsStatusWatch = {
-      cwd: input.cwd,
-      ...(input.includePr !== undefined ? { includePr: input.includePr } : {}),
-      ...(input.includeBranchChanges !== undefined ? { includeBranchChanges: input.includeBranchChanges } : {}),
-      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
-      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
-      subId: null,
-      cb,
-      ...(onError !== undefined ? { onError } : {}),
-    };
-    this.vcsStatusWatches.add(watch);
-    if (this.snapshot.connection === "open") this.subscribeVcsStatusWatch(watch);
-    return () => {
-      this.vcsStatusWatches.delete(watch);
-      if (watch.subId !== null) {
-        this.vcsStatusSubs.delete(watch.subId);
-        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
-        watch.subId = null;
-      }
-    };
+  subscribeVcsStatus(input: PanelInput & { readonly includePr?: boolean; readonly includeBranchChanges?: boolean }, cb: (event: VcsStatusUpdateEvent) => void, onError?: (error: WatchError) => void): () => void {
+    const watch = createVcsStatusWatch(input, this.panelThreadFields(input.threadId, input.machine), cb, onError);
+    return attachWatch({ watches: this.vcsStatusWatches, subs: this.vcsStatusSubs }, watch, this.watchPort, (w) => this.subscribeVcsStatusWatch(w));
   }
   protected subscribeVcsStatusWatch(watch: VcsStatusWatch) {
     const scope = this.panelThreadFields(watch.threadId, watch.machine);
-    if (scope.machine && !this.remotePanels) {
-      if (this.remotePanelsSupported === false) {
-        const err = this.remotePanelsOutdatedError(scope.machine);
-        watch.onError?.({ code: err.reason, message: err.message });
-      }
-      return;
-    }
-    const subId = `vcs-${++this.subCounter}`;
-    watch.subId = subId;
-    this.vcsStatusSubs.set(subId, watch);
-    this.send({
-      type: "subscribe_vcs_status",
-      subId,
-      cwd: watch.cwd,
-      ...(watch.includePr !== undefined ? { includePr: watch.includePr } : {}),
-      ...(watch.includeBranchChanges !== undefined ? { includeBranchChanges: watch.includeBranchChanges } : {}),
-      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
-      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
-    });
+    subscribePanelWatch({ watches: this.vcsStatusWatches, subs: this.vcsStatusSubs }, watch, this.watchPort, this.panelGate, "vcs", scope, (subId) => vcsStatusSubscribeFrame(subId, watch, scope));
   }
   /** Live `subscribe_vcs_branch` / `vcs_branch_changed` subscription (lightweight `.git/HEAD` watch). */
-  subscribeVcsBranch(
-    input: {
-      readonly cwd: string;
-      readonly threadId?: import("@goat2/contracts-rs").ThreadId;
-      readonly machine?: MachineRef;
-    },
-    cb: (event: VcsBranchUpdateEvent) => void,
-    onError?: (error: { readonly code: string; readonly message: string }) => void,
-  ): () => void {
-    const scope = this.panelThreadFields(input.threadId, input.machine);
-    const watch: VcsBranchWatch = {
-      cwd: input.cwd,
-      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
-      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
-      subId: null,
-      cb,
-      ...(onError !== undefined ? { onError } : {}),
-    };
-    this.vcsBranchWatches.add(watch);
-    if (this.snapshot.connection === "open") this.subscribeVcsBranchWatch(watch);
-    return () => {
-      this.vcsBranchWatches.delete(watch);
-      if (watch.subId !== null) {
-        this.vcsBranchSubs.delete(watch.subId);
-        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
-        watch.subId = null;
-      }
-    };
+  subscribeVcsBranch(input: PanelInput, cb: (event: VcsBranchUpdateEvent) => void, onError?: (error: WatchError) => void): () => void {
+    const watch = createVcsBranchWatch(input, this.panelThreadFields(input.threadId, input.machine), cb, onError);
+    return attachWatch({ watches: this.vcsBranchWatches, subs: this.vcsBranchSubs }, watch, this.watchPort, (w) => this.subscribeVcsBranchWatch(w));
   }
   protected subscribeVcsBranchWatch(watch: VcsBranchWatch) {
     const scope = this.panelThreadFields(watch.threadId, watch.machine);
-    if (scope.machine && !this.remotePanels) {
-      if (this.remotePanelsSupported === false) {
-        const err = this.remotePanelsOutdatedError(scope.machine);
-        watch.onError?.({ code: err.reason, message: err.message });
-      }
-      return;
-    }
-    const subId = `vcsb-${++this.subCounter}`;
-    watch.subId = subId;
-    this.vcsBranchSubs.set(subId, watch);
-    this.send({
-      type: "subscribe_vcs_branch",
-      subId,
-      cwd: watch.cwd,
-      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
-      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
-    });
+    subscribePanelWatch({ watches: this.vcsBranchWatches, subs: this.vcsBranchSubs }, watch, this.watchPort, this.panelGate, "vcsb", scope, (subId) => vcsBranchSubscribeFrame(subId, watch, scope));
   }
   /** Monotonic counter incremented on every WebSocket disconnect so live picture cards drop retained pixels. */
-  getPreviewDisconnectEpoch(): number {
-    return this.previewDisconnectEpoch;
-  }
-  /** Live `subscribe_preview_frames` / `preview_frame` subscription for desktop computer-use cards. */
-  subscribePreviewFrames(
-    input: PreviewFrameSubscribeInput,
-    cb: (event: import("@goat2/contracts-rs").PreviewFrameEvent) => void,
-    onDisconnect?: () => void,
-  ): () => void {
-    // A thread on another machine: its machine captures and gates the frames and this host relays them
-    // (REMOTE_THREAD_OPS subscribe_preview_frames since remotePreview). Never this host's own desktop for it.
-    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
-    const watch: PreviewFrameWatch = {
-      threadId: target.threadId,
-      remoteMachine: target.machine ?? null,
-      ...(input.surface !== undefined ? { surface: input.surface } : {}),
-      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
-      ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),
-      ...(input.target !== undefined ? { target: input.target } : {}),
-      ...(input.maxWidth !== undefined ? { maxWidth: input.maxWidth } : {}),
-      ...(input.frameIntervalMs !== undefined ? { frameIntervalMs: input.frameIntervalMs } : {}),
-      subId: null,
-      cb,
-      ...(onDisconnect ? { onDisconnect } : {}),
-    };
-    this.previewFrameWatches.add(watch);
-    if (this.snapshot.connection === "open") this.subscribePreviewFrameWatch(watch);
-    return () => {
-      this.previewFrameWatches.delete(watch);
-      if (watch.subId !== null) {
-        this.previewFrameSubs.delete(watch.subId);
-        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
-        watch.subId = null;
-      }
-    };
+  getPreviewDisconnectEpoch(): number { return this.previewDisconnectEpoch; }
+  /** Live `subscribe_preview_frames` / `preview_frame` subscription for desktop computer-use cards. A thread on another
+   * machine: its machine captures and gates the frames and this host relays them (REMOTE_THREAD_OPS subscribe_preview_frames
+   * since remotePreview). Never this host's own desktop for it. */
+  subscribePreviewFrames(input: PreviewFrameSubscribeInput, cb: (event: PreviewFrameEvent) => void, onDisconnect?: () => void): () => void {
+    const watch = createPreviewFrameWatch(input, this.resolveThreadTarget(input.threadId, input.machine ?? undefined), cb, onDisconnect);
+    return attachWatch({ watches: this.previewFrameWatches, subs: this.previewFrameSubs }, watch, this.watchPort, (w) => this.subscribePreviewFrameWatch(w));
   }
   protected subscribePreviewFrameWatch(watch: PreviewFrameWatch) {
     if (watch.remoteMachine && remoteThreadOp("subscribe_preview_frames", this.remoteHostCapabilities())?.remote !== "owner") return;
-    const subId = `pf-${++this.subCounter}`;
-    watch.subId = subId;
-    this.previewFrameSubs.set(subId, watch);
-    this.send({
-      type: "subscribe_preview_frames",
-      subId,
-      threadId: watch.threadId,
-      ...(watch.remoteMachine ? { machine: watch.remoteMachine } : {}),
-      ...(watch.surface !== undefined ? { surface: watch.surface } : {}),
-      ...(watch.tabId !== undefined ? { tabId: watch.tabId } : {}),
-      ...(watch.bundleId !== undefined ? { bundleId: watch.bundleId } : {}),
-      ...(watch.target !== undefined ? { target: watch.target } : {}),
-      ...(watch.maxWidth !== undefined ? { maxWidth: watch.maxWidth } : {}),
-      ...(watch.frameIntervalMs !== undefined ? { frameIntervalMs: watch.frameIntervalMs } : {}),
-    });
+    openWatchSubscription({ watches: this.previewFrameWatches, subs: this.previewFrameSubs }, watch, this.watchPort, "pf", (subId) => previewFramesSubscribeFrame(subId, watch));
   }
   /** Subscribe to authoritative `live_view_control_changed` updates pushed by the host. */
-  subscribeLiveViewControl(
-    cb: (control: import("@goat2/contracts-rs").LiveViewControlState) => void,
-  ): () => void {
+  subscribeLiveViewControl(cb: (control: LiveViewControlState) => void): () => void {
     this.liveViewControlListeners.add(cb);
-    return () => {
-      this.liveViewControlListeners.delete(cb);
-    };
+    return () => { this.liveViewControlListeners.delete(cb); };
   }
-  protected notifyLiveViewControlListeners(control: import("@goat2/contracts-rs").LiveViewControlState): void {
-    for (const cb of this.liveViewControlListeners) {
-      try { cb(control); }
-      catch (error) { console.error("live_view_control_changed listener threw:", error); }
-    }
+  protected notifyLiveViewControlListeners(control: LiveViewControlState): void {
+    notifyListeners(this.liveViewControlListeners, control, (error) => console.error("live_view_control_changed listener threw:", error));
   }
   /** Explicitly take interactive control of a live-view desktop or browser surface. */
-  async liveViewTakeControl(input: LiveViewTargetInput): Promise<CommandResult> {
-    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
-    const result = await this.command({
-      type: "live_view_take_control",
-      threadId: target.threadId,
-      ...(target.machine ? { machine: target.machine } : {}),
-      surface: input.surface,
-      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
-    });
-    if (result.ok && result.value?.liveViewControl) {
-      this.notifyLiveViewControlListeners(result.value.liveViewControl);
-    }
-    return result;
-  }
+  liveViewTakeControl(input: LiveViewTargetInput): Promise<CommandResult> { return this.liveViewControl("live_view_take_control", input); }
   /** Release interactive control of a live-view desktop or browser surface ("Give back"). */
-  async liveViewReleaseControl(input: LiveViewTargetInput): Promise<CommandResult> {
-    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
-    const result = await this.command({
-      type: "live_view_release_control",
-      threadId: target.threadId,
-      ...(target.machine ? { machine: target.machine } : {}),
-      surface: input.surface,
-      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
-    });
-    if (result.ok && result.value?.liveViewControl) {
-      this.notifyLiveViewControlListeners(result.value.liveViewControl);
-    }
+  liveViewReleaseControl(input: LiveViewTargetInput): Promise<CommandResult> { return this.liveViewControl("live_view_release_control", input); }
+  private async liveViewControl(type: "live_view_take_control" | "live_view_release_control", input: LiveViewTargetInput): Promise<CommandResult> {
+    const result = await this.command(liveViewControlBody(type, this.resolveThreadTarget(input.threadId, input.machine ?? undefined), input));
+    const control = liveViewControlOf(result);
+    if (control) this.notifyLiveViewControlListeners(control);
     return result;
   }
   /** Dispatch one interactive mouse/wheel/key/text/history/reload event while holding live-view control. */
-  liveViewInput(
-    input: LiveViewTargetInput & { readonly event: import("@goat2/contracts-rs").LiveViewInputEvent },
-  ): Promise<CommandResult> {
-    const reqId = newId();
-    if (this.snapshot.connection !== "open") {
-      return Promise.resolve({
-        type: "command_result",
-        reqId,
-        ok: false,
-        error: {
-          code: "unavailable",
-          reason: "disconnected",
-          message: "Lost the connection to the host before it answered.",
-          retryable: true,
-        },
-      });
-    }
+  liveViewInput(input: LiveViewTargetInput & { readonly event: LiveViewInputEvent }): Promise<CommandResult> {
     const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
-    return new Promise<CommandResult>((resolve) => {
-      const timer = setTimeout(() => {
-        if (!this.pending.delete(reqId)) return;
-        this.pendingReadOnly.delete(reqId);
-        resolve({
-          type: "command_result",
-          reqId,
-          ok: false,
-          error: {
-            code: "timeout",
-            reason: "client_timeout",
-            message: "Timed out waiting for live view input acknowledgement.",
-            retryable: true,
-          },
-        });
-      }, this.commandTimeoutMs);
-      this.pendingReadOnly.add(reqId);
-      this.pending.set(reqId, (result) => {
-        clearTimeout(timer);
-        this.pendingReadOnly.delete(reqId);
-        resolve(result);
-      });
-      this.send({
-        type: "live_view_input",
-        reqId,
-        threadId: target.threadId,
-        ...(target.machine ? { machine: target.machine } : {}),
-        surface: input.surface,
-        ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
-        event: input.event,
-      });
+    return awaitHostAnswer(this.answerPort, {
+      frame: (reqId) => liveViewInputFrame(reqId, target, input),
+      timeoutMs: this.commandTimeoutMs,
+      closedError: LIVE_VIEW_DISCONNECTED_ERROR,
+      timeoutError: LIVE_VIEW_INPUT_TIMEOUT_ERROR,
+      track: this.pendingReadOnly,
     });
   }
 }

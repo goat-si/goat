@@ -172,6 +172,9 @@ export function matchesThreadParent<C extends {
   options?: {
     readonly parentCard?: C | null | undefined;
     readonly matchMode?: "direct_or_delegated" | "launched_non_delegated" | "any";
+    /** This machine's node id when the caller knows it (resolveLauncherOwnerNode): with it a launcher named by
+     * another machine never matches a same-id parent on this machine. */
+    readonly localNodeId?: string | null | undefined;
   },
 ): boolean {
   const scope = resolveParentScope(parentThreadId, cards, options?.parentCard);
@@ -194,7 +197,7 @@ export function matchesThreadParent<C extends {
   const rawEnvId = launched.environmentId?.trim() || null;
   // A launcher named by the parent's own node id is that parent, whether or not the map holds its card.
   if (rawEnvId !== null && scope.nodeId !== null && rawEnvId === scope.nodeId) return true;
-  return resolveLauncherOwnerNode(candidate, launched, cards) === scope.nodeId;
+  return resolveLauncherOwnerNode(candidate, launched, cards, options?.localNodeId) === scope.nodeId;
 }
 
 export function findThreadCard<C extends { readonly id: string; readonly machine?: unknown }>(

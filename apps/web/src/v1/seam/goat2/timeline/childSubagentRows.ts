@@ -3,6 +3,7 @@
 import { useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../../../../host/client.ts";
 import { findThreadCard, matchesThreadParent, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { useLocalNodeId } from "../../state/fleetSnapshot.ts";
 import type { ThreadCard } from "../../../../host/wire.ts";
 import type { ServerProviderEntry } from "../../../../providers/wire.ts";
 import {
@@ -315,19 +316,22 @@ function childCardDriver(
  * (`threadKey`). Matches direct children on the thread's own machine and tasks it delegated to any machine
  * (`launchedBy.via === "delegate_task"`), never another machine's thread with the same raw id.
  * `threadMachineProviders` describes children on a remote thread's own machine; it is ignored for a local thread.
+ * `localNodeId`: this machine's node id (useLocalNodeId); with it a task delegated from another machine is never a
+ * child of a same-id thread here (matchesThreadParent).
  */
 export function selectChildCardsForThread(
   cards: Readonly<Record<string, ThreadCard>>,
   threadId: string,
   providers: readonly ServerProviderEntry[] | null,
   threadMachineProviders: ThreadMachineProviders = null,
+  localNodeId?: string | null,
 ): ChildCardsById {
   let result: Record<string, ChildCardMeta> | null = null;
   const parentCard = findThreadCard(cards, threadId);
   const threadNodeId = parentCard?.machine?.nodeId ?? threadKeyParts(threadId)?.nodeId ?? null;
   for (const card of Object.values(cards)) {
     if (!card.parent && card.launchedBy?.via !== "delegate_task") continue;
-    if (!matchesThreadParent(card, threadId, cards, { parentCard, matchMode: "direct_or_delegated" })) continue;
+    if (!matchesThreadParent(card, threadId, cards, { parentCard, matchMode: "direct_or_delegated", localNodeId })) continue;
     if (!result) result = {};
     const providerInstanceId = card.engine.providerInstanceId;
     result[card.id] = {
@@ -367,6 +371,7 @@ interface ChildCardsCache {
   threadId: string;
   providers: readonly ServerProviderEntry[] | null;
   threadMachineProviders: ThreadMachineProviders;
+  localNodeId: string | null;
   value: ChildCardsById;
 }
 
@@ -382,11 +387,13 @@ export function useChildCardsForThread(
   providers: readonly ServerProviderEntry[] | null,
   threadMachineProviders: ThreadMachineProviders = null,
 ): ChildCardsById {
+  const localNodeId = useLocalNodeId(client !== null);
   const cacheRef = useRef<ChildCardsCache>({
     cards: null,
     threadId,
     providers,
     threadMachineProviders,
+    localNodeId,
     value: EMPTY_CHILD_CARDS,
   });
 
@@ -394,7 +401,7 @@ export function useChildCardsForThread(
   const getSnapshot = (): ChildCardsById => {
     if (!client) {
       if (cacheRef.current.cards !== null || cacheRef.current.value !== EMPTY_CHILD_CARDS) {
-        cacheRef.current = { cards: null, threadId, providers, threadMachineProviders, value: EMPTY_CHILD_CARDS };
+        cacheRef.current = { cards: null, threadId, providers, threadMachineProviders, localNodeId, value: EMPTY_CHILD_CARDS };
       }
       return EMPTY_CHILD_CARDS;
     }
@@ -404,19 +411,21 @@ export function useChildCardsForThread(
       prev.cards === cards &&
       prev.threadId === threadId &&
       prev.providers === providers &&
-      prev.threadMachineProviders === threadMachineProviders
+      prev.threadMachineProviders === threadMachineProviders &&
+      prev.localNodeId === localNodeId
     ) {
       return prev.value;
     }
-    const next = selectChildCardsForThread(cards, threadId, providers, threadMachineProviders);
+    const next = selectChildCardsForThread(cards, threadId, providers, threadMachineProviders, localNodeId);
     if (childCardsEqual(prev.value, next)) {
       prev.cards = cards;
       prev.threadId = threadId;
       prev.providers = providers;
       prev.threadMachineProviders = threadMachineProviders;
+      prev.localNodeId = localNodeId;
       return prev.value;
     }
-    cacheRef.current = { cards, threadId, providers, threadMachineProviders, value: next };
+    cacheRef.current = { cards, threadId, providers, threadMachineProviders, localNodeId, value: next };
     return next;
   };
 

@@ -9,6 +9,10 @@ pub mod status;
 pub mod transport;
 
 #[cfg(test)]
+mod fleet_failover_tests;
+#[cfg(test)]
+mod test_cluster;
+#[cfg(test)]
 mod tests;
 
 pub use goat2_control::state::LineageId;

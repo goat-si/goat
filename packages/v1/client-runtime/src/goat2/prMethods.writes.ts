@@ -9,6 +9,7 @@ import {
   type PullRequestSubmitReviewInput, type PullRequestThreadReplyInput,
   type PullRequestThreadResolutionInput, type PullRequestUpdateInput,
 } from "@goat/contracts";
+import { normalizePullRequestState } from "@goat2/client";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { PullRequestSummary as HostPullRequestSummary } from "@goat2/contracts-rs";
@@ -68,7 +69,7 @@ export function toV1WriteSummary(ref: Reference, summary: HostPullRequestSummary
     provider: summary.host.toLowerCase().includes("gitlab") ? "gitlab" : "github",
     projectId: ref.projectId, repository: summary.repository, number: summary.number,
     title: summary.title, url: summary.url,
-    state: summary.state === "closed" || summary.state === "merged" ? summary.state : "open",
+    state: normalizePullRequestState(summary.state),
     isDraft: summary.isDraft, headBranch: summary.headBranch, baseBranch: summary.baseBranch,
     updatedAt: summary.updatedAt ?? summary.syncedAt,
     ...(summary.author !== undefined ? { author: summary.author } : {}),

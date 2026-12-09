@@ -8,6 +8,7 @@ import { BotIcon, SquareIcon } from "../../../components/solar/index.tsx";
 import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
 import { createStopAgentsPort } from "../../../../agents/stopAgents.ts";
 import { delegatedChildState } from "../../goat2/sidebar/delegatedChildState.ts";
+import { useLocalNodeId } from "../../state/fleetSnapshot.ts";
 import { formatRelativeTimeLabel } from "../../../timestampFormat.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
@@ -21,6 +22,7 @@ export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread:
   const childKey = threadKey(thread.id, machine);
   const card = useHostSelector(s => s.state.cards[childKey], Object.is);
   const cards = useHostSelector(s => s.state.cards, Object.is);
+  const localNodeId = useLocalNodeId();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const runId = card?.activeRunId;
@@ -28,7 +30,7 @@ export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread:
   const enabled = !!runId && !!ownerId && !card?.fenced && !card?.archivedAt;
   // v1 SidebarOpenSubagent.tsx:33-43: the status word comes from the delegated-child state P5-U ports
   // (delegatedChildState, v1 sidebarDelegatedChildState), so the open row and the owner's Priority lift agree.
-  const state = card ? delegatedChildState(card, cards) : null;
+  const state = card ? delegatedChildState(card, cards, localNodeId) : null;
   const label = state === "attention" ? t("sidebar.subagent.needsInput") : state === "working" ? t("sidebar.subagent.running") : state === "queued" ? t("sidebar.subagent.queued")
     : formatRelativeTimeLabel(card?.updatedAt ?? thread.updatedAt);
   const stop = async () => {

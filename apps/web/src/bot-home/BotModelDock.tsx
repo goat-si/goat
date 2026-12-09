@@ -147,9 +147,11 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
     try {
       const problem = await work();
       if (problem) setError(problem);
-    } finally {
+    } catch (error) {
       setBusy(false);
+      throw error;
     }
+    setBusy(false);
   };
   const resolveHold = (outcome: "resend" | "dropped") => async (): Promise<string | null> => {
     if (refusal?.kind !== "run" || !refusal.requestId || !bot.threadId) return null;
