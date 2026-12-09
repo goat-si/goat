@@ -913,7 +913,7 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
       });
       expect(stashed).toHaveLength(1);
 
-      // Unassign composer.stash -> label clears and chord stops firing.
+      // Unassign composer.stash -> label clears and neither default nor previous custom chord fires.
       act(() => {
         upsertLocalKeybindingRule({
           command: "composer.stash",
@@ -923,6 +923,14 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
         });
       });
       expect(stateApi.stashShortcutLabel).toBe("");
+      act(() => stateApi.setDraft("still editable"));
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }));
+        textbox.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(stashed).toHaveLength(1);
     } finally {
       __resetKeybindingsForTests();
     }

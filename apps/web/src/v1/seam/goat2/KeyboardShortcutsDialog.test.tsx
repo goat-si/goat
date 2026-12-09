@@ -88,7 +88,26 @@ async function renderDialog(opts: {
     container.remove();
   };
   await flushUi();
-  return { container, onOpenSettings };
+  return {
+    container,
+    onOpenSettings,
+    rerender: async (nextOpen: boolean) => {
+      act(() => {
+        root.render(
+          createElement(
+            V1I18n,
+            null,
+            createElement(KeyboardShortcutsDialog, {
+              open: nextOpen,
+              onOpenSettings,
+              platform: opts.platform ?? "MacIntel",
+            }),
+          ),
+        );
+      });
+      await flushUi();
+    },
+  };
 }
 
 describe("KeyboardShortcutsDialog", () => {
@@ -126,7 +145,7 @@ describe("KeyboardShortcutsDialog", () => {
   it("filters shortcuts without carrying data-keybinding-capture and opens Settings › Shortcuts from the footer CTA", async () => {
     openShortcutsHelp();
     const onOpenSettings = vi.fn();
-    await renderDialog({ open: true, onOpenSettings, platform: "MacIntel" });
+    const { rerender } = await renderDialog({ open: true, onOpenSettings, platform: "MacIntel" });
 
     const search = document.querySelector<HTMLInputElement>('[data-shortcuts-cheatsheet] input[role="searchbox"]');
     expect(search).not.toBeNull();
@@ -139,12 +158,24 @@ describe("KeyboardShortcutsDialog", () => {
     expect(document.querySelector('[data-cheatsheet-command="settings.open"]')).not.toBeNull();
     expect(document.querySelector('[data-cheatsheet-command="diff.toggle"]')).toBeNull();
 
-    // Escape clears search first while keeping dialog mounted.
+    // Closing via controlled open=false (e.g. Mod+Shift+/ toggle) clears the filter on reopen.
+    await rerender(false);
+    await rerender(true);
+    const reopenedSearch = document.querySelector<HTMLInputElement>(
+      '[data-shortcuts-cheatsheet] input[role="searchbox"]',
+    );
+    expect(reopenedSearch?.value).toBe("");
     act(() => {
-      search!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      setNativeInputValue(reopenedSearch!, "Settings: Open");
     });
     await flushUi();
-    expect(search?.value).toBe("");
+
+    // Escape clears search first while keeping dialog mounted.
+    act(() => {
+      reopenedSearch!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await flushUi();
+    expect(reopenedSearch?.value).toBe("");
 
     const customizeBtn = document.querySelector<HTMLButtonElement>("[data-cheatsheet-customize]");
     expect(customizeBtn).not.toBeNull();

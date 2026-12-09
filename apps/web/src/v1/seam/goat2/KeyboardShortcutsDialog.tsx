@@ -99,12 +99,15 @@ function ShortcutRowView({
   );
 }
 
-export function KeyboardShortcutsDialog({
-  open,
-  onOpenChange,
+function KeyboardShortcutsDialogBody({
+  onClose,
   onOpenSettings,
   platform,
-}: KeyboardShortcutsDialogProps) {
+}: {
+  readonly onClose: () => void;
+  readonly onOpenSettings: () => void;
+  readonly platform?: string | undefined;
+}) {
   const t = useWebT();
   const labelForCommand = useKeybindingDisplayLabel();
   const keybindings = useResolvedKeybindings();
@@ -112,14 +115,6 @@ export function KeyboardShortcutsDialog({
   const [query, setQuery] = useState("");
   const effectivePlatform =
     platform ?? (typeof navigator !== "undefined" ? navigator.platform : "MacIntel");
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      setQuery("");
-      closeShortcutsHelp();
-    }
-    onOpenChange?.(nextOpen);
-  };
 
   const activeRows = buildKeybindingRows(keybindings, effectivePlatform, sendShortcut).filter(
     (row) => !row.isUnassigned && row.when !== "false",
@@ -142,13 +137,11 @@ export function KeyboardShortcutsDialog({
   const hasResults = groups.length > 0 || builtIns.length > 0;
 
   return (
-    <V1Boundary data-shortcuts-cheatsheet-boundary="" style={{ display: "contents" }}>
-      <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogPopup
-          data-shortcuts-cheatsheet=""
-          className="max-w-2xl"
-          aria-label={t("shortcuts.help.title")}
-        >
+    <DialogPopup
+      data-shortcuts-cheatsheet=""
+      className="max-w-2xl"
+      aria-label={t("shortcuts.help.title")}
+    >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-base font-semibold">
               <KeyboardIcon aria-hidden className="size-4 text-muted-foreground" />
@@ -251,7 +244,7 @@ export function KeyboardShortcutsDialog({
               size="sm"
               data-cheatsheet-customize=""
               onClick={() => {
-                handleOpenChange(false);
+                onClose();
                 onOpenSettings();
               }}
             >
@@ -260,6 +253,32 @@ export function KeyboardShortcutsDialog({
             </Button>
           </DialogFooter>
         </DialogPopup>
+  );
+}
+
+export function KeyboardShortcutsDialog({
+  open,
+  onOpenChange,
+  onOpenSettings,
+  platform,
+}: KeyboardShortcutsDialogProps) {
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      closeShortcutsHelp();
+    }
+    onOpenChange?.(nextOpen);
+  };
+
+  return (
+    <V1Boundary data-shortcuts-cheatsheet-boundary="" style={{ display: "contents" }}>
+      <Dialog open={open} onOpenChange={handleOpenChange}>
+        {open ? (
+          <KeyboardShortcutsDialogBody
+            onClose={() => handleOpenChange(false)}
+            onOpenSettings={onOpenSettings}
+            platform={platform}
+          />
+        ) : null}
       </Dialog>
     </V1Boundary>
   );

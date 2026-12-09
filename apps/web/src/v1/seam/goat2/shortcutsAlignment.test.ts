@@ -278,4 +278,58 @@ describe("keyboard shortcuts alignment", () => {
     expect(ctx.hasOtherOverlay).toBe(false);
     expect(ctx.hasOverlay).toBe(true);
   });
+
+  it("executes native menu open-settings and open-shortcuts-help unconditionally even in focused terminal or over overlays, while keeping forwarded chords guarded", () => {
+    // 1. Focused xterm terminal blocks keyboard-forwarded settings.open / shortcuts.help,
+    //    but explicit native menu clicks (open-settings / open-shortcuts-help) still run.
+    const term = document.createElement("div");
+    term.className = "xterm";
+    const termInput = document.createElement("textarea");
+    term.appendChild(termInput);
+    document.body.appendChild(term);
+    termInput.focus();
+
+    const patches: Array<unknown> = [];
+    let helpToggles = 0;
+    let helpCloses = 0;
+    const deps = {
+      state: { ui: { ...DEFAULT_UI }, rows: [], main: null, bot: null, cards: {}, projects: [] },
+      client: { command: vi.fn() },
+      setUi: (patch: unknown) => patches.push(patch),
+      toggleSidebar: vi.fn(),
+      toggleShortcutsHelp: () => {
+        helpToggles += 1;
+      },
+      closeShortcutsHelp: () => {
+        helpCloses += 1;
+      },
+      doc: document,
+    };
+
+    expect(dispatchForwardedCommand("settings.open", deps)).toBe(false);
+    expect(dispatchForwardedCommand("shortcuts.help", deps)).toBe(false);
+    expect(patches).toHaveLength(0);
+    expect(helpToggles).toBe(0);
+
+    expect(dispatchForwardedCommand("open-settings", deps)).toBe(true);
+    expect(helpCloses).toBe(1);
+    expect(patches).toEqual([{ mode: "settings", settingsPath: "/settings/general", settingsSearch: {} }]);
+
+    expect(dispatchForwardedCommand("open-shortcuts-help", deps)).toBe(true);
+    expect(helpToggles).toBe(1);
+
+    // 2. Another open dialog overlay also blocks forwarded chords, but native menu clicks still run.
+    document.body.innerHTML = "";
+    const otherDialog = document.createElement("div");
+    otherDialog.setAttribute("role", "dialog");
+    document.body.appendChild(otherDialog);
+
+    expect(dispatchForwardedCommand("settings.open", deps)).toBe(false);
+    expect(dispatchForwardedCommand("shortcuts.help", deps)).toBe(false);
+    expect(dispatchForwardedCommand("open-settings", deps)).toBe(true);
+    expect(dispatchForwardedCommand("open-shortcuts-help", deps)).toBe(true);
+    expect(helpCloses).toBe(2);
+    expect(helpToggles).toBe(2);
+    expect(patches).toHaveLength(2);
+  });
 });

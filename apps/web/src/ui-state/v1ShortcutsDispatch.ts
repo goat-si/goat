@@ -112,6 +112,7 @@ export interface DailyShortcutDispatchDeps {
   readonly toggleBotRightPanel?: (() => void) | undefined;
   readonly closeRightPanelOverlay?: (() => void) | undefined;
   readonly toggleShortcutsHelp?: (() => void) | undefined;
+  readonly closeShortcutsHelp?: (() => void) | undefined;
   readonly lookup?: DailyShortcutLookup | undefined;
   readonly doc?: Document | null | undefined;
   readonly platform?: string | undefined;
@@ -622,6 +623,24 @@ const FORWARDED_EVENT: DispatchableKeyboardEvent = {
  * (rightPanel.new, preview.*) have their own listeners; returns false for them.
  */
 export function dispatchForwardedCommand(command: string, deps: DailyShortcutDispatchDeps): boolean {
+  // Explicit native application menu clicks (DesktopApplicationMenu -> mainReady.ts) run
+  // unconditionally even when focus is in a terminal or an overlay is open, matching GOAT 1
+  // registerMenuAction("open-settings"). Keyboard chords and browser-preview forwarded chords
+  // continue through the guarded shortcut resolver below.
+  if (command === "open-settings") {
+    deps.closeShortcutsHelp?.();
+    deps.setUi({
+      mode: "settings",
+      settingsPath: deps.state.ui.settingsPath ?? SETTINGS_GENERAL_PATH,
+      settingsSearch: {},
+    });
+    return true;
+  }
+  if (command === "open-shortcuts-help") {
+    if (!deps.toggleShortcutsHelp) return false;
+    deps.toggleShortcutsHelp();
+    return true;
+  }
   if (!FORWARDED_COMMANDS.has(command)) return false;
   return dispatchDailyShortcut(FORWARDED_EVENT, { ...deps, lookup: { resolveCommand: () => command } });
 }

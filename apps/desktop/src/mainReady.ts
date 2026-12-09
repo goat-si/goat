@@ -176,12 +176,12 @@ export function desktopMenuActions(input: {
     openSettings: () => {
       activateTrayWindow();
       const contents = mainWindow()?.webContents;
-      if (contents && !contents.isDestroyed()) contents.send(MENU_ACTION_CHANNEL, "settings.open");
+      if (contents && !contents.isDestroyed()) contents.send(MENU_ACTION_CHANNEL, "open-settings");
     },
     openShortcutsHelp: () => {
       activateTrayWindow();
       const contents = mainWindow()?.webContents;
-      if (contents && !contents.isDestroyed()) contents.send(MENU_ACTION_CHANNEL, "shortcuts.help");
+      if (contents && !contents.isDestroyed()) contents.send(MENU_ACTION_CHANNEL, "open-shortcuts-help");
     },
   };
   return applicationMenuActions;
