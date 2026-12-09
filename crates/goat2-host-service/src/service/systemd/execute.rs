@@ -17,6 +17,7 @@ pub(super) fn execute(
         unit_path: unit_dir.join(format!("{}.service", unit_base(dir))),
         unit: format!("{}.service", unit_base(dir)),
         user: user.into(),
+        cache: Cache::default(),
     };
     std::fs::create_dir_all(unit_dir).map_err(|e| e.to_string())?;
     let _lock = lock_unit(

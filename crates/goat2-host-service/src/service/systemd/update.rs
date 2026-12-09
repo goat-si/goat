@@ -74,6 +74,7 @@ pub(super) fn update_with(
         unit_path: unit_dir.join(format!("{}.service", unit_base(dir))),
         unit: format!("{}.service", unit_base(dir)),
         user: user.into(),
+        cache: Cache::default(),
     };
     let _lock = lock_unit(
         &unit_dir.join(format!(".{}.goat2.lock", ctx.unit)),

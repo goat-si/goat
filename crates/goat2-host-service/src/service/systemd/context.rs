@@ -45,28 +45,74 @@ pub(super) const EMPTY_SCALAR_PROPERTIES: &[&str] = &[
     "RootHashSignaturePath",
     "RootVerity",
 ];
-pub(super) const FIXED_PROCESS_PROPERTIES: &[(&str, &str)] = &[
-    ("Type", "simple"),
-    ("KillMode", "mixed"),
-    ("DynamicUser", "no"),
-    ("RemainAfterExit", "no"),
-    ("RootDirectoryStartOnly", "no"),
-    ("OOMPolicy", "continue"),
-    ("Restart", "always"),
-    ("RestartUSec", "5s"),
-    ("CPUWeight", "1000"),
-    ("IOWeight", "1000"),
-    ("MemoryLow", "1610612736"),
-    ("ManagedOOMPreference", "avoid"),
-    ("StandardOutput", "append"),
-    ("StandardError", "append"),
-    ("KillSignal", "15"),
-    ("RestartKillSignal", "15"),
-    ("FinalKillSignal", "9"),
-    ("SendSIGKILL", "yes"),
-    ("SendSIGHUP", "no"),
-    ("PrivateMounts", "no"),
+/// A loaded scalar's expected D-Bus value, as `busctl --json` prints the variant.
+#[derive(Clone, Copy)]
+pub(super) enum Fixed {
+    Str(&'static str),
+    Bool(bool),
+    U64(u64),
+    I32(i32),
+}
+impl Fixed {
+    pub(super) fn typed(self) -> Value {
+        match self {
+            Fixed::Str(v) => json!({"type": "s", "data": v}),
+            Fixed::Bool(v) => json!({"type": "b", "data": v}),
+            Fixed::U64(v) => json!({"type": "t", "data": v}),
+            Fixed::I32(v) => json!({"type": "i", "data": v}),
+        }
+    }
+}
+pub(super) const FIXED_PROCESS_PROPERTIES: &[(&str, Fixed)] = &[
+    ("Type", Fixed::Str("simple")),
+    ("KillMode", Fixed::Str("mixed")),
+    ("DynamicUser", Fixed::Bool(false)),
+    ("RemainAfterExit", Fixed::Bool(false)),
+    ("RootDirectoryStartOnly", Fixed::Bool(false)),
+    ("OOMPolicy", Fixed::Str("continue")),
+    ("Restart", Fixed::Str("always")),
+    ("RestartUSec", Fixed::U64(5_000_000)),
+    ("CPUWeight", Fixed::U64(1000)),
+    ("IOWeight", Fixed::U64(1000)),
+    ("MemoryLow", Fixed::U64(1_610_612_736)),
+    ("ManagedOOMPreference", Fixed::Str("avoid")),
+    ("StandardOutput", Fixed::Str("append")),
+    ("StandardError", Fixed::Str("append")),
+    ("KillSignal", Fixed::I32(15)),
+    ("RestartKillSignal", Fixed::I32(15)),
+    ("FinalKillSignal", Fixed::I32(9)),
+    ("SendSIGKILL", Fixed::Bool(true)),
+    ("SendSIGHUP", Fixed::Bool(false)),
+    ("PrivateMounts", Fixed::Bool(false)),
 ];
+
+/// The first systemd whose `org.freedesktop.systemd1.Service` interface has `key` (found in the
+/// tagged `src/core/dbus-*.c` sources; man-page directive dates differ). An older manager omits
+/// it from GetAll; every other checked property is present from [MIN_SYSTEMD] on.
+pub(super) fn introduced(key: &str) -> u32 {
+    match key {
+        "ExecCondition" | "ExecStartPreEx" | "ExecStartEx" | "ExecStartPostEx" | "OOMPolicy" => 243,
+        "ExecConditionEx" | "ExecReloadEx" | "ExecStopEx" | "ExecStopPostEx"
+        | "RestartKillSignal" => 244,
+        "RootHash"
+        | "RootHashPath"
+        | "RootHashSignature"
+        | "RootHashSignaturePath"
+        | "RootVerity" => 246,
+        "RootImageOptions" | "MountImages" => 247,
+        "ExecPaths" | "NoExecPaths" | "ManagedOOMPreference" | "ExtensionImages" => 248,
+        "ExecSearchPath" => 250,
+        "ExtensionDirectories" => 251,
+        _ => MIN_SYSTEMD,
+    }
+}
+
+/// Facts read once per locked command: the manager version and the account home.
+#[derive(Default)]
+pub(super) struct Cache {
+    version: std::cell::OnceCell<u32>,
+    home: std::cell::OnceCell<PathBuf>,
+}
 
 pub(super) struct Context<'a> {
     pub(super) runner: &'a dyn ManagerRunner,
@@ -75,6 +121,7 @@ pub(super) struct Context<'a> {
     pub(super) unit_path: PathBuf,
     pub(super) unit: String,
     pub(super) user: String,
+    pub(super) cache: Cache,
 }
 impl Context<'_> {
     pub(super) fn remaining(&self) -> Result<Duration, String> {
@@ -126,8 +173,17 @@ impl Context<'_> {
     /// Refuse a systemd older than [MIN_SYSTEMD] before changing anything: the typed checks of the
     /// loaded job need `busctl --json` (systemd 240), and an older manager would fail midway.
     pub(super) fn require_systemd(&self) -> Result<(), String> {
+        let version = self.manager_version()?;
+        supported_systemd(&format!("systemd {version}"))
+    }
+    /// The user manager's version, read once per command (see [Cache]).
+    pub(super) fn manager_version(&self) -> Result<u32, String> {
+        if let Some(version) = self.cache.version.get() {
+            return Ok(*version);
+        }
         let raw = self.run("systemctl", &["--version"])?;
-        supported_systemd(&raw)
+        let version = systemd_version(&raw).ok_or("cannot read the systemd version")?;
+        Ok(*self.cache.version.get_or_init(|| version))
     }
     pub(super) fn definition(&self) -> Result<bool, String> {
         let metadata = match std::fs::symlink_metadata(&self.unit_path) {
@@ -154,15 +210,40 @@ impl Context<'_> {
         }
         Ok(())
     }
+    /// The loaded definition is our file with no drop-ins, read in one manager call.
     pub(super) fn verify_fragment(&self) -> Result<(), String> {
-        let fragment = self.show("FragmentPath")?;
-        if Path::new(fragment.trim()) != self.unit_path {
+        let raw = self.run(
+            "systemctl",
+            &[
+                "--user",
+                "show",
+                "-p",
+                "FragmentPath",
+                "-p",
+                "DropInPaths",
+                &self.unit,
+            ],
+        )?;
+        let (mut fragment, mut drops) = (None, None);
+        for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+            let (slot, value) = match line.split_once('=') {
+                Some(("FragmentPath", value)) => (&mut fragment, value),
+                Some(("DropInPaths", value)) => (&mut drops, value),
+                _ => return Err("unexpected systemd output for FragmentPath".into()),
+            };
+            if slot.replace(value).is_some() {
+                return Err("duplicate systemd output for FragmentPath".into());
+            }
+        }
+        if Path::new(fragment.unwrap_or("").trim()) != self.unit_path {
             return Err(format!(
                 "systemd has a different or missing loaded definition for {}; refusing change",
                 self.unit
             ));
         }
-        self.no_dropins()?;
+        if !drops.unwrap_or("").trim().is_empty() {
+            return Err("service has systemd drop-ins; refusing to change it".into());
+        }
         Ok(())
     }
     pub(super) fn disk_body(&self) -> Result<String, String> {
@@ -205,36 +286,63 @@ impl Context<'_> {
         self.verify_loaded_values(body)?;
         self.unchanged(body)
     }
-    /// Compare the loaded job with the verified or rendered unit, including typed argv.
-    pub(super) fn verify_loaded_values(&self, body: &str) -> Result<(), String> {
-        let data = self.dir.to_str().ok_or("data directory is not UTF-8")?;
-        let loaded = self.show("ExecStart")?;
-        if loaded.trim().is_empty() {
-            return Err("systemd has no loaded ExecStart; refusing change".into());
-        }
-        // `systemctl show` flattens argv, so it cannot prove argument boundaries for paths
-        // containing spaces. The typed D-Bus property is authoritative for the exact argv.
+    /// Every property of the loaded service in one typed D-Bus call (`busctl --json` arrived in
+    /// systemd 240): a property this manager does not have is absent from the dict.
+    pub(super) fn service_properties(&self) -> Result<serde_json::Map<String, Value>, String> {
         let object = format!(
             "/org/freedesktop/systemd1/unit/{}",
             bus_unit_path(&self.unit)
         );
-        let structured = self.run(
+        let raw = self.run(
             "busctl",
             &[
                 "--user",
                 "--json=short",
-                "get-property",
+                "call",
                 "org.freedesktop.systemd1",
                 &object,
+                "org.freedesktop.DBus.Properties",
+                "GetAll",
+                "s",
                 "org.freedesktop.systemd1.Service",
-                "ExecStart",
             ],
         )?;
-        let property: Value = serde_json::from_str(&structured)
-            .map_err(|_| "cannot parse systemd ExecStart property")?;
+        let reply: Value =
+            serde_json::from_str(&raw).map_err(|_| "cannot parse loaded service properties")?;
+        match reply["data"].as_array().map(Vec::as_slice) {
+            Some([Value::Object(props)]) if reply["type"] == "a{sv}" => Ok(props.clone()),
+            _ => Err("invalid loaded service properties".into()),
+        }
+    }
+    /// The typed value of `key`; `None` only when this manager predates the property.
+    fn property<'p>(
+        &self,
+        props: &'p serde_json::Map<String, Value>,
+        key: &str,
+    ) -> Result<Option<&'p Value>, String> {
+        match props.get(key) {
+            Some(value) => Ok(Some(value)),
+            None if self.manager_version()? < introduced(key) => Ok(None),
+            None => Err(format!(
+                "systemd loaded unexpected or unavailable {key}; refusing change"
+            )),
+        }
+    }
+    /// Compare the loaded job with the verified or rendered unit, including typed argv.
+    pub(super) fn verify_loaded_values(&self, body: &str) -> Result<(), String> {
+        let data = self.dir.to_str().ok_or("data directory is not UTF-8")?;
+        let props = self.service_properties()?;
+        // `systemctl show` flattens argv, so it cannot prove argument boundaries for paths
+        // containing spaces. The typed D-Bus property is authoritative for the exact argv.
+        let property = self
+            .property(&props, "ExecStart")?
+            .ok_or("systemd has no loaded ExecStart; refusing change")?;
         let entries = property["data"]
             .as_array()
             .ok_or("invalid systemd ExecStart property")?;
+        if entries.is_empty() {
+            return Err("systemd has no loaded ExecStart; refusing change".into());
+        }
         let entry = entries
             .first()
             .and_then(Value::as_array)
@@ -266,48 +374,27 @@ impl Context<'_> {
                 "systemd loaded a foreign ExecStart argument vector; refusing change".into(),
             );
         }
-        // ExecStartEx exposes execution flags that the legacy ExecStart tuple omits.
-        let start_ex = self.run(
-            "busctl",
-            &[
-                "--user",
-                "--json=short",
-                "get-property",
-                "org.freedesktop.systemd1",
-                &object,
-                "org.freedesktop.systemd1.Service",
-                "ExecStartEx",
-            ],
-        )?;
-        let start_ex: Value =
-            serde_json::from_str(&start_ex).map_err(|_| "cannot parse systemd ExecStartEx")?;
-        let extended = start_ex["data"]
-            .as_array()
-            .filter(|entries| entries.len() == 1)
-            .and_then(|entries| entries[0].as_array())
-            .ok_or("invalid systemd ExecStartEx")?;
-        if start_ex["type"] != "a(sasasttttuii)"
-            || extended.first().and_then(Value::as_str) != Some(exe)
-            || extended.get(1) != Some(&expected)
-            || extended.get(2) != Some(&json!([]))
-        {
-            return Err("systemd loaded foreign ExecStart execution flags; refusing change".into());
+        // ExecStartEx (systemd 243) exposes execution flags that the legacy ExecStart tuple omits.
+        if let Some(start_ex) = self.property(&props, "ExecStartEx")? {
+            let extended = start_ex["data"]
+                .as_array()
+                .filter(|entries| entries.len() == 1)
+                .and_then(|entries| entries[0].as_array())
+                .ok_or("invalid systemd ExecStartEx")?;
+            if start_ex["type"] != "a(sasasttttuii)"
+                || extended.first().and_then(Value::as_str) != Some(exe)
+                || extended.get(1) != Some(&expected)
+                || extended.get(2) != Some(&json!([]))
+            {
+                return Err(
+                    "systemd loaded foreign ExecStart execution flags; refusing change".into(),
+                );
+            }
         }
-        self.verify_process_properties()?;
-        let env = self.run(
-            "busctl",
-            &[
-                "--user",
-                "--json=short",
-                "get-property",
-                "org.freedesktop.systemd1",
-                &object,
-                "org.freedesktop.systemd1.Service",
-                "Environment",
-            ],
-        )?;
-        let env: Value =
-            serde_json::from_str(&env).map_err(|_| "cannot parse loaded systemd Environment")?;
+        self.verify_process_properties(&props, body)?;
+        let env = self
+            .property(&props, "Environment")?
+            .ok_or("invalid loaded systemd Environment")?;
         let words = env["data"]
             .as_array()
             .filter(|v| env["type"] == "as" && v.len() == 3)
@@ -341,8 +428,16 @@ impl Context<'_> {
         }
         Ok(())
     }
-    #[cfg(unix)]
+    /// The account home, read once per command (see [Cache]).
     pub(super) fn account_home(&self) -> Result<PathBuf, String> {
+        if let Some(home) = self.cache.home.get() {
+            return Ok(home.clone());
+        }
+        let home = self.read_account_home()?;
+        Ok(self.cache.home.get_or_init(|| home).clone())
+    }
+    #[cfg(unix)]
+    fn read_account_home(&self) -> Result<PathBuf, String> {
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() }.to_string();
         let entry = self.run("getent", &["passwd", &uid])?;
@@ -362,75 +457,49 @@ impl Context<'_> {
         Ok(PathBuf::from(fields[5]))
     }
     #[cfg(not(unix))]
-    pub(super) fn account_home(&self) -> Result<PathBuf, String> {
+    fn read_account_home(&self) -> Result<PathBuf, String> {
         Err("account home unavailable".into())
     }
     /// Compares every entry in EMPTY_ARRAY_PROPERTIES, EMPTY_SCALAR_PROPERTIES and
-    /// FIXED_PROCESS_PROPERTIES, plus WorkingDirectory against the account home. Loaded
-    /// output modes must be append. Systemd 255 does not expose loaded append paths;
-    /// configured paths are checked only through the exact locked on-disk unit body.
-    pub(super) fn verify_process_properties(&self) -> Result<(), String> {
+    /// FIXED_PROCESS_PROPERTIES, plus WorkingDirectory against the account home, as typed D-Bus
+    /// values. A property may be missing only on a manager older than [introduced]. Loaded
+    /// output modes must be append; configured paths are checked only through the exact locked
+    /// on-disk unit body (systemd 255 does not expose loaded append paths).
+    pub(super) fn verify_process_properties(
+        &self,
+        props: &serde_json::Map<String, Value>,
+        body: &str,
+    ) -> Result<(), String> {
         let home = self.account_home()?;
-        let object = format!(
-            "/org/freedesktop/systemd1/unit/{}",
-            bus_unit_path(&self.unit)
-        );
+        let refuse =
+            |key: &str| format!("systemd loaded unexpected or unavailable {key}; refusing change");
         for (key, expected_type) in EMPTY_ARRAY_PROPERTIES {
-            let raw = self.run(
-                "busctl",
-                &[
-                    "--user",
-                    "--json=short",
-                    "get-property",
-                    "org.freedesktop.systemd1",
-                    &object,
-                    "org.freedesktop.systemd1.Service",
-                    key,
-                ],
-            )?;
-            let property: Value =
-                serde_json::from_str(&raw).map_err(|_| format!("cannot parse loaded {key}"))?;
-            if property["type"] != *expected_type || property["data"] != json!([]) {
-                return Err(format!(
-                    "systemd loaded unexpected or unavailable {key}; refusing change"
-                ));
-            }
-        }
-        let mut args = vec!["--user", "show", "--all"];
-        for key in EMPTY_SCALAR_PROPERTIES {
-            args.push("-p");
-            args.push(key);
-        }
-        for (key, _) in FIXED_PROCESS_PROPERTIES {
-            args.push("-p");
-            args.push(key);
-        }
-        args.extend(["-p", "WorkingDirectory", &self.unit]);
-        let raw = self.run("systemctl", &args)?;
-        let mut props = std::collections::HashMap::new();
-        for line in raw.lines() {
-            let (key, value) = line
-                .split_once('=')
-                .ok_or("invalid loaded service property")?;
-            if props.insert(key, value).is_some() {
-                return Err("duplicate loaded service property".into());
+            if let Some(property) = self.property(props, key)?
+                && (property["type"] != *expected_type || property["data"] != json!([]))
+            {
+                return Err(refuse(key));
             }
         }
         for key in EMPTY_SCALAR_PROPERTIES {
-            if props.get(key).copied() != Some("") {
-                return Err(format!(
-                    "systemd loaded unexpected or unavailable {key}; refusing change"
-                ));
+            if let Some(property) = self.property(props, key)?
+                && *property != json!({"type": "s", "data": ""})
+            {
+                return Err(refuse(key));
             }
         }
+        // The S4b render has no RestartKillSignal= line; a manager may report that unset value
+        // as 0 (its own default) instead of the KillSignal it falls back to.
+        let legacy = !body.lines().any(|line| line == "RestartKillSignal=SIGTERM");
         for (key, expected) in FIXED_PROCESS_PROPERTIES {
-            if props.get(key).copied() != Some(*expected) {
-                return Err(format!(
-                    "systemd loaded unexpected or unavailable {key}; refusing change"
-                ));
+            if let Some(property) = self.property(props, key)?
+                && *property != expected.typed()
+                && !(legacy && *key == "RestartKillSignal" && *property == Fixed::I32(0).typed())
+            {
+                return Err(refuse(key));
             }
         }
-        if props.get("WorkingDirectory").copied() != home.to_str() {
+        let working = self.property(props, "WorkingDirectory")?;
+        if working.map(|p| p["type"] != "s" || p["data"].as_str() != home.to_str()) != Some(false) {
             return Err("systemd loaded a foreign WorkingDirectory; refusing change".into());
         }
         Ok(())
