@@ -104,18 +104,25 @@ struct Seen {
     data: Vec<u8>,
     /// The host's zero-length frame (its half-close) arrived.
     fin: bool,
-    /// The socket ended afterwards (the host dropped the stream).
+    /// The socket ended afterwards, by EOF or a reset (the host dropped the stream); a read timeout leaves it false.
     ended: bool,
+    /// How the socket's last read ended.
+    end: Option<std::io::ErrorKind>,
 }
 
 /// A node that answers service.dial with ready, sends `hello` raw, echoes every frame raw, and reports what it saw
 /// once the connection ends (bounded by a 10 s read timeout).
-fn node(dir: &NodeDir) -> std_mpsc::Receiver<Seen> {
+fn listen(dir: &NodeDir) -> Socket {
     let path = dir.0.path().join("control.sock");
     let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
     listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
     listener.listen(4).unwrap();
-    restrict_to_user(&path);
+    listener
+}
+
+fn node(dir: &NodeDir) -> std_mpsc::Receiver<Seen> {
+    let listener = listen(dir);
+    restrict_to_user(&dir.0.path().join("control.sock"));
     let (tx, rx) = std_mpsc::channel();
     std::thread::spawn(move || {
         let (conn, _) = listener.accept().unwrap();
@@ -133,8 +140,12 @@ fn node(dir: &NodeDir) -> std_mpsc::Receiver<Seen> {
             .unwrap();
         loop {
             let mut len = [0u8; 4];
-            if r.read_exact(&mut len).is_err() {
-                seen.ended = true;
+            if let Err(e) = r.read_exact(&mut len) {
+                seen.end = Some(e.kind());
+                seen.ended = !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                );
                 break;
             }
             let n = u32::from_be_bytes(len) as usize;
@@ -201,7 +212,8 @@ async fn a_windows_host_stream_runs_through_the_node_with_no_pipe_process() {
     );
     assert!(
         seen.ended,
-        "dropping the stream ended the node's connection"
+        "dropping the stream ended the node's connection: {:?}",
+        seen.end
     );
 }
 
@@ -223,6 +235,31 @@ async fn a_dropped_windows_stream_ends_the_nodes_session_without_a_fin() {
     assert!(!seen.fin, "a drop is not a half-close");
     assert!(
         seen.ended,
-        "the node saw the stream end, so its session is aborted"
+        "the node saw the stream end, so its session is aborted: {:?}",
+        seen.end
     );
+}
+
+/// A control socket whose file admits more than this user (here: the temp folder's inherited DACL) is never used: the
+/// host sends it nothing and falls back to the pipe (which fails here: there is no goat2-pen).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_socket_others_can_reach_gets_nothing_and_the_host_falls_back_to_the_pipe() {
+    let dir = NodeDir::new();
+    let listener = listen(&dir);
+    listener.set_nonblocking(true).unwrap();
+    let open = open_pen_service(&dir.node(), &dir.no_pen(), &target(), "goat2").await;
+    assert!(
+        matches!(
+            open,
+            Err(PenOpenError::Pipe(goat2_mesh::pen::OpenError::Spawn(_)))
+        ),
+        "expected the pipe fallback"
+    );
+    match listener.accept() {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!(
+            "the shared socket was connected to: {:?}",
+            other.map(|_| ())
+        ),
+    }
 }
