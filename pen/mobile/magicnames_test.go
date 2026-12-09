@@ -88,13 +88,16 @@ func TestNamedCandidatesNeverDelayADialWithOtherPaths(t *testing.T) {
 	if time.Since(start) > 200*time.Millisecond {
 		t.Fatal("the dial waited for the lookup")
 	}
+	// The lookup the dial started is still in flight: refresh hands back its own done channel.
+	done := magicNames.refresh("studio.tail1234.ts.net")
 	close(release)
-	deadline := time.Now().Add(5 * time.Second)
-	for !magicNames.fresh("studio.tail1234.ts.net") {
-		if time.Now().After(deadline) {
-			t.Fatal("the background lookup never filled the cache")
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background lookup never ended")
+	}
+	if !magicNames.fresh("studio.tail1234.ts.net") {
+		t.Fatal("the background lookup filled nothing")
 	}
 	got := dialCandidates(context.Background(), n)
 	if strings.Join(got, ",") != "ws://100.101.1.2:47021,ws://[fd7a:115c:a1e0::2]:47021" {
