@@ -574,11 +574,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   // PERF-P0-05: the app-root emergency stop coordinator (trackPreviewExpiry false) reads only the active run ids, the
   // stop state and whether desktop control is live, so it re-renders when one of those changes, not on every host
   // change (card changes, streamed text). The preview stack observes active local cards and their views.
-  const projection = useRef<ReturnType<typeof createActiveProjection> | null>(null);
-  const project = useRenderPhase(() => {
-    if (!projection.current) projection.current = createActiveProjection();
-    return projection.current;
-  });
+  const [project] = useState(createActiveProjection);
   const readActive = () => project(read());
   const active = useSyncExternalStore(subscribe, trackPreviewExpiry ? readActive : readNoActive);
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);

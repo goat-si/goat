@@ -5,7 +5,7 @@ import type {
 } from "@goat/contracts";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
-import { useRenderPhase } from "../seam/goat2/renderPhase.ts";
+import { useLatestRef } from "../seam/goat2/latestRef.ts";
 
 import { previewBridge } from "~/components/preview/previewBridge";
 import { usePreviewBridge } from "~/components/preview/usePreviewBridge";
@@ -165,10 +165,8 @@ export function HostedBrowserWebview(props: {
   // which would protect the tab and cancel the hibernation it belongs to.
   const [posterPaint, setPosterPaint] = useState(false);
   const poster = useSyncExternalStore(subscribeBrowserTabPosters, () => readBrowserTabPoster(runtimeTabId));
-  const latestHibernate = useRef({ requested: false, version: 0 });
-  useRenderPhase(() => {
-    latestHibernate.current = { requested: props.hibernationRequested === true, version: props.warmthVersion ?? 0 };
-  });
+  // Committed request, read by the hibernation effect's async steps (written at commit, before that effect runs).
+  const latestHibernate = useLatestRef({ requested: props.hibernationRequested === true, version: props.warmthVersion ?? 0 });
   // Declared before the hibernation effect that calls it (React Compiler refuses a use before the declaration).
   const remountCrashedWebview = useEffectEvent(() => {
     if (waitTimer.current !== null) clearTimeout(waitTimer.current);

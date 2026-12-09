@@ -401,7 +401,8 @@ export function useComposerPullRequestSource({
     nonce: 0,
     epoch: -1,
   });
-  const retryRef = useRef<() => void>(() => {
+  // One retry function for the hook's lifetime; it reads the query epoch when called.
+  const [retry] = useState(() => () => {
     setRetryRequest((prev) => ({ nonce: prev.nonce + 1, epoch: queryEpochRef.current.epoch }));
   });
 
@@ -414,7 +415,7 @@ export function useComposerPullRequestSource({
     wasActiveLocalRef.current = activeLocal;
     return reopened;
   });
-  const retry = useRenderPhase(() => retryRef.current);
+
 
   // ratchet-allow react-effect-hooks -- debounces host PR searches, runs 1 silent network retry, delays loading indicator past 300ms, and cancels stale responses
   useEffect(() => {

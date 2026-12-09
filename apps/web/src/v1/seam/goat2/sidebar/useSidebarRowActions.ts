@@ -5,7 +5,7 @@ import { scopedThreadKey } from "@goat/client-runtime/environment";
 import type { SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
-import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
@@ -44,10 +44,7 @@ export function useSidebarRowActions(
     readonly setRenaming: (renaming: { key: string; title: string } | null) => void;
   },
 ) {
-  const latestRowActions = useRef(actions);
-  useRenderPhase(() => {
-    latestRowActions.current = actions;
-  });
+  const latestRowActions = useLatestRef(actions);
   // The callbacks that read the row refs are made once and call the latest props.on* (the stable wrappers above), as
   // delegatedHandlers does: React Compiler cannot prove a useCallback over these refs stays memoized.
   const [rowActions] = useState(() => ({

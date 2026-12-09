@@ -2,10 +2,9 @@ import { setSideChatDraftChips, useSideChatDraftChips } from "../sideChat/sideCh
 import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // Unified thread composer state hook combining persistent drafts, large-paste chips,
 // ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useInsertionEffect, useRef, useState } from "react";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { isMacPlatform } from "../../../lib/utils";
-import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import {
   areContextRecordsEqual,
   extractContextRecordsFromMarkdown,
@@ -127,9 +126,8 @@ export function useThreadComposerState(input: {
   const contextRecordsRef = useRef(contextRecords);
   const suspendedRef = useRef(suspended);
   const timelineRef = useRef(timelinePrompts);
-  // Latest-value refs written during render, as before this hook compiled (handlers also write draftRef ahead of
-  // the next render).
-  useRenderPhase(() => {
+  // ratchet-allow react-effect-hooks -- useLatestRef's commit-time write for refs the handlers below also write ahead of a render
+  useInsertionEffect(() => {
     draftRef.current = draft;
     pastesRef.current = largePastes;
     contextRecordsRef.current = contextRecords;

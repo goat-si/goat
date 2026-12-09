@@ -4,6 +4,7 @@
 // snapping back, and debounces ScrollToEndButton by 150ms to prevent jitter flashes.
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useStableCallback } from "../../../hooks/useStableCallback.ts";
 import { resolveTimelineIsAtEnd } from "../../../components/chat/MessagesTimeline.logic.ts";
@@ -173,10 +174,8 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     }
   }
 
-  const followRef = useRef<TimelineFollow>(follow);
-  useRenderPhase(() => {
-    followRef.current = follow;
-  });
+  // Written at commit, before the layout effects and scroll handlers that read (and advance) it.
+  const followRef = useLatestRef<TimelineFollow>(follow);
 
   const shouldOfferScrollToEnd = follow.mode !== "following" && !isAtEnd;
   const showScrollToEnd =

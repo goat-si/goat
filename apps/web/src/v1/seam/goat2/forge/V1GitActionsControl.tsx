@@ -72,11 +72,12 @@ import {
 import {
   ForgeReadError,
   isRetryableForgeReadError,
+  forgeCapabilities,
   notifyWorkspaceMutation,
-  resolveScopeMachineNodeId,
   useForgePort,
   useWorkspaceMutationRevision,
 } from "./forgePort.ts";
+import { useScopeMachine } from "./vcsLiveWatch.ts";
 import {
   buildGitActionMenuItems,
   changeRequestShortLabel,
@@ -102,7 +103,6 @@ import {
   startGitActionProgressState,
   type LiveGitActionProgressState,
 } from "./gitActionProgress.ts";
-import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { runThenCleanup } from "../../../../lib/runThenCleanup.ts";
 /** Quiet backoff delays (ms) before retrying a retryable startup/timeout `git_status` read. */
 export const GIT_STATUS_RETRY_DELAYS_MS: readonly number[] = [1_500, 3_000, 6_000];
@@ -157,14 +157,13 @@ function LocalGitActionsControl({
   const draftWriteBlocked = draftId === GOAT2_NEW_THREAD_DRAFT_ID && draftWorkspace.envMode === "worktree" && !draftWorkspace.worktreePath;
   const draftWriteReason = t("forge.draftWriteReason");
   const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
-  // The client snapshot and the port's capability sets change outside React: read them on every render, as before
-  // this component compiled (the port keeps one identity while its capabilities change).
-  const scopeMachine = useRenderPhase(() => client && resolvedThreadId ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine : undefined);
-  const remoteNodeId = useRenderPhase(() => resolveScopeMachineNodeId(client, resolvedThreadId).machineNodeId);
-  const portSupportsPrTemplates = useRenderPhase(() => port.supportsPrTemplates?.() === true);
-  const portSupportsForkCreate = useRenderPhase(() => port.supportsForkCreate?.() === true);
-  const portSupportsGitPull = useRenderPhase(() => port.supportsGitPull?.() === true);
-  const portSupportsPrBaseSelection = useRenderPhase(() => port.supportsPrBaseSelection?.() === true);
+  const { scopeMachine, remoteNodeId } = useScopeMachine(client, resolvedThreadId);
+  const {
+    prTemplates: portSupportsPrTemplates,
+    forkCreate: portSupportsForkCreate,
+    gitPull: portSupportsGitPull,
+    prBaseSelection: portSupportsPrBaseSelection,
+  } = forgeCapabilities(port, version);
   const isRemoteScope = Boolean(remoteNodeId);
   const remoteTemplates = useMachinePrTemplates(client, remoteNodeId);
   const canUseTemplates = isRemoteScope ? remoteTemplates : portSupportsPrTemplates;

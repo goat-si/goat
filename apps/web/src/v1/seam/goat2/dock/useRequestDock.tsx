@@ -15,9 +15,10 @@
 // - sending while an approval is open declines it, then the typed text goes to the agent (v1's decline + redirect);
 // - answers go back once (guarded) with resolve_request; a dismiss sends cancel; a request whose item is not loaded
 //   is never answered (requests.ts unloaded).
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { raise } from "../../../../lib/raise.ts";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import "./dock.css";
 import { decodeMsg } from "gt-react";
 import {
@@ -160,6 +161,8 @@ export interface V1RequestDock {
 type Drafts = DockDrafts;
 
 
+const NO_HOST_SUBSCRIBE = () => () => {};
+
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
   const keepKey = input.draftScope ?? threadId;
@@ -283,10 +286,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const progress = userInput ? derivePendingUserInputProgress(userInput.questions, answers, currentQuestionIndex) : null;
   const activeQuestion = progress?.activeQuestion ?? null;
   const activeRequestId = permissionRequest?.requestId ?? resumeRequest?.requestId ?? approval?.requestId ?? requestKey;
-  const activeRequestIdRef = useRef<string | null>(activeRequestId);
-  useRenderPhase(() => {
-    activeRequestIdRef.current = activeRequestId;
-  });
+  const activeRequestIdRef = useLatestRef<string | null>(activeRequestId);
 
   // Who owns the composer text: the person's message (null), the active question's answer (its key), or something else
   // for now (suspended, sign-in confirmation, masked secret form, or handoff drawer). Entering a question keeps the
@@ -471,11 +471,14 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     await send({ requestId: userInput.requestId, outcome: "accept" });
   };
 
-  // The host snapshot is read on every render, as before this hook compiled.
-  const snapshotMachine = useRenderPhase(() =>
-    threadId && hostClient && typeof hostClient.getSnapshot === "function"
+  // The thread's machine comes from the host snapshot: subscribe to it.
+  const snapshotMachine = useSyncExternalStore(
+    hostClient && typeof hostClient.subscribe === "function" ? hostClient.subscribe : NO_HOST_SUBSCRIBE,
+    () => threadId && hostClient && typeof hostClient.getSnapshot === "function"
       ? hostClient.getSnapshot().state.cards[threadId]?.machine
-      : undefined);
+      : undefined,
+    () => undefined,
+  );
   const resolvedMachine = input.machine ?? snapshotMachine;
   const machinePatch = resolvedMachine ? { machine: resolvedMachine } : {};
 

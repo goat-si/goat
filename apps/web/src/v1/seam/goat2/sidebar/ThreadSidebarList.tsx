@@ -9,6 +9,7 @@ import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
 import { DndContext, closestCenter, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -406,8 +407,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   }, []);
   // One options object (finishPinDrag never changes): useSensor memoizes on it, and new sensors give DndContext new
   // activators, which re-rendered every row.
-  const pointerSensorOptionsRef = useRef({ distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag });
-  const pointerSensorOptions = useRenderPhase(() => pointerSensorOptionsRef.current);
+  const [pointerSensorOptions] = useState(() => ({ distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }));
   const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
   // The same keys keep the same array and collision function (PERF-P0-05): dnd-kit's SortableContext and DndContext
   // hand every row a new context value when either changes, which re-rendered every row on each card frame.
@@ -493,10 +493,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       else if (picked === "archive") props.onArchive(childOpenKey);
     });
   };
-  const delegatedHandlersRef = useRef({ stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu });
-  useRenderPhase(() => {
-    delegatedHandlersRef.current = { stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu };
-  });
+  const delegatedHandlersRef = useLatestRef({ stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu });
   const [delegatedHandlers] = useState(() => ({
     stop: (ref: ScopedThreadRef) => delegatedHandlersRef.current.stop(ref),
     contextMenu: (ref: ScopedThreadRef, position: { x: number; y: number }) =>
@@ -525,16 +522,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     });
   };
 
-  const cardByKeyRef = useRef(cardByKey);
-  const remoteCommandsRef = useRef<boolean | null>(null);
-  const remoteCommands = useRemoteThreadCommandsFlag();
-  const openMenuRef = useRef(openMenu);
-  // Latest values for the stable row callbacks, written during render as before this component compiled.
-  useRenderPhase(() => {
-    cardByKeyRef.current = cardByKey;
-    remoteCommandsRef.current = remoteCommands;
-    openMenuRef.current = openMenu;
-  });
+  // Committed values for the stable row callbacks (handlers read them, never render).
+  const cardByKeyRef = useLatestRef(cardByKey);
+  const remoteCommandsRef = useLatestRef<boolean | null>(useRemoteThreadCommandsFlag());
+  const openMenuRef = useLatestRef(openMenu);
   const { onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin } = props;
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
   // instances keep referential equality across unrelated row updates instead of re-rendering every row per card frame.

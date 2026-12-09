@@ -24,6 +24,7 @@ const SEARCH_TERMS = ["fork", "copy", "duplicate", "branch off", "thread"];
 const NO_SUBSCRIBE = () => () => {};
 const READ_NULL = (): ThreadCard | null => null;
 const READ_FALSE = (): boolean => false;
+const READ_NULL_FLAG = (): boolean | null => null;
 
 // React Compiler cannot compile a hook holding try/finally, so the fork runs in this module function. It is the
 // handler's body moved as is: inFlightRef clears in the same microtask as before.
@@ -87,10 +88,13 @@ export function useForkPaletteItems(
   const checkpointsCache = useCheckpointRollbackStore((state) =>
     activeThread ? state.checkpointsByThread[activeThread.id] : undefined,
   );
-  // The palette port's cards and the host flag change outside React: read them on every render, as before this hook
-  // compiled.
+  // The palette port's cards change outside React: read them on every render. The host flag is subscribed to.
   const portCard = useRenderPhase(() => activeThread === null || hostCard != null ? undefined : port?.cards()[activeThread.id]);
-  const remoteSideChatFork = useRenderPhase(() => client?.remoteSideChatFork());
+  const remoteSideChatFork = useSyncExternalStore(
+    client ? (onChange) => client.watchHostStatus(() => onChange()) : NO_SUBSCRIBE,
+    client ? () => client.remoteSideChatFork() : READ_NULL_FLAG,
+    READ_NULL_FLAG,
+  );
 
   if (activeThread === null) return EMPTY;
   const card = hostCard ?? portCard ?? null;

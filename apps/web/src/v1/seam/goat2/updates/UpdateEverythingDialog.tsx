@@ -1,7 +1,7 @@
 import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 1 parity Fleet Update modal (`App & servers` | `Runtimes` + `Sync OpenCodex` + `Update N` + SSH prepare).
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { useDesktopUpdates } from "../../../../desktop/desktopUpdates.ts";
 import type {
   FleetAppOrServerUpdateItem,
@@ -131,17 +131,11 @@ export function UpdateEverythingDialog({
   const checkSeqRef = useRef<number>(0);
   const applyingRef = useRef<boolean>(false);
   const forcedCheckRef = useRef(false);
-  const checkRef = useRef<FleetUpdateCheckResult | null>(check);
-  const rowProgressRef = useRef<RowProgressMap>(rowProgress);
-  const userPickedTabRef = useRef<boolean>(userPickedTab);
-  const onSnapshotChangeRef = useRef(onSnapshotChange);
-
-  useRenderPhase(() => {
-    checkRef.current = check;
-    rowProgressRef.current = rowProgress;
-    userPickedTabRef.current = userPickedTab;
-    onSnapshotChangeRef.current = onSnapshotChange;
-  });
+  // Committed values for the handlers and probe listeners (handlers also write checkRef and rowProgressRef ahead).
+  const checkRef = useLatestRef<FleetUpdateCheckResult | null>(check);
+  const rowProgressRef = useLatestRef<RowProgressMap>(rowProgress);
+  const userPickedTabRef = useLatestRef<boolean>(userPickedTab);
+  const onSnapshotChangeRef = useLatestRef(onSnapshotChange);
 
   const publishSnapshot = (nextCheck: FleetUpdateCheckResult, nextProgress: RowProgressMap) => {
     const total = countFleetUpdateMachines(nextCheck, nextProgress);

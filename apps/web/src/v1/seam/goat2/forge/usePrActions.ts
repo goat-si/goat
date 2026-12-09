@@ -8,6 +8,11 @@ import { raise } from "../../../../lib/raise.ts";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { runThenCleanup } from "../../../../lib/runThenCleanup.ts";
 
+/** Keyed on useForgePort's version, which moves on every capability change of the port (one identity throughout). */
+function supportsPrCapabilities(port: ForgePort, _version: number): boolean {
+  return port.supportsPrMethod?.("pull_request_capabilities") === true && !!port.getPrCapabilities;
+}
+
 export function usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId, machine, externalPending }: { port: ForgePort; enabled: boolean; visible: boolean; version: number; refreshTick: number; cwd: string | null; threadId: string | null; reference: PullRequestRef; machineNodeId: string | null; machine?: MachineRef | undefined; externalPending: boolean }) {
   const t = useWebT();
   const [permissionSnapshot, setPermissionSnapshot] = useState<{ scope: string; version: number; value: PullRequestPermissionsResult } | null>(null);
@@ -29,8 +34,7 @@ export function usePrActions({ port, enabled, visible, version, refreshTick, cwd
   if (scopeSwitched) { setSeenScope(scopeKey); setPending(false); setMessage(null); setUncertain(null); setOwnerUnavailable(null); }
   const permissions = permissionSnapshot?.scope === scopeKey && permissionSnapshot.version === version ? permissionSnapshot.value : null;
   const scope: PrActionScope | null = cwd ? { cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) } : null;
-  // The port keeps one identity while its supported methods change: read them on every render.
-  const supportsCapabilities = useRenderPhase(() => port.supportsPrMethod?.("pull_request_capabilities") === true && !!port.getPrCapabilities);
+  const supportsCapabilities = supportsPrCapabilities(port, version);
   const canLoad = enabled && visible && !!cwd && supportsCapabilities;
   const permissionsUnavailable = ownerUnavailable === "permissions";
   // ratchet-allow react-effect-hooks -- v1 fetches permissions for the active PR and ignores old scope results.

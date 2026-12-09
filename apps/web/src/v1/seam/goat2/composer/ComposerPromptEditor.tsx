@@ -5,6 +5,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // Replaces the plain <textarea> in ThreadMode while staying cleanly extensible for W5-S2 inline mention/skill/slash chips.
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { AnyExtension } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
@@ -250,7 +251,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       [extensions],
     );
 
-    const callbacksRef = useRef({
+    // Latest props for the editor's handlers, written at commit (useLatestRef) before any handler or effect reads them.
+    const callbacksRef = useLatestRef({
       value,
       disabled,
       isRunning,
@@ -271,31 +273,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onPasteFolders,
       onTriggerEvent,
       onEditorKeyDown,
-    });
-    // Latest props for the editor's handlers, written during render as before this component compiled.
-    useRenderPhase(() => {
-      callbacksRef.current = {
-        value,
-        disabled,
-        isRunning,
-        richText,
-        hasChipExtensions,
-        sendShortcut,
-        macPlatform,
-        contextRecords,
-        draftChips,
-        onDraftChipsChange,
-        onChange,
-        onContextRecordsChange,
-        onSubmit,
-        onHistoryNavigate,
-        onStash,
-        onLargePaste,
-        onPasteFiles,
-        onPasteFolders,
-        onTriggerEvent,
-        onEditorKeyDown,
-      };
     });
 
     // Only evaluated when the editor instance mounts or recreates on a richText/extensions toggle: later value, chip

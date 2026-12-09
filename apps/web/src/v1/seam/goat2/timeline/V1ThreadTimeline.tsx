@@ -380,9 +380,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
   const [decodeCache] = useState(createDecodeCache);
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed), [threadId, lines, childCards, decodeCache, variant, card?.kind, botResultSeed, webLocale]);
-  // Module caches and the fork history projector below are stateful: useRenderPhase keeps each call per render.
-  const screenCellImages = useRenderPhase(() => cachedScreenCellImagesByToolItem(lines));
-  const toolRowDecorations = useRenderPhase(() => cachedToolRowDecorations(lines, running));
+  // Caches keyed on their arguments: React Compiler may cache these calls on the same arguments.
+  const screenCellImages = cachedScreenCellImagesByToolItem(lines);
+  const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
   for (const [attachmentId, entry] of projectedLines.computerUseHistoryByAttachmentId) {
     if (entry.kind === "esc_stop") {
@@ -457,7 +457,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   })();
   const historyScreenCellImages = useRenderPhase(() => historyProjection.images(composed, inherited, screenCellImages, threadId, lines));
   const historyToolDecorations = useRenderPhase(() => historyProjection.decorations(composed, inherited, toolRowDecorations, threadId));
-  useRenderPhase(() => reportUndecodableItems(threadId, projected.undecodable));
+  // Logs each undecodable item once; new items only arrive with a new projection.
+  reportUndecodableItems(threadId, projected.undecodable);
   const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
   const threadKey = scopedThreadKey(threadRef);
 
