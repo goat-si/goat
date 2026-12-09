@@ -86,6 +86,17 @@ their test files. Parts of #4770 that live elsewhere stay with their lanes and a
   asked; mixed PATH (Volta shim, then a regular Node) test added.
 - Gates after: lib 554 passed / 1 ignored, fleet_updater_parsers 1 passed, clippy -D warnings 0, rustfmt 0.
 
+## C-Gate (Terra xhigh) round 2 on 235ea445cd: CHANGES (one P1), fixed; no third round
+- P1 an `exec` inside an inline conditional (`if ..; then exec /other "$@"; fi`) was not examined: the
+  parser now skips comments and rejects any mid-line `exec`, any `basedir=` cmd-shim does not write,
+  and `eval`/`source`/`.`. Red: with the round-2 awk the new inline `omo` fixture was followed (test
+  FAILED); passes now. mawk and nawk: the pnpm 9 wrapper is followed, the inline one rejected.
+- Round 2 confirmed the `.ps1` refusal and the per-hit `process.execPath` fixes.
+- Gates after: lib 554 passed / 1 ignored, fleet_updater_parsers 1 passed, clippy -D warnings 0,
+  rustfmt 0, ratchets pass, v1-lift 0 problems, discipline 0.
+- NOT RUN: gawk/BSD awk/busybox runs of CMD_SHIM_AWK (POSIX constructs only); the Windows probe on a
+  Windows host.
+
 ## Verification floor (C3)
 Red-first unit/fixture tests per item; `cargo test -p goat2-host-service runtime_install`,
 `cargo test -p goat2-host --test fleet_updater_parsers`, clippy `-D warnings`, fmt,

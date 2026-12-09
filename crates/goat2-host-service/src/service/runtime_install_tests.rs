@@ -1403,6 +1403,16 @@ fn pnpm_global_wrapper_scripts_are_classified_by_the_package_they_start() {
         &pnpm9_wrapper(opencode_target, opencode_target)
             .replace("\ncase ", "\nbasedir=/srv/elsewhere\ncase "),
     );
+    // An exec inside an inline conditional may start another program.
+    let omo_target = "global/5/node_modules/omo-ai/bin/omo.js";
+    exe(&linux.join(omo_target), "#!/usr/bin/env node\n");
+    exe(
+        &linux.join("omo"),
+        &pnpm9_wrapper(omo_target, omo_target).replace(
+            "\nif [ -x",
+            "\nif [ -x /opt/omo/bin/omo ]; then exec /opt/omo/bin/omo \"$@\"; fi\nif [ -x",
+        ),
+    );
     m.record(&[&mac, &linux], &[]);
     let rows = installs(&m.probe());
     let ocx = row(&rows, OPENCODEX);
@@ -1421,7 +1431,7 @@ fn pnpm_global_wrapper_scripts_are_classified_by_the_package_they_start() {
     let claude = row(&rows, "claude");
     assert_eq!(claude.real, linux.join("claude").display().to_string());
     refused_by(claude.kind.clone(), "installed with pnpm");
-    for name in ["pi", "opencode"] {
+    for name in ["pi", "opencode", "omo"] {
         let install = row(&rows, name);
         assert_eq!(
             install.real,

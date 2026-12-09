@@ -204,8 +204,13 @@ pub fn sh_quote(value: &str) -> String {
 /// `basedir` set only by cmd-shim's lines (`dirname "$0"`, or `$link` then `${basedir%/*}`), and
 /// every `exec <prog> [args] "<target>" [progArgs] "$@"` naming the same `"$basedir/<rel>"`,
 /// `"$basedir_win/<rel>"` or absolute target. Prints that target; nothing for any other script, an
-/// `exec` without such a target, or branches that disagree. (`\047` is a single quote.)
+/// `exec` without such a target or anywhere but at the start of a line, another `basedir=`,
+/// `eval`/`source`/`.`, or branches that disagree. Comments are skipped. (`\047` is a single quote.)
 const CMD_SHIM_AWK: &str = r#"'NR==1 && $0 !~ /^#!\/bin\/sh/ {exit}
+/^[ \t]*#/ {next}
+/basedir=/ && $0 !~ /^[ \t]*basedir=/ && index($0, "basedir=`cygpath -w \"$basedir\"`;;") == 0 {bad=1}
+/(^|[^A-Za-z0-9_.\/-])exec([ \t;]|$)/ && $0 !~ /^[ \t]*exec[ \t]/ {bad=1}
+/(^|[ \t;&|(])(eval|source|\.)([ \t]|$)/ {bad=1}
 /^[ \t]*basedir=/ {if ($0 == "basedir=$(dirname \"$(echo \"$0\" | sed -e \047s,\\\\,/,g\047)\")" || $0 == "basedir=$(echo \"$link\" | command -p sed -e \047s,\\\\,/,g\047)") b=1; else if ($0 != "basedir=\"${basedir%/*}\"") bad=1}
 /^[ \t]*exec[ \t]/ {l=$0; sub(/^[ \t]*exec[ \t]+/, "", l); n=split(l, q, "\""); s=2; if (substr(l, 1, 1) == "\"") s=4; t=""; for (i=s; i<=n; i+=2) if (q[i] != "$@") {t=q[i]; break}; if (t !~ /^(\$basedir\/|\$basedir_win\/|\/)/ || q[n-1] != "$@") {bad=1; next}; sub(/^\$basedir_win\//, "$basedir/", t); if (seen == "") seen=t; else if (seen != t) bad=1}
 END {if (b && seen != "" && !bad) print seen}'"#;
