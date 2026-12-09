@@ -338,12 +338,15 @@ impl ServerHandler for CircuitGuardedService {
                                         self.inner.host.resolve_code_mode_exposed(&grant).await;
                                     describe::refuse_screen_topic_over_cap(
                                         &args,
-                                        describe_with_proposals(
-                                            &args,
-                                            &caller,
-                                            grant.screen_capable,
-                                            code_mode_exposed,
-                                            describe::Switches::of(self.inner.host.as_ref()),
+                                        describe::fit_described_paths_to_cap(
+                                            describe_with_proposals(
+                                                &args,
+                                                &caller,
+                                                grant.screen_capable,
+                                                code_mode_exposed,
+                                                describe::Switches::of(self.inner.host.as_ref()),
+                                            ),
+                                            max_bytes,
                                         ),
                                         max_bytes,
                                     )
