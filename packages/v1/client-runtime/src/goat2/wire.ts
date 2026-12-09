@@ -273,8 +273,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
               return;
             }
             if (frame.ok) {
-              // No ledger reads as a host without query_usage (the caller falls back); a ledger the Usage page could
-              // not read is an error, like the web client's "could not report usage" (@goat2/client usageLedger.ts).
+              // No ledger reads as a host without query_usage (the caller falls back to cards); a ledger the Usage
+              // page could not read fails the read (@goat2/client usageLedger.ts), so its rows are never summed.
               const raw: unknown = frame.value?.usageLedger;
               const ledger = raw == null ? null : parseUsageLedgerSnapshot(raw);
               if (raw != null && ledger === null) {
