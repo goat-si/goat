@@ -417,8 +417,7 @@ impl ProcessSpawner for RealProcessSpawner {
         cmd.no_console_window();
         if self.pen_subcommand {
             cmd.args(["up", "--foreground", "--service", "--zero-relay-anonymous"]);
-            // A node with no relay gets the channel's relays unless removed on purpose (P0 2026-12-09); a variable,
-            // so an older goat2-pen found on PATH still starts.
+            // Seeds a relay-less node with the channel's relays (P0 2026-12-09); an env var so older binaries start.
             cmd.env(config.channel.default_relays_env(), "1");
         }
         cmd.args(&config.extra_args)

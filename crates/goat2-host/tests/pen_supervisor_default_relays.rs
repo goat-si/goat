@@ -45,6 +45,7 @@ async fn the_pen_node_starts_with_the_channels_default_relays() {
             tokio::time::Instant::now() < deadline,
             "the fake goat2-pen never started as up"
         );
+        // discipline-allow: test-fixed-sleep bounded poll for the fake child's proof (its call file), never a fixed wait
         tokio::time::sleep(Duration::from_millis(15)).await;
     };
     tokio::time::timeout(Duration::from_secs(5), sup.stop())
