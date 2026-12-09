@@ -169,8 +169,7 @@ export interface V1ThreadRightPanelProps {
   readonly cwd: string | null;
   /** The row the panel shares with the chat column (v1 workspaceLayoutElement): caps the panel's width. */
   readonly container: HTMLElement | null;
-  /** The panel is the whole page (the Artifacts page, which has no chat column): it always fills the row (no width cap,
-   * resize handle or Maximize control) and stays inline on a narrow window instead of becoming a sheet. */
+  /** The whole page (Artifacts, no chat): maximized frame while open, never a sheet, no Maximize (surfaces.types.ts). */
   readonly fullPane?: boolean | undefined;
   /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
   readonly sideChat?: ((threadId: string) => ReactNode) | null;
@@ -251,13 +250,13 @@ function useOptionalSideChatSummaries(
   return useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, read);
 }
 
-export function useThreadRightPanel(threadId: string | null) {
+export function useThreadRightPanel(threadId: string | null, fullPane = false) {
   const ref = useMemo(() => rightPanelThreadRef(threadId), [threadId]);
   // Booleans only: the thread view (ThreadMode) uses this hook, and a tab opening or closing must not re-render it.
   const open = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).isOpen);
   const savedMaximized = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).maximized === true);
-  const sheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY) && !savedMaximized;
-  const maximized = open && savedMaximized;
+  const sheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY) && !savedMaximized && !fullPane;
+  const maximized = open && (fullPane || savedMaximized);
   // v1 useRightPanelActions.ts:170-184, 222-231, 248-252.
   const close = useStableCallback(() => {
     const store = useRightPanelStore.getState();
@@ -377,7 +376,7 @@ export function closeThreadRightPanelTab(threadId: string | null): boolean {
 }
 
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
-  const panel = useThreadRightPanel(props.threadId);
+  const panel = useThreadRightPanel(props.threadId, props.fullPane === true);
   const panelKey = scopedThreadKey(panel.ref);
   // ratchet-allow react-effect-hooks -- tracks the currently viewed thread so Goat2BrowserHost auto-reveals agent tabs only for the active thread
   useEffect(() => retainViewedRightPanelThread(panelKey), [panelKey]);
@@ -398,11 +397,7 @@ function PresentRightPanel(
 ) {
   const { panel, animationsActive, durationMs } = props;
   const webT = useWebT();
-  const { ref, open } = panel;
-  const fullPane = props.fullPane === true;
-  // A full-pane panel uses the maximized frame (flex-1, width 100%, no resize handle) whenever it is open.
-  const maximized = fullPane ? open : panel.maximized;
-  const sheet = fullPane ? false : panel.sheet;
+  const { ref, open, maximized, sheet } = panel;
   const state = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
   const inlineSize = usePreviewPanelInlineSize({
     container: props.container,
@@ -448,9 +443,7 @@ function PresentRightPanel(
       .catch(() => {
         if (!cancelled) setLinkedPrEntry({ scope: linkedPrScope, prs: [] });
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [forgeEnabled, open, props.threadId, props.cwd, linkedPrScope, currentBranch, forgeVersion, forgePort]);
   // The thread's terminal registry, for "+" -> Terminal: a new tab gets a host terminal, never a made-up id.
   // Its summaries also name the terminal tabs, as the drawer names its rows (v1 ChatView.tsx:902-910, 4138).
@@ -524,7 +517,7 @@ function PresentRightPanel(
   };
   const layoutControls = open ? (
     <div className="mr-px flex items-center gap-0.5">
-      {fullPane ? null : <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />}
+      {props.fullPane ? null : <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />}
       <PanelLayoutControls
         showThreadPanelControl={false}
         showTerminalControl={false}
