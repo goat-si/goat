@@ -1,7 +1,7 @@
 //! SHA-256 release pin for the standalone `agent-iphone` sidecar binary published to
 //! `https://github.com/goat-si/agent-iphone-releases`.
 //!
-//! Pinned to release tag `v0.1.0-alpha.11`; the binary reports `agent-iphone 0.1.0` from `--version`.
+//! Pinned to release tag `v0.1.0-alpha.12`; the binary reports `agent-iphone 0.1.0` from `--version`.
 //! [`crate::provision`] still fails closed whenever any archive descriptor carries `sha256: None`
 //! and never downloads or executes unverified bytes.
 
@@ -18,7 +18,7 @@ pub const RELEASE_DOWNLOAD_BASE_URL: &str =
 pub const SIDECAR_VERSION: &str = "0.1.0";
 
 /// Release tag corresponding to [`SIDECAR_VERSION`].
-pub const RELEASE_TAG: &str = "v0.1.0-alpha.11";
+pub const RELEASE_TAG: &str = "v0.1.0-alpha.12";
 
 /// One release asset descriptor and its optional pinned lowercase SHA-256 hex digest.
 ///
@@ -31,28 +31,28 @@ pub struct ArchiveDescriptor {
 }
 
 pub const DARWIN_ARM64: ArchiveDescriptor = ArchiveDescriptor {
-    name: "agent-iphone-v0.1.0-alpha.11-darwin-arm64.tar.gz",
-    sha256: Some("6e3a3be9df45ac64dcba7c117645aff63e17eb02d2eb81d005f05b7d679ed21f"),
+    name: "agent-iphone-v0.1.0-alpha.12-darwin-arm64.tar.gz",
+    sha256: Some("f61001c94599d235ac86428f4c4d8da7dd0a4fbb58ed0d9fbe811cefb95ca170"),
 };
 
 pub const LINUX_X86_64: ArchiveDescriptor = ArchiveDescriptor {
-    name: "agent-iphone-v0.1.0-alpha.11-linux-x86_64.tar.gz",
-    sha256: Some("f2adaf1056c76fac474491e44723f7aa8e17bb6a32c3b7e60bf9b65b695b9d7e"),
+    name: "agent-iphone-v0.1.0-alpha.12-linux-x86_64.tar.gz",
+    sha256: Some("6fc091cefdb62528776b8ab8bf02d02cba298d7c378e54d740756b3797f2c6b2"),
 };
 
 pub const LINUX_ARM64: ArchiveDescriptor = ArchiveDescriptor {
-    name: "agent-iphone-v0.1.0-alpha.11-linux-arm64.tar.gz",
-    sha256: Some("8232799be7e954a42bb8e4fb8989c62051fb568ff92245c99918bdfcc433a8a7"),
+    name: "agent-iphone-v0.1.0-alpha.12-linux-arm64.tar.gz",
+    sha256: Some("ff7cf7baa74e7541052a93ba97bf647da3e19739495bda7825972f49cff238b2"),
 };
 
 pub const WINDOWS_X86_64: ArchiveDescriptor = ArchiveDescriptor {
-    name: "agent-iphone-v0.1.0-alpha.11-windows-x86_64.zip",
-    sha256: Some("42369bf54a7d8e577c9a72cf6594a4e71299566dbc55bce3308aa5a108ccbf2c"),
+    name: "agent-iphone-v0.1.0-alpha.12-windows-x86_64.zip",
+    sha256: Some("9d6645abb55a02b4b9b6d3ff27a353c37611457383a8bec6a64db69d114f4c54"),
 };
 
 pub const WINDOWS_ARM64: ArchiveDescriptor = ArchiveDescriptor {
-    name: "agent-iphone-v0.1.0-alpha.11-windows-arm64.zip",
-    sha256: Some("65568c435610eb94c82b09b8346eb1ceba73cc89a3bb84bc784173756549c30d"),
+    name: "agent-iphone-v0.1.0-alpha.12-windows-arm64.zip",
+    sha256: Some("7fa7102ae234bf872c1628ea299fd59a3efb683b7b648e97881808d822c4f3af"),
 };
 
 /// Companion Android accessibility DEX asset distributed alongside `agent-iphone`.
