@@ -678,6 +678,16 @@ it("lets a popover or dialog above an expanded card answer Escape first, and col
     expect(popover()).toBeNull();
     expect(article().getAttribute("data-expanded")).toBe("true");
 
+    // Open again with focus left on its trigger: still the popover's Escape, never the card's.
+    const trigger = container.querySelector<HTMLButtonElement>('[data-card-session-info="desktop"]')!;
+    await act(async () => trigger.click());
+    expect(popover()).not.toBeNull();
+    trigger.focus();
+    await escapeOn(trigger);
+    expect(article().getAttribute("data-expanded")).toBe("true");
+    if (popover()) await escapeOn(popover()!);
+    expect(popover()).toBeNull();
+
     // An app dialog opened over the card (focus inside it) owns Escape too.
     const dialog = document.createElement("div");
     dialog.setAttribute("role", "dialog");
@@ -691,6 +701,16 @@ it("lets a popover or dialog above an expanded card answer Escape first, and col
     expect(dialogEscapes).toBe(1);
     expect(article().getAttribute("data-expanded")).toBe("true");
     dialog.remove();
+
+    // A menu open elsewhere in the app (focus left outside it) closes on its own Escape first.
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("data-open", "");
+    document.body.appendChild(menu);
+    (document.activeElement as HTMLElement | null)?.blur();
+    await escapeOn(document.body);
+    expect(article().getAttribute("data-expanded")).toBe("true");
+    menu.remove();
 
     // With nothing above it, the next Escape collapses the card.
     await escapeOn(document.body);
