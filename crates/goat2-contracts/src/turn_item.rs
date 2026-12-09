@@ -632,13 +632,8 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         "tab_fill_secret" | "tab_fill_login" | "tab_fill_card" | "tab_fill_one_time_code" => {
             "fill secret"
         }
-        "phone_bind"
-        | "phone_describe"
-        | "phone_observe"
-        | "phone_wait_for"
-        | "phone_wait_gone"
-        | "phone_wait_stable"
-        | "phone_wait_auth" => "observe",
+        "phone_bind" | "phone_describe" | "phone_observe" | "phone_wait_for"
+        | "phone_wait_gone" | "phone_wait_stable" | "phone_wait_auth" => "observe",
         "phone_tap" => "tap",
         "phone_type" => "type",
         "phone_swipe" => "swipe",
@@ -2727,13 +2722,19 @@ mod screen_call_privacy_tests {
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].kind, "phone");
         assert_eq!(targets[0].label, "GOAT Dev iPhone · Settings");
-        assert_eq!(targets[0].bundle_id.as_deref(), Some("com.apple.Preferences"));
+        assert_eq!(
+            targets[0].bundle_id.as_deref(),
+            Some("com.apple.Preferences")
+        );
         assert_eq!(targets[0].tab_id, None);
 
         let calls = sanitized.calls.unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].verb, "tap");
-        assert_eq!(calls[0].subject.as_ref().map(|s| s.label.as_str()), Some("GOAT Dev iPhone"));
+        assert_eq!(
+            calls[0].subject.as_ref().map(|s| s.label.as_str()),
+            Some("GOAT Dev iPhone")
+        );
         assert_eq!(calls[1].verb, "open app");
     }
 }

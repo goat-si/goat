@@ -339,10 +339,10 @@ impl CellState<'_> {
                             } else {
                                 held.push(image);
                                 if let Some((ref dev_label, ref bundle_id)) = noted_phone_target {
-                                    actions
-                                        .lock()
-                                        .unwrap()
-                                        .note_phone_target(dev_label.as_deref(), bundle_id.as_deref());
+                                    actions.lock().unwrap().note_phone_target(
+                                        dev_label.as_deref(),
+                                        bundle_id.as_deref(),
+                                    );
                                 }
                                 wire_resp
                             }
