@@ -91,6 +91,7 @@ type pqAcceptLine struct {
 }
 
 // kemSource makes the ML-KEM-768 key pair (responder) and encapsulates (initiator); tests and vectors fix both.
+// encapsulate hands its shared key to the handshake, which zeroes it: return a slice nobody else holds.
 type kemSource struct {
 	generate    func() (*mlkem.DecapsulationKey768, error)
 	encapsulate func(*mlkem.EncapsulationKey768) (sharedKey, ciphertext []byte, err error)
@@ -134,25 +135,37 @@ func pqAccept(p2 []byte) (*mlkem.EncapsulationKey768, bool) {
 }
 
 // hybridKeys derives the hybrid transport keys: HKDF-SHA256(ikm = ss || k_i2r || k_r2i, salt = h,
-// info = P + "/1 pq mlkem768" || ct, L = 64), the first 32 bytes for the initiator's direction.
+// info = P + "/1 pq mlkem768" || ct, L = 64), the first 32 bytes for the initiator's direction. It wipes its own
+// copies of the Noise keys, the HKDF input and the HKDF output before returning; ss stays the caller's.
 func hybridKeys(ss []byte, i2r, r2i *noise.CipherState, h, ct []byte) (send, recv [32]byte, err error) {
 	ki, kr := i2r.UnsafeKey(), r2i.UnsafeKey()
 	ikm := make([]byte, 0, len(ss)+64)
 	ikm = append(append(append(ikm, ss...), ki[:]...), kr[:]...)
+	clear(ki[:])
+	clear(kr[:])
 	okm, err := hkdf.Key(sha256.New, ikm, h, state.Proto()+"/1 pq "+pqKEM+string(ct), 64)
+	clear(ikm)
 	if err != nil {
 		return send, recv, err
 	}
 	copy(send[:], okm[:32])
 	copy(recv[:], okm[32:])
+	clear(okm)
 	return send, recv, nil
 }
 
-// hybridCiphers returns the initiator-to-responder and responder-to-initiator hybrid ciphers, both at nonce 0.
+// hybridCiphers returns the initiator-to-responder and responder-to-initiator hybrid ciphers, both at nonce 0. It
+// consumes the ML-KEM shared secret: the passed slice is zeroed on every return. Copies the runtime makes are out of
+// reach (Go cannot wipe them).
 func hybridCiphers(ss []byte, i2r, r2i *noise.CipherState, h, ct []byte) (*noise.CipherState, *noise.CipherState, error) {
+	defer clear(ss)
 	a, b, err := hybridKeys(ss, i2r, r2i, h, ct)
 	if err != nil {
 		return nil, nil, err
 	}
-	return noise.UnsafeNewCipherState(suite, a, 0), noise.UnsafeNewCipherState(suite, b, 0), nil
+	// UnsafeNewCipherState copies the key, so the local arrays can go.
+	send, recv := noise.UnsafeNewCipherState(suite, a, 0), noise.UnsafeNewCipherState(suite, b, 0)
+	clear(a[:])
+	clear(b[:])
+	return send, recv, nil
 }

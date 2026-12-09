@@ -235,6 +235,26 @@ func TestHybridKeyScheduleBindsEveryInput(t *testing.T) {
 	}
 }
 
+func TestHybridCiphersWipeTheSharedSecret(t *testing.T) {
+	k := func(b byte) *noise.CipherState { return noise.UnsafeNewCipherState(suite, [32]byte{b}, 0) }
+	h, ct := bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, mlkem.CiphertextSize768)
+	ss := bytes.Repeat([]byte{1}, 32)
+	want, _, err := hybridKeys(append([]byte(nil), ss...), k(4), k(5), h, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send, _, err := hybridCiphers(ss, k(4), k(5), h, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if send.UnsafeKey() != want {
+		t.Fatal("wiping changed the derived key")
+	}
+	if !bytes.Equal(ss, make([]byte, 32)) {
+		t.Fatalf("the shared secret outlived the key schedule: %x", ss)
+	}
+}
+
 func TestPreferInitiatorKeepsTheClassicalHandshakeWithAnOlderNode(t *testing.T) {
 	is, rs, ierr, rerr, seen := againstScripted(t, PQPrefer, Payload{V: 1, Stream: "tcp", Port: 22}, msg2Payload)
 	if ierr != nil || rerr != nil {

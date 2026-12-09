@@ -399,6 +399,7 @@ func initiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID s
 	}
 	ss, ct, err := o.kem.encapsulate(ek)
 	if err != nil || len(ct) != mlkem.CiphertextSize768 {
+		clear(ss)
 		return bad()
 	}
 	pending.send, pending.recv, err = hybridCiphers(ss, cs1, cs2, h, ct)

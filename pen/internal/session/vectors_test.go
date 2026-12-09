@@ -95,7 +95,8 @@ func fixedKEM(t *testing.T, seed, m []byte, ss *[]byte) kemSource {
 		generate: func() (*mlkem.DecapsulationKey768, error) { return mlkem.NewDecapsulationKey768(seed) },
 		encapsulate: func(ek *mlkem.EncapsulationKey768) ([]byte, []byte, error) {
 			k, ct, err := mlkemtest.Encapsulate768(ek, m)
-			*ss = k
+			// The handshake wipes k once the hybrid keys exist, so the vector keeps its own copy.
+			*ss = append([]byte(nil), k...)
 			return k, ct, err
 		},
 	}
