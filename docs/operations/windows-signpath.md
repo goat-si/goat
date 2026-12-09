@@ -78,9 +78,9 @@ Malformed means an organization ID that is not a GUID or a slug outside `[a-z0-9
 output and the SignPath API, so the plan refuses them instead of passing them through. Dry runs never reach the
 `publish` job, so test-signed files exist only as short-lived workflow artifacts.
 
-When signing is on, the `desktop_other` timeout grows from 120 to 165 minutes: each Windows leg sends up to three
-signing requests, and each SignPath step gives up after 15 minutes (840 s of waiting), after which the leg ships that
-part unsigned.
+When signing is on, the `desktop_other` timeout grows from 120 to 180 minutes: each Windows leg sends up to three
+signing requests, each SignPath step gives up after 15 minutes (840 s of waiting), after which the leg ships that part
+unsigned, and the second `makensis` run (about 9 minutes for Stable's solid lzma) and the uploads need room too.
 
 ## SignPath project setup
 
@@ -194,6 +194,9 @@ or from a checkout: `node scripts/release/windows-signing.ts verify --trust rele
   `!uninstfinalize` hook to submit the uninstaller during `makensis`, which a GitHub-hosted SignPath request
   cannot serve; it is a follow-up.
 - Releases published before signing is switched on stay unsigned; the workflow never rewrites a published release.
+- A double fault is not covered: if a swap or an installer rebuild fails and restoring the original copy then fails as
+  well (a full disk, say), the leg reports the part unsigned, but the file in place may be damaged, and the verify step
+  then fails the leg.
 - The release page does not state yet whether a release's Windows files were signed. opencodex records a per-file
   outcome bound to the file's SHA-256 and prints it in the release notes (`scripts/ci/windows-signing-outcome.sh`);
   lifting that is a follow-up once signing is live.
@@ -203,7 +206,7 @@ or from a checkout: `node scripts/release/windows-signing.ts verify --trust rele
 
 - `scripts/release/windows-signing.ts`: `plan`, `stage`, `apply`, `rebuild-installer`, `verify`; tests in
   `scripts/release/windows-signing.test.ts`.
-- `scripts/release/package-platform-release.ts`: `--windows-stage-dir` (test in `package-mac-release.test.ts`).
+- `scripts/release/package-platform-release.ts`: `--windows-stage-dir` (test in `package-windows-stage.test.ts`).
 - `scripts/release/verify-release-artifacts.ts`: `--expect-authenticode`, `--authenticode-scopes` (test in
   `verify-release-artifacts.test.ts`).
 - `.github/workflows/goat2-release.yml`: the signing steps of `desktop_other`, pinned to

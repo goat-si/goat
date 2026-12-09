@@ -26,12 +26,21 @@ off, or while signing fails, every Nightly, Stable and dry-run build passes and 
   signs dry runs only. All SignPath steps `continue-on-error`; swaps are all-or-nothing with rollback.
 - `verify-release-artifacts.ts platform` checks Authenticode only for scopes the steps reported signed
   (`--expect-authenticode`, `--authenticode-scopes`); a claimed signature that fails verification fails the step.
-- Job timeout grows 120 -> 165 min only when the switch is on (3 requests x 15 min).
+- Job timeout grows 120 -> 180 min only when the switch is on (3 requests x 15 min, the second makensis, uploads).
 - To stay within the 1000-line ratchet, the Windows platform fixtures moved from `verify-release-artifacts.test.ts` to
   `verify-platform-test-fixtures.ts`, and the stage-dir test lives in `package-windows-stage.test.ts`.
 
 ## Branches & Commits
 - Branch `goat2-windows-signpath` from `3676f7f336`.
+- `7fe4672c74`: implementation. Review fix-forward commit follows it on the same branch.
+
+## Review (2026-12-09)
+- Combined plan audit and code review, Codex `xai/grok-4.7` at xhigh, round 1 on `7fe4672c74` (run after the build,
+  not before it): no P0/P1. Confirmed signing-off and SignPath failures leave the release unchanged, the byte order,
+  the verify scopes, plan output safety, action pins and inputs, and that GOAT 1 has no Windows signing to lift.
+- Fixed forward: P2 timeout 165 -> 180; P3 `success() &&` on every signing step condition, the module header on
+  `stage`'s exit code, the runbook's test path. P3 double fault (a failed restore after a failed swap or rebuild)
+  documented under Limits, not changed.
 
 ## Proofs
 - Red first (observed): with the three implementation files set aside, `windows-signing.test.ts` failed to load,

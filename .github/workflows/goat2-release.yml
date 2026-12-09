@@ -861,8 +861,9 @@ jobs:
     if: needs.prepare.result == 'success'
     # Exact v1 goat-ci.yml:117 lidge fallback rule (linux/x64 opts into lidge only when LIDGE_RUNNERS == 'on').
     runs-on: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
-    # 45 more minutes when Windows signing is on: three SignPath requests per Windows leg, each step capped at 15.
-    timeout-minutes: ${{ vars.GOAT2_SIGNPATH_ENABLED == 'on' && 165 || 120 }}
+    # 60 more minutes when Windows signing is on: three SignPath requests per Windows leg (each step capped at 15), the
+    # second makensis (stable's solid lzma takes about 9 minutes) and the three uploads.
+    timeout-minutes: ${{ vars.GOAT2_SIGNPATH_ENABLED == 'on' && 180 || 120 }}
     permissions:
       contents: read
       # Reads this run's job list while waiting for host_xbuild (step "Wait for the lidge host binaries").
@@ -1165,7 +1166,7 @@ jobs:
       # file in only after it verified, keeping the unsigned original otherwise: signing never fails a release.
       - name: Plan Windows signing
         id: signpath_plan
-        if: matrix.platform == 'windows'
+        if: success() && matrix.platform == 'windows'
         continue-on-error: true
         env:
           GOAT2_SIGNPATH_ENABLED: ${{ vars.GOAT2_SIGNPATH_ENABLED }}
@@ -1178,13 +1179,13 @@ jobs:
       # 1 of 3: the first-party binaries, before packaging, so the server zip and the desktop bundle both carry them.
       - name: Stage first-party Windows binaries for signing
         id: signpath_bin_stage
-        if: steps.signpath_plan.outputs.mode == 'sign'
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
         run: node scripts/release/windows-signing.ts stage --bin-dir "target/${RUST_TARGET}/release" --out "$RUNNER_TEMP/signpath-unsigned-bin"
 
       - name: Upload first-party Windows binaries for signing
         id: signpath_bin_upload
-        if: steps.signpath_bin_stage.outcome == 'success'
+        if: success() && steps.signpath_bin_stage.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1195,7 +1196,7 @@ jobs:
 
       - name: Sign first-party Windows binaries through SignPath
         id: signpath_bin_sign
-        if: steps.signpath_bin_upload.outcome == 'success'
+        if: success() && steps.signpath_bin_upload.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 15
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
@@ -1212,7 +1213,7 @@ jobs:
 
       - name: Swap in the signed first-party Windows binaries
         id: signpath_bin_apply
-        if: steps.signpath_plan.outputs.mode == 'sign'
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
         env:
           SIGN_OUTCOME: ${{ steps.signpath_bin_sign.outcome }}
@@ -1261,7 +1262,7 @@ jobs:
       # 2 of 3: the desktop exe the packager fused and kept in --windows-stage-dir; makensis then runs again around it.
       - name: Upload the Windows desktop exe for signing
         id: signpath_exe_upload
-        if: steps.signpath_plan.outputs.mode == 'sign'
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1272,7 +1273,7 @@ jobs:
 
       - name: Sign the Windows desktop exe through SignPath
         id: signpath_exe_sign
-        if: steps.signpath_exe_upload.outcome == 'success'
+        if: success() && steps.signpath_exe_upload.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 15
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
@@ -1289,7 +1290,7 @@ jobs:
 
       - name: Swap in the signed Windows desktop exe
         id: signpath_exe_apply
-        if: steps.signpath_plan.outputs.mode == 'sign'
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
         env:
           SIGN_OUTCOME: ${{ steps.signpath_exe_sign.outcome }}
@@ -1301,7 +1302,7 @@ jobs:
 
       - name: Rebuild the Windows installer around the signed desktop exe
         id: signpath_rebuild
-        if: steps.signpath_exe_apply.outputs.signed == 'true'
+        if: success() && steps.signpath_exe_apply.outputs.signed == 'true'
         continue-on-error: true
         run: |
           node scripts/release/windows-signing.ts rebuild-installer --nsi "$RUNNER_TEMP/ws/installer.nsi" \
@@ -1310,7 +1311,7 @@ jobs:
       # 3 of 3: the NSIS installer itself, before the verify step installs and smoke-tests it.
       - name: Upload the Windows installer for signing
         id: signpath_setup_upload
-        if: steps.signpath_plan.outputs.mode == 'sign'
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1321,7 +1322,7 @@ jobs:
 
       - name: Sign the Windows installer through SignPath
         id: signpath_setup_sign
-        if: steps.signpath_setup_upload.outcome == 'success'
+        if: success() && steps.signpath_setup_upload.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 15
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
@@ -1338,7 +1339,7 @@ jobs:
 
       - name: Swap in the signed Windows installer
         id: signpath_setup_apply
-        if: steps.signpath_plan.outputs.mode == 'sign'
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
         env:
           SIGN_OUTCOME: ${{ steps.signpath_setup_sign.outcome }}

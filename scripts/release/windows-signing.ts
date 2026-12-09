@@ -3,7 +3,8 @@
 // (.github/workflows/goat2-release.yml, Windows legs of desktop_other; runbook docs/operations/windows-signpath.md).
 // Modeled on lidge-jun/opencodex scripts/ci/windows-signing-plan.sh and apply-signed-windows-artifact.ps1.
 //
-// Signing improves a release and must never cost one. Every subcommand except "verify" exits 0:
+// Signing improves a release and must never cost one. plan, apply and rebuild-installer always exit 0; stage and
+// verify exit 1 on a problem (the workflow's stage step continues on error, and a failed stage skips that signing):
 //   plan               Decide once per leg whether to sign (mode=sign|skip, policy, trust) into GITHUB_OUTPUT.
 //   apply              Swap SignPath-signed files over the unsigned ones, all or nothing, only after each signed
 //                      file passed the Authenticode check; any failure keeps every unsigned original
