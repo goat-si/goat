@@ -819,11 +819,12 @@ pub fn harness_label(driver: &str) -> String {
 }
 
 /// Extracts a single-line reasoning effort label from `ModelSelection.options` when present,
-/// under any provider's reasoning option id (SB-10: a background model's `effort` was dropped).
+/// under any provider's reasoning option id, Pi's `thinking` included (SB-10: a background model's
+/// `effort` or `thinking` was dropped). Only text values count (a boolean toggle is not an effort).
 pub fn extract_reasoning_effort(options: Option<&[ProviderOptionSelection]>) -> Option<String> {
     let options = options?;
     for opt in options {
-        if crate::bot::models::is_reasoning_option_id(&opt.id)
+        if crate::bot::models::is_effort_option_id(&opt.id)
             && let ProviderOptionSelectionValue::Text(raw) = &opt.value
         {
             let clean = to_single_line(raw);
@@ -2603,6 +2604,31 @@ mod tests {
                 "UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback"
             ),
             "<screen_code> must route phone/simulator/emulator UI through screen.phone():\n{sc_block}"
+        );
+    }
+
+    /// SB-10: every provider's reasoning option id yields the effort; a boolean toggle never does.
+    #[test]
+    fn the_effort_is_read_under_every_provider_s_option_id() {
+        let text = |id: &str, value: &str| ProviderOptionSelection {
+            id: id.into(),
+            value: ProviderOptionSelectionValue::Text(value.into()),
+        };
+        for id in ["reasoningEffort", "effort", "thinking", "thought_level"] {
+            assert_eq!(
+                extract_reasoning_effort(Some(&[text(id, "high")])),
+                Some("high".to_owned()),
+                "{id}"
+            );
+        }
+        let toggle = ProviderOptionSelection {
+            id: "thinking".into(),
+            value: ProviderOptionSelectionValue::Flag(true),
+        };
+        assert_eq!(extract_reasoning_effort(Some(&[toggle])), None);
+        assert_eq!(
+            extract_reasoning_effort(Some(&[text("serviceTier", "fast")])),
+            None
         );
     }
 

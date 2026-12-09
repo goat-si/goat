@@ -41,3 +41,22 @@ Baseline `origin/goat2` at `7cc3109adb` (2026-12-09).
 - Codex teardown guards passed on unchanged code (verification of existing group kill).
 - After: profiles minimal 983 (-21), codex 5356 (-175), claude-code-mode 5638 (-175),
   antigravity 5570 (-175), bot 5207 (-196); prompt-budget ratchet 15562 (-111), ceiling lowered to it.
+- After: `thread_title` 21/21, `session_instructions` 8/8 (three reruns at `RUST_TEST_THREADS=4`; one
+  earlier run timed out on a titled thread whose path the title wait never enters), `artifacts_mcp`
+  10/10, `goat2-engine-codex` engine tests 143/143, `goat2-host-skills` 55/55, `goat2-host-core` lib 1468
+  passed with 1 failure that is already on the baseline
+  (`runtime_locations::tests::the_record_holds_each_runtimes_default_instance_binary` expects no `grok`
+  binary; the file is not touched here).
+- `cargo fmt --check`, `cargo clippy -D warnings` (host-core, host-skills, engine-codex, host; all
+  targets), `pnpm check:ratchets`, `v1-lift --check` (0 problems), `check-discipline` (0 findings).
+
+## Review
+Grok 4.7 xhigh, one round (plan audit and code review together; the plan audit did not run before
+the build). No P0/P1. Folded: P2 Pi's effort option id is `thinking` (`is_effort_option_id`).
+Fix forward (P2): ACP text generation rewrites the effort onto option id `reasoningEffort`
+(`crates/goat2-engine-acp/src/text_generation.rs`), while fx reads `effort` and Antigravity reads
+`thought_level`, so their background effort still falls back to the agent default. P3: the
+negative window of the first-title test is a bound, so a late title task could pass it without the
+wait; `kill(pid, 0)` counts a zombie as alive on macOS.
+
+NOT RUN: 50-run CPU-load proof of the new fake-child tests; macOS run of the Codex teardown guards.
