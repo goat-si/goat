@@ -111,6 +111,7 @@ pub(crate) fn check_outside_client_policy(
             | "pull_request.link"
             | "pull_request.action"
             | "worktree.handoff"
+            | "worktree.restore"
             | "worktree.status"
             | "queue.promote_to_steer"
             | "queue.edit"

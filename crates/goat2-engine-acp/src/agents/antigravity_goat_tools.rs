@@ -403,6 +403,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_worktree_inventory",
     "goat_worktree_list",
     "goat_worktree_remove",
+    "goat_worktree_restore",
     "goat_worktree_status",
     "html_preview",
     "html_render",

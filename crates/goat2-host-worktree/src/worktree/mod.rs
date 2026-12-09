@@ -17,9 +17,11 @@
 pub mod admin;
 pub mod attach;
 pub mod carry;
+pub mod cleanup_fs;
 pub mod create;
 pub mod default_branch;
 pub mod directory;
+pub mod disk_usage;
 pub mod folder_access;
 /// Bounded folder probes; the gate lives in goat2-engine-api (layer 0) so every host crate shares
 /// one per-folder bound.
@@ -32,6 +34,7 @@ pub mod lease;
 pub mod lease_registry;
 pub mod list;
 pub mod names;
+pub mod other_homes;
 pub mod preflight;
 pub mod prep_log;
 pub mod prepare;

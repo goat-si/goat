@@ -1,5 +1,5 @@
-//! Router half of the Part 5 MCP paths (`worktree.status`, `worktree.handoff`, `project.clone`,
-//! `project.delete`, `thread.diff`, `queue.promote_to_steer`): the path list, pre-key argument
+//! Router half of the Part 5 MCP paths (`worktree.status`, `worktree.handoff`, `worktree.restore`,
+//! `project.clone`, `project.delete`, `thread.diff`, `queue.promote_to_steer`): the path list, pre-key argument
 //! validation and dispatch into `McpHost::dispatch_part5`. The host-backed handlers stay in goat2-host
 //! `mcp/part5_ops.rs` (PART_HOT Wave 2 W2-mcp), which re-exports this module.
 
@@ -15,6 +15,7 @@ pub use goat2_host_ports::mcp::part5_ops::*;
 pub const PART5_PATHS: &[&str] = &[
     "worktree.status",
     "worktree.handoff",
+    "worktree.restore",
     "project.clone",
     "project.delete",
     "thread.diff",
@@ -104,6 +105,21 @@ pub fn validate(path: &str, args: &Value) -> Result<(), String> {
                 return Err(
                     "title must be a non-empty string without control characters".to_owned(),
                 );
+            }
+            Ok(())
+        }
+        "worktree.restore" => {
+            let decoded: WorktreeRestoreArgs =
+                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            if !valid_request_key(&decoded.client_request_id) {
+                return Err("clientRequestId is required".to_owned());
+            }
+            if decoded
+                .thread_id
+                .as_ref()
+                .is_some_and(|t| !valid_nonblank_id(t.as_str()))
+            {
+                return Err("threadId must be a non-empty string".to_owned());
             }
             Ok(())
         }

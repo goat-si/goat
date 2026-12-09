@@ -247,6 +247,19 @@ async fn finish(host: &Host, thread_id: &ThreadId, changed: bool, terminal: bool
         })
     {
         crate::thread_actions::timers::settle_thread_if_due(host, thread_id).await;
+        // P5-07 worktree_on_merge: a merged pull request asks the cleanup for a pass (its rules,
+        // preview and safety checks decide; a clean, idle worktree of that branch may go).
+        let merged = host
+            .forge()
+            .linked_thread_prs(thread_id)
+            .iter()
+            .any(|l| l.summary.state == PullRequestState::Merged);
+        if merged
+            && crate::worktree::cleanup_run::rules(&host.inner.settings.get())
+                .is_some_and(|r| r.worktree_on_merge)
+        {
+            host.inner.forge.storage_cleanup().request_sweep();
+        }
     }
 }
 

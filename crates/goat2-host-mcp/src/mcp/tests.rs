@@ -1376,6 +1376,7 @@ impl McpHost for Fake {
         let leaked: &'static str = match path {
             "worktree.status" => "worktree.status",
             "worktree.handoff" => "worktree.handoff",
+            "worktree.restore" => "worktree.restore",
             "project.clone" => "project.clone",
             "project.delete" => "project.delete",
             "thread.diff" => "thread.diff",
@@ -2357,6 +2358,9 @@ fn registry_examples_decode() {
                 "worktree.handoff" => {
                     serde_json::from_value::<part5_ops::WorktreeHandoffArgs>(a).map(|_| ())
                 }
+                "worktree.restore" => {
+                    serde_json::from_value::<part5_ops::WorktreeRestoreArgs>(a).map(|_| ())
+                }
                 "project.clone" => {
                     serde_json::from_value::<part5_ops::ProjectCloneArgs>(a).map(|_| ())
                 }
@@ -3008,6 +3012,7 @@ fn registry_schema_fields_match_structs() {
             "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
             "worktree.status" => fields::<part5_ops::WorktreeStatusArgs>(e),
             "worktree.handoff" => fields::<part5_ops::WorktreeHandoffArgs>(e),
+            "worktree.restore" => fields::<part5_ops::WorktreeRestoreArgs>(e),
             "project.clone" => fields::<part5_ops::ProjectCloneArgs>(e),
             "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
             "thread.diff" => fields::<part5_ops::ThreadDiffArgs>(e),
@@ -3350,6 +3355,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "machine.color_set"
                 | "worktree.status"
                 | "worktree.handoff"
+                | "worktree.restore"
                 | "project.clone"
                 | "project.delete"
                 | "thread.diff"

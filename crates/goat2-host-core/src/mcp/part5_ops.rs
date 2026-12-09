@@ -1,5 +1,5 @@
-//! Part 5 modular MCP operations (`worktree.status`, `worktree.handoff`, `project.clone`,
-//! `project.delete`, `thread.diff`, `queue.promote_to_steer`).
+//! Part 5 modular MCP operations (`worktree.status`, `worktree.handoff`, `worktree.restore`,
+//! `project.clone`, `project.delete`, `thread.diff`, `queue.promote_to_steer`).
 //!
 //! Every handler is backed by real [`Host`] state, git/worktree machinery, project service,
 //! checkpoint diffing, and queue/steer commands — zero stubs or placeholders.
@@ -347,6 +347,20 @@ pub(crate) async fn authorize_host(
             resolve_thread_target(host, caller, decoded.thread_id.as_ref()).map_err(|e| *e)?;
             Ok(())
         }
+        "worktree.restore" => {
+            let decoded: WorktreeRestoreArgs =
+                serde_json::from_value(args.clone()).map_err(|e| {
+                    SurfaceError::new(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        e.to_string(),
+                        false,
+                    )
+                })?;
+            require_full_access(host, caller, "Worktree restore").map_err(|e| *e)?;
+            resolve_thread_target(host, caller, decoded.thread_id.as_ref()).map_err(|e| *e)?;
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -361,6 +375,7 @@ pub(crate) async fn handle_host(
     match path {
         "worktree.status" => Some(handle_worktree_status(host, caller, args).await),
         "worktree.handoff" => Some(handle_worktree_handoff(host, caller, args).await),
+        "worktree.restore" => Some(handle_worktree_restore(host, caller, args).await),
         "project.clone" => Some(handle_project_clone(host, caller, args).await),
         "project.delete" => Some(handle_project_delete(host, caller, args).await),
         "thread.diff" => Some(handle_thread_diff(host, caller, args).await),
@@ -778,6 +793,41 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         "sessionDetached": bound.session_detached,
         "sessionRestartOnNextTurn": true,
     }))
+}
+
+/// `worktree.restore` (P5-07): the person's Restore or Start fresh (`RestoreThreadWorkspace`, its
+/// lease, busy and fence checks) for this thread or one it owns; the command receipt is keyed by the
+/// caller's `clientRequestId`, so a retry replays the first outcome.
+async fn handle_worktree_restore(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    let args: WorktreeRestoreArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
+    if let Err(err) = require_full_access(host, caller, "Worktree restore") {
+        return (*err).into();
+    }
+    let card = match resolve_thread_target(host, caller, args.thread_id.as_ref()) {
+        Ok(c) => c,
+        Err(err) => return (*err).into(),
+    };
+    let mode = args
+        .mode
+        .unwrap_or(goat2_contracts::WorkspaceRestoreMode::Restore);
+    let key = mcp_command_key(caller, "worktree.restore", &args.client_request_id);
+    let command = Command::RestoreThreadWorkspace {
+        machine: None,
+        req_id: crate::util::new_id("mcp"),
+        client_request_id: key,
+        thread_id: card.id.clone(),
+        mode,
+    };
+    match WsHost::command(host, command).await {
+        Ok(value) => match value.thread_workspace_restore {
+            Some(restored) => SurfaceResult::ok(restored),
+            None => SurfaceResult::err(ErrorCode::Internal, "internal", "no restore result", false),
+        },
+        Err(err) => command_surface(Err(err)),
+    }
 }
 
 struct BoundWorktree {

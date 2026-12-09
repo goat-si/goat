@@ -1,5 +1,5 @@
 //! End-to-end HTTP MCP integration tests for Part 5 modular ops:
-//! `worktree.status`, `worktree.handoff`, `project.clone`, `project.delete`,
+//! `worktree.status`, `worktree.handoff`, `worktree.restore`, `project.clone`, `project.delete`,
 //! `thread.diff`, and `queue.promote_to_steer`.
 
 use std::path::Path;
@@ -339,7 +339,7 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
             .json,
     )
     .expect("valid part5_ops.json");
-    assert_eq!(catalog.len(), 6);
+    assert_eq!(catalog.len(), 7);
 
     let delete_entry = catalog
         .iter()
@@ -395,6 +395,7 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
     // Empty clientRequestId must be rejected as invalid_params before key reservation.
     for (path, args) in [
         ("worktree.handoff", json!({ "clientRequestId": "   " })),
+        ("worktree.restore", json!({ "clientRequestId": " " })),
         (
             "project.clone",
             json!({ "repository": "acme/widgets", "clientRequestId": "" }),
@@ -2093,6 +2094,123 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
     assert_eq!(promoted["status"], "ok", "{promoted}");
     assert_eq!(promoted["value"]["promoted"], true);
     assert_eq!(promoted["value"]["mode"], "steer");
+
+    env.shutdown().await;
+}
+
+// P5-07: worktree.restore brings back a child thread's worktree that a forced removal snapshotted,
+// through goat_call, with the same authorization and key replay as worktree.handoff.
+#[tokio::test]
+async fn worktree_restore_brings_back_a_snapshotted_child_worktree_and_replays() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let repo = base.join("repo");
+    init_repo(&repo);
+
+    let env = TestEnv::start(&data, false).await;
+    let parent = start_thread(&env.host, "rs-parent", &repo, RuntimeMode::FullAccess, None).await;
+    let token = live_token(&env.host, &env.fake, &parent).await;
+    let started = goat_call(
+        &env.mcp_url,
+        &token,
+        "thread.start",
+        json!({ "task": "child work", "clientRequestId": "rs-child" }),
+    )
+    .await;
+    assert_eq!(started["status"], "ok", "{started}");
+    let child = ThreadId::new(
+        started["value"]["started"]["childThreadId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("child threadId: {started}")),
+    );
+    let restricted = start_thread(
+        &env.host,
+        "rs-restricted",
+        &repo,
+        RuntimeMode::ApprovalRequired,
+        None,
+    )
+    .await;
+    let restricted_token = live_token(&env.host, &env.fake, &restricted).await;
+
+    // The child gets a managed worktree, finishes its turn and leaves unsaved work in it.
+    let handed = goat_call(
+        &env.mcp_url,
+        &token,
+        "worktree.handoff",
+        json!({ "threadId": child, "branch": "feat/restore-me", "startFromOrigin": false, "clientRequestId": "rs-handoff" }),
+    )
+    .await;
+    assert_eq!(handed["status"], "ok", "{handed}");
+    let wt = std::path::PathBuf::from(handed["value"]["worktreePath"].as_str().unwrap());
+    let _ = env.fake.finish_turn(&child, "done");
+    wait_until_idle(&env.host, &child).await;
+    std::fs::write(wt.join("wip.txt"), "unsaved work\n").unwrap();
+
+    let removed = goat_call(
+        &env.mcp_url,
+        &token,
+        "worktree.remove",
+        json!({ "threadId": child, "force": true, "clientRequestId": "rs-remove" }),
+    )
+    .await;
+    assert_eq!(removed["status"], "ok", "{removed}");
+    assert!(!wt.exists(), "the forced removal moved the worktree away");
+
+    // Approval-required callers and threads the caller does not own are refused before any key.
+    let denied = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "worktree.restore",
+        json!({ "threadId": restricted, "clientRequestId": "rs-denied" }),
+    )
+    .await;
+    assert_eq!(denied["error"]["reason"], "not_allowed", "{denied}");
+    let foreign = goat_call(
+        &env.mcp_url,
+        &token,
+        "worktree.restore",
+        json!({ "threadId": restricted, "clientRequestId": "rs-foreign" }),
+    )
+    .await;
+    assert_eq!(foreign["error"]["reason"], "not_your_child", "{foreign}");
+
+    let args = json!({ "threadId": child, "clientRequestId": "rs-restore-1" });
+    let restored = goat_call(&env.mcp_url, &token, "worktree.restore", args.clone()).await;
+    assert_eq!(restored["status"], "ok", "{restored}");
+    assert_eq!(restored["value"]["threadId"], child.as_str());
+    assert_eq!(restored["value"]["restoredFrom"], "snapshot", "{restored}");
+    assert_eq!(restored["value"]["branch"], "feat/restore-me");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("wip.txt")).unwrap(),
+        "unsaved work\n"
+    );
+
+    // The same key and arguments replay the first answer; other arguments under it conflict.
+    let replay = goat_call(&env.mcp_url, &token, "worktree.restore", args).await;
+    assert_eq!(replay, restored);
+    let mismatch = goat_call(
+        &env.mcp_url,
+        &token,
+        "worktree.restore",
+        json!({ "threadId": child, "mode": "fresh", "clientRequestId": "rs-restore-1" }),
+    )
+    .await;
+    assert_eq!(
+        mismatch["error"]["reason"], "idempotency_mismatch",
+        "{mismatch}"
+    );
+
+    // A worktree already in place answers present and changes nothing.
+    let again = goat_call(
+        &env.mcp_url,
+        &token,
+        "worktree.restore",
+        json!({ "threadId": child, "clientRequestId": "rs-restore-2" }),
+    )
+    .await;
+    assert_eq!(again["value"]["restoredFrom"], "present", "{again}");
 
     env.shutdown().await;
 }

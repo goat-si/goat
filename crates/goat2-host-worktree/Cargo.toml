@@ -26,6 +26,7 @@ goat2-secret-redaction.workspace = true
 chrono.workspace = true
 rand.workspace = true
 regex.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

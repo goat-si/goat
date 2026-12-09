@@ -497,6 +497,43 @@ impl ForgeHost {
             .unwrap_or_default()
     }
 
+    /// P5-07 `worktree_on_merge`: the merged pull request that shipped the worktree at `worktree`
+    /// on `branch`, as GOAT 1 asks for the pull request of that checkout and branch
+    /// (`storageCleanupShipping.ts` `branchPullRequest({ cwd: worktreePath, branch })`). A link
+    /// counts only when it was found from inside that worktree, its head is that branch, it merged
+    /// after the thread began (a reused branch name's older pull request does not), and no link of
+    /// the same repository and branch is still open.
+    pub fn merged_pr_for_worktree(
+        &self,
+        thread_id: &ThreadId,
+        thread_created_at: Option<&str>,
+        worktree: &Path,
+        branch: &str,
+    ) -> Option<PullRequestSummary> {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let root = real(worktree);
+        let links = self.linked_thread_prs(thread_id);
+        let same = |a: &PullRequestSummary, b: &PullRequestSummary| {
+            a.host.eq_ignore_ascii_case(&b.host)
+                && a.repository.eq_ignore_ascii_case(&b.repository)
+                && a.head_branch == b.head_branch
+        };
+        links
+            .iter()
+            .filter(|l| {
+                l.summary.state == PullRequestState::Merged
+                    && l.summary.head_branch == branch
+                    && real(&l.cwd).starts_with(&root)
+                    && !is_historical_pr_for_thread(thread_created_at, &l.summary)
+            })
+            .find(|l| {
+                !links.iter().any(|o| {
+                    o.summary.state == PullRequestState::Open && same(&o.summary, &l.summary)
+                })
+            })
+            .map(|l| l.summary.clone())
+    }
+
     /// Return all thread IDs that currently have at least one visible (non-dismissed) linked PR.
     pub fn linked_thread_ids(&self) -> Vec<ThreadId> {
         let mut ids: Vec<ThreadId> = self
