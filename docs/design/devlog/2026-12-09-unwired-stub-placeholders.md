@@ -10,8 +10,10 @@ Excluded paths (owned by open PRs): `apps/web/src/host/**`, `apps/web/src/v1/**`
 
 All 41 findings were read in context. None is a dead stub, a leftover `snapshot={null}` or obsolete placeholder text:
 each is a reachable runtime refusal of an option that has not shipped, a refusal for a feed a host does not serve, a
-wire-compatibility string, or a real runtime wait state. Removing any of them needs either a product feature (wiring the
-option) or a product decision (dropping the option from the catalog). Eliminated: 0. Ceiling stays at 41.
+wire-compatibility string, a real runtime wait state, or a data-limit note; one sits in a path an open PR owns. The
+refusals need a product feature (wiring the option) or a product decision (dropping it from the catalog); the wire and
+fallback strings must stay; the 3 wait-state false positives need a reviewed detector allowlist with fixtures, which is
+a ratchet change outside this lane. Eliminated: 0. Ceiling stays at 41.
 
 ## Rejected approach
 
@@ -38,7 +40,7 @@ part of this lane.
 | 1 | `apps/mobile` agent-awareness/remoteRegistration.ts:944 | Debug log of an async wait for the push token event | Detector false positive. |
 | 1 | `apps/mobile` threads/ThreadWorkflowGroup.tsx:174 accessibility hint | Runtime state (child thread not created yet) | Detector false positive. |
 | 1 | `apps/mobile` usage/UsageRouteSections.tsx:254 per-model daily note | Data limit: only a period total exists for that model | Wiring needs per-model daily totals from the host usage model (and the mobile simulator gate). |
-| 1 | `apps/web/src/host/remoteAction.ts`:2 | - | Excluded path (open PR). |
+| 1 | `apps/web/src/host/remoteAction.ts`:2 | Not categorised | Excluded path owned by an open PR; not inspected for removal here. |
 
 Total: 12 + 4 + 3 + 2 + 2 + 11 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = 41.
 
@@ -53,4 +55,12 @@ Total: 12 + 4 + 3 + 2 + 2 + 11 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = 41.
 
 ## Verification
 
-Recorded in the C step below.
+Observed now on the lane branch (docs-only diff on base `f218e68581`):
+
+- `pnpm check:ratchets`: exit 0, `unwired-stub-placeholders 41 / 41`, no ratchet failing.
+- `python3 scripts/v1-lift.py --check`: 0 problems.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Plan audit and final review: Codex gpt-6.1-terra xhigh review tasks (plan audit P1 accepted, see above).
+
+NOT RUN: typecheck, vitest, cargo check and cargo tests (no code change ships; the reverted constants draft was
+not compiled to completion).
