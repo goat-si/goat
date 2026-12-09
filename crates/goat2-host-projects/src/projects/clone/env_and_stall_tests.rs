@@ -113,6 +113,7 @@ async fn wait_for_stall_resets_on_activity_and_fires_on_silence_or_eof() {
 
     // Four activity ticks spaced 75ms apart (300ms total > 200ms limit) must keep resetting the timer.
     for _ in 0..4 {
+        // discipline-allow: test-fixed-sleep paces activity ticks against the stall timer; nothing is read back after it
         tokio::time::sleep(Duration::from_millis(75)).await;
         assert!(
             !task.is_finished(),

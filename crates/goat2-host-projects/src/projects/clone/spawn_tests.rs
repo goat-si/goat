@@ -151,6 +151,7 @@ async fn stalled_clone_aborts_kills_helpers_and_releases_claimed_permit() {
             .is_empty()
     {
         assert!(waited < 500, "fake git never started");
+        // discipline-allow: test-fixed-sleep bounded poll (at most 500 x 20 ms) for the fake child's start proof
         tokio::time::sleep(Duration::from_millis(20)).await;
         waited += 1;
     }
@@ -241,6 +242,7 @@ async fn active_progress_resets_stall_timeout_and_completes() {
     let mut waited = 0;
     while !started_file.exists() {
         assert!(waited < 500, "fake git never started");
+        // discipline-allow: test-fixed-sleep bounded poll (at most 500 x 20 ms) for the fake child's start proof
         tokio::time::sleep(Duration::from_millis(20)).await;
         waited += 1;
     }
@@ -248,6 +250,7 @@ async fn active_progress_resets_stall_timeout_and_completes() {
 
     // Emit three progress pulses spaced 220ms apart (> 600ms total runtime, each gap < 600ms).
     for (expected, gate) in [(1, &tick1_file), (2, &tick2_file), (3, &finish_file)] {
+        // discipline-allow: test-fixed-sleep paces activity ticks against the stall timer; nothing is read back after it
         tokio::time::sleep(Duration::from_millis(220)).await;
         std::fs::write(gate, "").unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -322,6 +325,7 @@ async fn an_unrunnable_git_on_path_gives_way_to_the_next() {
         for attempt in 1.. {
             match folder.spawn_git_on_path(Path::new("git"), &[], Some(path_var.clone())) {
                 Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempt < 10 => {
+                    // discipline-allow: test-fixed-sleep bounded ETXTBSY retry backoff before a spawn, as run_clone does
                     std::thread::sleep(Duration::from_millis(20 * attempt));
                 }
                 result => return result,
@@ -421,6 +425,7 @@ async fn fork_fchdir_fallback_runs_in_pinned_folder_passes_env_captures_stderr_a
                 break;
             }
             if rc == libc::ETXTBSY && attempt < 10 {
+                // discipline-allow: test-fixed-sleep bounded ETXTBSY retry backoff before a spawn, as run_clone does
                 std::thread::sleep(Duration::from_millis(20 * attempt));
                 continue;
             }
@@ -503,6 +508,7 @@ fn spawn_git_waits_for_the_spawn_lock() {
             match folder.spawn_git(&git, &[]) {
                 Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempts < 10 => {
                     attempts += 1;
+                    // discipline-allow: test-fixed-sleep bounded ETXTBSY retry backoff before a spawn, as run_clone does
                     std::thread::sleep(Duration::from_millis(20 * attempts));
                 }
                 other => break other,
