@@ -137,17 +137,112 @@ fn windows_isolation_probe_child() {
 #[cfg(target_os = "linux")]
 #[test]
 fn isolation_restricts_system_calls() {
+    run_linux_probe("isolation_probe_child");
+}
+
+/// Runs one probe test of this binary in a fresh child process, so apply() never touches the
+/// test runner itself.
+#[cfg(target_os = "linux")]
+fn run_linux_probe(name: &str) {
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "isolation_probe_child", "--nocapture"])
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("GOAT2_TEST_ISOLATION_PROBE", "yes")
         .output()
         .unwrap();
     assert!(
         output.status.success(),
-        "probe failed: {} {}",
+        "probe {name} failed: {} {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&format!("{name} passed")),
+        "the probe body of {name} did not run: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+/// seccomp installed with prctl filters only the calling thread: a thread that already ran
+/// before apply() must be filtered as well (SECCOMP_FILTER_FLAG_TSYNC).
+#[cfg(target_os = "linux")]
+#[test]
+fn isolation_filters_threads_started_before_apply() {
+    run_linux_probe("isolation_thread_probe_child");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolation_thread_probe_child() {
+    if std::env::var_os("GOAT2_TEST_ISOLATION_PROBE").is_none() {
+        return;
+    }
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    let early = std::thread::spawn(move || {
+        go_rx.recv().unwrap();
+        // getppid is outside the allowlist, has no side effect and no resource limit.
+        let rc = unsafe { libc::syscall(libc::SYS_getppid) };
+        let errno = std::io::Error::last_os_error().raw_os_error();
+        result_tx.send((rc, errno)).unwrap();
+    });
+    isolation::apply().unwrap();
+    go_tx.send(()).unwrap();
+    let (rc, errno) = result_rx.recv().unwrap();
+    early.join().unwrap();
+    assert_eq!(
+        rc, -1,
+        "a thread started before apply() escaped the syscall filter"
+    );
+    assert_eq!(errno, Some(libc::EPERM));
+    println!("isolation_thread_probe_child passed");
+}
+
+/// The cell runs an interpreter without a JIT, so no executable memory is ever needed after
+/// apply(); the Windows child prohibits dynamic code for the same reason.
+#[cfg(target_os = "linux")]
+#[test]
+fn isolation_refuses_executable_memory() {
+    run_linux_probe("isolation_exec_memory_probe_child");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolation_exec_memory_probe_child() {
+    if std::env::var_os("GOAT2_TEST_ISOLATION_PROBE").is_none() {
+        return;
+    }
+    let len = 1 << 16;
+    let anon = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+    let map = |prot| unsafe { libc::mmap(std::ptr::null_mut(), len, prot, anon, -1, 0) };
+    let errno = || std::io::Error::last_os_error().raw_os_error();
+    isolation::apply().unwrap();
+
+    let rw = map(libc::PROT_READ | libc::PROT_WRITE);
+    assert_ne!(rw, libc::MAP_FAILED, "plain read-write memory still maps");
+    unsafe { rw.cast::<u8>().write(0xc3) };
+    for prot in [
+        libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+        libc::PROT_READ | libc::PROT_EXEC,
+        libc::PROT_EXEC,
+    ] {
+        assert_eq!(map(prot), libc::MAP_FAILED, "mmap with prot {prot:#x}");
+        assert_eq!(errno(), Some(libc::EPERM), "mmap with prot {prot:#x}");
+    }
+    for prot in [
+        libc::PROT_READ | libc::PROT_EXEC,
+        libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+    ] {
+        assert_eq!(
+            unsafe { libc::mprotect(rw, len, prot) },
+            -1,
+            "mprotect to prot {prot:#x}"
+        );
+        assert_eq!(errno(), Some(libc::EPERM), "mprotect to prot {prot:#x}");
+    }
+    assert_eq!(unsafe { libc::mprotect(rw, len, libc::PROT_READ) }, 0);
+    assert_eq!(unsafe { rw.cast::<u8>().read() }, 0xc3);
+    assert_eq!(unsafe { libc::munmap(rw, len) }, 0);
+    println!("isolation_exec_memory_probe_child passed");
 }
 
 #[cfg(target_os = "linux")]
@@ -186,6 +281,7 @@ fn isolation_probe_child() {
         std::io::Error::last_os_error().raw_os_error(),
         Some(libc::EPERM)
     );
+    println!("isolation_probe_child passed");
 }
 
 #[cfg(target_os = "macos")]

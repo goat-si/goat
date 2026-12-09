@@ -279,6 +279,7 @@ mod platform {
 
         const LD_W_ABS: u16 = 0x20;
         const JEQ_K: u16 = 0x15;
+        const JSET_K: u16 = 0x45;
         const RET_K: u16 = 0x06;
         const ALLOW: u32 = 0x7fff_0000;
         const DENY: u32 = 0x0005_0000 | libc::EPERM as u32;
@@ -304,10 +305,18 @@ mod platform {
                 k,
             }
         }
+        fn jump_if_any_bit(k: u32, jt: u8, jf: u8) -> libc::sock_filter {
+            libc::sock_filter {
+                code: JSET_K,
+                jt,
+                jf,
+                k,
+            }
+        }
 
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         pub(super) fn install() -> io::Result<()> {
-            // seccomp_data: nr at 0, arch at 4, args[0] at 16. Check the
+            // seccomp_data: nr at 0, arch at 4, args[i] at 16 + 8 * i. Check the
             // architecture first; unmatched syscalls get EPERM, never an allow.
             let mut filter = vec![
                 stmt(LD_W_ABS, 4),
@@ -329,6 +338,17 @@ mod platform {
                 }
                 filter.push(stmt(RET_K, DENY));
             }
+            // No executable memory after apply(): QuickJS interprets without a JIT and every
+            // library is already mapped (open is denied anyway). mmap and mprotect both take
+            // prot as args[2]; pkey_mprotect and remap_file_pages are not allowed at all, and
+            // mremap keeps the existing protection.
+            for nr in [libc::SYS_mmap, libc::SYS_mprotect] {
+                filter.push(jump(nr as u32, 0, 4));
+                filter.push(stmt(LD_W_ABS, 32));
+                filter.push(jump_if_any_bit(libc::PROT_EXEC as u32, 0, 1));
+                filter.push(stmt(RET_K, DENY));
+                filter.push(stmt(RET_K, ALLOW));
+            }
             // The protocol waits on stdin without blocking past a cell deadline.
             // No descriptor other than stdio remains available at this point.
             #[cfg(target_arch = "x86_64")]
@@ -338,9 +358,7 @@ mod platform {
             }
             for nr in [
                 libc::SYS_ppoll,
-                libc::SYS_mmap,
                 libc::SYS_munmap,
-                libc::SYS_mprotect,
                 libc::SYS_brk,
                 libc::SYS_mremap,
                 libc::SYS_madvise,
@@ -370,13 +388,25 @@ mod platform {
                     io::Error::last_os_error()
                 )));
             }
-            if unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program) }
-                != 0
-            {
-                return Err(io::Error::other(format!(
-                    "seccomp: {}",
+            // prctl(PR_SET_SECCOMP) filters only the calling thread. TSYNC installs the filter
+            // on every thread of the process at once, or on none: a thread started before
+            // apply() cannot keep running unfiltered. A positive result is the id of a thread
+            // that could not be synchronized.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_seccomp,
+                    libc::SECCOMP_SET_MODE_FILTER,
+                    libc::SECCOMP_FILTER_FLAG_TSYNC,
+                    &program,
+                )
+            };
+            if rc != 0 {
+                let reason = if rc > 0 {
+                    io::Error::other("a thread could not be synchronized")
+                } else {
                     io::Error::last_os_error()
-                )));
+                };
+                return Err(io::Error::other(format!("seccomp: {reason}")));
             }
             Ok(())
         }
