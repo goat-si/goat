@@ -82,6 +82,14 @@ impl Host {
         self.inner.mcp.oauth()
     }
 
+    /// The engines' `/mcp/gateway/{server}` router (W4-5); empty when the broker did not open.
+    pub fn mcp_oauth_gateway_router(&self) -> axum::Router {
+        match self.inner.mcp.oauth() {
+            Some(broker) => goat2_host_mcp::oauth::gateway_router(broker.clone()),
+            None => axum::Router::new(),
+        }
+    }
+
     /// The asset service behind the asset routes.
     pub fn asset_service(&self) -> &Arc<crate::assets::AssetService> {
         self.inner.files.assets()

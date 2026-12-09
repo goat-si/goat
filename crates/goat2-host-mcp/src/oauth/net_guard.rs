@@ -125,6 +125,30 @@ fn classify_v6(ip: Ipv6Addr) -> IpClass {
         );
         return classify_v4(v4);
     }
+    // 6to4 (2002::/16) carries an IPv4 address in its next 32 bits.
+    if seg[0] == 0x2002 {
+        let v4 = Ipv4Addr::new(
+            (seg[1] >> 8) as u8,
+            seg[1] as u8,
+            (seg[2] >> 8) as u8,
+            seg[2] as u8,
+        );
+        return match classify_v4(v4) {
+            IpClass::Public => IpClass::Public,
+            _ => IpClass::Forbidden,
+        };
+    }
+    // Tunnels and translation prefixes whose IPv4 end cannot be read safely: Teredo
+    // (2001::/32), local-use NAT64 (64:ff9b:1::/48), discard-only (100::/64), ORCHIDv2
+    // (2001:20::/28) and benchmarking (2001:2::/48).
+    if (seg[0] == 0x2001 && seg[1] == 0)
+        || (seg[0] == 0x64 && seg[1] == 0xff9b && seg[2] == 1)
+        || (seg[0] == 0x100 && seg[1..4] == [0, 0, 0])
+        || (seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x20)
+        || (seg[0] == 0x2001 && seg[1] == 2 && seg[2] == 0)
+    {
+        return IpClass::Forbidden;
+    }
     if ip.is_unspecified()
         || ip.is_multicast()
         || (seg[0] & 0xffc0) == 0xfe80
@@ -196,15 +220,17 @@ impl NetGuard {
         Self::new(Arc::new(SystemResolver))
     }
 
-    /// The narrowest class across a host's addresses (used for the MCP server itself).
+    /// The least trusted class across a host's addresses (used for the MCP server itself): a
+    /// name with one public and one private answer is public, so its OAuth endpoints may only be
+    /// public; any forbidden answer makes the whole name forbidden.
     pub async fn server_class(&self, raw: &str) -> Result<IpClass, GuardRefusal> {
         let url = Url::parse(raw).map_err(|_| GuardRefusal::Shape)?;
         let addrs = self.addresses(&url).await?;
-        Ok(addrs
-            .iter()
-            .map(|a| classify_ip(a.ip()))
-            .max()
-            .unwrap_or(IpClass::Forbidden))
+        let classes: Vec<IpClass> = addrs.iter().map(|a| classify_ip(a.ip())).collect();
+        if classes.is_empty() || classes.contains(&IpClass::Forbidden) {
+            return Ok(IpClass::Forbidden);
+        }
+        Ok(classes.into_iter().min().unwrap_or(IpClass::Forbidden))
     }
 
     async fn addresses(&self, url: &Url) -> Result<Vec<SocketAddr>, GuardRefusal> {
@@ -265,17 +291,37 @@ impl NetGuard {
         })
     }
 
-    /// A one-request client pinned to the checked address, never following redirects.
-    pub fn client_for(&self, checked: &CheckedUrl) -> reqwest::Client {
+    /// A one-request client pinned to the checked address: no redirects, no system proxy (a
+    /// proxy would resolve the name again), a bounded total time.
+    pub fn client_for(&self, checked: &CheckedUrl) -> Result<reqwest::Client, GuardRefusal> {
+        self.pinned_client(checked, Some(Duration::from_secs(20)))
+    }
+
+    /// Like [Self::client_for] without a total time, for the gateway's streamed MCP answers.
+    pub fn streaming_client_for(
+        &self,
+        checked: &CheckedUrl,
+    ) -> Result<reqwest::Client, GuardRefusal> {
+        self.pinned_client(checked, None)
+    }
+
+    fn pinned_client(
+        &self,
+        checked: &CheckedUrl,
+        total: Option<Duration>,
+    ) -> Result<reqwest::Client, GuardRefusal> {
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .connect_timeout(self.timeout)
-            .timeout(Duration::from_secs(20))
             .user_agent(concat!("goat2-mcp-oauth/", env!("CARGO_PKG_VERSION")));
+        if let Some(total) = total {
+            builder = builder.timeout(total);
+        }
         if let Some(addr) = checked.pinned {
             builder = builder.resolve(&checked.host, addr);
         }
-        builder.build().unwrap_or_else(|_| reqwest::Client::new())
+        builder.build().map_err(|_| GuardRefusal::Resolve)
     }
 }
 
@@ -331,6 +377,12 @@ mod tests {
             ("fd00::1", IpClass::Private),
             ("::10.0.0.1", IpClass::Private),
             ("64:ff9b::a9fe:a9fe", IpClass::Forbidden),
+            ("2002:a9fe:a9fe::", IpClass::Forbidden),
+            ("2002:0a00:0001::", IpClass::Forbidden),
+            ("2002:5db8:d822::1", IpClass::Public),
+            ("2001:0:4136:e378:8000:63bf:3fff:fdd2", IpClass::Forbidden),
+            ("64:ff9b:1::a9fe:a9fe", IpClass::Forbidden),
+            ("100::1", IpClass::Forbidden),
             ("93.184.216.34", IpClass::Public),
             ("2606:4700::1111", IpClass::Public),
         ] {
@@ -396,6 +448,19 @@ mod tests {
 
     #[tokio::test]
     async fn domain_names_are_pinned_to_the_checked_address() {
+        let g = guard();
+        // A name with a public and a private answer is public: its OAuth endpoints get no
+        // private or loopback allowance.
+        assert_eq!(
+            g.server_class("https://rebind.example/mcp").await.unwrap(),
+            IpClass::Public
+        );
+        assert_eq!(
+            g.server_class("https://metadata.example/mcp")
+                .await
+                .unwrap(),
+            IpClass::Forbidden
+        );
         let g = guard();
         let checked = g
             .check("https://public.example/token", EndpointPolicy::PUBLIC)

@@ -53,7 +53,7 @@ pub async fn send(
     extra: HeaderMap,
 ) -> Result<Fetched, FetchError> {
     let checked = guard.check(url, policy).await.map_err(FetchError::Guard)?;
-    let client = guard.client_for(&checked);
+    let client = guard.client_for(&checked).map_err(FetchError::Guard)?;
     let mut req = client
         .request(method, checked.url.clone())
         .headers(extra)

@@ -738,6 +738,10 @@ pub trait WsHost: Send + Sync + 'static {
     async fn remote_mcp_status(&self) -> Result<serde_json::Value, RemoteMcpHttpError> {
         Err(RemoteMcpHttpError::not_supported())
     }
+    /// The MCP OAuth broker behind `/api/mcp/oauth/*` (W4-5); None leaves those routes unmounted.
+    fn mcp_oauth_api(&self) -> Option<std::sync::Arc<dyn crate::mcp_oauth::McpOAuthApi>> {
+        None
+    }
     /// Update opt-in Remote MCP settings (`enabled`, `defaultScope`, `gatewayUrl`) and reconcile
     /// the outbound WebSocket tunnel immediately.
     async fn remote_mcp_update_settings(

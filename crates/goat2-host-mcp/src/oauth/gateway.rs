@@ -280,7 +280,18 @@ async fn handle_gateway(
         Ok(token) => token,
         Err(_) => return sign_in_required(&server, &body),
     };
-    let first = match send_upstream(&broker, &grant, &method, &headers, &body, &token).await {
+    let Ok(policy) = broker.endpoint_policy(&server) else {
+        return sign_in_required(&server, &body);
+    };
+    let up = Upstream {
+        broker: &broker,
+        grant: &grant,
+        policy,
+        method: &method,
+        incoming: &headers,
+        body: &body,
+    };
+    let first = match up.send(&token).await {
         Ok(resp) => resp,
         Err(resp) => return resp,
     };
@@ -289,7 +300,7 @@ async fn handle_gateway(
         let Ok(fresh) = broker.refresh(&server, &token).await else {
             return sign_in_required(&server, &body);
         };
-        match send_upstream(&broker, &grant, &method, &headers, &body, &fresh).await {
+        match up.send(&fresh).await {
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 return sign_in_required(&server, &body);
             }
@@ -302,34 +313,60 @@ async fn handle_gateway(
     stream_back(resp)
 }
 
-async fn send_upstream(
-    broker: &McpOAuthBroker,
-    grant: &GatewayGrant,
-    method: &Method,
-    incoming: &HeaderMap,
-    body: &Bytes,
-    token: &str,
-) -> Result<reqwest::Response, Response> {
-    let mut req = broker
-        .upstream
-        .request(method.clone(), &grant.upstream_url)
-        .body(body.clone());
-    for (name, value) in &grant.headers {
-        req = req.header(name.as_str(), value.as_str());
-    }
-    for name in FORWARD_REQUEST_HEADERS {
-        if let Some(value) = incoming.get(name) {
-            req = req.header(name, value.clone());
+/// One gateway call's upstream request, sent at most twice (before and after a refresh).
+struct Upstream<'a> {
+    broker: &'a McpOAuthBroker,
+    grant: &'a GatewayGrant,
+    policy: super::net_guard::EndpointPolicy,
+    method: &'a Method,
+    incoming: &'a HeaderMap,
+    body: &'a Bytes,
+}
+
+impl Upstream<'_> {
+    /// The server's address is checked against the policy fixed at sign-in on every call and
+    /// the request is pinned to the checked address, so a name that later resolves to a
+    /// private, loopback or metadata address never receives the bearer.
+    async fn send(&self, token: &str) -> Result<reqwest::Response, Response> {
+        let server = &self.grant.server;
+        let unsafe_upstream = || {
+            refusal(
+                StatusCode::FORBIDDEN,
+                "mcp_gateway_unsafe_upstream",
+                format!("The MCP server '{server}' now points to an address GOAT will not call."),
+            )
+        };
+        let checked = self
+            .broker
+            .guard
+            .check(&self.grant.upstream_url, self.policy)
+            .await
+            .map_err(|_| unsafe_upstream())?;
+        let client = self
+            .broker
+            .guard
+            .streaming_client_for(&checked)
+            .map_err(|_| unsafe_upstream())?;
+        let mut req = client
+            .request(self.method.clone(), checked.url.clone())
+            .body(self.body.clone());
+        for (name, value) in &self.grant.headers {
+            req = req.header(name.as_str(), value.as_str());
         }
+        for name in FORWARD_REQUEST_HEADERS {
+            if let Some(value) = self.incoming.get(name) {
+                req = req.header(name, value.clone());
+            }
+        }
+        req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        req.send().await.map_err(|_| {
+            refusal(
+                StatusCode::BAD_GATEWAY,
+                "mcp_gateway_upstream_unreachable",
+                format!("The MCP server '{server}' could not be reached."),
+            )
+        })
     }
-    req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    req.send().await.map_err(|_| {
-        refusal(
-            StatusCode::BAD_GATEWAY,
-            "mcp_gateway_upstream_unreachable",
-            format!("The MCP server '{}' could not be reached.", grant.server),
-        )
-    })
 }
 
 fn stream_back(resp: reqwest::Response) -> Response {

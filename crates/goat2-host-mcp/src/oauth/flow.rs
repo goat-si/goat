@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::discovery::{self, Discovered};
 use super::fetch::{self, Body, Fetched};
+use super::net_guard::EndpointPolicy;
 use super::{McpOAuthBroker, RecordExt, now_ms, random_token};
 
 /// How long a started sign-in stays valid.
@@ -355,10 +356,16 @@ impl McpOAuthBroker {
             updated_at_ms: now_ms(),
             needs_sign_in: false,
             last_error: None,
+            allow_private_endpoints: p.discovered.policy.allow_private,
+            allow_loopback_endpoints: p.discovered.policy.allow_loopback,
         };
-        self.store
-            .save(&record)
-            .map_err(|_| McpOAuthErrorCode::Store)?;
+        {
+            let lock = self.refresh_lock(&p.server);
+            let _flight = lock.lock().await;
+            self.store
+                .save(&record)
+                .map_err(|_| McpOAuthErrorCode::Store)?;
+        }
         tracing::info!(server = %p.server, "MCP OAuth sign-in completed");
         Ok(p.server)
     }
@@ -391,6 +398,14 @@ impl McpOAuthBroker {
     fn expiring(rec: &McpOAuthRecord) -> bool {
         rec.expires_at_ms
             .is_some_and(|at| at.saturating_sub(REFRESH_SKEW_MS) <= now_ms())
+    }
+
+    /// The endpoint policy fixed at sign-in for `server` (also used for the gateway's upstream).
+    pub(crate) fn endpoint_policy(
+        &self,
+        server: &str,
+    ) -> Result<EndpointPolicy, McpOAuthErrorCode> {
+        Ok(policy_of(&self.usable_record(server)?))
     }
 
     /// A current access token for `server`, refreshing first when it is about to expire.
@@ -426,7 +441,7 @@ impl McpOAuthBroker {
             rec.token_endpoint_auth,
             &mut form,
         );
-        let policy = discovery_policy_for(&self.guard, &rec.server_url).await;
+        let policy = policy_of(&rec);
         let resp = fetch::send(
             &self.guard,
             policy,
@@ -470,9 +485,12 @@ impl McpOAuthBroker {
         tracing::info!(server = %rec.server, "MCP OAuth session needs sign-in again");
     }
 
-    /// Signs out: revokes at the server when it offers RFC 7009 (best effort), then deletes the
-    /// local record and any sign-in still waiting.
+    /// Signs out: deletes the local record and any sign-in still waiting, then revokes at the
+    /// server when it offers RFC 7009 (best effort). Holds the server's refresh lock throughout,
+    /// so a refresh in flight cannot write the tokens back after the record is gone.
     pub async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
+        let lock = self.refresh_lock(server);
+        let _flight = lock.lock().await;
         let rec = self
             .store
             .load(server)
@@ -481,9 +499,13 @@ impl McpOAuthBroker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|p| p.server != server);
+        self.drop_server_grants(server);
         if let Some(rec) = rec {
+            self.store
+                .remove(server)
+                .map_err(|_| McpOAuthErrorCode::Store)?;
             if let Some(endpoint) = rec.revocation_endpoint.clone() {
-                let policy = discovery_policy_for(&self.guard, &rec.server_url).await;
+                let policy = policy_of(&rec);
                 for (token, hint) in [
                     (rec.refresh_token.as_deref(), "refresh_token"),
                     (Some(rec.access_token.as_str()), "access_token"),
@@ -514,23 +536,16 @@ impl McpOAuthBroker {
                     }
                 }
             }
-            self.store
-                .remove(server)
-                .map_err(|_| McpOAuthErrorCode::Store)?;
         }
-        self.drop_server_grants(server);
         Ok(())
     }
 }
 
-/// The endpoint policy for a server URL at call time (its class can change with DNS).
-async fn discovery_policy_for(
-    guard: &super::NetGuard,
-    server_url: &str,
-) -> super::net_guard::EndpointPolicy {
-    match guard.server_class(server_url).await {
-        Ok(class) => super::net_guard::EndpointPolicy::for_server_class(class),
-        Err(_) => super::net_guard::EndpointPolicy::PUBLIC,
+/// The endpoint policy a record was signed in under.
+fn policy_of(rec: &McpOAuthRecord) -> EndpointPolicy {
+    EndpointPolicy {
+        allow_private: rec.allow_private_endpoints,
+        allow_loopback: rec.allow_loopback_endpoints,
     }
 }
 

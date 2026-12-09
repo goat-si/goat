@@ -43,7 +43,7 @@ pub fn is_goat_mcp_gateway_url(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]")
         && path
             .strip_prefix(MCP_OAUTH_GATEWAY_PREFIX)
-            .is_some_and(|name| crate::is_valid_mcp_server_name(name))
+            .is_some_and(crate::is_valid_mcp_server_name)
 }
 
 /// RFC 6749 section 3.3 scope token characters: %x21 / %x23-5B / %x5D-7E (no space, quote or

@@ -854,18 +854,8 @@ async fn start_inner(
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
-        ));
-    // W4-5: the MCP OAuth gateway for engines and its local-UI sign-in routes.
-    let app = match host.mcp_oauth() {
-        Some(broker) => app
-            .merge(goat2_host_mcp::oauth::gateway_router(broker.clone()))
-            .merge(goat2_host_ws::mcp_oauth_http::router(
-                broker.clone(),
-                ui_token.clone(),
-                http_guard.clone(),
-            )),
-        None => app,
-    };
+        ))
+        .merge(host.mcp_oauth_gateway_router());
     let app = match (host.remote_links(), overflow) {
         (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
             links.clone(),

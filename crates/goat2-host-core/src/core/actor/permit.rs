@@ -673,18 +673,9 @@ impl Actor {
                     if session_caps.personal_vaults
                         && let Ok(store) = host.inner.mcp.mcp_servers()
                     {
-                        let resolved = goat2_host_mcp::oauth::resolve_session(
-                            host.inner.mcp.oauth().map(|b| b.as_ref()),
-                            store,
-                            &driver,
-                            &settings,
-                            Some(host.inner.secrets.secret_reader().as_ref()),
-                            host.inner.secrets.approval_values(),
-                            host.inner
-                                .mcp
-                                .gateway_session(&spec.thread_id, &spec.mcp.url),
-                        )
-                        .await;
+                        let resolved = host
+                            .resolve_session_mcp_servers(store, &driver, &settings, &spec)
+                            .await;
                         for skipped in &resolved.skipped {
                             match skipped.reason {
                                 crate::mcp_servers::SkipReason::Disabled => {}
@@ -864,18 +855,12 @@ impl Actor {
                                     if caps.personal_vaults
                                         && let Ok(store) = host.inner.mcp.mcp_servers()
                                     {
-                                        let resolved = goat2_host_mcp::oauth::resolve_session(
-                                            host.inner.mcp.oauth().map(|b| b.as_ref()),
-                                            store,
-                                            &driver,
-                                            &host.inner.settings.get(),
-                                            Some(host.inner.secrets.secret_reader().as_ref()),
-                                            host.inner.secrets.approval_values(),
-                                            host.inner
-                                                .mcp
-                                                .gateway_session(&spec.thread_id, &spec.mcp.url),
-                                        )
-                                        .await;
+                                        let now = host.inner.settings.get();
+                                        let resolved = host
+                                            .resolve_session_mcp_servers(
+                                                store, &driver, &now, &spec,
+                                            )
+                                            .await;
                                         spec.external_mcp_servers = resolved.servers;
                                         approval_guards = resolved.approval_guards;
                                         crate::core::mcp_lazy::apply(

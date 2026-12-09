@@ -870,3 +870,118 @@ fn no_token_code_or_state_reaches_the_logs() {
         assert!(!logs.contains(secret), "{secret} reached the logs");
     }
 }
+
+/// Resolver whose answers a test can change (DNS rebinding).
+struct SwitchResolver(Mutex<HashMap<String, std::net::IpAddr>>);
+
+#[async_trait::async_trait]
+impl super::net_guard::Resolve for SwitchResolver {
+    async fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .get(host)
+            .map(|ip| vec![SocketAddr::new(*ip, port)])
+            .unwrap_or_default())
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_rebinds_after_sign_in_never_receives_the_bearer() {
+    let e = env().await;
+    // Serve the fake under a name that first resolves to loopback.
+    let port = url::Url::parse(&base(&e.fake)).unwrap().port().unwrap();
+    let named = format!("http://localhost:{port}");
+    *e.fake.base.lock().unwrap() = named.clone();
+    let resolver = Arc::new(SwitchResolver(Mutex::new(
+        [("localhost".to_owned(), "127.0.0.1".parse().unwrap())].into(),
+    )));
+    let broker = Arc::new(McpOAuthBroker::new(
+        McpOAuthTokenStore::open(e.dir.path()).unwrap(),
+        e.settings.clone(),
+        NetGuard::new(resolver.clone()),
+    ));
+    broker.set_scope(e.scope.clone());
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "fake".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url: format!("{named}/mcp"),
+                    headers: BTreeMap::new(),
+                },
+            );
+        })
+        .unwrap();
+    let e = Env { broker, ..e };
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve("localhost", addr)
+        .build()
+        .unwrap();
+    let resp = client.get(&started.authorization_url).send().await.unwrap();
+    let location = resp.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let q: HashMap<String, String> = url::Url::parse(&location)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    e.broker
+        .complete_login(McpOAuthCallback {
+            state: q.get("state").cloned(),
+            code: q.get("code").cloned(),
+            iss: q.get("iss").cloned(),
+            error: None,
+        })
+        .await
+        .unwrap();
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    assert_eq!(
+        call(&g, &g.token, &[]).await.0,
+        200,
+        "loopback server, loopback policy"
+    );
+    let seen = e.fake.upstream_auth_seen.lock().unwrap().len();
+
+    // The name now answers with a private address: the gateway refuses before connecting.
+    resolver
+        .0
+        .lock()
+        .unwrap()
+        .insert("localhost".into(), "10.0.0.8".parse().unwrap());
+    let (status, _, body) = call(&g, &g.token, &[]).await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("mcp_gateway_unsafe_upstream"));
+    // And refresh never posts the refresh token there either.
+    let current = e.broker.access_token("fake").await.unwrap();
+    assert_eq!(
+        e.broker.refresh("fake", &current).await.unwrap_err(),
+        McpOAuthErrorCode::Refresh
+    );
+    assert_eq!(e.fake.refreshes.load(Ordering::SeqCst), 0);
+    assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), seen);
+}
+
+#[tokio::test]
+async fn sign_out_during_a_refresh_stays_signed_out() {
+    let e = env().await;
+    signed_in(&e).await;
+    let current = e.broker.access_token("fake").await.unwrap();
+    let b = e.broker.clone();
+    let refreshing = tokio::spawn(async move { b.refresh("fake", &current).await });
+    // Let the refresh take the lock and reach the (slow) token endpoint.
+    while e.fake.refreshes.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    e.broker.revoke("fake").await.unwrap();
+    let _ = refreshing.await.unwrap();
+    assert_eq!(state_of(&e), McpOAuthState::SignedOut);
+    assert!(e.broker.access_token("fake").await.is_err());
+}

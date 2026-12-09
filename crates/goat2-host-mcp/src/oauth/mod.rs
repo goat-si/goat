@@ -67,7 +67,6 @@ pub struct McpOAuthBroker {
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
-    upstream: reqwest::Client,
 }
 
 impl std::fmt::Debug for McpOAuthBroker {
@@ -80,11 +79,6 @@ impl std::fmt::Debug for McpOAuthBroker {
 
 impl McpOAuthBroker {
     pub fn new(store: McpOAuthTokenStore, settings: Arc<SettingsStore>, guard: NetGuard) -> Self {
-        let upstream = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             store,
             settings,
@@ -93,7 +87,6 @@ impl McpOAuthBroker {
             refresh_locks: Mutex::new(HashMap::new()),
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
-            upstream,
         }
     }
 

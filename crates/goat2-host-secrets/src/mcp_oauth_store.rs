@@ -79,6 +79,12 @@ pub struct McpOAuthRecord {
     pub needs_sign_in: bool,
     #[serde(default)]
     pub last_error: Option<McpOAuthErrorCode>,
+    /// The address classes the server's OAuth endpoints and the server itself may use, fixed at
+    /// sign-in from the server's own class (never widened later by a changed DNS answer).
+    #[serde(default)]
+    pub allow_private_endpoints: bool,
+    #[serde(default)]
+    pub allow_loopback_endpoints: bool,
 }
 
 impl std::fmt::Debug for McpOAuthRecord {
@@ -281,6 +287,8 @@ mod tests {
             updated_at_ms: 1,
             needs_sign_in: false,
             last_error: None,
+            allow_private_endpoints: false,
+            allow_loopback_endpoints: false,
         }
     }
 
