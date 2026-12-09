@@ -91,6 +91,8 @@ pub(super) fn hover_reply(mut reply: AppReply) -> AppReply {
         }
         Some(Value::String(s)) if s == "unknown" => {
             body.insert("result".into(), with_hover(result, json!("unknown"), None));
+            // The cell's verdict must not read confirmed for a hover nobody could see land.
+            body.insert("category".into(), json!("unverifiable"));
             reply.effect = Effect::Unknown;
             reply
         }
@@ -182,6 +184,7 @@ mod tests {
     fn an_uncertain_hover_is_unknown_not_refused() {
         let out = hover_reply(input("confirmed", json!({"hover_delivered": "unknown"})));
         assert_eq!(out.effect, Effect::Unknown);
+        assert_eq!(out.value["category"], "unverifiable");
         assert_eq!(out.value["result"]["hovered"], "unknown");
         assert!(out.value.get("refusal").is_none());
     }

@@ -16,7 +16,8 @@ export interface ComputerUseInputGuardsCardProps {
   readonly unavailableReason?: string | null;
   readonly scopeGeneration?: number;
   readonly savePatch?: (patch: HostSettingsUpdatePatch) => Promise<ScopedHostSettingsSaveOutcome>;
-  readonly onSettingsUpdated?: (next: HostSettingsWithCursor) => void;
+  /** Merges a saved patch into the latest live settings (never a click-time snapshot). */
+  readonly onPatchSaved?: (patch: { readonly cuaStrictInputGuards: boolean }) => void;
   readonly cardStyle: CSSProperties;
 }
 
@@ -31,7 +32,7 @@ export function ComputerUseInputGuardsCard({
   unavailableReason,
   scopeGeneration = 0,
   savePatch,
-  onSettingsUpdated,
+  onPatchSaved,
   cardStyle,
 }: ComputerUseInputGuardsCardProps) {
   const t = useWebT();
@@ -72,7 +73,7 @@ export function ComputerUseInputGuardsCard({
     void send
       .then((error) => {
         if (!current()) return;
-        if (error === null && hostSettings) onSettingsUpdated?.({ ...hostSettings, ...patch });
+        if (error === null) onPatchSaved?.(patch);
         if (error !== null) setSaveError(error || webT("settings.computerUse.saveFailed"));
       })
       .catch((err: unknown) => {

@@ -730,12 +730,23 @@ impl ScreenPause {
     /// agents'; the first event none contains is a person's and pauses the host. `kind` None =
     /// unknown kind (a person's).
     pub fn human_input(&mut self, now: i64, events: &[(i64, Option<InputKind>)]) -> HumanInput {
+        let events: Vec<(i64, &[InputKind])> = events
+            .iter()
+            .map(|(at, kind)| (*at, kind.as_ref().map_or(&[][..], std::slice::from_ref)))
+            .collect();
+        self.human_input_of_kinds(now, &events)
+    }
+
+    /// [Self::human_input] for events whose kind is one of a set: a source that reports only the
+    /// newest input of any kind (Linux X11 idle, Windows GetLastInputInfo) passes both, and a
+    /// covering span of either kind makes the event the agents'. An empty set is a person's.
+    pub fn human_input_of_kinds(&mut self, now: i64, events: &[(i64, &[InputKind])]) -> HumanInput {
         use super::input_log::{AFTER_MS, BEFORE_MS, KEEP_MS};
         self.prune_input_history(now);
         let mut sorted = events.to_vec();
         sorted.sort_by_key(|(at, _)| *at);
         let mut judged = false;
-        for (at, kind) in sorted {
+        for (at, event_kinds) in sorted {
             let age = now.saturating_sub(at);
             if at > now
                 || age > REPORT_SKEW_MS
@@ -745,16 +756,15 @@ impl ScreenPause {
                 continue;
             }
             judged = true;
-            let covered = kind.is_some_and(|kind| {
-                self.open_calls.iter().any(|((owner, _), (start, kinds))| {
-                    self.live_owners.contains(owner)
-                        && kinds.contains(&kind)
-                        && start.saturating_sub(BEFORE_MS) <= at
-                }) || self.closed_calls.iter().any(|(start, end, kinds)| {
-                    kinds.contains(&kind)
-                        && start.saturating_sub(BEFORE_MS) <= at
-                        && at <= end.saturating_add(AFTER_MS)
-                })
+            let shares = |kinds: &[InputKind]| event_kinds.iter().any(|k| kinds.contains(k));
+            let covered = self.open_calls.iter().any(|((owner, _), (start, kinds))| {
+                self.live_owners.contains(owner)
+                    && shares(kinds)
+                    && start.saturating_sub(BEFORE_MS) <= at
+            }) || self.closed_calls.iter().any(|(start, end, kinds)| {
+                shares(kinds)
+                    && start.saturating_sub(BEFORE_MS) <= at
+                    && at <= end.saturating_add(AFTER_MS)
             });
             if covered {
                 continue;
@@ -1103,6 +1113,23 @@ mod tests {
 
     #[test]
     fn a_persons_input_pauses_every_app_input_until_resume() {
+        // Linux / Windows report one clock for both kinds: the driver's own pointer event (which
+        // leaves the core pointer still) is the agents' inside a pointer span, and a person's
+        // input outside every span still pauses.
+        let mut single = ScreenPause::default();
+        single.agent_input_started("ctl-a", "call-1", 10_000, &[InputKind::Pointer]);
+        let either: &[InputKind] = &[InputKind::Keyboard, InputKind::Pointer];
+        assert_eq!(
+            single.human_input_of_kinds(10_200, &[(10_100, either)]),
+            HumanInput::Agents
+        );
+        assert!(!single.is_paused());
+        single.agent_input_ended("ctl-a", "call-1", 10_300);
+        assert_eq!(
+            single.human_input_of_kinds(20_100, &[(20_000, either)]),
+            HumanInput::Paused
+        );
+
         let mut pause = ScreenPause::default();
         let leases = AppLeases::default();
         // The agent's own click covers a pointer event at the same time: not a person.

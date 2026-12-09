@@ -21,19 +21,27 @@ Branch goat2_track6b-cua-hover-guards from origin/goat2 fa78adffd9. Lane on cc-0
   observes like click and adds hovered / hoverRoute to Done. MCP catalog (App and core TargetBase
   lines) and skills (errors.md, workflows.md) say what it does and when it refuses.
 - **InputMonitor on Linux and Windows** (crates/goat2-host-cua/src/cua/human_input/any_input.rs).
-  Both report only the newest input of any kind, so [AnyInputPoll] reuses the bracketed
-  PolledKind and names the kind from the pointer (moved or a button held: pointer, else keyboard).
-  The monitor exists only while the engine holds it (ensure_input_monitor_locked, dropped on stop),
-  as on macOS.
-  - Linux: libX11 + libXss via dlopen (no build dependency), XScreenSaverQueryInfo idle and
-    XQueryPointer. None when headless, on a Wayland session (XWayland idle sees only X clients),
-    or when libX11 1.7+ / libXss is missing. Xlib's default I/O error handler exits the process
-    (observed with libX11 1.8.7), so a chaining XSetIOErrorHandler returns for the monitor's own
-    displays and hands every other display to the previous handler, and XSetIOErrorExitHandler marks
-    the source lost so the thread stops. xcb was considered (no exit on server loss) but
-    libxcb-screensaver is often not installed where libXss is.
-  - Windows: GetLastInputInfo with GetTickCount (32-bit wrap), GetCursorPos, GetAsyncKeyState for
-    the five mouse buttons; windows-sys 0.61 features added to goat2-host-cua only.
+  Both report only the newest input of any kind, so each new event (bracketed PolledKind) is
+  reported as keyboard-or-pointer (EITHER) and ScreenPause::human_input_of_kinds makes it the
+  agents' when a call span of either kind covers it. Round 1 guessed the kind from the core
+  pointer; the A-Gate found that labels the Linux driver's own MPX pointer input (and Windows
+  background clicks) as a key, which a live-view lease then revokes. Trade-off: a person's input
+  inside an agent span is attributed to the agents (macOS keeps the per-kind split); the next
+  input outside every span pauses. The monitor exists only while the engine holds it
+  (ensure_input_monitor_locked, dropped on stop), as on macOS.
+  - Linux: libX11 + libXss via dlopen (no build dependency), XScreenSaverQueryInfo idle. None
+    when headless, on a Wayland session (XWayland idle sees only X clients), or when libX11 1.7+ /
+    libXss is missing. Once per process, before any Xlib call: XInitThreads (a restarted monitor
+    can overlap an old worker still inside Xlib) and a chaining XSetIOErrorHandler that returns for
+    the monitor's own displays (Xlib's default handler exits the process; observed with libX11
+    1.8.7) and hands every other display to the previous handler. XSetIOErrorExitHandler marks the
+    source lost so the thread stops; a lost display's flag is leaked, never freed under Xlib. The
+    handler stays installed (it chains, so other displays behave as before). xcb was considered
+    (no exit on server loss) but libxcb-screensaver is often not installed where libXss is.
+  - Windows: GetLastInputInfo with GetTickCount (32-bit wrap); windows-sys 0.61 features added to
+    goat2-host-cua only.
+  - A worker whose 5 s start was given up on finds its rendezvous ready message refused and closes
+    the source without polling.
 - **cuaStrictInputGuards toggle** in its own card (apps/web/src/settings/ComputerUseInputGuardsCard.tsx),
   mounted after the Cursor card; RemoteLiveAccessCard and the computer_use_disabled copy are
   untouched. Title and description reuse the mobile wording in all nine catalogs.
@@ -65,4 +73,16 @@ NOT RUN: Windows runtime of the input monitor and of the hover refusal (no Windo
 lidge cross-check on the PR).
 NOT RUN: macOS hover against a real app (AX alternate UI / Electron) and macOS build of these crates.
 NOT RUN: Mobile Hermes simulator screenshot (apps/mobile changed; needs the Mac).
+
+## Review round 1 (Codex xai/grok-4.7 xhigh, A-Gate and C-Gate on bbdba7bf7e): BLOCK, fixed
+
+- A P1: kind guessed from the core pointer mislabels the driver's own pointer input -> either-kind
+  events (above); lease test added in leases.rs.
+- C P1: two threads in libX11 without XInitThreads -> XInitThreads once; refused-ready worker exits.
+- P2: lost flag freed while Xlib held it -> leaked; hovered "unknown" kept category confirmed ->
+  unverifiable; guards card wrote a click-time snapshot -> page merges the saved patch into the
+  latest live settings; workflows.md now names hovered "unknown".
+- P3: docs/parity/computer-use-engine.md no longer says app hover is refused. Kept: the
+  linux_x11_session rule (requiring XDG_SESSION_TYPE=x11 would turn off startx/Xvfb sessions that
+  never set it); the unused "Keep typed text" string in apps/web/src/v1 is a v1 lift and stays.
 

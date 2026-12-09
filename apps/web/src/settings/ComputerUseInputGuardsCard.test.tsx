@@ -73,19 +73,19 @@ describe("Settings > Computer use > Strict input guards", () => {
     const update = vi
       .spyOn(client, "updateSettings")
       .mockResolvedValue({ type: "command_result", reqId: "r1", ok: true, value: {} });
-    const onUpdated = vi.fn();
+    const onPatchSaved = vi.fn();
     const container = await render(
       client,
       <ComputerUseInputGuardsCard
         hostSettings={defaultFakeHostSettings({ cuaStrictInputGuards: true })}
         settingsStatus="live"
-        onSettingsUpdated={onUpdated}
+        onPatchSaved={onPatchSaved}
         cardStyle={{}}
       />,
     );
     await act(async () => toggle(container)?.click());
     expect(update).toHaveBeenCalledExactlyOnceWith({ cuaStrictInputGuards: false });
-    expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ cuaStrictInputGuards: false }));
+    expect(onPatchSaved).toHaveBeenCalledExactlyOnceWith({ cuaStrictInputGuards: false });
   });
 
   it("writes through the scoped save of another machine", async () => {

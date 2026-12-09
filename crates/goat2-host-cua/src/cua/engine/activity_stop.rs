@@ -266,7 +266,8 @@ impl ActivityHandle {
 pub(super) struct MonitoredHumanEvent {
     pub(super) now: i64,
     pub(super) at: i64,
-    pub(super) kind: crate::cua::input_log::InputKind,
+    /// The kinds the event may be: one on macOS, both for a single-clock source (Linux, Windows).
+    pub(super) kinds: &'static [crate::cua::input_log::InputKind],
 }
 
 /// Routes a human-input event observed by `InputMonitor` into `ScreenPause`, enforcing the
@@ -287,7 +288,7 @@ pub(super) fn record_monitored_human_input(
     }
     let paused = {
         let mut pause = pause.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = pause.human_input(event.now, &[(event.at, Some(event.kind))]);
+        let _ = pause.human_input_of_kinds(event.now, &[(event.at, event.kinds)]);
         pause.is_paused()
     };
     if paused {

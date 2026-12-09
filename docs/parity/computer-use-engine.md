@@ -45,7 +45,7 @@ A lease belongs to its thread only while that thread runs (v1 ComputerUseLeases 
 
 ## Not yet (typed refusals, NotSent, until the next slices)
 
-- hover stays refused (v1 has no desktop hover; tabs only); list_menu_bar_extras stays refused (manifest).
+- list_menu_bar_extras stays refused (manifest). App hover is no longer refused (v1 had none): a window move_cursor that answers a hover only where the driver delivered one, else `hover_not_delivered` (crates/goat2-host-cua/src/cua/engine/hover.rs).
 - runInputWithEvidence (verify reads around an input, window diffs), CellWindowTracker per cell, sheet follow.
 - Stop all as one host action (UI); background runs counted as screen-taking; Always allow persisted across restarts; batches.
 - Keynote acceptance on juns-macbook-pro ("tab + Keynote in one cell").

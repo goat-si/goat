@@ -29,7 +29,7 @@ use std::time::Instant;
 use super::input_log::InputKind;
 
 mod any_input;
-pub use any_input::{AnyInputPoll, PointerState, linux_x11_session};
+pub use any_input::{EITHER, linux_x11_session};
 
 /// v1 PolledKind.interval (25 ms): short enough that a person's key and an agent's next one
 /// rarely share a poll.
@@ -197,7 +197,7 @@ impl InputMonitor {
     /// Starts polling; returns `None` when OS-level human-input monitoring is unavailable on this
     /// platform or the polling thread cannot start (then nothing pauses on a person's input, which
     /// the caller reports honestly).
-    pub fn start(report: impl Fn(i64, InputKind) + Send + 'static) -> Option<Self> {
+    pub fn start(report: impl Fn(i64, &'static [InputKind]) + Send + 'static) -> Option<Self> {
         #[cfg(target_os = "linux")]
         {
             any_input::start_any_input(any_input::x11::X11Source::open, report)
@@ -222,15 +222,13 @@ impl InputMonitor {
         {
             let stop = PollStop(Arc::new((Mutex::new(false), Condvar::new())));
             let thread_stop = stop.0.clone();
-            let kinds = [
-                (InputKind::Keyboard, KEYBOARD),
-                (InputKind::Pointer, POINTER),
-            ];
+            static KINDS: [InputKind; 2] = [InputKind::Keyboard, InputKind::Pointer];
+            let kinds = [(&KINDS[0], KEYBOARD), (&KINDS[1], POINTER)];
             std::thread::Builder::new()
                 .name("cua-human-input".into())
                 .spawn(move || {
                     let epoch = Instant::now();
-                    let mut polled: Vec<(InputKind, &[u32], PolledKind)> = kinds
+                    let mut polled: Vec<(&'static InputKind, &[u32], PolledKind)> = kinds
                         .iter()
                         .map(|(kind, types)| {
                             let s = seconds_since(types);
@@ -251,7 +249,10 @@ impl InputMonitor {
                                     let now_ms = wall_millis();
                                     let age_ms =
                                         ((after - event_mono).max(0.0) * 1000.0).round() as i64;
-                                    report(now_ms.saturating_sub(age_ms), *kind);
+                                    report(
+                                        now_ms.saturating_sub(age_ms),
+                                        std::slice::from_ref(*kind),
+                                    );
                                 }
                             }
                         },

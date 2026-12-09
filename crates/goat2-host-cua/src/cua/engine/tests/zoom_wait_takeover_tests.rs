@@ -603,7 +603,7 @@ async fn desktop_live_view_takeover_blocks_agents_dispatches_window_input_and_yi
         MonitoredHumanEvent {
             now,
             at: now,
-            kind: super::super::input_log::InputKind::Pointer,
+            kinds: &[super::super::input_log::InputKind::Pointer],
         },
     ));
     assert!(engine.pause().is_paused());

@@ -504,7 +504,7 @@ export function ComputerUseSettingsMain({
           unavailableReason={unavailableReason}
           scopeGeneration={scopeGeneration}
           savePatch={savePatch}
-          onSettingsUpdated={setHostSettings}
+          onPatchSaved={(patch) => setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev))}
           cardStyle={CARD_STYLE}
         />
 

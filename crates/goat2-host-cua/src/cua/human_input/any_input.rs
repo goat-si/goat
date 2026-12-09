@@ -1,72 +1,21 @@
-//! The Linux (X11) and Windows backends of the human-input monitor: systems that report only the
-//! time since the newest input of any kind, so the pointer names each event's kind.
+//! The Linux (X11) and Windows backends of the human-input monitor. Both systems report only the
+//! time since the newest input of any kind, so an event's kind is not known: it is reported as
+//! keyboard or pointer ([EITHER]) and a covering agent span of either kind makes it the agents'
+//! (ScreenPause::human_input_of_kinds). Guessing the kind from the core pointer would label the
+//! driver's own pointer input (an MPX master on Linux, a background click on Windows) as a key and
+//! pause or revoke a live view over the agent's own click.
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::sync::{Arc, Condvar, Mutex};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::time::{Duration, Instant};
 
-use super::{InputKind, PolledKind};
+use super::InputKind;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-use super::{POLL, PollStop, polling_loop, wall_millis};
+use super::{POLL, PollStop, PolledKind, polling_loop, wall_millis};
 
-/// Where the pointer is and which buttons are held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PointerState {
-    pub x: i32,
-    pub y: i32,
-    pub buttons: u32,
-}
-
-/// One "any input" source's bracketed poll: [PolledKind] finds each new newest event once, and
-/// the pointer since the previous poll names its kind (moved or a button held: pointer, else
-/// keyboard).
-#[derive(Debug, Clone, Copy)]
-pub struct AnyInputPoll {
-    any: PolledKind,
-    pointer: Option<PointerState>,
-}
-
-impl AnyInputPoll {
-    pub fn new_at(
-        start_mono: f64,
-        after_mono: f64,
-        seconds_since: f64,
-        pointer: Option<PointerState>,
-    ) -> Self {
-        Self {
-            any: PolledKind::new_at(start_mono, after_mono, seconds_since),
-            pointer,
-        }
-    }
-
-    /// The new event's estimated monotonic time and kind, or None when there is none.
-    pub fn poll(
-        &mut self,
-        before_mono: f64,
-        after_mono: f64,
-        seconds_since: f64,
-        pointer: Option<PointerState>,
-    ) -> Option<(f64, InputKind)> {
-        let pointer_used = match (self.pointer, pointer) {
-            (_, Some(now)) if now.buttons != 0 => true,
-            (Some(before), Some(now)) => before.x != now.x || before.y != now.y,
-            _ => false,
-        };
-        if pointer.is_some() {
-            self.pointer = pointer;
-        }
-        let event = self
-            .any
-            .poll_bracketed(before_mono, after_mono, seconds_since)?;
-        let kind = if pointer_used {
-            InputKind::Pointer
-        } else {
-            InputKind::Keyboard
-        };
-        Some((event, kind))
-    }
-}
+/// The kinds a single-clock event may be.
+pub const EITHER: &[InputKind] = &[InputKind::Keyboard, InputKind::Pointer];
 
 /// Whether this Linux session's input can be read through X11: a display, and not a Wayland
 /// session (where XWayland's idle time sees only X clients' input).
@@ -84,21 +33,22 @@ pub fn linux_x11_session(
 /// A system that reports the time since the newest input of any kind.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(super) trait AnySource {
-    /// Seconds since the newest keyboard or pointer input, and the pointer now; None when the
-    /// source is gone (the monitor then stops).
-    fn sample(&mut self) -> Option<(f64, Option<PointerState>)>;
+    /// Seconds since the newest keyboard or pointer input; None when the source is gone (the
+    /// monitor then stops).
+    fn seconds_since_input(&mut self) -> Option<f64>;
 }
 
 /// Opens the source on the polling thread and polls it every [POLL] until the monitor is dropped
-/// or the source is lost; None when the source does not open (no thread keeps running then).
+/// or the source is lost; None when the source does not open within 5 s. A worker whose start was
+/// given up on sees its ready message refused and closes the source without polling.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(super) fn start_any_input<S: AnySource>(
     open: impl FnOnce() -> Option<S> + Send + 'static,
-    report: impl Fn(i64, InputKind) + Send + 'static,
+    report: impl Fn(i64, &'static [InputKind]) + Send + 'static,
 ) -> Option<PollStop> {
     let stop = PollStop(Arc::new((Mutex::new(false), Condvar::new())));
     let thread_stop = stop.0.clone();
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(0);
     std::thread::Builder::new()
         .name("cua-human-input".into())
         .spawn(move || {
@@ -107,13 +57,16 @@ pub(super) fn start_any_input<S: AnySource>(
                 return;
             };
             let epoch = Instant::now();
-            let Some((s, pointer)) = source.sample() else {
+            let Some(s) = source.seconds_since_input() else {
                 let _ = ready_tx.send(false);
                 return;
             };
             let after = epoch.elapsed().as_secs_f64();
-            let mut state = AnyInputPoll::new_at(after, after, s, pointer);
-            let _ = ready_tx.send(true);
+            let mut state = PolledKind::new_at(after, after, s);
+            // A rendezvous send: it fails when start() already gave up, and then nothing polls.
+            if ready_tx.send(true).is_err() {
+                return;
+            }
             let stop_on_loss = thread_stop.clone();
             let mut lost = false;
             polling_loop(
@@ -125,7 +78,7 @@ pub(super) fn start_any_input<S: AnySource>(
                         return;
                     }
                     let before = epoch.elapsed().as_secs_f64();
-                    let Some((s, pointer)) = source.sample() else {
+                    let Some(s) = source.seconds_since_input() else {
                         lost = true;
                         tracing::warn!(
                             target: "goat2_host::cua::human_input",
@@ -137,9 +90,9 @@ pub(super) fn start_any_input<S: AnySource>(
                         return;
                     };
                     let after = epoch.elapsed().as_secs_f64();
-                    if let Some((event_mono, kind)) = state.poll(before, after, s, pointer) {
+                    if let Some(event_mono) = state.poll_bracketed(before, after, s) {
                         let age_ms = ((after - event_mono).max(0.0) * 1000.0).round() as i64;
-                        report(wall_millis().saturating_sub(age_ms), kind);
+                        report(wall_millis().saturating_sub(age_ms), EITHER);
                     }
                 },
             );
@@ -153,11 +106,11 @@ pub(super) fn start_any_input<S: AnySource>(
 
 #[cfg(target_os = "linux")]
 pub(super) mod x11 {
-    use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void};
+    use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, OnceLock};
 
-    use super::{AnySource, PointerState};
+    use super::AnySource;
 
     type Display = c_void;
     type Window = c_ulong;
@@ -174,33 +127,21 @@ pub(super) mod x11 {
     }
 
     type IoExitHandler = unsafe extern "C" fn(*mut Display, *mut c_void);
+    type IoErrorHandler = unsafe extern "C" fn(*mut Display) -> c_int;
+    type InitThreads = unsafe extern "C" fn() -> c_int;
     type OpenDisplay = unsafe extern "C" fn(*const c_char) -> *mut Display;
     type CloseDisplay = unsafe extern "C" fn(*mut Display) -> c_int;
     type DefaultRoot = unsafe extern "C" fn(*mut Display) -> Window;
     type SetIoExit = unsafe extern "C" fn(*mut Display, Option<IoExitHandler>, *mut c_void);
+    type SetIoError = unsafe extern "C" fn(Option<IoErrorHandler>) -> Option<IoErrorHandler>;
     type SsQueryExtension = unsafe extern "C" fn(*mut Display, *mut c_int, *mut c_int) -> c_int;
     type SsQueryInfo = unsafe extern "C" fn(*mut Display, Window, *mut XScreenSaverInfo) -> c_int;
-    type IoErrorHandler = unsafe extern "C" fn(*mut Display) -> c_int;
-    type SetIoError = unsafe extern "C" fn(Option<IoErrorHandler>) -> Option<IoErrorHandler>;
-    type QueryPointer = unsafe extern "C" fn(
-        *mut Display,
-        Window,
-        *mut Window,
-        *mut Window,
-        *mut c_int,
-        *mut c_int,
-        *mut c_int,
-        *mut c_int,
-        *mut c_uint,
-    ) -> c_int;
 
     struct Lib {
         open_display: OpenDisplay,
         close_display: CloseDisplay,
         default_root: DefaultRoot,
-        query_pointer: QueryPointer,
         set_io_exit: SetIoExit,
-        set_io_error: SetIoError,
         ss_query_extension: SsQueryExtension,
         ss_query_info: SsQueryInfo,
     }
@@ -217,49 +158,12 @@ pub(super) mod x11 {
         (!sym.is_null()).then_some(sym)
     }
 
-    impl Lib {
-        /// libX11 (1.7+, for XSetIOErrorExitHandler) and libXss. The handles stay loaded for the
-        /// life of the process, as Xlib expects.
-        fn load() -> Option<Self> {
-            let x11 = library(c"libX11.so.6")?;
-            let xss = library(c"libXss.so.1")?;
-            let open_display = symbol(x11, c"XOpenDisplay")?;
-            let close_display = symbol(x11, c"XCloseDisplay")?;
-            let default_root = symbol(x11, c"XDefaultRootWindow")?;
-            let query_pointer = symbol(x11, c"XQueryPointer")?;
-            let set_io_exit = symbol(x11, c"XSetIOErrorExitHandler")?;
-            let set_io_error = symbol(x11, c"XSetIOErrorHandler")?;
-            let ss_query_extension = symbol(xss, c"XScreenSaverQueryExtension")?;
-            let ss_query_info = symbol(xss, c"XScreenSaverQueryInfo")?;
-            // SAFETY: each symbol is cast to its documented Xlib / Xss C signature.
-            unsafe {
-                Some(Self {
-                    open_display: std::mem::transmute::<*mut c_void, OpenDisplay>(open_display),
-                    close_display: std::mem::transmute::<*mut c_void, CloseDisplay>(close_display),
-                    default_root: std::mem::transmute::<*mut c_void, DefaultRoot>(default_root),
-                    query_pointer: std::mem::transmute::<*mut c_void, QueryPointer>(query_pointer),
-                    set_io_exit: std::mem::transmute::<*mut c_void, SetIoExit>(set_io_exit),
-                    set_io_error: std::mem::transmute::<*mut c_void, SetIoError>(set_io_error),
-                    ss_query_extension: std::mem::transmute::<*mut c_void, SsQueryExtension>(
-                        ss_query_extension,
-                    ),
-                    ss_query_info: std::mem::transmute::<*mut c_void, SsQueryInfo>(ss_query_info),
-                })
-            }
-        }
-    }
-
-    /// Marks the connection lost instead of exiting the process. Xlib calls it inside the failing
-    /// request, on the polling thread; after it no Xlib call touches the display again.
-    unsafe extern "C" fn connection_lost(_display: *mut Display, flag: *mut c_void) {
-        // SAFETY: flag is the boxed AtomicBool owned by the X11Source that registered it.
-        unsafe { (*flag.cast::<AtomicBool>()).store(true, Ordering::Release) };
-    }
-
-    /// The monitor's own displays (as addresses) and the I/O error handler that was in place
-    /// before ours. Xlib's I/O error handler is process-wide and its default prints and exits
-    /// before the per-display exit handler runs, so ours returns for the monitor's displays (the
-    /// exit handler then marks them lost) and hands every other display to the previous handler.
+    /// Process-wide Xlib setup, done once before this process's first Xlib call: XInitThreads (a
+    /// monitor restarted while an old worker is still inside Xlib runs two threads in libX11) and
+    /// an I/O error handler that returns for the monitor's own displays, whose exit handler then
+    /// marks them lost, and hands every other display to the handler that was there before.
+    /// Xlib's default I/O error handler prints and exits the process (libX11 1.8.7, observed).
+    static XLIB_READY: OnceLock<bool> = OnceLock::new();
     static OURS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     static PREVIOUS: OnceLock<Option<IoErrorHandler>> = OnceLock::new();
 
@@ -275,11 +179,60 @@ pub(super) mod x11 {
         }
     }
 
+    impl Lib {
+        /// libX11 (1.7+, for XSetIOErrorExitHandler) and libXss. The handles stay loaded for the
+        /// life of the process, as Xlib expects.
+        fn load() -> Option<Self> {
+            let x11 = library(c"libX11.so.6")?;
+            let xss = library(c"libXss.so.1")?;
+            let init_threads = symbol(x11, c"XInitThreads")?;
+            let set_io_error = symbol(x11, c"XSetIOErrorHandler")?;
+            let open_display = symbol(x11, c"XOpenDisplay")?;
+            let close_display = symbol(x11, c"XCloseDisplay")?;
+            let default_root = symbol(x11, c"XDefaultRootWindow")?;
+            let set_io_exit = symbol(x11, c"XSetIOErrorExitHandler")?;
+            let ss_query_extension = symbol(xss, c"XScreenSaverQueryExtension")?;
+            let ss_query_info = symbol(xss, c"XScreenSaverQueryInfo")?;
+            // SAFETY: each symbol is cast to its documented Xlib / Xss C signature; XInitThreads
+            // and XSetIOErrorHandler run once, before this process opens any display.
+            unsafe {
+                let ready = *XLIB_READY.get_or_init(|| {
+                    let init = std::mem::transmute::<*mut c_void, InitThreads>(init_threads);
+                    let set = std::mem::transmute::<*mut c_void, SetIoError>(set_io_error);
+                    let threads = init() != 0;
+                    PREVIOUS.get_or_init(|| set(Some(io_error)));
+                    threads
+                });
+                if !ready {
+                    return None;
+                }
+                Some(Self {
+                    open_display: std::mem::transmute::<*mut c_void, OpenDisplay>(open_display),
+                    close_display: std::mem::transmute::<*mut c_void, CloseDisplay>(close_display),
+                    default_root: std::mem::transmute::<*mut c_void, DefaultRoot>(default_root),
+                    set_io_exit: std::mem::transmute::<*mut c_void, SetIoExit>(set_io_exit),
+                    ss_query_extension: std::mem::transmute::<*mut c_void, SsQueryExtension>(
+                        ss_query_extension,
+                    ),
+                    ss_query_info: std::mem::transmute::<*mut c_void, SsQueryInfo>(ss_query_info),
+                })
+            }
+        }
+    }
+
+    /// Marks the connection lost instead of exiting the process. Xlib calls it inside the failing
+    /// request, on the polling thread; after it no Xlib call touches the display again.
+    unsafe extern "C" fn connection_lost(_display: *mut Display, flag: *mut c_void) {
+        // SAFETY: flag is the AtomicBool the X11Source registered; it is never freed while the
+        // display may still call this (closed displays first, lost ones leak it).
+        unsafe { (*flag.cast::<AtomicBool>()).store(true, Ordering::Release) };
+    }
+
     pub(in crate::cua::human_input) struct X11Source {
         lib: Lib,
         display: *mut Display,
         root: Window,
-        lost: Box<AtomicBool>,
+        lost: Option<Box<AtomicBool>>,
     }
 
     impl X11Source {
@@ -313,10 +266,8 @@ pub(super) mod x11 {
             OURS.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(display as usize);
-            // SAFETY: installs io_error once per process, keeping the previous handler to chain.
-            PREVIOUS.get_or_init(|| unsafe { (lib.set_io_error)(Some(io_error)) });
             let (mut event_base, mut error_base) = (0, 0);
-            // SAFETY: a live display; the flag outlives it (the source drops it after closing).
+            // SAFETY: a live display; the flag outlives it (see Drop).
             let usable = unsafe {
                 (lib.set_io_exit)(display, Some(connection_lost), flag);
                 (lib.ss_query_extension)(display, &mut event_base, &mut error_base) != 0
@@ -327,64 +278,41 @@ pub(super) mod x11 {
                 lib,
                 display,
                 root,
-                lost,
+                lost: Some(lost),
             };
             (usable && !source.is_lost()).then_some(source)
         }
 
         fn is_lost(&self) -> bool {
-            self.lost.load(Ordering::Acquire)
-        }
-
-        fn pointer(&self) -> Option<PointerState> {
-            let (mut root, mut child) = (0, 0);
-            let (mut x, mut y, mut wx, mut wy, mut mask) = (0, 0, 0, 0, 0);
-            // SAFETY: a live display and its root window; the out-params are locals.
-            let same_screen = unsafe {
-                (self.lib.query_pointer)(
-                    self.display,
-                    self.root,
-                    &mut root,
-                    &mut child,
-                    &mut x,
-                    &mut y,
-                    &mut wx,
-                    &mut wy,
-                    &mut mask,
-                )
-            };
-            // Button1Mask..Button5Mask are 1 << 8 .. 1 << 12.
-            (same_screen != 0 && !self.is_lost()).then_some(PointerState {
-                x,
-                y,
-                buttons: mask & 0x1f00,
-            })
+            self.lost
+                .as_ref()
+                .is_some_and(|l| l.load(Ordering::Acquire))
         }
     }
 
     impl AnySource for X11Source {
-        fn sample(&mut self) -> Option<(f64, Option<PointerState>)> {
+        fn seconds_since_input(&mut self) -> Option<f64> {
             if self.is_lost() {
                 return None;
             }
             let mut info = XScreenSaverInfo::default();
             // SAFETY: a live display, its root window and a local XScreenSaverInfo.
             let ok = unsafe { (self.lib.ss_query_info)(self.display, self.root, &mut info) } != 0;
-            if !ok || self.is_lost() {
-                return None;
-            }
-            let pointer = self.pointer();
-            if self.is_lost() {
-                return None;
-            }
-            Some((info.idle as f64 / 1000.0, pointer))
+            (ok && !self.is_lost()).then_some(info.idle as f64 / 1000.0)
         }
     }
 
     impl Drop for X11Source {
         fn drop(&mut self) {
-            if !self.is_lost() {
-                // SAFETY: the display is live and closed once, on the thread that opened it.
+            if self.is_lost() {
+                // The dead display is never closed, and its exit-handler data still points at the
+                // flag: leak it (one byte per lost server) rather than leave Xlib a dangling one.
+                if let Some(flag) = self.lost.take() {
+                    Box::leak(flag);
+                }
+            } else {
+                // SAFETY: the display is live and closed once, on the thread that opened it; after
+                // this Xlib no longer holds the flag.
                 unsafe { (self.lib.close_display)(self.display) };
             }
             let mut ours = OURS.lock().unwrap_or_else(|e| e.into_inner());
@@ -395,27 +323,22 @@ pub(super) mod x11 {
 
 #[cfg(target_os = "windows")]
 pub(super) mod win32 {
-    use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
-        VK_XBUTTON1, VK_XBUTTON2,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
-    use super::{AnySource, PointerState};
+    use super::AnySource;
 
     pub(in crate::cua::human_input) struct Win32Source;
 
     impl Win32Source {
         pub(in crate::cua::human_input) fn open() -> Option<Self> {
             let mut source = Self;
-            source.sample().map(|_| source)
+            source.seconds_since_input().map(|_| source)
         }
     }
 
     impl AnySource for Win32Source {
-        fn sample(&mut self) -> Option<(f64, Option<PointerState>)> {
+        fn seconds_since_input(&mut self) -> Option<f64> {
             let mut info = LASTINPUTINFO {
                 cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
                 dwTime: 0,
@@ -427,22 +350,7 @@ pub(super) mod win32 {
             // Both are 32-bit milliseconds that wrap every 49.7 days: subtract modulo 2^32.
             // SAFETY: GetTickCount has no preconditions.
             let idle_ms = unsafe { GetTickCount() }.wrapping_sub(info.dwTime);
-            let mut at = POINT { x: 0, y: 0 };
-            // SAFETY: a local POINT. It fails on a secure desktop; the kind then falls back.
-            let pointer = (unsafe { GetCursorPos(&mut at) } != 0).then(|| {
-                let buttons = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
-                    .iter()
-                    .enumerate()
-                    // SAFETY: reads one key's state; the high bit set (negative) means down.
-                    .filter(|(_, vk)| unsafe { GetAsyncKeyState(i32::from(**vk)) } < 0)
-                    .fold(0u32, |mask, (i, _)| mask | (1 << i));
-                PointerState {
-                    x: at.x,
-                    y: at.y,
-                    buttons,
-                }
-            });
-            Some((f64::from(idle_ms) / 1000.0, pointer))
+            Some(f64::from(idle_ms) / 1000.0)
         }
     }
 }
@@ -451,74 +359,9 @@ pub(super) mod win32 {
 mod tests {
     use super::*;
 
-    const AT: PointerState = PointerState {
-        x: 10,
-        y: 20,
-        buttons: 0,
-    };
-
     #[test]
-    fn a_new_input_with_a_still_pointer_is_a_key() {
-        let mut poll = AnyInputPoll::new_at(100.0, 100.0, 5.0, Some(AT));
-        // Nothing new: the newest input is from before the start.
-        assert_eq!(poll.poll(100.025, 100.026, 5.026, Some(AT)), None);
-        let (at, kind) = poll
-            .poll(101.010, 101.011, 0.0105, Some(AT))
-            .expect("new input");
-        assert!((at - 101.0).abs() < 0.002);
-        assert_eq!(kind, InputKind::Keyboard);
-        // The same input is not reported twice.
-        assert_eq!(poll.poll(101.035, 101.036, 0.0355, Some(AT)), None);
-    }
-
-    #[test]
-    fn a_moved_pointer_or_a_held_button_is_pointer_input() {
-        let mut poll = AnyInputPoll::new_at(100.0, 100.0, 5.0, Some(AT));
-        let moved = PointerState { x: 14, ..AT };
-        assert_eq!(
-            poll.poll(101.010, 101.011, 0.0105, Some(moved))
-                .map(|e| e.1),
-            Some(InputKind::Pointer)
-        );
-        let held = PointerState {
-            buttons: 1 << 8,
-            ..moved
-        };
-        assert_eq!(
-            poll.poll(102.010, 102.011, 0.0105, Some(held)).map(|e| e.1),
-            Some(InputKind::Pointer)
-        );
-        // Released in place, then a key: keyboard again.
-        let _ = poll.poll(102.5, 102.501, 5.0, Some(moved));
-        assert_eq!(
-            poll.poll(103.010, 103.011, 0.0105, Some(moved))
-                .map(|e| e.1),
-            Some(InputKind::Keyboard)
-        );
-    }
-
-    #[test]
-    fn a_pointer_move_without_new_input_reports_nothing() {
-        // The agent's window hover never moves the real pointer; a pointer that moved with no
-        // newer input time (another reader's warp) is not a person's event.
-        let mut poll = AnyInputPoll::new_at(100.0, 100.0, 5.0, Some(AT));
-        let moved = PointerState { x: 99, ..AT };
-        assert_eq!(poll.poll(100.025, 100.026, 5.026, Some(moved)), None);
-    }
-
-    #[test]
-    fn an_unreadable_pointer_keeps_the_last_one_and_counts_as_a_key() {
-        let mut poll = AnyInputPoll::new_at(100.0, 100.0, 5.0, Some(AT));
-        assert_eq!(
-            poll.poll(101.010, 101.011, 0.0105, None).map(|e| e.1),
-            Some(InputKind::Keyboard)
-        );
-        let moved = PointerState { y: 30, ..AT };
-        assert_eq!(
-            poll.poll(102.010, 102.011, 0.0105, Some(moved))
-                .map(|e| e.1),
-            Some(InputKind::Pointer)
-        );
+    fn a_single_clock_event_may_be_either_kind() {
+        assert_eq!(EITHER, &[InputKind::Keyboard, InputKind::Pointer]);
     }
 
     #[test]
@@ -544,8 +387,8 @@ mod tests {
     #[ignore = "needs an X11 display, xdotool and libXss"]
     fn live_x11_reports_a_key_and_a_pointer_move_once_each() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let monitor = super::super::InputMonitor::start(move |at, kind| {
-            let _ = tx.send((at, kind));
+        let monitor = super::super::InputMonitor::start(move |at, kinds| {
+            let _ = tx.send((at, kinds));
         })
         .expect("monitor starts on an X11 display");
         let xdotool = |args: &[&str]| {
@@ -561,11 +404,12 @@ mod tests {
         // Input within the first poll counts as from before the start (PolledKind slack).
         std::thread::sleep(super::super::POLL * 3); // discipline-allow: test-fixed-sleep bounded gap after the monitor starts
         xdotool(&["mousemove", "40", "50"]);
-        assert_eq!(next(), InputKind::Pointer);
-        // Wait out one poll so the key lands on a still pointer.
+        assert_eq!(next(), EITHER);
         std::thread::sleep(super::super::POLL * 3); // discipline-allow: test-fixed-sleep bounded gap between two synthetic inputs
         xdotool(&["key", "shift"]);
-        assert_eq!(next(), InputKind::Keyboard);
+        assert_eq!(next(), EITHER);
+        // The same input is not reported twice.
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
         drop(monitor);
         // Nothing more is reported after the monitor is dropped.
         xdotool(&["mousemove", "80", "90"]);
