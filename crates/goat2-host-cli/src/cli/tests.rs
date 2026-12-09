@@ -2429,7 +2429,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     // + mcpLazyStartServers (#4455, agent writable).
     // + enableAgentBrowserAccess (Part 6A-4, person only).
     // + directMode (TS-1, person only).
-    assert_eq!(keys.len(), 44);
+    // + remoteLiveAccess (owner 2026-12-09 opt-out, person only).
+    assert_eq!(keys.len(), 45);
 
     let agent_count = keys
         .iter()
@@ -2443,8 +2444,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     assert_eq!(agent_count, 19);
     // Memory v2 adds four person-only keys; automatic updates add two; proxy routing adds three;
     // lanConnections and cuaStrictInputGuards add two; githubAccountChoices (#4224) adds one;
-    // providerOrder (#4257) adds one; enableAgentBrowserAccess (Part 6A-4) adds one; directMode (TS-1) adds one.
-    assert_eq!(person_only_count, 25);
+    // providerOrder (#4257) adds one; enableAgentBrowserAccess (Part 6A-4) adds one; directMode (TS-1) adds one; remoteLiveAccess adds one.
+    assert_eq!(person_only_count, 26);
     assert!(
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),

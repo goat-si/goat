@@ -1188,6 +1188,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     loop {
         // Tests only ([WriterPause]): every writer arm holds its frames.
         let held = app.pause.as_ref().is_some_and(|p| p.held());
+        // A lowering that landed while this task was busy is applied before anything else is
+        // written (the select below is unbiased).
+        if let Some(rx) = live_access_rx.as_mut()
+            && rx.has_changed().unwrap_or(false)
+        {
+            let state = *rx.borrow_and_update();
+            drop_unwatchable_previews(&mut subs, &tx, &state);
+        }
         tokio::select! {
             _ = locate_tasks.join_next(), if !locate_tasks.is_empty() => {}
             incoming = stream.next() => {
@@ -2310,16 +2318,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                 break;
             }
             state = live_access::changed(&mut live_access_rx) => {
-                let gone = live_access::unwatchable(&state);
-                let ended: Vec<String> = subs
-                    .iter()
-                    .filter(|(_, sub)| sub.preview_surface().is_some_and(|s| gone.contains(&s)))
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                for id in ended {
-                    subs.remove(&id);
-                    error(&tx, Some(id), None, "live_access_off", "This machine no longer shares this live view with other devices.");
-                }
+                drop_unwatchable_previews(&mut subs, &tx, &state);
             }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
@@ -2335,6 +2334,30 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     }
     if phone.is_some() {
         let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+    }
+}
+
+/// Ends a paired phone's previews of surfaces this host's remote live access no longer lets it watch.
+fn drop_unwatchable_previews(
+    subs: &mut HashMap<String, Sub>,
+    tx: &Tx,
+    state: &goat2_host_kit::live_access::LiveAccessState,
+) {
+    let gone = live_access::unwatchable(state);
+    let ended: Vec<String> = subs
+        .iter()
+        .filter(|(_, sub)| sub.preview_surface().is_some_and(|s| gone.contains(&s)))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ended {
+        subs.remove(&id);
+        error(
+            tx,
+            Some(id),
+            None,
+            "live_access_off",
+            "This machine no longer shares this live view with other devices.",
+        );
     }
 }
 

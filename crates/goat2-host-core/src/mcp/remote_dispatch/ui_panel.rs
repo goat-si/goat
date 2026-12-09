@@ -762,12 +762,7 @@ impl RemoteMachineSurface {
             Self::WatchPolicy => {
                 client.supports_ui_remote_settings && client.supports_ui_watch_policy
             }
-            Self::LiveAccess => {
-                // live_access/1 is newer than watch_policy/1, so a frame with both fields is covered.
-                client.supports_ui_remote_settings
-                    && client.supports_live_access
-                    && client.supports_ui_watch_policy
-            }
+            Self::LiveAccess => client.supports_ui_remote_settings && client.supports_live_access,
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
             Self::Storage => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_storage

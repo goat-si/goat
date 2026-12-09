@@ -86,6 +86,42 @@ contracts). Owner policy 2026-12-09: default allow all (opt-out). Out of scope (
   allowed by default.
 - phone router does not serve `/api/device*` (pin).
 
+## A-gate (Grok 4.7 xhigh, owner directive 2026-12-09: Grok for new subagents)
+
+Round 1 FAIL, three P1s, all taken into the build (no second plan round; the C-gate reviewed the result):
+
+1. Paired-phone live view runs on the local UI loop (`ws/mod.rs`), not a phone loop: the phone branch now admits
+   there, puts tickets on takes and inputs, registers the synchronous revoker and drops previews of surfaces now `off`.
+2. Device input was fenced before awaits and the hub write runs in a spawned task (task-locals do not follow): the
+   ticket is passed explicitly into `relay_phone_input_fenced` and checked right before `phys.send_input` and right
+   before each hub message (a refused swipe sends its closing message so nothing stays pressed).
+3. The computer-use refusal was planned in `validate_value_for_key`, which the person's `goat2 settings set` shares:
+   it lives in `agent_value_refusal`, called only from `validate_patch` and the agent CLI parser.
+
+P2 decisions: re-admit after `validate_peer_thread_cwd` (done); a take that commits during a lowering is given back
+(done). Not done, by decision: bumping `HOST_SETTINGS_FILE_VERSION`. An older build that rewrites settings.json drops
+`remoteLiveAccess` (back to control); a version 2 file would instead make the older build read every setting as its
+default and refuse all updates, which reopens access too and loses every other setting. Downgrade stays documented.
+
+## Build decisions
+
+- The fence lives in `goat2-host-kit` (`live_access.rs`), owned by `SettingsStore` (no new `Inner` field). `set`
+  bumps the lowered surfaces' generations and runs `on_lowered` listeners before the store publishes; listeners only
+  clear flags and give back this connection's leases (`release_thread_for_connection`, which spawns its own cleanup).
+- `WsHost::live_access()` defaults to None (no settings, no enforcement, no `live_access/1`); `Host` returns its fence.
+- Refusal reasons: `live_access_off`, `live_access_view_only`, `live_access_revoked` (admitted, then lowered).
+- A sending host refuses `remoteLiveAccess` to a peer without `live_access/1` (`remote_outdated`), since an older
+  owner ignores the field and would answer ok.
+- `MobileLiveView` (`GOAT2_MOBILE_LIVE_VIEW`) stays an extra phone gate; the setting is the owner's opt-out on top.
+- `phone_relay.rs` tests moved to `phone_relay_tests.rs` so the file stays under 1000 lines (ratchet 230/230).
+
+## C-gate (Grok 4.7 xhigh)
+
+Round 1 FAIL on one P1: `phone_relay.rs` crossed 1000 lines (fixed as above). P2s fixed: per-message fence on hub
+input, live access surface gated on `live_access/1` only, the remote preview test now requires `live_access_off`, and
+the phone loop applies a pending lowering before each select (the select is unbiased). P2 kept: a preview frame
+already queued on a connection can still be written once after a lowering (control ends synchronously).
+
 ## Verification
 (filled during Check)
 

@@ -4973,21 +4973,14 @@ async fn a_remote_live_preview_follows_the_owners_remote_live_access() {
     let ended = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let frame = receive(&mut ws).await;
-            if frame["subId"] == "pf"
-                && (frame["type"] == "error"
-                    || (frame["type"] == "preview_frame"
-                        && frame["event"]["type"] == "unavailable"))
-            {
+            if frame["subId"] == "pf" && frame["type"] == "error" {
                 return frame;
             }
         }
     })
     .await
     .expect("the picture ends on A");
-    assert!(
-        ended.to_string().contains("live_access_off") || ended["type"] == "preview_frame",
-        "{ended}"
-    );
+    assert!(ended.to_string().contains("live_access_off"), "{ended}");
     let after = tokio::time::timeout(Duration::from_millis(1500), async {
         loop {
             let frame = receive(&mut ws).await;
