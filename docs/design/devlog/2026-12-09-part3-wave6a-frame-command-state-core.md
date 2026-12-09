@@ -67,4 +67,3 @@ Lines in the four files: frames 551 -> 455, state 409 -> 312, commands 453 -> 23
 - `python3 scripts/v1-lift.py --check`: 0 problems. The barrel bundles with rolldown (439 exports, no warnings) and
   imports in Node.
 - NOT RUN: the phone runtime does not use these modules yet (follow-up); no app-level e2e (no UI change).
-
