@@ -29,6 +29,7 @@ mod binding;
 mod cookie_guard;
 mod cursor;
 mod images;
+mod inspect_args;
 mod observation;
 mod observe_budget;
 mod relay_send;
@@ -41,6 +42,8 @@ use self::binding::*;
 use self::cookie_guard::*;
 use self::cursor::*;
 use self::images::*;
+pub(in crate::screen) use self::inspect_args::reset_cell_emulation;
+use self::inspect_args::*;
 use self::observation::*;
 use self::observe_budget::*;
 use self::relay_send::*;
@@ -159,6 +162,10 @@ pub(super) enum TabMethod {
     WaitFor,
     ReadSiteNote,
     WriteSiteNote,
+    Emulate,
+    Network,
+    WsFrames,
+    Analyze,
 }
 
 impl TabMethod {
@@ -188,6 +195,10 @@ impl TabMethod {
             "tab_fill_login" => Self::FillLogin,
             "tab_fill_card" => Self::FillCard,
             "tab_fill_one_time_code" => Self::FillOneTimeCode,
+            "tab_emulate" => Self::Emulate,
+            "tab_network" => Self::Network,
+            "tab_ws_frames" => Self::WsFrames,
+            "tab_analyze" => Self::Analyze,
             "read_site_note" if tab_target => Self::ReadSiteNote,
             "write_site_note" if tab_target => Self::WriteSiteNote,
             "observe" if tab_target => Self::Observe,
@@ -220,6 +231,9 @@ impl TabMethod {
             | Self::ReadPage
             | Self::Fetch
             | Self::WaitFor
+            | Self::Network
+            | Self::WsFrames
+            | Self::Analyze
             | Self::ReadSiteNote => false,
             Self::Open
             | Self::Close
@@ -246,6 +260,7 @@ impl TabMethod {
             | Self::FillLogin
             | Self::FillCard
             | Self::FillOneTimeCode
+            | Self::Emulate
             | Self::WriteSiteNote => true,
         }
     }
@@ -1549,6 +1564,30 @@ async fn call_impl(
                         values,
                     }
                 }
+                TabMethod::Emulate => match emulate_request(&args, &tab_ref) {
+                    Ok(request) => {
+                        match &request {
+                            ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
+                                note_reset(tabs, &tab_ref)
+                            }
+                            _ => note_emulated(tabs, &tab_ref),
+                        }
+                        request
+                    }
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::Network => match network_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::WsFrames => match ws_frames_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::Analyze => match analyze_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
                 TabMethod::Evaluate => {
                     let Some(expression) = args
                         .get("expression")
@@ -2000,6 +2039,11 @@ async fn call_impl(
             logs["truncated"] = json!(ok.truncated || ok.value["truncated"] == true);
             logs
         }
+        TabMethod::Network | TabMethod::WsFrames => fit_entries(
+            ok.value,
+            ok.truncated,
+            ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES),
+        ),
         TabMethod::ListTabs => {
             if ok.value.is_null() {
                 json!({"tabs": []})

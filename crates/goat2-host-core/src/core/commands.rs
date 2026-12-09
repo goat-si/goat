@@ -34,6 +34,7 @@ mod computer_use;
 mod create;
 mod dedupe;
 mod device_settings;
+pub(crate) use device_settings::live_access_error;
 mod execute_0_1;
 mod execute_10_16;
 mod execute_11_13;
@@ -2446,6 +2447,10 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         Some(self.inner.settings.watch())
+    }
+
+    fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
+        Some(self.inner.settings.live_access())
     }
 
     fn watch_appearance(

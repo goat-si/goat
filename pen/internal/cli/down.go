@@ -34,6 +34,11 @@ func RunDown(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if mode := installedService(st); mode != "none" {
+		// Record the explicit stop marker on launchd/systemd just as Windows and unmanaged mode do,
+		// so supervisors distinguish explicit user opt-out from crashes.
+		if err := st.WriteAtomic(downMarker, nil, 0o600); err != nil {
+			return fail(stderr, err)
+		}
 		if err := stopService(mode, st); err != nil {
 			return fail(stderr, err)
 		}

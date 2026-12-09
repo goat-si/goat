@@ -267,14 +267,15 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
   const optionRefs = useRef<Partial<Record<DirectMode, HTMLButtonElement | null>>>({});
   // Only the latest save's answer counts: an older one answering late must not clear a newer choice.
   const saveSeq = useRef(0);
-  const current: DirectMode = lan.relayOnly === true ? "off" : mode;
+  // Windows (relayOnly) unlocks Off and Tailnet direct (via tailscale serve); LAN stays disabled.
+  const current: DirectMode = lan.relayOnly === true ? (mode === "tailnet" ? "tailnet" : "off") : mode;
   // The choice shows at once and stays until the host reports it (no flicker back while the status frame is on its way).
   if (pending !== null && pending === current) setPending(null);
   const shown = pending ?? current;
-  const locked = lan.relayOnly === true;
+  const isOptionLocked = (option: DirectMode) => lan.relayOnly === true && option === "lan";
 
   const choose = async (next: DirectMode) => {
-    if (locked || next === shown) return;
+    if (isOptionLocked(next) || next === shown) return;
     setPending(next);
     setSaveError(null);
     const seq = ++saveSeq.current;
@@ -287,31 +288,33 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
   };
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, from: DirectMode) => {
     const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-    if (step === 0 || locked) return;
+    if (step === 0) return;
+    const selectable = DIRECT_MODES.filter((opt) => !isOptionLocked(opt));
+    if (selectable.length <= 1) return;
     event.preventDefault();
-    const index = DIRECT_MODES.indexOf(from);
-    const next = DIRECT_MODES[(index + step + DIRECT_MODES.length) % DIRECT_MODES.length];
+    const index = selectable.indexOf(from);
+    const next = selectable[(Math.max(0, index) + step + selectable.length) % selectable.length];
     if (next === undefined) return;
     optionRefs.current[next]?.focus();
     void choose(next);
   };
 
   // The shared note model (@goat2/client directModeNotes) the phone's machine settings show too.
-  const notes: string[] = directModeNotes(lan, current).map((note) => {
+  const notes: Array<{ readonly key: string; readonly text: string }> = directModeNotes(lan, current).map((note, idx) => {
     switch (note.kind) {
       case "relay-only":
-        return webT("settings.machines.lan.relayOnly");
+        return { key: `${note.kind}:${idx}`, text: webT("settings.machines.lan.relayOnly") };
       case "relayless":
-        return webT("settings.machines.lan.relayless");
+        return { key: `${note.kind}:${idx}`, text: webT("settings.machines.lan.relayless") };
       case "leased":
-        return webT("settings.machines.lan.leased");
+        return { key: `${note.kind}:${idx}`, text: webT("settings.machines.lan.leased") };
       case "failed":
-        return webT("settings.machines.direct.failed", { message: note.message });
+        return { key: `${note.kind}:${idx}`, text: webT("settings.machines.direct.failed", { message: note.message }) };
       case "listening":
-        return webT("settings.machines.direct.listening", { address: note.address });
+        return { key: `${note.kind}:${idx}`, text: webT("settings.machines.direct.listening", { address: note.address }) };
     }
   });
-  if (saveError !== null) notes.push(saveError);
+  if (saveError !== null) notes.push({ key: "save-error", text: saveError });
   const title = webT("settings.machines.direct.title");
 
   return (
@@ -339,6 +342,7 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
           >
             {DIRECT_MODES.map((option) => {
               const selected = option === shown;
+              const optionLocked = isOptionLocked(option);
               return (
                 <button
                   key={option}
@@ -349,8 +353,8 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
                   role="radio"
                   aria-checked={selected}
                   tabIndex={selected ? 0 : -1}
-                  // aria-disabled keeps the checked option in the tab order on Windows; choose() ignores clicks there.
-                  aria-disabled={locked || undefined}
+                  // On Windows (relayOnly), only LAN stays disabled; Off and Tailnet remain selectable.
+                  aria-disabled={optionLocked || undefined}
                   data-direct-mode-option={option}
                   onClick={() => void choose(option)}
                   onKeyDown={(event) => onKeyDown(event, option)}
@@ -360,10 +364,10 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
                     backgroundColor: selected ? "var(--goat2-surface)" : undefined,
                     borderRadius: 6,
                     boxShadow: selected ? "var(--goat2-border) 0px 0px 0px 1px inset" : undefined,
-                    cursor: locked ? "default" : "pointer",
+                    cursor: optionLocked ? "default" : "pointer",
                     flex: "1 1 0%",
                     minWidth: 0,
-                    opacity: locked && !selected ? 0.6 : 1,
+                    opacity: optionLocked && !selected ? 0.6 : 1,
                     overflow: "hidden",
                     paddingBlock: 6,
                     paddingInline: 8,
@@ -387,8 +391,8 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
           {notes.length === 0 ? null : (
             <div data-lan-connections-notes="" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               {notes.map((note) => (
-                <div key={note} role="status" style={mText(12, 16, FAINT)}>
-                  {note}
+                <div key={note.key} role="status" style={mText(12, 16, FAINT)}>
+                  {note.text}
                 </div>
               ))}
             </div>

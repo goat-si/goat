@@ -19,6 +19,12 @@ impl Actor {
 
     pub(super) async fn on_internal(&mut self, internal: Internal) {
         match internal {
+            Internal::TerminalsListed {
+                generation,
+                answers,
+            } => self
+                .terminals
+                .answered(generation, &answers, Instant::now()),
             Internal::GoalRead { revision, result } => {
                 while let Ok(inbound) = self.inbound.try_recv() {
                     Box::pin(self.on_inbound_event(Some(inbound))).await;

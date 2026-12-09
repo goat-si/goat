@@ -140,7 +140,7 @@ describe("BotOverviewTasks", () => {
     expect(onOpenTask).toHaveBeenCalledWith(FAIL_KEY);
   });
 
-  it("collapses done rows after 5 behind 'Show N done' / 'Hide done' in EN and KO while keeping active rows visible", () => {
+  it("collapses done rows after 2 behind 'Show N done' / 'Hide done' in EN and KO while keeping active rows visible", () => {
     const tasks = [
       makeTask("need-1", { status: "needs_you", updatedAt: "2026-12-01T11:00:00Z" }),
       makeTask("run-1", { status: "running", updatedAt: "2026-12-01T11:05:00Z" }),
@@ -161,22 +161,19 @@ describe("BotOverviewTasks", () => {
       }),
     );
 
-    // 2 active rows + first 5 newest done rows = 7 visible initially.
+    // 2 active rows + first 2 newest done rows = 4 visible initially.
     const initialRows = [...host.querySelectorAll<HTMLButtonElement>("button[data-task]")];
-    expect(initialRows).toHaveLength(7);
+    expect(initialRows).toHaveLength(4);
     expect(initialRows.map((r) => r.getAttribute("data-task"))).toEqual([
       "need-1",
       "run-1",
       "done-8",
       "done-7",
-      "done-6",
-      "done-5",
-      "done-4",
     ]);
 
     const toggle = host.querySelector<HTMLButtonElement>("button[data-tasks-done-toggle]");
     expect(toggle).not.toBeNull();
-    expect(toggle?.textContent).toBe("Show 3 done");
+    expect(toggle?.textContent).toBe("Show 6 done");
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
 
     // Expand all done rows.
@@ -195,8 +192,8 @@ describe("BotOverviewTasks", () => {
     act(() => {
       toggle!.click();
     });
-    expect(toggle?.textContent).toBe("완료된 작업 3개 더 보기");
-    expect(host.querySelectorAll("button[data-task]")).toHaveLength(7);
+    expect(toggle?.textContent).toBe("완료된 작업 6개 더 보기");
+    expect(host.querySelectorAll("button[data-task]")).toHaveLength(4);
   });
 
   it("names ledger states on the rows when the host keeps the work ledger (PRD part7/multi-bot right panel Work, S5)", () => {

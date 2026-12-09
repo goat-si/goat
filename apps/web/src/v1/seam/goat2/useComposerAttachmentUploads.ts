@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { videoMimeType } from "@goat/shared/video";
@@ -47,7 +48,8 @@ export function useComposerAttachmentUploads({ threadId, machine = null, draftKe
   const client = useClient();
   const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
   const allowed = useSyncExternalStore(subscribeAttachmentUploadAvailability, () => attachmentUploadAvailable(client), () => true);
-  const transport = client.uploadHttpBase !== null;
+  // The client's upload address and the upload module store change outside React: read them on every render.
+  const transport = useRenderPhase(() => client.uploadHttpBase !== null);
   const available = connected && transport && allowed;
   // The draft's entries live in a module store, not in this component: unmounting the composer (another screen opened)
   // keeps the files, their previews and their uploads; only remove and send let them go (#4259).
@@ -138,16 +140,18 @@ export function useComposerAttachmentUploads({ threadId, machine = null, draftKe
     }
   };
 
-  const add = useCallback((files: File[]) => {
+  // React Compiler keys add and remove on what appendFiles, read and write capture (client, key, threadId, machine,
+  // available): the identities the hand-written dependency lists gave them.
+  const add = (files: File[]) => {
     appendFiles(files);
-  }, [client, key, threadId, machine, available]);
+  };
 
   const addSnapShot = (result: SnapShotCaptureSuccess) => {
     const file = snapShotResultToFile(result);
     appendFiles([file], result.context);
   };
 
-  const remove = useCallback((id: string) => {
+  const remove = (id: string) => {
     const current = read();
     const found = current.find(({ attachment }) => attachment.id === id);
     if (found) {
@@ -156,7 +160,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null, draftKe
       else if (found.previewUrl) URL.revokeObjectURL(found.previewUrl);
     }
     write(current.filter(({ attachment }) => attachment.id !== id));
-  }, [client, key]);
+  };
   const retry = (id: string) => {
     const found = read().find(({ attachment }) => attachment.id === id);
     if (!found || found.error || found.preparing) return;
@@ -185,7 +189,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null, draftKe
     if (remaining.length === current.length) return;
     write(remaining);
   };
-  const items: ComposerUploadItem[] = entries.map(({ attachment, previewUrl, error, snapShotContext, preparing }) => {
+  const items: ComposerUploadItem[] = useRenderPhase(() => entries.map(({ attachment, previewUrl, error, snapShotContext, preparing }) => {
     const state = uploadStates[attachment.id] ?? readAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
     const status = error ? "failed" : preparing ? "uploading" : state?.status ?? "uploading";
     const resolvedPreviewUrl = attachment.type === "image" ? attachment.previewUrl : previewUrl;
@@ -195,7 +199,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null, draftKe
       status,
       ...(error ? { reason: error } : state?.status === "failed" ? { reason: state.reason, retryable: true } : {}),
       ...(state?.status === "uploading" ? { progress: state.progress } : {}) };
-  });
+  }));
   const seen = new Set<string>();
   const attachments: ChatAttachmentInput[] = entries.flatMap(({ attachment, error }) => {
     const state = uploadStates[attachment.id];

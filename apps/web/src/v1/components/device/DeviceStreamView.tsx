@@ -324,11 +324,10 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
     }
     const nextX = clamp(gesture.curX + stepX, 0.02, 0.98);
     const nextY = clamp(gesture.curY + stepY, 0.02, 0.98);
-    gesture.curX = nextX;
-    gesture.curY = nextY;
     client.sendTouch("move", nextX, nextY);
     if (gesture.timer !== null) clearTimeout(gesture.timer);
-    gesture.timer = setTimeout(endWheelGesture, 120);
+    // A fresh gesture object in the ref, not a mutation: React Compiler cannot compile a write to the ref's value.
+    wheelGestureRef.current = { curX: nextX, curY: nextY, timer: setTimeout(endWheelGesture, 120) };
   };
 
   const isImeKeyEvent = (event: React.KeyboardEvent) =>

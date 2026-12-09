@@ -109,21 +109,22 @@ pub async fn reconcile(node: PenNode, lan: LanParts) {
         let setting = settings.borrow_and_update().direct_mode_setting();
         changes.borrow_and_update();
         let want = lan.switch.desired(setting, Instant::now());
-        let mut wait = IDLE_WAKE.min(keep_rendezvous(&node, &lan.switch).await);
+        let mut wait = IDLE_WAKE;
         if let (Some(want), Some(have)) = (want, lan.switch.direct())
             && needs_set(want, &have, lan.switch.direct_mode())
         {
             match set_direct(&node, want).await {
-                Ok(answer) => lan.switch.report(Some(answer.direct), None, answer.mode),
+                Ok(a) => lan.switch.report(Some(a.direct), a.direct_error, a.mode),
                 Err(err) => {
                     tracing::debug!(%err, want = want.as_str(), "direct.set failed; retrying later");
                     wait = RETRY_AFTER_ERROR;
                 }
             }
         }
-        if let Some(expiry) = lan.switch.next_expiry() {
-            wait = wait
-                .min(expiry.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
+        wait = wait.min(keep_rendezvous(&node, &lan.switch).await);
+        if let Some(exp) = lan.switch.next_expiry() {
+            wait =
+                wait.min(exp.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
         }
         tokio::select! {
             r = settings.changed() => if r.is_err() { return },

@@ -140,6 +140,11 @@ describe("fleetControlClient", () => {
     );
     expect(fromQuery).toEqual({ baseUrl: "http://127.0.0.1:9123", token: "secret-1" });
 
+    const fromHash = resolveHostHttpConfig(
+      new URL("http://localhost:5173/?host=ws://127.0.0.1:9123/ws#token=hash-secret-2") as unknown as Location,
+    );
+    expect(fromHash).toEqual({ baseUrl: "http://127.0.0.1:9123", token: "hash-secret-2" });
+
     window.goat2Host = { wsUrl: "wss://host.local:8443/ws", token: "preload-tok" };
     expect(resolveHostHttpConfig()).toEqual({ baseUrl: "https://host.local:8443", token: "preload-tok" });
   });

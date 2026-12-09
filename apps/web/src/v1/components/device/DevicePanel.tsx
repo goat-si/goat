@@ -20,7 +20,7 @@ import {
   TrashIcon as Trash,
   XIcon as X,
 } from "~/components/solar";
-import { type ReactNode, useState } from "react";
+import { type Dispatch, type ReactNode, type SetStateAction, useState } from "react";
 import { useAtomMount } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 
@@ -68,6 +68,20 @@ const platformLabelKey = (platform: DevicePlatform, devices: readonly DeviceSumm
 
 const deviceKey = (device: Pick<DeviceSummary, "hostId" | "id">) =>
   `${device.hostId}\u0000${device.id}`;
+
+// React Compiler cannot compile a component holding try/finally, so the pending key is cleared in this module function.
+async function runPendingPhysicalAction(
+  key: string,
+  action: () => Promise<void>,
+  setPhysicalPending: Dispatch<SetStateAction<ReadonlySet<string>>>,
+): Promise<void> {
+  setPhysicalPending((current) => new Set(current).add(key));
+  try {
+    await action();
+  } finally {
+    setPhysicalPending((current) => { const next = new Set(current); next.delete(key); return next; });
+  }
+}
 
 export function DevicePanel(props: {
   readonly mode: PreviewPanelMode;
@@ -119,15 +133,8 @@ export function DevicePanel(props: {
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   const [erasing, setErasing] = useState<ReadonlySet<string>>(() => new Set());
   const [physicalPending, setPhysicalPending] = useState<ReadonlySet<string>>(() => new Set());
-  const runPhysicalAction = async (device: DeviceSummary, action: () => Promise<void>) => {
-    const key = deviceKey(device);
-    setPhysicalPending((current) => new Set(current).add(key));
-    try {
-      await action();
-    } finally {
-      setPhysicalPending((current) => { const next = new Set(current); next.delete(key); return next; });
-    }
-  };
+  const runPhysicalAction = (device: DeviceSummary, action: () => Promise<void>) =>
+    runPendingPhysicalAction(deviceKey(device), action, setPhysicalPending);
   const [confirmEraseKey, setConfirmEraseKey] = useState<string | null>(null);
   const [stopErrors, setStopErrors] = useState<Readonly<Record<string, string>>>({});
   const stopError = stopErrors[environmentId];

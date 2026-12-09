@@ -298,6 +298,23 @@ func (g *OwnerLineageGuard) Current(accountSub string) (CanonicalOwnerLineage, b
 	return cur, ok
 }
 
+// TombstoneMaxGen returns the high-water generation recorded when accountSub was released,
+// allowing a fresh verified identity-provider re-enrollment to claim maxGen + 1 without
+// weakening ReconcileView's fail-closed rejection of generation 1.
+func (g *OwnerLineageGuard) TombstoneMaxGen(accountSub string) (uint64, bool) {
+	accountSub = strings.TrimSpace(accountSub)
+	if accountSub == "" {
+		return 0, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	tomb, ok := g.tombstones[accountSub]
+	if !ok {
+		return 0, false
+	}
+	return tomb.maxGen, true
+}
+
 // ReconcileView reconciles a resolved mesh.View (Account.Sub + MeshID + Owner) with the 1-slot
 // canonical owner lineage guard. If the mesh is not bound to an account, it returns (zero, false, nil).
 // If another MeshID is already canonical for v.Account.Sub, it fails closed with ErrSplitBrainOwnerLineage.

@@ -32,6 +32,23 @@ export function phoneCommandMessage(result: CommandResult, machineNoun: () => st
     case "phones_full": return phonesFullMessage(machineNoun());
     // R-D (goat2_mesh_pairing): gone from this host's list, the Pen node has not taken the change yet; the host retries.
     case "phones_not_revoked_at_node": return "Removed here; this machine is still telling its network. The phone can't use it meanwhile.";
+    case "not_available": {
+      const raw = (result.error?.message ?? "").toLowerCase();
+      if (
+        raw.includes("pen service is not running") ||
+        raw.includes("pen is not running") ||
+        raw.includes("did not take the invite")
+      ) {
+        return "Network service is still starting or stopped on this machine. Wait a moment and try again.";
+      }
+      if (raw.includes("no relay") && raw.includes("no private or tailscale")) {
+        return "No relay or direct route is ready yet. Sign in to a GOAT account or enable Direct Connections in Settings › Machines.";
+      }
+      if (raw.includes("relays is one a phone may dial")) {
+        return "No phone-reachable relay is configured yet. Check your account sign-in or enable Direct Connections.";
+      }
+      return result.error?.message ?? "Pairing is temporarily unavailable. Try again in a moment.";
+    }
     default: return result.error?.message ?? "The host did not take this.";
   }
 }

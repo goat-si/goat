@@ -5,13 +5,14 @@
 // only machine in its fleet and a GOAT machine answers on the tailnet, or another computer is on it (its GOAT answers once
 // its person opens Add a machine, docs/design/pen-lan-off.md rule 4); "Use this Mac on its own" puts it away for good
 // on this computer. Nothing shows on a host without host_status.codeJoin and tailnetPeers.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { TailnetPeer } from "@goat2/contracts-rs";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useWebT } from "../i18n/index.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
+import { readWelcomeOpen, subscribeEditor } from "./identityEditorStore.ts";
 import { OnboardingJoinPeer, type DiscoveredPeer, type UnreachablePeer } from "./OnboardingJoinPeer.tsx";
 import { OnboardingSasVerify } from "./OnboardingSasVerify.tsx";
 
@@ -83,9 +84,11 @@ export function CodeJoinGate() {
   const [connecting, setConnecting] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "list" });
   const [notice, setNotice] = useState<string | null>(null);
+  const activeJoinIdRef = useRef<string | null>(null);
+  const welcomeOpen = useSyncExternalStore(subscribeEditor, readWelcomeOpen, readWelcomeOpen);
   const alone =
     state.status === "ready" && !state.identity.needsConfirmation && state.identity.machines <= 1 && state.identity.machineName != null;
-  const eligible = client !== null && codeJoin && tailnet && alone && !dismissed && !joined;
+  const eligible = client !== null && codeJoin && tailnet && alone && !dismissed && !joined && !welcomeOpen;
   // ratchet-allow react-effect-hooks -- Reads the tailnet when this machine becomes eligible to join another and on every rescan (a host command, not render state); the last list stays on screen meanwhile (slice 2b review r1).
   useEffect(() => {
     if (!eligible || client === null) return;
@@ -96,6 +99,11 @@ export function CodeJoinGate() {
     });
     return () => {
       live = false;
+      const pendingJoinId = activeJoinIdRef.current;
+      if (pendingJoinId !== null) {
+        activeJoinIdRef.current = null;
+        void client.codeJoinFinish(pendingJoinId, false);
+      }
     };
   }, [eligible, client, round]);
   // ratchet-allow react-effect-hooks -- Reads the tailnet again every 30 s while no GOAT machine answered, so a Home that starts later (or opens Add a machine) is still offered.
@@ -136,12 +144,17 @@ export function CodeJoinGate() {
       setNotice(webT("onboarding.j3.failed", { message: started.message }));
       return;
     }
+    activeJoinIdRef.current = started.value.joinId;
     setPhase({ kind: "code", joinId: started.value.joinId, code: started.value.code, peerName: peer.name });
   };
   const confirm = async () => {
     if (phase.kind !== "code") return;
+    const { joinId, peerName } = phase;
+    activeJoinIdRef.current = joinId;
     setPhase({ ...phase, kind: "waiting" });
-    const done = await client.codeJoinFinish(phase.joinId, true);
+    const done = await client.codeJoinFinish(joinId, true);
+    if (activeJoinIdRef.current !== joinId) return;
+    activeJoinIdRef.current = null;
     if (done.ok && done.value.outcome === "joined") {
       setJoined(true);
       void refresh();
@@ -151,21 +164,23 @@ export function CodeJoinGate() {
     if (!done.ok) {
       setNotice(webT("onboarding.j3.failed", { message: done.message }));
     } else if (done.value.outcome === "declined") {
-      setNotice(webT("onboarding.j3.declined", { peerName: phase.peerName }));
+      setNotice(webT("onboarding.j3.declined", { peerName }));
     } else if (done.value.outcome === "expired") {
-      setNotice(webT("onboarding.j3.expired", { peerName: phase.peerName }));
+      setNotice(webT("onboarding.j3.expired", { peerName }));
     } else if (done.value.outcome === "failed") {
       setNotice(webT("onboarding.j3.failed", { message: done.value.message ?? "" }));
     }
   };
   const cancelWaiting = () => {
     if (phase.kind !== "waiting") return;
+    activeJoinIdRef.current = null;
     // The confirm still waiting on the host ends as cancelled; this machine's person sees the list again at once.
     void client.codeJoinFinish(phase.joinId, false);
     setPhase({ kind: "list" });
   };
   const mismatch = () => {
     if (phase.kind !== "code") return;
+    activeJoinIdRef.current = null;
     void client.codeJoinFinish(phase.joinId, false);
     setPhase({ kind: "list" });
   };

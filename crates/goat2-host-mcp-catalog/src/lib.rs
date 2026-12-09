@@ -96,7 +96,11 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
   upload(t: Target, files: string[]): Promise<object>;
   dialog(action: "accept" | "dismiss", promptText?: string): Promise<object>;
   evaluate(expression: string): Promise<unknown>;
-  logs(o?: { since?: string }): Promise<object> } // since is an inclusive ISO 8601 instant
+  logs(o?: { since?: string }): Promise<object>; // since is an inclusive ISO 8601 instant
+  emulate(o: { viewport?: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean; hasTouch?: boolean }; colorScheme?: "light" | "dark" | "no-preference"; reducedMotion?: "reduce" | "no-preference"; offline?: boolean; latencyMs?: number; reset?: true }): Promise<object>; // lasts until the cell ends
+  network(o?: { url?: string; method?: string; status?: number; resourceType?: string; failedOnly?: boolean; limit?: number }): Promise<object>; // recorded HTTP requests, redacted
+  wsFrames(o?: { url?: string; direction?: "sent" | "received"; limit?: number }): Promise<object>; // recorded WebSocket frames, redacted previews
+  analyze(): Promise<object> } // one call: page, timing, endpoints, failures, DOM counts, storage key names, emulation
 // App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" is met, and bound "closed", only when the driver proves the window closed.
 // waitFor({gone: true, role?, name?}) is met only when a complete check of the window finds no match; name matches labels and values too. Otherwise { met: false, reason: "still_present" | "incomplete_read" }; on Windows the check is never complete.
 // Narrow waitFor/verify with { role: "AXStaticText", value: "702" } or { value: "702" } when several elements share a role, or { name, value } when named.
@@ -174,7 +178,7 @@ type RefusedResult = {ok:false;verdict:"refused";recoverable:true;effectStarted:
 type Shot = {imageRef:string;pixelWidth:number;pixelHeight:number;omitted?:boolean};
 // Tier 2/unknown -> RefusedResult ({throwOnRefusal:true} throws); Tier 1 -> ScreenError.
 interface TargetBase {kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot():Promise<Shot>;click(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c)}
-interface Tab extends TargetBase {status();claim();keep(r?);hover(t,o?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillLogin(r,t?);fillCard(r,t?);fillOneTimeCode(r,t?);fillSecret(t,r);upload(t,f);dialog(a,p?);evaluate(e);logs(o?)}
+interface Tab extends TargetBase {status();claim();keep(r?);hover(t,o?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillLogin(r,t?);fillCard(r,t?);fillOneTimeCode(r,t?);fillSecret(t,r);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze()}
 interface App extends TargetBase {menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);windowId?:number;launched:boolean}
 interface Phone {kind:"phone";deviceId?:string;controlEpoch?:number;describe();observe(o?);tap(t);type(t,text:string);swipe(a,b,o?);press(btn);pressKey(k);openApp(id);fillSecret(h,m?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop()}
 declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover(): Promise<any>;state: object;values:object;debug: boolean;cursor:{state();setEnabled(on)}};
@@ -201,7 +205,10 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // Tab click options: count 1, 2 or 3; timeoutMs waits for the target (5 s); checked sets a checkbox, radio or switch, clicking only when it differs.
 // Tab.read(): extracts page text (and PDF text or structured fallback on inline PDFs). Tab.fetch runs in the page (CORS/CSP apply; failure detail is cors, csp, dns or network).
 // Tab.fillSecret(target | { selector }, secretRef): observed elements and exact observed names are focused first; any other string is a CSS selector.
-// Tab.logs({ since }): since is an inclusive ISO 8601 instant. Tab.close(): closes a tab this agent opened. Tabs you opened need no claim()."#;
+// Tab.logs({ since }): since is an inclusive ISO 8601 instant. Tab.close(): closes a tab this agent opened. Tabs you opened need no claim().
+// Tab.emulate({ viewport?: { width, height (100..4096), deviceScaleFactor? (0.5..4), isMobile?, hasTouch? }, colorScheme?, reducedMotion?, offline?, latencyMs? (0..10000) } | { reset: true }): emulation lasts until the cell ends (then GOAT clears it) or a person takes the tab; emulate, act and screenshot in one cell.
+// Tab.network({ url?, method?, status?, resourceType?, failedOnly?, limit? (1..200) }) / Tab.wsFrames({ url?, direction?, limit? }): requests and frames recorded since the tab opened, newest last; URLs lose query values and credentials, only safe header values show (others by name), no bodies, payload previews masked. Refused (redaction_refused) after a secret fill on that page.
+// Tab.analyze(): { page, timing, endpoints, failures, consoleErrors, dom, storageKeys (names only), emulation } in one call; same secret-fill refusal."#;
 
 /// Detailed desktop / `App` topic notes for `goat_describe { path: "screen.run", topic: "app" }`.
 pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps & browser dialogs via screen.app().

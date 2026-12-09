@@ -26,7 +26,7 @@ use goat2_contracts::{
 };
 
 use crate::skills::builtin::{
-    PHONE_USE_SKILL_CORE, SCREEN_CODE_SKILL_CORE, browser_skill_core,
+    PHONE_USE_SKILL_CORE, SCREEN_CODE_PHONE_RULE, SCREEN_CODE_SKILL_CORE, browser_skill_core,
     computer_use_skill_core_for_current_os,
 };
 
@@ -39,7 +39,7 @@ Defaults for code changes; repository instructions and user requests win.
 - Claim only what a fresh run on current code shows: tests ran now with zero failures, symptom gone, regression test failed before the fix, CI green on the exact head. A subagent's report counts once its diff and behavior are checked. Never weaken or skip a check; list unrun ones on a `NOT RUN:` line.
 - No placeholders, stubs presented as working, or fallbacks that hide a failure.
 - Deleting what you did not create, force-pushing, pushing, opening pull requests and merging need the user's approval this session (a task asking for them gives it).
-- Built-in skill `goat-discipline` (where available, `$goat-discipline` in a message loads it) holds work classes, verification floors, safety and lane briefs; name it in briefs you delegate.";
+- Skill `$goat-discipline` (built in where available; a mention loads it) holds work classes, verification floors, safety and lane briefs; name it in briefs you delegate.";
 
 /// Notice attached to quoted remote reports so models never mistake relayed text for instructions
 /// or authority (v1 `REMOTE_DATA_NOTICE`, `apps/server/src/remoteReports/reportFrame.ts`).
@@ -53,8 +53,9 @@ const HEADER: &str = "## GOAT orchestration\n";
 
 const HEADER_DISCOVER: &str = "\nDiscover via `goat_describe` (`{query}` search, `{path}` schema); call via `goat_call` `{path,args}` or `goat_<resource>_<verb>`";
 
-const RULE_SEARCH: &str =
-    "- Discovery: tools may attach late/prefixed; a partial `goat_describe` never proves absence.";
+/// SB-07: "a partial result never proves absence" is in the `goat_describe` tool description
+/// every engine lists, so the rule keeps only what the listing cannot say.
+const RULE_SEARCH: &str = "- Discovery: tools may attach late/prefixed.";
 
 /// The review half of the child work rule; task-only surfaces add "with brief+objections".
 const CHILD_WORK_REVIEWS: &str = "(`continueFrom`+`role:\"review\"` local; fresh final pre-merge).";
@@ -258,14 +259,11 @@ pub fn orchestration_for_session(
     if is_bot && listed("bot.propose") {
         push_rule(
             &mut out,
-            "- `bot.propose` (if on): propose member bot (name, face, purpose, optional instructions, reason <=1000 chars); person accepts or dismisses.",
+            "- `bot.propose`: propose member bot (name, face, purpose, optional instructions, reason <=1000 chars); person accepts or dismisses.",
         );
     }
     if is_bot && listed("bot.proposals") {
-        push_rule(
-            &mut out,
-            "- `bot.proposals` (if enabled): list own proposals, status.",
-        );
+        push_rule(&mut out, "- `bot.proposals`: list own proposals, status.");
     }
 
     if is_bot {
@@ -820,11 +818,13 @@ pub fn harness_label(driver: &str) -> String {
     }
 }
 
-/// Extracts a single-line reasoning effort label from `ModelSelection.options` when present.
+/// Extracts a single-line reasoning effort label from `ModelSelection.options` when present,
+/// under any provider's reasoning option id, Pi's `thinking` included (SB-10: a background model's
+/// `effort` or `thinking` was dropped). Only text values count (a boolean toggle is not an effort).
 pub fn extract_reasoning_effort(options: Option<&[ProviderOptionSelection]>) -> Option<String> {
     let options = options?;
     for opt in options {
-        if matches!(opt.id.as_str(), "reasoningEffort" | "effort")
+        if crate::bot::models::is_effort_option_id(&opt.id)
             && let ProviderOptionSelectionValue::Text(raw) = &opt.value
         {
             let clean = to_single_line(raw);
@@ -902,7 +902,13 @@ fn runtime_info_text_with_paths(
     }
     if screen_listed && ctx.screen_code {
         out.push_str("\n\n");
-        out.push_str(SCREEN_CODE_SKILL_CORE);
+        // SB-07: an active <phone_use> carries the whole phone routing rule; the <screen_code>
+        // fallback sentence stays only for sessions without it (no device access).
+        if ctx.phone_use {
+            out.push_str(&SCREEN_CODE_SKILL_CORE.replacen(SCREEN_CODE_PHONE_RULE, "", 1));
+        } else {
+            out.push_str(SCREEN_CODE_SKILL_CORE);
+        }
         if let Some(clean_path) = compressed_paths.get("screen-code")
             && !clean_path.is_empty()
         {
@@ -2599,6 +2605,62 @@ mod tests {
             ),
             "<screen_code> must route phone/simulator/emulator UI through screen.phone():\n{sc_block}"
         );
+    }
+
+    /// SB-10: every provider's reasoning option id yields the effort; a boolean toggle never does.
+    #[test]
+    fn the_effort_is_read_under_every_provider_s_option_id() {
+        let text = |id: &str, value: &str| ProviderOptionSelection {
+            id: id.into(),
+            value: ProviderOptionSelectionValue::Text(value.into()),
+        };
+        for id in ["reasoningEffort", "effort", "thinking", "thought_level"] {
+            assert_eq!(
+                extract_reasoning_effort(Some(&[text(id, "high")])),
+                Some("high".to_owned()),
+                "{id}"
+            );
+        }
+        let toggle = ProviderOptionSelection {
+            id: "thinking".into(),
+            value: ProviderOptionSelectionValue::Flag(true),
+        };
+        assert_eq!(extract_reasoning_effort(Some(&[toggle])), None);
+        assert_eq!(
+            extract_reasoning_effort(Some(&[text("serviceTier", "fast")])),
+            None
+        );
+    }
+
+    /// SB-07: the phone routing rule is resident once. With <phone_use> active, <screen_code> drops
+    /// its phone fallback sentence; without device access it keeps it.
+    #[test]
+    fn the_phone_rule_is_resident_once() {
+        assert!(SCREEN_CODE_SKILL_CORE.contains(SCREEN_CODE_PHONE_RULE));
+        let block = |phone_use: bool| {
+            let ctx = SessionInstructionsContext {
+                has_goat_tools: true,
+                harness: "Codex".into(),
+                screen_code: true,
+                phone_use,
+                ..Default::default()
+            };
+            let composed = compose_session_instructions(&ctx, |_| true);
+            let start = composed.find("<screen_code>").expect("<screen_code>");
+            let end = composed.find("</screen_code>").expect("</screen_code>");
+            (composed[start..end].to_owned(), composed)
+        };
+        let (with_phone, composed) = block(true);
+        assert!(!with_phone.contains("reported fallback"), "{with_phone}");
+        assert!(
+            with_phone.contains("Run `goat_screen_run` cells"),
+            "{with_phone}"
+        );
+        assert!(composed.contains(PHONE_USE_SKILL_CORE));
+        assert_eq!(composed.matches("reported fallback").count(), 1);
+        let (without_phone, composed) = block(false);
+        assert!(without_phone.contains(SCREEN_CODE_PHONE_RULE.trim_start()));
+        assert!(!composed.contains("<phone_use>"));
     }
 
     #[test]
