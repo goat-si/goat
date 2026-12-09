@@ -89,6 +89,12 @@ NOT RUN: `cargo test --workspace` (full suite is the batch CI's job); a live Ant
 reading `topic:"all"` (covered by the HTTP grant test with the antigravity driver token); full CI
 on another OS.
 
+2026-12-10: merged `origin/goat2` `9a48b0d03a` once (conflict in `scripts/ratchets.json` only; it
+had lowered the same two ceilings). Measured on the merged tree: rust-file-lines-over-1000 223 (its
+224 minus this lane's one), host-core-src-lines 163988 (its 164019 minus this lane's 31),
+prompt-budget 15403; ceilings set to those. Instructions tests 28/28 and catalog tests 9/9 on the
+merged tree.
+
 ## Review
 Grok 4.7 xhigh, one round at `d4c2628b80` (plan audit and code review together; the plan audit did
 not run before the build).

@@ -221,21 +221,24 @@ func (d *Daemon) mdnsRecord() mdns.Record {
 		port = ap.Port()
 	}
 
-	seen := make(map[netip.Addr]struct{})
+	// LAN addresses first (lanAddrs: the default route's interface first, never a virtual adapter, a tunnel,
+	// link-local or an interface without a link, nor one whose self-probe failed), then the Tailscale addresses
+	// (tailnetBindIPs).
+	ifaces := d.interfaceAddrs()
 	var addrs []netip.Addr
-	for _, ifa := range d.interfaceAddrs() {
-		if len(addrs) >= mdns.MaxAddrsPerPeer {
-			break
+	add := func(ip netip.Addr) {
+		if len(addrs) < mdns.MaxAddrsPerPeer && mdns.IsValidPeerAddr(ip) && mdnsPrivateAddr(ip) && !slices.Contains(addrs, ip) {
+			addrs = append(addrs, ip)
 		}
-		ip := ifa.Addr.WithZone("").Unmap()
-		if !mdns.IsValidPeerAddr(ip) || !mdnsPrivateAddr(ip) {
+	}
+	for _, ip := range d.lanAddrs(ifaces) {
+		if port > 0 && d.lanProbeFailed(netip.AddrPortFrom(ip, port)) {
 			continue
 		}
-		if _, dup := seen[ip]; dup {
-			continue
-		}
-		seen[ip] = struct{}{}
-		addrs = append(addrs, ip)
+		add(ip)
+	}
+	for _, ip := range tailnetBindIPs(ifaces) {
+		add(ip)
 	}
 
 	caps := []string{"relay"}
