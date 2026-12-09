@@ -42,7 +42,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 19] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 25] = [
+pub const PERSON_ONLY_KEYS: [&str; 26] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
@@ -68,9 +68,10 @@ pub const PERSON_ONLY_KEYS: [&str; 25] = [
     "cliProxyEnabled",
     "cliProxyEndpoint",
     "providerOrder",
+    "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 44] = [
+pub const ALL_KNOWN_KEYS: [&str; 45] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -115,6 +116,7 @@ pub const ALL_KNOWN_KEYS: [&str; 44] = [
     "cliProxyEnabled",
     "cliProxyEndpoint",
     "providerOrder",
+    "remoteLiveAccess",
 ];
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
@@ -127,7 +129,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 44] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 45] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -144,7 +146,7 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 44] = [
         key: "computerUseEnabled",
         value_type: "boolean",
         agent_writable: true,
-        description: "Enable computer use automation on this host.",
+        description: "Enable computer use automation on this host. Agents may turn it off; only a person turns it on (#4146).",
     },
     SettingDescriptor {
         key: "newWorktreesStartFromOrigin",
@@ -392,6 +394,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 44] = [
         agent_writable: false,
         description: "Provider instance ids in the order Settings > Providers and the model picker show them ([] is the built-in order).",
     },
+    SettingDescriptor {
+        key: "remoteLiveAccess",
+        value_type: "object",
+        agent_writable: false,
+        description: "How far other devices reach this machine's live devices, desktop and browser (off, view or control each; default control).",
+    },
 ];
 
 /// Returns static descriptors for every field defined on `HostSettings`.
@@ -435,6 +443,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "memoryDreamRequireL1Approval" => "Memory dreaming L1 approval policy is person-only.",
         "memorySemanticEnabled" => "Local semantic memory embeddings toggle is person-only.",
         "providerOrder" => "The order of providers is chosen by a person in Settings > Providers.",
+        "remoteLiveAccess" => {
+            "A person chooses how far other devices see and control this machine live."
+        }
         _ => "This setting can only be changed by a person.",
     }
 }
@@ -531,6 +542,13 @@ fn parse_mcp_lazy_servers(key: &str, value: &Value) -> Result<Vec<String>, Box<S
 
 /// `providerOrder` (goat-si/goat#4257): distinct provider instance ids, at most
 /// [goat2_contracts::MAX_PROVIDER_ORDER]; the same check `update_settings` applies.
+pub fn parse_remote_live_access(
+    key: &str,
+    value: &Value,
+) -> Result<goat2_contracts::RemoteLiveAccessPatch, Box<SurfaceError>> {
+    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
+}
+
 pub fn parse_provider_order(key: &str, value: &Value) -> Result<Vec<String>, Box<SurfaceError>> {
     goat2_contracts::provider_order::clean(parse_string_list(key, value)?)
         .map_err(|_| invalid_value_error(key))
@@ -870,6 +888,22 @@ pub fn validate_patch(patch: &Map<String, Value>) -> Result<(), Box<SurfaceError
 
     for (key, value) in patch {
         validate_value_for_key(key, value)?;
+        agent_value_refusal(key, value)?;
+    }
+    Ok(())
+}
+
+/// Values an agent may never write even for an agent-writable key (#4146): agents may turn
+/// computer use off but only a person turns it on (Settings, or `goat2 computer-use on` at that
+/// machine). Checked on every agent path (local and host-targeted `environment.settings_update`).
+pub fn agent_value_refusal(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
+    if key == "computerUseEnabled" && value == &Value::Bool(true) {
+        return Err(Box::new(SurfaceError::new(
+            ErrorCode::PermissionDenied,
+            "setting_person_only_enable",
+            "Only a person can turn computer use on; agents may only turn it off.",
+            false,
+        )));
     }
     Ok(())
 }
@@ -1019,6 +1053,7 @@ pub fn build_update_frame(
         memory_semantic_enabled: None,
         automatic_git_fetch_interval,
         provider_order: None,
+        remote_live_access: None,
         machine: None,
     })
 }
@@ -1083,6 +1118,7 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
     };
 
     validate_value_for_key(key, &parsed)?;
+    agent_value_refusal(key, &parsed)?;
     Ok(parsed)
 }
 
@@ -1147,6 +1183,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         },
         "providerOrder" => {
             parse_provider_order(key, value)?;
+            Ok(())
+        }
+        "remoteLiveAccess" => {
+            parse_remote_live_access(key, value)?;
             Ok(())
         }
         "cursorNameLabel" => {
@@ -1274,6 +1314,7 @@ pub fn build_human_update_frame(
     let mut enable_agent_theme_writes = None;
     let mut disabled_built_in_skills = None;
     let mut provider_order = None;
+    let mut remote_live_access = None;
 
     for (key, value) in patch {
         match key.as_str() {
@@ -1407,6 +1448,9 @@ pub fn build_human_update_frame(
             "disabledBuiltInSkills" => {
                 disabled_built_in_skills = Some(parse_string_list(key, value)?);
             }
+            "remoteLiveAccess" => {
+                remote_live_access = Some(parse_remote_live_access(key, value)?);
+            }
             "providerOrder" => {
                 provider_order = Some(parse_provider_order(key, value)?);
             }
@@ -1460,6 +1504,7 @@ pub fn build_human_update_frame(
         mcp_lazy_start_servers,
         disabled_built_in_skills,
         provider_order,
+        remote_live_access,
         machine: None,
     })
 }

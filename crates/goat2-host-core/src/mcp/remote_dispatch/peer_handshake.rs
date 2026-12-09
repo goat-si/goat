@@ -305,6 +305,11 @@ pub(super) async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_WATCH_POLICY),
+        supports_live_access: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::LIVE_ACCESS_CAPABILITY),
         supports_ui_remote_source_control: hello
             .hello
             .capabilities

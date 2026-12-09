@@ -628,11 +628,11 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     assert_eq!(all["status"], "ok", "{all}");
     // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
     // + githubAccountChoices (#4224) + providerOrder (#4257) + mcpLazyStartServers (PERF-P0-09)
-    // + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1)
-    // = 44 total (19 agent-writable, 25 person-only, including pullRequestWatchPolicy).
-    assert_eq!(all["value"]["total"], 44);
+    // + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
+    // = 45 total (19 agent-writable, 26 person-only, including pullRequestWatchPolicy).
+    assert_eq!(all["value"]["total"], 45);
     assert_eq!(all["value"]["agentWritableCount"], 19);
-    assert_eq!(all["value"]["personOnlyCount"], 25);
+    assert_eq!(all["value"]["personOnlyCount"], 26);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -684,9 +684,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    assert_eq!(person_only["value"]["total"], 25);
+    assert_eq!(person_only["value"]["total"], 26);
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
-    assert_eq!(person_only["value"]["personOnlyCount"], 25);
+    assert_eq!(person_only["value"]["personOnlyCount"], 26);
 
     // Filter by explicit keys
     let subset = goat_call(
