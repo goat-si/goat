@@ -16,6 +16,9 @@ export interface PenPathState {
 const NONE: PenPathState = { connected: false, path: null, failure: null, at: 0 };
 const MAX_NODES = 256;
 
+const NETWORK_FAILURE =
+  /no direct path answered|deadline exceeded|i\/o timeout|timed out|connection refused|no route to host|network is unreachable|connection reset|dial tcp|relay: no relays/i;
+
 const UNLISTED = "ERR_PEN_REFUSED: ERR_PEN_UNLISTED:";
 const UNREGISTERED = "ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED:";
 
@@ -39,7 +42,9 @@ export function penFailureOf(error: unknown, closeCode?: number): DirectFailure 
   if (code === "ERR_PEN_OVER_CAP" || message.includes("ERR_PEN_OVER_CAP")) return "over-cap";
   if (message.includes("(4404)")) return "node-offline";
   if (message.includes("(4429)")) return "busy";
-  if (code === "ERR_PEN_OPEN") return "unreachable";
+  // The native modules wrap every other failure as ERR_PEN_OPEN (a bad key or config included): only a network answer
+  // (pen/internal/pathrace, net dial errors, the dial budget) counts as nothing answering.
+  if (code === "ERR_PEN_OPEN" && NETWORK_FAILURE.test(message)) return "unreachable";
   return "other";
 }
 

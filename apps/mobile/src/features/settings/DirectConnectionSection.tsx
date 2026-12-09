@@ -16,14 +16,17 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { MAX_MANUAL_DIRECT_NAMES, penMachineDirect, type PenMachine } from "../../connection/penMachines";
 import { getMobilePenMachines } from "../../connection/penPairingPlatform";
-import { forgetMachineRelayWinner, readPhoneTailnet } from "../../connection/penDirectNative";
+import { readPhoneTailnet, tryDirectNow } from "../../connection/penDirectNative";
 import { penPaths } from "../../connection/penPaths";
 import { useSafeGT } from "../../i18n/safeGT";
 import { readHostLanConnectionsCommand } from "../../state/hostLanConnections";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useFocusedForegroundInterval } from "../../lib/useForegroundInterval";
 import { DirectConnectionView, type DirectRoute, type RouteRefusal } from "./DirectConnectionView";
 
 const NO_NODE = () => () => {};
+/** How often the shown section reads the computer's host_status again (from the session, no wire frames). */
+const HOST_STATUS_REREAD_MS = 5_000;
 
 /** The port a typed route without one gets: the port the machine's paired addresses use, else Pen's (Dev: 47022). */
 function defaultPort(machine: PenMachine): number {
@@ -64,27 +67,29 @@ export function DirectConnectionSection(props: {
 
   // The computer's mode and this phone's Tailscale presence, read again whenever the path changes.
   const pathAt = path?.at ?? 0;
+  // host_status arrives on the session after the first read may have run, and the computer's mode can change while this
+  // screen is open: read the session's latest status again while it is shown (no wire frames: the session keeps it).
+  const refreshLan = useCallback(() => {
+    void readLan({ environmentId: props.environmentId, input: {} }).then(
+      (result) => {
+        const value = AsyncResult.isSuccess(result) ? result.value : { known: false as const };
+        setHostLan(value.known ? value.lan : undefined);
+      },
+      () => setHostLan(undefined),
+    );
+  }, [props.environmentId, readLan]);
+  useFocusedForegroundInterval(refreshLan, HOST_STATUS_REREAD_MS, props.connected);
   useEffect(() => {
     let live = true;
-    if (props.connected) {
-      void readLan({ environmentId: props.environmentId, input: {} }).then(
-        (result) => {
-          if (!live) return;
-          const value = AsyncResult.isSuccess(result) ? result.value : { known: false as const };
-          setHostLan(value.known ? value.lan : undefined);
-        },
-        () => live && setHostLan(undefined),
-      );
-    } else {
-      setHostLan(undefined);
-    }
+    if (props.connected) refreshLan();
+    else setHostLan(undefined);
     void readPhoneTailnet().then((value) => {
       if (live) setPhoneTailnet(value);
     });
     return () => {
       live = false;
     };
-  }, [props.connected, props.environmentId, pathAt, readLan]);
+  }, [props.connected, pathAt, refreshLan]);
 
   if (machine === null || path === null) return null;
   const candidates = penMachineDirect(machine);
@@ -120,10 +125,16 @@ export function DirectConnectionSection(props: {
   };
   const onTryDirect = () => {
     setTryingDirect(true);
-    void forgetMachineRelayWinner(machine.nodeId).then(() => {
-      setTryingDirect(false);
-      props.onReconnect();
-    });
+    void tryDirectNow(machine.nodeId).then(
+      (redialed) => {
+        setTryingDirect(false);
+        if (!redialed) props.onReconnect();
+      },
+      () => {
+        setTryingDirect(false);
+        props.onReconnect();
+      },
+    );
   };
 
   return (

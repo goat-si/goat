@@ -16,7 +16,8 @@ import android.net.NetworkRequest
 internal class PenNetworkPath(context: Context) {
   private val connectivity = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
   private val lock = Any()
-  private val networks = mutableMapOf<Network, String>()
+  /** Each network's summary and whether Android validated it (reaches the internet). */
+  private val networks = mutableMapOf<Network, Pair<String, Boolean>>()
   private var callback: ConnectivityManager.NetworkCallback? = null
   private var last: String? = null
   private var onChange: ((String, Boolean) -> Unit)? = null
@@ -29,11 +30,11 @@ internal class PenNetworkPath(context: Context) {
     }
     val cb = object : ConnectivityManager.NetworkCallback() {
       override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-        update(network, describe(caps, cm.getLinkProperties(network)))
+        update(network, describe(caps, cm.getLinkProperties(network)) to isValidated(caps))
       }
       override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
         val caps = cm.getNetworkCapabilities(network) ?: return
-        update(network, describe(caps, link))
+        update(network, describe(caps, link) to isValidated(caps))
       }
       override fun onLost(network: Network) {
         update(network, null)
@@ -60,14 +61,14 @@ internal class PenNetworkPath(context: Context) {
 
   fun current(): String? = synchronized(lock) { last }
 
-  private fun update(network: Network, summary: String?) {
+  private fun update(network: Network, summary: Pair<String, Boolean>?) {
     val (changed, current, satisfied, listener) = synchronized(lock) {
       if (callback == null && onChange == null) return
       if (summary == null) networks.remove(network) else networks[network] = summary
-      val next = summaryOf(networks.values)
+      val next = summaryOf(networks.values.map { it.first })
       val changed = next != last
       last = next
-      Quad(changed, next, networks.values.any { it.contains("validated") }, onChange)
+      Quad(changed, next, networks.values.any { it.second }, onChange)
     }
     if (changed) listener?.invoke(current, satisfied)
   }
@@ -82,9 +83,11 @@ internal class PenNetworkPath(context: Context) {
       NetworkCapabilities.TRANSPORT_VPN to "vpn",
     )
 
+    fun isValidated(caps: NetworkCapabilities): Boolean = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
     fun describe(caps: NetworkCapabilities, link: LinkProperties?): String {
       val kinds = TRANSPORTS.filter { caps.hasTransport(it.first) }.joinToString("+") { it.second }.ifEmpty { "other" }
-      val validated = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) "validated" else "unvalidated"
+      val validated = if (isValidated(caps)) "validated" else "unvalidated"
       return "$kinds:$validated:${link?.interfaceName ?: ""}"
     }
 

@@ -8,7 +8,7 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
 import { penPaths } from "./penPaths";
-import { PenSocket } from "./penSocket";
+import { PenSocket, getPenSocketBackoff, redialPenMachine } from "./penSocket";
 
 function harness() {
   const closes: Array<(event: { socketId: string; code: number; reason: string; clean: boolean }) => void> = [];
@@ -48,5 +48,28 @@ describe("PenSocket and the machine's path (Part 8 TS-4)", () => {
     const socket = new PenSocket({ nodeId: "node-pairing", noisePub: "pub", relays: ["wss://relay.example"], purpose: "pairing", loadNoiseKey: async () => "key" });
     await vi.waitFor(() => expect(socket.readyState).toBe(1));
     expect(penPaths.get("node-pairing").at).toBe(0);
+  });
+
+  it("ends only that machine's live machine sockets with a retryable close when the person asks to try direct", async () => {
+    harness();
+    let next = 0;
+    native.openSocket.mockReset().mockImplementation(async () => `redial-${++next}`);
+    native.socketPath.mockReset().mockImplementation(async () => "relay");
+    native.closeSocket.mockClear();
+    // One after another: the first dynamic import of the mocked native module must settle before the next.
+    const machine = new PenSocket({ nodeId: "node-redial", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(machine.readyState).toBe(1));
+    const pairing = new PenSocket({ nodeId: "node-redial", noisePub: "pub", relays: ["wss://relay.example"], purpose: "pairing", loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(pairing.readyState).toBe(1));
+    const other = new PenSocket({ nodeId: "node-other", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(other.readyState).toBe(1));
+    const reset = vi.spyOn(getPenSocketBackoff("node-redial"), "resetOnNetworkChange");
+    expect(redialPenMachine("node-redial")).toBe(1);
+    expect(reset).toHaveBeenCalledOnce();
+    expect(native.closeSocket.mock.calls).toEqual([[expect.stringMatching(/^redial-/), 4000, "trying the direct path"]]);
+    expect(machine.readyState).toBe(2);
+    expect(pairing.readyState).toBe(1);
+    expect(other.readyState).toBe(1);
+    expect(redialPenMachine("node-none")).toBe(0);
   });
 });

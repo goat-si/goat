@@ -18,3 +18,14 @@ export async function forgetMachineRelayWinner(nodeId: string): Promise<void> {
     // An older native build: the next dial still races direct and relay together.
   }
 }
+
+/**
+ * The person's "Try direct connection" (Part 8 TS-4): forgets the machine's relay win, then ends its live machine sockets
+ * so the supervisor redials at once; the redial gives the direct candidates their head start and still races the relays,
+ * so it lands on whichever path authenticates. Answers false when the machine had no live socket to redial.
+ */
+export async function tryDirectNow(nodeId: string): Promise<boolean> {
+  await forgetMachineRelayWinner(nodeId);
+  const [{ redialPenMachine }, { resolvePenSocketGovernor }] = await Promise.all([import("./penSocket"), import("./governor-choice")]);
+  return redialPenMachine(nodeId, resolvePenSocketGovernor()) > 0;
+}

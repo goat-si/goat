@@ -126,6 +126,26 @@ export function getPenSocketReconnectDelayMs(
   return until !== null ? Math.max(jitterDelay, until - nowMs) : jitterDelay;
 }
 
+/** Each machine's open machine sockets (Part 8 TS-4: a person's "Try direct connection" redials them). */
+const liveMachineSockets = new Map<string, Set<PenSocket>>();
+
+/** Close code of a socket ended so its machine redials over the direct path: retryable, never a refusal. */
+export const PEN_REDIAL_CLOSE_CODE = 4000;
+
+/**
+ * Ends one machine's open machine sockets so the supervisor dials it again at once (its backoff is reset first). The
+ * person asked for it ("Try direct connection"); the caller forgot the node's relay win first, so the new dial gives the
+ * direct candidates their head start and still races the relays. Pairing sockets and other machines are left alone.
+ * Returns how many sockets it ended.
+ */
+export function redialPenMachine(nodeId: string, governor?: MobileSocketGovernor): number {
+  const sockets = [...(liveMachineSockets.get(nodeId) ?? [])].filter((socket) => socket.readyState === 1);
+  if (sockets.length === 0) return 0;
+  resetPenSocketBackoffOnNetworkChange(nodeId, governor);
+  for (const socket of sockets) socket.close(PEN_REDIAL_CLOSE_CODE, "trying the direct path");
+  return sockets.length;
+}
+
 export function resetPenSocketBackoffOnNetworkChange(
   nodeId?: string,
   governor?: MobileSocketGovernor,
@@ -354,6 +374,9 @@ export class PenSocket implements Socket.WebSocketLike {
   private recordOpenedPath(Pen: typeof PenModule, socketId: string): void {
     if (this.options.purpose === "pairing") return;
     this.pathRecorded = true;
+    const live = liveMachineSockets.get(this.options.nodeId) ?? new Set<PenSocket>();
+    live.add(this);
+    liveMachineSockets.set(this.options.nodeId, live);
     penPaths.opened(this.options.nodeId, this.requestId, "");
     // Reading the path is advisory: whatever it does, it never touches the socket.
     let pending: Promise<PenModule.SocketPathKind>;
@@ -372,6 +395,8 @@ export class PenSocket implements Socket.WebSocketLike {
 
   private recordClosedPath(code: number): void {
     if (this.options.purpose === "pairing") return;
+    const live = liveMachineSockets.get(this.options.nodeId);
+    if (live?.delete(this) === true && live.size === 0) liveMachineSockets.delete(this.options.nodeId);
     const failure = penFailureOf(this.failure, code);
     if (this.pathRecorded) {
       this.pathRecorded = false;
