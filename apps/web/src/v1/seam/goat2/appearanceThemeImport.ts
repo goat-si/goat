@@ -11,6 +11,8 @@ import {
 } from "@goat/shared/themePalettes";
 import { isVsCodeThemeFile, parseThemeImport, parseVsCodeThemeFile } from "../../vscodeThemeImport.ts";
 import { THEME_FILE_VERSION } from "../themePalette.ts";
+import { THEME_CSS_MAX_LENGTH } from "@goat/contracts";
+import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";
 
 export const ACTIVE_THEME_PALETTE_STORAGE_KEY = "goat2:theme-palette";
 export const CUSTOM_THEMES_STORAGE_KEY = "goat2:custom-themes";
@@ -26,6 +28,8 @@ export interface ImportedThemePalette {
   readonly appearance: ThemeAppearance;
   readonly colors: Readonly<Record<string, string>>;
   readonly variants?: Readonly<Partial<Record<ThemeAppearance, Readonly<Record<string, string>>>>>;
+  /** Theme CSS from a host theme record, shown through GOAT 1's strict sanitizer (themeCss.ts). */
+  readonly css?: string;
   readonly source: "editor-json" | "native-json" | "host-environment";
 }
 
@@ -681,12 +685,14 @@ export function readStoredCustomThemes(): ReadonlyArray<ImportedThemePalette> {
       if (!id || !label || !appearance || !safeColors) continue;
       if (!safeColors["canvas"] || !safeColors["text"]) continue;
       const variants = readStoredThemeVariants(item["variants"]);
+      const css = readThemeCss(item["css"]);
       valid.push({
         id,
         label,
         appearance,
         colors: safeColors,
         ...(variants ? { variants } : {}),
+        ...(css ? { css } : {}),
         source:
           item["source"] === "native-json"
             ? "native-json"
@@ -762,6 +768,21 @@ function resolvePaletteColors(
   return null;
 }
 
+/** A theme record's CSS when it is a non-empty string within GOAT 1's limit; the sanitizer checks the rest. */
+export function readThemeCss(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.trim().length > 0 && raw.length <= THEME_CSS_MAX_LENGTH ? raw : undefined;
+}
+
+function resolvePaletteCss(
+  paletteId: string,
+  customThemes: ReadonlyArray<ImportedThemePalette>,
+  environmentTheme?: ImportedThemePalette | null,
+): string | undefined {
+  const custom = customThemes.find((item) => item.id === paletteId);
+  if (custom) return custom.css;
+  return environmentTheme?.id === paletteId ? environmentTheme.css : undefined;
+}
+
 /** Applies (or clears) the selected palette CSS custom properties (both [data-v1] and --goat2-* shell chrome) on documentElement. */
 export function applyThemePaletteToDom(
   paletteId: string,
@@ -779,6 +800,8 @@ export function applyThemePaletteToDom(
   }
 
   const colors = resolvePaletteColors(paletteId, appearance, customThemes, environmentTheme);
+  // The theme's own CSS shows with its colors, and goes with them (GOAT 1 useTheme.ts:426-428).
+  syncThemeCss(colors ? resolvePaletteCss(paletteId, customThemes, environmentTheme) : undefined);
   if (!colors) {
     root.removeAttribute("data-theme-palette");
     return;
@@ -893,6 +916,7 @@ export function applyStoredThemePalette(
 }
 
 export function __resetThemePaletteForTests(): void {
+  __resetThemeCssForTests();
   if (typeof document !== "undefined" && document.documentElement) {
     const root = document.documentElement;
     root.removeAttribute("data-theme-palette");

@@ -76,5 +76,7 @@
   "settings.appearance.reducedMotion.resetLabel": "reduce motion",
   "settings.appearance.reducedMotion.title": "Reduce motion",
   "settings.appearance.storageWarning": "Theme applied for this session, but browser storage is unavailable on this device.",
+  "settings.appearance.themeCss.invalid": "This theme's CSS is not supported, so only its colors are applied.",
+  "settings.appearance.themeCss.resource": "Theme CSS cannot load images, so only this theme's colors are applied.",
   "settings.appearance.themeSection": "Theme"
 }

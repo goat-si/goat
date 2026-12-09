@@ -76,5 +76,7 @@
   "settings.appearance.reducedMotion.resetLabel": "减少动态效果",
   "settings.appearance.reducedMotion.title": "减少动态效果",
   "settings.appearance.storageWarning": "主题已应用于本次会话，但这台设备无法使用浏览器存储。",
+  "settings.appearance.themeCss.invalid": "不支持此主题的 CSS，因此只应用了它的颜色。",
+  "settings.appearance.themeCss.resource": "主题 CSS 不能加载图片，因此只应用了此主题的颜色。",
   "settings.appearance.themeSection": "主题"
 }

@@ -76,5 +76,7 @@
   "settings.appearance.reducedMotion.resetLabel": "уменьшение анимации",
   "settings.appearance.reducedMotion.title": "Уменьшить анимацию",
   "settings.appearance.storageWarning": "Тема применена для этого сеанса, но хранилище браузера на устройстве недоступно.",
+  "settings.appearance.themeCss.invalid": "CSS этой темы не поддерживается, поэтому применены только её цвета.",
+  "settings.appearance.themeCss.resource": "CSS темы не может загружать изображения, поэтому применены только цвета этой темы.",
   "settings.appearance.themeSection": "Тема"
 }

@@ -76,5 +76,7 @@
   "settings.appearance.reducedMotion.resetLabel": "동작 줄이기",
   "settings.appearance.reducedMotion.title": "동작 줄이기",
   "settings.appearance.storageWarning": "현재 세션에는 적용됐지만 이 기기의 브라우저 저장소를 쓸 수 없어요.",
+  "settings.appearance.themeCss.invalid": "이 테마의 CSS는 지원되지 않아 색상만 적용했습니다.",
+  "settings.appearance.themeCss.resource": "테마 CSS는 이미지를 불러올 수 없어 이 테마의 색상만 적용했습니다.",
   "settings.appearance.themeSection": "테마"
 }
