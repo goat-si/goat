@@ -1,0 +1,546 @@
+//! The preparation flow: worktree creation, carried snapshots and resuming a created checkout.
+
+use super::*;
+
+pub(super) async fn prepare_with_approval_inner(
+    git: &Git,
+    req: &PrepareRequest,
+    approval: &SetupScriptApproval,
+    on_progress: OnProgress<'_>,
+    cancel: Cancel,
+    defer_setup: bool,
+) -> Result<Prepared, PreparationFailure> {
+    let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
+    if req.extras.carry_snapshot.is_some()
+        && !matches!(req.strategy, WorkspaceStrategy::Worktree { .. })
+    {
+        return Err(PreparationFailure {
+            error: "Carrying uncommitted changes requires a new worktree.".into(),
+            can_retry: false,
+            reason: PreparationFailureReason::InvalidInput,
+            log: None,
+            created: None,
+            setup_script_approval: None,
+        });
+    }
+    if req.extras.carry_snapshot.is_some() && req.extras.carry_snapshot_oid.is_none() {
+        return Err(PreparationFailure {
+            error: "This fork's snapshot identity is missing; its ref was kept.".into(),
+            can_retry: false,
+            reason: PreparationFailureReason::InvalidInput,
+            log: None,
+            created: None,
+            setup_script_approval: None,
+        });
+    }
+    match &req.strategy {
+        WorkspaceStrategy::Root { .. } => Ok(Prepared {
+            workspace: initial_workspace(&req.project_root, &req.strategy),
+            started_from_origin: false,
+        }),
+        WorkspaceStrategy::ExistingWorktree {
+            worktree_path,
+            branch,
+        } => {
+            let roots = managed_worktrees_directories(
+                &req.worktrees_directory,
+                &[],
+                &req.default_dir,
+                req.home.as_deref(),
+            );
+            let check =
+                check_worktree_path(git, &req.project_root, Path::new(worktree_path), &roots)
+                    .await
+                    .map_err(|e| {
+                        fail(
+                            &log,
+                            PreparationFailureReason::InvalidInput,
+                            false,
+                            e.detail,
+                        )
+                    })?;
+            let mut workspace = initial_workspace(&req.project_root, &req.strategy);
+            workspace.worktree_path = Some(check.worktree_root.to_string_lossy().into_owned());
+            workspace.branch = branch.as_ref().map(ref_text).or(check.branch.clone());
+            workspace.managed = !check.outside_managed_root;
+            workspace.preparation = Some(WorktreePreparation::Ready);
+            workspace.note = check.note.clone().map(|n| WorkspaceNote(clip(&n, 2000)));
+            if !check.same_repository {
+                workspace.repository = Some(check.repository.to_string_lossy().into_owned());
+                workspace.same_repository = Some(false);
+            }
+            Ok(Prepared {
+                workspace,
+                started_from_origin: false,
+            })
+        }
+        WorkspaceStrategy::Worktree {
+            base_ref,
+            branch,
+            start_from_origin,
+            submodules,
+        } => {
+            let base_ref = ref_text(base_ref);
+            let start_from_origin = start_from_origin.unwrap_or(START_FROM_ORIGIN_DEFAULT);
+            let mut requested_branch = branch.as_ref().map(ref_text);
+            // An attempt that stopped between asking git and recording the checkout: the branch
+            // it planned leads to the checkout (a creation lock its dead process left is
+            // recovered); without one the same branch is made again.
+            //
+            // Only a checkout recorded as created (after create_worktree returned: .worktreeinclude
+            // and scratch done, and known to be this thread's; a stopped or failed submodule
+            // update is finished below) is continued. A checkout found only by the planned branch
+            // may be unfinished or another process's: it is never adopted; the Retry fails with
+            // where it is.
+            let resume = req.resume.clone();
+            // inspect_existing_branch recovers a creation lock a dead process left (a crash
+            // between recording the checkout and releasing its lock) and refuses a live one.
+            let branch_to_inspect = resume
+                .as_ref()
+                .map(|r| r.branch.clone())
+                .or_else(|| req.planned_branch.clone());
+            if let Some(inspect) = &branch_to_inspect {
+                // A recorded checkout is inspected against its own branch: only its lock and
+                // checkout matter, so a base renamed or deleted since does not block it.
+                let against = if resume.is_some() {
+                    format!("refs/heads/{inspect}")
+                } else {
+                    base_ref.clone()
+                };
+                let state = inspect_existing_branch(git, &req.project_root, inspect, &against)
+                    .await
+                    .map_err(|e| {
+                        let (reason, can_retry) = git_reason(e.reason);
+                        fail(&log, reason, can_retry, e.detail)
+                    })?;
+                if resume.is_none()
+                    && let Some(path) = state.and_then(|s| s.worktree_path)
+                {
+                    return Err(fail(
+                        &log,
+                        PreparationFailureReason::BranchConflict,
+                        true,
+                        format!(
+                            "An earlier attempt stopped while it was making the worktree for {inspect}; {inspect} is now checked out at {}, which GOAT did not finish preparing. Remove that worktree (git worktree remove) or open it as an existing worktree, then Retry.",
+                            path.display()
+                        ),
+                    ));
+                }
+                if resume.is_none() {
+                    requested_branch = Some(inspect.clone());
+                }
+            }
+            // A Retry after a failed setup continues in the worktree that attempt made, when it
+            // is still there on its branch; otherwise the same branch is made again, never a new
+            // generated one.
+            if let Some(resume) = &resume {
+                if resumable(git, req, resume).await {
+                    if let (Some(reference), Some(oid)) =
+                        (&req.extras.carry_snapshot, &req.extras.carry_snapshot_oid)
+                    {
+                        // The checkout can come from the failure card when the previous Created
+                        // write failed. Persist it before consuming the snapshot ref.
+                        on_progress(PrepareProgress::Created(resume.clone())).map_err(|e| {
+                            let mut f = fail(
+                                &log,
+                                PreparationFailureReason::Add,
+                                true,
+                                format!("Could not record the existing worktree: {e}"),
+                            );
+                            f.created = Some(Box::new(resume.clone()));
+                            f
+                        })?;
+                        cleanup_carried_snapshot(git, &req.project_root, reference, oid, true)
+                            .await
+                            .map_err(|e| {
+                                let mut f =
+                                    fail(&log, PreparationFailureReason::Add, true, e.detail);
+                                f.created = Some(Box::new(resume.clone()));
+                                f
+                            })?;
+                        on_progress(PrepareProgress::SnapshotConsumed {
+                            reference: reference.clone(),
+                            oid: oid.clone(),
+                        })
+                        .map_err(|e| {
+                            let mut f = fail(
+                                &log,
+                                PreparationFailureReason::Add,
+                                true,
+                                format!("Could not record snapshot consumption: {e}"),
+                            );
+                            f.created = Some(Box::new(resume.clone()));
+                            f
+                        })?;
+                    }
+                    log.note(&format!(
+                        "Continuing in the worktree {} made earlier.",
+                        resume.path
+                    ));
+                    let path = PathBuf::from(&resume.path);
+                    // An earlier attempt stopped (or failed) during the submodule update: finish
+                    // it before setup, so the thread does not start with empty submodules.
+                    let sink = |l: &str| log.note(l);
+                    finish_submodules(
+                        git,
+                        &path,
+                        submodule_mode(*submodules),
+                        &sink,
+                        cancel.clone(),
+                    )
+                    .await;
+                    if stop_requested(&cancel) {
+                        let mut failure = stopped(&log, PreparationFailureReason::Add);
+                        failure.created = Some(Box::new(resume.clone()));
+                        return Err(failure);
+                    }
+                    if !defer_setup {
+                        run_setup(&path, req, None, approval, &log, cancel.clone())
+                            .await
+                            .map_err(|mut f| {
+                                f.created = Some(Box::new(resume.clone()));
+                                f
+                            })?;
+                    }
+                    let mut workspace = initial_workspace(&req.project_root, &req.strategy);
+                    workspace.worktree_path = Some(resume.path.clone());
+                    workspace.branch = Some(resume.branch.clone());
+                    workspace.preparation = Some(WorktreePreparation::Ready);
+                    return Ok(Prepared {
+                        workspace,
+                        started_from_origin: false,
+                    });
+                }
+                requested_branch = Some(resume.branch.clone());
+            }
+            if req.extras.skip_setup {
+                return Err(fail(&log, PreparationFailureReason::Add, true,
+                    "The failed setup worktree is no longer available on its recorded branch; retry without skipping.".into()));
+            }
+            // The branch of an earlier attempt exists by design: only a person's own branch goes
+            // through the existing-branch check.
+            let checked_branch = if resume.is_some() || req.planned_branch.is_some() {
+                None
+            } else {
+                requested_branch.clone()
+            };
+            log.note(&format!("Preparing a worktree from {base_ref}."));
+            // The checks v1 runs before acceptance run here, after it (preflight.rs).
+            if let Err(e) = check_worktree_base(
+                git,
+                &WorktreeLaunch {
+                    project_title: &req.project_title,
+                    workspace_root: &req.project_root,
+                    base_ref: &base_ref,
+                    branch: checked_branch.as_deref(),
+                    start_from_origin,
+                },
+            )
+            .await
+            {
+                let (reason, can_retry) = match &e {
+                    PreflightError::NotRepository {
+                        check_failed: None, ..
+                    } => (PreparationFailureReason::InvalidInput, false),
+                    PreflightError::NotRepository { .. } => (PreparationFailureReason::Add, true),
+                    PreflightError::FolderUnavailable { problem, .. } => {
+                        (problem.problem.failure_reason(), true)
+                    }
+                    PreflightError::BranchConflict { .. } | PreflightError::Branch { .. } => {
+                        (PreparationFailureReason::BranchConflict, true)
+                    }
+                    PreflightError::BaseRef { .. } => (PreparationFailureReason::Fetch, true),
+                };
+                return Err(fail(&log, reason, can_retry, e.to_string()));
+            }
+            // v1 ThreadLaunchService.ts:383-104: a generated name; flat when a parent ref exists.
+            let mut branch = requested_branch.clone().unwrap_or_else(temporary_branch);
+            if requested_branch.is_none()
+                && let Some((parent, token)) = branch.split_once('/')
+                && git
+                    .lenient(
+                        "worktree.prepare",
+                        &req.project_root,
+                        &[
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("refs/heads/{parent}"),
+                        ],
+                    )
+                    .await
+                    .is_ok_and(|s| !s.is_empty())
+            {
+                branch = format!("{parent}-{token}");
+            }
+            let mut start_ref = base_ref.clone();
+            let mut base_ref_name = base_ref.clone();
+            let mut started_from_origin = false;
+            if start_from_origin {
+                let remote = resolve_worktree_base_remote(git, &req.project_root, &base_ref)
+                    .await
+                    .map_err(|e| fail(&log, PreparationFailureReason::Fetch, true, e.detail))?;
+                if let Some(remote) = remote {
+                    log.note(&format!("Fetching {base_ref} from its remote."));
+                    let sink = |l: &str| log.note(l);
+                    let fetch =
+                        fetch_worktree_base_commit(git, &req.project_root, &remote, Some(&sink));
+                    // A stop drops the fetch, which kills git's process group; nothing was made.
+                    let fetched = tokio::select! {
+                        biased;
+                        () = stop_signal(cancel.clone()) => {
+                            return Err(stopped(&log, PreparationFailureReason::Fetch));
+                        }
+                        fetched = fetch => fetched,
+                    };
+                    match fetched {
+                        Ok(Some(fetched)) => {
+                            started_from_origin = true;
+                            log.note(&format!(
+                                "Fetched {} at {}.",
+                                fetched.remote_ref_name,
+                                &fetched.commit_sha[..fetched.commit_sha.len().min(12)]
+                            ));
+                            start_ref = fetched.commit_sha;
+                            base_ref_name = format!("refs/remotes/{}", fetched.remote_ref_name);
+                        }
+                        Ok(None) => log.note(&format!(
+                            "{}/{} is not on the remote; starting from the local {base_ref}.",
+                            remote.remote_name, remote.branch_name
+                        )),
+                        Err(e) => {
+                            return Err(fail(
+                                &log,
+                                PreparationFailureReason::Fetch,
+                                true,
+                                format!("Could not fetch {base_ref}: {}", e.detail),
+                            ));
+                        }
+                    }
+                }
+            }
+            let input = CreateWorktreeInput {
+                cwd: req.project_root.clone(),
+                ref_name: start_ref,
+                new_branch: Some(branch.clone()),
+                base_ref_name: Some(base_ref_name),
+                path: None,
+                worktrees_directory: req.worktrees_directory.clone(),
+                default_dir: req.default_dir.clone(),
+                home: req.home.clone(),
+                submodules: submodule_mode(*submodules),
+                // GOAT runs the setup step itself (v1 skipSetupHook for thread launches).
+                skip_setup_hook: true,
+                // A thread's refusal card lets the person approve the hook; a deferred-setup
+                // checkout or an agent's handoff (opt-in policy) has no card, so it gates only
+                // when opted in.
+                gate_post_checkout_hook: if defer_setup
+                    || matches!(approval, SetupScriptApproval::FromDataDirOptIn)
+                {
+                    crate::worktree::setup_script::worktree_hook_digest_enforcement_env_opted_in()
+                } else {
+                    crate::worktree::setup_script::worktree_hook_digest_enforcement_env_enabled()
+                },
+                // A Retry continues what an earlier attempt left when that loses nothing.
+                reuse_existing_branch: true,
+                // ...but never a checkout of it: only one recorded as made is continued (above).
+                adopt_existing_checkout: false,
+                carry_snapshot: req.extras.carry_snapshot.clone(),
+                carry_snapshot_oid: req.extras.carry_snapshot_oid.clone(),
+            };
+            let sink = |l: &str| log.note(l);
+            // Durable before git runs: a stop from here on leaves a branch Retry can find.
+            on_progress(PrepareProgress::Planned {
+                branch: branch.clone(),
+            })
+            .map_err(|e| {
+                fail(
+                    &log,
+                    PreparationFailureReason::Add,
+                    true,
+                    format!("Could not record the new worktree before making it: {e}"),
+                )
+            })?;
+            if stop_requested(&cancel) {
+                return Err(stopped(&log, PreparationFailureReason::Add));
+            }
+            let created =
+                match create_worktree_cancellable(git, &input, &sink, cancel.clone()).await {
+                    Ok(created) => created,
+                    Err(e) if e.reason == crate::worktree::git::GitFailureReason::HookApproval => {
+                        return Err(hook_refusal(git, req, &log, &e.detail).await);
+                    }
+                    Err(e) => {
+                        let (reason, can_retry) = git_reason(e.reason);
+                        return Err(fail(&log, reason, can_retry, e.detail));
+                    }
+                };
+            let checkout = CreatedCheckout {
+                path: created.path.to_string_lossy().into_owned(),
+                branch: branch.clone(),
+            };
+            // Recorded before the lock goes, so the checkout is never unowned; the creation lock
+            // is released before the setup script, so cancelling a long setup leaves no lock.
+            let recorded = on_progress(PrepareProgress::Created(checkout.clone()));
+            release_worktree(git, &req.project_root, &created).await;
+            if let Err(e) = recorded {
+                // Not continued unrecorded: the failure carries the checkout to the card, where
+                // a Retry finds it.
+                let mut f = fail(
+                    &log,
+                    PreparationFailureReason::Add,
+                    true,
+                    format!("Could not record the new worktree {}: {e}", checkout.path),
+                );
+                f.created = Some(Box::new(checkout));
+                return Err(f);
+            }
+            // A stop during creation took effect only now, with the checkout recorded and
+            // unlocked: Retry continues in it. Setup never ran.
+            if stop_requested(&cancel) {
+                let mut failure = stopped(&log, PreparationFailureReason::Add);
+                failure.created = Some(Box::new(checkout));
+                return Err(failure);
+            }
+            if let (Some(reference), Some(oid)) =
+                (&req.extras.carry_snapshot, &created.carry_snapshot_oid)
+            {
+                cleanup_carried_snapshot(git, &req.project_root, reference, oid, false)
+                    .await
+                    .map_err(|e| {
+                        let mut f = fail(&log, PreparationFailureReason::Add, true, e.detail);
+                        f.created = Some(Box::new(checkout.clone()));
+                        f
+                    })?;
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    let pause = test_hooks::AFTER_DELETE.lock().unwrap().remove(reference);
+                    if let Some(pause) = pause {
+                        pause.ready.notify_one();
+                        pause.release.notified().await;
+                    }
+                }
+                on_progress(PrepareProgress::SnapshotConsumed {
+                    reference: reference.clone(),
+                    oid: oid.clone(),
+                })
+                .map_err(|e| {
+                    let mut f = fail(
+                        &log,
+                        PreparationFailureReason::Add,
+                        true,
+                        format!("Could not record snapshot consumption: {e}"),
+                    );
+                    f.created = Some(Box::new(checkout.clone()));
+                    f
+                })?;
+            }
+            if !defer_setup {
+                run_setup(
+                    &created.path,
+                    req,
+                    created.scratch.as_deref(),
+                    approval,
+                    &log,
+                    cancel.clone(),
+                )
+                .await
+                .map_err(|mut f| {
+                    f.created = Some(Box::new(checkout));
+                    f
+                })?;
+            }
+            let mut workspace = initial_workspace(&req.project_root, &req.strategy);
+            workspace.worktree_path = Some(created.path.to_string_lossy().into_owned());
+            workspace.branch = Some(branch);
+            workspace.managed = !created.outside_managed_root;
+            workspace.preparation = Some(WorktreePreparation::Ready);
+            Ok(Prepared {
+                workspace,
+                started_from_origin,
+            })
+        }
+    }
+}
+
+pub(super) async fn cleanup_carried_snapshot(
+    git: &Git,
+    root: &Path,
+    reference: &str,
+    oid: &str,
+    allow_missing: bool,
+) -> Result<(), crate::worktree::git::GitCommandError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if test_hooks::FAIL_CLEANUP.lock().unwrap().remove(reference) {
+        return Err(crate::worktree::git::GitCommandError::new(
+            "fork snapshot cleanup",
+            root,
+            GitFailureReason::Carry,
+            "Injected snapshot cleanup failure",
+        ));
+    }
+    let result = git
+        .run(
+            "fork snapshot cleanup",
+            root,
+            &["update-ref", "-d", reference, oid],
+            crate::worktree::git::GitOptions::default(),
+        )
+        .await;
+    match result {
+        Ok(_) => Ok(()),
+        Err(error) if allow_missing => {
+            let symbolic = git
+                .run(
+                    "fork snapshot inspection",
+                    root,
+                    &["symbolic-ref", "--quiet", reference],
+                    crate::worktree::git::GitOptions {
+                        allow_non_zero_exit: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            if symbolic.exit_code != Some(1) {
+                return Err(error);
+            }
+            let exists = git
+                .run(
+                    "fork snapshot inspection",
+                    root,
+                    &["show-ref", "--verify", "--quiet", reference],
+                    crate::worktree::git::GitOptions {
+                        allow_non_zero_exit: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            if exists.exit_code == Some(1) {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a Retry can continue in the worktree an earlier attempt made: it is still a checkout
+/// of this project's repository at that path, on that branch.
+pub(super) async fn resumable(git: &Git, req: &PrepareRequest, resume: &CreatedCheckout) -> bool {
+    let roots = managed_worktrees_directories(
+        &req.worktrees_directory,
+        &[],
+        &req.default_dir,
+        req.home.as_deref(),
+    );
+    let path = Path::new(&resume.path);
+    let Ok(check) = check_worktree_path(git, &req.project_root, path, &roots).await else {
+        return false;
+    };
+    let same_path = match (path.canonicalize(), check.worktree_root.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    same_path && check.same_repository && check.branch.as_deref() == Some(resume.branch.as_str())
+}
