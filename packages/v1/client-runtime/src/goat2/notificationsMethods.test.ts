@@ -1,8 +1,10 @@
 import { it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Fiber, Stream } from "effect";
 import { describe, expect } from "vite-plus/test";
 import {
+  GOAT2_NOTIFICATIONS_METHODS,
   readGoat2NotificationSettings,
+  registerGoat2NotificationsMethods,
   sendGoat2ClientPresence,
   updateGoat2NotificationSettings,
 } from "./notificationsMethods.ts";
@@ -139,6 +141,42 @@ describe("goat2 notificationsMethods", () => {
           mode: "inbox",
           activeThreadIds: [],
         });
+      }),
+    ),
+  );
+
+  it.effect("exposes subscribeDismissals stream method wired to wire.notificationDismissals", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const host = makeHostDouble();
+        const wire = yield* makeGoat2Wire(host.socket);
+        const methods = registerGoat2NotificationsMethods();
+        const subscribe = methods[GOAT2_NOTIFICATIONS_METHODS.subscribeDismissals];
+        const fiber = yield* Effect.forkChild(
+          Stream.runCollect(subscribe(wire as unknown as Goat2Wire).pipe(Stream.take(1))),
+        );
+        yield* Effect.yieldNow;
+        host.push({
+          type: "notification_dismissed",
+          sequence: 7,
+          threadId: "thr-7",
+          requestId: "req-7",
+          reason: "request_resolved",
+          threadOpenAsks: 0,
+          badgeCount: 0,
+        });
+        const items = Array.from(yield* Fiber.join(fiber));
+        expect(items).toEqual([
+          {
+            type: "notification_dismissed",
+            sequence: 7,
+            threadId: "thr-7",
+            requestId: "req-7",
+            reason: "request_resolved",
+            threadOpenAsks: 0,
+            badgeCount: 0,
+          },
+        ]);
       }),
     ),
   );

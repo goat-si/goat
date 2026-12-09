@@ -212,7 +212,8 @@ reading code at `9036d9bec1c` unless noted as observed.
 |---|---|---|---|
 | `goat/fc84501b` (PR #4856) | Cross-surface notifications lane | Slice N-0 landed on `goat2` | Merged on `origin/goat2` (2026-12-10) |
 | `goat/fc84501b-n1` (PR #4885) | Cross-surface notifications lane | Slice N-1 landed on `goat2` | Merged on `origin/goat2` (2026-12-10) |
-| `goat/0e15d9f4` | Cross-surface notifications lane | Slice N-2 dismiss & badge sync | Base `5d3a917e1ae` (2026-12-10) |
+| `goat/0e15d9f4` (PR #4931) | Cross-surface notifications lane | Slice N-2 landed on `goat2` | Merged on `origin/goat2` (2026-12-10) |
+| `goat/804f5218` | Cross-surface notifications lane | Slice N-2b mobile dismiss & badge sync | Base `ad347e3bba3` (2026-12-10) |
 
 ## Verification Proofs
 
@@ -270,6 +271,29 @@ Verification (this machine, Linux):
 - Desktop `node --test "src/**/*.test.ts"`: 1343 pass, 2 fail, both failing on base too (`bootBundle.test.ts` budget: base 203744 B, this branch 205287 B; `ScreenRelay.test.ts` favicon). Web `vitest run src/notifications/`: `prefs.test.ts` defaults case fails on base too.
 - NOT RUN: macOS/Windows desktop OS notification smoke (Linux machine), APNs/FCM against real gateways, mobile simulator (no mobile code), full CI matrix.
 
+### Slice N-2b (mobile dismiss & badge sync, branch `goat/804f5218`, base `ad347e3bba3`)
+
+Decisions (A-Gate R1/R2 & C-Gate R1/R2 via `codex / gpt-6.1-terra` xhigh, two-round caps reached, all P1 findings folded):
+- Host ordering (`crates/goat2-host-kit/src/notification_dismiss.rs`): replaced `AtomicU64` + unlocked `broadcast::Sender::send` in `DismissHub::emit` with a `std::sync::Mutex<u64>` guarding both sequence allocation and broadcast emission so concurrent emitters always deliver strictly monotonic sequences.
+- Client runtime (`packages/v1/client-runtime/src/goat2/wire.ts`, `notificationsMethods.ts`): decoded `HostFrame::NotificationDismissed` into a `notificationDismissals` stream with a bounded 32-frame early buffer (plus `consumeNotificationDismissalsOverflow()` overflow flag) and exposed `subscribeDismissals` / `consumeDismissalsOverflow` via `GOAT2_NOTIFICATIONS_METHODS`.
+- Push decoding & foreground suppression (`apps/mobile/src/features/agent-awareness/doorbell.ts`, `foregroundNotificationBehavior.ts`): inspected all three platform payload locations (`content.data`, iOS direct APNs `trigger.payload`, Android FCM `trigger.remoteMessage.data`) via `notificationDataCandidates()`, added `decodeSilentDismissPush()` / `silentDismissFromNotification()` (parsing bounded `0..=1_000_000` badge hints and optional `seq`/`sequence`), and unconditionally suppressed OS banner/list/sound/auto-badge presentation for `kind === "dismiss"` payloads.
+- Dismiss coordinator & fail-closed reconciliation (`apps/mobile/src/features/agent-awareness/notificationDismissSync.ts`, `mobileNotificationDismissRuntime.ts`, `notificationNavigation.ts`):
+  - Mounted `startMobileNotificationDismissSync` once in `useAgentNotificationNavigation`, attaching `subscribeDismissals` via `Stream.merge` on each live `EnvironmentSupervisor` session BEFORE emitting `set_client_presence` (fixing cold-start and reconnect presence/dismiss drop) and consuming early-buffer overflow flags.
+  - Handles live WS `NotificationDismissed` (exact sequence dedup without dropping distinct concurrent same-thread `requestId` events, stale-sequence badge fencing, live revalidation against loaded feed/shells, initial & mid-stream sequence gap detection, immediate disconnect `sessionEpoch` invalidation and per-item epoch checks) and silent APNs/FCM `dismiss` pushes (bounded 256-entry `eventId` dedup, fail-closed live revalidation when connected, Unix-second vs ms date normalization, fail-closed missing `environmentId` when multiple environments are paired).
+  - Authoritative reconciliation (`syncAuthoritativeState`) uses monotonic sync generations without mutating `connectedEnvs` or `sessionEpoch`, requires complete loaded feed (`handoffsTotal` + `handoffs`) and live environment shells before clearing thread-level open-ask doorbells or updating summary badge counts, supports `decodeRemoteMachineThreadId`, and never splits `threadIdentifier` on `:`.
+  - Platform-safe badge sync: iOS calls `setBadgeCountAsync(count)` including `0`-clear (swallowing errors without poisoning `lastAppliedBadge`, using `Math.max` across disconnected host hints); Android skips `setBadgeCountAsync` so Expo's `BadgeHelper.cancelAll()` never destroys ongoing `t3-agent-activity` Live Updates or leaves stale `ShortcutBadger` counts. Native Android background `AgentMessagingService` FCM dismiss and `ShortcutBadger`-free badge updates remain scoped to N-3.
+
+Verification (base `ad347e3bba3`, branch `goat/804f5218`):
+- Rust (`goat2-host-kit`): `cargo fmt --check`, `cargo clippy -p goat2-host-kit --all-targets -- -D warnings`, `cargo test -p goat2-host-kit --lib notification_dismiss` -> **4/4 passed** (incl. `concurrent_emitters_deliver_strictly_monotonic_sequences`); `dSYM = 0`.
+- TypeScript / Mobile unit & safety suites:
+  - `pnpm --filter @goat/client-runtime exec vp test run src/goat2/wire.test.ts src/goat2/notificationsMethods.test.ts` -> **2/2 files, 33/33 tests passed**.
+  - `pnpm --filter @goat/mobile exec vp test run src/features/agent-awareness/ src/hermesRuntimeSafety.test.ts` -> **14/14 files, 113/113 tests passed** (incl. 11 new `notificationDismissSync.test.ts` tests and 4/4 `hermesRuntimeSafety.test.ts`).
+  - `pnpm --filter @goat/mobile exec vp test run src/colorClassCoverage.test.ts src/reactCompilerCoverage.test.ts src/i18n/catalogs.test.ts` -> **1,755/1,759 passed**; 0 violations/bailouts in any N-2b file (only 4 pre-existing failures on untouched `apps/mobile/src/features/connection/MobileAccountSignInCard.tsx` from base `ad347e3bba3`).
+  - `pnpm --filter @goat/client-runtime typecheck`, `pnpm --filter @goat/mobile typecheck`, `pnpm check:i18n`, `pnpm check:ratchets` (`react-compiler-bailouts: 0/0`, `host-core-inner-locks: 29/29`, `file-lines-over-1000: 0/0`, `casts-to-any: 0/0`), `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD` -> all exit `0`.
+- Live iOS Simulator (Release Hermes `GOAT2Dev.app`, `APP_VARIANT=development`, `PEN_CHANNEL=dev`):
+  - Built `GoatPen.xcframework` (`dev` channel) and Release `GOAT2Dev.app` (`xcodebuild -configuration Release -sdk iphonesimulator`), installed on shared `GOAT Dev iPhone`, paired to an isolated scratch seeded `GOAT Dev` host (`scripts/mobile-paired-e2e.ts --platform ios --device "GOAT Dev iPhone" --route settings/notifications`), verified Settings › Notifications populated with live host controls (`Delivery & quiet hours`, `Finished turns`, `Desktop grace before phone alert`), ran live >18s with `0` crashes and `0` JS errors, captured screenshot evidence, shut down simulators, and cleaned scratch/DerivedData.
+- `NOT RUN:` Android native Gradle compile/emulator E2E (JDK 21 unavailable on host; native Android background FCM dismiss deferred to N-3), live APNs/FCM gateway push delivery, full cross-platform CI matrix (`scripts/ci-full.sh`).
+
 ## Open Gaps
 
-1. N-2b mobile dismiss (background silent push removing delivered notifications, foreground notification_dismissed, two-count badge) with simulator evidence; N-3 through N-5 (5-OS native hardening, alert-storm/incident inbox, E2EE NSE & inline actions).
+1. N-3 through N-5 (native Android background `AgentMessagingService` FCM dismiss & `ShortcutBadger`-free badge sync, 5-OS native hardening, alert-storm/incident inbox, E2EE NSE & inline actions).

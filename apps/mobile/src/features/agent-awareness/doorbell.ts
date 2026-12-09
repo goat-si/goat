@@ -1,10 +1,15 @@
 /**
- * Phase 1 push doorbells: an opaque, content-free push that only says "something happened". The payload carries no
- * message text; on tap the app opens the screen and refreshes live state over the paired (E2EE) channel.
+ * Phase 1 push doorbells & N-2 silent dismiss pushes: opaque, content-free pushes.
  *
+ * Alert doorbell:
  *   { v: 1, kind: "bot_reply" | "needs_you" | "turn_completed" | "turn_failed", eventId, threadId?, botId?, environmentId? }
  *
- * FCM data messages deliver every value as a string, so `v` may arrive as "1".
+ * Silent dismiss (APNs badge-only or FCM data-only):
+ *   { v: 1, kind: "dismiss", eventId, threadId, requestId?, environmentId?, badge?, sequence? }
+ *
+ * FCM data messages deliver every value as a string, so `v`, `badge`, and `sequence` may arrive as strings.
+ * On iOS, `expo-notifications` puts direct APNs payloads under `request.trigger.payload` (because
+ * `request.content.data` only reads `userInfo["body"]`), so notification helpers inspect all payload candidates.
  */
 export type DoorbellKind = "bot_reply" | "needs_you" | "turn_completed" | "turn_failed";
 
@@ -17,7 +22,23 @@ export interface Doorbell {
   readonly environmentId?: string;
 }
 
+export interface SilentDismissPush {
+  readonly v: 1;
+  readonly kind: "dismiss";
+  readonly eventId: string;
+  readonly threadId: string;
+  readonly requestId?: string;
+  readonly environmentId?: string;
+  readonly badgeCount?: number;
+  readonly sequence?: number;
+}
+
 const MAX_ID_LENGTH = 256;
+const MAX_BADGE_COUNT = 1_000_000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function optionalId(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length === 0 || value.length > MAX_ID_LENGTH) return undefined;
@@ -30,26 +51,38 @@ function optionalId(value: unknown): string | undefined {
   return value;
 }
 
+function parseNonNegativeInt(value: unknown, max: number): number | undefined {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : undefined;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= max ? parsed : undefined;
+  }
+  return undefined;
+}
+
 export function decodeDoorbell(value: unknown): Doorbell | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const data = value as Record<string, unknown>;
-  if (data.v !== 1 && data.v !== "1") return null;
+  if (!isRecord(value)) return null;
+  if (value.v !== 1 && value.v !== "1") return null;
   if (
-    data.kind !== "bot_reply" &&
-    data.kind !== "needs_you" &&
-    data.kind !== "turn_completed" &&
-    data.kind !== "turn_failed"
+    value.kind !== "bot_reply" &&
+    value.kind !== "needs_you" &&
+    value.kind !== "turn_completed" &&
+    value.kind !== "turn_failed"
   ) {
     return null;
   }
-  const eventId = optionalId(data.eventId);
+  const eventId = optionalId(value.eventId);
   if (eventId === undefined) return null;
-  const threadId = optionalId(data.threadId);
-  const botId = optionalId(data.botId);
-  const environmentId = optionalId(data.environmentId);
+  const threadId = optionalId(value.threadId);
+  const botId = optionalId(value.botId);
+  const environmentId = optionalId(value.environmentId);
   return {
     v: 1,
-    kind: data.kind,
+    kind: value.kind,
     eventId,
     ...(threadId === undefined ? {} : { threadId }),
     ...(botId === undefined ? {} : { botId }),
@@ -57,18 +90,92 @@ export function decodeDoorbell(value: unknown): Doorbell | null {
   };
 }
 
+export function decodeSilentDismissPush(
+  value: unknown,
+  fallbackBadge?: unknown,
+): SilentDismissPush | null {
+  if (!isRecord(value)) return null;
+  if (value.v !== 1 && value.v !== "1") return null;
+  if (value.kind !== "dismiss") return null;
+  const eventId = optionalId(value.eventId);
+  const threadId = optionalId(value.threadId);
+  if (eventId === undefined || threadId === undefined) return null;
+  const requestId = optionalId(value.requestId);
+  const environmentId = optionalId(value.environmentId);
+  const aps = isRecord(value.aps) ? value.aps : undefined;
+  const badgeCount =
+    parseNonNegativeInt(value.badge, MAX_BADGE_COUNT) ??
+    parseNonNegativeInt(value.badgeCount, MAX_BADGE_COUNT) ??
+    parseNonNegativeInt(aps?.badge, MAX_BADGE_COUNT) ??
+    parseNonNegativeInt(fallbackBadge, MAX_BADGE_COUNT);
+  const sequence =
+    parseNonNegativeInt(value.sequence, Number.MAX_SAFE_INTEGER) ??
+    parseNonNegativeInt(value.seq, Number.MAX_SAFE_INTEGER);
+  return {
+    v: 1,
+    kind: "dismiss",
+    eventId,
+    threadId,
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(environmentId === undefined ? {} : { environmentId }),
+    ...(badgeCount === undefined ? {} : { badgeCount }),
+    ...(sequence === undefined ? {} : { sequence }),
+  };
+}
+
 function child(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 }
 
-/** The data object of an expo Notification, or of a NotificationResponse wrapping one. */
+/**
+ * All payload dictionary candidates on an expo Notification or NotificationResponse, in priority order:
+ * 1. `request.content.data` (local notifications, Expo push, Android direct FCM)
+ * 2. `request.trigger.payload` (iOS direct APNs `userInfo`)
+ * 3. `request.trigger.remoteMessage.data` (Android FCM trigger fallback)
+ */
+export function notificationDataCandidates(value: unknown): ReadonlyArray<Record<string, unknown>> {
+  const notification = child(value, "notification") ?? value;
+  const request = child(notification, "request");
+  const contentData = child(child(request, "content"), "data");
+  const trigger = child(request, "trigger");
+  const triggerPayload = child(trigger, "payload");
+  const remoteData = child(child(trigger, "remoteMessage"), "data");
+  const candidates: Array<Record<string, unknown>> = [];
+  if (isRecord(contentData)) candidates.push(contentData);
+  if (isRecord(triggerPayload) && triggerPayload !== contentData) candidates.push(triggerPayload);
+  if (isRecord(remoteData) && remoteData !== contentData && remoteData !== triggerPayload) {
+    candidates.push(remoteData);
+  }
+  return candidates;
+}
+
+/** The primary data object of an expo Notification, or of a NotificationResponse wrapping one. */
 export function notificationData(value: unknown): unknown {
   const notification = child(value, "notification") ?? value;
-  return child(child(child(notification, "request"), "content"), "data");
+  const request = child(notification, "request");
+  const contentData = child(child(request, "content"), "data");
+  for (const candidate of notificationDataCandidates(value)) {
+    if (Object.keys(candidate).length > 0) return candidate;
+  }
+  return contentData;
 }
 
 export function doorbellFromNotification(value: unknown): Doorbell | null {
-  return decodeDoorbell(notificationData(value));
+  for (const candidate of notificationDataCandidates(value)) {
+    const decoded = decodeDoorbell(candidate);
+    if (decoded !== null) return decoded;
+  }
+  return null;
+}
+
+export function silentDismissFromNotification(value: unknown): SilentDismissPush | null {
+  const notification = child(value, "notification") ?? value;
+  const contentBadge = child(child(child(notification, "request"), "content"), "badge");
+  for (const candidate of notificationDataCandidates(value)) {
+    const decoded = decodeSilentDismissPush(candidate, contentBadge);
+    if (decoded !== null) return decoded;
+  }
+  return null;
 }
 
 export const BOT_HOME_ROUTE = "/bot";

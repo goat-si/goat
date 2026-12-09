@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { decodeDoorbell, doorbellFromNotification, doorbellTapRoute } from "./doorbell";
+import {
+  decodeDoorbell,
+  decodeSilentDismissPush,
+  doorbellFromNotification,
+  doorbellTapRoute,
+  silentDismissFromNotification,
+} from "./doorbell";
 
 const known = (ids: ReadonlyArray<string>) => (id: string) => ids.includes(id);
 
@@ -58,6 +64,121 @@ describe("decodeDoorbell", () => {
     expect(doorbellFromNotification(notification)?.kind).toBe("needs_you");
     expect(doorbellFromNotification({ notification })?.kind).toBe("needs_you");
     expect(doorbellFromNotification({ request: { content: { data: { kind: "goat-bot-attention" } } } })).toBeNull();
+  });
+
+  it("extracts iOS direct APNs doorbells from request.trigger.payload even when content.data is absent or unrelated", () => {
+    const apnsNotification = {
+      request: {
+        identifier: "apns-1",
+        content: { data: { unrelated: true } },
+        trigger: {
+          type: "push",
+          payload: {
+            aps: { alert: { title: "GOAT", body: "Needs you" }, badge: 2, "thread-id": "env-1:thr-1" },
+            v: 1,
+            kind: "needs_you",
+            eventId: "ev-apns",
+            threadId: "thr-1",
+            environmentId: "env-1",
+          },
+        },
+      },
+    };
+    expect(doorbellFromNotification(apnsNotification)).toEqual({
+      v: 1,
+      kind: "needs_you",
+      eventId: "ev-apns",
+      threadId: "thr-1",
+      environmentId: "env-1",
+    });
+  });
+});
+
+describe("decodeSilentDismissPush & silentDismissFromNotification", () => {
+  it("decodes an FCM data-only silent dismiss payload with string fields", () => {
+    expect(
+      decodeSilentDismissPush({
+        v: "1",
+        kind: "dismiss",
+        eventId: "ev-d1",
+        threadId: "thr-1",
+        environmentId: "env-1",
+        badge: "3",
+        seq: "12",
+      }),
+    ).toEqual({
+      v: 1,
+      kind: "dismiss",
+      eventId: "ev-d1",
+      threadId: "thr-1",
+      environmentId: "env-1",
+      badgeCount: 3,
+      sequence: 12,
+    });
+  });
+
+  it("decodes an iOS APNs badge-only silent dismiss from trigger.payload + aps.badge including 0", () => {
+    const apnsDismiss = {
+      date: 1700000000,
+      request: {
+        identifier: "apns-dismiss-1",
+        content: { badge: 0, data: undefined },
+        trigger: {
+          type: "push",
+          payload: {
+            aps: { badge: 0 },
+            v: 1,
+            kind: "dismiss",
+            eventId: "ev-d2",
+            threadId: "thr-2",
+            environmentId: "env-1",
+          },
+        },
+      },
+    };
+    expect(silentDismissFromNotification(apnsDismiss)).toEqual({
+      v: 1,
+      kind: "dismiss",
+      eventId: "ev-d2",
+      threadId: "thr-2",
+      environmentId: "env-1",
+      badgeCount: 0,
+    });
+  });
+
+  it("rejects malformed dismiss payloads and ignores invalid/negative/overflow badge counts", () => {
+    expect(decodeSilentDismissPush({ v: 1, kind: "dismiss", eventId: "ev-1" })).toBeNull();
+    expect(decodeSilentDismissPush({ v: 1, kind: "dismiss", threadId: "thr-1" })).toBeNull();
+    expect(decodeSilentDismissPush({ v: 2, kind: "dismiss", eventId: "e", threadId: "t" })).toBeNull();
+    expect(decodeSilentDismissPush({ v: 1, kind: "bot_reply", eventId: "e", threadId: "t" })).toBeNull();
+    expect(
+      decodeSilentDismissPush({
+        v: 1,
+        kind: "dismiss",
+        eventId: "ev-bad-badge",
+        threadId: "thr-1",
+        badge: "-1",
+      }),
+    ).toEqual({
+      v: 1,
+      kind: "dismiss",
+      eventId: "ev-bad-badge",
+      threadId: "thr-1",
+    });
+    expect(
+      decodeSilentDismissPush({
+        v: 1,
+        kind: "dismiss",
+        eventId: "ev-huge-badge",
+        threadId: "thr-1",
+        badge: 9_999_999,
+      }),
+    ).toEqual({
+      v: 1,
+      kind: "dismiss",
+      eventId: "ev-huge-badge",
+      threadId: "thr-1",
+    });
   });
 });
 

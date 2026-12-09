@@ -6,7 +6,7 @@
 //! [crate::presence_registry::PresenceRegistry] because the connections that registered client
 //! presence are exactly the ones that receive it.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use goat2_contracts::{
     HostFrame, LogEvent, LogLine, NotificationDismissReason, RequestId, ThreadId,
@@ -41,17 +41,20 @@ impl NotificationDismissal {
 }
 
 /// Host-wide broadcast of [NotificationDismissal]s with a per-run monotonic sequence.
+///
+/// Sequence allocation and broadcast enqueue share one short lock so concurrent emitters always
+/// deliver strictly increasing sequences to subscribers.
 #[derive(Debug)]
 pub struct DismissHub {
     tx: broadcast::Sender<NotificationDismissal>,
-    next: AtomicU64,
+    next: Mutex<u64>,
 }
 
 impl Default for DismissHub {
     fn default() -> Self {
         Self {
             tx: broadcast::channel(DISMISS_CHANNEL_CAPACITY).0,
-            next: AtomicU64::new(1),
+            next: Mutex::new(1),
         }
     }
 }
@@ -67,7 +70,9 @@ impl DismissHub {
         thread_open_asks: u32,
         badge_count: Option<u32>,
     ) -> u64 {
-        let sequence = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let sequence = *next;
+        *next = sequence.saturating_add(1);
         let _ = self.tx.send(NotificationDismissal {
             sequence,
             thread_id: thread_id.clone(),
@@ -163,5 +168,38 @@ mod tests {
         let ids = resolved_request_ids(&lines);
         assert_eq!(ids.len(), 1);
         assert_eq!(ids[0].as_str(), "example");
+    }
+
+    #[test]
+    fn concurrent_emitters_deliver_strictly_monotonic_sequences() {
+        let hub = std::sync::Arc::new(DismissHub::default());
+        let mut rx = hub.subscribe();
+        let workers = 4usize;
+        let per_worker = 32usize;
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let hub = std::sync::Arc::clone(&hub);
+            handles.push(std::thread::spawn(move || {
+                let thr = thread();
+                for _ in 0..per_worker {
+                    hub.emit(
+                        &thr,
+                        None,
+                        NotificationDismissReason::ThreadRead,
+                        0,
+                        Some(0),
+                    );
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let mut seen = Vec::with_capacity(workers * per_worker);
+        while let Ok(item) = rx.try_recv() {
+            seen.push(item.sequence);
+        }
+        let expected: Vec<u64> = (1..=(workers * per_worker) as u64).collect();
+        assert_eq!(seen, expected);
     }
 }
