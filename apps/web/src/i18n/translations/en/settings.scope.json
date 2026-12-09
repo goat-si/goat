@@ -8,6 +8,7 @@
   "settings.scope.offline": "Offline",
   "settings.scope.olderHost": "This host runs an older GOAT 2; update it to manage settings on another machine.",
   "settings.scope.selectedEnvironment": "Selected environment",
+  "settings.scope.switchedOff": "Switched off",
   "settings.scope.thisMachine": "This machine",
   "settings.scope.triggerAria": "Machine scope: {machine}",
   "settings.scope.unavailableSelection": "Unavailable selection"

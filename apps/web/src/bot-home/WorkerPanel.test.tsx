@@ -409,5 +409,149 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
     expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekBack"]}"]`)).not.toBeNull();
     expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekCloseThread"]}"]`)).not.toBeNull();
   });
+
+  it("collapses tool batches by default, expands on click, and humanizes goat-direct.goat_call and /bin/zsh -lc steps", () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub, threadSub } = setup();
+    const doneCard = makeWorkerCard("t-w-fold", { status: "idle", latestRunOutcome: "completed", latestAnswerExcerpt: "Finished checks." });
+    delete doneCard.activeRunStartedAt;
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: doneCard });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const host = mountPanel(client, "t-w-fold");
+    const subId = threadSub("t-w-fold").subId;
+    deliver(() => {
+      transport.emit({ type: "thread_event", subId, threadId: "t-w-fold", line: { v: 1, seq: 1, at: "2026-12-01T12:00:00Z", type: "input.accepted", inputId: "in-1", clientRequestId: "cr-1", text: "Check repo status", mode: "followup", from: { kind: "user" } } });
+      transport.emit({ type: "thread_event", subId, threadId: "t-w-fold", line: { v: 1, seq: 2, at: "2026-12-01T12:00:01Z", type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null } });
+      transport.emit({
+        type: "thread_event",
+        subId,
+        threadId: "t-w-fold",
+        line: makeLine(3, "2026-12-01T12:00:02Z", {
+          type: "item.completed",
+          runId: "r-1",
+          engineLocator: null,
+          item: makeItem("t-w-fold", "r-1", "cmd-1", "2026-12-01T12:00:02Z", {
+            type: "command_execution",
+            input: '/bin/zsh -lc "cd ~/.cache/goat2/scratch && git status -s"',
+            exitCode: 0,
+            output: "ok",
+          }),
+        }),
+      });
+      transport.emit({
+        type: "thread_event",
+        subId,
+        threadId: "t-w-fold",
+        line: makeLine(4, "2026-12-01T12:00:04Z", {
+          type: "item.completed",
+          runId: "r-1",
+          engineLocator: null,
+          item: makeItem("t-w-fold", "r-1", "mcp-1", "2026-12-01T12:00:04Z", {
+            type: "dynamic_tool",
+            toolName: "goat-direct.goat_call",
+            input: { path: "thread.read", args: { threadId: "thr_1" } },
+          }),
+        }),
+      });
+      transport.emit({
+        type: "thread_event",
+        subId,
+        threadId: "t-w-fold",
+        line: makeLine(5, "2026-12-01T12:00:06Z", {
+          type: "run.finished",
+          runId: "r-1",
+          outcome: "completed",
+        }),
+      });
+      transport.emit({ type: "thread_caught_up", subId, threadId: "t-w-fold", cursor: { epoch: "e1", seq: 5 } });
+    });
+
+    // Collapsed by default: fold button shows closed state + step count, zero step rows rendered yet.
+    const foldBtn = host.querySelector<HTMLButtonElement>('button[data-worker-fold="closed"]');
+    expect(foldBtn).not.toBeNull();
+    expect(foldBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(foldBtn?.textContent).toContain("2 steps");
+    expect(host.querySelectorAll("[data-worker-step-row]")).toHaveLength(0);
+
+    // Click expands humanized steps without raw wire IDs or shell boilerplate.
+    act(() => {
+      foldBtn!.click();
+    });
+    expect(foldBtn?.getAttribute("aria-expanded")).toBe("true");
+    const rows = [...host.querySelectorAll<HTMLElement>("[data-worker-step-row]")].map((el) => el.textContent ?? "");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toBe("Ran git status -s");
+    expect(rows[0]).not.toContain("/bin/zsh");
+    expect(rows[1]).toBe("Read a GOAT thread");
+    expect(rows[1]).not.toContain("goat-direct");
+  });
+
+  it("drives Latest step from live view.running tool items with humanized labels and anchors activity scroll to bottom", () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub, threadSub } = setup();
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-w-live") });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const host = mountPanel(client, "t-w-live");
+    const scrollEl = host.querySelector<HTMLElement>('[data-worker-panel="t-w-live"]')!;
+    let scrollTopValue = 0;
+    Object.defineProperty(scrollEl, "scrollHeight", { configurable: true, get: () => 900 });
+    Object.defineProperty(scrollEl, "clientHeight", { configurable: true, get: () => 300 });
+    Object.defineProperty(scrollEl, "scrollTop", {
+      configurable: true,
+      get: () => scrollTopValue,
+      set: (v: number) => { scrollTopValue = v; },
+    });
+
+    const subId = threadSub("t-w-live").subId;
+    deliver(() => {
+      transport.emit({ type: "thread_event", subId, threadId: "t-w-live", line: { v: 1, seq: 1, at: "2026-12-01T12:00:00Z", type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null } });
+      transport.emit({ type: "thread_caught_up", subId, threadId: "t-w-live", cursor: { epoch: "e1", seq: 1 } });
+      transport.emit({
+        type: "item_started",
+        subId,
+        threadId: "t-w-live",
+        runId: "r-1",
+        item: {
+          ...makeItem("t-w-live", "r-1", "live-mcp-1", "2026-12-01T12:00:02Z", {
+            type: "dynamic_tool",
+            toolName: "goat-direct.goat_call",
+            input: { path: "pull_request.checks", args: { url: "https://github.com/org/repo/pull/1" } },
+          }),
+          status: "running",
+        },
+      } as HostFrame);
+    });
+
+    const latest = host.querySelector("[data-worker-step]")?.textContent ?? "";
+    expect(latest).not.toContain("goat-direct.goat_call");
+    expect(latest.toLowerCase()).toContain("check");
+    // Auto-anchored to the bottom-most latest work on open.
+    expect(scrollTopValue).toBe(900);
+
+    // Manual scroll up unpins auto-scroll on subsequent updates.
+    scrollTopValue = 120;
+    act(() => {
+      scrollEl.dispatchEvent(new Event("scroll"));
+    });
+    deliver(() => {
+      transport.emit({
+        type: "thread_event",
+        subId,
+        threadId: "t-w-live",
+        line: makeLine(3, "2026-12-01T12:00:05Z", {
+          type: "item.completed",
+          runId: "r-1",
+          engineLocator: null,
+          item: makeItem("t-w-live", "r-1", "cmd-2", "2026-12-01T12:00:05Z", {
+            type: "command_execution",
+            input: "pnpm test",
+            exitCode: 0,
+            output: "ok",
+          }),
+        }),
+      });
+    });
+    expect(scrollTopValue).toBe(120);
+  });
 });
 

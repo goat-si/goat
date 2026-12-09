@@ -399,7 +399,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 44] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 45] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -413,7 +413,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 44] = [
     SettingSchemaSpec {
         key: "computerUseEnabled",
         value_type: "boolean",
-        description: "Whether desktop computer-use automation is enabled on this host.",
+        description: "Whether desktop computer-use automation is enabled on this host. Agents may turn it off; only a person turns it on (#4146).",
         writable_by: "agent",
         readable_by_agent: true,
         allowed_values: None,
@@ -805,6 +805,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 44] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("The order of providers is chosen by a person in Settings > Providers."),
+    },
+    SettingSchemaSpec {
+        key: "remoteLiveAccess",
+        value_type: "object",
+        description: "How far other devices reach this machine's live devices, desktop and browser: off, view or control each (default control).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person chooses how far other devices see and control this machine live."),
     },
 ];
 

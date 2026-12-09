@@ -10,10 +10,12 @@ import type { ScreenRelayTabId } from "./ScreenRelayTabId.ts";
 import type { ScreenRelayText } from "./ScreenRelayText.ts";
 import type { ScreenRelayUrl } from "./ScreenRelayUrl.ts";
 import type { ScreenTabCondition } from "./ScreenTabCondition.ts";
+import type { ScreenTabEmulation } from "./ScreenTabEmulation.ts";
 import type { ScreenTabHistoryDirection } from "./ScreenTabHistoryDirection.ts";
 import type { ScreenTabImageFormat } from "./ScreenTabImageFormat.ts";
 import type { ScreenTabModifier } from "./ScreenTabModifier.ts";
 import type { ScreenTabMouseButton } from "./ScreenTabMouseButton.ts";
+import type { ScreenTabNetworkQuery } from "./ScreenTabNetworkQuery.ts";
 import type { ScreenTabObserveLimits } from "./ScreenTabObserveLimits.ts";
 import type { ScreenTabReadFormat } from "./ScreenTabReadFormat.ts";
 import type { ScreenTabRef } from "./ScreenTabRef.ts";
@@ -22,6 +24,7 @@ import type { ScreenTabScreenshotRegion } from "./ScreenTabScreenshotRegion.ts";
 import type { ScreenTabSecretFillKind } from "./ScreenTabSecretFillKind.ts";
 import type { ScreenTabTarget } from "./ScreenTabTarget.ts";
 import type { ScreenTabTextSelection } from "./ScreenTabTextSelection.ts";
+import type { ScreenTabWsQuery } from "./ScreenTabWsQuery.ts";
 
 /**
  * What the host asks the desktop to do with a thread's tabs, tagged by op.
@@ -31,4 +34,4 @@ export type ScreenTabRequest = { "op": "open", url: ScreenRelayUrl, } | { "op": 
  * When true, permits capturing a redacted frame while `controller == "human"` because a
  * paired operator holds an active live-view takeover lease on this tab.
  */
-allowHumanOwner?: boolean, } | { "op": "human_take_control", tabRef: ScreenTabRef, } | { "op": "human_release_control", tabRef: ScreenTabRef, } | { "op": "human_input", tabRef: ScreenTabRef, event: LiveViewInputEvent, } | ScreenTabRequestUnknown;
+allowHumanOwner?: boolean, } | { "op": "human_take_control", tabRef: ScreenTabRef, } | { "op": "human_release_control", tabRef: ScreenTabRef, } | { "op": "human_input", tabRef: ScreenTabRef, event: LiveViewInputEvent, } | { "op": "emulate", tabRef: ScreenTabRef, emulation: ScreenTabEmulation, } | { "op": "network", tabRef: ScreenTabRef, query: ScreenTabNetworkQuery, } | { "op": "ws_frames", tabRef: ScreenTabRef, query: ScreenTabWsQuery, } | { "op": "analyze", tabRef: ScreenTabRef, } | ScreenTabRequestUnknown;

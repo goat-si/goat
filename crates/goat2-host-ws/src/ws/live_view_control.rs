@@ -26,6 +26,7 @@ pub(super) const LIVE_VIEW_CONTROL_QUEUE_CAP: usize = 64;
 pub(super) enum LiveViewControlOp {
     Take {
         req_id: String,
+        ticket: Option<goat2_host_kit::live_access::LiveAccessTicket>,
         alive: goat2_host_screen::screen::live_control::ControlAlive,
         thread_id: ThreadId,
         surface: goat2_contracts::PreviewFrameSurface,
@@ -39,6 +40,7 @@ pub(super) enum LiveViewControlOp {
     },
     Input {
         req_id: String,
+        ticket: Option<goat2_host_kit::live_access::LiveAccessTicket>,
         thread_id: ThreadId,
         surface: goat2_contracts::PreviewFrameSurface,
         tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
@@ -59,7 +61,7 @@ pub(super) struct LiveViewControlQueue {
     pub(super) tx: Tx,
     pub(super) conn_id: u64,
     pub(super) op_tx: mpsc::Sender<LiveViewControlOp>,
-    pub(super) thread_alive: std::sync::Mutex<LiveViewThreadAliveMap>,
+    pub(super) thread_alive: Arc<std::sync::Mutex<LiveViewThreadAliveMap>>,
 }
 
 impl Drop for LiveViewControlQueue {
@@ -80,11 +82,24 @@ impl LiveViewControlQueue {
                 match op {
                     LiveViewControlOp::Take {
                         req_id,
+                        ticket,
                         alive,
                         thread_id,
                         surface,
                         tab_id,
                     } => {
+                        // Remote live access: a take admitted before an opt-out never starts.
+                        if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {
+                            send(
+                                &worker_tx,
+                                HostFrame::command_err(
+                                    req_id,
+                                    super::live_access::denied_error(denied),
+                                ),
+                            );
+                            continue;
+                        }
+                        let fenced_req_id = req_id.clone();
                         let reply = match surface {
                             goat2_contracts::PreviewFrameSurface::Browser => {
                                 match worker_host.browser_preview_frames() {
@@ -171,6 +186,24 @@ impl LiveViewControlQueue {
                                 }
                             }
                         };
+                        // A take that committed while an opt-out landed is given back at once.
+                        let reply = match super::live_access::ticket_refusal(ticket.as_ref()) {
+                            Some(denied) => {
+                                release_connection_lease(
+                                    &worker_host,
+                                    conn_id,
+                                    &thread_id,
+                                    surface,
+                                    tab_id.as_ref(),
+                                )
+                                .await;
+                                HostFrame::command_err(
+                                    fenced_req_id,
+                                    super::live_access::denied_error(denied),
+                                )
+                            }
+                            None => reply,
+                        };
                         send(&worker_tx, reply);
                     }
                     LiveViewControlOp::Release {
@@ -235,11 +268,22 @@ impl LiveViewControlQueue {
                     }
                     LiveViewControlOp::Input {
                         req_id,
+                        ticket,
                         thread_id,
                         surface,
                         tab_id,
                         event,
                     } => {
+                        if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {
+                            send(
+                                &worker_tx,
+                                HostFrame::command_err(
+                                    req_id,
+                                    super::live_access::denied_error(denied),
+                                ),
+                            );
+                            continue;
+                        }
                         let reply = match surface {
                             goat2_contracts::PreviewFrameSurface::Browser => {
                                 match worker_host.browser_preview_frames() {
@@ -310,7 +354,7 @@ impl LiveViewControlQueue {
             tx,
             conn_id,
             op_tx,
-            thread_alive: std::sync::Mutex::new(HashMap::new()),
+            thread_alive: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -323,6 +367,58 @@ impl LiveViewControlQueue {
         map.entry((thread_id.clone(), surface))
             .or_insert_with(|| Arc::new(AtomicBool::new(true)))
             .clone()
+    }
+
+    /// A callback for [goat2_host_kit::live_access::LiveAccessFence::on_lowered]: clears this
+    /// connection's control tokens of the lowered surface (queued takes fail) and gives back every
+    /// lease it holds there, synchronously, before the new settings are published.
+    pub(crate) fn surface_revoker(
+        &self,
+    ) -> impl Fn(goat2_contracts::LiveAccessSurface) + Send + Sync + 'static {
+        let map = Arc::downgrade(&self.thread_alive);
+        let host = Arc::downgrade(&self.host);
+        let conn_id = self.conn_id;
+        move |surface| {
+            let Some(preview) = super::live_access::preview_surface_of(surface) else {
+                return;
+            };
+            let Some(map) = map.upgrade() else {
+                return;
+            };
+            let mut held = Vec::new();
+            map.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|(thread_id, s), flag| {
+                    if *s == preview {
+                        flag.store(false, Ordering::SeqCst);
+                        held.push(thread_id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+            // Giving a lease back spawns its key and button cleanup: only from inside a runtime (a
+            // settings write always is; the cleared tokens already end the lease either way).
+            if tokio::runtime::Handle::try_current().is_err() {
+                return;
+            }
+            if let Some(host) = host.upgrade() {
+                for thread_id in held {
+                    match preview {
+                        goat2_contracts::PreviewFrameSurface::Browser => {
+                            if let Some(hub) = host.browser_preview_frames() {
+                                hub.release_thread_for_connection(conn_id, &thread_id, None);
+                            }
+                        }
+                        goat2_contracts::PreviewFrameSurface::Desktop => {
+                            if let Some(hub) = host.preview_frames() {
+                                hub.release_thread_for_connection(conn_id, &thread_id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn revoke_all_thread_tokens(&self) {
@@ -387,6 +483,7 @@ impl LiveViewControlQueue {
     pub(crate) fn enqueue_take(
         &self,
         req_id: String,
+        ticket: Option<goat2_host_kit::live_access::LiveAccessTicket>,
         conn_alive: Arc<AtomicBool>,
         thread_id: ThreadId,
         surface: goat2_contracts::PreviewFrameSurface,
@@ -398,6 +495,7 @@ impl LiveViewControlQueue {
         );
         if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Take {
             req_id: req_id.clone(),
+            ticket,
             alive,
             thread_id,
             surface,
@@ -457,6 +555,7 @@ impl LiveViewControlQueue {
     pub(crate) fn enqueue_input(
         &self,
         req_id: String,
+        ticket: Option<goat2_host_kit::live_access::LiveAccessTicket>,
         thread_id: ThreadId,
         surface: goat2_contracts::PreviewFrameSurface,
         tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
@@ -464,6 +563,7 @@ impl LiveViewControlQueue {
     ) {
         if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Input {
             req_id: req_id.clone(),
+            ticket,
             thread_id,
             surface,
             tab_id,
@@ -477,6 +577,30 @@ impl LiveViewControlQueue {
                 &self.tx,
                 HostFrame::command_err(req_id, live_view_control_err("overloaded", msg)),
             );
+        }
+    }
+}
+
+/// Gives back this connection's lease on one live view (a take that lost its live access ticket).
+async fn release_connection_lease(
+    host: &Arc<dyn WsHost>,
+    conn_id: u64,
+    thread_id: &ThreadId,
+    surface: goat2_contracts::PreviewFrameSurface,
+    tab_id: Option<&goat2_contracts::screen_relay::ScreenRelayTabId>,
+) {
+    match surface {
+        goat2_contracts::PreviewFrameSurface::Browser => {
+            if let Some(hub) = host.browser_preview_frames() {
+                let _ = hub
+                    .release_control(conn_id, thread_id, tab_id.map(|t| t.as_str()))
+                    .await;
+            }
+        }
+        goat2_contracts::PreviewFrameSurface::Desktop => {
+            if let Some(hub) = host.preview_frames() {
+                let _ = hub.release_control(conn_id, thread_id).await;
+            }
         }
     }
 }

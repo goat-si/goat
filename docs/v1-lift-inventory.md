@@ -228,7 +228,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | packages/client-runtime/src/state/projects.ts | CommandPaletteProjectItems.tsx, DraftHeroHeadline.tsx, ThreadDetailsPanel.tsx, projectGrouping.ts, projectPaths.ts, projects.ts, usePaletteProjectRows.tsx |
 | packages/client-runtime/src/state/pullRequests.ts | ThreadStatusIndicators.tsx |
 | packages/client-runtime/src/state/review.ts | DiffPanel.tsx, diffPanelStore.ts |
-| packages/client-runtime/src/state/runtime.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, AttachmentFilePreview.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, DiffPanel.tsx, DiskUsageSettings.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, KeybindingsSettings.tsx, MediaActions.tsx, MediaVideoPlayer.tsx, ProjectCloneToastCoordinator.tsx, ProposedPlanCard.tsx, ProviderAuthenticationSection.tsx, ProviderInstallRow.tsx, ProviderUpdateLaunchNotification.logic.ts, Sidebar.logic.ts, ThreadTerminalDrawer.tsx, ThreadWorkspaceBanner.tsx, WorktreeCleanupPreviewPanel.tsx, diffFileContents.ts, fileSaveCoordinator.ts, paletteProjectSubmit.tsx, projectFilesQueryState.ts, projectScriptEditor.tsx, use-atom-command.ts, use-orchestration-command.ts, useFileSaveCoordinator.ts, useFileTreeActions.ts, usePaletteActionItems.tsx, useTerminalLinkValidation.ts |
+| packages/client-runtime/src/state/runtime.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, AttachmentFilePreview.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, DeviceWorkspace.tsx, DiffPanel.tsx, DiskUsageSettings.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, KeybindingsSettings.tsx, MediaActions.tsx, MediaVideoPlayer.tsx, ProjectCloneToastCoordinator.tsx, ProposedPlanCard.tsx, ProviderAuthenticationSection.tsx, ProviderInstallRow.tsx, ProviderUpdateLaunchNotification.logic.ts, Sidebar.logic.ts, ThreadTerminalDrawer.tsx, ThreadWorkspaceBanner.tsx, WorktreeCleanupPreviewPanel.tsx, diffFileContents.ts, fileSaveCoordinator.ts, paletteProjectSubmit.tsx, projectFilesQueryState.ts, projectScriptEditor.tsx, use-atom-command.ts, use-orchestration-command.ts, useFileSaveCoordinator.ts, useFileTreeActions.ts, usePaletteActionItems.tsx, useTerminalLinkValidation.ts |
 | packages/client-runtime/src/state/shell.ts | BranchToolbar.logic.ts, SidebarThreadRow.tsx, ThreadActivityBanners.tsx, diffPanelStore.ts, session-logic.ts, sideChat.logic.ts, test-fixtures.ts, threadRoutes.ts, timelineLatestRun.ts, timelineLiveRun.ts, types.ts |
 | packages/client-runtime/src/state/terminal.ts | ThreadTerminalDrawer.test.ts, ThreadTerminalDrawer.tsx, core.test.ts, surface.test.ts, terminalSessions.test.ts, terminalSessions.ts |
 | packages/client-runtime/src/state/threadRequests.ts | ComposerPendingApprovalPanel.tsx, session-logic.ts |
@@ -335,6 +335,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/browser/HostedBrowserWebview.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | zustand/react/shallow | EXTERNAL | zustand |
 | apps/web/src/browser/HostedBrowserWebview.tsx | react | EXTERNAL | react |
+| apps/web/src/browser/HostedBrowserWebview.tsx | ../seam/goat2/latestRef.ts | SEAM | apps/web/src/v1/seam/goat2/latestRef.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ~/components/preview/previewBridge | BRIDGE | apps/web/src/components/preview/previewBridge.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ~/components/preview/usePreviewBridge | BRIDGE | apps/web/src/components/preview/usePreviewBridge.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ~/components/preview/thumbButtons | LIFT | apps/web/src/components/preview/thumbButtons.ts |
@@ -2544,6 +2545,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/device/DeviceWorkspace.tsx | ~/state/query | LIFT | apps/web/src/state/query.ts |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ~/state/session | BRIDGE | apps/web/src/state/session.ts |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ~/state/use-atom-command | LIFT | apps/web/src/state/use-atom-command.ts |
+| apps/web/src/components/device/DeviceWorkspace.tsx | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ./DeviceControlsRail | LIFT | apps/web/src/components/device/DeviceControlsRail.tsx |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ~/seam/goat2/device/DeviceLiveView | SEAM | apps/web/src/v1/seam/goat2/device/DeviceLiveView.tsx |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ./DeviceToolsPanel | LIFT | apps/web/src/components/device/DeviceToolsPanel.tsx |

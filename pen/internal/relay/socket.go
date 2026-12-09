@@ -116,6 +116,9 @@ func (a *acker) add(n int) (string, bool) {
 	return "", false
 }
 
+// clientPingInterval is the clientConn keepalive ping period (overridden in tests).
+var clientPingInterval = PingInterval
+
 func pinger(ctx context.Context, c *websocket.Conn, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -330,7 +333,8 @@ func (rc Racer) Dial(ctx context.Context, relays []string, nodeID string) (Conn,
 	for _, u := range relays {
 		go func() {
 			// The race pings each socket itself, so it always dials sockets of its own (never a tunnel session).
-			c, err := dialSocket(rctx, u, nodeID, nil)
+			// Watchdog starts only on the winning socket after DialRace completes.
+			c, err := dialSocket(rctx, u, nodeID, nil, false)
 			if err != nil {
 				emit(DialEvent(rctx), u)
 				results <- result{url: u, err: err}
@@ -384,6 +388,9 @@ func (rc Racer) Dial(ctx context.Context, relays []string, nodeID string) (Conn,
 		if r.err == nil {
 			emit("winner", r.url)
 			close(decided)
+			if r.c != nil {
+				r.c.startWatchdog(clientPingInterval)
+			}
 			go finish(len(relays)-i-1, closed)
 			return r.c, r.url, nil
 		}
@@ -411,13 +418,13 @@ func Dial(ctx context.Context, relayURL, nodeID string) (Conn, error) {
 			return c, err
 		}
 	}
-	return dialSocket(ctx, relayURL, nodeID, nil)
+	return dialSocket(ctx, relayURL, nodeID, nil, true)
 }
 
 // DialDirect opens a client socket to a member's direct listener (contract "Direct listener"): as Dial, but the
 // address comes from a member's record, so the dial follows no redirect.
 func DialDirect(ctx context.Context, listenerURL, nodeID string) (Conn, error) {
-	return dialSocket(ctx, listenerURL, nodeID, noRedirect)
+	return dialSocket(ctx, listenerURL, nodeID, noRedirect, true)
 }
 
 // DialDirectVia is DialDirect through dial: the listener URL's host is handed to dial as is and never resolved by the
@@ -427,10 +434,10 @@ func DialDirectVia(ctx context.Context, listenerURL, nodeID string, dial func(ct
 	if dial == nil {
 		return nil, errors.New("relay: DialDirectVia needs a dial function")
 	}
-	return dialSocket(ctx, listenerURL, nodeID, newDirectClient(dial))
+	return dialSocket(ctx, listenerURL, nodeID, newDirectClient(dial), true)
 }
 
-func dialSocket(ctx context.Context, relayURL, nodeID string, client *http.Client) (Conn, error) {
+func dialSocket(ctx context.Context, relayURL, nodeID string, client *http.Client, armWatchdog bool) (Conn, error) {
 	u, err := wire.WebSocketURL(relayURL, "/v1/client/"+nodeID)
 	if err != nil {
 		return nil, err
@@ -450,10 +457,17 @@ func dialSocket(ctx context.Context, relayURL, nodeID string, client *http.Clien
 	if err != nil {
 		return nil, err
 	}
+	every := clientPingInterval
+	if every <= 0 {
+		every = PingInterval
+	}
 	lctx, cancel := context.WithCancel(context.Background())
 	c := &clientConn{ws: ws, in: newInbox(), ctx: lctx, cancel: cancel, done: make(chan struct{}), pong: make(chan struct{})}
+	if armWatchdog {
+		c.startWatchdog(every)
+	}
 	go c.readLoop()
-	go pinger(lctx, ws, PingInterval)
+	go pinger(lctx, ws, every)
 	return c, nil
 }
 
@@ -467,12 +481,57 @@ type clientConn struct {
 	pong     chan struct{}
 	pongOnce sync.Once
 
+	watchdogMu    sync.Mutex
+	watchdog      *time.Timer
+	watchdogEvery time.Duration
+
 	mu     sync.Mutex
 	closed bool
 }
 
+// startWatchdog arms an inbound-activity watchdog matching uplink.go (2 * every); any inbound
+// message (text pong, binary frame, etc.) counts as life and resets the timer.
+func (c *clientConn) startWatchdog(every time.Duration) {
+	if every <= 0 {
+		every = PingInterval
+	}
+	c.watchdogMu.Lock()
+	defer c.watchdogMu.Unlock()
+	if c.watchdog != nil {
+		return
+	}
+	select {
+	case <-c.ctx.Done():
+		return
+	default:
+	}
+	c.watchdogEvery = every
+	c.watchdog = time.AfterFunc(2*every, func() {
+		c.cancel()
+		_ = c.ws.CloseNow()
+	})
+}
+
+func (c *clientConn) heard() {
+	c.watchdogMu.Lock()
+	if c.watchdog != nil && c.watchdogEvery > 0 {
+		c.watchdog.Reset(2 * c.watchdogEvery)
+	}
+	c.watchdogMu.Unlock()
+}
+
+func (c *clientConn) stopWatchdog() {
+	c.watchdogMu.Lock()
+	if c.watchdog != nil {
+		c.watchdog.Stop()
+		c.watchdog = nil
+	}
+	c.watchdogMu.Unlock()
+}
+
 func (c *clientConn) readLoop() {
 	defer close(c.done)
+	defer c.stopWatchdog()
 	defer c.cancel()
 	var ack acker
 	for {
@@ -481,6 +540,7 @@ func (c *clientConn) readLoop() {
 			c.in.fail(relayRefusal(err))
 			return
 		}
+		c.heard()
 		if typ != websocket.MessageBinary {
 			if string(p) == "pong" {
 				c.pongOnce.Do(func() { close(c.pong) })

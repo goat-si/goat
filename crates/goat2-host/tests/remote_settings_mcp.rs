@@ -495,6 +495,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             req_id: "seed-b".into(),
             client_request_id: "seed-b".into(),
             provider_order: None,
+            remote_live_access: None,
             machine: None,
             goat_bot_alerts: None,
             storage_cleanup: None,
@@ -617,7 +618,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
         &gated_token,
         "environment.settings_update",
         json!({
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "gated-upd-local"
         }),
     )
@@ -647,7 +648,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
         &gated_token,
         "environment.settings_update",
         json!({
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "gated-upd-local"
         }),
     )
@@ -1083,7 +1084,7 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
         "environment.settings_update",
         json!({
             "host": "device-b",
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "outdated-key-1"
         }),
     )
@@ -1101,7 +1102,7 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
         "environment.settings_update",
         json!({
             "host": "device-b",
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "dropped-key-1"
         }),
     )
@@ -1114,7 +1115,7 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
         "environment.settings_update",
         json!({
             "host": "device-b",
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "dropped-key-1"
         }),
     )
@@ -1241,6 +1242,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             req_id: "set-title-b".into(),
             client_request_id: "set-title-b".into(),
             provider_order: None,
+            remote_live_access: None,
             machine: None,
             goat_bot_alerts: None,
             storage_cleanup: None,

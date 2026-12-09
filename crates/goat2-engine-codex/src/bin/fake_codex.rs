@@ -15,6 +15,8 @@
 //! And a session's route read (a `config/read` without `includeLayers`, sent once at open; it
 //! decides whether the sign-in's own limits apply, src/engine.rs `read_usage`) that the
 //! transcript does not expect at that point gets an empty config, Codex's own OpenAI service.
+//! And a `thread/backgroundTerminals/list` (sent each time the session becomes quiet, SB-04) that
+//! the transcript does not expect at that point gets an empty page.
 //!
 //! Test switches: `GOAT2_FAKE_CODEX_STDIN_LOG` appends every line read from stdin to that file
 //! (what really reached the child); `GOAT2_FAKE_CODEX_HOLD_BEFORE_METHOD` with
@@ -121,6 +123,12 @@ fn main() {
                         && frames_match(frame, &actual, &expected_rules).is_err()
                     {
                         answer_route_read(&actual, &mut stdout);
+                        continue;
+                    }
+                    if is_terminals_list(&actual)
+                        && frames_match(frame, &actual, &expected_rules).is_err()
+                    {
+                        answer_no_terminals(&actual, &mut stdout);
                         continue;
                     }
                     if frames_match(frame, &actual, &expected_rules).is_ok() {
@@ -269,6 +277,15 @@ fn main() {
                         }
                     }) => {}
             Ok(line)
+                if serde_json::from_str::<Value>(&line)
+                    .ok()
+                    .is_some_and(|frame| {
+                        is_terminals_list(&frame) && {
+                            answer_no_terminals(&frame, &mut stdout);
+                            true
+                        }
+                    }) => {}
+            Ok(line)
                 if opened
                     && !startup_goal_read_seen
                     && serde_json::from_str::<Value>(&line)
@@ -294,6 +311,26 @@ fn main() {
 }
 
 const USAGE_READ: &str = "account/rateLimits/read";
+
+/// SB-04: the driver asks for background terminals each time it becomes quiet. A transcript that
+/// does not expect the list at that point gets an empty page (a recording without terminals); one
+/// that records it matches it like any other frame.
+fn is_terminals_list(frame: &Value) -> bool {
+    frame.get("method").and_then(Value::as_str) == Some("thread/backgroundTerminals/list")
+}
+
+fn answer_no_terminals(frame: &Value, stdout: &mut impl Write) {
+    let Some(id) = frame.get("id") else {
+        fail(3, "background terminal list has no id")
+    };
+    let answer = serde_json::json!({"id": id, "result": {"data": [], "nextCursor": null}});
+    if writeln!(stdout, "{answer}")
+        .and_then(|_| stdout.flush())
+        .is_err()
+    {
+        fail(5, "stdout closed");
+    }
+}
 
 fn answer_skills_read(line: &str, stdout: &mut impl Write) -> bool {
     let Ok(frame) = serde_json::from_str::<Value>(line) else {

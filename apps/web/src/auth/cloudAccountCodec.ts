@@ -275,7 +275,7 @@ export function toAccountSessionState(snap: CloudAccountStoreSnapshot): AccountS
     const flow: AccountSignInFlow = {
       mode: "device_code",
       userCode: snap.pendingLogin.userCode,
-      verificationUrl: snap.pendingLogin.verificationUri,
+      verificationUrl: snap.pendingLogin.directOAuthUrl ?? snap.pendingLogin.verificationUri,
       expiresAt: new Date(snap.pendingLogin.expiresAtMs).toISOString(),
     };
     return { status: "signing_in", flow };
@@ -301,7 +301,7 @@ export function toAccountSessionState(snap: CloudAccountStoreSnapshot): AccountS
     };
     return { status: "signed_in", profile };
   }
-  return { status: "signed_out", localOnly: false, error: snap.loginError ?? snap.error };
+  return { status: "signed_out", localOnly: snap.skippedLocal === true, error: snap.loginError ?? snap.error };
 }
 
 export function toEarlyAccessSummary(info: CloudEarlyAccessInfo | null | undefined): EarlyAccessSummary | null {

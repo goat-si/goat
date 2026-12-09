@@ -263,7 +263,7 @@ if [ -n "$archive" ]; then
  while IFS= read -r entry; do case /$entry/ in */../*) fail 'unsafe archive path';; esac; case $entry in /*) fail 'unsafe archive path';; esac; done < "$work/list"
  tar -tvzf "$archive" > "$work/types" || fail 'invalid archive'
  if grep -q '^[^d-]' "$work/types"; then fail 'archive contains links or special files'; fi
- tar -xzf "$archive" -C "$work/files" || fail 'archive extraction failed'
+ tar -xzf "$archive" --no-same-owner --no-same-permissions -C "$work/files" || fail 'archive extraction failed'
  found=$(find "$work/files" -type f -name goat2-host)
  if [ -z "$found" ] || [ "$(printf '%s\n' "$found" | wc -l | tr -d ' ')" -ne 1 ]; then fail 'archive must contain one goat2-host'; fi
  root=$(dirname "$found")

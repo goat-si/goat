@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::cover::{CoverElement, parse_cover_elements};
 use crate::engine::default_sidecar_capabilities;
 use crate::protocol::{
     BoundingBox, CommandReceipt, LiveInputEvent, PhoneError, Platform, SnapshotId, SwipeMotion,
@@ -17,6 +19,9 @@ pub(crate) struct CachedObservationGuard {
     pub secure_boxes: Vec<BoundingBox>,
     pub orientation: Option<String>,
     pub os_version: Option<String>,
+    /// The snapshot's elements for the `target_covered` recheck; `None` when the tree was
+    /// partial or unreadable.
+    pub cover_elements: Option<Arc<Vec<CoverElement>>>,
 }
 
 pub(crate) fn point_in_box(x: f64, y: f64, b: &BoundingBox) -> bool {
@@ -70,6 +75,7 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         secure_boxes,
         orientation,
         os_version,
+        cover_elements: parse_cover_elements(&receipt.detail).map(Arc::new),
     }
 }
 

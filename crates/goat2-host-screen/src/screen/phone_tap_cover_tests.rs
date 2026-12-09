@@ -1,0 +1,292 @@
+//! Issue #4777: a ref tap the `agent-iphone` sidecar refuses with `target_covered` because a
+//! full-screen container (an iOS `tab` element, 0,0 402x874) encloses the target lands as a point
+//! tap at the element's center, while a target that really sits under the keyboard stays refused
+//! with nothing sent.
+
+use std::sync::{Arc, Mutex};
+
+use goat2_contracts::ThreadId;
+use goat2_phone::{ActionEffect, CommandReceipt, CommandVerdict, Goat2PhoneAdapter, SnapshotId};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+
+use super::*;
+
+const DEVICE: &str = "sim-iphone-17";
+const SNAPSHOT: &str = "snap_4777";
+const SAME_WINDOW: Option<&str> =
+    Some("target center point is obscured by an overlapping UI element");
+const HIGHER_LAYER: Option<&str> =
+    Some("target center point is obscured by a higher-layer window element");
+
+fn element(ref_id: &str, role: &str, label: &str, bounds: [f64; 4]) -> Value {
+    let [x, y, width, height] = bounds;
+    json!({
+        "elementRef": { "snapshotId": SNAPSHOT, "refId": ref_id },
+        "role": role,
+        "label": label,
+        "value": null,
+        "bounds": { "x": x, "y": y, "width": width, "height": height },
+        "enabled": true,
+        "isSecure": false
+    })
+}
+
+/// The #4777 screen: the "Pair a machine" header with its confirm button (@e3, 346,66 36x36),
+/// a focused code field, a "Send" button that the software keyboard hides, the full-screen `tab`
+/// container (0,0 402x874) and the keyboard with its keys at the bottom.
+fn issue_4777_elements() -> Value {
+    json!([
+        element(
+            "@e1",
+            "navigation_bar",
+            "Pair a machine",
+            [0.0, 54.0, 402.0, 60.0]
+        ),
+        element(
+            "@e2",
+            "static_text",
+            "Pair a machine",
+            [140.0, 74.0, 122.0, 20.0]
+        ),
+        element("@e3", "button", "Confirm", [346.0, 66.0, 36.0, 36.0]),
+        element(
+            "@e4",
+            "text_field",
+            "Pairing code",
+            [16.0, 140.0, 370.0, 44.0]
+        ),
+        element("@e5", "button", "Send", [160.0, 700.0, 80.0, 40.0]),
+        element("@e6", "tab", "", [0.0, 0.0, 402.0, 874.0]),
+        element("@e7", "keyboard", "", [0.0, 538.0, 402.0, 336.0]),
+        element("@e8", "key", "q", [4.0, 546.0, 36.0, 44.0]),
+        element("@e9", "key", "space", [100.0, 700.0, 200.0, 44.0]),
+    ])
+}
+
+fn receipt(
+    verdict: CommandVerdict,
+    effect: ActionEffect,
+    code: Option<&str>,
+    detail: Value,
+) -> Value {
+    serde_json::to_value(CommandReceipt {
+        verdict,
+        effect,
+        snapshot_id: Some(SnapshotId::new(SNAPSHOT).unwrap()),
+        error_code: code.map(str::to_owned),
+        nothing_sent: effect == ActionEffect::NotSent,
+        detail,
+    })
+    .unwrap()
+}
+
+/// Fake sidecar: `observe` returns the #4777 tree, every ref `tap` is refused with
+/// `target_covered` (what the pinned sidecar answers on that screen), and `live_input` events
+/// are recorded and acknowledged.
+fn spawn_fake_sidecar(
+    sock: &std::path::Path,
+    reason: Option<&'static str>,
+) -> (tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Value>>>) {
+    let listener = UnixListener::bind(sock).unwrap();
+    let live = Arc::new(Mutex::new(Vec::new()));
+    let live_in_task = Arc::clone(&live);
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .unwrap_or(0)
+                == 0
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let result = match req["method"].as_str().unwrap_or("") {
+                "observe" => receipt(
+                    CommandVerdict::Confirmed,
+                    ActionEffect::Done,
+                    None,
+                    json!({
+                        "method": "phone.observe",
+                        "deviceId": DEVICE,
+                        "snapshotId": SNAPSHOT,
+                        "platform": "ios_simulator",
+                        "orientation": "portrait",
+                        "foregroundBundle": "si.goat.goat2.mobile",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "elements": issue_4777_elements(),
+                    }),
+                ),
+                "act" if req["params"]["command"]["type"] == "tap" => receipt(
+                    CommandVerdict::Refused,
+                    ActionEffect::NotSent,
+                    Some("target_covered"),
+                    match reason {
+                        Some(reason) => json!({ "method": "phone.tap", "reason": reason }),
+                        None => json!({ "method": "phone.tap" }),
+                    },
+                ),
+                "live_input" => {
+                    live_in_task
+                        .lock()
+                        .unwrap()
+                        .push(req["params"]["event"].clone());
+                    json!({ "effect": "done" })
+                }
+                _ => json!({}),
+            };
+            let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+    (task, live)
+}
+
+fn ctx(call_id: u64) -> PhoneCallCtx {
+    PhoneCallCtx {
+        thread: ThreadId::new("t-4777"),
+        run_id: RunId::new("run-4777"),
+        turn_id: "turn-1".to_owned(),
+        cell_id: "cell-1".to_owned(),
+        call_id,
+        binding: Some(PhoneBinding {
+            device_id: DEVICE.to_owned(),
+            control_epoch: Some(7),
+        }),
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        secret_requests: None,
+    }
+}
+
+async fn engine_after_observe(
+    sock: &std::path::Path,
+) -> (Goat2PhoneEngine, Arc<Goat2PhoneAdapter>) {
+    let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(sock));
+    let engine =
+        Goat2PhoneEngine::with_access_policy(Arc::clone(&adapter), Arc::new(AllowAllPhonePolicy));
+    engine
+        .call(ctx(1), PhoneMethod::PhoneObserve, json!({}))
+        .await
+        .expect("observe succeeds");
+    (engine, adapter)
+}
+
+#[tokio::test]
+async fn ref_tap_on_header_button_above_keyboard_lands_despite_full_screen_tab_container() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cover-4777.sock");
+    let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
+    let (engine, adapter) = engine_after_observe(&sock).await;
+
+    let reply = engine
+        .call(ctx(2), PhoneMethod::PhoneTap, json!({ "ref": "@e3" }))
+        .await
+        .expect("a visible header button above the keyboard is tappable by ref");
+
+    assert_eq!(reply.effect, Effect::Started);
+    assert_eq!(reply.value["verdict"], "delivered", "{}", reply.value);
+    assert_eq!(reply.value["screenVerified"], false);
+    assert_eq!(reply.value["refId"], "@e3");
+    assert_eq!(reply.value["x"], 364.0);
+    assert_eq!(reply.value["y"], 84.0);
+    assert_eq!(
+        reply.value["coverRecheck"],
+        json!({ "sidecarRefusal": "target_covered", "ignoredContainers": ["navigation_bar", "tab"] }),
+        "{}",
+        reply.value
+    );
+    let sent = live.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "touch begin + touch end: {sent:?}");
+    for (event, kind) in sent.iter().zip(["touchBegin", "touchEnd"]) {
+        assert_eq!(event["type"], kind, "{event}");
+        assert_eq!(event["x"], 364.0, "{event}");
+        assert_eq!(event["y"], 84.0, "{event}");
+    }
+    assert!(!adapter.is_tainted(DEVICE).await.unwrap());
+    server.abort();
+}
+
+#[tokio::test]
+async fn ref_tap_on_button_under_keyboard_stays_target_covered_and_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cover-kbd.sock");
+    let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
+    let (engine, _adapter) = engine_after_observe(&sock).await;
+
+    let err = engine
+        .call(ctx(2), PhoneMethod::PhoneTap, json!({ "ref": "@e5" }))
+        .await
+        .expect_err("a button under the software keyboard is covered");
+
+    assert_eq!(err.effect, Effect::NotSent);
+    assert_eq!(
+        err.raw_code.as_ref().map(|c| c.as_str()),
+        Some("target_covered")
+    );
+    assert!(
+        live.lock().unwrap().is_empty(),
+        "nothing may reach the phone"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn ref_tap_against_an_older_snapshot_keeps_the_sidecar_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cover-stale.sock");
+    let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
+    let (engine, _adapter) = engine_after_observe(&sock).await;
+
+    let err = engine
+        .call(
+            ctx(2),
+            PhoneMethod::PhoneTap,
+            json!({ "ref": "@e3", "snapshotId": "snap_older" }),
+        )
+        .await
+        .expect_err("GOAT cannot recheck cover on a snapshot it does not hold");
+
+    assert_eq!(err.effect, Effect::NotSent);
+    assert_eq!(
+        err.raw_code.as_ref().map(|c| c.as_str()),
+        Some("target_covered")
+    );
+    assert!(live.lock().unwrap().is_empty());
+    server.abort();
+}
+
+/// A snapshot carries no window layers, so a refusal for an element of a higher window layer (or
+/// one without a reason) is never rechecked, even on the #4777 screen.
+#[tokio::test]
+async fn a_higher_layer_or_unexplained_cover_refusal_is_kept_and_sends_nothing() {
+    for (name, reason) in [("layer", HIGHER_LAYER), ("none", None)] {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join(format!("cover-{name}.sock"));
+        let (server, live) = spawn_fake_sidecar(&sock, reason);
+        let (engine, _adapter) = engine_after_observe(&sock).await;
+
+        let err = engine
+            .call(ctx(2), PhoneMethod::PhoneTap, json!({ "ref": "@e3" }))
+            .await
+            .expect_err("GOAT cannot see window layers");
+
+        assert_eq!(err.effect, Effect::NotSent, "{name}");
+        assert_eq!(
+            err.raw_code.as_ref().map(|c| c.as_str()),
+            Some("target_covered"),
+            "{name}"
+        );
+        assert!(live.lock().unwrap().is_empty(), "{name}");
+        server.abort();
+    }
+}

@@ -10,6 +10,9 @@ import { createDeliverySessions } from "./DeliverySession.ts";
 import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, observationSlots, type LogEntry, type LogKind, type ObservationLimits } from "./Observation.ts";
 import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
+import { createAgentEmulationKeeper, type AgentEmulationFields } from "./AutomationEmulation.ts";
+import { createInspectActions } from "./AutomationInspectActions.ts";
+import { createNetworkRecorder } from "./AutomationNetworkRecorder.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createHeldAgentInput, HELD_RELEASE_WAIT_MS, releaseHeldAgentInput, type HeldInputSnapshot } from "./AutomationHeldInput.ts";
@@ -22,7 +25,7 @@ import { CONSOLE_KINDS, consoleText, cut, LOG_TIMESTAMP_THRESHOLD_MS, MAX_TRACKE
 
 export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
-interface AgentTab {
+interface AgentTab extends AgentEmulationFields {
   readonly threadKey: string;
   readonly tabId: string;
   logs?: LogCollector | undefined;
@@ -101,8 +104,10 @@ export function createAutomationPorts(deps: {
         collector.dropped += 1;
       }
     };
+    const recorder = tab.network ?? (tab.network = createNetworkRecorder());
     const offEvent = session.onEvent((method, params) => {
       const p = (params ?? {}) as Record<string, unknown>;
+      recorder.feed(method, p, now());
       if (method === "Runtime.consoleAPICalled") add(CONSOLE_KINDS[String(p["type"])] ?? "console.log", consoleText(p), now());
       else if (method === "Runtime.exceptionThrown") {
         const details = (p["exceptionDetails"] ?? {}) as { text?: string; exception?: { description?: string } };
@@ -161,6 +166,7 @@ export function createAutomationPorts(deps: {
   const pendingLogs = new Map<string, LogCollector>();
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
+  const emulation = createAgentEmulationKeeper({ tabs: deps.tabs, tabOf: (id) => agentTabs.get(id) });
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
@@ -233,6 +239,7 @@ export function createAutomationPorts(deps: {
       ...(reset ? { reset } : {}),
     };
     for (const listener of [...listeners]) listener(event, tab.threadKey);
+    emulation.afterState(runtimeTabId, tab);
 
   };
 
@@ -242,6 +249,7 @@ export function createAutomationPorts(deps: {
     const cleanupPopup = popupCleanups.get(runtimeTabId);
     if (cleanupPopup) { popupCleanups.delete(runtimeTabId); cleanupPopup(); }
     tab.remoteHumanTakeover = false;
+    emulation.drop(tab);
     clearLiveControlTab(runtimeTabId);
     fence.onTabClosed(runtimeTabId);
     collabGuards.clearTab(runtimeTabId);
@@ -309,6 +317,8 @@ export function createAutomationPorts(deps: {
         // A new guest: a new collector (the old one's entries belong to the old page).
         tab.logs?.stop();
         tab.logs = undefined;
+        tab.network = undefined;
+        emulation.drop(tab);
         pendingLogs.delete(runtimeTabId);
       } else reset = "opened";
       tab.webContentsId = state.webContentsId;
@@ -883,6 +893,11 @@ export function createAutomationPorts(deps: {
         return { ...logs, delivery };
       },
       ...actions,
+      ...createInspectActions({
+        threadKey, tabs: deps.tabs, sessions, fence, effect, live, requestEmulationClear: emulation.requestClear,
+        startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); },
+        consoleErrorsOf: (id) => agentTabs.get(id)?.logs?.entries.filter((e) => e.kind === "console.error" || e.kind === "exception").length ?? 0,
+      }),
       ...createAutomationPopupActions({
         threadKey, isDisposed: () => disposed || destroyed, agentTabs, sessions, refOf,
         ...(deps.tabs.listPopups ? { listPopups: deps.tabs.listPopups } : {}),

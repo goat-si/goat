@@ -95,6 +95,7 @@ import type { PullRequestThreadReplyWireInput } from "./PullRequestThreadReplyWi
 import type { PullRequestThreadResolutionWireInput } from "./PullRequestThreadResolutionWireInput.ts";
 import type { PullRequestUpdateWireInput } from "./PullRequestUpdateWireInput.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
+import type { RemoteLiveAccessPatch } from "./RemoteLiveAccessPatch.ts";
 import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
@@ -406,6 +407,12 @@ disabledBuiltInSkills?: Array<string>,
  * only way to change it.
  */
 providerOrder?: Array<string>,
+/**
+ * Changes [crate::HostSettings::remote_live_access] for the surfaces it names; absent
+ * leaves it, null and an empty object are invalid. A person's setting: never built by
+ * the agent surface.
+ */
+remoteLiveAccess?: RemoteLiveAccessPatch,
 /**
  * Replace the pull request watch policy; absent leaves it unchanged.
  */

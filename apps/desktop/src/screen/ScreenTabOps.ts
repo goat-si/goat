@@ -10,6 +10,8 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
+import { serveEmulateOp } from "./ScreenTabEmulate.ts";
+import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { noteFieldWrite, refuseIfHumanEdited } from "./ScreenTabHumanEdits.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
@@ -72,6 +74,7 @@ export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "fill_secret",
   "fill_login",
   "fill_card",
+  "emulate",
 ]);
 
 export const READ_OPS: ReadonlySet<string> = new Set([
@@ -90,6 +93,9 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "read_page",
   "wait_for",
   "fetch",
+  "network",
+  "ws_frames",
+  "analyze",
 ]);
 
 export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ_OPS]);
@@ -537,8 +543,7 @@ export async function serveExtendedTabOp(input: {
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const verifyTarget = target?.kind === "ref" ? target.elementRef : undefined;
-      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id);
-      if (edited) return edited;
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id); if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -687,8 +692,7 @@ export async function serveExtendedTabOp(input: {
       const text = request["text"];
       if (!target || typeof text !== "string") return refused("params_not_allowed");
       const verifyTarget = target.kind === "ref" ? target.elementRef : undefined;
-      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id);
-      if (edited) return edited;
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id); if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -826,8 +830,7 @@ export async function serveExtendedTabOp(input: {
       }
       const node = await resolveTargetNode(port, tabRef, target);
       if ("kind" in node) return node;
-      const edited = await refuseIfHumanEdited(port, tabRef, node, id);
-      if (edited) return edited;
+      const edited = await refuseIfHumanEdited(port, tabRef, node, id); if (edited) return edited;
       const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
       const outcome = noteFieldWrite(port, tabRef, node, typeof value === "string" && label === undefined && values === undefined ? value : null, receiptToOutcome(
         await port.selectOption(id, tabRef, node.backendNodeId, {
@@ -929,6 +932,14 @@ export async function serveExtendedTabOp(input: {
       return serveHumanInputOp(input);
     case "fetch":
       return serveFetchOp(input);
+    case "emulate":
+      return serveEmulateOp(input);
+    case "network":
+      return serveNetworkOp(input);
+    case "ws_frames":
+      return serveWsFramesOp(input);
+    case "analyze":
+      return serveAnalyzeOp(input);
     case "fill_secret":
       return serveFillSecretOp(input);
     case "fill_login":

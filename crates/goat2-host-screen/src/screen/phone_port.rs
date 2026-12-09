@@ -405,3 +405,7 @@ mod fill_secret_tests;
 #[cfg(test)]
 #[path = "phone_collab_tests.rs"]
 mod collab_tests;
+
+#[cfg(all(test, unix))]
+#[path = "phone_tap_cover_tests.rs"]
+mod tap_cover_tests;

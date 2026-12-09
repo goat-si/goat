@@ -107,17 +107,26 @@ describe("Direct connections (three modes)", () => {
     expect(legacySwitch(container)?.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("is fixed to Off on Windows (relay only)", async () => {
+  it("allows Off and Tailnet direct on Windows (relay only) while keeping LAN locked off", async () => {
     const fake = new FakeHost(demoWorld(), { now: () => NOW });
     fake.serveLanConnections({ directModes: true, relayOnly: true });
     const { container } = await mount(fake);
     expect(checked(container)).toEqual(["off"]);
-    for (const mode of ["off", "tailnet", "lan"]) expect(option(container, mode)?.getAttribute("aria-disabled")).toBe("true");
-    // The checked option stays reachable with Tab; clicking another changes nothing.
+    expect(option(container, "off")?.getAttribute("aria-disabled")).toBeNull();
+    expect(option(container, "tailnet")?.getAttribute("aria-disabled")).toBeNull();
+    expect(option(container, "lan")?.getAttribute("aria-disabled")).toBe("true");
+    // Clicking LAN changes nothing and never turns lanConnections on.
     expect(option(container, "off")?.tabIndex).toBe(0);
     act(() => option(container, "lan")?.click());
     await settle();
     expect(checked(container)).toEqual(["off"]);
+    expect(fake.settingsSnapshot().lanConnections).not.toBe(true);
+    // Tailnet direct is selectable without enabling LAN.
+    act(() => option(container, "tailnet")?.click());
+    await settle();
+    expect(checked(container)).toEqual(["tailnet"]);
+    expect(fake.settingsSnapshot().directMode).toBe("tailnet");
+    expect(fake.settingsSnapshot().lanConnections).not.toBe(true);
     expect(notes(container)).toContain("Windows uses your relay only");
   });
 

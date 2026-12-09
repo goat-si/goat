@@ -639,3 +639,105 @@ async fn input_without_the_hubs_close_answer_is_unknown_outcome() {
     }
     mesh.close().await;
 }
+
+fn set_devices_access(mesh: &Mesh, mode: goat2_contracts::LiveAccessMode) {
+    mesh.b
+        .host
+        .settings_store()
+        .update(|s| s.remote_live_access.devices = mode)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn owner_advertises_live_access_once_it_enforces_it() {
+    let (mesh, _fake, _dir, _dumpsys) = phone_mesh().await;
+    let hello = goat2_host::ws::peer::hello_for_host(&mesh.b.host);
+    assert!(
+        hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::LIVE_ACCESS_CAPABILITY),
+        "{:?}",
+        hello.capabilities
+    );
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn devices_view_refuses_phone_input_and_off_refuses_the_picture() {
+    use goat2_contracts::LiveAccessMode;
+    let (mesh, fake, _dir, _dumpsys) = phone_mesh().await;
+    fake.hub()
+        .set_screenshot(goat2_host_device::test_support::real_png(60, 120, ""));
+    let mut ws = mesh.connect().await;
+    set_devices_access(&mesh, LiveAccessMode::View);
+    let frame = command(&mut ws, "v-f", phone_frame("v-fk", SIM)).await;
+    assert_eq!(frame["ok"], true, "view still shows the picture: {frame}");
+    let input = command(
+        &mut ws,
+        "v-i",
+        phone_input("v-ik", SIM, json!({"type": "tap", "x": 1, "y": 1})),
+    )
+    .await;
+    assert_eq!(input["ok"], false, "{input}");
+    assert_eq!(input["error"]["reason"], "live_access_view_only", "{input}");
+
+    set_devices_access(&mesh, LiveAccessMode::Off);
+    let frame = command(&mut ws, "o-f", phone_frame("o-fk", SIM)).await;
+    assert_eq!(frame["ok"], false, "{frame}");
+    assert_eq!(frame["error"]["reason"], "live_access_off", "{frame}");
+    assert!(
+        fake.hub().log().ws_inputs.is_empty(),
+        "no input reached the device: {:?}",
+        fake.hub().log().ws_inputs
+    );
+
+    // Raised again: control works as before.
+    set_devices_access(&mesh, LiveAccessMode::Control);
+    let input = command(
+        &mut ws,
+        "c-i",
+        phone_input("c-ik", SIM, json!({"type": "tap", "x": 1, "y": 1})),
+    )
+    .await;
+    assert_eq!(input["ok"], true, "{input}");
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn an_input_admitted_before_an_opt_out_never_reaches_the_device() {
+    use goat2_contracts::LiveAccessMode;
+    let (mesh, fake, _dir, _dumpsys) = phone_mesh().await;
+    // Mac B's emulator: the secure-state read that input does after admission is where the person
+    // on Mac B lowers devices to view, so the input is already admitted and in flight.
+    let store = mesh.b.host.settings_store().clone();
+    mesh.b
+        .host
+        .devices()
+        .set_android_adb_probe_for_test(Arc::new(move |_serial, read| match read {
+            goat2_host_device::AndroidRead::Windows => {
+                store
+                    .update(|s| s.remote_live_access.devices = LiveAccessMode::View)
+                    .unwrap();
+                Some(PLAIN_WINDOWS.as_bytes().to_vec())
+            }
+            goat2_host_device::AndroidRead::Screencap => None,
+            goat2_host_device::AndroidRead::HardwareSerial => None,
+        }));
+    let mut ws = mesh.connect().await;
+    let res = command(
+        &mut ws,
+        "late",
+        phone_input("late-k", EMU, json!({"type": "pressKey", "key": "Escape"})),
+    )
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    let reason = res["error"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.starts_with("live_access_"), "{res}");
+    assert!(
+        fake.hub().log().ws_inputs.is_empty(),
+        "the fenced input never reached the hub: {:?}",
+        fake.hub().log().ws_inputs
+    );
+    mesh.close().await;
+}

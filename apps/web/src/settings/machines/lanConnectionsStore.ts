@@ -76,7 +76,9 @@ export type ListenerWait =
 /** Pen reports its listener as "off", "failed" or the address it listens on. Only an address counts: no report yet (or
  * a Pen older than v1.12, which never reports) is not a listener, so an invite made then would name no address. */
 function listenerState(lan: LanConnectionsStatus | null): ListenerWait | null {
-  if (lan === null || lan.relayOnly === true || !lan.enabled) return null;
+  if (lan === null) return null;
+  if (lan.relayOnly === true && lan.mode !== "tailnet") return null;
+  if (!lan.enabled && lan.mode !== "tailnet") return null;
   if (lan.direct === "failed") return { kind: "failed", message: lan.directError ?? "" };
   return typeof lan.direct === "string" && lan.direct !== "off" && lan.direct.trim() !== "" ? { kind: "listening" } : null;
 }

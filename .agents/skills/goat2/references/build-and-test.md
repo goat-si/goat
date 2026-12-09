@@ -28,7 +28,9 @@ The landing gate inside `scripts/lane-merge.sh` uses the same scope; it lands an
 ## Checking web UI in GOAT's browser
 
 A GOAT tab reaches the fake host's hook states through `?fake=<scene>&demo=<presets>` and watches a Playwright spec
-through `pnpm --filter @goat2/web e2e:ui <spec>`; the CLI spec run stays the gate. Presets and ports:
+through `pnpm --filter @goat2/web e2e:ui <spec>`; the CLI spec run stays the gate. `node scripts/goat-browser-e2e.ts` runs the
+light/dark x desktop/mobile matrix over the demo scenes (or `--base-url` a scratch host) and writes `verdict.json` plus
+screenshots for PR evidence; `--goat-cell` prints the same matrix for `goat_screen_run` (`tab.emulate`/`network`/`analyze`). Presets and ports:
 [apps/web/README.md](../../../../apps/web/README.md#checking-the-demo-host-in-goats-browser).
 
 ## Tests that start a child process
