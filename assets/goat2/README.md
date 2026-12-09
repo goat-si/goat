@@ -6,10 +6,14 @@ Paper board 2D0-1 "Default bot on the app tile": tile `#18181B`, head `#F4F4F5`)
 
 | File | Use |
 |---|---|
-| `app-icon-macos.svg`, `goat2-macos-1024.png`, `goat2.icns` | macOS (Apple icon grid: 824 px tile on a 1024 canvas) |
+| `app-icon-macos.svg`, `goat2-macos-1024.png`, `goat2.icns` | macOS Dock/Finder, every channel (Apple icon grid: 824 px tile on a 1024 canvas; the head fills about 80% x 70% of the tile, #4759) |
+| `tray-template.svg` | macOS menu bar template, cropped to the head: `apps/desktop/resources/tray/trayTemplate.png` 18x18 and `trayTemplate@2x.png` 36x36 (18 pt, head about 18 x 16 pt, #4759) |
 | `app-icon-universal.svg`, `goat2-universal-1024.png` | full-bleed master for Windows, Linux and web |
 | `goat2-windows.ico` | Windows exe / installer (16-256 px) |
 | `goat2-512.png` | Linux `.desktop` icon and the window icon on Windows/Linux |
 | `goat2-16/32/180/192.png` | web favicon / touch icons |
 
-Regenerate: render the SVGs with `rsvg-convert`, `iconutil -c icns` for the iconset, Pillow for the `.ico`.
+Regenerate the macOS icon and menu bar template with `scripts/render-macos-icons.sh` (Google Chrome headless renders
+the SVGs at 1024 px, Pillow downsamples, `iconutil` builds the icns, `scripts/embed-tray-assets.mjs` re-embeds the tray
+PNGs); the output is byte-for-byte stable on one machine and `apps/desktop/src/tray/macIconAssets.test.ts` checks its
+geometry. The other files: render the SVGs with `rsvg-convert`, Pillow for the `.ico`.
