@@ -51,7 +51,7 @@ install. Inferred from reading code at the baseline:
   (`SERVICE_ARGS`, `service_task.go`) gets no seeding; the host's fresh install runs its own supervisor.
 
 ## Branch
-`goat2_fresh-install-pen-relays` from 0fc24d50e7; first commit 6924a3b2eb.
+`goat2_fresh-install-pen-relays` from 0fc24d50e7 (commits 6924a3b2eb, dcaaa32480, f6141ac5a0 and this devlog update).
 
 ## Verification
 Observed 2026-12-09 on a Linux lane machine:
@@ -67,6 +67,13 @@ Observed 2026-12-09 on a Linux lane machine:
 - Existing `phones_tests` already prove an invite with a listed relay and no direct address succeeds
   (version 1 QR), which is the host half of the user's path once Pen lists the relay.
 - `go test -race` on the new and gate tests: ok.
+- Full runs on the final tree: `go test ./... -count=1` in `pen/` all ok, `gofmt`/`go vet` clean;
+  `cargo test -p goat2-mesh -p goat2-host-mesh -p goat2-host-core` ok (177, 190, 1468 passed);
+  `cargo test -p goat2-host --no-fail-fast` 1673 passed, 1 failed (`service_cli`, needs a systemd user manager
+  this VM lacks; file untouched); clippy `-D warnings` on the four crates, `cargo fmt --check`,
+  `pnpm check:ratchets`, `v1-lift --check` and `check-discipline` pass.
+- Reviews: A-Gate and C-Gate by xai/grok-4.7 xhigh; every P0/P1 folded (lock order, account-deleted, flag vs
+  older binary), plus C-Gate P2s (kept slots keep learned URLs in the snapshot; Status contract wording).
 
 NOT RUN: a real end-to-end pairing against the production relays (it would open uplinks to them from a
 test); the macOS/Windows host runs.
