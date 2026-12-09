@@ -53,11 +53,11 @@ measured count drops. `file-lines-over-1000` stays 0; `host-core-src-lines` unto
 
 ### Proof
 
-Red-first: contract lenient read + roundtrip of `route`/`plan`; host `route_and_plan` unit test; web
-`usageSources.test.ts` (no `remoteFeeds`, offline machine keeps readings + `lastSeenAt`, statuses),
-`fleetAccountQuota.test.ts` (fleet readings with route+plan infer one account; without route they do not),
-Settings › Machines test (actions per state, reverse states, host error shown). Playwright Light/Dark screenshots of
-Usage and Settings › Machines.
+Red-first: contract lenient read + round trip of `route`; host `fleet_work` integration assertion and `route` unit
+test; web `usageSources.test.ts` (no `remoteFeeds`, offline machine keeps readings + `lastSeenAt`, statuses,
+custom-route fleet readings infer one account, native or route-less ones do not), Settings › Machines test (actions
+per state, reverse states, host error shown). Playwright Light/Dark screenshots of Usage and Settings › Machines.
+(As built after the A-gate; the first draft also proved a `plan` field, since dropped.)
 
 ## Audit (A-gate, codex xai/grok-4.7 xhigh): BLOCK, 2 P1, both taken
 
