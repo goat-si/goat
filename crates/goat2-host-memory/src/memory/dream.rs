@@ -43,6 +43,8 @@ use super::service::{FamilyWrite, FamilyWriteOutcome, MemoryService};
 
 #[cfg(test)]
 mod family_tests;
+#[cfg(test)]
+mod tier_rank_tests;
 mod page_family;
 mod topic_routing;
 
