@@ -35,6 +35,9 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
   setUi: ReturnType<typeof useUi>[1];
   ui: ReturnType<typeof useUi>[0];
 }) {
+  // Read once: the rail items depend on these two fields, so a change elsewhere in ui keeps the record.
+  const uiMode = ui.mode;
+  const uiSettingsPath = ui.settingsPath;
   const meta: Record<Goat2RailDestinationId, {
     label: string;
     live: boolean;
@@ -73,11 +76,11 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
               : webTForLocale("nav.inbox", undefined, locale),
             () => setUi({ mode: "inbox" }),
             {
-              "data-active": ui.mode === "inbox",
+              "data-active": uiMode === "inbox",
               title: inbox.count > 0
                 ? webTForLocale("nav.inboxWaitingTitle", { count: inbox.count }, locale)
                 : webTForLocale("nav.inbox", undefined, locale),
-              ...(ui.mode === "inbox" ? { "aria-current": "page" as const } : {}),
+              ...(uiMode === "inbox" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)} />
           {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
@@ -102,9 +105,9 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
             webTForLocale("nav.usage", undefined, locale),
             () => setUi({ mode: "usage" }),
             {
-              "data-active": ui.mode === "usage",
+              "data-active": uiMode === "usage",
               title: webTForLocale("nav.usageShortcut", { shortcut: modShortcutLabel("U") }, locale),
-              ...(ui.mode === "usage" ? { "aria-current": "page" as const } : {}),
+              ...(uiMode === "usage" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
         />
@@ -131,8 +134,8 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
             webTForLocale("nav.pullRequests", undefined, locale),
             () => setUi({ mode: "pulls" }),
             {
-              "data-active": ui.mode === "pulls",
-              ...(ui.mode === "pulls" ? { "aria-current": "page" as const } : {}),
+              "data-active": uiMode === "pulls",
+              ...(uiMode === "pulls" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
         />
@@ -172,9 +175,9 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
             webTForLocale("nav.routines", undefined, locale),
             () => setUi({ mode: "routines" }),
             {
-              "data-active": ui.mode === "routines",
+              "data-active": uiMode === "routines",
               title: webTForLocale("nav.routines", undefined, locale),
-              ...(ui.mode === "routines" ? { "aria-current": "page" as const } : {}),
+              ...(uiMode === "routines" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
         />
@@ -197,9 +200,9 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
             webTForLocale("nav.fleet", undefined, locale),
             () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_FLEET_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })),
             {
-              "data-active": ui.mode === "settings" && ui.settingsPath === SETTINGS_FLEET_PATH,
+              "data-active": uiMode === "settings" && uiSettingsPath === SETTINGS_FLEET_PATH,
               title: webTForLocale("nav.fleet", undefined, locale),
-              ...(ui.mode === "settings" && ui.settingsPath === SETTINGS_FLEET_PATH ? { "aria-current": "page" as const } : {}),
+              ...(uiMode === "settings" && uiSettingsPath === SETTINGS_FLEET_PATH ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
         />
@@ -217,8 +220,8 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
             webTForLocale("artifacts.nav", undefined, locale),
             () => setUi({ mode: "artifacts" }),
             {
-              "data-active": ui.mode === "artifacts",
-              ...(ui.mode === "artifacts" ? { "aria-current": "page" as const } : {}),
+              "data-active": uiMode === "artifacts",
+              ...(uiMode === "artifacts" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
         />

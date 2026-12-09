@@ -3,7 +3,7 @@ import { useStableCallback } from "../lib/useLatest.ts";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { Button as ProviderButton } from "../providers/ui.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useV1ProviderCommands } from "@v1/surfaces";
@@ -157,10 +157,15 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   });
   const draft = composer.draft;
   const setDraft = composer.setDraft;
-  const outbox = snap.outbox.filter(
-    (e) =>
-      (e.target.threadId ? e.target.threadId === bot.threadId : !bot.tabThreadId && e.target.botId === bot.botId) &&
-      !thread.acceptedClientRequestIds.has(e.clientRequestId),
+  // Kept by hand: outbox reaches function calls past later hooks, so React Compiler cannot cache it (nor pending below).
+  const outbox = useMemo(
+    () =>
+      snap.outbox.filter(
+        (e) =>
+          (e.target.threadId ? e.target.threadId === bot.threadId : !bot.tabThreadId && e.target.botId === bot.botId) &&
+          !thread.acceptedClientRequestIds.has(e.clientRequestId),
+      ),
+    [snap.outbox, bot.botId, bot.threadId, bot.tabThreadId, thread.acceptedClientRequestIds],
   );
   const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: botDraftKey });
   const draftSignature = () => JSON.stringify([inputRef.current?.getValue() ?? draft, uploads.attachments.map((a) => a.id), composer.contextRecords, composer.largePastes]);
@@ -313,22 +318,26 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       inputRef.current?.focusAtEnd();
     });
   });
-  const pending = buildPendingTimelineMessages({
-    starting: thread.starting,
-    steering: handoff.steering,
-    running,
-    outbox,
-    fenced,
-    connection: snap.connection,
-    onRetry: (id) => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(id); },
-    onCopyToComposer: (o) => copyOutboxToComposer(o.text),
-    onDiscard: (id) => client.discard(id),
-  });
+  const pending = useMemo(
+    () =>
+      buildPendingTimelineMessages({
+        starting: thread.starting,
+        steering: handoff.steering,
+        running,
+        outbox,
+        fenced,
+        connection: snap.connection,
+        onRetry: (id) => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(id); },
+        onCopyToComposer: (o) => copyOutboxToComposer(o.text),
+        onDiscard: (id) => client.discard(id),
+      }),
+    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, welcome, latestDraftSignature, copyOutboxToComposer, bot.threadId, bot.botId],
+  );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   // The live run already sent its result: the footer stops saying Thinking under the answer (botDeliveredResultAt).
   const viewLines = view?.lines;
   const viewResultSeed = view?.botResultSeed;
-  const deliveredResultAt = botDeliveredResultAt(viewLines, viewResultSeed);
+  const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines, viewResultSeed), [viewLines, viewResultSeed]);
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const statusBanners = deriveStatusBanners({
