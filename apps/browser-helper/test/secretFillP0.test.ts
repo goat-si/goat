@@ -222,22 +222,44 @@ describe("Browser 4.1 secret fill P0 invariants", () => {
       const held = new Promise<void>((resolve) => {
         release = resolve;
       });
-      let reachedAnchor = false;
+      let anchorReached: () => void = () => undefined;
+      const reachedAnchor = new Promise<void>((resolve) => {
+        anchorReached = resolve;
+      });
       const base = pageA.sendCdp.bind(pageA);
       pageA.sendCdp = async (method, params) => {
         // Hold the fill after its taint check and before the page is touched.
         if (method === "Runtime.evaluate") {
-          reachedAnchor = true;
+          anchorReached();
           await held;
         }
         return base(method, params);
       };
-      pageB.evaluateHook = async () => ({ ok: true, value: "ran" });
+      // Which comes first once the fill is held: the evaluate waiting at the origin gate, or its script running.
+      let scriptRan: () => void = () => undefined;
+      const ran = new Promise<"script ran">((resolve) => {
+        scriptRan = () => resolve("script ran");
+      });
+      pageB.evaluateHook = async () => {
+        scriptRan();
+        return { ok: true, value: "ran" };
+      };
+      const guards = (manager as unknown as { readonly guards: TabGuardStore }).guards;
+      const gate = guards.withOriginGate.bind(guards);
+      let gateCalls = 0;
+      let evaluateAtGate: () => void = () => undefined;
+      const atGate = new Promise<"waiting at gate">((resolve) => {
+        evaluateAtGate = () => resolve("waiting at gate");
+      });
+      guards.withOriginGate = (threadKey, origin, work) => {
+        gateCalls += 1;
+        if (gateCalls === 2) evaluateAtGate();
+        return gate(threadKey, origin, work);
+      };
       const fill = manager.handleTabRequest({ id: "g-fill", threadKey: "env:p0g", request: { op: "fill_secret", tabRef: tabRefOf(openA), origin: "https://app.example", value: SECRET } });
-      for (let i = 0; i < 50 && !reachedAnchor; i += 1) await new Promise((r) => setTimeout(r, 2));
-      assert.equal(reachedAnchor, true, "the fill is held before it touches the page");
+      await reachedAnchor;
       const evaluate = manager.handleTabRequest({ id: "g-eval", threadKey: "env:p0g", request: { op: "evaluate", tabRef: tabRefOf(openB), expression: "watch()" } });
-      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(await Promise.race([atGate, ran]), "waiting at gate", "the evaluate must wait for the fill holding the origin");
       assert.deepEqual(pageB.actions.filter((a) => a.startsWith("eval:")), [], "the evaluate must not run while the fill holds the origin");
       release();
       assert.equal((await fill).outcome.kind, "ok");
