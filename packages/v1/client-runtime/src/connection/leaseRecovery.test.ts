@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@goat/contracts";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -21,6 +22,9 @@ import type * as ConnectionWakeups from "./wakeups.ts";
 
 // W4-2: a lease whose device went offline while the app is in the foreground, and a Pen socket that
 // stops answering a pending request, both recover without waiting for the wire's silence watchdog.
+
+// discipline-allow: test-fixed-sleep a delay on Effect's virtual TestClock (a fake socket's answer time); no child process or wall-clock deadline
+const virtualDelay = (duration: Duration.Input) => Effect.sleep(duration);
 
 const PEN_TARGET = new Goat2PenConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -99,7 +103,7 @@ describe("connected lease while the device is offline in the foreground", () => 
 
   it.effect("a socket that still answers keeps the lease when the device reports offline", () =>
     Effect.gen(function* () {
-      const h = yield* connected({ probe: () => Effect.sleep("200 millis") });
+      const h = yield* connected({ probe: () => virtualDelay("200 millis") });
       yield* h.setNetworkStatus("offline");
       yield* TestClock.adjust("1 minute");
       expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 1 });
@@ -138,7 +142,7 @@ describe("connected lease while the device is offline in the foreground", () => 
     Effect.gen(function* () {
       const h = yield* connected({
         probe: (session) => (session === 1 ? Effect.never : Effect.void),
-        replacement: () => Effect.sleep("2 seconds"),
+        replacement: () => virtualDelay("2 seconds"),
       });
       yield* h.wake("application-active-long");
       yield* TestClock.adjust(`${RESUME_PROBE_GRACE_MS} millis`);
@@ -170,7 +174,7 @@ describe("Pen stale-request suspicion starts the 150 ms speculative race", () =>
       const h = yield* connected({
         awaitingReply: Effect.succeed(true),
         probe: (session) => (session === 1 ? Effect.never : Effect.void),
-        replacement: () => Effect.sleep("400 millis"),
+        replacement: () => virtualDelay("400 millis"),
       });
       // Every publication of a live session records how many sessions were already released.
       const published = yield* Ref.make<ReadonlyArray<number>>([]);
@@ -206,8 +210,8 @@ describe("Pen stale-request suspicion starts the 150 ms speculative race", () =>
     Effect.gen(function* () {
       const h = yield* connected({
         awaitingReply: Effect.succeed(true),
-        probe: (session) => (session === 1 ? Effect.sleep("300 millis") : Effect.void),
-        replacement: () => Effect.sleep("1 second"),
+        probe: (session) => (session === 1 ? virtualDelay("300 millis") : Effect.void),
+        replacement: () => virtualDelay("1 second"),
       });
       yield* TestClock.adjust("7200 millis");
       expect(yield* Ref.get(h.replacementCount)).toBe(1);
@@ -258,8 +262,8 @@ describe("rapid foreground, background and network flaps", () => {
       };
       const pick = <A>(items: ReadonlyArray<A>): A => items[Math.floor(random() * items.length)]!;
       type Plan = (ms: number) => Effect.Effect<void, ConnectionAttemptError>;
-      const answer: Plan = (ms) => Effect.sleep(`${ms} millis`);
-      const fail: Plan = (ms) => Effect.sleep(`${ms} millis`).pipe(Effect.andThen(Effect.fail(transient())));
+      const answer: Plan = (ms) => virtualDelay(`${ms} millis`);
+      const fail: Plan = (ms) => virtualDelay(`${ms} millis`).pipe(Effect.andThen(Effect.fail(transient())));
       const never: Plan = () => Effect.never;
       let probePlan: Effect.Effect<void, ConnectionAttemptError> = Effect.void;
       let replacementPlan: Effect.Effect<void, ConnectionAttemptError> = Effect.void;
