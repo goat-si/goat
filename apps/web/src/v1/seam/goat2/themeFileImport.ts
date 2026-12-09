@@ -7,7 +7,7 @@ import type {
   ThemeAppearance,
   ThemeDefinition,
 } from "@goat/shared/themePalettes";
-import { isThemeCssResourceError } from "../../../../../../packages/v1/shared/src/themeCssErrors.ts";
+import { isThemeCssResourceError } from "./themeCssErrors";
 import { pairVsCodeThemes, resolveThemeLabelCollisions } from "../../vscodeThemeImport.ts";
 import { themeColorToHex, themeIdFromName } from "../themePalette.ts";
 import {
