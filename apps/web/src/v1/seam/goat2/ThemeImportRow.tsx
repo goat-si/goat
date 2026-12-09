@@ -1,7 +1,7 @@
 // Settings > Appearance "Import theme JSON" row: VS Code color themes, GOAT 1 theme files and GOAT 2 role JSON,
 // one file pasted or several chosen at once (a Light and a Dark file of one theme become one theme, as in GOAT 1's
 // ThemeImportDialog.tsx). Parsing lives in appearanceThemeImport.ts; saving in appearanceHostSync.ts.
-import { useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { useWebT } from "../../../i18n/index.ts";
 import { SettingsRow } from "../../components/settings/settingsLayout";
 import type { ThemeAppearance } from "@goat/shared/themePalettes";
@@ -36,8 +36,15 @@ export function ThemeImportRow({
   const [importError, setImportError] = useState<string | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  // Theme CSS is checked asynchronously; only the latest import may report or save (GOAT 1 isCurrentRequest).
+  // Files are read and their CSS checked asynchronously: each selection or paste takes a request id when it starts,
+  // and only the latest one, while the row is mounted, may report or save (GOAT 1 ThemeImportDialog.tsx:241-244).
   const importRequestRef = useRef(0);
+  useEffect(() => {
+    const requests = importRequestRef;
+    return () => {
+      requests.current += 1;
+    };
+  }, []);
 
   const formatImportError = (code: ThemeImportErrorCode, detail: string): string => {
     switch (code) {
@@ -60,8 +67,7 @@ export function ThemeImportRow({
     }
   };
 
-  const handleImportJsonText = async (rawText: string, fileName?: string) => {
-    const requestId = ++importRequestRef.current;
+  const handleImportJsonText = async (requestId: number, rawText: string, fileName?: string) => {
     const result = await importThemeJson(rawText, fileName);
     if (requestId !== importRequestRef.current) return;
     if (!result.ok) {
@@ -86,8 +92,8 @@ export function ThemeImportRow({
     return mode ? setAppearanceMode(mode) : true;
   };
 
-  const handleImportFiles = async (files: ReadonlyArray<{ name: string; text: string }>) => {
-    const requestId = ++importRequestRef.current;
+  const handleImportFiles = async (requestId: number, files: ReadonlyArray<{ name: string; text: string }>) => {
+    if (requestId !== importRequestRef.current) return;
     const { themes, failures } = await importThemeFiles(files);
     if (requestId !== importRequestRef.current) return;
     setImportError(
@@ -115,6 +121,7 @@ export function ThemeImportRow({
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const files = [...(event.target.files ?? [])];
     event.target.value = "";
+    const requestId = ++importRequestRef.current;
     if (files.length > 1) {
       void Promise.all(
         files.map((item) =>
@@ -123,14 +130,15 @@ export function ThemeImportRow({
             () => ({ name: item.name, text: "" }),
           ),
         ),
-      ).then(handleImportFiles);
+      ).then((read) => handleImportFiles(requestId, read));
       return;
     }
     const file = files[0];
     if (!file) return;
     void file.text().then(
-      (contents) => handleImportJsonText(contents, file.name),
+      (contents) => (requestId === importRequestRef.current ? handleImportJsonText(requestId, contents, file.name) : undefined),
       () => {
+        if (requestId !== importRequestRef.current) return;
         setImportStatus(null);
         setImportError(
           webT("settings.appearance.import.errorInvalidJson", { detail: file.name }),
@@ -213,7 +221,7 @@ export function ThemeImportRow({
               type="button"
               data-theme-import-apply=""
               disabled={importDraft.trim().length === 0}
-              onClick={() => void handleImportJsonText(importDraft)}
+              onClick={() => void handleImportJsonText(++importRequestRef.current, importDraft)}
               className="rounded-md border border-border bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-opacity disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring"
             >
               {webT("settings.appearance.import.apply")}
