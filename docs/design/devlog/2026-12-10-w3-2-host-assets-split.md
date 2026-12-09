@@ -41,7 +41,13 @@ files otherwise; `scripts/ratchets.json` and `scripts/lib/ratchets.ts` are untou
 | goat2_w3-2-split-host-assets | W3-2 lane | this split | see the PR (2026-12-10), pushed, PR opened by the coordinator |
 
 ## Verification Proofs
-See the PR body for the exact head and the fresh command results. A line-multiset comparison against
+On 7758a102e1 (observed; later commits are this devlog only): `cargo test -p goat2-host-assets`
+187 + 11 + 6 passed, 0 failed; `cargo clippy -p goat2-host-assets --tests -- -D warnings` clean;
+`cargo check --workspace --all-targets --locked` clean; `cargo fmt --all --check` clean;
+`pnpm check:ratchets` pass; `python3 scripts/v1-lift.py --check` 0 problems;
+`node scripts/check-discipline.ts 9a7c49acb2 HEAD` 0 findings (9a7c49acb2 is the merge base).
+Review (reported, Codex gpt-6.1-terra xhigh): C-Gate PASS on 9609eccd5f, no P0/P1; its two P2s (the
+two crate paths above) are fixed in 7758a102e1. A line-multiset comparison against
 the baseline (whitespace, imports, `pub(super)`, `super::` rewrites and log targets normalized) shows
 only rustfmt reflow and the test helper; the test-name lists of each split file match the baseline.
 Rustdoc with private items reports no broken intra-doc links; its ten warnings predate the split.
