@@ -55,3 +55,25 @@ Branch `goat2_supply-chain-hygiene` from `origin/goat2` `fa78adffd9`.
 
 NOT RUN: apps/mobile typecheck, `hermesRuntimeSafety.test.ts` and unit tests (`apps/mobile/package.json` unchanged).
 NOT RUN: the workflows themselves on GitHub (fast CI on the PR covers Repo Hygiene).
+
+## Follow-up 2026-12-10: committed regression test for the pin checker
+
+Branch `goat2_supply-chain-pin-test` from `origin/goat2` `19bec1be90`.
+
+- Re-audit at `19bec1be90`: `python3 scripts/check-workflow-pins.py` passes on 8 files; the only binary downloads in
+  `.github/` (cargo-xwin v0.24.2 in `setup-cargo-xwin/action.yml` and `goat2-release.yml`, actionlint v1.7.11 in
+  `workflow-lint.yml`) are HTTPS-only and `sha256sum -c` checked; `@clerk/expo` and `goat-websocket` have 0 matches
+  in any `package.json`, `pnpm-workspace.yaml` or `pnpm-lock.yaml`. Nothing left to pin or remove.
+- The 2026-12-09 checker proof was a scratch fixture. `scripts/check-workflow-pins.test.mjs` (`node --test`, Node 20+,
+  no packages) now commits it: 20 cases over temp repos, covering floating tags and branches with and without a
+  comment, short and uppercase SHAs, missing or empty version comments, quoted refs and keys, docker images without a
+  digest, unreadable expressions, `.yaml` workflows and nested composite actions, plus the real repository.
+- Repo Hygiene's "Reject unpinned GitHub Actions refs" step runs it after the checker.
+- Proof the test bites: with `PINNED` loosened to `@.+$` it fails 4 cases (floating tag and branch with a comment,
+  short SHA, uppercase SHA); restored, 20/20 pass.
+
+Verification (2026-12-10, this branch): test 20/20, `pnpm check:ratchets` pass, `python3 scripts/v1-lift.py --check`
+0 problems, `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings, actionlint on `ci.yml` 0 findings.
+
+NOT RUN: apps/mobile typecheck and tests (no mobile file changed). NOT RUN: Repo Hygiene on GitHub (fast CI on the PR).
+

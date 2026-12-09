@@ -756,7 +756,10 @@ jobs:
       # '# vX.Y.Z' comment, so a moved tag or a floating @master/@main cannot change what CI runs.
       - name: Reject unpinned GitHub Actions refs
         shell: bash
-        run: python3 scripts/check-workflow-pins.py
+        run: |
+          python3 scripts/check-workflow-pins.py
+          # The checker's own regression cases (floating tags, short SHAs, missing comments, composite actions).
+          node --test scripts/check-workflow-pins.test.mjs
 
       # The release script's local gate "v1-lift-check" (scripts/goat2-release.ts): a lifted v1 file must match GOAT 1
       # or its recorded adaptation hash in scripts/v1-lift.d/*.txt. Nightly .2 was refused at 18f04601874 because
