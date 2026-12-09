@@ -788,11 +788,14 @@ export function formatScreenCellInlineRow(model: ScreenCellTimelineModel): {
   };
 }
 
-/** Returns true when a turn item is a ScreenCell carrying at least one stored screenshot ref. */
-export function hasScreenCellImages(
+/**
+ * Returns true while a ScreenCell is still running, so its live card stays visible on its own
+ * (the row renders that card inline). Completed cells fold into their tool group like any other
+ * call and show their screenshots only when the person expands the row.
+ */
+export function isRunningScreenCell(
   item: OrchestrationV2ProjectedTurnItem["item"] | undefined,
 ): boolean {
   if (item?.type !== "dynamic_tool") return false;
-  const parsed = parseScreenCellEntry(item);
-  return parsed !== null && parsed.images.length > 0;
+  return parseScreenCellEntry(item)?.status === "running";
 }

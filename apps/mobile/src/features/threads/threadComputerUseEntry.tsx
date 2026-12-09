@@ -38,7 +38,7 @@ export function threadComputerUseEntry(
 ) {
   const screenCell = parseScreenCellEntry(row.item, status);
   if (screenCell !== null) {
-    if (!expanded && screenCell.images.length === 0 && liveView?.active !== true) {
+    if (!expanded && liveView?.active !== true) {
       return null;
     }
     return (
