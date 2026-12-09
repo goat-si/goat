@@ -310,7 +310,7 @@ function pngDimensions(buffer: Buffer): ImageDimensions | null {
 function skipGifSubBlocks(buffer: Buffer, startOffset: number): number | null {
   let offset = startOffset;
   while (offset < buffer.byteLength) {
-    const blockLength = buffer[offset]!;
+    const blockLength = buffer.readUInt8(offset);
     offset += 1;
     if (blockLength === 0) return offset;
     if (offset + blockLength > buffer.byteLength) return null;
@@ -326,7 +326,7 @@ function gifDimensions(buffer: Buffer, maxPixels: number): ImageDimensions | nul
   const logicalWidth = buffer.readUInt16LE(6);
   const logicalHeight = buffer.readUInt16LE(8);
   if (!safeDimensions({ width: logicalWidth, height: logicalHeight }, maxPixels)) return null;
-  const packed = buffer[10]!;
+  const packed = buffer.readUInt8(10);
   let offset = 13 + ((packed & 0x80) === 0 ? 0 : 3 * 2 ** ((packed & 0x07) + 1));
   if (offset > buffer.byteLength) return null;
   let width = logicalWidth;
@@ -348,13 +348,13 @@ function gifDimensions(buffer: Buffer, maxPixels: number): ImageDimensions | nul
       width = Math.max(width, left + frameWidth);
       height = Math.max(height, top + frameHeight);
       if (!safeDimensions({ width, height }, maxPixels)) return null;
-      const framePacked = buffer[offset + 9]!;
+      const framePacked = buffer.readUInt8(offset + 9);
       offset += 10;
       if ((framePacked & 0x80) !== 0) {
         offset += 3 * 2 ** ((framePacked & 0x07) + 1);
       }
       if (offset >= buffer.byteLength) return null;
-      const minimumCodeSize = buffer[offset]!;
+      const minimumCodeSize = buffer.readUInt8(offset);
       if (minimumCodeSize < 2 || minimumCodeSize > 8) return null;
       offset += 1;
       const nextOffset = skipGifSubBlocks(buffer, offset);
@@ -511,8 +511,8 @@ function webpDimensions(buffer: Buffer): ImageDimensions | null {
   }
   if (kind === "VP8L" && buffer[20] === 0x2f) {
     return {
-      width: 1 + buffer[21]! + ((buffer[22]! & 0x3f) << 8),
-      height: 1 + (buffer[22]! >> 6) + (buffer[23]! << 2) + ((buffer[24]! & 0x0f) << 10),
+      width: 1 + buffer.readUInt8(21) + ((buffer.readUInt8(22) & 0x3f) << 8),
+      height: 1 + (buffer.readUInt8(22) >> 6) + (buffer.readUInt8(23) << 2) + ((buffer.readUInt8(24) & 0x0f) << 10),
     };
   }
   return null;
@@ -548,8 +548,11 @@ function icoDimensions(buffer: Buffer, maxPixels: number): ImageDimensions | nul
   let height = 0;
   for (let index = 0; index < count; index += 1) {
     const offset = 6 + index * 16;
-    width = Math.max(width, buffer[offset] === 0 ? 256 : buffer[offset]!);
-    height = Math.max(height, buffer[offset + 1] === 0 ? 256 : buffer[offset + 1]!);
+    // An ICO directory entry stores 256 as 0.
+    const entryWidth = buffer.readUInt8(offset);
+    const entryHeight = buffer.readUInt8(offset + 1);
+    width = Math.max(width, entryWidth === 0 ? 256 : entryWidth);
+    height = Math.max(height, entryHeight === 0 ? 256 : entryHeight);
     if (!safeDimensions({ width, height }, maxPixels)) return null;
     const byteLength = buffer.readUInt32LE(offset + 8);
     const imageOffset = buffer.readUInt32LE(offset + 12);

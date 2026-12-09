@@ -1137,8 +1137,41 @@ async fn physical_ios_wiring_lists_without_simulator_availability() {
 #[tokio::test]
 async fn physical_ios_wiring_sidecar_scrubs_inherited_host_environment() {
     const CHILD_MARKER: &str = "PHYSICAL_IOS_SCRUB_TEST_CHILD";
+    const PYTHON_MARKER: &str = "PHYSICAL_IOS_SCRUB_TEST_PYTHON";
     const SENTINEL: &str = "physical-ios-test-sentinel";
     if std::env::var_os(CHILD_MARKER).is_none() {
+        // Like the other live sidecar tests, skip when no Python runs here (for example a Windows
+        // machine that has only the Microsoft Store `python.exe` alias). Probe in the parent so a
+        // missing Python is a skip and never an opaque failure of the re-executed child. Windows
+        // tries the same names as the sidecar installer, which includes the `py` launcher.
+        let candidates = if cfg!(windows) {
+            ["python", "py"]
+        } else {
+            ["python3", "python"]
+        };
+        let mut python = None;
+        for name in candidates {
+            let mut cmd = tokio::process::Command::new(name);
+            goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+            cmd.arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if goat2_engine_api::spawn_guard::tokio_status(&mut cmd)
+                .await
+                .is_ok_and(|s| s.success())
+            {
+                python = Some(name);
+                break;
+            }
+        }
+        let Some(python) = python else {
+            eprintln!(
+                "skipped: no runnable Python ({}) found",
+                candidates.join(" or ")
+            );
+            return;
+        };
         // Re-exec just this test with artificial host credentials, without mutating the
         // environment shared by other tests or inheriting the live host identity.
         let proof_dir = tempfile::tempdir().unwrap();
@@ -1153,6 +1186,7 @@ async fn physical_ios_wiring_sidecar_scrubs_inherited_host_environment() {
                 test_module
             ))
             .env(CHILD_MARKER, &proof)
+            .env(PYTHON_MARKER, python)
             .env("GOAT2_HOST_TOKEN", SENTINEL)
             .env("ELECTRON_RUN_AS_NODE", SENTINEL)
             .stdin(std::process::Stdio::null())
@@ -1191,25 +1225,11 @@ print('{}', flush=True)
 "#,
     )
     .unwrap();
-    let mut python = None;
-    for name in ["python3", "python"] {
-        let mut cmd = tokio::process::Command::new(name);
-        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
-        cmd.arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        if goat2_engine_api::spawn_guard::tokio_status(&mut cmd)
-            .await
-            .is_ok_and(|s| s.success())
-        {
-            python = Some(name);
-            break;
-        }
-    }
+    let python = std::env::var(PYTHON_MARKER).expect("parent passes the probed Python");
     let backend = SidecarBackend::new(SidecarConfig {
         data_dir: dir.path().join("sidecar"),
         install_mjpeg_fallback: false,
-        python_override: Some(python.expect("Python required").into()),
+        python_override: Some(python.into()),
         script_override: Some(script),
         extra_env: vec![(
             "PHYSICAL_IOS_SCRUB_RESULT".into(),

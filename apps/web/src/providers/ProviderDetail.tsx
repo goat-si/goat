@@ -47,7 +47,9 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const state = providerState(e);
   const t = titleParts(e);
   const [details, setDetails] = useState(false);
-  useEffect(() => { setDetails(false); act.setError(null); }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps -- reset per-instance details and error only when switching instanceId
+  // Details and the error belong to one instance: switching instanceId resets them during render.
+  const [detailsInstanceId, setDetailsInstanceId] = useState(e.instanceId);
+  if (detailsInstanceId !== e.instanceId) { setDetailsInstanceId(e.instanceId); setDetails(false); act.setError(null); }
 
   const isDeletable = e.driver === "acpRegistry" || e.instanceId !== e.driver;
   const deleting = act.busy === "delete";
@@ -243,7 +245,8 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   const [terminalLine, setTerminalLine] = useState("");
   // Typed values belong to one instance, flow and step: any change (another provider, a new or cancelled flow) clears them.
   const stepKey = `${e.instanceId}/${flow?.flowId ?? ""}/${flow?.interaction?.id ?? ""}/${flow?.phase ?? ""}`;
-  useEffect(() => { setSecrets({}); setTerminalLine(""); setOther(false); }, [stepKey]);
+  const [typedStepKey, setTypedStepKey] = useState(stepKey);
+  if (typedStepKey !== stepKey) { setTypedStepKey(stepKey); setSecrets({}); setTerminalLine(""); setOther(false); }
   // Flows this window started, and the ones whose sign-in page it already opened: a host may send the link after the
   // start reply (phase starting, then waiting with authorizationUrl in a providers frame), so it opens once on arrival.
   const started = useRef(new Set<string>());
@@ -677,23 +680,25 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const [acpDistribution, setAcpDistribution] = useState("auto");
   const [varName, setVarName] = useState("");
   const [varValue, setVarValue] = useState("");
-  useEffect(() => setName(e.displayName ?? ""), [e.displayName, e.instanceId]);
-  // Only adopt a reported Antigravity auth mode when the probe reports one; when signed out
-  // (`auth.type === undefined`), keep the user's selected mode (e.g. `oauth-business`) intact.
-  useEffect(() => {
+  // The draft follows the entry during render: a new instance resets the form, a new display name the name, and a
+  // reported Antigravity auth mode is adopted; signed out (no auth.type) keeps the selected mode (e.g. oauth-business).
+  const [draftSource, setDraftSource] = useState({ instanceId: e.instanceId, displayName: e.displayName, authType: e.probe.auth.type });
+  if (draftSource.instanceId !== e.instanceId || draftSource.displayName !== e.displayName || draftSource.authType !== e.probe.auth.type) {
+    setDraftSource({ instanceId: e.instanceId, displayName: e.displayName, authType: e.probe.auth.type });
     const t = e.probe.auth.type;
-    if (t && ANTIGRAVITY_AUTH_MODES.some(([id]) => id === t)) setAgyMethod(t);
-  }, [e.probe.auth.type]);
-  useEffect(() => {
-    const t = e.probe.auth.type;
-    setAgyMethod(t && ANTIGRAVITY_AUTH_MODES.some(([id]) => id === t) ? t : "oauth-personal");
-    setProgram(""); setLaunchArgs(""); setAutoCompactWindow(""); setAutoCompactError(null);
-    setOpencodeServerUrl(""); setOpencodeServerUrlError(null); setOpencodeServerPassword("");
-    setHome(""); setShadowHome("");
-    setAgyApiKey(""); setAgyGcpProject(""); setAgyGcpLocation("");
-    setAcpCommandPath(""); setAcpCommandArgs(""); setAcpAuthMethodId(""); setAcpDistribution("auto");
-    setVarName(""); setVarValue("");
-  }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps -- reset form draft state only when switching provider instanceId
+    const reportedAgyMethod = t && ANTIGRAVITY_AUTH_MODES.some(([id]) => id === t) ? t : null;
+    if (draftSource.instanceId !== e.instanceId) {
+      setName(e.displayName ?? "");
+      setAgyMethod(reportedAgyMethod ?? "oauth-personal");
+      setProgram(""); setLaunchArgs(""); setAutoCompactWindow(""); setAutoCompactError(null);
+      setOpencodeServerUrl(""); setOpencodeServerUrlError(null); setOpencodeServerPassword("");
+      setHome(""); setShadowHome("");
+      setAgyApiKey(""); setAgyGcpProject(""); setAgyGcpLocation("");
+      setAcpCommandPath(""); setAcpCommandArgs(""); setAcpAuthMethodId(""); setAcpDistribution("auto");
+      setVarName(""); setVarValue("");
+    } else if (draftSource.displayName !== e.displayName) setName(e.displayName ?? "");
+    if (draftSource.instanceId === e.instanceId && draftSource.authType !== e.probe.auth.type && reportedAgyMethod) setAgyMethod(reportedAgyMethod);
+  }
   const config = e.config ?? [];
   const variables = e.environment ?? [];
   const homeKey = HOME_KEYS[e.driver];

@@ -3,8 +3,6 @@
   "planned.aria": "Planned: {what}",
   "planned.files-archive": "List what is inside zip archives and SQLite files",
   "planned.files-office": "Preview Word, Excel and PowerPoint files",
-  "planned.panel-pull-requests": "The thread's pull requests",
-  "planned.pull-requests": "Pull requests your bots opened or reviewed",
   "planned.tooltip": "{what} · not built yet",
   "planned.undecided": "Undecided"
 }

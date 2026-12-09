@@ -381,3 +381,45 @@ func TestUpComparesOnlyTheConfiguredRelaysWithConfig(t *testing.T) {
 		t.Fatal("a learned relay counted as configured")
 	}
 }
+
+// P0 2026-12-09 (fresh install NoPath): the host's start (GOAT2_PEN_DEFAULT_RELAYS=1, a variable so an older goat2-pen
+// still starts) gives a fresh node this build's relays, and while the zero-relay gate holds a signed-out node's uplinks
+// its status still lists them, with the gate as the uplink.
+func TestAHostStartGivesAFreshNodeTheChannelRelaysHeldWhileSignedOut(t *testing.T) {
+	st := tmpStore(t)
+	t.Setenv("GOAT2_PEN_TEST_MAIN", "1")
+	t.Setenv("GOAT2_PEN_HOME", st.Dir)
+	t.Setenv("GOAT2_PEN_SERVICE", "none")
+	t.Setenv("GOAT2_PEN_HOSTKEYS", "none")
+	t.Setenv("GOAT2_PEN_SSH_DIR", filepath.Join(st.Dir, "ssh"))
+	t.Setenv("GOAT2_PEN_ZERO_RELAY_ANONYMOUS", "")
+	t.Setenv("PEN_ZERO_RELAY_ANONYMOUS", "")
+	t.Setenv(state.Env("DEFAULT_RELAYS"), "1")
+	t.Cleanup(func() { RunDown(nil, io.Discard, io.Discard) })
+
+	var out, errOut bytes.Buffer
+	if code := RunUp([]string{"--no-service", "--name", "fresh"}, &out, &errOut); code != 0 {
+		t.Fatalf("goat2-pen up exit %d: %s", code, errOut.String())
+	}
+	saved, err := st.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(saved.RelayList(), relays.List()) {
+		t.Fatalf("config.json relays %v, want this build's %v", saved.RelayList(), relays.List())
+	}
+	var s daemon.Status
+	if err := daemon.Call(st, daemon.Request{Op: "status"}, &s); err != nil {
+		t.Fatal(err)
+	}
+	var urls []string
+	for _, r := range s.Relays {
+		urls = append(urls, r.URL)
+		if r.Uplink != "anonymous" {
+			t.Fatalf("relay %s uplink %q, want anonymous (signed out, gated)", r.URL, r.Uplink)
+		}
+	}
+	if !slices.Equal(urls, relays.List()) || s.Uplink != "anonymous" {
+		t.Fatalf("status relays %v uplink %q, want %v and anonymous", urls, s.Uplink, relays.List())
+	}
+}

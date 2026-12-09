@@ -27,9 +27,8 @@ export function railTrigger(original: P.El, trigger: P.El): P.El {
 export const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
 /** Each rail destination's label, icon, badge and rail item; Workspace builds the rail and the More popover from it. */
-export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox, locale, setUi, ui }: {
+export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui }: {
   artifactsAvailable: boolean;
-  forgeEnabled: boolean;
   inbox: ReturnType<typeof useV1InboxSummary>;
   locale: ReturnType<typeof useWebLocale>;
   setUi: ReturnType<typeof useUi>[1];
@@ -115,7 +114,9 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
     },
     pullRequests: {
       label: webTForLocale("nav.pulls", undefined, locale),
-      live: forgeEnabled,
+      // Always opens: on a host without forge the Pulls screen says so (pulls.unavailableDescription). The rail shows
+      // the item only while host_status.forge is on (resolveGoat2RailDestinations, v1 destinationRail.logic.ts).
+      live: true,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="18" cy="18" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -124,10 +125,8 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
           <line x1="6" x2="6" y1="9" y2="21" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       ),
-      onOpen: forgeEnabled ? () => {
-        setUi({ mode: "pulls" });
-      } : () => {},
-      renderRailItem: (trigger) => forgeEnabled ? (
+      onOpen: () => setUi({ mode: "pulls" }),
+      renderRailItem: (trigger) => (
         <P.RailPulls
           key="pullRequests"
           button={railTrigger(btn(
@@ -139,7 +138,7 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
             },
           ), trigger)}
         />
-      ) : <P.RailPulls key="pullRequests" button={railTrigger(plannedProps("pull-requests"), trigger)} />,
+      ),
     },
     memory: {
       label: webTForLocale("nav.memory", undefined, locale),

@@ -16,5 +16,5 @@ and replaces the two lists (and, for line breaks, `shouldPreserveAssistantLineBr
 [answer-line-breaks.md](answer-line-breaks.md)); `apps/web/src/v1/seam/npm-aliases.json` points
 `@goat/shared/markdownPipeline` at it. Find excerpts (`threadFindText.ts`, relative import) keep v1's lists.
 
-**Checked by** `apps/web/e2e/boards.spec.ts` "an answer's single tildes stay literal": `1만~2만 줄, 3~4일` has no
+**Checked by** `apps/web/e2e/boards-thread-new.spec.ts` "an answer's single tildes stay literal": `1만~2만 줄, 3~4일` has no
 `<del>`, `~~gone~~` is one `<del>`, in the thread view and the bot chat.

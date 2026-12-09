@@ -16,7 +16,7 @@ All 9 far-left rail workspaces, the 4-group / 10-page Settings IA, and the right
 | `Threads` (`thread-list`, `thread-filters`, `attachments`, `voice`, `runtime-picker-*`, `multiplexer`) | `live` | `Pinned -> Priority -> Threads N ^` shelf, split panes, unified model/effort/speed picker, `NEW-CHAT-MODEL-01` |
 | `Inbox` | `live` | Master-detail inline decision well (`Waiting (N)` + `All v` filter) |
 | `Usage` | `live` | `Remaining / Tokens & cost` ledger with `@goat2/provider-icons` quota bars |
-| `Pulls` (`pull-requests`, `panel-pull-requests`) | `gated` | Live when `host_status.forge === true`; remove fallback registry entries once forge host is always active |
+| `Pulls` | `live` | Every packaged host runs the forge service (`serves_forge`). A host without it keeps Pulls off the rail (v1 `destinationRail.logic.ts`); the rail More menu still opens the Pulls screen, which says 'Forge integration is not enabled on this host.', and a kept right-panel Pull Requests tab shows the same reason |
 | `Memory` (`library-memory`) | `live` | Unified Settings `Memory & Storage` with folder-accordion tree + open TipTap 3 Live WYSIWYG canvas |
 | `Routines` | `live` | Dedicated rail workspace with `Defaults` sheet (duplicate Settings page retired) |
 | `Fleet` | `live` | Unified Control Center (`Table · Devices · Routing · Analysis` + `+ Add machine or phone`); Settings `System -> Fleet & Devices ↗` jumps here |
@@ -26,17 +26,15 @@ All 9 far-left rail workspaces, the 4-group / 10-page Settings IA, and the right
 
 ## Remaining `apps/web/src/planned/registry.ts` Entries
 
-These 5 entries are the whole registry, and each one is rendered at runtime (audited 2026-12-09). When a capability below finishes host wiring, delete its entry from `apps/web/src/planned/registry.ts`, its `planned.<id>` key in every `apps/web/src/i18n/translations/<locale>/planned.json`, and its row here (then run `node scripts/check-ratchets.ts --lower`). `apps/web/src/planned/registry.test.ts` fails when an id no longer appears as a quoted string in any non-test file that imports the planned modules; it is a coarse orphan check and does not prove the shell is reachable.
+These 3 entries are the whole registry, and each one is rendered at runtime (audited 2026-12-09). When a capability below finishes host wiring, delete its entry from `apps/web/src/planned/registry.ts`, its `planned.<id>` key in every `apps/web/src/i18n/translations/<locale>/planned.json`, and its row here (then run `node scripts/check-ratchets.ts --lower`). `apps/web/src/planned/registry.test.ts` fails when an id no longer appears as a quoted string in any non-test file that imports the planned modules; it is a coarse orphan check and does not prove the shell is reachable.
 
 | Registry id | State | Where it renders | Reason / Prerequisite |
 |---|---|---|---|
 | `activity` | `planned` | `App.tsx` rail item; off the default rail, shown only when a person turns it on from the rail More menu | Cross-bot activity feed not built |
-| `pull-requests` | `gated` | `App.tsx` Pulls rail item while `host_status.forge` is false or not yet known | Forge is advertised only when the host has a forge service (`serves_forge`); prune once forge is unconditional |
-| `panel-pull-requests` | `gated` | `V1ThreadRightPanel.tsx` pull request tabs while forge is off | Same as `pull-requests` |
 | `files-office` | `planned` | `OfficeFilePreview.tsx` via `AttachmentFilePreview.tsx` | Word / Excel / PowerPoint viewer not yet bundled |
 | `files-archive` | `planned` | `BinaryFilePreview.tsx` via `AttachmentFilePreview.tsx` | `jszip` / `sql.js` viewer not yet bundled |
 
-Retired ids with no registry entry or translation key: `machines`, `routines`, `settings-section`, `thread-details`, `panel-files`, `panel-diff`, `settings-accounts`, `runtime-picker-other`, `terminal-lens`, `thread-filters`, and (2026-12-09) `machines-run-agents`, `machines-connect`, `machines-phone-notifications`, `machines-pairing`, `machines-add`. Settings › Machines now draws only what the host serves: the "Connections on this network" switch (`host_status.lanConnections`), Devices (`host_status.phones`; System › Devices says when it is unavailable) and Add a machine (`host_status.sshConnect`).
+Retired ids with no registry entry or translation key: `machines`, `routines`, `settings-section`, `thread-details`, `panel-files`, `panel-diff`, `settings-accounts`, `runtime-picker-other`, `terminal-lens`, `thread-filters`, and (2026-12-09) `machines-run-agents`, `machines-connect`, `machines-phone-notifications`, `machines-pairing`, `machines-add`, `pull-requests`, `panel-pull-requests`. Settings › Machines now draws only what the host serves: the "Connections on this network" switch (`host_status.lanConnections`), Devices (`host_status.phones`; System › Devices says when it is unavailable) and Add a machine (`host_status.sshConnect`).
 
 ## Phase 2 Deferral
 

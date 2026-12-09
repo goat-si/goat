@@ -35,8 +35,13 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 	spawnDaemon := fs.Bool("spawn-daemon", false, "internal: start the daemon detached, print its pid and exit")
 	supervise := fs.Bool("supervise", false, "internal: the Windows logon task's action; runs the daemon and restarts it after a crash")
 	zeroRelayAnon := fs.Bool("zero-relay-anonymous", true, "open zero relay uplinks while anonymous (until signed in)")
+	defaultRelays := fs.Bool("default-relays", false, "when config.json has no relay and none was removed on purpose (goat2-pen relay rm), use this build's relays (also GOAT2_PEN_DEFAULT_RELAYS=1)")
 	if _, err := parse(fs, args); err != nil {
 		return 2
+	}
+	if !flagPassed(fs, "default-relays") {
+		// GOAT's host sets the variable: a goat2-pen from before it ignores a variable but refuses an unknown flag.
+		*defaultRelays = envBool(false, state.Env("DEFAULT_RELAYS"))
 	}
 	ownerSet := flagPassed(fs, "owner")
 	if ownerSet && !mesh.ValidOwnerName(*owner) {
@@ -105,7 +110,7 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	cfg, err := startConfig(st, relayURLs, *name)
+	cfg, err := startConfig(st, relayURLs, *name, *defaultRelays)
 	if err != nil {
 		return fail(stderr, err)
 	}

@@ -431,7 +431,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     expect(actions[0]?.filePaths).toEqual(["apps/web/src/App.tsx"]);
   });
 
-  it("switches V1ThreadRightPanel Pull Requests tab dynamically from Planned shell to live surface on forge capability", async () => {
+  it("switches V1ThreadRightPanel Pull Requests tab from the host's honest forge-unavailable reason to the live surface on forge capability", async () => {
     const threadId = "t-panel-gate";
     openThreadPullRequestsList(threadId);
 
@@ -444,14 +444,15 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
       );
     });
     await flush();
-    expect(container.querySelector('[data-planned-surface="pull-requests"]')).not.toBeNull();
+    expect(container.querySelector("[data-planned-surface], [data-planned-tag]")).toBeNull();
+    expect(container.querySelector('[data-unavailable-surface="pull-requests"]')?.textContent).toBe("Forge integration is not enabled on this host.");
     expect(container.querySelector('[data-right-panel="pull-requests"]')).toBeNull();
 
     await act(async () => {
       installForgePort(createTestForgePort({ enabled: true }));
     });
     await flush();
-    expect(container.querySelector('[data-planned-surface="pull-requests"]')).toBeNull();
+    expect(container.querySelector('[data-unavailable-surface="pull-requests"]')).toBeNull();
     expect(container.querySelector('[data-right-panel="pull-requests"]')).not.toBeNull();
     expect(container.textContent).toContain("#7712");
   });
