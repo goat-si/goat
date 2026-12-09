@@ -342,7 +342,24 @@ impl HostOptions {
     ) -> Self {
         let rollout =
             std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING").is_some_and(|v| v == "1");
-        Self::new_with_pressure_rollout(data_dir, host_generation, ui_token, default_cwd, rollout)
+        let mut opts = Self::new_with_pressure_rollout(
+            data_dir,
+            host_generation,
+            ui_token,
+            default_cwd,
+            rollout,
+        );
+        // SB-04: a machine's own reclaim times (goat2_host_kit::idle_reclaim::idle_ttl_override).
+        let env = |key: &str| std::env::var(key).ok();
+        opts.idle_stop = goat2_host_kit::idle_reclaim::idle_ttl_override(
+            env("GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS").as_deref(),
+            opts.idle_stop,
+        );
+        opts.idle_stop_unfocused = goat2_host_kit::idle_reclaim::idle_ttl_override(
+            env("GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS").as_deref(),
+            opts.idle_stop_unfocused,
+        );
+        opts
     }
 
     pub(super) fn new_with_pressure_rollout(

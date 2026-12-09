@@ -113,6 +113,9 @@ pub struct CodexEngineOptions {
     /// Takes Codex's scrubbed stderr on an unexpected exit or a failed start. Without it the
     /// stderr is dropped (it never goes into a reason).
     pub diagnostics: Option<DiagnosticsSink>,
+    /// SB-04: how often a running Codex background terminal is asked about again; the process
+    /// counts as busy meanwhile.
+    pub terminal_recheck: Duration,
 }
 
 impl Default for CodexEngineOptions {
@@ -134,6 +137,7 @@ impl Default for CodexEngineOptions {
             attachment_resolver: None,
             auth_timeout: Duration::from_secs(300),
             diagnostics: None,
+            terminal_recheck: terminal_watch::RECHECK,
         }
     }
 }
@@ -1056,6 +1060,7 @@ async fn start_launched(
     subagents.set_default_model(&spec.engine.model_selection.model);
     // Part 4 P4-D: the driver's own busy state ([Actor::is_quiet]), read by the host's idle reclaim.
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let terminal_recheck = options.terminal_recheck;
     let actor = Actor {
         busy: busy.clone(),
         rejected,
@@ -1117,6 +1122,7 @@ async fn start_launched(
         late_stops: HashMap::new(),
         late_deferred: HashSet::new(),
         idle_deadline: None,
+        terminals: terminal_watch::TerminalWatch::new(terminal_recheck, true),
         native_code_mode_reported: native_code_mode,
         start_hold: None,
         exited: false,
@@ -2006,6 +2012,11 @@ async fn read_goal(
 }
 
 enum Internal {
+    /// SB-04: the background terminal lists of one [terminal_watch::TerminalWatch::due] round.
+    TerminalsListed {
+        generation: u64,
+        answers: Vec<(String, terminal_watch::Terminals)>,
+    },
     GoalRead {
         revision: u64,
         result: Result<Value, CallError>,
@@ -2321,6 +2332,8 @@ struct Actor {
     idle_deadline: Option<Instant>,
     /// Part 4 P4-D: shared with [CodexSession::has_pending_background_work].
     busy: Arc<std::sync::atomic::AtomicBool>,
+    /// SB-04: Codex background terminals of this process keep it busy ([terminal_watch]).
+    terminals: terminal_watch::TerminalWatch,
     /// Last native Code Mode flag emitted via [EngineEvent::NativeCodeModeDetected] for this
     /// session, so repeated `config/read` calls do not spam duplicate capability events.
     native_code_mode_reported: Option<bool>,
@@ -2340,6 +2353,7 @@ mod actor_loop;
 mod actor_notifications;
 mod actor_timers;
 mod actor_turns;
+mod terminal_watch;
 
 /// The Codex thread a notification names when it carries turns or items of one.
 fn notification_thread(notification: &Notification) -> Option<&str> {

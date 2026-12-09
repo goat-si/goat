@@ -8,6 +8,38 @@ export const DEFAULT_BROWSER_WARM_SOFT_CAP = 3;
 export const DEFAULT_BROWSER_IDLE_TTL_MS = 90_000;
 export const BROWSER_REQUEST_GRACE_MS = 60_000;
 
+/** How hard this machine's memory is pressed, from its host status (hostLoad.ts reads the same reasons for the fleet). */
+export type BrowserMemoryTone = "elevated" | "critical" | null;
+
+export interface BrowserWarmLimits {
+  readonly softCap: number;
+  readonly idleTtlMs: number;
+}
+
+/**
+ * SB-09: warm idle guests give way first when memory runs short. Elevated keeps the most recent idle tab for half the
+ * time; critical hibernates every idle background tab after 20 s. Protected, agent, unknown and new tabs stay warm at
+ * every level (selectWarmBrowserTabIds keeps them outside the cap).
+ */
+export function browserWarmLimits(memory: BrowserMemoryTone): BrowserWarmLimits {
+  if (memory === "critical") return { softCap: 0, idleTtlMs: 20_000 };
+  if (memory === "elevated") return { softCap: 1, idleTtlMs: 45_000 };
+  return { softCap: DEFAULT_BROWSER_WARM_SOFT_CAP, idleTtlMs: DEFAULT_BROWSER_IDLE_TTL_MS };
+}
+
+/** The worst memory level among the host status pressure reasons; "warning" is the disk feed's name for elevated. */
+export function localMemoryTone(
+  status: { readonly pressure?: { readonly reasons?: ReadonlyArray<{ readonly signal: string; readonly level: string }> } | null } | null,
+): BrowserMemoryTone {
+  let tone: BrowserMemoryTone = null;
+  for (const reason of status?.pressure?.reasons ?? []) {
+    if (reason.signal !== "memory") continue;
+    if (reason.level === "critical") return "critical";
+    if (reason.level === "elevated" || reason.level === "warning") tone = "elevated";
+  }
+  return tone;
+}
+
 export interface BrowserWarmCandidate {
   readonly runtimeTabId: string;
   readonly requestVersion: number;

@@ -2193,6 +2193,74 @@ async fn idle_process_stops() {
 
 // ---- review round 1 regressions ----
 
+/// SB-04: a terminals list the transcript expects for this thread, answered by `answer`.
+fn terminals_list(rpc: u64, thread: &str, data: Value) -> [Entry; 2] {
+    [
+        expect(
+            json!({"id": rpc, "method": "thread/backgroundTerminals/list", "params": {"threadId": thread}}),
+        ),
+        emit(json!({"id": rpc, "result": {"data": data, "nextCursor": null}})),
+    ]
+}
+
+#[tokio::test]
+async fn a_background_terminal_keeps_the_process_until_codex_lists_none() {
+    // SB-04 (v1 codexThreadStatuses.ts terminalsRunning): a dev server the turn left running on a
+    // PTY dies with the app-server, so the driver stays busy (the host's idle reclaim keeps the
+    // engine) and its own idle exit waits until Codex lists no terminal.
+    let mut t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let dev = json!([{"command": "pnpm dev", "cwd": "/w", "itemId": "exec-1", "processId": "p-1"}]);
+    t.entries.extend(terminals_list(90, &thread, dev));
+    t.entries.extend(terminals_list(91, &thread, json!([])));
+    let scratch = GateScratch::new("terminals");
+    let stdin_log = scratch.path("stdin.jsonl");
+    let recheck = Duration::from_millis(600);
+    let idle = Duration::from_millis(300);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        o.idle_timeout = Some(idle);
+        o.terminal_recheck = recheck;
+        log_child_stdin(o, &stdin_log);
+    })
+    .await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    until(&mut h, is_finished).await;
+    let finished = std::time::Instant::now();
+    // Busy from the quiet edge on: the list is out, then a terminal runs.
+    let busy_until = finished + Duration::from_millis(400);
+    while std::time::Instant::now() < busy_until {
+        assert!(
+            h.session.has_pending_background_work(),
+            "busy while a terminal may run"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    match tokio::time::timeout(Duration::from_secs(10), h.events.recv()).await {
+        Ok(Some(EngineEvent::Exited { reason })) => assert_eq!(reason, "idle"),
+        other => panic!("expected an idle exit, got {other:?}"),
+    }
+    assert!(
+        finished.elapsed() >= recheck + idle,
+        "the idle exit waited for the empty list: {:?}",
+        finished.elapsed()
+    );
+    let lists = child_read(&stdin_log)
+        .into_iter()
+        .filter(|(method, _)| method == "thread/backgroundTerminals/list")
+        .count();
+    assert_eq!(
+        lists, 2,
+        "asked once quiet, then once more after the recheck"
+    );
+}
+
 #[tokio::test]
 async fn resume_onto_an_active_thread_lists_turns_and_adopts() {
     // v1 CodexTurnStartGuard.ts:58-73,113-116: a resume that reports the thread busy is checked
