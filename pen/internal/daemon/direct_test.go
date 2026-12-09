@@ -814,6 +814,7 @@ func TestAddrsFollowTheViewWhenTheSavedListIsStale(t *testing.T) {
 	}
 	waitFor("100.64.0.7:" + port)
 	tsAddr.Store(&y)
+	settledNow(a)
 	a.d.checkAddrs(ctx)
 	waitFor("100.64.0.8:" + port)
 	// A restart after the recording of Y failed: the file still says X and nothing is in memory.
@@ -825,6 +826,7 @@ func TestAddrsFollowTheViewWhenTheSavedListIsStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	tsAddr.Store(&x)
+	settledNow(a)
 	a.d.checkAddrs(ctx)
 	waitFor("100.64.0.7:" + port)
 }
@@ -888,6 +890,7 @@ func TestAddrsArePublishedAgainAfterAWithdrawal(t *testing.T) {
 	}
 	first := self().AddrsN
 	up.Store(false)
+	settledNow(a)
 	a.d.checkAddrs(ctx)
 	if m := self(); len(m.Addrs) != 0 || m.AddrsN <= first {
 		t.Fatalf("after the withdrawal the view shows %v (n %d), want an empty record newer than %d", m.Addrs, m.AddrsN, first)
@@ -901,6 +904,7 @@ func TestAddrsArePublishedAgainAfterAWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	up.Store(true)
+	settledNow(a)
 	a.d.checkAddrs(ctx)
 	if m := self(); !slices.Equal(m.Addrs, []string{"100.64.0.7:" + port}) {
 		t.Fatalf("after the address returned the view shows %v, want it published again", m.Addrs)

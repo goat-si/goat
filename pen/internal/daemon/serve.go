@@ -457,6 +457,7 @@ func (d *Daemon) reconcileServedLocked(ctx context.Context, port string) bool {
 	}
 	d.direct.mu.Lock()
 	d.direct.front = want
+	d.direct.tailnet = append([]netip.Addr{}, want...)
 	if len(want) == 0 {
 		d.direct.failLocked(errNoTailnet, DirectErrNoTailnet)
 	} else {
