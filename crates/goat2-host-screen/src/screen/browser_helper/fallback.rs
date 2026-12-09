@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
+pub(crate) fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
     match request {
         ScreenTabRequest::Close { tab_ref }
         | ScreenTabRequest::Navigate { tab_ref, .. }

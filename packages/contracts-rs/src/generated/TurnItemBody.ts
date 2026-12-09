@@ -14,6 +14,7 @@ import type { CompactToolOutput } from "./CompactToolOutput.ts";
 import type { ContextHandoffId } from "./ContextHandoffId.ts";
 import type { CoveredRunOrdinals } from "./CoveredRunOrdinals.ts";
 import type { CreationSource } from "./CreationSource.ts";
+import type { EngineChoice } from "./EngineChoice.ts";
 import type { FileChangeDetail } from "./FileChangeDetail.ts";
 import type { FileSearchResult } from "./FileSearchResult.ts";
 import type { HandoffStatus } from "./HandoffStatus.ts";
@@ -121,7 +122,12 @@ durationMs?: number, prompt: string, progress?: string, result: string | null, }
 /**
  * The cell's outcome. Named apart from the item's own `status`, which shares the object.
  */
-cellStatus: ScreenRunStatus, action: ScreenCellActionKind, engine?: BrowserEngine, durationMs: number, images: Array<ScreenCellImageRef>, } | { "type": "workspace_preparation", error: string,
+cellStatus: ScreenRunStatus, action: ScreenCellActionKind, engine?: BrowserEngine,
+/**
+ * Why `engine` was picked and every engine tried before it (the engine pill's details).
+ * Host-written from a fixed vocabulary: never a URL or page text. Absent on older rows.
+ */
+engineChoice?: EngineChoice, durationMs: number, images: Array<ScreenCellImageRef>, } | { "type": "workspace_preparation", error: string,
 /**
  * False only for invalid input; a retry does not send a new message.
  */
