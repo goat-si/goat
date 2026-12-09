@@ -17,6 +17,9 @@ vi.mock("./components/SettingsScreen", () => ({
 vi.mock("./GoatBotLocalNotificationsSettings", () => ({
   GoatBotLocalNotificationsSettings: () => <section>Bot alerts on this device</section>,
 }));
+vi.mock("./HostNotificationSettingsSection", () => ({
+  HostNotificationSettingsSection: () => <section>Delivery &amp; quiet hours</section>,
+}));
 
 import { SettingsNotificationsRouteScreen } from "./SettingsNotificationsRouteScreen";
 
@@ -29,6 +32,7 @@ it("without GOAT Connect, Notifications holds the bot alert settings and nothing
 
   expect(container.querySelector("h1")?.textContent).toBe("Notifications");
   expect(container.textContent).toContain("Bot alerts on this device");
+  expect(container.textContent).toContain("Delivery & quiet hours");
   expect(container.textContent).not.toMatch(/GOAT Connect|Tailscale|Unavailable/);
   act(() => root.unmount());
 });
