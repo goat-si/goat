@@ -210,7 +210,7 @@ fn fresh_install_settled(lan: Option<&crate::pen_lan::LanParts>, fresh: bool) ->
     match lan {
         Some(lan) if fresh => {
             lan.settle_fresh_install(false);
-            lan.settings.get().lan_connections.is_some()
+            lan.settings.get().direct_mode_setting().is_some()
         }
         _ => true,
     }
@@ -2343,6 +2343,7 @@ mod tests {
             relays: Vec::new(),
             direct: None,
             direct_error: None,
+            direct_mode: None,
             lan_advice: None,
         };
 

@@ -478,6 +478,17 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 lan_connections: Option<bool>,
+                /// Sets [crate::HostSettings::direct_mode] (and `lanConnections` with it: true only for lan). Absent leaves
+                /// it; null is invalid. Wins over `lanConnections` in the same frame. A person's setting: this frame is the
+                /// only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::DirectMode")]
+                direct_mode: Option<crate::DirectMode>,
                 /// Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
                 /// A person's setting: this frame is the only way to change it.
                 #[serde(

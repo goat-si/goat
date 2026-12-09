@@ -1826,6 +1826,7 @@ fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_sec
         "memoryDreamEnabled",
         "memoryDreamRequireL1Approval",
         "memorySemanticEnabled",
+        "directMode",
     ];
 
     for key in person_only_keys {
@@ -1871,8 +1872,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4).
-    assert_eq!(descriptors.len(), 43);
+    // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1).
+    assert_eq!(descriptors.len(), 44);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1896,11 +1897,12 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         );
     }
 
-    // Populate optional fields (worktree_cleanup / cli_proxy_endpoint / lan_connections skip when None) to verify exact 1-to-1 parity.
+    // Populate optional fields (worktree_cleanup / cli_proxy_endpoint / lan_connections / direct_mode skip when None) to verify exact 1-to-1 parity.
     let populated = HostSettings {
         worktree_cleanup: Some(WorktreeCleanup::Off),
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
         lan_connections: Some(false),
+        direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -1941,7 +1943,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["description"], desc.description);
     }
     assert_eq!(agent_count, 19);
-    assert_eq!(person_count, 24);
+    assert_eq!(person_count, 25);
 }
 
 #[test]
@@ -2018,6 +2020,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("memorySemanticEnabled".to_owned(), json!(false));
     patch.insert("automaticGitFetchInterval".to_owned(), json!(60_000));
     patch.insert("lanConnections".to_owned(), json!(true));
+    patch.insert("directMode".to_owned(), json!("tailnet"));
     patch.insert("providerOrder".to_owned(), json!(["omo", "pi", "codex"]));
 
     settings::validate_human_patch(&patch).unwrap();
@@ -2042,6 +2045,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             lan_connections,
+            direct_mode,
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
@@ -2097,6 +2101,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(sidebar_auto_settle_keep_pull_requests, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
             assert_eq!(lan_connections, Some(true));
+            assert_eq!(direct_mode, Some(goat2_contracts::DirectMode::Tailnet));
             assert_eq!(automatic_runtime_updates, None);
             assert_eq!(automatic_server_updates, None);
             assert_eq!(computer_use_enabled, Some(false));

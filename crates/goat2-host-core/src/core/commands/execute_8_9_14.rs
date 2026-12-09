@@ -193,6 +193,7 @@ pub(super) async fn execute_9(
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             lan_connections,
+            direct_mode,
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
@@ -385,9 +386,15 @@ pub(super) async fn execute_9(
                     if let Some(on) = keep_awake_while_agents_work {
                         s.keep_awake_while_agents_work = on;
                     }
-                    // docs/design/pen-lan-off.md: a person's setting; the Pen service applies it with direct.set.
+                    // docs/design/pen-lan-off.md: a person's setting; the Pen service applies it with direct.set. The
+                    // v1.12 switch from an older UI clears the mode, so the two never disagree; a mode in the same
+                    // frame wins and sets the switch with it (true only for lan).
                     if let Some(on) = lan_connections {
                         s.lan_connections = Some(on);
+                        s.direct_mode = None;
+                    }
+                    if let Some(mode) = direct_mode {
+                        s.set_direct_mode(mode);
                     }
                     // S2/S3: person's settings; this UI-socket frame (and `goat2 settings`) set them.
                     if let Some(on) = automatic_runtime_updates {

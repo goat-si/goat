@@ -24,6 +24,7 @@ import type { CursorNameLabel } from "./CursorNameLabel.ts";
 import type { DeviceSettingsRequest } from "./DeviceSettingsRequest.ts";
 import type { DiffFileChangeType } from "./DiffFileChangeType.ts";
 import type { DiffScope } from "./DiffScope.ts";
+import type { DirectMode } from "./DirectMode.ts";
 import type { EnvironmentThemeRecord } from "./EnvironmentThemeRecord.ts";
 import type { FleetRoutingRequest } from "./FleetRoutingRequest.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
@@ -275,6 +276,12 @@ keepAwakeWhileAgentsWork?: boolean,
  * invalid. A person's setting: this frame is the only way to change it.
  */
 lanConnections?: boolean,
+/**
+ * Sets [crate::HostSettings::direct_mode] (and `lanConnections` with it: true only for lan). Absent leaves
+ * it; null is invalid. Wins over `lanConnections` in the same frame. A person's setting: this frame is the
+ * only way to change it.
+ */
+directMode?: DirectMode,
 /**
  * Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.

@@ -5135,6 +5135,15 @@
         }
       ]
     },
+    "DirectMode": {
+      "description": "How other machines and phones may reach this one directly (Pen's op direct.set mode, contract \"Direct listener\"\nv1.16): `off` is relay only; `tailnet` listens on this machine's Tailscale addresses only (no wildcard listener, no\nLAN discovery, so no Local Network prompt); `lan` listens on every interface with LAN discovery, Tailscale included.",
+      "enum": [
+        "off",
+        "tailnet",
+        "lan"
+      ],
+      "type": "string"
+    },
     "DirectRoute": {
       "anyOf": [
         {
@@ -8418,6 +8427,10 @@
           "description": "Whether the native window border highlight is shown around controlled windows (default true).",
           "type": "boolean"
         },
+        "directMode": {
+          "$ref": "#/$defs/DirectMode",
+          "description": "Direct connections mode (off, tailnet or lan; Pen's op direct.set mode). Absent on settings written before it\nexisted: [Self::lan_connections] then decides (on is lan, off is off). Set together with\n`lan_connections` ([Self::set_direct_mode]); a later `lan_connections` change from an older UI clears it, so the two\nnever disagree. Never anything but off on Windows."
+        },
         "disabledBuiltInSkills": {
           "default": [],
           "description": "Built-in skills switched off on this host (v1 `disabledBuiltInSkills`,\n`packages/contracts/src/computerUseSettings.ts:13-19` @916b5ccc1b2). Stored as open strings\nso a future built-in skill written by a newer build decodes cleanly without freezing settings.",
@@ -9792,6 +9805,17 @@
         "leased": {
           "description": "True while an Add a machine dialog holds connections open (rule 4 B), whatever the setting says.",
           "type": "boolean"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person's direct connections mode ([HostSettings::direct_mode_setting]): off, tailnet or lan; absent while\nundecided, off on Windows. `setting` is true exactly when this is lan."
         },
         "reason": {
           "description": "Why it matters that the setting is on: `relayless` while this machine has no usable relay and other machines\nor phones reach it directly, so turning it off would disconnect them. Absent otherwise.",

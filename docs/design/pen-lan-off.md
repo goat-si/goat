@@ -173,6 +173,36 @@ off), so a Pen started outside the host never changes before the person can turn
   devices never bring it up. Copy in all nine locales.
 
 
+## Tailscale and Pen 2 coexistence, stage TS-1: three direct modes
+
+The v1.12 switch tied two different things to one boolean: the LAN listener on the wildcard address with mDNS, and
+direct connections over the tailnet. With connections on this network off, Pen ran no listener at all, so it also
+stopped listening on and publishing its Tailscale addresses: a phone's direct candidates were empty and every peer on
+the same tailnet went through a relay. TS-1 splits the switch into three modes (Pen contract v1.16, feature
+`direct.mode/1`):
+
+| Mode | Listeners | LAN discovery | Published addresses |
+|---|---|---|---|
+| `off` | none (relay only) | none | none |
+| `tailnet` | one per Tailscale address (`100.64.0.0/10` on a Tailscale interface, `fd7a:115c:a1e0::/48`), never the wildcard | none | those addresses |
+| `lan` | the wildcard listener, private peers only (as before) | mDNS | Tailscale and configured addresses |
+
+- Pen: `direct.set` takes `mode`; without it the v1.12 `lan` decides, and a request with neither means off. Tailnet mode
+  never binds a container or VM bridge, a veth pair or another VPN's macOS `utun` whatever address it holds, and runs no
+  mDNS, so neither `off` nor `tailnet` opens a wildcard socket or UDP 5353. Backend listeners (what the node accepts on)
+  and advertised endpoints (what it signs and tells phones) are separate lists: only an address a listener serves is
+  advertised. Tailnet mode follows a changed set of Tailscale addresses only after it has stayed unchanged for 15 s, so
+  an interface flap never re-signs the `addrs` record. When the listeners come on from none, the node forgets which members
+  a relay won its last race to (`pathrace.ForgetNodeRelayWinner`), so its next dials race direct first.
+  `GOAT2_PEN_DIRECT=tailnet` starts in tailnet mode. Windows stays relay only (rule 3): tailnet answers `failed` there.
+- Host and contracts: `HostSettings.directMode` (`off | tailnet | lan`, absent on older settings) beside `lanConnections`. The
+  person's mode is `directMode`, else `lanConnections` (true is lan, false is off); both absent is still "migration not
+  decided" (rule 5 unchanged). Setting a mode also sets `lanConnections` (true only for lan); an older UI's `lanConnections`
+  write clears `directMode`. `update_settings` takes `directMode`; `host_status.lanConnections.mode` shows it. The host sends
+  `{"op":"direct.set","mode":m,"lan":m==lan}`, so a Pen older than 1.16 goes relay only for tailnet, and compares
+  Pen's reported `directMode` (when present) to decide whether to send again. An Add a machine lease still opens lan.
+- Out of TS-1: the Settings UI for the three modes (TS-2), Windows `tailscale serve` (TS-3), mobile (TS-4).
+
 ## Verification
 
 - Slice 1: `go test ./pen/...` for the touched packages (no Windows behavior change to check).

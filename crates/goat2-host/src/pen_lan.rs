@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use goat2_contracts::DirectMode;
 use goat2_host_kit::lan_switch::LanSwitch;
 use goat2_host_kit::settings::SettingsStore;
 use goat2_mesh::pen::{PenChannel, PenNode, Snapshot, set_direct};
@@ -34,7 +35,7 @@ impl LanParts {
         let key = channel.direct_env();
         let inherited = std::env::var(key).ok();
         let value = self.switch.spawn_value(
-            self.settings.get().lan_connections,
+            self.settings.get().direct_mode_setting(),
             Instant::now(),
             inherited.as_deref(),
         );
@@ -48,11 +49,11 @@ impl LanParts {
     /// directly keeps working through the migration (slice 2b review r2). Stored, so a later restart of a fresh install
     /// never looks like a migration. True when it stored off.
     pub fn settle_fresh_install(&self, pen_initialized: bool) -> bool {
-        if pen_initialized || self.settings.get().lan_connections.is_some() {
+        if pen_initialized || self.settings.get().direct_mode_setting().is_some() {
             return false;
         }
         let stored = self.settings.update(|s| {
-            if s.lan_connections.is_none() {
+            if s.direct_mode_setting().is_none() {
                 s.lan_connections = Some(false);
             }
         });
@@ -69,11 +70,14 @@ impl LanParts {
     /// without the fields (older than v1.12) changes nothing.
     pub fn observe(&self, snapshot: &Snapshot) {
         if snapshot.direct.is_some() {
-            self.switch
-                .report(snapshot.direct.clone(), snapshot.direct_error.clone());
+            self.switch.report(
+                snapshot.direct.clone(),
+                snapshot.direct_error.clone(),
+                snapshot.direct_mode,
+            );
         }
         self.switch.advise(snapshot.lan_advice.clone());
-        if self.settings.get().lan_connections.is_some() {
+        if self.settings.get().direct_mode_setting().is_some() {
             return;
         }
         let decided = if self.switch.is_relay_only() {
@@ -86,7 +90,7 @@ impl LanParts {
         };
         if let Some(on) = decided {
             let stored = self.settings.update(|s| {
-                if s.lan_connections.is_none() {
+                if s.direct_mode_setting().is_none() {
                     s.lan_connections = Some(on);
                 }
             });
@@ -97,9 +101,15 @@ impl LanParts {
     }
 }
 
-/// Whether Pen's listener (have: "off", "failed" or its address) differs from want. A failed open is not retried until
-/// something changes, so a taken port does not spin.
-fn needs_set(want: bool, have: &str) -> bool {
+/// Whether Pen's listeners differ from want. A Pen v1.16 reports its mode (have_mode), and only a different mode is
+/// sent again: a tailnet mode with no Tailscale address yet, or a failed open, is Pen's to retry (its tailnet watcher)
+/// or waits for a change, so a taken port does not spin. An older Pen reports its listener only (have: "off",
+/// "failed" or its address): it knows lan and off, and tailnet is off for it.
+fn needs_set(want: DirectMode, have: &str, have_mode: Option<DirectMode>) -> bool {
+    if let Some(mode) = have_mode {
+        return mode != want;
+    }
+    let want = want == DirectMode::Lan;
     let open = have != "off" && have != "failed";
     want != open && !(want && have == "failed")
 }
@@ -109,17 +119,17 @@ pub async fn reconcile(node: PenNode, lan: LanParts) {
     let mut settings = lan.settings.watch();
     let mut changes = lan.switch.subscribe();
     loop {
-        let setting = settings.borrow_and_update().lan_connections;
+        let setting = settings.borrow_and_update().direct_mode_setting();
         changes.borrow_and_update();
         let want = lan.switch.desired(setting, Instant::now());
         let mut wait = IDLE_WAKE;
         if let (Some(want), Some(have)) = (want, lan.switch.direct())
-            && needs_set(want, &have)
+            && needs_set(want, &have, lan.switch.direct_mode())
         {
             match set_direct(&node, want).await {
-                Ok(state) => lan.switch.report(Some(state), None),
+                Ok(answer) => lan.switch.report(Some(answer.direct), None, answer.mode),
                 Err(err) => {
-                    tracing::debug!(%err, want, "direct.set failed; retrying later");
+                    tracing::debug!(%err, want = want.as_str(), "direct.set failed; retrying later");
                     wait = RETRY_AFTER_ERROR;
                 }
             }
@@ -162,6 +172,7 @@ mod tests {
             relays: Vec::new(),
             direct: direct.map(str::to_owned),
             direct_error: None,
+            direct_mode: None,
             lan_advice: advice.map(str::to_owned),
         }
     }
@@ -224,7 +235,7 @@ mod tests {
         assert_eq!(lan.settings.get().lan_connections, Some(true));
         assert_eq!(
             lan.switch
-                .status(Some(true), Instant::now())
+                .status(Some(DirectMode::Lan), Instant::now())
                 .reason
                 .as_deref(),
             Some("relayless")
@@ -257,14 +268,50 @@ mod tests {
 
     #[test]
     fn only_a_real_difference_asks_pen_to_change() {
-        assert!(needs_set(true, "off"));
-        assert!(!needs_set(true, "[::]:47021"));
+        use DirectMode::{Lan, Off, Tailnet};
+        // A Pen older than v1.16: lan and off only, tailnet is off for it.
+        assert!(needs_set(Lan, "off", None));
+        assert!(!needs_set(Lan, "[::]:47021", None));
         assert!(
-            !needs_set(true, "failed"),
+            !needs_set(Lan, "failed", None),
             "a failed open waits for the next change"
         );
-        assert!(needs_set(false, "[::]:47021"));
-        assert!(!needs_set(false, "off"));
-        assert!(!needs_set(false, "failed"));
+        assert!(needs_set(Off, "[::]:47021", None));
+        assert!(!needs_set(Off, "off", None));
+        assert!(!needs_set(Off, "failed", None));
+        assert!(needs_set(Tailnet, "[::]:47021", None));
+        assert!(
+            !needs_set(Tailnet, "off", None),
+            "an older Pen cannot do tailnet and stays off"
+        );
+        // A Pen v1.16 reports its mode: only a different mode is sent.
+        assert!(needs_set(Tailnet, "off", Some(Off)));
+        assert!(needs_set(Lan, "100.101.1.2:47021", Some(Tailnet)));
+        assert!(needs_set(Tailnet, "[::]:47021", Some(Lan)));
+        assert!(
+            !needs_set(Tailnet, "failed", Some(Tailnet)),
+            "tailnet without a Tailscale address is Pen's watcher's to retry"
+        );
+        assert!(!needs_set(Lan, "[::]:47021", Some(Lan)));
+        assert!(!needs_set(Off, "off", Some(Off)));
+    }
+
+    // A person's tailnet mode starts Pen with GOAT2_PEN_DIRECT=tailnet and counts as decided: Pen's advice never
+    // replaces it.
+    #[test]
+    fn a_tailnet_setting_starts_pen_in_tailnet_mode() {
+        let (_dir, lan) = parts(false);
+        lan.settings
+            .update(|s| s.set_direct_mode(DirectMode::Tailnet))
+            .unwrap();
+        assert_eq!(
+            lan.spawn_env(PenChannel::Release),
+            ("GOAT2_PEN_DIRECT".into(), "tailnet".into())
+        );
+        lan.observe(&snapshot(Some("100.101.1.2:47021"), Some("lan")));
+        let s = lan.settings.get();
+        assert_eq!(s.direct_mode_setting(), Some(DirectMode::Tailnet));
+        assert_eq!(s.lan_connections, Some(false));
+        assert!(!lan.settle_fresh_install(false));
     }
 }

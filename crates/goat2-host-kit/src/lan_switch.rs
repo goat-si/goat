@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::LanConnectionsStatus;
+use goat2_contracts::{DirectMode, LanConnectionsStatus};
 use tokio::sync::watch;
 
 /// Whether the host drives Pen's switch yet: the split-feature switch (docs/lanes/PART1.md), on with the web half
@@ -30,6 +30,7 @@ struct Inner {
     leases: HashMap<String, Instant>,
     direct: Option<String>,
     direct_error: Option<String>,
+    direct_mode: Option<DirectMode>,
     advice: Option<String>,
 }
 
@@ -107,12 +108,21 @@ impl LanSwitch {
         self.inner.lock().unwrap().leases.values().min().copied()
     }
 
-    /// Pen's last answer about its listener.
-    pub fn report(&self, direct: Option<String>, direct_error: Option<String>) {
+    /// Pen's last answer about its listener: its state, why it failed, and (Pen v1.16) the mode in force.
+    pub fn report(
+        &self,
+        direct: Option<String>,
+        direct_error: Option<String>,
+        direct_mode: Option<DirectMode>,
+    ) {
         let mut inner = self.inner.lock().unwrap();
-        if inner.direct != direct || inner.direct_error != direct_error {
+        if inner.direct != direct
+            || inner.direct_error != direct_error
+            || inner.direct_mode != direct_mode
+        {
             inner.direct = direct;
             inner.direct_error = direct_error;
+            inner.direct_mode = direct_mode;
             drop(inner);
             self.bump();
         }
@@ -121,6 +131,11 @@ impl LanSwitch {
     /// Pen's last reported listener state ("off", "failed" or its address), None before a v1.12 Pen reports.
     pub fn direct(&self) -> Option<String> {
         self.inner.lock().unwrap().direct.clone()
+    }
+
+    /// The mode Pen last reported in force, None before a v1.16 Pen reports one.
+    pub fn direct_mode(&self) -> Option<DirectMode> {
+        self.inner.lock().unwrap().direct_mode
     }
 
     /// Pen's advice for this run ("off" or "lan"), None while undecided or from a Pen older than v1.12. The status
@@ -135,35 +150,38 @@ impl LanSwitch {
         }
     }
 
-    /// What Pen's listener should be: None while the setting is undecided and no lease asks (Pen keeps what it started
-    /// with until its advice decides, rule 5); off on a relay-only host; on while a lease is live; else the setting.
-    pub fn desired(&self, setting: Option<bool>, now: Instant) -> Option<bool> {
+    /// What Pen's listener mode should be: None while the setting is undecided and no lease asks (Pen keeps what it
+    /// started with until its advice decides, rule 5); off on a relay-only host; lan while a lease is live (code join
+    /// may come over the LAN); else the person's mode (HostSettings::direct_mode_setting).
+    pub fn desired(&self, setting: Option<DirectMode>, now: Instant) -> Option<DirectMode> {
         if self.relay_only {
-            return Some(false);
+            return Some(DirectMode::Off);
         }
         if self.lease_active(now) {
-            return Some(true);
+            return Some(DirectMode::Lan);
         }
         setting
     }
 
     /// The value the host passes in GOAT2_PEN_DIRECT when it starts Pen, given the value the host itself inherited
-    /// (inherited): "off" when the switch wants it off; while undecided, which only an existing node migrating on its
+    /// (inherited): "off" when the switch wants it off; "tailnet" for tailnet (Pen binds its Tailscale addresses at
+    /// the channel's port, never an inherited address); while undecided, which only an existing node migrating on its
     /// first start after the update is (a fresh install is settled off before its first Pen starts, goat2-host
     /// pen_lan::LanParts::settle_fresh_install), the inherited value when one is set and "lan" otherwise, so a relayless
     /// fleet or a phone paired directly keeps working until Pen's advice decides (rule 5; slice 2b review r2); when on,
     /// an inherited custom address (an operator's choice) and "lan" otherwise.
     pub fn spawn_value(
         &self,
-        setting: Option<bool>,
+        setting: Option<DirectMode>,
         now: Instant,
         inherited: Option<&str>,
     ) -> String {
         let inherited = inherited.map(str::trim).filter(|v| !v.is_empty());
         match self.desired(setting, now) {
-            Some(false) => "off".to_owned(),
+            Some(DirectMode::Off) => "off".to_owned(),
+            Some(DirectMode::Tailnet) => "tailnet".to_owned(),
             None => inherited.unwrap_or("lan").to_owned(),
-            Some(true) => match inherited {
+            Some(DirectMode::Lan) => match inherited {
                 Some(v) if !is_direct_keyword(v) => v.to_owned(),
                 _ => "lan".to_owned(),
             },
@@ -184,26 +202,33 @@ impl LanSwitch {
     }
 
     /// host_status.lanConnections.
-    pub fn status(&self, setting: Option<bool>, now: Instant) -> LanConnectionsStatus {
+    pub fn status(&self, setting: Option<DirectMode>, now: Instant) -> LanConnectionsStatus {
         let leased = !self.relay_only && self.lease_active(now);
         let desired = self.desired(setting, now);
         let inner = self.inner.lock().unwrap();
         // Undecided: what Pen reports (an operator's inherited value may have it listening).
-        let enabled = desired.unwrap_or_else(|| {
-            inner
-                .direct
-                .as_deref()
-                .is_some_and(|d| d != "off" && d != "failed")
-        });
+        let enabled = desired.map_or_else(
+            || {
+                inner
+                    .direct
+                    .as_deref()
+                    .is_some_and(|d| d != "off" && d != "failed")
+            },
+            |m| m != DirectMode::Off,
+        );
+        let mode = if self.relay_only {
+            Some(DirectMode::Off)
+        } else {
+            setting
+        };
         LanConnectionsStatus {
             enabled,
-            setting: if self.relay_only {
-                Some(false)
-            } else {
-                setting
-            },
+            setting: mode.map(|m| m == DirectMode::Lan),
+            mode,
             leased,
-            reason: (setting == Some(true)
+            // Something reaches this machine directly and no relay is usable: turning direct connections off (from
+            // lan or tailnet) would disconnect it.
+            reason: (matches!(setting, Some(DirectMode::Lan | DirectMode::Tailnet))
                 && !self.relay_only
                 && inner.advice.as_deref() == Some("lan"))
             .then(|| REASON_RELAYLESS.to_owned()),
@@ -218,7 +243,7 @@ impl LanSwitch {
 fn is_direct_keyword(v: &str) -> bool {
     matches!(
         v.to_ascii_lowercase().as_str(),
-        "lan" | "on" | "off" | "none" | "false" | "0"
+        "lan" | "on" | "tailnet" | "off" | "none" | "false" | "0"
     )
 }
 
@@ -246,33 +271,36 @@ mod tests {
             "undecided keeps an inherited off"
         );
         assert_eq!(s.spawn_value(None, now, Some("127.0.0.1:9")), "127.0.0.1:9");
-        assert_eq!(s.desired(Some(false), now), Some(false));
-        assert_eq!(s.spawn_value(Some(false), now, None), "off");
+        assert_eq!(s.desired(Some(DirectMode::Off), now), Some(DirectMode::Off));
+        assert_eq!(s.spawn_value(Some(DirectMode::Off), now, None), "off");
         assert_eq!(
-            s.spawn_value(Some(false), now, Some("0.0.0.0:9")),
+            s.spawn_value(Some(DirectMode::Off), now, Some("0.0.0.0:9")),
             "off",
             "off wins over an inherited address"
         );
-        assert_eq!(s.spawn_value(Some(true), now, Some("off")), "lan");
         assert_eq!(
-            s.spawn_value(Some(true), now, Some(" 127.0.0.1:9 ")),
+            s.spawn_value(Some(DirectMode::Lan), now, Some("off")),
+            "lan"
+        );
+        assert_eq!(
+            s.spawn_value(Some(DirectMode::Lan), now, Some(" 127.0.0.1:9 ")),
             "127.0.0.1:9",
             "on keeps an operator's address"
         );
         assert!(s.lease("dialog-1", now));
         assert_eq!(
-            s.desired(Some(false), now),
-            Some(true),
+            s.desired(Some(DirectMode::Off), now),
+            Some(DirectMode::Lan),
             "an open Add a machine dialog opens it"
         );
         assert_eq!(
-            s.desired(Some(false), now + LEASE_TTL),
-            Some(false),
+            s.desired(Some(DirectMode::Off), now + LEASE_TTL),
+            Some(DirectMode::Off),
             "an unrenewed lease ends"
         );
         assert!(s.lease("dialog-1", now));
         s.release("dialog-1");
-        assert_eq!(s.desired(Some(false), now), Some(false));
+        assert_eq!(s.desired(Some(DirectMode::Off), now), Some(DirectMode::Off));
     }
 
     #[test]
@@ -280,12 +308,63 @@ mod tests {
         let now = Instant::now();
         let s = LanSwitch::new(true);
         assert!(!s.lease("dialog", now));
-        assert_eq!(s.desired(Some(true), now), Some(false));
+        assert_eq!(s.desired(Some(DirectMode::Lan), now), Some(DirectMode::Off));
         assert_eq!(s.spawn_value(None, now, Some("lan")), "off");
         assert_eq!(s.adopt_advice("lan"), Some(false));
         s.advise(Some("lan".into()));
-        assert_eq!(s.status(Some(true), now).reason, None);
-        assert!(s.status(Some(true), now).relay_only);
+        assert_eq!(s.status(Some(DirectMode::Lan), now).reason, None);
+        assert!(s.status(Some(DirectMode::Lan), now).relay_only);
+    }
+
+    #[test]
+    fn tailnet_mode_starts_and_shows_tailnet() {
+        let now = Instant::now();
+        let s = LanSwitch::new(false);
+        assert_eq!(
+            s.desired(Some(DirectMode::Tailnet), now),
+            Some(DirectMode::Tailnet)
+        );
+        assert_eq!(
+            s.spawn_value(Some(DirectMode::Tailnet), now, Some("0.0.0.0:9")),
+            "tailnet",
+            "tailnet never takes an inherited wildcard address"
+        );
+        assert_eq!(
+            s.spawn_value(Some(DirectMode::Lan), now, Some("tailnet")),
+            "lan",
+            "an inherited tailnet keyword is no custom address"
+        );
+        let st = s.status(Some(DirectMode::Tailnet), now);
+        assert!(st.enabled);
+        assert_eq!(st.mode, Some(DirectMode::Tailnet));
+        assert_eq!(
+            st.setting,
+            Some(false),
+            "the v1.12 switch reads off for tailnet"
+        );
+        s.advise(Some("lan".into()));
+        assert_eq!(
+            s.status(Some(DirectMode::Tailnet), now).reason.as_deref(),
+            Some(REASON_RELAYLESS),
+            "turning tailnet off would disconnect a relayless fleet too"
+        );
+        assert!(s.lease("dialog", now));
+        assert_eq!(
+            s.desired(Some(DirectMode::Tailnet), now),
+            Some(DirectMode::Lan),
+            "an Add a machine lease opens lan for code join"
+        );
+        s.report(Some("off".into()), None, Some(DirectMode::Off));
+        assert_eq!(s.direct_mode(), Some(DirectMode::Off));
+        let win = LanSwitch::new(true);
+        assert_eq!(
+            win.desired(Some(DirectMode::Tailnet), now),
+            Some(DirectMode::Off)
+        );
+        assert_eq!(
+            win.status(Some(DirectMode::Tailnet), now).mode,
+            Some(DirectMode::Off)
+        );
     }
 
     #[test]
@@ -294,23 +373,23 @@ mod tests {
         let s = LanSwitch::new(false);
         assert_eq!(s.adopt_advice("lan"), Some(true));
         assert_eq!(
-            s.status(Some(true), now).reason,
+            s.status(Some(DirectMode::Lan), now).reason,
             None,
             "adopting stores nothing here"
         );
         s.advise(Some("lan".into()));
         assert_eq!(
-            s.status(Some(true), now).reason.as_deref(),
+            s.status(Some(DirectMode::Lan), now).reason.as_deref(),
             Some(REASON_RELAYLESS)
         );
         assert_eq!(
-            s.status(Some(false), now).reason,
+            s.status(Some(DirectMode::Off), now).reason,
             None,
             "the reason goes once the person turns it off"
         );
         s.advise(Some("off".into()));
         assert_eq!(
-            s.status(Some(true), now).reason,
+            s.status(Some(DirectMode::Lan), now).reason,
             None,
             "a run with a usable relay shows no reason"
         );
@@ -322,11 +401,11 @@ mod tests {
     fn reports_wake_subscribers_only_on_change() {
         let s = LanSwitch::new(false);
         let rx = s.subscribe();
-        s.report(Some("off".into()), None);
+        s.report(Some("off".into()), None, None);
         assert!(rx.has_changed().unwrap());
         let mut rx = s.subscribe();
         rx.borrow_and_update();
-        s.report(Some("off".into()), None);
+        s.report(Some("off".into()), None, None);
         assert!(!rx.has_changed().unwrap());
     }
 }
