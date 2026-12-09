@@ -263,6 +263,35 @@ impl SentLaunch {
         }
     }
 
+    /// The selection a reserved launch sends (P4-F review r1): the first attempt's is kept with the
+    /// reservation and every retry of the key sends it again, so options inherited from the parent
+    /// and changed since do not turn the retry into a mismatch at the peer. Unpinnable: as given.
+    pub(super) fn pin_selection(
+        &self,
+        host: &Host,
+        selection: Option<goat2_contracts::ModelSelection>,
+    ) -> Option<goat2_contracts::ModelSelection> {
+        let dispatch = host.inner.mesh.remote_dispatch();
+        let mut state = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(pending) = (state.persisted.launch_receipts.get_mut(&self.key))
+            .filter(|r| receipt_pending(r))
+            .and_then(|r| r.response.as_object_mut())
+        else {
+            return selection;
+        };
+        if let Some(pinned) = pending.get("modelSelection") {
+            return serde_json::from_value(pinned.clone()).ok().or(selection);
+        }
+        let Some(chosen) = &selection else {
+            return None;
+        };
+        pending.insert("modelSelection".to_owned(), json!(chosen));
+        if let Err(error) = dispatch.persist_checked(&state.persisted) {
+            tracing::warn!(%error, "keyed remote launch selection not pinned");
+        }
+        selection
+    }
+
     /// Pins the content a reserved transfer moves (artifacts, PR 4 review r1): the first attempt's
     /// digest is kept with the reservation, and a retry of the key whose file now holds other bytes
     /// is refused rather than moving them.
