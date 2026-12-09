@@ -35,6 +35,20 @@ export function validMachineName(name: string): boolean {
   return MACHINE_NAME.test(name);
 }
 
+function suggestMachineSlug(raw: string): string | null {
+  const candidate = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/gu, "-")
+    .replace(/[^a-z0-9._-]+/gu, "")
+    .replace(/^[^a-z0-9]+/u, "")
+    .replace(/[-._]+$/u, "")
+    .slice(0, 32)
+    .replace(/[-._]+$/u, "");
+  if (!candidate || candidate === raw || !MACHINE_NAME.test(candidate)) return null;
+  return candidate;
+}
+
 export type OnboardingIdentitySaveResult = { readonly ok: true } | { readonly ok: false; readonly message: string };
 
 export interface OnboardingIdentityProps {
@@ -176,6 +190,19 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
               ? webT("onboarding.j0.machineHint", { name: machineName })
               : webT("onboarding.j0.machineInvalid")}
           </p>
+          {!machineOk ? (() => {
+            const suggested = suggestMachineSlug(machineName);
+            return suggested ? (
+              <button
+                type="button"
+                data-identity-machine-suggest=""
+                onClick={() => setMachineName(suggested)}
+                style={{ ...secondaryButtonStyle, alignSelf: "flex-start", paddingBlock: 5, paddingInline: 10, fontSize: 12 }}
+              >
+                {webT("onboarding.j0.machineUseSuggested", { name: suggested })}
+              </button>
+            ) : null;
+          })() : null}
           {keepsSharedName ? (
             <p data-identity-shared-name={identity.sharedName ?? ""} style={warnStyle}>
               <TriangleAlertIcon aria-hidden="true" size={14} style={{ color: "var(--goat2-status-warn)", flexShrink: 0, marginTop: 2 }} />

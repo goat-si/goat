@@ -17,6 +17,7 @@
   "onboarding.j0.machineHint": "ほかのマシンからは pen-{name} で接続します。",
   "onboarding.j0.machineInvalid": "英小文字、数字、ドット、ハイフン、アンダースコア（32 文字まで）を使い、英字か数字で始めてください。",
   "onboarding.j0.machineLabel": "このマシン",
+  "onboarding.j0.machineUseSuggested": "「{name}」を使用",
   "onboarding.j0.ownerHint": "すべてのマシンに表示されます。あとで変更できます。",
   "onboarding.j0.ownerLabel": "あなたの名前",
   "onboarding.j0.save": "保存",

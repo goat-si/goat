@@ -697,7 +697,7 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     wsUrl: endpoint.wsUrl,
     token: endpoint.token,
     status: endpoint.status,
-    ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}),
+    ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}), ...(endpoint.reason !== undefined ? { reason: endpoint.reason } : {}),
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
   };
 });

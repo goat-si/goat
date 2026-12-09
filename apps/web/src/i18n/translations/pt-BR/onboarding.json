@@ -17,6 +17,7 @@
   "onboarding.j0.machineHint": "Suas outras máquinas a acessam como pen-{name}.",
   "onboarding.j0.machineInvalid": "Use letras minúsculas, dígitos, pontos, hífens ou sublinhados (até 32), começando com uma letra ou um dígito.",
   "onboarding.j0.machineLabel": "Esta máquina",
+  "onboarding.j0.machineUseSuggested": "Usar “{name}”",
   "onboarding.j0.ownerHint": "Aparece em todas as suas máquinas. Você pode mudar depois.",
   "onboarding.j0.ownerLabel": "Seu nome",
   "onboarding.j0.save": "Salvar",

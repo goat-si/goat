@@ -17,6 +17,7 @@
   "onboarding.j0.machineHint": "Deine anderen Geräte erreichen es als pen-{name}.",
   "onboarding.j0.machineInvalid": "Verwende Kleinbuchstaben, Ziffern, Punkte, Bindestriche oder Unterstriche (bis zu 32), beginnend mit einem Buchstaben oder einer Ziffer.",
   "onboarding.j0.machineLabel": "Dieses Gerät",
+  "onboarding.j0.machineUseSuggested": "„{name}“ verwenden",
   "onboarding.j0.ownerHint": "Wird auf all deinen Geräten angezeigt. Du kannst ihn später ändern.",
   "onboarding.j0.ownerLabel": "Dein Name",
   "onboarding.j0.save": "Speichern",

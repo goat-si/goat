@@ -15,6 +15,7 @@ export type HostPhase =
   | "restarting"
   | "blocked"
   | "stuck"
+  | "start-timeout"
   | "crash-loop"
   | "exited"
   | "stopping"
@@ -42,6 +43,8 @@ export interface HostState {
   readonly replaceQueued: boolean;
   /** Why the app is waiting instead of starting a host (phase "blocked"); null otherwise. */
   readonly blockedBy: string | null;
+  /** Redacted last stderr line or startup timeout explanation for the current/last spawn. */
+  readonly lastError: string | null;
 }
 
 /** What "Restart GOAT host" did with an attached host. */
@@ -112,6 +115,8 @@ export interface HostSupervisorOptions {
   /** Overrides killGroup (tests simulate a group that survives SIGKILL). */
   readonly killGroup?: (pgid: number, graceMs: number, killWaitMs?: number, options?: KillGroupOptions) => Promise<boolean>;
   readonly healthIntervalMs?: number;
+  /** Bounded startup deadline (ms) for owned spawns before failing with "start-timeout" (default 30s; 0 disables). */
+  readonly readyTimeoutMs?: number;
   /** Overrides v1's jittered delay (tests). */
   readonly restartDelayMs?: (attempt: number) => number;
   readonly now?: () => number;

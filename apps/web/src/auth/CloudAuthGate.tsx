@@ -5,7 +5,7 @@ import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEven
 import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
-import { isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
+import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "@v1/solar";
@@ -71,7 +71,7 @@ const SHELL_STYLE: CSSProperties = {
   overflowY: "auto",
   backgroundColor: WELL,
   display: "flex",
-  alignItems: "center",
+  alignItems: "flex-start",
   justifyContent: "center",
   padding: 24,
   boxSizing: "border-box",
@@ -80,6 +80,7 @@ const SHELL_STYLE: CSSProperties = {
 const COLUMN_STYLE: CSSProperties = {
   width: "100%",
   maxWidth: 420,
+  margin: "auto",
   boxSizing: "border-box",
 };
 
@@ -255,7 +256,7 @@ export function shouldShowCloudAuthGate(
 ): boolean {
   if (forceVisible) return true;
   if (snap.skippedLocal === true) return false;
-  if (snap.data === null) return false;
+  if (snap.data === null) return snap.phase === "error";
   if (!snap.data.authGateRequired) return false;
   if (!snap.data.authenticated) return true;
   return snap.data.earlyAccess?.tier === "waitlist" && snap.data.earlyAccess.relayAllowed === false;
@@ -851,7 +852,7 @@ export function CloudAuthGate({
                     placeholder={tr("settings.account.earlyAccessCodePlaceholder")}
                     value={inviteCode}
                     onChange={(e) => {
-                      setInviteCode(e.target.value.trim().toUpperCase().slice(0, 14));
+                      setInviteCode(formatEarlyAccessInputChange(e.target.value));
                       if (inviteError) setInviteError(null);
                     }}
                     style={CODE_INPUT_STYLE}

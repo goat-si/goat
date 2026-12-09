@@ -17,6 +17,7 @@
   "onboarding.j0.machineHint": "Tus otros equipos lo alcanzan como pen-{name}.",
   "onboarding.j0.machineInvalid": "Usa minúsculas, dígitos, puntos, guiones o guiones bajos (hasta 32), empezando por una letra o un dígito.",
   "onboarding.j0.machineLabel": "Este equipo",
+  "onboarding.j0.machineUseSuggested": "Usar “{name}”",
   "onboarding.j0.ownerHint": "Se muestra en todos tus equipos. Puedes cambiarlo más tarde.",
   "onboarding.j0.ownerLabel": "Tu nombre",
   "onboarding.j0.save": "Guardar",

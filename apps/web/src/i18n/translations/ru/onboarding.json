@@ -17,6 +17,7 @@
   "onboarding.j0.machineHint": "Другие ваши машины подключаются к ней как pen-{name}.",
   "onboarding.j0.machineInvalid": "Используйте строчные латинские буквы, цифры, точки, дефисы или подчёркивания (до 32), начиная с буквы или цифры.",
   "onboarding.j0.machineLabel": "Эта машина",
+  "onboarding.j0.machineUseSuggested": "Использовать «{name}»",
   "onboarding.j0.ownerHint": "Показывается на всех ваших машинах. Его можно изменить позже.",
   "onboarding.j0.ownerLabel": "Ваше имя",
   "onboarding.j0.save": "Сохранить",

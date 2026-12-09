@@ -17,6 +17,7 @@
   "onboarding.j0.machineHint": "Your other machines reach it as pen-{name}.",
   "onboarding.j0.machineInvalid": "Use lowercase letters, digits, dots, dashes or underscores (up to 32), starting with a letter or digit.",
   "onboarding.j0.machineLabel": "This machine",
+  "onboarding.j0.machineUseSuggested": "Use “{name}”",
   "onboarding.j0.ownerHint": "Shown on all your machines. You can change it later.",
   "onboarding.j0.ownerLabel": "Your name",
   "onboarding.j0.save": "Save",

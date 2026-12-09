@@ -99,13 +99,19 @@ export function CodeJoinGate() {
     });
     return () => {
       live = false;
+    };
+  }, [eligible, client, round]);
+  // ratchet-allow react-effect-hooks -- Cancels an in-flight join only when the gate unmounts or becomes ineligible, never on rescan ticks.
+  useEffect(() => {
+    if (!eligible || client === null) return;
+    return () => {
       const pendingJoinId = activeJoinIdRef.current;
       if (pendingJoinId !== null) {
         activeJoinIdRef.current = null;
         void client.codeJoinFinish(pendingJoinId, false);
       }
     };
-  }, [eligible, client, round]);
+  }, [eligible, client]);
   // ratchet-allow react-effect-hooks -- Reads the tailnet again every 30 s while no GOAT machine answered, so a Home that starts later (or opens Add a machine) is still offered.
   useEffect(() => {
     if (!eligible || peers === null || peers.some((peer) => peer.goat)) return;
@@ -190,17 +196,27 @@ export function CodeJoinGate() {
     <>
     <div
       data-code-join-overlay=""
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && phase.kind === "list" && connecting === null) {
+          event.preventDefault();
+          dismiss();
+        }
+      }}
       style={{
         position: "fixed",
         inset: 0,
         zIndex: 1000,
+        overflowY: "auto",
         display: "flex",
-        alignItems: "center",
+        alignItems: "flex-start",
         justifyContent: "center",
         padding: 24,
+        boxSizing: "border-box",
         backgroundColor: "var(--goat2-backdrop-scrim, rgba(16, 16, 18, 0.32))",
       }}
     >
+      <div style={{ margin: "auto", width: "100%", maxWidth: 480 }}>
       {phase.kind === "list" ? (
         <OnboardingJoinPeer
           peers={discovered}
@@ -225,6 +241,7 @@ export function CodeJoinGate() {
           onMismatch={mismatch}
         />
       )}
+      </div>
     </div>
     {addMachine.dialog}
     </>
