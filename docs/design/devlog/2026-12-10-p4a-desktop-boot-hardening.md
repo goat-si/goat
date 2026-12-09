@@ -49,3 +49,13 @@ Invariants kept: `previewManager.setMainWindow(win)` in `window/attachMainWindow
   (0 findings), `python3 scripts/v1-lift.py --check` (0 problems).
 
 NOT RUN: a packaged app start or timed Electron boot probe on this Linux VM; Windows and macOS runs.
+
+## Review (one round, read-only)
+
+Requested gate: Codex `xai/grok-4.7` xhigh. It stopped with 402 (Grok Build balance exhausted); `cursor/grok-4.7` was
+refused (unauthorized). The round ran on Codex `gpt-6.1-terra` xhigh (the AGENTS.md lane reviewer) on `b60476c8f8`:
+PASS, no P0/P1. It confirmed every `lazy` use is reached only after install (renderer IPC needs an app window, tray
+actions need the installed tray, early quits are guarded) and no TDZ in the callback. P3 taken: `desktop.log` now logs
+git's answer, so a startup line written before it is not the session's only identity. GOAT v1 (`DesktopAppIdentity.ts`
+at `aff016ec448`) reads a commit override or the packaged commit and reports none for an unstamped checkout; this
+slice keeps GOAT 2's git description, off the boot path.

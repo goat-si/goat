@@ -184,6 +184,7 @@ const REPO_ROOT = resolve(HERE, "../../..");
 let build = readBuildInfo(REPO_ROOT, app.getAppPath(), (described) => {
   build = described;
   versionLabel = versionLabelOf(described);
+  log(`checkout described by git: ${versionLabel}`);
   updateTitles(supervisor.state);
   if (app.isReady()) setDesktopAboutPanel(DISPLAY_NAME, versionLabel);
 });
