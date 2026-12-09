@@ -1025,15 +1025,14 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
 
     let verified = verify_signed_sums_once(
         &sums_path,
-        &sig_path,
+        (&sig_path, None),
         &archive_path,
         None,
-        &[pub_key_pem.clone()],
+        std::slice::from_ref(&pub_key_pem),
         &pq::Trust {
             key: None,
             policy: pq::Policy::Prefer,
         },
-        None,
         None,
     )
     .unwrap();
@@ -1077,15 +1076,14 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
     .unwrap();
     let err = verify_signed_sums_once(
         &sums_path,
-        &sig_path,
+        (&sig_path, None),
         &archive_path,
         None,
-        &[pub_key_pem.clone()],
+        std::slice::from_ref(&pub_key_pem),
         &pq::Trust {
             key: None,
             policy: pq::Policy::Prefer,
         },
-        None,
         None,
     )
     .unwrap_err();

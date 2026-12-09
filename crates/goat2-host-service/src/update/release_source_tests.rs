@@ -335,7 +335,10 @@ fn an_update_target_keeps_the_channel_and_never_goes_back() {
         ("goat2-v0.5.0-nightly.20261205.1", nightly),
         ("goat2-v0.6.0-nightly.1", nightly),
     ] {
-        assert!(check_update_target(target, now, none).is_ok(), "{target} on {now}");
+        assert!(
+            check_update_target(target, now, none).is_ok(),
+            "{target} on {now}"
+        );
     }
     // Older on the same channel: refused, and allowed with --allow-downgrade.
     for (target, now) in [

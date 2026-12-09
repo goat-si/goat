@@ -627,14 +627,16 @@ fn a_release_build_trusts_its_built_in_ring_only() {
     // The environment cannot add a key, and the file beside goat2-host is never read.
     let (_, stranger) = generate_ed25519_keypair(dir.path(), "stranger");
     let stranger_pem = fs::read_to_string(&stranger).unwrap();
-    let env_inline = |name: &str| (name == "GOAT2_RELEASE_PUBLIC_KEY").then(|| stranger_pem.clone());
+    let env_inline =
+        |name: &str| (name == "GOAT2_RELEASE_PUBLIC_KEY").then(|| stranger_pem.clone());
     assert!(resolve_public_keys_from(&bare, env_inline, None, Some(&ring)).is_err());
     let path_str = stranger.to_string_lossy().into_owned();
     let env_path = |name: &str| (name == "GOAT2_RELEASE_PUBLIC_KEY_PATH").then(|| path_str.clone());
     assert!(resolve_public_keys_from(&bare, env_path, None, Some(&ring)).is_err());
     // Naming a key that is in the ring is harmless.
     let ring_path = signer_path.to_string_lossy().into_owned();
-    let env_ring = |name: &str| (name == "GOAT2_RELEASE_PUBLIC_KEY_PATH").then(|| ring_path.clone());
+    let env_ring =
+        |name: &str| (name == "GOAT2_RELEASE_PUBLIC_KEY_PATH").then(|| ring_path.clone());
     assert_eq!(
         resolve_public_keys_from(&bare, env_ring, None, Some(&ring)).unwrap(),
         keys
@@ -647,13 +649,20 @@ fn a_release_build_trusts_its_built_in_ring_only() {
         keys
     );
     // The compiled-in ring parses and holds the key Desktop bundles.
-    let built_in =
-        resolve_public_keys_from(&bare, |_| None, None, Some(EMBEDDED_RELEASE_ED25519_PUBLIC_KEYS))
-            .unwrap();
+    let built_in = resolve_public_keys_from(
+        &bare,
+        |_| None,
+        None,
+        Some(EMBEDDED_RELEASE_ED25519_PUBLIC_KEYS),
+    )
+    .unwrap();
     let desktop = fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../apps/desktop/resources/release-public-key.pem"),
     )
     .unwrap();
-    assert_eq!(built_in[0], decode_ed25519_public_key(&desktop).unwrap().to_vec());
+    assert_eq!(
+        built_in[0],
+        decode_ed25519_public_key(&desktop).unwrap().to_vec()
+    );
 }

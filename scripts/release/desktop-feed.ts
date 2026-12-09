@@ -1,0 +1,57 @@
+/**
+ * The Desktop update feed's own trust (issue #4762): packaged Desktop builds take only a feed the release signed, with its
+ * channel and a bounded expiry, so a mirror can neither retarget nor replay one forever. The client side is
+ * apps/desktop/src/updates/updateIntegrity.ts (createCanonicalManifestPayload, assertSignedFeedFields).
+ */
+import type { UpdateFeedManifest } from "./release-types.ts";
+import { signEd25519Base64, verifyEd25519Base64 } from "./release-types.ts";
+
+/**
+ * How long a signed Desktop feed stays valid. Desktop refuses an expiry more than 400 days ahead
+ * (updateIntegrity.ts MAX_MANIFEST_LIFETIME_MS). A channel that ships nothing for this long needs its feed signed again,
+ * or its clients stop seeing updates until the next release.
+ */
+export const DESKTOP_FEED_LIFETIME_DAYS = 365;
+
+export function desktopFeedExpiresAt(builtAt: string): string {
+  const builtMs = Date.parse(builtAt);
+  if (!Number.isFinite(builtMs)) throw new Error(`Invalid builtAt for the feed expiry: ${builtAt}`);
+  return new Date(builtMs + DESKTOP_FEED_LIFETIME_DAYS * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (typeof value === "object" && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const child = (value as Record<string, unknown>)[key];
+      if (child !== undefined) out[key] = canonicalJson(child);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * The bytes a Desktop feed signature covers: the feed without its signature fields, object keys sorted at every level,
+ * as UTF-8 JSON. It must stay byte-equal to updateIntegrity.ts createCanonicalManifestPayload (desktop-feed.test.ts
+ * checks a feed signed here with that function).
+ */
+export function canonicalDesktopFeedPayload(feed: Readonly<Record<string, unknown>>): Buffer {
+  const stripped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(feed)) {
+    if (key === "manifestSignature" || key === "manifestSignatureAlgorithm" || value === undefined) continue;
+    stripped[key] = value;
+  }
+  return Buffer.from(JSON.stringify(canonicalJson(stripped)), "utf8");
+}
+
+/** Signs `feed` with the release key and checks the signature against every public key the release ships. */
+export function signDesktopFeed(feed: UpdateFeedManifest, privateKeyPem: string, publicKeysPem: readonly string[]): UpdateFeedManifest {
+  const canonical = canonicalDesktopFeedPayload(feed as unknown as Record<string, unknown>);
+  const manifestSignature = signEd25519Base64(canonical, privateKeyPem);
+  for (const publicKey of publicKeysPem) {
+    if (!verifyEd25519Base64(canonical, manifestSignature, publicKey)) throw new Error("The desktop feed signature does not verify with the release public key.");
+  }
+  return { ...feed, manifestSignature, manifestSignatureAlgorithm: "ed25519" };
+}

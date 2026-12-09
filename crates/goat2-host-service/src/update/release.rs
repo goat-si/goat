@@ -448,12 +448,12 @@ pub struct StagedRelease {
 
 pub(super) fn verify_signed_sums_once(
     sums_path: &Path,
-    sig_path: &Path,
+    // The Ed25519 signature of SHA256SUMS and, when this host wants it, the ML-DSA-65 one.
+    (sig_path, mldsa_sig_path): (&Path, Option<&Path>),
     archive: &Path,
     explicit_sha256: Option<&str>,
     public_keys: &[Vec<u8>],
     trust: &pq::Trust,
-    mldsa_sig_path: Option<&Path>,
     listed_feed: Option<&Path>,
 ) -> Result<String, String> {
     // Read SHA256SUMS ONCE into memory, verify its Ed25519 signature, then the ML-DSA-65 decision
@@ -540,6 +540,7 @@ pub(super) fn sibling_signature_if_present(path: &Path) -> Result<Option<PathBuf
 /// [stage_and_publish] for a build of `channel` with built-in ML-DSA-65 key `embedded`
 /// ([pq::resolve_trust]), compared against this process's build version and with the Ed25519 key
 /// looked up as a local build does.
+#[cfg(test)]
 pub(super) fn stage_and_publish_trusting(
     options: &Options,
     channel: Option<release_source::Channel>,
@@ -606,7 +607,11 @@ pub(super) fn stage_and_publish_as(
     // Every update, `latest` or an explicit --version alike, keeps to this build's channel and never
     // goes back unless the operator said so (issue #4762). The staged binary is checked again below.
     if let Some(release) = &downloaded {
-        release_source::check_update_target(&release.version, build.current, options.target_policy)?;
+        release_source::check_update_target(
+            &release.version,
+            build.current,
+            options.target_policy,
+        )?;
     }
     let archive = options
         .archive
@@ -618,12 +623,11 @@ pub(super) fn stage_and_publish_as(
     let (verified_sha256, direct_sig_bytes) = if let Some(ref dl) = downloaded {
         let sha = verify_signed_sums_once(
             &dl.sums_path,
-            &dl.sig_path,
+            (&dl.sig_path, dl.mldsa_sig_path.as_deref()),
             &dl.archive,
             options.sha256.as_deref(),
             &public_keys,
             &trust,
-            dl.mldsa_sig_path.as_deref(),
             dl.feed_path.as_deref(),
         )?;
         (sha, None)
@@ -643,12 +647,11 @@ pub(super) fn stage_and_publish_as(
             };
             let sha = verify_signed_sums_once(
                 &sibling_sums,
-                sig_path,
+                (sig_path, mldsa_sig_path.as_deref()),
                 archive,
                 options.sha256.as_deref(),
                 &public_keys,
                 &trust,
-                mldsa_sig_path.as_deref(),
                 None,
             )?;
             (sha, None)

@@ -449,49 +449,9 @@ export interface UpdateFeedManifest {
   readonly channel?: FeedChannel;
   /** Past this time Desktop refuses the feed, so an old signed feed cannot be replayed forever (issue #4762). */
   readonly expiresAt?: string;
-  /** Ed25519 over {@link canonicalDesktopFeedPayload} of every other field; packaged Desktop builds require it. */
+  /** Ed25519 over desktop-feed.ts canonicalDesktopFeedPayload of every other field; packaged Desktop builds require it. */
   readonly manifestSignature?: string;
   readonly manifestSignatureAlgorithm?: "ed25519";
-}
-
-/**
- * How long a signed Desktop feed stays valid. Desktop refuses an expiry more than 400 days ahead
- * (apps/desktop/src/updates/updateIntegrity.ts MAX_MANIFEST_LIFETIME_MS). A channel that ships nothing for this long
- * needs its feed signed again, or its clients stop seeing updates until the next release.
- */
-export const DESKTOP_FEED_LIFETIME_DAYS = 365;
-
-export function desktopFeedExpiresAt(builtAt: string): string {
-  const builtMs = Date.parse(builtAt);
-  if (!Number.isFinite(builtMs)) throw new Error(`Invalid builtAt for the feed expiry: ${builtAt}`);
-  return new Date(builtMs + DESKTOP_FEED_LIFETIME_DAYS * 24 * 60 * 60 * 1000).toISOString();
-}
-
-function canonicalJson(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalJson);
-  if (typeof value === "object" && value !== null) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      const child = (value as Record<string, unknown>)[key];
-      if (child !== undefined) out[key] = canonicalJson(child);
-    }
-    return out;
-  }
-  return value;
-}
-
-/**
- * The bytes a Desktop feed signature covers: the feed without its signature fields, object keys sorted at every
- * level, as UTF-8 JSON. It must stay byte-equal to apps/desktop/src/updates/updateIntegrity.ts
- * createCanonicalManifestPayload (verify-release-artifacts.test.ts checks a signed feed with that function).
- */
-export function canonicalDesktopFeedPayload(feed: Readonly<Record<string, unknown>>): Buffer {
-  const stripped: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(feed)) {
-    if (key === "manifestSignature" || key === "manifestSignatureAlgorithm" || value === undefined) continue;
-    stripped[key] = value;
-  }
-  return Buffer.from(JSON.stringify(canonicalJson(stripped)), "utf8");
 }
 
 export interface HostReleaseFeedArchive {

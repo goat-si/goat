@@ -22,6 +22,7 @@ import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacT
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
 import { SHA256SUMS_MLDSA65_SIG_FILE, resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
+import { desktopFeedExpiresAt, signDesktopFeed } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { type SignedCtx, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
 
@@ -790,19 +791,12 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
   }
   const unsignedFeed: UpdateFeedManifest = {
     version, releaseDate: builtAt, releaseName, releaseNotes: `${releaseName} (${options.tag})`, platforms,
-    channel: rt.feedChannelForReleaseChannel(options.channel), expiresAt: rt.desktopFeedExpiresAt(builtAt),
+    channel: rt.feedChannelForReleaseChannel(options.channel), expiresAt: desktopFeedExpiresAt(builtAt),
   };
-  // Packaged Desktop builds take only a signed feed (issue #4762): sign every field, expiry and channel included.
-  let feed: UpdateFeedManifest = unsignedFeed;
-  if (hasPrivateKey && derivedPubPem !== undefined) {
-    const canonical = rt.canonicalDesktopFeedPayload(unsignedFeed as unknown as Record<string, unknown>);
-    const manifestSignature = rt.signEd25519Base64(canonical, rawPrivateKey);
-    if (!rt.verifyEd25519Base64(canonical, manifestSignature, derivedPubPem)) throw new Error("Ed25519 self-verification failed for the desktop feed.");
-    if (bundledPubPem !== undefined && !rt.verifyEd25519Base64(canonical, manifestSignature, bundledPubPem)) {
-      throw new Error("Ed25519 verification of the desktop feed against the bundled public key failed.");
-    }
-    feed = { ...unsignedFeed, manifestSignature, manifestSignatureAlgorithm: "ed25519" };
-  }
+  // Packaged Desktop builds take only a signed feed (issue #4762): every field is signed, expiry and channel included.
+  const feed = hasPrivateKey && derivedPubPem !== undefined
+    ? signDesktopFeed(unsignedFeed, rawPrivateKey, bundledPubPem !== undefined ? [derivedPubPem, bundledPubPem] : [derivedPubPem])
+    : unsignedFeed;
   const feedPath = join(dir, rt.feedFileName(options.channel));
   await writeFile(feedPath, `${JSON.stringify(feed, null, 2)}\n`, "utf8");
 

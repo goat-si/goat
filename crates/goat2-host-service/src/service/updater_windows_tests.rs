@@ -18,7 +18,8 @@ fn a_keyring_other_accounts_may_write_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(TRUSTED_KEYRING_FILE_NAME);
     // Owner-only: accepted.
-    goat2_host_kit::owner_acl::Pinned::create(&path, goat2_host_kit::owner_acl::Kind::File).unwrap();
+    goat2_host_kit::owner_acl::Pinned::create(&path, goat2_host_kit::owner_acl::Kind::File)
+        .unwrap();
     fs::write(&path, KEYRING).unwrap();
     load_keyring_from_file(&path).expect("an owner-only keyring loads");
     // Everyone (S-1-1-0) may write it: refused.

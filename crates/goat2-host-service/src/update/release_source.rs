@@ -296,7 +296,8 @@ fn feed_and_tag(body: &[u8]) -> Result<(serde_json::Value, String), String> {
     {
         return Err(format!(
             "release feed names channel {}, but its tag {tag} is a {} release",
-            feed.get("channel").map_or_else(|| "none".to_owned(), ToString::to_string),
+            feed.get("channel")
+                .map_or_else(|| "none".to_owned(), ToString::to_string),
             channel.name()
         ));
     }

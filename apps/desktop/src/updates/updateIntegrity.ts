@@ -481,6 +481,15 @@ export function assertManifestNotExpired(
   }
 }
 
+/**
+ * A build that requires a signed feed also requires the signed fields that stop a replayed or retargeted feed: its
+ * expiry and its channel (issue #4762). The channel's value is checked against the active channel when the offer is read.
+ */
+export function assertSignedFeedFields(manifest: Readonly<Record<string, unknown>>, nowMs = Date.now(), required = false): void {
+  assertManifestNotExpired(manifest["expiresAt"], nowMs, { required });
+  if (required && typeof manifest["channel"] !== "string") throw new UpdateDiagnostic("updateChannelMismatch");
+}
+
 export function parseSha512Hex(raw: unknown): string | null {
   if (raw === undefined) return null;
   if (typeof raw !== "string" || raw.trim().length === 0) {

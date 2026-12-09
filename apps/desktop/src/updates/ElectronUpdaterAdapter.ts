@@ -9,7 +9,7 @@ import {
   DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
   assertManifestArtifactVersionConsistency,
   assertManifestChannelConsistency,
-  assertManifestNotExpired,
+  assertSignedFeedFields,
   captureBundleSnapshot,
   createCanonicalManifestPayload,
   digestHexEqual,
@@ -517,13 +517,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         throw new UpdateDiagnostic("updateDiagnostic09");
       }
       this.verifyManifestEnvelopeIfRequired(manifestJson);
-      // A build that requires a signed feed also requires the signed fields that stop a replayed or retargeted
-      // feed: its expiry and its channel (issue #4762). The channel's value is checked in parseOfferFromManifest.
-      const signedFeedRequired = this.options.requireSignedManifest === true;
-      assertManifestNotExpired(manifestJson["expiresAt"], this.options.now?.(), { required: signedFeedRequired });
-      if (signedFeedRequired && typeof manifestJson["channel"] !== "string") {
-        throw new UpdateDiagnostic("updateChannelMismatch");
-      }
+      assertSignedFeedFields(manifestJson, this.options.now?.(), this.options.requireSignedManifest === true);
 
       const offer = parseOfferFromManifest(
         manifestJson,
