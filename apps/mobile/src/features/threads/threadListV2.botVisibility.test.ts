@@ -275,11 +275,11 @@ describe("threadListV2 with a bot's finished coding work", () => {
     return { ...base, source: { ...base.source, botSession: true, botId: "main" } };
   })();
   const coding = (() => {
-    const base = makeThread("fix-login", { status: "idle", activeRunId: null, worktreePath: "/wt/fix-login" }, { by: "thr_main", via: "thread_launch" });
+    const base = makeThread("fix-login", { worktreePath: "/wt/fix-login" }, { by: "thr_main", via: "thread_launch" });
     return { ...base, source: { ...base.source, botWorkKind: "coding" } };
   })();
   const remote = (() => {
-    const base = makeThreadShellFixture({ environmentId: EnvironmentId.make("environment-box"), id: ThreadId.make("remote-fix"), title: "remote-fix", status: "idle", activeRunId: null });
+    const base = makeThreadShellFixture({ environmentId: EnvironmentId.make("environment-box"), id: ThreadId.make("remote-fix"), title: "remote-fix" });
     return { ...base, source: { ...base.source, botWorkKind: "coding", launchedBy: { kind: "launch" as const, threadId: ThreadId.make("thr_main"), environmentId, environmentLabel: null, threadTitle: null, via: "ssh_thread_launch" as const } } };
   })();
   const threads = [
