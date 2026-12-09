@@ -61,36 +61,73 @@ pub fn managed_parts(exe: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 /// The folder the junction `link` points at; None when nothing is at `link`. Anything else at
-/// `link` (a real folder, a file, a symbolic link, another reparse point) is an error.
+/// `link` (a folder with anything in it, a file, a symbolic link, another reparse point) is an
+/// error. An empty plain folder is None too: an older point() made the folder before it set the
+/// reparse point, and a crash between the two left one behind (#4763); it holds nothing.
 pub fn read(link: &Path) -> std::io::Result<Option<PathBuf>> {
     match std::fs::symlink_metadata(link) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
+        Ok(meta) if leftover_empty_folder(link, &meta)? => Ok(None),
         Ok(_) => imp::read(link).map(Some),
     }
 }
 
+/// Whether `link` is a plain (no reparse point) folder with nothing in it.
+fn leftover_empty_folder(link: &Path, meta: &std::fs::Metadata) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    let reparse = {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT
+        meta.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let reparse = false;
+    if !meta.is_dir() || meta.file_type().is_symlink() || reparse {
+        return Ok(false);
+    }
+    Ok(std::fs::read_dir(link)?.next().is_none())
+}
+
 /// Point the junction `link` at `target` (an absolute plain folder path), creating it when
 /// nothing is at `link`. An existing junction is repointed in place in one call; anything else at
-/// `link` is refused.
+/// `link` is refused. A new junction is made at a sibling temporary name and renamed onto `link`,
+/// so no crash leaves a plain folder at `link`; an empty one an older build left is replaced.
 pub fn point(link: &Path, target: &Path) -> std::io::Result<()> {
     if !target.is_absolute() {
         return Err(std::io::Error::other("junction target must be absolute"));
     }
-    match read(link)? {
-        Some(_) => imp::set(link, target),
-        None => {
-            std::fs::create_dir(link)?;
-            imp::set(link, target).inspect_err(|_| {
-                let _ = std::fs::remove_dir(link);
-            })
-        }
+    if read(link)?.is_some() {
+        return imp::set(link, target);
     }
+    let name = link
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("junction path has no name"))?;
+    let temp = link.with_file_name(format!(
+        ".{}.new-{}",
+        name.to_string_lossy(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir(&temp)?;
+    let published = imp::set(&temp, target).and_then(|()| {
+        // Only an empty plain folder (read answered None) may be in the way.
+        if std::fs::symlink_metadata(link).is_ok() {
+            std::fs::remove_dir(link)?;
+        }
+        std::fs::rename(&temp, link)
+    });
+    if published.is_err() {
+        // RemoveDirectoryW on a junction removes the link only.
+        let _ = std::fs::remove_dir(&temp);
+    }
+    published
 }
 
 /// Remove the junction `link` itself (never its target's contents); nothing at `link` is fine.
 pub fn remove(link: &Path) -> std::io::Result<()> {
     match read(link)? {
+        // An empty folder left behind (see [read]) goes too.
+        None if std::fs::symlink_metadata(link).is_ok() => std::fs::remove_dir(link),
         None => Ok(()),
         // RemoveDirectoryW on a junction removes the link only.
         Some(_) => std::fs::remove_dir(link),

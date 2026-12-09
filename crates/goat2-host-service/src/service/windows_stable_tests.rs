@@ -1,5 +1,34 @@
 use super::*;
 
+/// #4763: the old point() made the folder, then set the reparse point; a crash between the two left
+/// an empty plain folder at the link that read, point and remove refused forever. It holds nothing,
+/// so it counts as absent and is removed; a folder with anything in it is still refused untouched.
+#[test]
+fn an_empty_folder_left_at_the_link_counts_as_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let link = tmp.path().join("goat2-host-1234abcd");
+    std::fs::create_dir(&link).unwrap();
+    assert_eq!(read(&link).unwrap(), None);
+    remove(&link).unwrap();
+    assert!(!link.exists());
+
+    std::fs::create_dir(&link).unwrap();
+    std::fs::write(link.join("keep"), b"x").unwrap();
+    assert!(read(&link).is_err());
+    assert!(remove(&link).is_err());
+    assert!(link.join("keep").is_file());
+}
+
+/// A failed point() leaves no temporary sibling behind (on Unix setting a junction always fails).
+#[cfg(not(windows))]
+#[test]
+fn a_failed_point_leaves_no_temporary_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let link = tmp.path().join("goat2-host");
+    assert!(point(&link, &tmp.path().join("versions").join("v1")).is_err());
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn a_mount_point_buffer_carries_both_names_and_reads_back() {
     let target = r"C:\Users\한글 u\AppData\Local\goat2-host\versions\goat2-v0.1.0";
