@@ -430,6 +430,8 @@ impl Actor {
         }
     }
 
+    /// Cancels this thread's queued pull request watch wakes (all of them, or the named ones) and
+    /// the named scheduled task firings (`schedule.delete` purges a deleted task's wakes).
     pub(super) fn cancel_watch_wakes(&self, wake_ids: Option<&[String]>) -> Result<(), Refusal> {
         if wake_ids.is_some_and(|ids| ids.is_empty()) {
             return Ok(());
@@ -444,7 +446,12 @@ impl Actor {
             .into_iter()
             .filter_map(|line| match line.event {
                 LogEvent::InputAccepted(input)
-                    if input.client_request_id.starts_with("pr-watch:")
+                    if (input.client_request_id.starts_with("pr-watch:")
+                        || (wake_ids.is_some()
+                            && input.from == InputSource::System
+                            && crate::scheduled_tasks::is_scheduled_firing_id(
+                                &input.client_request_id,
+                            )))
                         && wake_ids.is_none_or(|ids| ids.contains(&input.client_request_id))
                         && pending.iter().any(|q| q.input_id == input.input_id) =>
                 {

@@ -409,6 +409,134 @@ async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str, mode
     .unwrap();
 }
 
+/// The scheduled firing inputs still waiting in the thread's queue.
+fn queued_firings(host: &Host, thread: &ThreadId) -> usize {
+    let ids: HashSet<_> = (host.inner.store.read_after(thread, 0).unwrap().into_iter())
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(i) if super::is_scheduled_firing_id(&i.client_request_id) => {
+                Some(i.input_id)
+            }
+            _ => None,
+        })
+        .collect();
+    let fold = host.inner.store.fold(thread).unwrap();
+    fold.queued_inputs
+        .iter()
+        .filter(|q| ids.contains(&q.input_id))
+        .count()
+}
+
+#[tokio::test]
+async fn a_bound_routine_steers_into_the_running_turn() {
+    let (_dir, host, fake) = open_host(false).await;
+    let thread = start_user_thread(&host, "steer-routine").await;
+    person_says(&host, &thread, "work", "Work on it", InputMode::Followup).await;
+    wait_turn(&fake, &thread).await;
+    // A person's steer landing proves the turn takes steers now, so the routine's steer below is
+    // delivered while run_now admits it.
+    person_says(&host, &thread, "nudge", "Also check CI", InputMode::Steer).await;
+    wait_for_line(
+        &host,
+        &thread,
+        "the person's steer",
+        |e| matches!(e, LogEvent::InputDelivered(d) if d.outcome == DeliveryOutcome::Accepted),
+    )
+    .await;
+    let svc = host.scheduled_tasks();
+    let created = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: HOUR as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap();
+    let first = svc
+        .run_now(&host, &created.scheduled_task_id, None)
+        .await
+        .unwrap();
+    let steered = |host: &Host| {
+        (host.inner.store.read_after(&thread, 0).unwrap().into_iter())
+            .filter(|line| {
+                matches!(&line.event, LogEvent::InputDelivered(d)
+                    if d.delivered_as == goat2_contracts::DeliveredAs::Steer
+                        && d.outcome == DeliveryOutcome::Accepted)
+            })
+            .count()
+    };
+    assert_eq!(
+        steered(&host),
+        2,
+        "the routine was steered into the running turn"
+    );
+    assert!(first.run_id.is_some());
+    assert_eq!(queued_firings(&host, &thread), 0, "no queued routine row");
+    // Another manual run during the same turn joins the steered firing instead of steering again.
+    let again = svc
+        .run_now(&host, &created.scheduled_task_id, None)
+        .await
+        .unwrap();
+    assert_eq!(again.firing_id, first.firing_id);
+    assert_eq!(again.run_id, first.run_id);
+    assert_eq!(steered(&host), 2, "the prompt was steered once");
+    assert!(fake.finish_turn(&thread, "done"));
+    wait_settled(svc, &created.scheduled_task_id).await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn deleting_a_schedule_cancels_its_wake_still_waiting_in_the_queue() {
+    let (_dir, host, fake) = open_host(false).await;
+    // An engine that cannot steer: the routine's wake waits in the queue behind the turn.
+    fake.without_steering();
+    let thread = start_user_thread(&host, "ghost-routine").await;
+    person_says(&host, &thread, "work", "Work on it", InputMode::Followup).await;
+    wait_turn(&fake, &thread).await;
+    let svc = host.scheduled_tasks();
+    let created = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: HOUR as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap();
+    let other = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: HOUR as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap();
+    svc.run_now(&host, &created.scheduled_task_id, None)
+        .await
+        .unwrap();
+    svc.run_now(&host, &other.scheduled_task_id, None)
+        .await
+        .unwrap();
+    assert_eq!(queued_firings(&host, &thread), 2);
+    host.command(ClientFrame::DeleteScheduledTask {
+        req_id: "req-delete".into(),
+        client_request_id: "cid-delete".into(),
+        scheduled_task_id: created.scheduled_task_id.clone(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        queued_firings(&host, &thread),
+        1,
+        "only the deleted task's wake left the queue"
+    );
+    // The other task's wake still runs once the turn ends.
+    assert!(fake.finish_turn(&thread, "done"));
+    wait_turn(&fake, &thread).await;
+    assert_eq!(queued_firings(&host, &thread), 0);
+    assert!(fake.finish_turn(&thread, "done"));
+    wait_settled(svc, &other.scheduled_task_id).await;
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_person_message_to_a_bot_keeps_its_answer_even_when_it_reads_like_a_marker() {
     let (_dir, host, fake) = open_host(false).await;

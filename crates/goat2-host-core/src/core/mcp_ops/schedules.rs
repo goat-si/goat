@@ -547,7 +547,7 @@ impl Host {
         if let Err(msg) = crate::mcp::schedule::validate_delete(&args) {
             return err(ErrorCode::InvalidRequest, "invalid_params", msg);
         }
-        let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
+        let fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
             caller,
             "schedule.delete",
@@ -567,17 +567,19 @@ impl Host {
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
 
-        match self
-            .inner
-            .bot
-            .scheduled_tasks()
-            .delete_task(&args.scheduled_task_id, Some(&caller_project_id))
-        {
-            Ok(true) => SurfaceResult::ok(json!({
-                "scheduledTaskId": args.scheduled_task_id,
-                "deleted": true,
-            })),
-            Ok(false) => err(
+        let deleted = (self.inner.bot.scheduled_tasks())
+            .delete_task_with_wakes(&args.scheduled_task_id, Some(&caller_project_id));
+        // The fence goes first: a purge asks the bound thread's actor, which may be this caller.
+        drop(fenced);
+        match deleted {
+            Ok(Some(wakes)) => {
+                crate::scheduled_tasks::runner::purge_wakes(self, wakes).await;
+                SurfaceResult::ok(json!({
+                    "scheduledTaskId": args.scheduled_task_id,
+                    "deleted": true,
+                }))
+            }
+            Ok(None) => err(
                 ErrorCode::NotFound,
                 "scheduled_task_not_found",
                 format!("scheduled task '{}' not found", args.scheduled_task_id),

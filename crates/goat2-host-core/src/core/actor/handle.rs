@@ -478,7 +478,7 @@ impl Actor {
                     let result = self.accept_approved(delivery).await;
                     let _ = reply.send(result);
                 }
-                Msg::Wake(input, reply) => {
+                Msg::Wake(mut input, reply) => {
                     let automatic = input.client_request_id.starts_with("pr-watch:");
                     let is_progress_wake =
                         input.client_request_id.starts_with("pr-watch:progress:");
@@ -515,10 +515,16 @@ impl Actor {
                     };
                     let result = match prior {
                         Ok(Some(ack)) => Ok(ack),
-                        // While a turn runs a watch update never becomes a queued row: it waits
-                        // with the watch, which sends the thread's updates together when this
-                        // actor is idle again. A person's Stop with hold keeps them queued as
-                        // before (they see them when they resume).
+                        // While a turn runs that the engine can steer, the watch's updates are
+                        // steered into it (one input for every update waiting at that moment).
+                        Ok(None) if automatic && !self.held && self.wake_steers_now() => {
+                            input.mode = Some(InputMode::Steer);
+                            self.accept_with(input, Vec::new(), automatic).await
+                        }
+                        // Otherwise a watch update never becomes a queued row while a turn runs:
+                        // it waits with the watch, which sends the thread's updates together
+                        // when this actor is idle again. A person's Stop with hold keeps them
+                        // queued as before (they see them when they resume).
                         Ok(None)
                             if automatic && !self.held && !matches!(self.phase, Phase::Idle) =>
                         {

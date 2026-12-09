@@ -1437,6 +1437,8 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
         auto_finish: false,
         ..FakeScript::default()
     });
+    // The queue path: an engine that cannot steer, so the firing waits behind the busy turn.
+    fake.without_steering();
     let host = Host::open(
         HostOptions::new(
             dir.path().to_path_buf(),
@@ -1677,6 +1679,8 @@ async fn concurrent_manual_run_now_burst_coalesces_on_busy_bound_thread() {
         auto_finish: false,
         ..FakeScript::default()
     });
+    // The queue path: an engine that cannot steer, so the firing waits behind the busy turn.
+    fake.without_steering();
     let host = Host::open(
         HostOptions::new(
             dir.path().to_path_buf(),
@@ -1798,6 +1802,8 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
         auto_finish: false,
         ..FakeScript::default()
     });
+    // The queue path: an engine that cannot steer, so the firing waits behind the busy turn.
+    fake.without_steering();
     let host = Host::open(
         HostOptions::new(
             dir.path().to_path_buf(),

@@ -2128,6 +2128,15 @@ impl Actor {
                 |caps| caps.turns.supports_active_steering,
             )
     }
+    /// Whether a host wake (a pull request watch update) can be steered into the running turn
+    /// now: a started, unstopped turn on an engine that steers, on a thread that is not a bot.
+    fn wake_steers_now(&self) -> bool {
+        matches!(&self.phase, Phase::Running(run) if !run.stopping && !run.turn_id.is_empty())
+            && self.session.is_some()
+            && !self.resend_blocked()
+            && (self.host.inner.store.card(&self.id))
+                .is_some_and(|card| card.kind != ThreadKind::Bot && self.engine_steers_now(&card))
+    }
     fn append(&self, events: Vec<LogEvent>) -> Option<crate::store::Appended> {
         // Host-built lines with no caller to answer: the actor's own state has already moved on
         // (an engine event taken, a run ended), so a refused line leaves the log disagreeing with
