@@ -171,41 +171,53 @@ describe("App-lifetime ComputerUseEmergencyStopCoordinator", () => {
       } as unknown as HostFrame);
     });
 
-    // 1. Viewing browser thread (tab-thread): Escape triggers host-wide stopComputerUse
-    // (must preempt App's daily shortcut stop_turn on the running tab-thread).
+    // 1. Viewing browser thread (tab-thread): bare Escape does NOT trigger stopComputerUse,
+    // while Cmd+Shift+Escape triggers host-wide stopComputerUse (and preempts stop_turn).
     const commandSpy = vi.spyOn(client, "command");
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
+    expect(stopComputerUseSpy).not.toHaveBeenCalled();
+
+    commandSpy.mockClear();
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      );
+    });
     expect(stopComputerUseSpy).toHaveBeenCalledTimes(1);
-    expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped with Esc");
+    expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped computer use");
     expect(commandSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
 
     // 2. Switch to New Thread draft (unmounts V1StartedThreadCanvas & PreviewSessionStack):
-    // Escape MUST STILL trigger stopComputerUse while background desktop automation runs.
+    // Panic chord MUST STILL trigger stopComputerUse while background desktop automation runs.
     stopComputerUseSpy.mockClear();
     await act(async () => {
       ui.set({ mode: "threads", threadId: null });
     });
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, bubbles: true, cancelable: true }),
+      );
     });
     expect(stopComputerUseSpy).toHaveBeenCalledTimes(1);
-    expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped with Esc");
+    expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped computer use");
 
     // 3. Switch to Settings (unmounts ThreadMode entirely):
-    // Escape MUST STILL trigger stopComputerUse while background desktop automation runs.
+    // Panic chord MUST STILL trigger stopComputerUse while background desktop automation runs.
     stopComputerUseSpy.mockClear();
     await act(async () => {
       ui.set({ mode: "settings", settingsPath: SETTINGS_GENERAL_PATH, settingsSearch: {} });
     });
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", code: "Escape", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      );
     });
     expect(stopComputerUseSpy).toHaveBeenCalledTimes(1);
-    expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped with Esc");
+    expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped computer use");
 
-    // 4. Desktop cursor finishes (resting): Escape in Settings no longer calls stopComputerUse.
+    // 4. Desktop cursor finishes (resting): panic chord in Settings no longer calls stopComputerUse.
     stopComputerUseSpy.mockClear();
     await act(async () => {
       transport.emit({
@@ -220,7 +232,9 @@ describe("App-lifetime ComputerUseEmergencyStopCoordinator", () => {
       } as unknown as HostFrame);
     });
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      );
     });
     expect(stopComputerUseSpy).not.toHaveBeenCalled();
   });

@@ -89,9 +89,10 @@ export interface CuaSafetyBridge {
 
 const POWER_HOLD_KEY = "cua-active";
 const POWER_HOLD_OWNER = "cua-safety";
-const ESCAPE_ACCELERATOR = "Escape";
-const WINDOWS_PANIC_ACCELERATORS = ["CommandOrControl+Shift+Escape", "Control+Alt+."] as const;
-const EMERGENCY_STOP_REASON = "Stopped computer use (Esc)";
+// Never grab bare "Escape" globally (it disrupts editors, browsers, modals, and agent apps)
+// and never register macOS Cmd+Option+Esc (Force Quit). Use non-conflicting panic chords only.
+const PANIC_CHORD_ACCELERATORS = ["CommandOrControl+Shift+Escape", "Control+Alt+."] as const;
+const EMERGENCY_STOP_REASON = "Stopped computer use";
 const RECONNECT_BACKOFF_MS = [500, 1_000, 2_000, 5_000] as const;
 const MAX_LINE_BUFFER_CHARS = 65_536;
 const POST_TIMEOUT_MS = 5_000;
@@ -164,7 +165,7 @@ export function evaluateEscapeCapability(params: {
       reason: "wayland_global_escape_unsupported",
       accelerator: null,
       diagnostic:
-        "Global Escape shortcut is unavailable on Linux Wayland; use the tray or GOAT Stop button.",
+        "Global stop shortcut is unavailable on Linux Wayland; use the tray or GOAT Stop button.",
     };
   }
 
@@ -176,9 +177,7 @@ export function evaluateEscapeCapability(params: {
       reason: registrationFailed ? "global_shortcut_register_failed" : "inactive",
       accelerator: null,
       diagnostic: registrationFailed
-        ? platform === "win32"
-          ? "Windows global panic shortcut registration failed; use the tray or GOAT Stop button."
-          : "Global Escape shortcut registration failed; use the tray or GOAT Stop button."
+        ? "Global stop shortcut registration failed; use the tray or GOAT Stop button."
         : null,
     };
   }
@@ -189,7 +188,7 @@ export function evaluateEscapeCapability(params: {
       escapeRegistered: true,
       nativeTapAvailable: false,
       reason: "global_shortcut_active",
-      accelerator: registeredAccelerator ?? (platform === "win32" ? WINDOWS_PANIC_ACCELERATORS[0] : ESCAPE_ACCELERATOR),
+      accelerator: registeredAccelerator ?? PANIC_CHORD_ACCELERATORS[0],
       diagnostic: null,
     };
   }
@@ -201,9 +200,7 @@ export function evaluateEscapeCapability(params: {
     reason: "global_shortcut_register_failed",
     accelerator: null,
     diagnostic:
-      platform === "win32"
-        ? "Windows global panic shortcut registration failed; use the tray or GOAT Stop button."
-        : "Global Escape shortcut registration failed; use the tray or GOAT Stop button.",
+      "Global stop shortcut registration failed; use the tray or GOAT Stop button.",
   };
 }
 
@@ -340,8 +337,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     lockSyncChain = lockSyncChain.then(run, run);
   };
 
-  const candidateAccelerators = (): ReadonlyArray<string> =>
-    platform === "win32" ? WINDOWS_PANIC_ACCELERATORS : [ESCAPE_ACCELERATOR];
+  const candidateAccelerators = (): ReadonlyArray<string> => PANIC_CHORD_ACCELERATORS;
 
   const unregisterEscape = (): void => {
     const targets = new Set<string>();
@@ -354,7 +350,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       }
     }
     if (escapeRegistered && targets.size === 0) {
-      targets.add(platform === "win32" ? WINDOWS_PANIC_ACCELERATORS[0] : ESCAPE_ACCELERATOR);
+      targets.add(PANIC_CHORD_ACCELERATORS[0]);
     }
     escapeRegistered = false;
     registeredAccelerator = null;

@@ -271,7 +271,7 @@ it("suppresses duplicate unresolved fallback cards once a thread already has a r
   expect(client.stopComputerUse).not.toHaveBeenCalled();
 });
 
-it("triggers host-wide desktop emergency stop on Escape via ComputerUseEmergencyStopCoordinator across threads and expanded cards, ignores completed 60s desktop cards once control ends, and stops browser on Escape", async () => {
+it("triggers host-wide desktop emergency stop on the panic chords (never bare Escape) via ComputerUseEmergencyStopCoordinator across threads and expanded cards, ignores completed 60s desktop cards once control ends, and stops browser via its Stop button", async () => {
   const now = new Date().toISOString();
   const state = emptyState();
   for (const [id, target] of [["app-thread", { kind: "app", label: "Notes" }], ["tab-thread", { kind: "tab", label: "example.test" }]] as const) {
@@ -298,27 +298,42 @@ it("triggers host-wide desktop emergency stop on Escape via ComputerUseEmergency
   expect(browserArticle.textContent).toContain("example.test");
   const expandBtn = browserArticle.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
   expandBtn.focus();
-
-  // 1. Cross-thread non-expanded focused browser card: Escape triggers host-wide stopComputerUse (not stop_thread).
-  await act(async () => {
+  const bareEscape = async () => act(async () => {
     expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   });
-  expect(client.stopComputerUse).toHaveBeenCalledWith("Stopped with Esc");
-  expect(client.command).not.toHaveBeenCalled();
+  const shiftEscapeChord = async () => act(async () => {
+    expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+  });
+  const periodChord = async () => act(async () => {
+    expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", ctrlKey: true, bubbles: true, cancelable: true }));
+  });
 
-  // 2. Cross-thread expanded browser card while desktop is active: Escape collapses AND triggers stopComputerUse.
+  // 1. Cross-thread non-expanded focused browser card: bare Escape stops nothing (#4688); the panic chord
+  // triggers host-wide stopComputerUse (not stop_thread) and leaves the browser card running.
+  await bareEscape();
+  expect(client.stopComputerUse).not.toHaveBeenCalled();
+  expect(Object.keys(usePersonHeldBrowserTabs.getState().explicitTakeovers)).toHaveLength(0);
+  await shiftEscapeChord();
+  expect(client.stopComputerUse).toHaveBeenCalledTimes(1);
+  expect(client.stopComputerUse).toHaveBeenCalledWith("Stopped computer use");
+  expect(client.command).not.toHaveBeenCalled();
+  expect(Object.keys(usePersonHeldBrowserTabs.getState().explicitTakeovers)).toHaveLength(0);
+
+  // 2. Cross-thread expanded browser card while desktop is active: bare Escape only collapses; Cmd/Ctrl+. stops.
   client.stopComputerUse.mockClear();
   await act(async () => expandBtn.click());
   expect(browserArticle.getAttribute("data-expanded")).toBe("true");
-  await act(async () => {
-    expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
+  await bareEscape();
   expect(browserArticle.getAttribute("data-expanded")).toBe("false");
-  expect(client.stopComputerUse).toHaveBeenCalledWith("Stopped with Esc");
+  expect(client.stopComputerUse).not.toHaveBeenCalled();
+  await periodChord();
+  expect(client.stopComputerUse).toHaveBeenCalledTimes(1);
+  expect(client.stopComputerUse).toHaveBeenCalledWith("Stopped computer use");
   expect(client.command).not.toHaveBeenCalled();
 
   // 3. When desktop tool call completes (retained for 60s preview window, running empty, no desktop cursor),
-  // Escape no longer triggers spurious stopComputerUse and pauses the focused browser session instead (never stop_thread).
+  // the panic chord no longer triggers a spurious stopComputerUse, bare Escape still stops nothing, and the
+  // browser card's explicit Stop button pauses the browser session (never stop_thread).
   reloadPersonHoldsForTests();
   client.stopComputerUse.mockClear();
   const nextThreads = {
@@ -328,9 +343,11 @@ it("triggers host-wide desktop emergency stop on Escape via ComputerUseEmergency
   snapshot = { ...snapshot, state: { ...state, threads: nextThreads } };
   await act(async () => { for (const listener of listeners) listener(); });
   expandBtn.focus();
-  await act(async () => {
-    expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
+  await shiftEscapeChord();
+  await bareEscape();
+  expect(client.stopComputerUse).not.toHaveBeenCalled();
+  expect(Object.keys(usePersonHeldBrowserTabs.getState().explicitTakeovers)).toHaveLength(0);
+  await act(async () => browserArticle.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
   expect(client.stopComputerUse).not.toHaveBeenCalled();
   expect(client.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
   expect(Object.keys(usePersonHeldBrowserTabs.getState().explicitTakeovers).length).toBeGreaterThan(0);
@@ -912,7 +929,8 @@ it("stops and resumes physical iOS, physical Android, iOS Simulator, and Android
     expect(container.querySelectorAll('article[data-card-kind="device"]')).toHaveLength(4);
   });
 
-  // 1. Stop each of the 4 device cards (and test focused Escape on the Android emulator card).
+  // 1. Stop each of the 4 device cards with its Stop button; focused bare Escape on the Android emulator card
+  // pauses nothing (#4688 removed per-card bare Escape stop).
   const clickStop = async (label: string) => {
     const article = container.querySelector<HTMLElement>(`article[aria-label="${label}: Working"]`);
     expect(article).not.toBeNull();
@@ -926,15 +944,18 @@ it("stops and resumes physical iOS, physical Android, iOS Simulator, and Android
   await clickStop("iPhone 18 Sim");
   await clickStop("Pixel 10");
 
-  // Focused Escape on Android Emulator card also pauses without stop_thread.
   const emuArticle = container.querySelector<HTMLElement>('article[aria-label="Pixel Sim: Working"]')!;
   const emuExpand = emuArticle.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
   emuExpand.focus();
+  const pausesBeforeEscape = calls.length;
   await act(async () => {
     emuExpand.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await Promise.resolve();
     await Promise.resolve();
   });
+  expect(calls).toHaveLength(pausesBeforeEscape);
+  expect(container.querySelector('article[aria-label="Pixel Sim: Working"]')).not.toBeNull();
+  await clickStop("Pixel Sim");
 
   await vi.waitFor(() => {
     expect(container.querySelectorAll('article[aria-label$=": Paused"]')).toHaveLength(4);

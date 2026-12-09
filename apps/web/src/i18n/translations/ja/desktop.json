@@ -204,7 +204,7 @@
   "desktop.startHost": "ホストを起動",
   "desktop.toggleDevTools": "開発者ツールを切り替え",
   "desktop.trayBots": "ボット",
-  "desktop.trayEscapeUnavailableWayland": "Wayland では Esc 停止を利用できません — トレイの停止を使用してください",
+  "desktop.trayEscapeUnavailableWayland": "Wayland ではグローバル停止ショートカットを利用できません — トレイの停止を使用してください",
   "desktop.trayMainBot": "メインボット",
   "desktop.trayMore": "その他",
   "desktop.trayNeedsYouOne": "要確認 {count}",

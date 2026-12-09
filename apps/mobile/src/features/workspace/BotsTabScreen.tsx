@@ -31,6 +31,7 @@ import {
 } from "../goat-bot/MobileBotSvgChips";
 import { useMobileBotRoster } from "../goat-bot/useMobileBotRoster";
 import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
+import { setMobileBotPinnedIds, useMobileBotPinnedIds } from "../goat-bot/mobileBotPinned";
 import { isComputerReadable } from "../goat-bot/useKeptPerComputer";
 import { useMobileGoatBotFace } from "../goat-bot/useMobileGoatBotFace";
 import { useMobileGoatBotHomeMode } from "../goat-bot/useMobileGoatBotHomeMode";
@@ -363,12 +364,15 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const isFocused = useIsFocused();
   const nowMs = useNowMinuteMs(isFocused);
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
-  const [customPinnedIds, setCustomPinnedIds] = useState<ReadonlyArray<string> | null>(null);
   const [showAllBots, setShowAllBots] = useState(false);
   // The New bot sheet belongs to the computer it was opened on; it closes when the roster leaves it.
   const [newBotOn, setNewBotOn] = useState<EnvironmentId | null>(null);
   if (newBotOn !== null && newBotOn !== roster.environmentId) setNewBotOn(null);
   const registry = useContext(RegistryContext);
+  // Pins are the person's choice per computer and outlive this screen: iOS unmounts it on every tab switch, and a
+  // pin kept in component state came back after the next visit or restart.
+  const pinComputer = roster.environmentId === null ? "" : String(roster.environmentId);
+  const customPinnedIds = useMobileBotPinnedIds(pinComputer);
   // This screen as it is now: mounted and the computer its roster shows. A create's answer reads it.
   const mount = useRef({ mounted: true, environmentId: roster.environmentId });
   // oxlint-disable-next-line goat/react-effect-budget -- A create answers later; it must read this screen's committed state.
@@ -449,17 +453,17 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const canPinMore = pinnedEntries.length < MAX_PINNED_BOTS;
   const liveRosterIds = new Set(rosterEntries.map((item) => item.id));
   const pinMember = (botId: string) => {
-    setCustomPinnedIds((current) => {
-      const base = (current ?? defaultPinnedIds).filter((id) => liveRosterIds.has(id));
-      if (base.includes(botId)) return base;
-      return [...base, botId].slice(0, MAX_PINNED_BOTS);
-    });
+    const base = (customPinnedIds ?? defaultPinnedIds).filter((id) => liveRosterIds.has(id));
+    if (base.includes(botId)) return;
+    setMobileBotPinnedIds(pinComputer, [...base, botId].slice(0, MAX_PINNED_BOTS));
   };
   const unpinMember = (botId: string) => {
-    setCustomPinnedIds((current) => {
-      const base = (current ?? defaultPinnedIds).filter((id) => liveRosterIds.has(id));
-      return base.filter((id) => id !== botId);
-    });
+    // An empty list is a choice too: unpinning the last member never brings the default pins back.
+    const base = (customPinnedIds ?? defaultPinnedIds).filter((id) => liveRosterIds.has(id));
+    setMobileBotPinnedIds(
+      pinComputer,
+      base.filter((id) => id !== botId),
+    );
   };
   const visibleUnpinned = showAllBots
     ? unpinnedEntries

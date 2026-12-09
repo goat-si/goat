@@ -450,7 +450,7 @@ async fn helper_fd3_person_stop_immediately_triggers_emergency_stop_and_kills_in
                 rf.flush()
             while not os.path.exists({trigger:?}):
                 time.sleep(0.01)  # discipline-allow: test-fixed-sleep fake driver script, moved unchanged from cua/engine.rs
-            os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
+            os.write(overlay_fd(), b'{{"personStop":"person_panic_chord"}}\n')
             # Block until killed by the host's immediate emergency stop.
             time.sleep(30)  # discipline-allow: test-fixed-sleep fake driver script, moved unchanged from cua/engine.rs
             handled = True

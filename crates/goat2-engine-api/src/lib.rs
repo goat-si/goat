@@ -1794,6 +1794,20 @@ pub trait EngineSession: Send + Sync {
     fn is_exited(&self) -> bool {
         false
     }
+    /// Part 4 P4-D: a process started later from this session's engine reference continues the
+    /// same conversation (Codex thread/resume, Claude --resume, ACP session/load or
+    /// session/resume, Pi --session, a helper's resume). Only then may the host stop the idle
+    /// process early and resume it on the next turn; false (default) keeps it for as long as the
+    /// thread lives, since its context exists only in the process.
+    fn is_resumable(&self) -> bool {
+        false
+    }
+    /// Part 4 P4-D: process-bound background work (background commands, async subagents, a held
+    /// wake turn) still runs inside this idle process and would die with it. The host never
+    /// stops an idle process while this is true, however long the work runs. Default false.
+    fn has_pending_background_work(&self) -> bool {
+        false
+    }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);
 }

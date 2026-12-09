@@ -10,6 +10,7 @@ import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";
 import { findThreadCard, machineForNode, resolveThreadOpenKey, threadKey } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { useMachineInterest, useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { readFleetSnapshot, watchFleetSnapshot } from "./fleetSnapshot.ts";
 
 /** Where a turn's tool call said a thread runs: no host for this machine, else the host label and the peer's node id. */
 export interface TurnThreadPlace {
@@ -108,41 +109,6 @@ export function lookupTurnThreadCard(
 
 const NO_SUBSCRIBE = () => () => {};
 
-type FleetWatchable = {
-  readonly watchFleet?: (cb: (feed: { readonly snapshot: FleetSnapshot | null }) => void) => () => void;
-};
-const fleetSnapshots = new WeakMap<object, FleetSnapshot | null>();
-const fleetSubscriptions = new WeakMap<object, (notify: () => void) => () => void>();
-
-function watchFleetSnapshot(client: FleetWatchable): (notify: () => void) => () => void {
-  let sub = fleetSubscriptions.get(client);
-  if (!sub) {
-    const listeners = new Set<() => void>();
-    let stop: (() => void) | null = null;
-    sub = (notify) => {
-      listeners.add(notify);
-      if (stop === null && typeof client.watchFleet === "function") {
-        stop = client.watchFleet((feed) => {
-          const next = feed.snapshot ?? null;
-          if (fleetSnapshots.get(client) === next) return;
-          fleetSnapshots.set(client, next);
-          for (const listener of listeners) listener();
-        });
-      }
-      return () => {
-        listeners.delete(notify);
-        if (listeners.size === 0 && stop !== null) {
-          stop();
-          stop = null;
-          fleetSnapshots.delete(client);
-        }
-      };
-    };
-    fleetSubscriptions.set(client, sub);
-  }
-  return sub;
-}
-
 function knownMachinesOfFleet(snapshot: FleetSnapshot | null): KnownMachines | undefined {
   if (snapshot === null) return undefined;
   const local = findLocalFleetMachine(snapshot);
@@ -169,7 +135,7 @@ export function useTurnThreadCardPlace(place: TurnThreadPlace | null, localEnvir
   const needsFleet = present && (host !== null || nodeId !== null) && client !== null && typeof client.watchFleet === "function";
   const fleetSnapshot = useSyncExternalStore(
     needsFleet ? watchFleetSnapshot(client) : NO_SUBSCRIBE,
-    () => (needsFleet ? (fleetSnapshots.get(client) ?? null) : null),
+    () => (needsFleet ? readFleetSnapshot(client) : null),
     () => null,
   );
   const known = knownMachinesOfFleet(fleetSnapshot);

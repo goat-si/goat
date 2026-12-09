@@ -49,6 +49,8 @@ mod host_secrets;
 mod host_services;
 mod host_threads;
 mod host_tokens;
+#[cfg(test)]
+mod idle_reclaim_tests;
 pub mod inbox_feed;
 pub mod instructions;
 pub mod live_residency;
@@ -176,8 +178,8 @@ impl StopWithdrawal {
 
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
-    ENGINE_IDLE_STOP_SECS, ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT,
-    MAX_CONCURRENT_STARTS,
+    ENGINE_IDLE_RECLAIM_FOCUSED_SECS, ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS,
+    ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT, MAX_CONCURRENT_STARTS,
 };
 use goat2_contracts::{
     BotId, BotProfile, ChildResultStatus, ContentStreamKind, ItemId, LogEvent, NotifyKind,

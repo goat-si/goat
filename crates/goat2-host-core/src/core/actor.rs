@@ -1617,6 +1617,8 @@ struct Actor {
     /// the restore again.
     restore_failure: Option<String>,
     idle_gen: u64,
+    /// When the engine last went idle, or stopped for idleness ([Actor::reclaim_idle_engine]).
+    idle_since: Instant,
     /// When the armed provider-wait timer fires (one at a time; see [Self::arm_wait_check]).
     wait_timer_at: Option<Instant>,
     /// Snooze `(snoozed_until, snoozed_at)` placed by `snooze_limited_threads`, cleared on any
@@ -1816,6 +1818,11 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         false
     };
     let deferred_bot_switch = crate::bot::registry::persisted_pending_deferred_switch(&host, &card);
+    // An actor evicted while idle (P4-D) left its process generation in the runtime row: the
+    // next session's generation continues from it.
+    let pgen = host
+        .runtime_of(&card.id)
+        .map_or(0, |rt| rt.process_generation);
     let mut actor = Actor {
         host,
         id: card.id.clone(),
@@ -1828,7 +1835,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         permit_wait: None,
         plan_probe_wait: None,
         permit_generation: 0,
-        pgen: 0,
+        pgen,
         held,
         fork_holds: std::collections::HashSet::new(),
         stopped_wait_children: std::collections::HashMap::new(),
@@ -1849,6 +1856,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         workspace_restoring: false,
         restore_failure: None,
         idle_gen: 0,
+        idle_since: Instant::now(),
         wait_timer_at: None,
         usage_limit_snooze: None,
         usage_limit_snooze_attempted_until: None,
@@ -1897,6 +1905,9 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 continue;
             }
             let label = format!("{msg:?}");
+            // P4-D: an idle timer of the current generation with no engine may end this actor.
+            let idle_check = matches!(&msg, Msg::IdleCheck(g) if *g == actor.idle_gen)
+                && actor.session.is_none();
             let trace = match &msg {
                 Msg::TracedInput(_, _, trace) => Some(trace.clone()),
                 _ => None,
@@ -1977,6 +1988,9 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                     took.as_millis() as u64,
                     serde_json::json!({ "thread": actor.id, "msg": label }),
                 );
+            }
+            if idle_check && actor.evict(&mut rx) {
+                break;
             }
         }
     });

@@ -1109,6 +1109,45 @@ impl CommandEngine {
         Ok(session.wait_auth.pending_challenge().cloned())
     }
 
+    /// Opens a `wait_auth` challenge only when none is pending (`Ok(None)` otherwise), checked and
+    /// opened under one lock. Unlike [`Self::begin_wait_auth`] it leaves the HID release to the
+    /// caller, so the caller can classify that release's outcome.
+    pub async fn try_begin_wait_auth(
+        &self,
+        device_id: &str,
+        reason: &str,
+        timeout_ms: u64,
+    ) -> Result<Option<WaitAuthIssue>, PhoneError> {
+        let mut state = self.state.lock().await;
+        let session = state
+            .sessions
+            .get_mut(device_id)
+            .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
+        if session.wait_auth.is_pending() {
+            return Ok(None);
+        }
+        let fg = session
+            .last_observation
+            .as_ref()
+            .and_then(|o| o.foreground_bundle.clone());
+        Ok(Some(session.wait_auth.begin(
+            device_id,
+            fg.as_deref(),
+            reason,
+            timeout_ms,
+        )))
+    }
+
+    /// Withdraws the pending challenge `challenge_id` on `device_id` (see
+    /// [`WaitAuthController::withdraw`]); `false` when it is no longer pending.
+    pub async fn withdraw_wait_auth(&self, device_id: &str, challenge_id: &str) -> bool {
+        let mut state = self.state.lock().await;
+        state
+            .sessions
+            .get_mut(device_id)
+            .is_some_and(|session| session.wait_auth.withdraw(challenge_id))
+    }
+
     pub async fn resume_wait_auth(
         &self,
         device_id: &str,
@@ -1209,7 +1248,12 @@ impl CommandEngine {
                         .to_owned(),
                 });
             }
-            if session.wait_auth.is_pending() {
+            // Lifting a finger stays allowed during a handoff, so a touch already down can end.
+            let lifts_touch = matches!(
+                event,
+                LiveInputEvent::TouchEnd { .. } | LiveInputEvent::TouchCancel { .. }
+            );
+            if session.wait_auth.is_pending() && !lifts_touch {
                 return Err(PhoneError::ControlLocked(
                     "human authentication handoff is pending".to_owned(),
                 ));

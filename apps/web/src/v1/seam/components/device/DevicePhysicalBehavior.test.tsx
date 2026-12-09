@@ -139,6 +139,18 @@ describe("physical device controls", () => {
     await act(async () => root.render(<DeviceOwnership {...props} />));
     expect(host.textContent).toContain("이 스레드에서 시작함");
   });
+  it("shakes a simulator or emulator from the tools panel and offers no shake on a physical phone", async () => {
+    const actSpy = controls.act as ReturnType<typeof vi.fn>;
+    const renderTools = (platform: "ios" | "android", physical: boolean) => root.render(<DeviceToolsPanel controls={controls} device={device(platform, physical)} hostDiagnostics={undefined} access={null} axOverlay={false} onAxOverlayChange={vi.fn()} onClose={vi.fn()} />);
+    for (const platform of ["ios", "android"] as const) {
+      actSpy.mockClear();
+      await act(async () => renderTools(platform, false));
+      await act(async () => button("Shake device")?.click());
+      expect(actSpy.mock.calls).toEqual([[{ type: "shake" }]]);
+      await act(async () => renderTools(platform, true));
+      expect(button("Shake device")).toBeUndefined();
+    }
+  });
   it("renders deterministic edge-gesture rail buttons only for physical iOS and dispatches the expected buttons", async () => {
     const pressButton = vi.fn();
     const renderRail = (platform: "ios" | "android", physical: boolean) =>

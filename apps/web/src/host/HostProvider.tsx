@@ -7,6 +7,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { desktopWakeups } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot, type MachineOpenState } from "./client.ts";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
+import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
@@ -23,7 +24,15 @@ import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withRemoteProjectScripts, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
-export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
+export interface Goat2HostConfig {
+  wsUrl: string | null;
+  token: string | null;
+  build?: { commit: string; branch: string; builtAt: string; dirty?: boolean };
+  /** P4-A desktop preload: the current endpoint (empty until the local host is ready). Absent in older desktop builds. */
+  getHostEndpoint?: () => DesktopHostEndpoint;
+  /** P4-A desktop preload: every endpoint change (host ready, new server start, host gone); returns an unsubscribe. */
+  onHostEndpointChanged?: (listener: (endpoint: DesktopHostEndpoint) => void) => () => void;
+}
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
 
 export interface HostContextValue { transport?: WebSocketTransport; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null }
@@ -41,8 +50,20 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const injected = window.goat2Host;
   const urlToken = captureLocationAuthToken(loc);
   const hostParam = params.get("host");
+  if (injected && typeof injected.onHostEndpointChanged === "function") {
+    // Desktop (P4-A): the window loaded before the host was ready, or will see it start again; one transport binds to
+    // each endpoint the preload hands over, in place, with no reload. Until the first one it is "connecting" while the
+    // host starts and "closed" when it is down; the UI draws the last session's cache meanwhile.
+    const endpoint = desktopHostEndpoint(injected) ?? { wsUrl: null, token: null };
+    const transport = new WebSocketTransport(endpoint.wsUrl, endpoint.token, {
+      waiting: endpoint.status === "down" ? "down" : "pending",
+      subscribeEndpoint: (listener) => subscribeDesktopHostEndpoint(listener, injected),
+    });
+    const client = new HostClient(transport, { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
+    return { client, transport, rawTransport: transport, now: () => new Date(), desktop: true, build: injected.build ?? null };
+  }
   if (injected && !injected.wsUrl) {
-    // Desktop before the host printed its start line: the shell reloads the window once it has a URL.
+    // An older desktop preload before the host printed its start line: that shell reloads the window once it has a URL.
     const client = new HostClient(new OfflineTransport(), { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
     return { client, now: () => new Date(), desktop: true, build: injected.build ?? null };
   }

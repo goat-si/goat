@@ -310,3 +310,37 @@ describe("ComposerVoiceButton", () => {
     });
   });
 });
+
+describe("ComposerVoiceButton with a desktop window that loaded before the host (P4-A)", () => {
+  it("probes again when the host endpoint arrives instead of staying unavailable", async () => {
+    let current: { wsUrl: string | null; token: string | null } = { wsUrl: null, token: null };
+    let push: ((endpoint: { wsUrl: string | null; token: string | null }) => void) | null = null;
+    window.goat2Host = {
+      wsUrl: null,
+      token: null,
+      getHostEndpoint: () => current,
+      onHostEndpointChanged: (listener: (endpoint: { wsUrl: string | null; token: string | null }) => void) => {
+        push = listener;
+        return () => {
+          push = null;
+        };
+      },
+    } as never;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ backendAttached: true, state: "ready" }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const host = render(createElement(ComposerVoiceButton, { onClick: vi.fn() }));
+    await flushMicrotasks();
+    expect(fetchMock).not.toHaveBeenCalled();
+    current = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-late" };
+    await act(async () => {
+      push!(current);
+    });
+    await flushMicrotasks();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:3873/api/speech/status");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok-late");
+    expect(host.querySelector("[data-composer-voice-button]")).not.toBeNull();
+  });
+});

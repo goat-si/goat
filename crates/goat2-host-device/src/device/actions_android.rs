@@ -348,9 +348,83 @@ pub(crate) async fn run_android_action(input: &DeviceActionInput) -> Result<(), 
         }
         DeviceActionInput::SetLiquidGlass { .. }
         | DeviceActionInput::SetColorFilter { .. }
-        | DeviceActionInput::Shake { .. }
         | DeviceActionInput::SendPush { .. } => Err(unsupported(input.action_type())),
+        DeviceActionInput::Shake { .. } => shake_emulator(serial).await,
     }
+}
+
+/// Accelerometer spikes (m/s², `x:y:z`) that Android's shake detectors read as one shake.
+const SHAKE_PULSES: [&str; 6] = [
+    "15:9.8:0",
+    "-15:9.8:0",
+    "15:9.8:0",
+    "-15:9.8:0",
+    "15:9.8:0",
+    "-15:9.8:0",
+];
+const SHAKE_PULSE_GAP: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// Reads the emulator console's `sensor get acceleration` reply as an `x:y:z` value to restore.
+fn parse_emu_acceleration(reply: &str) -> Option<String> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"acceleration\s*[=:]\s*(-?[0-9.]+):(-?[0-9.]+):(-?[0-9.]+)").unwrap()
+    });
+    let caps = RE.captures(reply)?;
+    let axes: Vec<f64> = (1..=3)
+        .map(|i| caps[i].parse::<f64>().ok().filter(|v| v.is_finite()))
+        .collect::<Option<_>>()?;
+    Some(format!("{}:{}:{}", axes[0], axes[1], axes[2]))
+}
+
+/// Shakes an emulator through its console accelerometer and puts the reading it had back, so the
+/// emulator's orientation is unchanged. A physical device has no console sensor: unsupported.
+async fn shake_emulator(serial: &str) -> Result<(), DeviceError> {
+    if !is_android_emulator_serial(serial) {
+        return Err(unsupported("shake"));
+    }
+    let current = adb(serial, &["emu", "sensor", "get", "acceleration"], "shake").await?;
+    let reply = String::from_utf8_lossy(&current.stdout).into_owned();
+    check_command_ok("shake", current)?;
+    let Some(restore) = parse_emu_acceleration(&reply) else {
+        return Err(DeviceError::operation_failed(
+            "shake",
+            "sensor_unreadable",
+            "Device shake failed: the emulator did not report its accelerometer, so nothing was sent.",
+            true,
+        ));
+    };
+    // The pulses and the restore run on their own task: a caller that gives up mid-shake cannot
+    // stop the restore, so the emulator is never left tilted.
+    let serial = serial.to_owned();
+    tokio::spawn(async move {
+        let set = |value: String| {
+            let serial = serial.clone();
+            async move {
+                let args = ["emu", "sensor", "set", "acceleration", value.as_str()];
+                check_command_ok("shake", adb(&serial, &args, "shake").await?)
+            }
+        };
+        let mut shaken = Ok(());
+        for pulse in SHAKE_PULSES {
+            shaken = set(pulse.to_owned()).await;
+            if shaken.is_err() {
+                break;
+            }
+            tokio::time::sleep(SHAKE_PULSE_GAP).await;
+        }
+        // Restore even after a failed pulse: a stuck spike would leave the emulator tilted.
+        let restored = set(restore).await;
+        shaken.and(restored)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(DeviceError::operation_failed(
+            "shake",
+            "command_failed",
+            "Device shake failed: the shake task stopped before it finished.",
+            true,
+        ))
+    })
 }
 pub(crate) fn parse_foreground_app(raw: &str) -> Option<DeviceForegroundApp> {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -421,6 +495,20 @@ pub(crate) async fn read_android_detail(
 mod tests {
     use super::super::{DeviceColorFilter, DeviceLiquidGlass};
     use super::*;
+    #[test]
+    fn reads_the_emulator_acceleration_to_restore_after_a_shake() {
+        assert_eq!(
+            parse_emu_acceleration("acceleration = 0:9.77622:0.812192\nOK\n").as_deref(),
+            Some("0:9.77622:0.812192")
+        );
+        assert_eq!(
+            parse_emu_acceleration("acceleration: -9.8:0:0\r\nOK").as_deref(),
+            Some("-9.8:0:0")
+        );
+        for unreadable in ["", "OK", "KO: unknown sensor", "acceleration = a:b:c"] {
+            assert_eq!(parse_emu_acceleration(unreadable), None, "{unreadable}");
+        }
+    }
     #[test]
     fn quoting_rotation_and_sizes() {
         for (input, expected) in [

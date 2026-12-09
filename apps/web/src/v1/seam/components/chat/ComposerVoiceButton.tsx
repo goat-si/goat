@@ -5,6 +5,7 @@ import { webT } from "../../../../i18n/index.ts";
 // right-click always does (GOAT 1's mic context menu "Manage voice models", ComposerVoiceButton.tsx:129-143 @ 916b5ccc1b2).
 import { useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@goat/contracts";
+import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../../../../host/desktopHostEndpoint.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { VoiceModelDialog } from "../../speech/VoiceModelDialog.tsx";
@@ -73,9 +74,9 @@ const UNAVAILABLE_CAPABILITY: ComposerSpeechCapability = {
 
 function resolveHostToken(): string | null {
   if (typeof window === "undefined") return null;
-  const host = (window as { goat2Host?: { readonly token?: string | null } }).goat2Host;
-  if (typeof host?.token === "string" && host.token.length > 0) {
-    return host.token;
+  const token = desktopHostEndpoint()?.token;
+  if (typeof token === "string" && token.length > 0) {
+    return token;
   }
   const fromQuery = new URLSearchParams(window.location.search).get("token");
   return fromQuery && fromQuery.length > 0 ? fromQuery : null;
@@ -224,10 +225,27 @@ export function resetComposerSpeechCapabilityForTest(): void {
   downloadFollowUp = null;
   probeState = { phase: "idle" };
   probeInFlight = null;
+  stopEndpointWatch?.();
+  stopEndpointWatch = null;
   notifyProbeListeners();
 }
 
+// The desktop window loads before the local host is ready and is not reloaded for it (P4-A): a probe made without
+// the host answered "unavailable", so ask again whenever the host's endpoint changes (ready, new server start).
+let stopEndpointWatch: (() => void) | null = null;
+function watchHostEndpoint(): void {
+  if (stopEndpointWatch !== null) return;
+  stopEndpointWatch = subscribeDesktopHostEndpoint(() => {
+    if (probeListeners.size === 0) {
+      probeState = { phase: "idle" };
+      return;
+    }
+    void (probeInFlight ?? Promise.resolve()).then(() => refreshComposerSpeechCapability());
+  });
+}
+
 function subscribeProbe(listener: () => void): () => void {
+  watchHostEndpoint();
   probeListeners.add(listener);
   if (probeState.phase === "idle" && probeInFlight === null) {
     void refreshComposerSpeechCapability();

@@ -13,5 +13,5 @@ adapted:packages/client-runtime/src/goatBot/botWork.ts c8434d36b7943be2e833610f4
 adapted:packages/client-runtime/src/goatBot/rows.ts 1c1996921769715833ea45a213a581c0f8d03a866dd01d921d87f1ad907baf60  # GOAT 2: html-render bot rows and reply renderKey
 adapted:packages/client-runtime/src/goatBot/visibility.ts 787c3b3747afb65dd9641c64280e3c17c8f86bf224209168547530acfcdab103  # GOAT 2: thread botWorkKind/botSession/botId decide bot visibility
 adapted:packages/client-runtime/src/state/itemSupport.ts dea55601ccaae2f3c573dd5d4db491fdd292578b07e12cd13dc6d17eb022e608  # GOAT 2: item support over a thread structure as well as a projection
-adapted:packages/client-runtime/src/state/models.ts 6e8f83e2f30fef583eb299a9cbc1ef5569c6971580206a29c423eed7e87b5189  # GOAT 2: thread shell wokeAt
+adapted:packages/client-runtime/src/state/models.ts 2f29ee7d0dab8ab77369aecfe4d4c64f38af4264b6f5c35406da2cf413785406  # GOAT 2: thread shell wokeAt; a live run keeps a runtime without engineRef
 adapted:packages/client-runtime/src/state/threadSettled.ts 72ef810eaa85635550097a5edafc4a279e279971bdd5596f760204c35b8fe7f2  # GOAT 2: a woken thread settles at wokeAt

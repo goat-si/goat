@@ -350,7 +350,7 @@ impl Actor {
                             // still answer it, so the engine keeps running. Look again later.
                             self.arm_idle();
                         } else if self.live_subagents.is_empty() {
-                            self.stop_session("idle").await;
+                            self.reclaim_idle_engine().await;
                         } else if self.live_subagents.values().all(|s| s.ended.is_some()) {
                             // Only finished items are still on the way: look again later.
                             self.arm_idle();

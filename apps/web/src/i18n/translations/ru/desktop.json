@@ -204,7 +204,7 @@
   "desktop.startHost": "Запустить хост",
   "desktop.toggleDevTools": "Переключить инструменты разработчика",
   "desktop.trayBots": "Боты",
-  "desktop.trayEscapeUnavailableWayland": "Остановка клавишей Esc недоступна в Wayland — используйте «Остановить» в трее",
+  "desktop.trayEscapeUnavailableWayland": "Глобальная комбинация остановки недоступна в Wayland — используйте «Остановить» в трее",
   "desktop.trayMainBot": "Главный бот",
   "desktop.trayMore": "Ещё",
   "desktop.trayNeedsYouOne": "Требуется внимание: {count}",

@@ -471,6 +471,10 @@ impl EngineSession for PiSession {
     fn process_group_id(&self) -> Option<i32> {
         i32::try_from(self.pgid).ok()
     }
+    /// Part 4 P4-D: a later Pi process continues the session with `--session <id>`.
+    fn is_resumable(&self) -> bool {
+        true
+    }
     async fn shutdown(&self) {
         let mut state = self.shared.lock().await;
         // After Exited nothing more is emitted (its steers were settled before it).

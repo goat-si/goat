@@ -249,7 +249,10 @@ impl Actor {
                             now,
                         )
                     {
-                        *title_started.borrow_mut() = Some(card.title.clone());
+                        *title_started.borrow_mut() = change
+                            .title_regeneration
+                            .is_some()
+                            .then(|| card.title.clone());
                         events.push(LogEvent::ThreadChanged(Box::new(change)));
                     }
                     events

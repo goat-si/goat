@@ -172,6 +172,8 @@ pub(crate) fn never_used(card: &ThreadCard) -> bool {
 /// ([title_set_before_first_message]) or a request is already pending. Bot threads keep their
 /// bot's name. The caller writes the returned change in the message's own append, so a crash
 /// keeps both or neither (a pending request found at restart is settled by the store).
+/// Part 4 P4-D: a trivial first message ([goat2_host_kit::title_prompt::trivial_first_message])
+/// starts no model call: the change sets the message itself as the title (no pending request).
 pub(crate) fn initial_title_request(
     card: &ThreadCard,
     first_message: &str,
@@ -188,6 +190,16 @@ pub(crate) fn initial_title_request(
             card.side_chat_of.is_some(),
             card.title_source == Some(TitleSource::Person),
         );
+    if wanted && goat2_host_kit::title_prompt::trivial_first_message(first_message) {
+        let title = first_message
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        return (title != card.title).then(|| ThreadChanged {
+            title: Some(title),
+            ..Default::default()
+        });
+    }
     wanted.then(|| ThreadChanged {
         title_regeneration: Some(TitleRegeneration {
             request_id: request_id.clone(),

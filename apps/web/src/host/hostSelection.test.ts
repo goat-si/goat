@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createHostFromLocation } from "./HostProvider.tsx";
+import { hostAuthToken, hostHttpBase } from "./hostHttpBase.ts";
 
 const loc = (search: string) => ({ search } as Location);
 
@@ -33,6 +34,61 @@ describe("host selection", () => {
     expect(h.build?.commit).toBe("abc1234def");
     expect(h.client.getSnapshot().demo).toBeNull();
     h.client.close();
+    delete window.goat2Host;
+  });
+});
+
+describe("desktop host endpoint handover (P4-A)", () => {
+  it("binds the desktop transport to the endpoint when the host comes online, without a reload", () => {
+    let listener: ((endpoint: { wsUrl: string | null; token: string | null; status?: "pending" | "ready" | "down" }) => void) | null = null;
+    let current: { wsUrl: string | null; token: string | null; status?: "pending" | "ready" | "down" } = { wsUrl: null, token: null, status: "pending" };
+    window.goat2Host = {
+      wsUrl: null,
+      token: null,
+      build: { commit: "53ef8fac777", branch: "goat2", builtAt: "now", dirty: false },
+      getHostEndpoint: () => current,
+      onHostEndpointChanged: (cb) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      },
+    };
+    const h = createHostFromLocation(loc(""));
+    expect(h.desktop).toBe(true);
+    expect(h.transport).toBeDefined();
+    expect(h.client.getSnapshot().connection).toBe("connecting");
+    const setEndpoint = vi.spyOn(h.transport!, "setEndpoint");
+    current = { wsUrl: "ws://127.0.0.1:1/ws", token: "t1", status: "ready" };
+    listener!(current);
+    expect(setEndpoint).toHaveBeenCalledWith("ws://127.0.0.1:1/ws", "t1", "pending");
+    h.client.close();
+    h.transport!.close();
+    expect(listener).toBeNull();
+    delete window.goat2Host;
+  });
+
+  it("shows the host as down (offline) when the preload says so", () => {
+    window.goat2Host = {
+      wsUrl: null,
+      token: null,
+      getHostEndpoint: () => ({ wsUrl: null, token: null, status: "down" }),
+      onHostEndpointChanged: () => () => {},
+    };
+    const h = createHostFromLocation(loc(""));
+    expect(h.client.getSnapshot().connection).toBe("closed");
+    h.transport!.close();
+    delete window.goat2Host;
+  });
+
+  it("reads the live endpoint for HTTP calls once the host is ready", () => {
+    let current: { wsUrl: string | null; token: string | null } = { wsUrl: null, token: null };
+    window.goat2Host = { wsUrl: null, token: null, getHostEndpoint: () => current, onHostEndpointChanged: () => () => {} };
+    expect(hostHttpBase(loc(""))).toBeNull();
+    expect(hostAuthToken(loc(""))).toBeNull();
+    current = { wsUrl: "ws://127.0.0.1:4123/ws", token: "live-token" };
+    expect(hostHttpBase(loc(""))).toBe("http://127.0.0.1:4123");
+    expect(hostAuthToken(loc(""))).toBe("live-token");
     delete window.goat2Host;
   });
 });

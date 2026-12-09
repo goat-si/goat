@@ -56,6 +56,8 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "forge-helper-v1-files": [],
     "web-v1-inward-imports": [],
     "web-v1-lift-outward-imports": [],
+    "host-client-lines": [],
+    "goat2-client-impure-imports": [],
   };
 }
 

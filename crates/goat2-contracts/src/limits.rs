@@ -131,8 +131,18 @@ pub const MAX_CHILDREN_PER_BOT: usize = 4;
 /// Child depth. A worker thread may not start another child.
 pub const MAX_CHILD_DEPTH: usize = 1;
 
-/// A thread's engine process stops after this many seconds without input.
+/// A thread idle this many seconds has lost its engine process and prompt cache (bot briefs read
+/// it); an idle resumable engine stops earlier ([ENGINE_IDLE_RECLAIM_FOCUSED_SECS]).
 pub const ENGINE_IDLE_STOP_SECS: u64 = 10 * 60;
+/// Part 4 P4-D: the one focused thread (the most recently used thread someone watches) keeps its
+/// idle, resumable engine this many seconds after its last run; the next turn then resumes it.
+pub const ENGINE_IDLE_RECLAIM_FOCUSED_SECS: u64 = 120;
+/// Part 4 P4-D: every other idle, resumable engine is stopped after this many seconds. An engine
+/// that cannot resume, or that still runs background work, is never stopped for idleness.
+pub const ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS: u64 = 30;
+/// Part 4 P4-D (PERF-P1-03): a thread actor whose idle engine was stopped, with nothing in flight,
+/// leaves host memory after this many more seconds; its next message starts a fresh one.
+pub const ACTOR_IDLE_RETENTION_SECS: u64 = 10 * 60;
 /// An opted-in stdio MCP server (`HostSettings.mcp_lazy_start_servers`) is stopped after this many seconds with
 /// nothing in flight, and started again on the next call (PERF-P0-09).
 pub const MCP_LAZY_IDLE_RECLAIM_SECS: u64 = 2 * 60;

@@ -1,6 +1,8 @@
 //! Actor methods: Fenced settle, idle, sign-in keys and session drop and memory withdrawal.
 
 use super::*;
+use goat2_host_kit::idle_reclaim::{IdleEngine, IdleTtl, IdleVerdict, idle_verdict};
+use std::time::Duration;
 
 impl Actor {
     /// After the fence tripped: stop the engine (its session sign-ins close with it) and settle
@@ -55,16 +57,158 @@ impl Actor {
     }
 
     pub(super) fn arm_idle(&mut self) {
+        self.idle_since = Instant::now();
+        let first = self.idle_ttl().unfocused;
+        self.arm_idle_in(first);
+    }
+
+    /// The idle timer ([Msg::IdleCheck], one live generation at a time). It holds only a weak
+    /// mailbox sender, so a pending timer never keeps an evicted actor's mailbox open.
+    pub(super) fn arm_idle_in(&mut self, after: Duration) {
         self.idle_gen += 1;
-        let (gen_, tx, after) = (
-            self.idle_gen,
-            self.tx.clone(),
-            self.host.inner.opts.idle_stop,
-        );
+        let (gen_, tx) = (self.idle_gen, self.tx.downgrade());
         tokio::spawn(async move {
             tokio::time::sleep(after).await;
-            let _ = tx.send(Msg::IdleCheck(gen_));
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(Msg::IdleCheck(gen_));
+            }
         });
+    }
+
+    fn idle_ttl(&self) -> IdleTtl {
+        let opts = &self.host.inner.opts;
+        IdleTtl::new(opts.idle_stop, opts.idle_stop_unfocused)
+    }
+
+    /// Part 4 P4-D: the idle timer fired with no run, no runless request and no live engine
+    /// subagent. The engine stops only when its next turn resumes it (the card holds this
+    /// session's engine reference and the driver can resume it) and nothing still needs this
+    /// process ([goat2_host_kit::idle_reclaim]): the driver's own background work, or work only
+    /// this session can finish ([Self::session_holds_work]: an open sign-in the person may still
+    /// complete, a queued continuation). The thread holding the warm slot keeps it longer. After
+    /// the stop the timer is armed for [Self::evict].
+    pub(super) async fn reclaim_idle_engine(&mut self) {
+        let holds_work = self.session_holds_work();
+        let card_ref = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.engine_ref);
+        let Some(session) = &self.session else { return };
+        let engine = IdleEngine {
+            resumable: session.session.is_resumable()
+                && card_ref.is_some_and(|r| !r.id.is_empty() && r == session.engine_ref),
+            background_work: holds_work || session.session.has_pending_background_work(),
+            focused: self.host.holds_warm_slot(&self.id),
+        };
+        match idle_verdict(engine, self.idle_since.elapsed(), self.idle_ttl()) {
+            IdleVerdict::Reclaim => {
+                self.stop_session("idle").await;
+                self.idle_since = Instant::now();
+                if let Some(after) = self.host.inner.opts.actor_idle_retention {
+                    self.arm_idle_in(after);
+                }
+            }
+            IdleVerdict::CheckAgainIn(after) => self.arm_idle_in(after),
+            IdleVerdict::Keep => {}
+        }
+    }
+
+    /// Part 4 P4-D (PERF-P1-03): nothing of this actor's lives only in memory. Its engine is
+    /// stopped, and no run, start, wait, timer, hold, request, sign-in, continuation or deferred
+    /// switch is open; queued inputs, holds and the card are in the store, so a fresh actor
+    /// spawned from the card (as after a host restart) carries on exactly where this one stops.
+    fn quiescent(&self) -> bool {
+        let past = |at: Option<Instant>| at.is_none_or(|at| at <= Instant::now());
+        matches!(self.phase, Phase::Idle)
+            && self.session.is_none()
+            && !self.preparing
+            && self.preparation_cancel.is_none()
+            && self.permit_wait.is_none()
+            && self.plan_probe_wait.is_none()
+            && !self.held
+            && self.fork_holds.is_empty()
+            && self.stopped_wait_children.is_empty()
+            && self.workspace_hold.is_none()
+            && self.start_only.is_none()
+            && self.start_reply.is_none()
+            && self.pending_goal_control.is_none()
+            && !self.starts_admitted
+            && self.pending_starts == 0
+            && !self.tui_wait_armed
+            && self.abandoned_checkpoint.is_none()
+            && past(self.not_before)
+            && past(self.disk_retry_until)
+            && !self.workspace_restoring
+            && self.disk_retry_wait.is_none()
+            && self.restore_failure.is_none()
+            && self.usage_limit_snooze.is_none()
+            && self.usage_limit_snooze_attempted_until.is_none()
+            && self.session_signins.is_empty()
+            && self.preserved_signins.is_empty()
+            && self.signin_keys.is_empty()
+            && self.undeclined_signin_keys.is_empty()
+            && self.session_requests.is_empty()
+            && self.settle_after.is_none()
+            && self.continuations.is_empty()
+            && self.progress_wake_inputs.is_empty()
+            && !self.watch_updates_held
+            && !self.is_fenced()
+            && self.live_subagents.is_empty()
+            && self.brief_due.is_none()
+            && self.deferred_bot_switch.is_none()
+            && !self.deleted
+            && !self.forgotten
+            && self.pending().is_empty()
+            && self
+                .host
+                .runtime_of(&self.id)
+                .is_none_or(|rt| !rt.start_interrupts_waiter)
+    }
+
+    /// Part 4 P4-D (PERF-P1-03): after an [Msg::IdleCheck] with no engine, leave host memory once
+    /// [HostOptions::actor_idle_retention] has passed since the engine stopped and the actor is
+    /// [Self::quiescent]. Under the actors lock, the map entry and this actor's own sender must be
+    /// the only strong senders and the mailbox empty: a strong sender is only handed out under that
+    /// lock, so no host message can be on its way. Weak senders (the idle and provider-wait timers,
+    /// the start-interrupt waiter's Tick) can still upgrade: a message they sent before the mailbox
+    /// closed is forwarded to a fresh actor, one sent after it is dropped. Each is a wake-up with
+    /// nothing left to do for a quiescent actor (no run, no pending input, no armed waiter), and a
+    /// fresh actor re-reads everything from the store. True: the caller ends the actor.
+    pub(super) fn evict(&mut self, rx: &mut mpsc::UnboundedReceiver<Msg>) -> bool {
+        let Some(retention) = self.host.inner.opts.actor_idle_retention else {
+            return false;
+        };
+        // Not quiescent yet (a hold, a request, a deferred switch): look again a retention later.
+        let left = if self.quiescent() {
+            retention.saturating_sub(self.idle_since.elapsed())
+        } else {
+            retention
+        };
+        if !left.is_zero() {
+            self.arm_idle_in(left);
+            return false;
+        }
+        let mut actors = self.host.inner.actors.lock().expect("actors");
+        let alone = self.tx.strong_count() == 2
+            && rx.is_empty()
+            && actors
+                .get(&self.id)
+                .is_some_and(|tx| tx.same_channel(&self.tx));
+        if !alone {
+            drop(actors);
+            self.arm_idle_in(retention);
+            return false;
+        }
+        actors.remove(&self.id);
+        rx.close();
+        drop(actors);
+        while let Ok(msg) = rx.try_recv() {
+            self.host.send(&self.id, msg);
+        }
+        tracing::debug!(thread = %self.id, "idle thread actor evicted");
+        true
     }
 
     /// Decline one engine sign-in request while the session lives. The engine's error text can
