@@ -188,9 +188,10 @@ export function checkHostRouting(tree: Tree, entries: readonly Entry[], problems
         e.path + " (" + e.source + "): takes host but is not hostRoutable; set hostRoutable true when host sends the call to that machine, or list it in " + HOST_ARGUMENTS + " with what host names there",
       );
     }
-    if (e.hostRoutable && e.reconcile !== undefined) {
+    if (e.reconcile !== undefined) {
       const target = byPath.get(e.reconcile);
-      if (target !== undefined && !target.hostRoutable) problems.push(e.path + " (" + e.source + "): hostRoutable, but its reconcile " + e.reconcile + " is not");
+      if (target === undefined) problems.push(e.path + " (" + e.source + "): reconcile " + e.reconcile + " is not a catalog path");
+      else if (e.hostRoutable && !target.hostRoutable) problems.push(e.path + " (" + e.source + "): hostRoutable, but its reconcile " + e.reconcile + " is not");
     }
   }
 }

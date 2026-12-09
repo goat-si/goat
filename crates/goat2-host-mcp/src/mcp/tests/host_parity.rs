@@ -19,7 +19,10 @@ async fn paths_without_host_refuse_host_before_any_handler() {
         let mut args = os_example_args(path, &e["examples"][0]["args"]);
         args["host"] = json!("peer-elsewhere");
         let before = host.routes.lock().unwrap().len();
-        let result = if path == "surface.call" {
+        // goat_call refuses the meta tools as its path: call them directly; they refuse an unknown
+        // argument with their own message.
+        let meta = matches!(path, "surface.describe" | "surface.call");
+        let result = if meta {
             call(&url, "parent", e["name"].as_str().unwrap(), args).await
         } else {
             call(
@@ -31,7 +34,14 @@ async fn paths_without_host_refuse_host_before_any_handler() {
             .await
         };
         let reached = host.routes.lock().unwrap()[before..].to_vec();
-        if !reached.is_empty() || result["error"]["reason"] != "invalid_params" {
+        let message = result["error"]["message"].as_str().unwrap_or("");
+        let refused_host = result["error"]["reason"] == "invalid_params"
+            && if meta {
+                message.ends_with(" argument: host")
+            } else {
+                message.contains("host is not supported")
+            };
+        if !reached.is_empty() || !refused_host {
             silent.push(format!("{path}: reached {reached:?}, answered {result}"));
         }
     }

@@ -274,6 +274,8 @@ test("MCP-D21: hostRoutable without host, a listed routable path, stale or empty
   }
   const local = shipTree(withHost({ hostRoutable: true, reconcile: "box.list" }));
   assert.deepEqual(hostProblems(local), ["box.ship (" + CATALOG_DIR + "/box.json): hostRoutable, but its reconcile box.list is not"]);
+  const missing = shipTree(withHost({ hostRoutable: true, reconcile: "box.gone" }));
+  assert.ok(problems(missing).includes("box.ship (" + CATALOG_DIR + "/box.json): reconcile box.gone is not a catalog path"));
   tree.delete(HOST_ARGUMENTS);
   assert.ok(problems(tree).includes(HOST_ARGUMENTS + ": missing"));
 });

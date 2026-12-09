@@ -37,18 +37,33 @@ argument and what dispatch does with it; it has no backlog entry.
 - `scripts/lib/mcp-catalog-codegen.ts` `checkHostRouting` (fast CI through Repo Hygiene and `check:ratchets`):
   `host` in the schema without `hostRoutable` or a listed meaning; `hostRoutable` without `host`; a listed path that is
   `hostRoutable`, missing from the catalog, without `host`, or with an empty meaning; a non-boolean `hostRoutable`; a
-  `hostRoutable` path whose reconcile is not `hostRoutable` (mirrors `registry_contract.rs`).
+  `hostRoutable` path whose reconcile is not `hostRoutable`, or a reconcile that names no catalog path (both mirror
+  `registry_contract.rs`).
 - `crates/goat2-host-mcp/src/mcp/tests/host_parity.rs`: every canonical path without `host` is called through the real
-  router with its example plus `host` and must answer `invalid_params` with no handler reached.
+  router with its example plus `host` and must answer `invalid_params` naming `host`, with no handler reached (the meta
+  tools are called directly and refuse it as an unknown argument).
+- `crates/goat2-host-core/src/core/prompt_budget.json`: regenerated, `goat_describe` 851 -> 826 (the shorter schema and
+  guide). No host-core code changed.
 
 `crates/goat2-host-core/src` is untouched.
+
+## Review
+
+Codex gpt-6.1-terra xhigh on `9a2c67da4fd`: PASS, no P0/P1. P2 (a missing reconcile target passed the fast check)
+and P3 (the router test accepted any `invalid_params`) are fixed in the next commit. Noted gap, not closed here: GOAT 1
+routes `goat_describe` with `host` (`packages/v1/contracts/src/agentSurface/surfaceEntries.ts` `hostRoutable: true`);
+GOAT 2 refused it before this change and now does not advertise it.
 
 ## Verification
 
 - Red first: `host_parity` failed on the base code naming `handoff.create`, `decision.escalate` and
   `review_findings.record` (each reached its handler); `node scripts/mcp-catalog-codegen.ts --check` with an empty
   `host-arguments.json` reported the 19 entries. Both green after the change.
-- `node --test scripts/lib/mcp-catalog-codegen.test.ts`: 17/17 (2 new fixture tests for every rule above).
-- `cargo test -p goat2-host-mcp-catalog -p goat2-host-mcp`: 10 and 226 passed.
-- `cargo fmt --all --check`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`: clean.
-- Workspace clippy, goat2-host-core lib tests and `check-discipline`: results and the PR head are in the PR description.
+- `node --test scripts/lib/mcp-catalog-codegen.test.ts`: 17/17; `node scripts/mcp-catalog-codegen.ts --check`: in sync.
+- `cargo test -p goat2-host-mcp-catalog -p goat2-host-mcp`: 10 and 226 passed (one run hit
+  `oauth::tests::no_token_code_or_state_reaches_the_logs` once under the full parallel run; it passed alone and in the
+  next full run).
+- `cargo test -p goat2-host-core --lib`: 1412 passed, 3 ignored.
+- `cargo clippy --workspace --tests -- -D warnings`, `cargo fmt --all --check`, `pnpm check:ratchets`,
+  `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`: clean.
+- NOT RUN: full `cargo test --workspace`; remote calls against a live peer.
