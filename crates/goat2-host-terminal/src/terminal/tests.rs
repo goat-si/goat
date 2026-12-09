@@ -2289,7 +2289,12 @@ async fn a_core_kept_for_a_running_terminal_moves_once_none_runs() {
 #[tokio::test]
 async fn a_failed_restart_puts_the_running_cores_hc_back() {
     use std::os::unix::fs::MetadataExt;
-    for works in [false, true] {
+    // A status without `uptime_ms` cannot say the core is new: the old file comes back too.
+    for (works, uptime) in [
+        (false, Some(3_600_000u64)),
+        (false, None),
+        (true, Some(3_600_000)),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         std::fs::create_dir_all(data.join("bin")).unwrap();
@@ -2298,9 +2303,11 @@ async fn a_failed_restart_puts_the_running_cores_hc_back() {
         let inode = std::fs::metadata(&stable).unwrap().ino();
         let core = FakeCore::start_with_version(vec![], Some("0.1.21".to_owned())).await;
         core.set_version_file(dir.path().join("version"));
-        core.status_result(
-            json!({"live": 0, "holders": [], "holder": null, "uptime_ms": 3_600_000u64}),
-        );
+        let mut status = json!({"live": 0, "holders": [], "holder": null});
+        if let Some(uptime) = uptime {
+            status["uptime_ms"] = json!(uptime);
+        }
+        core.status_result(status);
         let hc = fake_restarting_hc(dir.path(), works.then_some(HC_PINNED_VERSION));
         let mut terminals = TerminalService::new(TerminalConfig {
             data_dir: data.clone(),

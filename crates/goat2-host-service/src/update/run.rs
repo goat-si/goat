@@ -224,8 +224,8 @@ pub(super) fn restart_if_approved(
 }
 
 /// Switches the launchers in `bin`, then runs `update` (the service update and restart); when the
-/// update fails the launcher links are put back as they were, so they keep naming the version the
-/// service still runs. A switch that fails stops before the update.
+/// switch (part way) or the update fails the launcher links are put back as they were, so they keep
+/// naming the version the service still runs. A switch that fails stops before the update.
 #[cfg(unix)]
 pub(super) fn switch_then_update(
     bin: &Path,
@@ -240,8 +240,7 @@ pub(super) fn switch_then_update(
             (path, target)
         })
         .collect();
-    switch()?;
-    let result = update();
+    let result = switch().and_then(|()| update());
     if result.is_err() {
         for (path, target) in &before {
             let put_back = match target {
@@ -536,17 +535,22 @@ mod switch_order_tests {
         assert!(failed.unwrap_err().contains("Launchers were put back"));
         assert_eq!(links(&bin), before);
 
-        // A switch that fails never runs the update.
+        // A switch that fails part way never runs the update and puts back what it moved.
         let ran = std::cell::Cell::new(false);
         let refused = switch_then_update(
             &bin,
-            || Err("another launcher".into()),
+            || {
+                symlink(v2.join("goat2-host"), bin.join(".s")).unwrap();
+                fs::rename(bin.join(".s"), bin.join("goat2-host")).unwrap();
+                Err("another launcher".into())
+            },
             || {
                 ran.set(true);
                 Ok(())
             },
         );
-        assert!(refused.is_err());
+        assert!(refused.unwrap_err().contains("Launchers were put back"));
         assert!(!ran.get());
+        assert_eq!(links(&bin), before);
     }
 }

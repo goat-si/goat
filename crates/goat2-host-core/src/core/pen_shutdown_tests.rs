@@ -33,6 +33,7 @@ async fn shutdown_waits_for_the_pen_service_to_stop_its_pen() {
     let task = tokio::spawn(async move {
         let _ = stopping.wait_for(|stop| *stop).await;
         // The supervisor's SIGTERM grace and reap take a while.
+        // discipline-allow: test-fixed-sleep stands in for the stop's own duration; nothing is read back after it
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         done.store(true, std::sync::atomic::Ordering::SeqCst);
     });

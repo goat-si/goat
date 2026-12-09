@@ -1095,10 +1095,11 @@ impl TerminalService {
     }
 
     /// `hc server restart` from `staged`, then a connection to the core that answers (one
-    /// started from `staged` when the restart left none). When the restart failed and the core that
-    /// answers is still the one from before it (its `uptime_ms` reaches back past the restart), the
-    /// file `staged` replaced is put back (#4766: that core starts its holders from that path, and
-    /// would refuse every one of another build); otherwise the new file stays.
+    /// started from `staged` when the restart left none). When the restart failed, the file `staged`
+    /// replaced is put back (#4766: the core that still runs starts its holders from that path, and
+    /// would refuse every one of another build) unless the core that answers is known to have
+    /// started after the attempt (`server.status` `uptime_ms`); a restart that worked keeps the new
+    /// file.
     async fn restart_core(&self, staged: paths::StagedHc) -> Result<HcClient, HcError> {
         let program = staged.program.clone();
         let began = std::time::Instant::now();
@@ -1108,7 +1109,7 @@ impl TerminalService {
         }
         match connect_after_start(&self.config.socket).await {
             Ok(client) => {
-                if restarted.is_err() && staged.replaced() && started_before(&client, began).await {
+                if restarted.is_err() && staged.replaced() && !started_after(&client, began).await {
                     match tokio::task::spawn_blocking(move || staged.restore()).await {
                         Ok(Ok(())) => tracing::info!(
                             program = %program.display(),
@@ -2928,16 +2929,16 @@ async fn keep_staged(staged: paths::StagedHc) {
     let _ = tokio::task::spawn_blocking(move || staged.keep()).await;
 }
 
-/// Whether the core behind `client` started before `instant` (`server.status` `uptime_ms`; an
-/// answer without it, or none, reads as no).
-async fn started_before(client: &HcClient, instant: std::time::Instant) -> bool {
+/// Whether the core behind `client` is known to have started after `instant` (`server.status`
+/// `uptime_ms`; an answer without it, or none, reads as no).
+async fn started_after(client: &HcClient, instant: std::time::Instant) -> bool {
     let since = u64::try_from(instant.elapsed().as_millis()).unwrap_or(u64::MAX);
     client
         .call_within("server.status", json!({}), COUNT_TIMEOUT)
         .await
         .ok()
         .and_then(|status| status.get("uptime_ms").and_then(Value::as_u64))
-        .is_some_and(|uptime| uptime > since)
+        .is_some_and(|uptime| uptime <= since)
 }
 
 /// How often a core kept while terminals ran in it is checked again (see
@@ -3109,9 +3110,12 @@ fn core_command(
     action: &str,
     placement: &CorePlacement,
 ) -> tokio::process::Command {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    // No console window for hc or systemd-run (Windows).
     match placement {
         CorePlacement::Here => {
             let mut command = tokio::process::Command::new(program);
+            command.no_console_window();
             command.args(["server", action]);
             command
         }
@@ -3120,6 +3124,7 @@ fn core_command(
             runtime_dir,
         } => {
             let mut command = tokio::process::Command::new(systemd_run);
+            command.no_console_window();
             if let Some(runtime) = runtime_dir {
                 command.env("XDG_RUNTIME_DIR", runtime);
                 if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
@@ -3158,11 +3163,6 @@ async fn run_core_command_in(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
     // The core inherits this environment and hands it to every terminal shell it starts: scrub
     // GOAT 2's host-runtime wiring (data dir, port, owner id, bundled helpers, tokens) and any
     // Node inspector options so user/agent drawer terminals stay isolated from this host.
