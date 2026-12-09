@@ -53,6 +53,8 @@ import { MessageAttachmentFile, MessageAttachmentList } from "./MessageAttachmen
 import { ThreadAutomationMessageRow } from "./ThreadAutomationMessageRow";
 import type { FeedEntryRenderProps } from "./types";
 import { UserMessageContent } from "./UserMessageContent";
+import { parseRemoteReports } from "@goat/client-runtime/remote-reports";
+import { RemoteReportCard } from "../RemoteReportCard";
 
 export function renderMessageEntry(
   entry: Extract<ThreadFeedRow, { type: "message" }>,
@@ -132,6 +134,48 @@ export function renderMessageEntry(
         linkHandlers={props.markdownLinkHandlers}
         renderImage={props.renderMarkdownImage}
       />
+    );
+  }
+  // A report from a thread this one launched arrives framed for the agent; the phone draws clean report cards.
+  const remoteReports =
+    isUser && (presentation.attribution === "agent" || presentation.attribution === "t3code")
+      ? parseRemoteReports(presentation.text)
+      : null;
+  if (remoteReports !== null) {
+    return (
+      <Animated.View
+        className="mt-2 mb-5 gap-1.5"
+        {...(isFreshTimestamp(message.createdAt) ? { entering: FadeInUp.duration(220) } : {})}
+      >
+        {remoteReports.reports.map((report, index) => {
+          const rowId = `report:${message.id}:${index}`;
+          return (
+            <RemoteReportCard
+              key={rowId}
+              environmentId={props.environmentId}
+              contextThreadId={props.threadId}
+              report={report}
+              expanded={props.expandedWorkRows[rowId] ?? false}
+              onToggle={() => props.onToggleWorkRow(rowId, entry.id)}
+              iconSubtleColor={iconSubtleColor}
+              renderBody={(markdown) => (
+                <UserMessageContent
+                  text={markdown}
+                  environmentId={props.environmentId}
+                  markdownStyles={markdownStyles.assistant}
+                  reviewCommentColors={props.reviewCommentColors}
+                  skills={props.skills}
+                  linkHandlers={props.markdownLinkHandlers}
+                  renderImage={props.renderMarkdownImage}
+                />
+              )}
+            />
+          );
+        })}
+        {remoteReports.outside ? (
+          <Text className="px-1 text-sm text-foreground-secondary">{remoteReports.outside}</Text>
+        ) : null}
+      </Animated.View>
     );
   }
   if (isUser) {

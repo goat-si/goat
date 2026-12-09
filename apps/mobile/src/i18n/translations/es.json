@@ -2637,5 +2637,14 @@
   "df4988ea50804a5b": "Este teléfono solo llama a direcciones privadas, de Tailscale y de MagicDNS.",
   "48cc7c83bd902d2f": "Conexión directa",
   "b59a5f8d4e5008b9": "Modo directo de este ordenador",
-  "d0ac774a83d0c1e3": "Direcciones directas"
+  "d0ac774a83d0c1e3": "Direcciones directas",
+  "9e8a30593cf1dc7d": "Necesita respuesta",
+  "30e39ebb386f0636": "Informe",
+  "0001ae5846061bb6": "Hilo en {machine}",
+  "c01ccb5b61f625c8": "Informe de {title}",
+  "dffe1da03c885c6e": "Ocultar informe",
+  "19fb0ce18c1aec9b": "Mostrar informe",
+  "2c964339a54c5ed6": "Observado por GOAT",
+  "a1fcc064a5cece14": "Copiar hilo",
+  "7b24be8e29a2efc5": "Copiar ID del hilo"
 }

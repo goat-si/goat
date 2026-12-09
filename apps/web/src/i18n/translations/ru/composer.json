@@ -121,6 +121,7 @@
   "composer.quotaWarning": "{subject}: использовано {used}% (осталось {remaining}%). Нажмите, чтобы сменить модель.",
   "composer.quotaWarningReset": "{subject}: использовано {used}% (осталось {remaining}%). Сброс: {reset}. Нажмите, чтобы сменить модель.",
   "composer.remove": "Удалить {label}",
+  "composer.removeThread": "Убрать {title}",
   "composer.restoreStash": "Восстановить спрятанную подсказку: {prompt}",
   "composer.retryUpload": "Повторите загрузку для {name}.",
   "composer.search.filesFailed": "Не удалось выполнить поиск файлов.",

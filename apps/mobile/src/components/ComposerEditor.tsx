@@ -23,6 +23,8 @@ import {
   useComposerDraft,
 } from "../state/use-composer-drafts";
 import { importComposerContextClipboard } from "../lib/composerContextClipboard";
+import { chipPastedThreadLinks } from "../lib/pastedThreadChips";
+import { environmentThreadShells } from "../state/threads";
 import { useThreadContextHosts } from "../lib/useThreadContextHosts";
 import { startComposerDraftOperation } from "../state/composerDraftOperations";
 import { appAtomRegistry } from "../state/atom-registry";
@@ -66,14 +68,40 @@ export function ComposerEditor({
     : undefined;
   const contextHistory = createComposerDraftContextHistory();
   useEffect(() => () => contextHistory.dispose(), [contextHistory]);
-  const changeText = (text: string) => {
+  const changeText = (incoming: string) => {
+    const before = draftKey ? getComposerDraftSnapshot(draftKey) : draft;
+    // A pasted thread link (Copy thread, an agent's goat-thread:// link) becomes a thread chip, as on the web.
+    const chipped =
+      draftKey && environmentId && !props.readOnly && props.editable !== false
+        ? chipPastedThreadLinks({
+            previousText: before.text,
+            text: incoming,
+            environmentId,
+            contextThreadId: null,
+            shells: appAtomRegistry.get(environmentThreadShells.quietThreadShellsAtom),
+          })
+        : null;
+    const text = chipped?.text ?? incoming;
     const restored = contextHistory.restore(
       text,
       draftKey ? getComposerDraftSnapshot(draftKey) : draft,
     );
     props.onChangeText(text);
     if (draftKey) {
-      setComposerDraftContext(draftKey, restored.context);
+      if (chipped) {
+        const added = new Set<string>(chipped.records.map((record) => record.contextId));
+        const kept = (restored.context?.records ?? []).filter(
+          (record) => !added.has((record as { readonly contextId: string }).contextId),
+        );
+        setComposerDraftContext(draftKey, {
+          ...restored.context,
+          version: 1,
+          records: [...kept, ...chipped.records],
+        });
+        rememberComposerDraftSelection(draftKey, text, { start: chipped.caret, end: chipped.caret });
+      } else {
+        setComposerDraftContext(draftKey, restored.context);
+      }
       appendComposerDraftAttachments(draftKey, restored.attachments, { allowOverflow: true });
     }
   };

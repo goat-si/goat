@@ -73,6 +73,11 @@ import {
 } from "./TimelineRowParts";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips";
 import {
+  parseRemoteReports,
+  RemoteReportsCards,
+  type RemoteReportsMessage,
+} from "../../seam/components/chat/RemoteReportsCard";
+import {
   resolvePreviewAnnotationImage,
   userMessageFileLabel,
   USER_MESSAGE_REMARK_PLUGINS,
@@ -94,16 +99,44 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
 
 function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const presentation = resolveUserMessagePresentation(row.message);
+  // A report from a thread this one launched arrives framed for the agent; people see clean report cards.
+  const reports =
+    presentation.attribution === "agent" || presentation.attribution === "t3code"
+      ? parseRemoteReports(presentation.text)
+      : null;
   return ctx.workflowOpening?.messageId === row.message.id ? (
     <WorkflowOpeningBlock
       opening={ctx.workflowOpening}
       environmentId={ctx.activeThreadEnvironmentId}
       onOpenThread={(threadId) => ctx.onOpenThread(ThreadId.make(threadId))}
     />
-  ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
+  ) : reports !== null ? (
+    <RemoteReportsRow row={row} reports={reports} />
+  ) : presentation.attribution === "automation" ? (
     <AutomationMessageRow row={row} />
   ) : (
     <UserTimelineRow row={row} />
+  );
+}
+
+function RemoteReportsRow({
+  row,
+  reports,
+}: {
+  row: Extract<TimelineRow, { kind: "message" }>;
+  reports: RemoteReportsMessage;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const t = useWebT();
+  return (
+    <div className="group flex w-full flex-col gap-1" data-user-message-attribution="agent" data-remote-reports-row="">
+      <MessageAuthorHeading>{t("chat.remoteReport.heading")}</MessageAuthorHeading>
+      <RemoteReportsCards reports={reports.reports} outside={reports.outside} findActive={ctx.findActive} />
+      <div className="flex justify-end pe-1">
+        <TimelineRowTimestamp createdAt={row.message.createdAt} timestampFormat={ctx.timestampFormat} />
+      </div>
+    </div>
   );
 }
 

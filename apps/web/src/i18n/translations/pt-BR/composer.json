@@ -121,6 +121,7 @@
   "composer.quotaWarning": "{subject}: {used}% usado ({remaining}% restante). Clique para trocar de modelo.",
   "composer.quotaWarningReset": "{subject}: {used}% usado ({remaining}% restante). Reinicia {reset}. Clique para trocar de modelo.",
   "composer.remove": "Remover {label}",
+  "composer.removeThread": "Remover {title}",
   "composer.restoreStash": "Prompt de restauração oculta: {prompt}",
   "composer.retryUpload": "Tentar novamente o upload para {name}",
   "composer.search.filesFailed": "Não foi possível buscar arquivos.",

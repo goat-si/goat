@@ -47,6 +47,9 @@ import {
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 import { splitTransferredFiles } from "../../../components/chat/workspaceFileDrop.ts";
+import { splitPastedThreadLinks } from "@goat/client-runtime/thread-link-paste";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { pastedThreadChipAttrs } from "./pastedThreadChips.ts";
 
 // One frame, like GOAT 1's select lock (ChatComposer.tsx:1838-1842): it only stops one Enter from both picking a menu
 // item and sending. A deliberate second Enter right after a pick sends (a 500 ms guard made it need a third press).
@@ -233,6 +236,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const richText = props.richTextEnabled ?? storedRichText;
 
     const macPlatform = typeof navigator !== "undefined" ? isMacPlatform(navigator.platform) : false;
+    // Read at paste time: a pasted thread link names its thread by the card this host holds.
+    const hostClient = useOptionalHostClient();
 
     const pasteAsTextArmRef = useRef(createPasteAsTextArm());
     const lastSerializedRef = useRef(value);
@@ -258,6 +263,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       isRunning,
       richText,
       hasChipExtensions,
+      hostClient,
       sendShortcut,
       macPlatform,
       contextRecords,
@@ -476,6 +482,35 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                 event.preventDefault();
                 cb.onLargePaste(plainText);
                 return true;
+              }
+
+              // Thread links ("Copy thread", an agent's goat-thread:// link) become thread chips; several stack in one
+              // row. Cmd/Ctrl+Shift+V keeps them as text.
+              const threadNode = view.state.schema.nodes["composer-thread"];
+              const paragraphNode = view.state.schema.nodes.paragraph;
+              if (!pasteAsPlainText && cb.hasChipExtensions && threadNode && paragraphNode) {
+                const segments = splitPastedThreadLinks(plainText);
+                if (segments.some((segment) => segment.kind === "thread")) {
+                  event.preventDefault();
+                  const cards = cb.hostClient?.getSnapshot().state.cards ?? {};
+                  const lines: ProseMirrorNode[][] = [[]];
+                  for (const segment of segments) {
+                    if (segment.kind === "thread") {
+                      lines[lines.length - 1]?.push(threadNode.create(pastedThreadChipAttrs(segment.link, cards)));
+                      continue;
+                    }
+                    segment.text.replace(/\r\n?/g, "\n").split("\n").forEach((line, index) => {
+                      if (index > 0) lines.push([]);
+                      if (line.length > 0) lines[lines.length - 1]?.push(view.state.schema.text(line));
+                    });
+                  }
+                  const slice =
+                    lines.length === 1
+                      ? new Slice(Fragment.fromArray(lines[0] ?? []), 0, 0)
+                      : new Slice(Fragment.fromArray(lines.map((line) => paragraphNode.create(null, line))), 1, 1);
+                  view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
+                  return true;
+                }
               }
 
               if (pasteAsPlainText) {

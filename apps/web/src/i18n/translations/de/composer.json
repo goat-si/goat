@@ -121,6 +121,7 @@
   "composer.quotaWarning": "{subject}: {used}% genutzt ({remaining}% übrig). Klicke, um das Modell zu wechseln.",
   "composer.quotaWarningReset": "{subject}: {used}% genutzt ({remaining}% übrig). Zurücksetzung: {reset}. Klicke, um das Modell zu wechseln.",
   "composer.remove": "Entfernen Sie {label}",
+  "composer.removeThread": "{title} entfernen",
   "composer.restoreStash": "Eingabeaufforderung für die Wiederherstellung des Caches: {prompt}",
   "composer.retryUpload": "Versuchen Sie den Upload für {name} erneut",
   "composer.search.filesFailed": "Die Dateisuche ist fehlgeschlagen.",

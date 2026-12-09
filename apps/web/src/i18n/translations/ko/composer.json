@@ -121,6 +121,7 @@
   "composer.quotaWarning": "{subject}: {used}% 사용했어요 ({remaining}% 남음). 클릭해 모델을 바꿔 주세요.",
   "composer.quotaWarningReset": "{subject}: {used}% 사용했어요 ({remaining}% 남음). {reset}에 초기화돼요. 클릭해 모델을 바꿔 주세요.",
   "composer.remove": "{label} 제거",
+  "composer.removeThread": "{title} 제거",
   "composer.restoreStash": "임시 저장한 프롬프트 복원: {prompt}",
   "composer.retryUpload": "{name} 업로드 다시 시도",
   "composer.search.filesFailed": "파일을 검색하지 못했습니다.",

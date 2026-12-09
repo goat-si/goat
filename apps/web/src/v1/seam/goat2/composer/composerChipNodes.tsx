@@ -23,6 +23,7 @@ import {
   GlobeIcon,
   MessagesSquareIcon,
   MonitorIcon,
+  XIcon,
 } from "../../../components/solar";
 import { serializeComposerFileLink } from "../../../../../../../packages/v1/shared/src/composerTrigger.ts";
 import { cn } from "../../../lib/utils";
@@ -430,7 +431,7 @@ function ComposerTabNodeView({ node, selected }: NodeViewProps) {
   );
 }
 
-export function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
+export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: NodeViewProps) {
   const t = useWebT();
   const threadId = String(node.attrs.threadId ?? "");
   const host = String(node.attrs.host ?? "").trim();
@@ -467,6 +468,24 @@ export function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
           >
             · {machineName}
           </span>
+        ) : null}
+        {/* A pasted or picked thread comes off with one click as well as with Backspace. */}
+        {editor.isEditable ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t("composer.removeThread", { title })}
+            data-composer-thread-remove=""
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              deleteNode();
+            }}
+            className="-me-[0.15em] inline-flex size-[1.15em] shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-muted-foreground hover:bg-foreground/10 hover:text-foreground hover:duration-0"
+          >
+            <XIcon aria-hidden="true" className="size-[0.85em]!" />
+          </button>
         ) : null}
       </ContextChip>
     </NodeViewWrapper>
