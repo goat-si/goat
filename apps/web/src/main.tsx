@@ -18,7 +18,13 @@ guardDomAgainstPageTranslation();
 initializeAppearance();
 installOverlayScrollbars();
 
-const rootEl = document.getElementById("root")!;
+function rootElement(): HTMLElement {
+  const element = document.getElementById("root");
+  if (element === null) throw new Error("GOAT: index.html has no #root element to mount into.");
+  return element;
+}
+
+const rootEl = rootElement();
 const scene = new URLSearchParams(location.search).get("fake");
 
 function mount(host: HostContextValue, sceneState: Partial<UiState>) {

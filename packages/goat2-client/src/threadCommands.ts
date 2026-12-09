@@ -233,8 +233,8 @@ export function closeThreadView(
   const next = [...closed.filter((id) => id !== threadId), threadId];
   const evicted: string[] = [];
   while (next.length > kept) {
-    const id = next.shift()!;
-    if (!isWatched(id)) evicted.push(id);
+    const id = next.shift();
+    if (id !== undefined && !isWatched(id)) evicted.push(id);
   }
   return { closed: next, evicted };
 }

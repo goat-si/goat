@@ -7,7 +7,7 @@ export function withManyThreads(world: FakeWorld): FakeWorld {
   world.projects = projects.map((id) => ({ id, title: id, workspaceRoot: `/demo/${id}`, defaultModelSelection: null, scripts: [], createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), deletedAt: null }));
   for (let i = 0; i < 500; i++) {
     const id = `many-thread-${i + 1}`;
-    const projectId = projects[i % projects.length]!;
+    const projectId = `many-project-${(i % projects.length) + 1}`;
     const at = new Date(now - (i % 60) * 86400_000 - i * 1000).toISOString();
     const base = blankCard(id, "user", `Investigate project task ${i + 1}`, at, { botId: null, parent: null, model: "gpt-6.1-sol", cwd: `/demo/${projectId}`, projectId });
     const card = { ...base, appliedSeq: 5, latestAnswerExcerpt: "Completed the requested investigation.",

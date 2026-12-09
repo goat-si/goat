@@ -52,7 +52,11 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
     : webT("welcome.defaults.chooseModel");
   const shapes = Object.keys(SHAPES);
   const colors = Object.keys(COLORS) as Array<keyof typeof COLORS>;
-  const shuffle = () => setFace((f) => ({ ...f, shape: shapes[Math.floor(Math.random() * shapes.length)]!, color: colors[Math.floor(Math.random() * colors.length)]! }));
+  const shuffle = () => setFace((f) => {
+    const shape = shapes[Math.floor(Math.random() * shapes.length)];
+    const color = colors[Math.floor(Math.random() * colors.length)];
+    return shape !== undefined && color !== undefined ? { ...f, shape, color } : f;
+  });
   const create = async () => {
     if (busy) return;
     if (!name.trim()) { setError(t("settings.bot.identity.nameMissing")); return; }

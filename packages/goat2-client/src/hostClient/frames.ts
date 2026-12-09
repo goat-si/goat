@@ -74,9 +74,10 @@ export abstract class HostClientFrames extends HostClientConnection {
     // on c35b7fb). If THIS thread has a pending ended-run clear in cardDraft (an earlier card_changed(idle/queued/failed)
     // before a new run's run.started / text_append), apply that thread's transient clear now without flushing cardDraft
     // so the delayed card publish cannot retroactively wipe the new run's live streaming text.
-    const pendingEnd = this.cardDraft !== null && isThreadInputStreamFrame(frame) ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
-    if (pendingEnd !== undefined && isThreadInputStreamFrame(frame)) {
-      this.cardDraft!.clearEnded.delete(frame.threadId);
+    const draft = this.cardDraft;
+    const pendingEnd = draft !== null && isThreadInputStreamFrame(frame) ? draft.clearEnded.get(frame.threadId) : undefined;
+    if (draft !== null && pendingEnd !== undefined && isThreadInputStreamFrame(frame)) {
+      draft.clearEnded.delete(frame.threadId);
       this.clearThreadTransientNow(frame.threadId, pendingEnd);
     }
     if (this.cardDraft && !THREAD_STREAM_FRAMES.has(frame.type)) this.publishCards();

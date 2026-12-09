@@ -11,10 +11,14 @@ export function FirstRun({ entries, keptOff, hidden, onAdded, onBrowse }: { entr
   const act = useAction();
   const found = detected(entries, keptOff, hidden);
   const notChecked = unchecked(entries, keptOff, hidden).length > 0;
-  const add = (list: ServerProviderEntry[]) => act.run(list.length > 1 ? "all" : list[0]!.instanceId, async () => {
-    for (const e of list) await call("goat2.setProviderInstance", enableBody(e));
-    onAdded(list[0]!.instanceId);
-  });
+  const add = async (list: ServerProviderEntry[]) => {
+    const head = list[0];
+    if (head === undefined) return;
+    await act.run(list.length > 1 ? "all" : head.instanceId, async () => {
+      for (const e of list) await call("goat2.setProviderInstance", enableBody(e));
+      onAdded(head.instanceId);
+    });
+  };
   return (
     <div data-provider-first-run="" style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "100%", paddingTop: "clamp(28px, 8vh, 96px)", paddingBottom: 32, paddingInline: 24, boxSizing: "border-box" }}>
       <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{tr("providers.firstRun.title")}</h1>

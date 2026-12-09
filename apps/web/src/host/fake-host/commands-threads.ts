@@ -107,7 +107,7 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
       case "create_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         this.phoneInviteCalls += 1;
-        if (!this.phoneRelay && (this.lanScene === null || !/:\d+$/.test(this.lanStatus().direct))) {
+        if (!this.phoneRelay && (this.lanScene === null || !/:\d+$/.test(this.lanStatus(this.lanScene).direct))) {
           return this.fail("not_available", "this machine has no relay a phone may dial and no private or Tailscale address");
         }
         this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo", expiresAt: new Date(Date.now() + 600_000).toISOString() };
@@ -297,8 +297,11 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}), ...(frame.contextRecords?.length ? { contextRecords: frame.contextRecords } : {}), ...(startsRun ? { startsRun: true as const } : {}) });
         if (startsRun) this.admitStart(t, inputId);
         // A send releases a held queue (host: Stop hold): the oldest waiting input runs first.
-        else if (!this.activeRun(t) && !this.starts.has(t.card.id)) this.startDemoRun(t, [this.queued(t)[0]!]);
-        else this.touch(t, {});
+        else {
+          const oldest = !this.activeRun(t) && !this.starts.has(t.card.id) ? this.queued(t)[0] : undefined;
+          if (oldest !== undefined) this.startDemoRun(t, [oldest]);
+          else this.touch(t, {});
+        }
         return this.ok({ threadId: t.card.id, inputId });
       }
       case "resolve_request": {
@@ -408,8 +411,8 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         // goat2-host keeps the queue held while the session's TUI runs (core/actor.rs ResumeQueue: check_tui_free).
         if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
-        const q = this.queued(t);
-        if (!this.activeRun(t) && q.length) this.startDemoRun(t, [q[0]!]);
+        const oldest = this.queued(t)[0];
+        if (!this.activeRun(t) && oldest !== undefined) this.startDemoRun(t, [oldest]);
         return this.ok({ threadId: t.card.id });
       }
       case "edit_queued":

@@ -2,7 +2,7 @@
 // and keyboard routing for GOAT 2's TipTap composer (W5-S2).
 // Wraps lifted read-only packages/v1/shared/src/composerTrigger.ts and adapts GOAT v1
 // apps/web/src/components/chat/useComposerTriggerState.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type { EditorState } from "@tiptap/pm/state";
 import { isCursorInMarkdownCodeContext } from "./composerMarkdownCodeContext.ts";
 import {
@@ -323,10 +323,8 @@ export interface UseComposerTriggerStateResult<T extends ComposerTrigger = Edito
 export function useComposerTriggerState<T extends ComposerTrigger = EditorTriggerMatch>(
   initialTrigger: T | null = null,
 ): UseComposerTriggerStateResult<T> {
-  const machineRef = useRef<ComposerTriggerMachine<T> | null>(null);
-  if (machineRef.current === null) {
-    machineRef.current = createComposerTriggerMachine<T>(initialTrigger);
-  }
+  // One machine per mounted composer; the lazy initializer runs once, like the ref it replaces.
+  const [machine] = useState<ComposerTriggerMachine<T>>(() => createComposerTriggerMachine<T>(initialTrigger));
   const [trigger, setTrigger] = useState<T | null>(initialTrigger);
 
   const sync = (next: T | null) => {
@@ -348,23 +346,23 @@ export function useComposerTriggerState<T extends ComposerTrigger = EditorTrigge
     });
   };
 
-  const getActiveTrigger = () => machineRef.current!.getActive();
+  const getActiveTrigger = () => machine.getActive();
 
   const onEdit = (candidate: T | null) => {
-    sync(machineRef.current!.onEdit(candidate));
+    sync(machine.onEdit(candidate));
   };
 
   const onCaretMove = (candidate: T | null) => {
-    sync(machineRef.current!.onCaretMove(candidate));
+    sync(machine.onCaretMove(candidate));
   };
 
   const dismissTrigger = (candidate?: T | null) => {
-    machineRef.current!.dismiss(candidate);
+    machine.dismiss(candidate);
     sync(null);
   };
 
   const resetTrigger = (candidate?: T | null) => {
-    sync(machineRef.current!.reset(candidate ?? null));
+    sync(machine.reset(candidate ?? null));
   };
 
   return {

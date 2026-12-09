@@ -43,11 +43,13 @@ function append(attach: Attach, data: string) {
   attach.history.push({ start: attach.position, bytes });
   attach.position += bytes.length;
   const limit = attach.position - HISTORY_BYTES;
-  while (attach.history.length > HISTORY_CHUNKS || attach.history[0]!.start + attach.history[0]!.bytes.length <= limit) {
+  // The chunk just pushed ends at position > limit, so it always stays and history is never empty here.
+  let first = attach.history[0];
+  while (first !== undefined && (attach.history.length > HISTORY_CHUNKS || first.start + first.bytes.length <= limit)) {
     attach.history.shift();
+    first = attach.history[0];
   }
-  const first = attach.history[0]!;
-  if (first.start < limit) {
+  if (first !== undefined && first.start < limit) {
     let skip = limit - first.start;
     while (continuation(first.bytes[skip])) skip++;
     first.bytes = first.bytes.slice(skip);

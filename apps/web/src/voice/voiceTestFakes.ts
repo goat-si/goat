@@ -36,10 +36,12 @@ export function installFakeMicrophone(): FakeMicrophone {
     stopped: vi.fn(),
     worklet: null,
     speak: (seconds) => {
+      const worklet = mic.worklet;
+      if (worklet === null) throw new Error("speak() needs a recording: no capture worklet is running.");
       const total = Math.round(48_000 * seconds);
       for (let offset = 0; offset < total; offset += 2048) {
         const samples = new Float32Array(Math.min(2048, total - offset)).fill(0.1);
-        mic.worklet!.port.onmessage?.({ data: { type: "samples", samples } });
+        worklet.port.onmessage?.({ data: { type: "samples", samples } });
       }
     },
   };

@@ -568,7 +568,11 @@ export function useSideChatOpen(threadId: string | null): boolean {
     threadId !== null && selectActiveRightPanel(state.byThreadKey, refOf(threadId)) === "side-chat");
 }
 
-const NEW_SIDE_CHAT = parseKeybindingShortcut("mod+alt+s")!;
+const NEW_SIDE_CHAT = (() => {
+  const shortcut = parseKeybindingShortcut("mod+alt+s");
+  if (shortcut === null) throw new Error("The new side chat shortcut (mod+alt+s) does not parse.");
+  return shortcut;
+})();
 
 /**
  * The side chat keys (PRD part3/side-chat.md section 6): v1's sideChat.toggle (mod+/) and rightPanel.close (mod+W),

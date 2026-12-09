@@ -124,8 +124,9 @@ export function createProject(projects: Project[], f: Frame<"create_project">, n
 /** Records are replaced, never changed in place: frames already sent keep the values they had. */
 export function updateProject(projects: Project[], f: Frame<"update_project">, now: string): ProjectOutcome {
   const i = liveIndex(projects, f.projectId);
-  if (i < 0) return notFound();
-  const next: Project = { ...projects[i]!, updatedAt: now };
+  const current = projects[i];
+  if (current === undefined) return notFound();
+  const next: Project = { ...current, updatedAt: now };
   if (f.workspaceRoot !== undefined) {
     const owner = folderOwner(projects, f.workspaceRoot);
     if (owner >= 0 && owner !== i) return conflict();
@@ -149,11 +150,12 @@ export function updateProject(projects: Project[], f: Frame<"update_project">, n
 /** threadIds: the project's threads. Refused without force when it has any; the caller deletes them on success. */
 export function deleteProject(projects: Project[], f: Frame<"delete_project">, threadIds: string[], now: string): ProjectOutcome {
   const i = liveIndex(projects, f.projectId);
-  if (i < 0) return notFound();
+  const current = projects[i];
+  if (current === undefined) return notFound();
   if (threadIds.length > 0 && f.force !== true) {
     return refuse("failed_precondition", "project_not_empty", "This project has threads. Delete them with it to go on.");
   }
-  const deleted: Project = { ...projects[i]!, updatedAt: now, deletedAt: now };
+  const deleted: Project = { ...current, updatedAt: now, deletedAt: now };
   projects[i] = deleted;
   return { value: { project: deleted }, changed: true };
 }
@@ -161,8 +163,8 @@ export function deleteProject(projects: Project[], f: Frame<"delete_project">, t
 /** The folder's live project (unarchived when archived, as v1's open-workspace does), or a new one titled after it. */
 export function openProjectFolder(projects: Project[], f: Frame<"open_project_folder">, now: string, newId: () => string): ProjectOutcome {
   const i = folderOwner(projects, f.workspaceRoot);
-  if (i >= 0) {
-    const found = projects[i]!;
+  const found = projects[i];
+  if (found !== undefined) {
     if (found.archivedAt == null) return { value: { projectOpened: { project: found, created: false } }, changed: false };
     const { archivedAt: _archived, ...rest } = found;
     const project: Project = { ...rest, updatedAt: now };

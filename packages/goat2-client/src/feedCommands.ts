@@ -491,9 +491,10 @@ export function startThreadOnce<B>(
   slot.attempt = current;
   const pending = deps.command(body, current.id).then((result) => {
     current.pending = null;
-    if (isUnknownOutcome(result)) {
+    const error = result.error;
+    if (error && isUnknownOutcome(result)) {
       slot.uncertain.set(fingerprint, current.id);
-      result = { ...result, error: { ...result.error!, code: "unknown_outcome", message: uncertainStartMessage(current.id), retryable: false } };
+      result = { ...result, error: { ...error, code: "unknown_outcome", message: uncertainStartMessage(current.id), retryable: false } };
     }
     slot.attempt = null;
     for (const listener of slot.listeners) listener();
