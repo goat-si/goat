@@ -14,6 +14,10 @@ import {
 } from "../test-fixtures/captureTestkit.ts";
 import { calls, flush, makeClock } from "../test-fixtures/previewTestkit.ts";
 
+// Agent opens re-check DNS (Manager.ts egress.dnsCheck); a fixed public answer keeps these tests off the host resolver,
+// which may hand back a fake-IP proxy address (198.18.0.0/15) that the egress guard rightly refuses.
+const PUBLIC_DNS_EGRESS = { lookup: async () => [{ address: "93.184.216.34", family: 4 as const }] };
+
 const makeManager = (clock?: ReturnType<typeof makeClock>) => {
   const logs: string[] = [];
   let fromId: (id: number) => unknown = () => null;
@@ -26,7 +30,7 @@ const makeManager = (clock?: ReturnType<typeof makeClock>) => {
     log: (line) => logs.push(line),
   };
   const artifacts = makeArtifactPort();
-  const manager = createPreviewManager(port, { artifacts });
+  const manager = createPreviewManager(port, { artifacts, egress: PUBLIC_DNS_EGRESS });
   return {
     manager,
     artifacts,
@@ -87,7 +91,7 @@ describe("Preview managed popup screenshots and redaction diagnostics", () => {
         return makeNative(view.getUint32(16, false), view.getUint32(20, false), buf);
       },
     };
-    const manager = createPreviewManager(port, { artifacts: makeArtifactPort() });
+    const manager = createPreviewManager(port, { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
     const openerGuest = makeCaptureGuest({ id: 51, capturePage: async () => pngImage(makePngHeader(800, 600)) });
     let openerWindowOpen: ((details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) | undefined;
     let openerDidCreateWindow: ((win: Electron.BrowserWindow) => void) | undefined;
@@ -234,7 +238,7 @@ describe("Preview managed popup screenshots and redaction diagnostics", () => {
         return makePhysicalNativeImage(view.getUint32(16, false), view.getUint32(20, false));
       },
     };
-    const manager = createPreviewManager(port, { artifacts: makeArtifactPort() });
+    const manager = createPreviewManager(port, { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
     const retinaCdpPng = makePngHeader(1600, 1200);
     const cdp = makeFakeCdp({
       frames: [TOP_FRAME],
