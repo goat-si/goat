@@ -236,18 +236,22 @@ pub fn delete_task(runner: &dyn Runner, name: &str) {
     );
 }
 
-/// `LastTaskResult` values that say a task has not ended: `SCHED_S_TASK_RUNNING` (0x41301),
-/// `SCHED_S_TASK_HAS_NOT_RUN` (0x41303), `SCHED_S_TASK_QUEUED` (0x41325).
+/// `LastTaskResult` values of a task that ran but has not ended: `SCHED_S_TASK_RUNNING` (0x41301),
+/// `SCHED_S_TASK_QUEUED` (0x41325). Whether a task ran at all is read from `LastRunTime` (the OLE zero
+/// date, year 1899, until its first run), never from `LastTaskResult`: a task without a trigger can hold
+/// other status codes (`SCHED_S_TASK_NO_VALID_TRIGGERS` 0x41307 and more) before it ever started.
 const RESULT_RUNNING: i64 = 0x41301;
-const RESULT_HAS_NOT_RUN: i64 = 0x41303;
 const RESULT_QUEUED: i64 = 0x41325;
+
+/// PowerShell: 1 when task `$t` has started at least once, else 0.
+const RAN: &str = "[int]($t.LastRunTime.Year -ge 2000)";
 
 /// Removes this account's one-shot tasks of `prefix` in the root folder that ran and ended (best
 /// effort): a host that restarted itself never saw its updater task end. A task that is queued, running
-/// or has not run yet is kept: it may belong to a start in progress.
+/// or has never started is kept: it may belong to a start in progress.
 fn sweep_ended_tasks(runner: &dyn Runner, prefix: &str) {
     let script = format!(
-        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); $f=$s.GetFolder('\\'); foreach ($t in @($f.GetTasks(1))) {{ $r=[int64]$t.LastTaskResult; if ($t.Name.StartsWith('{}-', [StringComparison]::OrdinalIgnoreCase) -and ($t.State -eq 1 -or $t.State -eq 3) -and $r -ne {RESULT_RUNNING} -and $r -ne {RESULT_HAS_NOT_RUN} -and $r -ne {RESULT_QUEUED}) {{ try {{ $f.DeleteTask($t.Name, 0) }} catch {{}} }} }}",
+        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); $f=$s.GetFolder('\\'); foreach ($t in @($f.GetTasks(1))) {{ $r=[int64]$t.LastTaskResult; if ($t.Name.StartsWith('{}-', [StringComparison]::OrdinalIgnoreCase) -and ($t.State -eq 1 -or $t.State -eq 3) -and {RAN} -eq 1 -and $r -ne {RESULT_RUNNING} -and $r -ne {RESULT_QUEUED}) {{ try {{ $f.DeleteTask($t.Name, 0) }} catch {{}} }} }}",
         prefix.replace('\'', "''"),
     );
     let encoded = super::windows::encode_script(&script);
@@ -271,8 +275,10 @@ pub enum TaskEnd {
     Absent,
 }
 
-/// Reads the COM query's `absent` or `"<[int]State> <LastTaskResult>"` line (TASK_STATE 1 disabled,
-/// 2 queued, 3 ready, 4 running); anything else is an error, never an end.
+/// Reads the COM query's `absent` or `"<[int]State> <ran 0|1> <LastTaskResult>"` line (TASK_STATE 1
+/// disabled, 2 queued, 3 ready, 4 running; ran from `LastRunTime`); anything else is an error, never an
+/// end. Ended needs proof the task ran: a ready task that never started is [TaskEnd::NotStarted], whatever
+/// its `LastTaskResult` says.
 pub fn parse_task_end(output: &str) -> Result<TaskEnd, String> {
     let mut lines = output.lines().map(str::trim).filter(|s| !s.is_empty());
     let line = lines.next().ok_or("missing task state")?;
@@ -282,13 +288,15 @@ pub fn parse_task_end(output: &str) -> Result<TaskEnd, String> {
     if line == "absent" {
         return Ok(TaskEnd::Absent);
     }
-    let (state, result) = line.split_once(' ').ok_or("invalid task state")?;
+    let [state, ran, result] = line.split(' ').collect::<Vec<_>>()[..] else {
+        return Err("invalid task state".into());
+    };
     let result: i64 = result.parse().map_err(|_| "invalid task result")?;
-    match state {
-        "2" | "4" => Ok(TaskEnd::Running),
-        "1" | "3" => Ok(match result {
+    match (state, ran) {
+        ("2" | "4", "0" | "1") => Ok(TaskEnd::Running),
+        ("1" | "3", "0") => Ok(TaskEnd::NotStarted),
+        ("1" | "3", "1") => Ok(match result {
             RESULT_RUNNING | RESULT_QUEUED => TaskEnd::Running,
-            RESULT_HAS_NOT_RUN => TaskEnd::NotStarted,
             _ => TaskEnd::Ended,
         }),
         _ => Err("unknown task state".into()),
@@ -299,7 +307,7 @@ pub fn parse_task_end(output: &str) -> Result<TaskEnd, String> {
 /// HRESULT (0x80070002 / 0x80070003), as `windows.rs` `task_exists` does.
 pub fn task_end(runner: &dyn Runner, name: &str) -> Result<TaskEnd, String> {
     let script = format!(
-        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $t=$s.GetFolder('\\').GetTask('{}') }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent'; exit 0 }} else {{ throw }} }}; '{{0}} {{1}}' -f [int]$t.State, [int64]$t.LastTaskResult",
+        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $t=$s.GetFolder('\\').GetTask('{}') }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent'; exit 0 }} else {{ throw }} }}; '{{0}} {{1}} {{2}}' -f [int]$t.State, {RAN}, [int64]$t.LastTaskResult",
         name.replace('\'', "''")
     );
     let encoded = super::windows::encode_script(&script);
@@ -314,14 +322,16 @@ pub fn task_end(runner: &dyn Runner, name: &str) -> Result<TaskEnd, String> {
     parse_task_end(&task::decode_output(&out.stdout)?)
 }
 
-/// Whether a one-shot task read as `end` is over: it ended or is gone, or it never started and
-/// `now_ms` is past `not_after_ms` (the updater refuses to act after its deadline, so a late start
-/// can no longer stop or restart this host).
+/// Whether a one-shot task read as `end` is over. A `confirmed` start is over once it ended or is gone.
+/// An unconfirmed one (like an unconfirmed systemd unit) also waits until `now_ms` is past
+/// `not_after_ms`, and so does a task that never started: the updater refuses to act after its
+/// deadline, so a late start can no longer stop or restart this host.
 #[must_use]
-pub fn task_is_over(end: TaskEnd, now_ms: u64, not_after_ms: u64) -> bool {
+pub fn task_is_over(end: TaskEnd, confirmed: bool, now_ms: u64, not_after_ms: u64) -> bool {
+    let past_deadline = now_ms > not_after_ms;
     match end {
-        TaskEnd::Ended | TaskEnd::Absent => true,
-        TaskEnd::NotStarted => now_ms > not_after_ms,
+        TaskEnd::Ended | TaskEnd::Absent => confirmed || past_deadline,
+        TaskEnd::NotStarted => past_deadline,
         TaskEnd::Running => false,
     }
 }

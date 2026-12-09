@@ -1368,7 +1368,7 @@ fn start_server_update_task(
         let runner = super::task::ProcessRunner;
         loop {
             if let Ok(end) = detached::task_end(&runner, &task.name)
-                && detached::task_is_over(end, unix_ms_now(), not_after_ms)
+                && detached::task_is_over(end, task.confirmed, unix_ms_now(), not_after_ms)
             {
                 break;
             }

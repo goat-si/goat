@@ -297,7 +297,8 @@ fn the_one_shot_task_is_registered_then_started_and_confirmed_by_exit_codes_only
     let sweep = scheduler.sweep.borrow().clone().unwrap();
     assert!(sweep.contains("StartsWith('goat2-auto-update-'"));
     assert!(sweep.contains("$t.State -eq 1 -or $t.State -eq 3"));
-    for result in ["267009", "267011", "267045"] {
+    assert!(sweep.contains("[int]($t.LastRunTime.Year -ge 2000) -eq 1"));
+    for result in ["267009", "267045"] {
         assert!(sweep.contains(&format!("$r -ne {result}")), "{result}");
     }
 }
@@ -345,25 +346,52 @@ fn a_refused_registration_starts_nothing_and_leaves_no_task() {
 
 #[test]
 fn the_task_state_is_read_by_numbers_and_a_failed_read_is_never_an_end() {
-    assert_eq!(parse_task_end("4 267009\r\n").unwrap(), TaskEnd::Running);
-    assert_eq!(parse_task_end("2 267045").unwrap(), TaskEnd::Running);
-    assert_eq!(parse_task_end("3 267009").unwrap(), TaskEnd::Running);
-    assert_eq!(parse_task_end("3 267045").unwrap(), TaskEnd::Running);
-    assert_eq!(parse_task_end("3 267011").unwrap(), TaskEnd::NotStarted);
-    assert_eq!(parse_task_end("3 0").unwrap(), TaskEnd::Ended);
-    assert_eq!(parse_task_end("3 1").unwrap(), TaskEnd::Ended);
-    assert_eq!(parse_task_end("3 -1073741510").unwrap(), TaskEnd::Ended);
-    assert_eq!(parse_task_end("1 0").unwrap(), TaskEnd::Ended);
+    // "<State> <ran> <LastTaskResult>": queued or running whatever the rest says.
+    assert_eq!(parse_task_end("4 1 267009\r\n").unwrap(), TaskEnd::Running);
+    assert_eq!(parse_task_end("2 0 267045").unwrap(), TaskEnd::Running);
+    // Ready after a run: still running or queued by its result, else its process ended.
+    assert_eq!(parse_task_end("3 1 267009").unwrap(), TaskEnd::Running);
+    assert_eq!(parse_task_end("3 1 267045").unwrap(), TaskEnd::Running);
+    assert_eq!(parse_task_end("3 1 0").unwrap(), TaskEnd::Ended);
+    assert_eq!(parse_task_end("3 1 1").unwrap(), TaskEnd::Ended);
+    assert_eq!(parse_task_end("3 1 -1073741510").unwrap(), TaskEnd::Ended);
+    assert_eq!(parse_task_end("1 1 0").unwrap(), TaskEnd::Ended);
+    // Never started: not an end, whatever status code a task without a trigger holds
+    // (has not run 0x41303, no valid triggers 0x41307, ready 0x41300, no more runs 0x41304, 0).
+    for result in ["267011", "267015", "267008", "267012", "0"] {
+        assert_eq!(
+            parse_task_end(&format!("3 0 {result}")).unwrap(),
+            TaskEnd::NotStarted,
+            "{result}"
+        );
+    }
     assert_eq!(parse_task_end("absent\r\n").unwrap(), TaskEnd::Absent);
-    for bad in ["", "0 0", "3", "3 x", "4 0\r\n3 0", "실행 중 0", "Ready 0"] {
+    for bad in [
+        "",
+        "0 1 0",
+        "3 1",
+        "3 0",
+        "3 2 0",
+        "3 1 x",
+        "4 1 0\r\n3 1 0",
+        "실행 중 1 0",
+        "Ready 1 0",
+    ] {
         assert!(parse_task_end(bad).is_err(), "{bad:?}");
     }
-    // Over: ended or gone at once; never started only past the updater's deadline.
-    assert!(task_is_over(TaskEnd::Ended, 0, 10));
-    assert!(task_is_over(TaskEnd::Absent, 0, 10));
-    assert!(!task_is_over(TaskEnd::Running, 99, 10));
-    assert!(!task_is_over(TaskEnd::NotStarted, 10, 10));
-    assert!(task_is_over(TaskEnd::NotStarted, 11, 10));
+    // Over: a confirmed start once it ended or is gone; an unconfirmed start, or one that never
+    // started, only past the updater's deadline as well.
+    assert!(task_is_over(TaskEnd::Ended, true, 0, 10));
+    assert!(task_is_over(TaskEnd::Absent, true, 0, 10));
+    assert!(!task_is_over(TaskEnd::Ended, false, 10, 10));
+    assert!(!task_is_over(TaskEnd::Absent, false, 10, 10));
+    assert!(task_is_over(TaskEnd::Ended, false, 11, 10));
+    assert!(task_is_over(TaskEnd::Absent, false, 11, 10));
+    for confirmed in [true, false] {
+        assert!(!task_is_over(TaskEnd::Running, confirmed, 99, 10));
+        assert!(!task_is_over(TaskEnd::NotStarted, confirmed, 10, 10));
+        assert!(task_is_over(TaskEnd::NotStarted, confirmed, 11, 10));
+    }
 
     let read = |state: (Option<i32>, &str)| {
         let scheduler = Scheduler {
@@ -373,7 +401,8 @@ fn the_task_state_is_read_by_numbers_and_a_failed_read_is_never_an_end() {
         task_end(&scheduler, NAME)
     };
     assert_eq!(read((Some(0), "absent")).unwrap(), TaskEnd::Absent);
-    assert_eq!(read((Some(0), "3 0")).unwrap(), TaskEnd::Ended);
+    assert_eq!(read((Some(0), "3 1 0")).unwrap(), TaskEnd::Ended);
+    assert_eq!(read((Some(0), "3 0 267015")).unwrap(), TaskEnd::NotStarted);
     assert!(read((Some(1), "absent")).is_err());
     assert!(read((None, "")).is_err());
 }

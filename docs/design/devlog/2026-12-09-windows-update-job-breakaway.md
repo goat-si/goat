@@ -28,6 +28,10 @@ Baseline `origin/goat2` `b3a2e624ee`.
   (`service/windows_console.rs`, moved from `crates/goat2-host/src/service_console.rs`).
 - Other detached Windows spawns: `spawn_with_breakaway_fallback` retries without breakaway only on os error 5.
 - Task `Hidden` stays false so a leftover task is visible to the person.
+- Review round 1 (Grok 4.7, read-only, P1): a ready task's `LastTaskResult` does not prove it ran (a task without a
+  trigger may hold `SCHED_S_TASK_NO_VALID_TRIGGERS` 0x41307 before its first start), and an unconfirmed start must
+  wait for the updater's deadline. Fixed: "ran" is read from `LastRunTime`, the watcher and the sweep count a task
+  as ended only after it ran, and an unconfirmed start is held until past `not_after_ms`.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -42,6 +46,10 @@ NOT RUN: a live update on a Windows machine (no Windows build host in this lane)
 (no Windows target installed; the PR's Fast Windows Rust check runs `cargo xwin clippy`).
 
 ## Open Gaps
+- P2 (review): the one-shot task does not get the host's `service.env` variables (the old child inherited them);
+  only the ML-DSA policy travels on argv, as for the Linux transient unit. Next: pass the needed settings on argv.
+- P2 (review): `LiveUnmanaged::start` run from inside a one-shot updater task falls back into that task's job on
+  os error 5. Reached only for a host no service manager runs, whose updater is not started as a task.
 - P2: the decommission finalizer's one-shot task is not removed after the host is uninstalled (nothing sweeps
   after decommission). Next: have the finalizer delete its own task registration when it ends.
 - P2: an argument holding `%` (Task Scheduler expands `%VAR%` without an escape) is refused under the service task.
