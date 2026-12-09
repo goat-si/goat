@@ -186,10 +186,10 @@ describe("useThreadActionMenu Command Palette actions & remote thread support", 
           value: { client, now: () => new Date(), desktop: false, build: null },
           children: createElement(V1I18n, { children: createElement(Harness) }),
         }));
-        await new Promise((r) => setTimeout(r, 25));
       });
+      // Wait on the condition (the card reached the menu), never a fixed time.
+      await vi.waitFor(() => expect(readMenuRef?.(), connect).not.toBeNull());
       const menu = readMenuRef?.();
-      expect(menu, connect).not.toBeNull();
       return menu!.items.filter((item) => remoteIds.includes(item.id));
     }
     for (const item of await menuFor("open")) {
