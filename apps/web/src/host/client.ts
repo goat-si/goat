@@ -1,81 +1,21 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 // Its layer chain is the shared host client core (@goat2/client hostClient/); ./client/ keeps the browser platform
-// and the localStorage cache. This file is the public entry point and re-exports the public API.
-export type { RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
-export type { ComposerSkillCatalogAnswer, ComputerUseTargetsAnswer } from "./composerCatalogRpc.ts";
+// and the localStorage cache. This file is the public entry point; other shared names come from @goat2/client.
 export type {
-  FleetAppOrServerUpdateItem,
-  FleetAppOrServerUpdateStatus,
-  FleetRuntimeKind,
-  FleetRuntimeUpdateItem,
-  FleetRuntimeUpdateStatus,
-  FleetUpdateApplyAnswer,
-  FleetUpdateApplyInput,
-  FleetUpdateApplyItemResult,
-  FleetUpdateApplyResult,
-  FleetUpdateApplyTarget,
-  FleetUpdateCheckAnswer,
-  FleetUpdateCheckInput,
-  FleetUpdateCheckResult,
-  OpenCodexSyncAnswer,
-  OpenCodexSyncFailure,
-  OpenCodexSyncInput,
-  OpenCodexSyncResult,
-  SshHostPrepareAnswer,
-  SshHostPrepareInput,
-  SshHostPrepareResult,
-} from "./fleetUpdateRpc.ts";
-// The shared types, constants and feed controllers live in @goat2/client (clientSharedTypes.ts and the feeds).
-export type {
-  MachineProjectsFeed,
-  MachineProjectsState,
-  AttentionBatch,
-  AttentionWatcher,
-  WorkspaceFileScope,
-  ProjectsFeed,
-  ProjectClonesFeed,
-  FleetFeed,
-  InboxFeed,
-  MachineOpenState,
-  ProviderFeedState,
-  StorageCleanupFeed,
-  CommandOptions,
-  ListRefsAnswer,
-  SearchThreadsAnswer,
-  AttachmentUploadUrlAnswer,
-  AppearanceSettingsPatch,
   AppearanceReadAnswer,
-  AppearanceUpdateAnswer,
-  AgentCursorFrameEvent,
+  AppearanceSettingsPatch,
   BrowserOwnerEvent,
-  CacheSnapshot,
   CacheStorage,
   CardChanges,
-  ComputerUseStateSnapshot,
+  FleetFeed,
   HostSnapshot,
+  MachineProjectsFeed,
+  ProjectsFeed,
+  SearchThreadsAnswer,
+  StorageCleanupFeed,
+  WorkspaceFileScope,
   WorkspaceWatchFrame,
-  VcsStatusUpdateEvent,
-  VcsBranchUpdateEvent,
-  PreviewFrameSubscribeInput,
-  LiveViewTargetInput,
 } from "@goat2/client";
-export {
-  MAX_INBOX_PARTS,
-  MAX_INBOX_ITEMS,
-  INBOX_PARTIAL_STALL_MS,
-  CARD_WATCH_INTERVAL_MS,
-  CARD_PUBLISH_MS,
-  CARD_PUBLISH_HIDDEN_MS,
-  INITIAL_COMPUTER_USE_STATE,
-  newId,
-  CLOSED_THREADS_KEPT,
-  TOOL_OUTPUT_BATCH_MS,
-  WORKSPACE_WATCH_DIRS_MAX,
-} from "@goat2/client";
-export {
-  LOCAL_STORAGE_CACHE_DEBOUNCE_MS,
-  CACHE_CARDS_MAX,
-  CACHE_THREADS_MAX,
-  localStorageCache,
-} from "./client/cache.ts";
+export { newId } from "@goat2/client";
+export { localStorageCache } from "./client/cache.ts";
 export { HostClient } from "./client/hostClient.ts";

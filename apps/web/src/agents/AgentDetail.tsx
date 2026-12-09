@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } fro
 import type { AgentEntry } from './model'
 import type { CommandResult, LogLine, TurnItem, ContentStreamKind } from '../host/wire'
 import { useClient, useHostSelector, useOptionalHostClient, useThread } from '../host/HostProvider.tsx'
-import { INITIAL_COMPUTER_USE_STATE } from '../host/client.ts'
+import { INITIAL_COMPUTER_USE_STATE } from '@goat2/client'
 import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import { useDesktopAgentCursor } from '../host/useDesktopAgentCursor.ts'
 import { useComposerDock } from '../requests/useDock.tsx'

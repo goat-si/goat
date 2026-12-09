@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 // Owner 2026-11-30 (perf.md #14, P5-N's find): cards apply into a private draft and publish once, so a 10,000-card
 // reset is linear, a card that did not change keeps its object, and the resume cursor moves only at cards_caught_up (the
 // host can send live cards out of cardSeq order, so a per-card cursor could skip one across a reconnect).
-import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS, HostClient } from "./client.ts";
+import { HostClient } from "./client.ts";
+import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS } from "@goat2/client";
 import { memoryStorage } from "./outbox.ts";
 import { blankCard } from "./fakeHost.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";

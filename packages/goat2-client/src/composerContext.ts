@@ -62,3 +62,19 @@ export function hasRemoteThreadContextRecord(records: ReadonlyArray<ComposerCont
   if (!records || records.length === 0) return false;
   return records.some((record) => record.kind === "thread" && Boolean(record.machine));
 }
+
+/** The machines a message's remote `@thread` mentions point at, as person-facing labels (the machine name, else its
+ * node id), deduplicated in mention order: the names a refusal lists when the host lacks remoteThreadContext. */
+export function remoteThreadContextMachineNames(records: ReadonlyArray<ComposerContextRecord>): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const record of records) {
+    if (record.kind !== "thread" || !record.machine) continue;
+    const label = record.machine.name.trim() || record.machine.nodeId;
+    if (!seen.has(label)) {
+      seen.add(label);
+      names.push(label);
+    }
+  }
+  return names;
+}

@@ -43,6 +43,7 @@ export {
   MAX_CONTEXT_FIELD_CHARS,
   MAX_CONTEXT_LABEL_CHARS,
   MAX_CONTEXT_MENTION_ID_CHARS,
+  remoteThreadContextMachineNames,
   sanitizeContextField,
   sanitizeContextLabel,
   stripControlChars,

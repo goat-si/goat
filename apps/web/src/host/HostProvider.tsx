@@ -5,7 +5,8 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
-import { HostClient, localStorageCache, type HostSnapshot, type MachineOpenState } from "./client.ts";
+import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
+import type { MachineOpenState } from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";

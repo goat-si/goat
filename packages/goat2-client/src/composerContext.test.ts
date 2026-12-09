@@ -1,8 +1,10 @@
+import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
   CONTEXT_MENTION_ID_PATTERN,
   MAX_CONTEXT_FIELD_CHARS,
   MAX_CONTEXT_LABEL_CHARS,
+  remoteThreadContextMachineNames,
   sanitizeContextField,
   sanitizeContextLabel,
   stripControlChars,
@@ -41,5 +43,26 @@ describe("composer context field rules", () => {
     expect(CONTEXT_MENTION_ID_PATTERN.test("tab_1-a")).toBe(true);
     expect(CONTEXT_MENTION_ID_PATTERN.test("tab 1")).toBe(false);
     expect(CONTEXT_MENTION_ID_PATTERN.test("")).toBe(false);
+  });
+});
+
+describe("remoteThreadContextMachineNames", () => {
+  const thread = (threadId: string, machine?: { nodeId: string; name: string }): ComposerContextRecord =>
+    machine ? { kind: "thread", mentionId: `m-${threadId}`, threadId, machine } : { kind: "thread", mentionId: `m-${threadId}`, threadId };
+
+  it("lists each remote thread's machine once, in mention order, by name or else node id", () => {
+    const records: ComposerContextRecord[] = [
+      thread("t1", { nodeId: "node-b", name: " Studio " }),
+      { kind: "tab", mentionId: "m-tab", tabId: "tab-1" },
+      thread("t2"),
+      thread("t3", { nodeId: "node-a", name: "  " }),
+      thread("t4", { nodeId: "node-c", name: "Studio" }),
+    ];
+    expect(remoteThreadContextMachineNames(records)).toEqual(["Studio", "node-a"]);
+  });
+
+  it("is empty without a remote thread mention", () => {
+    expect(remoteThreadContextMachineNames([])).toEqual([]);
+    expect(remoteThreadContextMachineNames([thread("t1"), { kind: "app", mentionId: "m-app", appBundleId: "com.example" }])).toEqual([]);
   });
 });

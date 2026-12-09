@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CLOSED_THREADS_KEPT, type HostClient, type HostSnapshot } from '../host/client.ts'
+import { CLOSED_THREADS_KEPT } from '@goat2/client'
+import type { HostClient, HostSnapshot } from '../host/client.ts'
 import { emptyState, emptyThread } from '../host/store.ts'
 import { blankCard, item } from '../host/fakeHost.ts'
 import type { NativeAgentRecord } from './model.ts'

@@ -2,7 +2,8 @@
 // (HostClient + RemoteSettingsFeedRegistry + hostProviderPort(client, machine)).
 import { describe, expect, it } from "vitest";
 import type { ClientFrame, HostFrame, HostSettings, MachineRef } from "@goat2/contracts-rs";
-import { HostClient, type ProviderFeedState, type RemoteSettingsFeedState } from "./client.ts";
+import { HostClient } from "./client.ts";
+import type { ProviderFeedState, RemoteSettingsFeedState } from "@goat2/client";
 import { memoryStorage } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { demoProviderEntries } from "./fakeProviders.ts";

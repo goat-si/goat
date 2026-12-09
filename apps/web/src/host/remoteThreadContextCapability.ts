@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from "react";
-import { createClientWatch } from "@goat2/client";
+import { createClientWatch, remoteThreadContextMachineNames } from "@goat2/client";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "./client.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
 
-// The record check is shared with the host client core (@goat2/client composerContext.ts).
+// The record check and the machine names are shared with the host client core (@goat2/client composerContext.ts).
 export { hasRemoteThreadContextRecord } from "@goat2/client";
 
 type Watchable = Pick<HostClient, "watchRemoteThreadContextCapability">;
@@ -42,16 +42,7 @@ export function remoteThreadContextUnsupportedError(
   locale: WebLocale,
 ): string | null {
   if (supported !== false || records.length === 0) return null;
-  const seen = new Set<string>();
-  const names: string[] = [];
-  for (const record of records) {
-    if (record.kind !== "thread" || !record.machine) continue;
-    const label = record.machine.name.trim() || record.machine.nodeId;
-    if (!seen.has(label)) {
-      seen.add(label);
-      names.push(label);
-    }
-  }
+  const names = remoteThreadContextMachineNames(records);
   if (names.length === 0) return null;
   return webT("context.remoteThreadUnsupported", { machines: names.join(", ") }, locale);
 }

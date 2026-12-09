@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { FakeHost } from "./fakeHost.ts";
 import { demoWorld } from "./demoWorld.ts";
-import { HostClient, type ProviderFeedState } from "./client.ts";
+import { HostClient } from "./client.ts";
+import type { ProviderFeedState } from "@goat2/client";
 import { memoryStorage } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";

@@ -6,7 +6,7 @@
 // and for demo mode, which has no inbox items.
 import { useEffect, useRef, useState } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "@v1/surfaces";
-import type { InboxFeed } from "../host/client.ts";
+import type { InboxFeed } from "@goat2/client";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";

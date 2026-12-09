@@ -78,6 +78,17 @@ export {
 } from "../remoteCaps.ts";
 export { safeHttpUrl } from "../safeHttpUrl.ts";
 export {
+  SEND_TRACE_CAPACITY,
+  createSendTraceLog,
+  sanitizeSendTraceEvent,
+  type SendTraceClock,
+  type SendTraceEvent,
+  type SendTraceInput,
+  type SendTraceLog,
+  type SendTraceLogOptions,
+  type SendTraceStage,
+} from "../sendTrace.ts";
+export {
   createSilenceWatchdog,
   type SilenceWatchdog,
   type SilenceWatchdogOptions,
