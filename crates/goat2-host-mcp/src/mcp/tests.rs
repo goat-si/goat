@@ -5864,11 +5864,25 @@ async fn outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_rea
             "{token}: payload must sit between the 8 KiB and 32 KiB caps, got {bytes}"
         );
     }
+    // Antigravity's 8 KiB cap applies: whole entries that fit, the rest deferred (M1-M2).
     let agy_desc = call(&url, "antigravity", "goat_describe", between_caps).await;
-    assert_eq!(agy_desc["truncated"], true);
-    assert_eq!(
-        agy_desc["maxBytes"].as_u64().unwrap(),
-        super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES as u64
+    assert!(agy_desc.get("truncated").is_none(), "{agy_desc}");
+    assert!(agy_desc.to_string().len() <= super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
+    assert!(
+        !agy_desc["value"]["deferred"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{agy_desc}"
+    );
+    let cap_hint = format!(
+        "{} B tool-result cap",
+        super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES
+    );
+    assert!(
+        agy_desc["value"]["next"]
+            .as_str()
+            .is_some_and(|next| next.contains(&cap_hint)),
+        "{agy_desc}"
     );
 
     // 2. Write receipts (both direct and via goat_call) are NEVER truncated even > 32 KiB on Antigravity.

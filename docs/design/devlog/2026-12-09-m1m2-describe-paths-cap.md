@@ -50,8 +50,29 @@ now answers 7,146 B: `project.update` whole, `project.create` and `thread.read` 
 - Codex receives GOAT's instructions as `turn/start.additionalContext` on every turn (GOAT 1 parity; the P0-01.8
   memory send gate relies on it). Whether Codex keeps each copy in its history needs a measured Codex run.
 
+## Review
+
+- Terra gpt-6.1-terra xhigh, one round (plan audit and code review together, on `03e7beff78`): APPROVE, no P0/P1.
+  Confirmed the size measure equals the outbound check (token redaction only shrinks, `surface.describe` is not
+  framed), the screen topic refusal is intact, and `goat_run` cells are unaffected (only the cell's final output is
+  capped). GOAT 1 (`apps/server/src/mcp/toolkits/agentSurface/describe.ts:284-301`) returned every entry with no
+  describe-level fit.
+- P2, fix forward: `missing` echoes each unknown path unbounded, so a very long unknown path can still fill the cap
+  and fall back to the truncation envelope (an older limit, unchanged here).
+
 ## Verification
 
 Red first: the unit test failed on the stub with the truncated preview (`originalBytes` 14,648); the server test
-`paths_describe_over_the_caller_cap_defers_whole_entries` failed with the `server_handler.rs` wiring removed. Results
-for the final head are in the lane report.
+`paths_describe_over_the_caller_cap_defers_whole_entries` failed with the `server_handler.rs` wiring removed.
+`outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_read_cursors_over_http` pinned the old
+truncation envelope for the same batch on Antigravity; it now asserts the 8 KiB cap through the fitted answer
+(under 8,192 B, paths deferred, hint naming the cap) and still asserts grok, fx and acpRegistry get the whole
+answer under 32 KiB.
+
+- `cargo test -p goat2-host-mcp --lib`: 216 passed. `cargo test -p goat2-host-core --lib prompt_budget`: 3 passed.
+- `cargo clippy -p goat2-host-mcp --tests --no-deps -- -D warnings`, `cargo fmt --all --check`,
+  `pnpm check:ratchets` (prompt-budget 15,403 / 15,403), `node scripts/check-discipline.ts origin/goat2 HEAD` (0),
+  `python3 scripts/v1-lift.py --check`, `python3 scripts/check-layers.py --manifests`: pass.
+- NOT RUN: `cargo test -p goat2-host --test mcp_schedule` and `-p goat2-host-core --test remote_mcp_keyed_write`
+  (their batched describes use summary detail on default-cap callers, far under 32 KiB, so the fit never applies);
+  a live Antigravity session against a running host.
