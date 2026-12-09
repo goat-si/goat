@@ -301,7 +301,7 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       const shown = await readPrintText(session);
       if (shown === null) return refusal("unavailable", "The page text could not be read to check it for secrets; try again.");
       if (shown.over) return refusal("redaction_refused", "The page is too large to check for secrets before printing; print fewer pages of a smaller page.");
-      if (shown.cross.some((url) => url === "" || isUntouchableHost(url))) return refusal("redaction_refused", "The page embeds a sign-in or payment frame; it is not printed.");
+      if ((await Promise.all(shown.cross.map((url) => url === "" || isUntouchableHost(url)))).some(Boolean)) return refusal("redaction_refused", "The page embeds a sign-in or payment frame; it is not printed.");
       const masking = ctx.sessions.masking(ctx.threadKey);
       if ("kind" in masking) return masking;
       if (masking.redactText(masking.maskDynamic(shown.text)) !== shown.text) return refusal("redaction_refused", "The page shows a secret; it is not printed.");

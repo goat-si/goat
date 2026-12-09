@@ -104,7 +104,7 @@ async function open(h: ReturnType<typeof harness>, url = "https://app.example.te
 const reason = (outcome: unknown) => [(outcome as { kind: string }).kind, (outcome as { reason?: string }).reason];
 const methods = (h: ReturnType<typeof harness>) => h.sent.map((s) => s.method);
 
-test("route checks: headers that carry credentials are refused, globs follow CDP, the newest route wins", () => {
+test("route checks: headers that carry credentials are refused, globs follow CDP, the newest route wins", async () => {
   for (const bad of ["Cookie", "authorization", "Proxy-Foo", "Sec-Fetch-Mode", "X-Api-Key", "X-CSRF-Token", "x-session-id", "Set-Cookie", "Host", "bad name"]) {
     assert.equal(routeHeaderAllowed(bad), false, bad);
   }
@@ -130,9 +130,9 @@ test("route checks: headers that carry credentials are refused, globs follow CDP
     { name: "X-Trace", value: "new" },
   ]);
   for (const blocked of ["https://accounts.google.com/o/oauth2", "https://www.paypal.com/checkout", "https://github.com/login", "https://checkout.stripe.com/c/pay"]) {
-    assert.equal(isUntouchableHost(blocked), true, blocked);
+    assert.equal(await isUntouchableHost(blocked), true, blocked);
   }
-  assert.equal(isUntouchableHost("https://app.example.test/api"), false);
+  assert.equal(await isUntouchableHost("https://app.example.test/api"), false);
 });
 
 test("routes fulfill, abort and continue on the tab's own session, never touch IdP or payment hosts, and re-check egress", async () => {

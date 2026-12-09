@@ -10,7 +10,6 @@
 //
 // No url is ever rewritten and every continued request passes the agent egress check again (private addresses, DNS
 // rebinding and the SOCKS5 lookup rules stay in front of it); a denied one fails with BlockedByClient.
-import { findBlockedPasskeyRule } from "../../passkeys/policy.ts";
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPortsContract.ts";
 import type { AutomationController } from "./AutomationPort.ts";
 import { checkAgentEgressUrlWithDns, type AgentEgressOptions } from "./egressGuard.ts";
@@ -87,12 +86,22 @@ export function routeGlob(pattern: string): RegExp {
   return new RegExp("^" + source + "$", "s");
 }
 
-/** Whether a request url's host is an identity-provider or payment host (or under one): routes never touch it. */
-export function isUntouchableHost(url: string): boolean {
+/** The passkey blocklist module, loaded on first use (it stays out of the startup and subsystem chunks). */
+let policyModule: Promise<typeof import("../../passkeys/policy.ts")> | undefined;
+
+/** Whether a request url's host is an identity-provider or payment host (or under one): routes never touch it.
+ *  Fails closed: an unparseable url, or a blocklist that cannot load, counts as untouchable. */
+export async function isUntouchableHost(url: string): Promise<boolean> {
   let host: string;
   try { host = new URL(url).hostname.toLowerCase().replace(/\.$/, ""); } catch { return true; }
   if (host === "") return false;
-  return findBlockedPasskeyRule(host, false) !== null;
+  try {
+    policyModule ??= import("../../passkeys/policy.ts");
+    return (await policyModule).findBlockedPasskeyRule(host, false) !== null;
+  } catch {
+    policyModule = undefined;
+    return true;
+  }
 }
 
 /** The newest live route whose glob matches the url (Playwright order: the last route added wins). */
@@ -165,7 +174,7 @@ export function createAgentRouteKeeper(deps: {
   };
 
   const onPaused = async (tab: RoutedTab, state: TabRoutes, paused: PausedRequest): Promise<void> => {
-    if (state.held.size >= MAX_HELD || isUntouchableHost(paused.request.url)) {
+    if (state.held.size >= MAX_HELD || (await isUntouchableHost(paused.request.url))) {
       await send(state, "Fetch.continueRequest", { requestId: paused.requestId });
       return;
     }
