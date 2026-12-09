@@ -26,6 +26,8 @@ export type ScopedHostSettingsSaveOutcome =
   | {
       readonly ok: false;
       readonly error: string;
+      /** The host's reason (e.g. remote_outdated) when one machine answered the save. */
+      readonly reason?: string;
       readonly partial?: boolean;
       readonly toastFired?: boolean;
     };
@@ -79,6 +81,13 @@ function sendSettingsUpdate(
   return client.command({ type: "update_settings", ...body });
 }
 
+function singleFailure(
+  error: { readonly message?: string; readonly reason?: string } | null | undefined,
+  fallback: string,
+): ScopedHostSettingsSaveOutcome {
+  return { ok: false, error: error?.message || fallback, ...(error?.reason ? { reason: error.reason } : {}) };
+}
+
 export async function saveScopedHostSettings(
   client: ScopedSettingsWriteClient,
   scopeCtx: SettingsMachineScopeContextValue | null,
@@ -88,9 +97,7 @@ export async function saveScopedHostSettings(
   // No provider mounted: act on the local connected host.
   if (!scopeCtx) {
     const result = await sendSettingsUpdate(client, patch);
-    return result.ok
-      ? { ok: true }
-      : { ok: false, error: result.error?.message || "Could not save this setting on the host." };
+    return result.ok ? { ok: true } : singleFailure(result.error, "Could not save this setting on the host.");
   }
 
   // Target resolution is driven strictly by `scopeCtx.scope`, never by UI picker `visible`.
@@ -110,20 +117,13 @@ export async function saveScopedHostSettings(
   if (scope.kind === "environment") {
     if (scope.isLocal) {
       const result = await sendSettingsUpdate(client, patch);
-      return result.ok
-        ? { ok: true }
-        : { ok: false, error: result.error?.message || "Could not save this setting on the host." };
+      return result.ok ? { ok: true } : singleFailure(result.error, "Could not save this setting on the host.");
     }
     if (!scope.online || !scope.remoteMachine) {
       return { ok: false, error: `Reconnect ${scope.label} to change its settings.` };
     }
     const result = await sendSettingsUpdate(client, patch, scope.remoteMachine);
-    return result.ok
-      ? { ok: true }
-      : {
-          ok: false,
-          error: result.error?.message || `Could not save this setting on ${scope.label}.`,
-        };
+    return result.ok ? { ok: true } : singleFailure(result.error, `Could not save this setting on ${scope.label}.`);
   }
 
   // "All environments": fan out across every online machine (local without `machine`, remotes with `machine`).

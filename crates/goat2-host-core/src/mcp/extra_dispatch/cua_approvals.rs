@@ -347,7 +347,7 @@ pub(super) fn check_cua_available(host: &Host) -> Result<(), SurfaceResult> {
         return Err(SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "computer_use_disabled",
-            "Computer use is turned off in Settings > Computer use.",
+            crate::cua::engine::COMPUTER_USE_DISABLED_TEXT,
             false,
         ));
     }
