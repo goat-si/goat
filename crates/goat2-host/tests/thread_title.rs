@@ -1241,6 +1241,7 @@ async fn the_first_title_waits_until_the_first_run_reached_its_engine() {
     // The held start is the event; the window only bounds how long the title gets to jump it.
     let jumped = tokio::time::timeout(Duration::from_secs(2), async {
         while text_calls(&t).is_empty() {
+            // discipline-allow: test-fixed-sleep negative check: while the start is held no event marks a title that never runs
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

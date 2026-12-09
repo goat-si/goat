@@ -3327,12 +3327,14 @@ async fn grandchild_outlives_teardown(
             started.elapsed() < Duration::from_secs(10),
             "no grandchild pid"
         );
+        // discipline-allow: test-fixed-sleep poll tick of a bounded (10 s) wait for the child's pid file
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert!(alive(grandchild), "the grandchild runs before the teardown");
     teardown(h).await;
     let gone_by = std::time::Instant::now() + Duration::from_secs(10);
     while alive(grandchild) && std::time::Instant::now() < gone_by {
+        // discipline-allow: test-fixed-sleep poll tick of a bounded (10 s) wait for the grandchild to end
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let survived = alive(grandchild);
