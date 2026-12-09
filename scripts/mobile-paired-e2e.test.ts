@@ -224,41 +224,44 @@ describe("stopProcess", () => {
         process.kill(child.pid as number, "SIGKILL");
       } catch {}
     });
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("child never said ready")), 10_000);
+    // Bounded by the test's own timeout (READY_BOUND): the deadline under test starts only after "ready".
+    await new Promise<void>((resolve) => {
       child.stdout.on("data", (d) => {
-        if (String(d).includes("ready")) {
-          clearTimeout(timer);
-          resolve();
-        }
+        if (String(d).includes("ready")) resolve();
       });
     });
     return child;
   }
 
-  it("stops a child that exits on SIGTERM without escalating", async (t) => {
+  const READY_BOUND = { timeout: 15_000 };
+
+  it("stops a child that exits on SIGTERM without escalating", READY_BOUND, async (t) => {
     const child = await readyChild(t, "process.on('SIGTERM',()=>process.exit(0));console.log('ready');setInterval(()=>{},1000)");
     assert.equal(await stopProcess(child, 5_000), "SIGTERM");
   });
 
-  it("kills a child that ignores SIGTERM once the grace ends", async (t) => {
+  it("kills a child that ignores SIGTERM once the grace ends", READY_BOUND, async (t) => {
     const child = await readyChild(t, "process.on('SIGTERM',()=>{});console.log('ready');setInterval(()=>{},1000)");
     assert.equal(await stopProcess(child, 300), "SIGKILL");
   });
 });
 
 describe("Replay (dev) agent", () => {
-  it("answers initialize, session/new and a seeded prompt with streamed updates and end_turn", async () => {
+  it("answers initialize, session/new and a seeded prompt with streamed updates and end_turn", { timeout: 10_000 }, async () => {
     const input = new PassThrough();
     const out: Array<Record<string, any>> = [];
-    const done = runAgent(replayScript(), input, (m) => out.push(m as Record<string, any>), 0);
+    let answered: () => void = () => {};
+    const prompted = new Promise<void>((resolve) => (answered = resolve));
+    const done = runAgent(replayScript(), input, (m) => {
+      out.push(m as Record<string, any>);
+      if ((m as { id?: unknown }).id === 3) answered();
+    }, 0);
     const send = (m: unknown) => input.write(JSON.stringify(m) + "\n");
     send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } });
     send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: "/tmp", mcpServers: [] } });
     send({ jsonrpc: "2.0", id: 3, method: "session/prompt", params: { sessionId: "s1", prompt: [{ type: "text", text: SEED_THREADS[1]!.prompt }] } });
     send({ jsonrpc: "2.0", id: 4, method: "nope" });
-    const t0 = Date.now();
-    while (!out.some((m) => m.id === 3) && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 5));
+    await prompted;
     input.end();
     await done;
     assert.equal(out.find((m) => m.id === 1)?.result.protocolVersion, 1);
