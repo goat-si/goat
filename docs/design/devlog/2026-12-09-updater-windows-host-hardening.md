@@ -116,6 +116,11 @@ equality (crates/goat2-host-service/src/service/windows.rs same_dir), and the sp
 re-checks the job (windows_detached.rs spawn_with_checked_fallback). C-gate review round 1 (codex gpt-6.1-terra
 xhigh, reject, 1 P1, 2 P2) fixed in eb3c40c1ba: fallback_verdict refuses any kill-on-close job once breakaway was
 actually refused; pick_spelling refuses two spellings even when one is exact; fold_windows_case is one-to-one.
+C-gate review round 2 (the last; reject, 1 P1, 1 P2) fixed after it, so not re-reviewed by that reviewer: an
+enclosing job is invisible to QueryInformationJobObject, so inside a job the preflight starts a goat2-host version
+probe with breakaway and continues only when IsProcessInJob (no job handle: every job) says it left all of them, and
+the retry without breakaway is refused inside any job; on Windows, path equality uses CompareStringOrdinal ignoring
+case (the one-to-one fold remains for other OSes and for the task XML UserId/Command fold).
 
 Red first (each failed on the base behaviour, then passed): a_non_ascii_task_reads_back_under_an_oem_console
 ("invalid UTF-8 output"), rename_aside_reports_a_failed_restore, an_empty_folder_left_at_the_link_counts_as_absent,
@@ -126,7 +131,7 @@ a_closed_session_during_the_windows_activation_is_proven_by_its_receipt,
 the_installer_uses_literal_paths_the_raw_user_path_and_lock_retries, and the round-1 review regressions.
 
 Gates on the final head (macOS host):
-- cargo test -p goat2-host-service: 480 passed, 0 failed, 1 ignored (ignored before this change).
+- cargo test -p goat2-host-service: 481 passed, 0 failed, 1 ignored (ignored before this change).
 - cargo clippy -p goat2-host -p goat2-host-service --all-targets -- -D warnings: clean.
 - cargo clippy -p goat2-host-service --all-targets --target x86_64-pc-windows-msvc -- -D warnings: clean (ring's C
   build satisfied by scratch header stubs and an empty archiver; only the Rust is checked, nothing links).
@@ -144,7 +149,10 @@ builds need a Windows sysroot; the PR's Fast Windows Rust check runs cargo xwin)
 - Windows PowerShell 5.1 MAX_PATH during archive extraction is unchanged (needs a Windows run to measure).
 - The stop wait still asks the Task Scheduler COM API for the EnginePID through PowerShell each poll; the old process
   check now uses Win32.
-- Job limits are read for the job this process is in; limits of an enclosing job are not visible, which is why the
-  spawn-time retry refuses every kill-on-close job.
+- Job limits are read for the job this process is in only; the breakaway probe covers enclosing jobs. An unmanaged
+  update from inside a job that allows no full breakaway is now refused before anything stops.
+- The task XML UserId/Command comparison folds case with Rust's one-to-one upper case, not NTFS's table (P2).
+- The red run for the round-2 follow-up was not repeated separately: the changed fallback_verdict assertions
+  (Some(BREAKAWAY_OK) and Some(0) now refuse) contradict the previous implementation by construction.
 - The remote powershell.exe in SSH commands is resolved by the remote DefaultShell (cmd.exe, PowerShell or Git Bash
   expand environment variables differently), so it is not pinned to System32.
