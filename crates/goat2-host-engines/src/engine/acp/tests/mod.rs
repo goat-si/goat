@@ -1,4 +1,3 @@
-
 #[cfg(unix)]
 // Copy in a child so a concurrent fork cannot inherit a writable handle to the executable.
 fn write_test_script(path: &std::path::Path, body: &str) {

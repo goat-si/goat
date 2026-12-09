@@ -21,7 +21,7 @@ pub struct RegistryAgentEngine {
     setup: Mutex<SetupFlags>,
     /// Sign-in methods each instance's agent advertised, with the environment binding they were
     /// read under (v1 auth.ts `knownMethods`, keyed by version and spawn fingerprint).
-    methods: Mutex<HashMap<String, (String, Vec<ProbeAuthMethod>)>>,
+    pub(super) methods: Mutex<HashMap<String, (String, Vec<ProbeAuthMethod>)>>,
     /// Running sign-ins, one per instance (v1 ProviderAuthFlow): kept here, so a flow lives on
     /// between the commands that start, answer and cancel it.
     flows: Arc<SignInFlows>,
@@ -42,7 +42,7 @@ pub struct RegistryAgentEngine {
 type BoundSessionPages = (String, Arc<Mutex<SessionPageStore>>);
 
 impl RegistryAgentEngine {
-    fn new(agent_id: &str, local: bool, source: Weak<SourceInner>) -> Arc<Self> {
+    pub(super) fn new(agent_id: &str, local: bool, source: Weak<SourceInner>) -> Arc<Self> {
         // The agent's flavor flags (v1 adapter.ts:274-282 reads only the agent id / command).
         let capabilities = RegistryAgentFlavor::new(
             agent_id,
@@ -108,13 +108,13 @@ impl RegistryAgentEngine {
     }
 
     /// The next session or probe resolves again; the old launch lives on only in what runs on it.
-    async fn forget_resolved(&self) {
+    pub(super) async fn forget_resolved(&self) {
         self.resolved.lock().await.clear();
         // Another version may advertise other sign-in methods.
         lock(&self.methods).clear();
     }
 
-    fn clear_instance_methods(&self, instance_id: &str) {
+    pub(super) fn clear_instance_methods(&self, instance_id: &str) {
         lock(&self.methods).remove(instance_id);
     }
 
@@ -712,7 +712,7 @@ impl EngineFactory for RegistryAgentEngine {
 impl RegistryAgentEngine {
     /// v1's driver over a finished check (driver.ts:257-269, driverSnapshots.ts:69-79): the
     /// advertised sign-in methods kept, the setup flags, and the sign-in GOAT confirmed.
-    fn checked_row(
+    pub(super) fn checked_row(
         &self,
         source: &SourceInner,
         settings: &RegistrySettings,

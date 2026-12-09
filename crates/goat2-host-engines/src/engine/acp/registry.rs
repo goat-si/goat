@@ -158,47 +158,47 @@ impl RegistryFetch for DynFetch {
 /// own instance). Cheap to clone.
 #[derive(Clone)]
 pub struct RegistrySource {
-    inner: Arc<SourceInner>,
+    pub(super) inner: Arc<SourceInner>,
 }
 
 pub(super) struct SourceInner {
-    catalog: AcpRegistryCatalog<DynFetch>,
-    data_dir: PathBuf,
-    coordinator: RuntimeCoordinator,
+    pub(super) catalog: AcpRegistryCatalog<DynFetch>,
+    pub(super) data_dir: PathBuf,
+    pub(super) coordinator: RuntimeCoordinator,
     agents: Mutex<HashMap<String, Arc<RegistryAgentEngine>>>,
     /// Per-instance [RegistrySettings] synced from `Providers` (source, commandPath, commandArgs,
     /// authMethodId, distribution, readMiniMaxCodeQuota).
-    instance_settings: Mutex<HashMap<String, RegistrySettings>>,
+    pub(super) instance_settings: Mutex<HashMap<String, RegistrySettings>>,
     /// The host environment agents run with (v1 `processEnvironment` in the sign-in binding).
-    host_environment: BTreeMap<String, String>,
+    pub(super) host_environment: BTreeMap<String, String>,
     /// Where an env_var sign-in's values are kept: the instance's environment variables in the
     /// host's provider settings (v1 keeps them there). Set by the host.
-    environment_store: OnceLock<Arc<dyn SignInEnvironment>>,
+    pub(super) environment_store: OnceLock<Arc<dyn SignInEnvironment>>,
     /// Where probe-derived usage readings (MiniMax Code quota) are forwarded to the host's
     /// providers state (`ServerProviderEntry.usage`). Set by the host.
-    usage_sink: OnceLock<Arc<dyn RegistryUsageSink>>,
+    pub(super) usage_sink: OnceLock<Arc<dyn RegistryUsageSink>>,
     /// Shared HTTP transport for MiniMax Code quota reads (reqwest in production, mock in tests).
-    quota_http: Option<Arc<dyn QuotaHttp>>,
+    pub(super) quota_http: Option<Arc<dyn QuotaHttp>>,
     /// Per-instance MiniMax quota readers so `KeepLast` / `SignedOut` tracks each instance's account.
-    quota_readers: Mutex<HashMap<String, Arc<MiniMaxCodeQuotaReader>>>,
+    pub(super) quota_readers: Mutex<HashMap<String, Arc<MiniMaxCodeQuotaReader>>>,
     /// Instance ids whose detached probe ended (the host refreshes them to show its result).
-    probe_done: tokio::sync::broadcast::Sender<String>,
+    pub(super) probe_done: tokio::sync::broadcast::Sender<String>,
     /// One forced index reload at a time ([SourceInner::reload_index]), holding the refresh
     /// requests ([goat2_engine_api::ProbeOptions::refresh]) whose reload finished: the other
     /// probes of those refreshes share it.
     index_reload: Arc<tokio::sync::Mutex<IndexReloads>>,
     /// Test seam: lets a test pause the index reload inside an invalidation.
     #[cfg(test)]
-    invalidation_gate: InvalidationGate,
+    pub(super) invalidation_gate: InvalidationGate,
 }
 
 /// Test seam of [SourceInner::reload_index]: before each agent's invalidation it tells
 /// `entered` and waits for `gate`, which a test holds to pause the reload there.
 #[cfg(test)]
 #[derive(Default)]
-struct InvalidationGate {
-    entered: tokio::sync::Notify,
-    gate: tokio::sync::Mutex<()>,
+pub(super) struct InvalidationGate {
+    pub(super) entered: tokio::sync::Notify,
+    pub(super) gate: tokio::sync::Mutex<()>,
 }
 
 #[cfg(test)]
@@ -665,7 +665,7 @@ impl SourceInner {
     /// only after the last invalidation: a probe cancelled while it waits leaves the reload
     /// running, and the next probe of that refresh waits for it instead of skipping the
     /// invalidations it had not reached.
-    async fn reload_index(self: &Arc<Self>, refresh: Option<u64>) {
+    pub(super) async fn reload_index(self: &Arc<Self>, refresh: Option<u64>) {
         let reloads = Arc::clone(&self.index_reload).lock_owned().await;
         if refresh.is_some_and(|refresh| reloads.finished(refresh)) {
             return;

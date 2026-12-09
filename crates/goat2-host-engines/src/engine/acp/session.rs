@@ -5,8 +5,8 @@ use super::*;
 /// A registry agent's session with the launch it started from: the launch (and its temp folder
 /// lease) stays until the session is dropped.
 pub(super) struct OnLaunch {
-    session: Box<dyn EngineSession>,
-    _launch: Arc<RegistryAgentFactory>,
+    pub(super) session: Box<dyn EngineSession>,
+    pub(super) _launch: Arc<RegistryAgentFactory>,
 }
 
 #[async_trait]
@@ -109,7 +109,7 @@ pub(super) enum Detached {
 }
 
 /// Aborts the task unless taken.
-pub(super) struct AbortOnDrop(Option<tokio::task::AbortHandle>);
+pub(super) struct AbortOnDrop(pub(super) Option<tokio::task::AbortHandle>);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         if let Some(task) = self.0.take() {
