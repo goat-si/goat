@@ -304,7 +304,7 @@ pub fn parse_task_end(output: &str) -> Result<TaskEnd, String> {
 }
 
 /// [TaskEnd] of the one-shot task `name`; a failed read is an error, never an end. Not found is read by
-/// HRESULT (0x80070002 / 0x80070003), as `windows.rs` `task_exists` does.
+/// HRESULT (0x80070002 / 0x80070003), as `windows.rs` `task_xml_script` does.
 pub fn task_end(runner: &dyn Runner, name: &str) -> Result<TaskEnd, String> {
     let script = format!(
         "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $t=$s.GetFolder('\\').GetTask('{}') }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent'; exit 0 }} else {{ throw }} }}; '{{0}} {{1}} {{2}}' -f [int]$t.State, {RAN}, [int64]$t.LastTaskResult",

@@ -184,34 +184,16 @@ impl Context<'_> {
         managed_exe(&stable.prefix, &path, None)
     }
     fn xml(&self) -> Result<Option<String>, String> {
-        let out = self.raw("schtasks.exe", &["/Query", "/TN", &self.name, "/XML"])?;
-        let result = task::query_xml_result(&out);
-        // Any other schtasks failure is "absent" only when the COM API says so.
-        if result.is_err() && !self.task_exists()? {
-            return Ok(None);
-        }
-        result
-    }
-    /// Whether the task exists, read through the Task Scheduler COM API by HRESULT alone: schtasks
-    /// prints its not-found error in the console language, and DESKTOP-7ITA50E printed it in Korean
-    /// (code page 949) in one session and in English in another, so the exact English text
-    /// query_xml_result accepts is not enough. File (0x80070002) or path (0x80070003) not found is
-    /// absent. Any other failure refuses.
-    fn task_exists(&self) -> Result<bool, String> {
-        let script = format!(
-            "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $null=$s.GetFolder('\\').GetTask('{}'); 'present' }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent' }} else {{ throw }} }}",
-            self.name.replace('\'', "''")
-        );
-        let encoded = encode_script(&script);
         let out = self.raw(
             "powershell.exe",
-            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &encode_script(&task_xml_script(&self.name)),
+            ],
         )?;
-        match (out.code, task::decode_output(&out.stdout)?.trim()) {
-            (Some(0), "present") => Ok(true),
-            (Some(0), "absent") => Ok(false),
-            _ => Err("cannot inspect scheduled task; refusing change".into()),
-        }
+        task::parse_com_xml(out.code, &out.stdout)
     }
     fn pid(&self) -> Result<Option<u32>, String> {
         self.pid_before(self.deadline)
@@ -698,6 +680,19 @@ impl Drop for TempXml {
 pub(crate) fn encode_script(script: &str) -> String {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// The task definition through the Task Scheduler COM API (#4763). schtasks /Query /XML writes the
+/// definition through the console, in its OEM code page (949, 932, 936, 850 ...), so a non-ASCII
+/// path in it could not be decoded; and schtasks prints "not found" in the console language. This
+/// prints `absent` for file (0x80070002) or path (0x80070003) not found, else `xml:` and the
+/// definition's UTF-16LE bytes in base64, which is ASCII in every code page. Any other failure throws
+/// (a non-zero exit) and refuses.
+pub(crate) fn task_xml_script(name: &str) -> String {
+    format!(
+        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $t=$s.GetFolder('\\').GetTask('{}') }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent'; exit 0 }} else {{ throw }} }}; 'xml:' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($t.Xml))",
+        name.replace('\'', "''")
+    )
 }
 
 /// Dispatch a Windows user task request.
@@ -1283,10 +1278,11 @@ mod tests {
         absence_results: VecDeque<Result<(), String>>,
         /// Replaces the scheduler state query's answer (exit code, stdout) when set.
         state_reply: Option<(Option<i32>, String)>,
-        /// schtasks answers a missing task in Korean (code page 949), as DESKTOP-7ITA50E did.
-        localized_not_found: bool,
-        /// schtasks /Query fails for a task that exists (access denied).
+        /// The task definition query fails for a task that exists (access denied).
         query_denied: bool,
+        /// The console's OEM code page is CP949 (a Korean Windows whose console is not UTF-8):
+        /// every non-ASCII character a scheduler query prints arrives as CP949 bytes (#4763).
+        oem_console: bool,
         /// Junctions by link path (the stable path's), and scripted failures to point one.
         links: std::collections::HashMap<PathBuf, PathBuf>,
         point_failures: VecDeque<bool>,
@@ -1298,6 +1294,22 @@ mod tests {
     }
     #[derive(Default)]
     struct Fake(RefCell<State>);
+    /// What a console in CP949 hands over for `text` when `oem` is set: non-ASCII characters
+    /// become double-byte CP949 sequences, which are not UTF-8.
+    fn oem_console_bytes(text: &str, oem: bool) -> Vec<u8> {
+        if !oem {
+            return text.as_bytes().to_vec();
+        }
+        let mut bytes = Vec::new();
+        for c in text.chars() {
+            if c.is_ascii() {
+                bytes.push(c as u8);
+            } else {
+                bytes.extend([0xC7, 0xD1]);
+            }
+        }
+        bytes
+    }
     impl Runner for Fake {
         fn run(
             &self,
@@ -1315,8 +1327,8 @@ mod tests {
                     .map(|b| u16::from_le_bytes([b[0], b[1]]))
                     .collect();
                 let script = String::from_utf16(&units).unwrap();
-                if script.contains("'absent'") {
-                    "exists"
+                if script.contains("ToBase64String") {
+                    "xml"
                 } else if script.contains(".GetTask(") {
                     "state"
                 } else {
@@ -1327,45 +1339,33 @@ mod tests {
             };
             // The state query replaced a schtasks /Query; keep its call name for the sequence checks.
             let call = match verb {
-                "state" => "/Query",
-                "exists" => "exists",
+                "state" | "xml" => "/Query",
                 other => other,
             };
             state.calls.push(call.to_owned());
-            if verb == "exists" {
-                let answer = if state.xml.is_some() {
-                    "present"
-                } else {
-                    "absent"
+            if verb == "xml" {
+                if state.query_denied {
+                    return Ok(task::CommandOutput {
+                        code: Some(1),
+                        stdout: Vec::new(),
+                        stderr: b"Access is denied.\r\n".to_vec(),
+                    });
+                }
+                let answer = match &state.xml {
+                    Some(xml) => {
+                        let utf16: Vec<u8> =
+                            xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                        format!(
+                            "xml:{}",
+                            base64::engine::general_purpose::STANDARD.encode(utf16)
+                        )
+                    }
+                    None => "absent".to_owned(),
                 };
                 return Ok(task::CommandOutput {
                     code: Some(0),
-                    stdout: format!("{answer}\r\n").into_bytes(),
+                    stdout: oem_console_bytes(&format!("{answer}\r\n"), state.oem_console),
                     stderr: Vec::new(),
-                });
-            }
-            if verb == "/Query" && args.contains(&"/XML") && state.query_denied {
-                return Ok(task::CommandOutput {
-                    code: Some(1),
-                    stdout: Vec::new(),
-                    stderr: b"ERROR: Access is denied.\r\r\n".to_vec(),
-                });
-            }
-            if verb == "/Query"
-                && args.contains(&"/XML")
-                && state.xml.is_none()
-                && state.localized_not_found
-            {
-                // "오류: 지정된 파일을 찾을 수 없습니다." in code page 949.
-                return Ok(task::CommandOutput {
-                    code: Some(1),
-                    stdout: Vec::new(),
-                    stderr: vec![
-                        0xBF, 0xC0, 0xB7, 0xF9, 0x3A, 0x20, 0xC1, 0xF6, 0xC1, 0xA4, 0xB5, 0xC8,
-                        0x20, 0xC6, 0xC4, 0xC0, 0xCF, 0xC0, 0xBB, 0x20, 0xC3, 0xA3, 0xC0, 0xBB,
-                        0x20, 0xBC, 0xF6, 0x20, 0xBE, 0xF8, 0xBD, 0xC0, 0xB4, 0xCF, 0xB4, 0xD9,
-                        0x2E, 0x0D, 0x0D, 0x0A,
-                    ],
                 });
             }
             if verb == "pid" && state.stopped_once && state.fail_inspection_after_stop {
@@ -1381,17 +1381,6 @@ mod tests {
                 });
             }
             let text = match verb {
-                "/Query" if args.contains(&"/XML") => match &state.xml {
-                    Some(xml) => xml.clone(),
-                    None => {
-                        return Ok(task::CommandOutput {
-                            code: Some(1),
-                            stdout: Vec::new(),
-                            stderr: b"ERROR: The system cannot find the file specified.\r\r\n"
-                                .to_vec(),
-                        });
-                    }
-                },
                 "state" => format!(
                     "{} True\r\n",
                     if state.pid.is_some() || state.scheduler_running {
@@ -1713,13 +1702,13 @@ mod tests {
         assert_eq!(mutations(&fake), ["/Create"]);
     }
     /// DESKTOP-7ITA50E: with its hand-made task deleted, every install refused "cannot inspect
-    /// scheduled task" because schtasks said "not found" in Korean. The COM API decides instead:
+    /// scheduled task" because schtasks said "not found" in Korean. The COM API decides by HRESULT:
     /// absent installs, and a task that exists but cannot be read still refuses.
     #[test]
-    fn a_localized_not_found_is_read_through_the_com_api() {
+    fn a_missing_task_is_read_through_the_com_api() {
         let tmp = temp();
         let fake = Fake::default();
-        fake.0.borrow_mut().localized_not_found = true;
+        fake.0.borrow_mut().oem_console = true;
         let ctx = context(&fake, tmp.path());
         let report = ctx
             .execute(ServiceCommand::Install {
@@ -1729,7 +1718,6 @@ mod tests {
             .unwrap();
         assert_eq!(report["installed"], true);
         assert_eq!(mutations(&fake), ["/Create"]);
-        assert!(fake.0.borrow().calls.contains(&"exists".to_owned()));
 
         fake.0.borrow_mut().query_denied = true;
         let refused = ctx.execute(ServiceCommand::Uninstall).unwrap_err();
@@ -1738,6 +1726,31 @@ mod tests {
             "{refused}"
         );
         assert_eq!(mutations(&fake), ["/Create"]);
+    }
+    /// #4763: a task whose definition holds a non-ASCII path (a Korean profile folder) is read back
+    /// on a console whose OEM code page is not UTF-8; schtasks /Query /XML wrote it in that code page
+    /// and every later status, install or uninstall refused "invalid UTF-8 output".
+    #[test]
+    fn a_non_ascii_task_reads_back_under_an_oem_console() {
+        let tmp = temp();
+        let dir = tmp.path().join("사용자");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = Fake::default();
+        fake.0.borrow_mut().oem_console = true;
+        let ctx = context(&fake, &dir);
+        let installed = ctx.execute(install_no_start()).unwrap();
+        assert_eq!(installed["installed"], true);
+        let status = ctx.execute(ServiceCommand::Status).unwrap();
+        assert_eq!(status["installed"], true, "{status}");
+        let removed = ctx.execute(ServiceCommand::Uninstall).unwrap();
+        assert_eq!(removed["installed"], false);
+        assert_eq!(mutations(&fake), ["/Create", "/Delete"]);
+    }
+    fn install_no_start() -> ServiceCommand {
+        ServiceCommand::Install {
+            no_start: true,
+            allow_dev_binary: true,
+        }
     }
     #[test]
     fn mismatched_pid_is_not_running() {
