@@ -73,23 +73,26 @@ Signing into the same GOAT account on two or more devices completes the full onb
 - **2026-12-10 (A-Gate R1 P1 T2–T4, T6)**: Expand `stillSolo` to check all 8 conditions (including live `offers.json` invites, live service pairing invites, active code joins, and host `phones.json`); clear `pending.json` on `replaceMesh`; never fall through to solo mesh registration on any error when `tok.Mesh != curMeshID`; generation-fence the single background worker under `acctSave` with strict lock ordering (`admitMu` never held during `setLocalAccountState`/`bindAccountAndApply`/network I/O); provision E2EE `roomKey` strictly over the post-approval Noise_IK listed-client session.
 - **2026-12-10 (A-Gate R1 P2)**: Strip `account_join_approvals` from `HostStatus` frames sent to phone WS subscribers; project sanitized `PendingView` (no raw `Card`) on watch and HTTP surfaces; extract styles/panels out of `CloudAuthGate.tsx` to stay well under the 1000-line ratchet; keep `crates/goat2-host-core/src` net lines `<= 0`.
 
+- **2026-12-10 (C-Gate R1 P1 + P2/P3 fixes)**: Fixed the `id` vs `subject` wire mismatch between `crates/goat2-host-mesh/src/account_join.rs` / `crates/goat2-host-ws/src/account_pending_http.rs` and `pen/internal/daemon/control.go` (both callers now send `"subject"`, and `control.go` also falls back to `req.ID`); sanitized `account.deny` control response to `PendingView` (zero `card`/`assertion`/`signPub` bytes); failed closed on `ClaimOwnerLineage` error in `finalizeJoinedAccount` instead of opening uplinks; acquired `acctSave` around `DeleteAccountCascade` step 1 join-worker cancellation; added raw Unix-socket JSON wire test `TestDaemonAccountApproveAndDenyWireFormat`.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/001c4a5f` | Current worktree (from `origin/goat2` `e02c13d8e75`) | Slice 1 (Desktop/Daemon/Host/Web) + Slice 2 (Mobile OAuth -> Auto Pen) | `e02c13d8e75` (baseline, 2026-12-10) |
+| `goat/001c4a5f` | Current worktree (from `origin/goat2` `e02c13d8e75`) | Slice 1 (Desktop/Daemon/Host/Web) | `bebd9be27ba` + C-Gate R1 fix commit (2026-12-10) |
 
 ## Verification Proofs
 
 - **A-Gate (`codex / xai/grok-4.7 / xhigh`)**: 3 rounds completed; all 2 P0s, 4 P1s, and 3 P2s resolved before Phase B (including `Phones::load(data_dir)` / read-only fail-closed `<data_dir>/mesh/phones.json` path fix).
-- **Slice 1 Go daemon (`pen/internal/daemon`)**: `go vet ./...` + 14/14 targeted tests green (`cd pen && go test -run 'TestDaemonAccountLogin|TestDeviceLogin' ./internal/daemon`), covering unlocked auto-join, locked queue + `pending.watch` + approve + join (and zero secret leakage), 24h deny cooldown + client-assertion refusal, T2 fail-closed non-solo (5 subtests: `multi_member_mesh`, `active_join_invite`, `host_phones_json_present`, `mid_wait_sibling_phones_json_blocks_replace_mesh`, `already_account_bound`), T3 offline peer waiting without split-brain, T4 logout cancellation + zero anonymous relay uplink, pre-register `relayAllowed:false` JWT stripping, and concurrent login-flight sharing (`ErrOtherMesh` race + auto-join outcome). Sibling Pen packages (`cli`, `login`, `mesh`, `relay`, `relayserver`, `mobile`) green.
+- **C-Gate R1 (`codex / xai/grok-4.7 / xhigh`)**: Verified T1–T5 + Web held; flagged 1 P1 (`id` vs `subject` mismatch on `account.approve`/`account.deny`), 3 P2s, 5 P3s — P1, P2 #1 (`ClaimOwnerLineage`), P2 #2 (`DeleteAccountCascade` step 1 `acctSave`), and P3 #1 (`account.deny` sanitization) fixed and verified below.
+- **Slice 1 Go daemon (`pen/internal/daemon`)**: `go vet ./...` + `go test -run 'TestDaemonAccount|TestDeviceLogin' ./internal/daemon` (`ok 40.967s`, 15/15 green including new `TestDaemonAccountApproveAndDenyWireFormat` testing raw control socket JSON `"subject"`, `"id"`, and sanitized `account.deny`). Sibling Pen packages (`cli`, `login`, `mesh`, `relay`, `relayserver`, `mobile`) green.
 - **Slice 1 Rust host & contracts**:
   - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: 6/6 passed (`packages/contracts-rs/` synced).
   - `cargo check --workspace --all-targets`: exit 0.
   - `cargo test -p goat2-contracts --lib`: 96/96 passed.
   - `cargo test -p goat2-host-mesh --lib -- account_join`: 2/2 passed (fail-closed read-only `phones.json` check + sanitized `requests_of`).
-  - `cargo test -p goat2-host-ws --lib -- pending_http account_join_answer_is_strictly_local_ui_only phone_status_feed_hides_account_join_approvals`: 5/5 passed (401 without `ui_token`, `meshJoin` on anonymous status + JWT redaction, `hasHostPhones` forwarding, `LocalUiOnly` policy on `AccountJoinAnswer`, phone feed strips `account_join_approvals`).
-  - `cargo clippy -p goat2-contracts -p goat2-host-mesh -p goat2-host-ws -p goat2-host-core --all-targets -- -D warnings`: exit 0.
+  - `cargo test -p goat2-host-ws --lib -- pending_http account_join_answer_is_strictly_local_ui_only phone_status_feed_hides_account_join_approvals`: 5/5 passed (401 without `ui_token`, `account.approve` forwards `"subject"`, `meshJoin` on anonymous status + JWT redaction, `hasHostPhones` forwarding, `LocalUiOnly` policy on `AccountJoinAnswer`, phone feed strips `account_join_approvals`).
+  - `cargo clippy -p goat2-host-mesh -p goat2-host-ws --all-targets -- -D warnings` (fresh after fix) & `cargo clippy -p goat2-contracts -p goat2-host-core --all-targets -- -D warnings`: exit 0.
   - `cargo fmt --all --check`: exit 0. `.dSYM` count: `0`.
 - **Slice 1 Web & Client**:
   - `pnpm -r typecheck`: exit 0 across all workspace packages.
@@ -99,7 +102,7 @@ Signing into the same GOAT account on two or more devices completes the full onb
   - `pnpm --filter @goat2/web exec playwright test e2e/account-auto-join.spec.ts`: 2/2 passed in Light & Dark modes (Machine A 1-click approval dock + Machine B pending/waiting/conflict panels).
   - `pnpm check:i18n`: 9 languages, 8110 keys, 0 missing keys, 0 problems.
   - `pnpm check:ratchets && python3 scripts/v1-lift.py --check`: PASS (0 violations; `host-core-src-lines` lowered).
-- `NOT RUN:` Fresh C-Gate review (launching next), Slice 2 Mobile OAuth implementation (sequenced as PR #2 after Slice 1 PR).
+- `NOT RUN:` C-Gate R2 re-review (launching on this commit), Slice 2 Mobile OAuth implementation (sequenced as PR #2 after Slice 1 PR).
 
 ## Open Gaps
 

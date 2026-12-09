@@ -1986,8 +1986,10 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		}()
 	}
 	intentSaveErr := d.saveDeleteIntent(intent)
+	d.acctSave.Lock()
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
+	d.acctSave.Unlock()
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
 	cancelledInvites, invErr := d.inviteBook().CancelAllLive(d.now())

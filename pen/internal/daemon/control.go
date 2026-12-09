@@ -438,13 +438,27 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "account.pending":
 		return map[string]any{"requests": d.pending.views(d.now())}, nil
 	case "approve", "account.approve":
-		return d.approve(ctx, req.Subject)
-	case "deny", "account.deny":
+		subject := req.Subject
+		if subject == "" {
+			subject = req.ID
+		}
+		return d.approve(ctx, subject)
+	case "deny":
 		p, err := d.deny(req.Subject)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"denied": p}, nil
+	case "account.deny":
+		subject := req.Subject
+		if subject == "" {
+			subject = req.ID
+		}
+		p, err := d.deny(subject)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"denied": sanitizePendingViews([]Pending{p})[0]}, nil
 	case "account.join.cancel":
 		return d.CancelAccountJoin(), nil
 	case "adopt":

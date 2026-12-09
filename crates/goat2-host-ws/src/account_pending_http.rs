@@ -205,7 +205,7 @@ async fn post_pending_action(
     };
     let mut response = match state
         .client
-        .call(json!({ "op": op, "id": id }), PEN_MUTATION_TIMEOUT)
+        .call(json!({ "op": op, "subject": id }), PEN_MUTATION_TIMEOUT)
         .await
     {
         Ok(_) => json_response(
@@ -325,7 +325,7 @@ mod tests {
                 }
             }))
         });
-        let (base, handle) = spawn_test_server(client, None, "secret-ui-token").await;
+        let (base, handle) = spawn_test_server(client.clone(), None, "secret-ui-token").await;
         let http = reqwest::Client::new();
         let resp = http
             .get(format!("{base}/api/account/status"))
@@ -363,7 +363,7 @@ mod tests {
             "account.approve" | "account.deny" | "account.join.cancel" => Ok(json!({ "ok": true })),
             other => Err(PenAccountError::Refused(format!("unknown op {other}"))),
         });
-        let (base, handle) = spawn_test_server(client, None, "secret-ui-token").await;
+        let (base, handle) = spawn_test_server(client.clone(), None, "secret-ui-token").await;
         let http = reqwest::Client::new();
 
         // Unauthenticated requests are rejected with 401.
@@ -405,7 +405,7 @@ mod tests {
         assert_eq!(parsed["requests"][0]["id"], "8D65 E213");
         assert_eq!(parsed["requests"][0]["name"], "MacBook Air");
 
-        // Authenticated approve & cancel succeed.
+        // Authenticated approve & cancel succeed and forward Pen's `subject` field.
         let resp = http
             .post(format!("{base}/api/account/pending/approve"))
             .bearer_auth("secret-ui-token")
@@ -415,6 +415,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        {
+            let calls = client.calls.lock().unwrap();
+            let approve_call = calls
+                .iter()
+                .find(|c| c["op"] == "account.approve")
+                .expect("account.approve call");
+            assert_eq!(approve_call["subject"], "8D65 E213");
+        }
 
         let resp = http
             .post(format!("{base}/api/account/join/cancel"))

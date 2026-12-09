@@ -125,7 +125,7 @@ impl AccountJoins {
         } else {
             "account.deny"
         };
-        match crate::identity::pen_request(data_dir, json!({"op": op, "id": id})).await {
+        match crate::identity::pen_request(data_dir, json!({"op": op, "subject": id})).await {
             Ok(_) => Ok(AccountJoinAnswer {
                 id: id.to_owned(),
                 state: if accept {

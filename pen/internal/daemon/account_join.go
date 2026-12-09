@@ -802,7 +802,14 @@ func (d *Daemon) finalizeJoinedAccount(
 				MeshID:     joinedMeshID,
 				Generation: maxGen + 1,
 			}); err != nil {
-				d.opt.Logf("account join owner lineage claim: %v", err)
+				d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+					State:        "refused",
+					MeshID:       joinedMeshID,
+					TargetMeshID: joinedMeshID,
+					Fingerprint:  ident.Fingerprint(d.id.NoisePub),
+					Reason:       sanitizeAccountJoinError(err),
+				})
+				return err
 			}
 		}
 	}

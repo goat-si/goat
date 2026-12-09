@@ -673,5 +673,137 @@ func TestDaemonAccountLoginPreRegisterWaitlistJWTNotSentOnJoinDial(t *testing.T)
 	}
 }
 
+func sendRawControlJSON(t *testing.T, st *state.Store, payload map[string]any) string {
+	t.Helper()
+	conn, err := net.DialTimeout("unix", SocketPath(st), 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial control socket: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(append(raw, '\n')); err != nil {
+		t.Fatalf("write control request: %v", err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read control response: %v", err)
+	}
+	return line
+}
+
+func TestDaemonAccountApproveAndDenyWireFormat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	rs := relaytest.New()
+	defer rs.Close()
+
+	f := loginFake(t)
+	f.Interval = 1
+	acct := login.Account{
+		AccountID: "acct_wire_01",
+		Sub:       "google-sub-wire-01",
+		Email:     "wire@trygoat.ai",
+		Provider:  login.ProviderGoogle,
+	}
+	f.AutoApprove = &acct
+
+	a := founder(t, ctx, rs, "machine-a", nil)
+	if _, err := a.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL); err != nil {
+		t.Fatalf("machine A login failed: %v", err)
+	}
+	meshA := a.ls(t).MeshID
+
+	// 1. Approve via raw JSON {"op":"account.approve","subject":"<9-char>"} (host wire format).
+	b1 := founderWith(t, ctx, rs, "machine-b-subject", func(o *Options) {
+		o.AccountJoinRetry = 40 * time.Millisecond
+		o.AccountJoinInitialWait = 1 * time.Second
+	})
+	resB1, err := b1.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL)
+	if err != nil {
+		t.Fatalf("b1 login: %v", err)
+	}
+	if resB1.MeshJoin == nil || resB1.MeshJoin.State != "pending_approval" || resB1.MeshJoin.RequestID == "" {
+		t.Fatalf("b1 meshJoin = %+v, want pending_approval with RequestID", resB1.MeshJoin)
+	}
+	resp1 := sendRawControlJSON(t, a.st, map[string]any{
+		"op":      "account.approve",
+		"subject": resB1.MeshJoin.RequestID,
+	})
+	if strings.Contains(resp1, `"error"`) || !strings.Contains(resp1, `"member"`) {
+		t.Fatalf("approve(subject) failed: %s", resp1)
+	}
+	waitUntil(t, 10*time.Second, "b1 joined after subject approve", func() bool {
+		st := b1.d.AccountStatus()
+		return st.SignedIn && st.MeshJoin != nil && st.MeshJoin.State == "joined" && b1.ls(t).MeshID == meshA
+	})
+
+	// 2. Approve via raw JSON {"op":"account.approve","id":"<9-char>"} (compatibility fallback).
+	byName := map[string]*state.Store{
+		"machine-a":         a.st,
+		"machine-b-subject": b1.st,
+	}
+	b2 := founderWith(t, ctx, rs, "machine-b-id", func(o *Options) {
+		o.AccountJoinRetry = 40 * time.Millisecond
+		o.AccountJoinInitialWait = 1 * time.Second
+	})
+	resB2, err := b2.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL)
+	if err != nil {
+		t.Fatalf("b2 login: %v", err)
+	}
+	if resB2.MeshJoin == nil || resB2.MeshJoin.State != "pending_approval" || resB2.MeshJoin.RequestID == "" {
+		t.Fatalf("b2 meshJoin = %+v, want pending_approval with RequestID", resB2.MeshJoin)
+	}
+	approver2 := byName[resB2.MeshJoin.QueuedBy]
+	if approver2 == nil {
+		t.Fatalf("unknown QueuedBy %q for b2", resB2.MeshJoin.QueuedBy)
+	}
+	resp2 := sendRawControlJSON(t, approver2, map[string]any{
+		"op": "account.approve",
+		"id": resB2.MeshJoin.RequestID,
+	})
+	if strings.Contains(resp2, `"error"`) || !strings.Contains(resp2, `"member"`) {
+		t.Fatalf("approve(id) failed: %s", resp2)
+	}
+	waitUntil(t, 10*time.Second, "b2 joined after id approve", func() bool {
+		st := b2.d.AccountStatus()
+		return st.SignedIn && st.MeshJoin != nil && st.MeshJoin.State == "joined" && b2.ls(t).MeshID == meshA
+	})
+	byName["machine-b-id"] = b2.st
+
+	// 3. Deny via raw JSON {"op":"account.deny","subject":"<9-char>"} returns sanitized PendingView (no card/assertion/signPub).
+	b3 := founderWith(t, ctx, rs, "machine-b-deny", func(o *Options) {
+		o.AccountJoinRetry = 40 * time.Millisecond
+		o.AccountJoinInitialWait = 1 * time.Second
+	})
+	resB3, err := b3.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL)
+	if err != nil {
+		t.Fatalf("b3 login: %v", err)
+	}
+	if resB3.MeshJoin == nil || resB3.MeshJoin.State != "pending_approval" || resB3.MeshJoin.RequestID == "" {
+		t.Fatalf("b3 meshJoin = %+v, want pending_approval with RequestID", resB3.MeshJoin)
+	}
+	denier3 := byName[resB3.MeshJoin.QueuedBy]
+	if denier3 == nil {
+		t.Fatalf("unknown QueuedBy %q for b3", resB3.MeshJoin.QueuedBy)
+	}
+	resp3 := sendRawControlJSON(t, denier3, map[string]any{
+		"op":      "account.deny",
+		"subject": resB3.MeshJoin.RequestID,
+	})
+	if strings.Contains(resp3, `"error"`) || !strings.Contains(resp3, `"denied"`) {
+		t.Fatalf("deny(subject) failed: %s", resp3)
+	}
+	for _, forbidden := range []string{`"card"`, `"assertion"`, `"signPub"`, `"sig"`} {
+		if strings.Contains(resp3, forbidden) {
+			t.Fatalf("account.deny leaked forbidden field %s: %s", forbidden, resp3)
+		}
+	}
+}
+
 // Sanity check that our test helper can issue assertions via logintest's private key.
 var _ = mesh.ViaGoogle
