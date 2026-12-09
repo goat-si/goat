@@ -92,6 +92,9 @@ export function makeConnectedLeaseMonitor<
     adoptReplacement,
   } = input;
   const isPenTarget = target._tag === "Goat2PenConnectionTarget";
+  // A primary target treats device offline as unknown (supervisor targetNetwork), so only other
+  // targets park when the device goes offline under a socket that stopped answering.
+  const parksWhenOffline = target._tag !== "PrimaryConnectionTarget";
   const mayReplace = (signal: SupervisorSignal) => {
     // Pen targets never open throwaway probe sockets: their resume race (below) dials one
     // replacement that becomes the session, so the socket count stays within the cap + 1.
@@ -277,7 +280,13 @@ export function makeConnectedLeaseMonitor<
         connectionRouteId(candidate.target) === connectionRouteId(lease.prepared.target),
     );
     const routeKind = route === undefined ? undefined : connectionRouteKind(route);
+    const unansweredProbeTimeout: Duration.Input =
+      routeKind === "loopback" || routeKind === "lan" ? "3 seconds" : "15 seconds";
     let probe: Fiber.Fiber<Exit.Exit<void, unknown>> | undefined;
+    // Started by `NetworkChanged offline` and kept apart from `probe`, so a focus or resume probe
+    // arriving meanwhile cannot cancel it. If the socket stays silent while the device still
+    // reports offline, the lease ends instead of showing connected until the silence watchdog.
+    let offlineProbe: Fiber.Fiber<ProbeResult> | undefined;
     let replacement: Fiber.Fiber<boolean> | undefined;
     let replacementFrames: number | undefined;
     let race: Fiber.Fiber<ResumeRaceOutcome> | undefined;
@@ -287,6 +296,9 @@ export function makeConnectedLeaseMonitor<
         Queue.take(requestUnanswered).pipe(Effect.as({ _tag: "RequestUnanswered" as const })),
         (probe ? Fiber.join(probe) : Effect.never).pipe(
           Effect.map((exit) => ({ _tag: "Probe" as const, exit })),
+        ),
+        (offlineProbe ? Fiber.join(offlineProbe) : Effect.never).pipe(
+          Effect.map((result) => ({ _tag: "OfflineProbe" as const, result })),
         ),
         (replacement ? Fiber.join(replacement) : Effect.never).pipe(
           Effect.map((replace) => ({ _tag: "Replacement" as const, replace })),
@@ -302,10 +314,45 @@ export function makeConnectedLeaseMonitor<
           continue;
         }
         if (event.outcome === "closing") continue;
+        // Nothing answered and the device went offline meanwhile: park like the offline probe
+        // does. A replacement that won is adopted without a dial, so "replaced" still resets.
+        if (
+          event.outcome === "dead" &&
+          parksWhenOffline &&
+          (yield* currentNetwork) === "offline"
+        )
+          return false;
         return true;
+      }
+      if (event._tag === "OfflineProbe") {
+        offlineProbe = undefined;
+        if (event.result === "answered") {
+          yield* Ref.set(probeUnanswered, false);
+          continue;
+        }
+        // A probe that failed because the socket is closing leaves the decision to its close
+        // event (and close code), as in the resume race.
+        if (event.result === "failed") continue;
+        // Ends without resetting retry, so the supervisor shows offline and dials again only
+        // once the network returns (a reset would make it ignore offline and dial at once).
+        if ((yield* currentNetwork) === "offline" && (yield* isActiveSocket)) return false;
+        continue;
       }
       if (event._tag === "RequestUnanswered") {
         if ((yield* currentNetwork) === "offline" || !(yield* isActiveSocket)) continue;
+        if (isPenTarget) {
+          // A pending request with no inbound frame: race one replacement beside the socket
+          // after the 150 ms grace instead of waiting for the wire's silence watchdog.
+          if (race === undefined) {
+            if (probe) {
+              yield* Fiber.interrupt(probe);
+              probe = undefined;
+            }
+            yield* Ref.set(probeUnanswered, true);
+            race = yield* Effect.forkChild(resumeRace(lease, unansweredProbeTimeout));
+          }
+          continue;
+        }
         if (!isPenTarget && replacement === undefined) {
           const at = yield* Clock.monotonicTimeNanos;
           const frames = yield* lease.session.inboundFrames;
@@ -314,11 +361,9 @@ export function makeConnectedLeaseMonitor<
         }
         if (probe === undefined) {
           yield* Ref.set(probeUnanswered, true);
-          const timeout: Duration.Input =
-            routeKind === "loopback" || routeKind === "lan" ? "3 seconds" : "15 seconds";
           probe = yield* Effect.forkChild(
             lease.session.probe.pipe(
-              Effect.timeout(loopbackBudget(loopback, timeout)),
+              Effect.timeout(loopbackBudget(loopback, unansweredProbeTimeout)),
               Effect.exit,
             ),
           );
@@ -364,6 +409,34 @@ export function makeConnectedLeaseMonitor<
         replacement = undefined;
         replacementFrames = undefined;
       }
+      if (next._tag === "NetworkChanged" && next.network !== "offline" && offlineProbe) {
+        yield* Fiber.interrupt(offlineProbe);
+        offlineProbe = undefined;
+      }
+      if (next._tag === "NetworkChanged" && next.network === "offline" && active && parksWhenOffline) {
+        if (race !== undefined) {
+          // A race dialing over the network that went away: stop it. Its release closes a
+          // replacement that was not handed off yet; one already handed off is adopted.
+          const stopped = race;
+          race = undefined;
+          yield* Fiber.interrupt(stopped);
+          const exit = yield* Fiber.await(stopped);
+          if (Exit.isSuccess(exit) && exit.value === "replaced") return true;
+        }
+        if (offlineProbe === undefined) {
+          yield* Ref.set(probeUnanswered, true);
+          offlineProbe = yield* Effect.forkChild(
+            lease.session.probe.pipe(
+              Effect.exit,
+              Effect.timeoutOption(loopbackBudget(loopback, "3 seconds")),
+              Effect.map((exit): ProbeResult =>
+                Option.isNone(exit) ? "silent" : Exit.isSuccess(exit.value) ? "answered" : "failed",
+              ),
+            ),
+          );
+        }
+        continue;
+      }
       if (active && mayReplace(next) && (yield* currentNetwork) !== "offline") {
         if (replacement) yield* Fiber.interrupt(replacement);
         const at = yield* Clock.monotonicTimeNanos;
@@ -376,7 +449,9 @@ export function makeConnectedLeaseMonitor<
           }),
         );
       }
-      const timeout = active ? probeTimeoutFor(next, routeKind) : undefined;
+      // While the offline probe runs, a second in-band probe would only be ignored.
+      const timeout =
+        active && offlineProbe === undefined ? probeTimeoutFor(next, routeKind) : undefined;
       if (active && startsResumeRace(next) && (yield* currentNetwork) !== "offline") {
         if (race === undefined) {
           if (probe) {

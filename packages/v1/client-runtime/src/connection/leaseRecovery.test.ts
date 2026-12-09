@@ -133,6 +133,35 @@ describe("connected lease while the device is offline in the foreground", () => 
       expect(yield* Ref.get(h.sessionCount)).toBe(1);
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  it.effect("a resume race still dialing when the device goes offline stops, parks offline and holds nothing", () =>
+    Effect.gen(function* () {
+      const h = yield* connected({
+        probe: (session) => (session === 1 ? Effect.never : Effect.void),
+        replacement: () => Effect.sleep("2 seconds"),
+      });
+      yield* h.wake("application-active-long");
+      yield* TestClock.adjust(`${RESUME_PROBE_GRACE_MS} millis`);
+      expect(yield* Ref.get(h.replacementCount)).toBe(1);
+      expect(yield* openSessions(h)).toBe(2);
+      yield* TestClock.adjust("150 millis");
+      yield* h.setNetworkStatus("offline");
+      // The opening replacement closes at once; the silent old socket ends at the 3 s offline probe.
+      yield* TestClock.adjust("0 millis");
+      expect(yield* openSessions(h)).toBe(1);
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* phase(h)).toBe("offline");
+      expect(yield* openSessions(h)).toBe(0);
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* Ref.get(h.sessionCount)).toBe(2);
+      expect(yield* Ref.get(h.replacementCount)).toBe(1);
+      expect(yield* phase(h)).toBe("offline");
+      yield* h.setNetworkStatus("online");
+      yield* awaitState(h.supervisor.state, (state) => state.phase === "connected");
+      expect(yield* Ref.get(h.sessionCount)).toBe(3);
+      expect(yield* openSessions(h)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
 });
 
 describe("Pen stale-request suspicion starts the 150 ms speculative race", () => {
