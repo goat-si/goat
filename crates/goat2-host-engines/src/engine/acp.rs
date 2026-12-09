@@ -833,6 +833,31 @@ impl RegistrySource {
         to_contract(&prepared)
     }
 
+    /// v1 `server.uninstallAcpRegistryManagedBinary` (ws.ts:2074, AcpRegistrySupport.ts:1867-1957):
+    /// remove the agent's downloaded binary, unless an instance still uses it (every instance synced
+    /// from `Providers`; a deleted one is gone from them) or it was prepared in the last 30 seconds.
+    pub async fn uninstall_managed_binary(
+        &self,
+        agent_id: String,
+    ) -> Result<goat2_contracts::AcpRegistryManagedBinaryUninstallResult, RegistryRefusal> {
+        let mut input = AcpRegistryPrepareInput { agent_id };
+        input.normalize().map_err(invalid)?;
+        let configured: Vec<RegistrySettings> = lock(&self.inner.instance_settings)
+            .values()
+            .cloned()
+            .collect();
+        let done = self
+            .inner
+            .catalog
+            .uninstall_managed_binary(&input, &configured)
+            .await
+            .map_err(RegistryRefusal::Failed)?;
+        Ok(goat2_contracts::AcpRegistryManagedBinaryUninstallResult {
+            agent_id: done.agent_id,
+            removed: done.removed,
+        })
+    }
+
     /// v1 `server.acceptAcpRegistryUrlAuth` (ws.ts:2082, AcpRegistryRuntimeCoordinator.ts:367-376):
     /// consent to the instance's pending sign-in if `elicitation_id` is still the one waiting.
     pub fn accept_url_auth(&self, instance_id: &str, elicitation_id: &str) -> bool {

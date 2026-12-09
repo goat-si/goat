@@ -220,6 +220,40 @@ export class FakeProviders {
         this.replace({ ...e, install: state });
         return { ok: true, value: { installState: state } };
       }
+      // As the real host (providers/lifecycle.rs): an update is the installer of an installed CLI.
+      case "update_provider": {
+        const e = this.entry(f.instanceId);
+        if (!e) return this.missing(f.instanceId);
+        if (e.setup && !e.setup.canInstall) return { ok: false, error: { code: "unavailable", reason: "not_available", message: "This provider does not support one-click updates.", retryable: false } };
+        if (!e.probe.installed) return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "This provider is not installed on this machine. Install it first.", retryable: false } };
+        return this.run({ type: "provider_install_start", instanceId: f.instanceId });
+      }
+      // Only a CLI the host installed itself (install.canRemove) is removed.
+      case "provider_install_remove": {
+        const e = this.entry(f.instanceId);
+        if (!e) return this.missing(f.instanceId);
+        if (e.install?.canRemove !== true) return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "GOAT did not install this CLI, so it does not remove it. Remove it the way it was installed.", retryable: false } };
+        const state: ProviderInstallState = { ...idleInstallFor(e.driver), message: "Removed from this machine." };
+        const { message: _old, ...probeRest } = e.probe;
+        this.replace({ ...e, install: state, probe: { ...probeRest, installed: false, version: null, status: "error", message: "Not installed" } });
+        return { ok: true, value: { installState: state } };
+      }
+      // The pasted address finishes a waiting browser sign-in of the running flow (verifying, then signed in).
+      case "provider_auth_complete": {
+        const e = this.entry(f.instanceId);
+        if (!e) return this.missing(f.instanceId);
+        const flow = e.authFlow;
+        if (!flow || flow.flowId !== f.flowId || flow.phase !== "waiting") return { ok: false, error: { code: "not_found", reason: "provider_not_found", message: `No running sign-in flow ${f.flowId} for provider instance ${f.instanceId}.`, retryable: false } };
+        const state: ProviderAuthState = { instanceId: e.instanceId, phase: "verifying", flowId: f.flowId, authorizationUrl: null, expiresAt: null, message: "Checking provider sign-in." };
+        this.replace({ ...e, authFlow: state });
+        setTimeout(() => this.completeAuth(e.instanceId), this.stepMs);
+        return { ok: true, value: { authState: state } };
+      }
+      // The host keeps a binary another instance still uses.
+      case "uninstall_acp_registry_managed_binary": {
+        const removed = !this.entries.some((x) => x.driver === "acpRegistry" && x.acpAgentId === f.agentId);
+        return { ok: true, value: { registryUninstall: { agentId: f.agentId, removed } } };
+      }
       case "provider_auth_start": {
         const e = this.entry(f.instanceId);
         if (!e) return this.missing(f.instanceId);

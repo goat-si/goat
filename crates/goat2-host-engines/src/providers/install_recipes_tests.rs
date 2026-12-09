@@ -625,3 +625,87 @@ fn a_leader_reaped_elsewhere_disarms_its_group() {
     assert!(group::Group::new(1).is_disarmed());
     assert!(group::Group::new(0).is_disarmed());
 }
+
+/// `provider_install_remove` runs `npm uninstall -g` in the recorded prefix (one argument, spaces and
+/// quotes literal) and says why when npm fails or is gone.
+#[cfg(unix)]
+#[tokio::test]
+async fn npm_removes_from_the_given_prefix_and_explains_a_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = dir.path().join("calls");
+    let npm = bin.join("npm");
+    let fake_npm = |exit: i32, stderr: &str| {
+        std::fs::write(
+            &npm,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]' \"$a\"; done >> '{}'\necho >> '{}'\necho '{stderr}' >&2\nexit {exit}\n",
+                calls.display(),
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let recipe = recipe_for("codex").unwrap();
+    let body = |path: &str| format!("PATH='{path}'\n{}", remove_script(recipe).unwrap());
+    let installs = RecipeInstalls::default().with_npm_lock(None);
+    let odd = dir.path().join("it's a prefix; $(x)");
+    let remove = |path: String| {
+        let args = vec!["-c".to_owned(), body(&path)];
+        let installs = &installs;
+        let odd = odd.clone();
+        async move {
+            installs
+                .remove_npm(
+                    recipe,
+                    std::path::Path::new("/bin/sh"),
+                    &args,
+                    &odd,
+                    Duration::from_secs(60),
+                )
+                .await
+        }
+    };
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    fake_npm(0, "");
+    remove(path.clone()).await.expect("removed");
+    let log = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        log.lines().next().unwrap(),
+        format!(
+            "[uninstall][-g][--prefix][{}][@openai/codex]",
+            odd.display()
+        )
+    );
+    fake_npm(243, "npm ERR! code EACCES private-output-91b");
+    let refused = remove(path).await.unwrap_err();
+    assert!(refused.contains("permissions"), "{refused}");
+    assert!(!refused.contains("private-output-91b"), "{refused}");
+    let gone = remove("/nonexistent".into()).await.unwrap_err();
+    assert!(gone.contains("npm is not on this machine's PATH"), "{gone}");
+    // Vendor-script installs have no uninstaller to run.
+    assert!(remove_script(recipe_for("claudeAgent").unwrap()).is_none());
+}
+
+/// A removal past its deadline is stopped and says so (its outcome does not depend on how far npm got).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_removal_past_its_deadline_is_stopped_and_fails() {
+    let installs = RecipeInstalls::default().with_npm_lock(None);
+    let started = std::time::Instant::now();
+    let message = installs
+        .remove_npm(
+            recipe_for("codex").unwrap(),
+            std::path::Path::new("/bin/sh"),
+            &["-c".to_owned(), "sleep 60".to_owned()],
+            std::path::Path::new("/tmp"),
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap_err();
+    assert!(message.contains("did not finish"), "{message}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+}

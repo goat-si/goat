@@ -2,9 +2,8 @@
 // install / another account). Every action is a provider command on the approved wire (docs/part2/provider-wire.md);
 // what the wire cannot do yet is not offered.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { confirmDialog } from "@v1/surfaces";
+import { confirmDialog, projectSettingsToast } from "@v1/surfaces";
 import type { ServerProviderEntry } from "./wire.ts";
-import { PROVIDER_LIFECYCLE_CAPABILITIES, type UnservedProviderLifecycleMethod } from "./hostProviderPort.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
@@ -70,6 +69,13 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     );
     if (!confirmed) return;
     await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: e.instanceId });
+    // GOAT 1 (ProviderSettingsPanel.tsx deleteInstance): a registry agent's downloaded binary goes with its entry; the
+    // host keeps it while another agent still uses it. The entry is gone either way, so a failure only warns.
+    if (e.driver === "acpRegistry" && e.acpAgentId && !e.config?.includes("commandPath")) {
+      await call("server.uninstallAcpRegistryManagedBinary", { agentId: e.acpAgentId }).catch((error: unknown) => {
+        projectSettingsToast("warning", tr("providers.detail.binaryLeft"), error instanceof Error ? error.message : undefined);
+      });
+    }
     if (onDeleted) onDeleted(e.instanceId);
     else onKeptOff(e.instanceId, false);
   });
@@ -244,10 +250,11 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   const [other, setOther] = useState(false);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [terminalLine, setTerminalLine] = useState("");
+  const [callbackUrl, setCallbackUrl] = useState("");
   // Typed values belong to one instance, flow and step: any change (another provider, a new or cancelled flow) clears them.
   const stepKey = `${e.instanceId}/${flow?.flowId ?? ""}/${flow?.interaction?.id ?? ""}/${flow?.phase ?? ""}`;
   const [typedStepKey, setTypedStepKey] = useState(stepKey);
-  if (typedStepKey !== stepKey) { setTypedStepKey(stepKey); setSecrets({}); setTerminalLine(""); setOther(false); }
+  if (typedStepKey !== stepKey) { setTypedStepKey(stepKey); setSecrets({}); setTerminalLine(""); setCallbackUrl(""); setOther(false); }
   // Flows this window started, and the ones whose sign-in page it already opened: a host may send the link after the
   // start reply (phase starting, then waiting with authorizationUrl in a providers frame), so it opens once on arrival.
   const started = useRef(new Set<string>());
@@ -351,15 +358,26 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
       detail = signInUrl ? <div style={{ display: "flex", flexDirection: "column", gap: 8 }}><div style={text(13, MUTED)}>{tr(pageOpened ? "providers.auth.pageOpened" : "providers.auth.openPage")}</div><div style={text(12, MUTED)}>{tr("providers.auth.pasteCode")}</div><div style={{ alignItems: "center", display: "flex", gap: 8 }}>{input}</div>{transcript}</div> : transcript;
       if (!signInUrl) actions = <>{input}{cancel}</>;
     }
-    const showCallbackNotice = step?.type === "browser" && step.acceptsCallback === true && flow.phase !== "verifying";
+    // A browser that could not come back to the provider (another device, a blocked page) shows an address that did not
+    // load: pasted here, it finishes the sign-in (v1 providerAuth.complete). It holds the sign-in code: masked, sent once.
+    const acceptsCallback = step?.type === "browser" && step.acceptsCallback === true && flow.phase !== "verifying";
+    const complete = () => {
+      const pasted = callbackUrl.trim();
+      setCallbackUrl("");
+      void act.run("complete", () => call("providerAuth.complete", { instanceId: e.instanceId, flowId: flow.flowId ?? "", callbackUrl: pasted }));
+    };
     body = (
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div style={text(15, INK, 600)}>{heading}</div>
         {detail}
         <div style={{ alignItems: "center", display: "flex", gap: 8 }}>{actions}</div>
-        {showCallbackNotice ? (
-          <div data-lifecycle-method="providerAuth.complete" style={text(12, MUTED)}>
-            {PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason}
+        {acceptsCallback ? (
+          <div data-provider-callback="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={text(12, MUTED)}>{tr("providers.auth.callbackHint")}</div>
+            <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+              <TerminalLineInput label={tr("providers.auth.callbackAria")} placeholder={tr("providers.auth.callbackPlaceholder")} value={callbackUrl} onChange={setCallbackUrl} onSend={complete} />
+              <Button actionId="complete-sign-in" disabled={act.busy !== null || !callbackUrl.trim()} onClick={complete}>{tr("providers.auth.finish")}</Button>
+            </div>
           </div>
         ) : null}
         {flow.expiresAt ? <div style={text(12, FAINT)}>{tr("providers.auth.linkExpires", { time: clockTime(flow.expiresAt) })}</div> : null}
@@ -556,36 +574,6 @@ function ModelsSection({ e }: { e: ServerProviderEntry }) {
   );
 }
 
-function DisabledLifecycleButton({ method, children }: { method: UnservedProviderLifecycleMethod; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      disabled
-      aria-disabled="true"
-      data-lifecycle-method={method}
-      style={{
-        all: "unset",
-        boxSizing: "border-box",
-        display: "flex",
-        alignItems: "center",
-        gap: 6,
-        height: 28,
-        paddingInline: 12,
-        borderRadius: 8,
-        cursor: "default",
-        opacity: 0.5,
-        flexShrink: 0,
-        color: INK,
-        boxShadow: "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset",
-      }}
-    >
-      <span style={{ ...text(13, INK, 500), display: "inline-flex", alignItems: "center", gap: 6, lineHeight: "16px", whiteSpace: "nowrap" }}>
-        {children}
-      </span>
-    </button>
-  );
-}
-
 /** Board 2LET-2: the cloud counterpart, off; GOAT 2 runs cloud work in a later part. */
 function CloudSection({ cloud }: { cloud: string }) {
   const tr = useWebT();
@@ -741,10 +729,12 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const showAgyGcp = agyMethod === "oauth-business" || agyMethod === "agent-platform" || config.includes("gcpProject") || config.includes("gcpLocation");
   const installRunning = Boolean(e.install && INSTALLING.has(e.install.phase));
   const canReinstall = e.probe.installed && e.setup?.canInstall === true && !installRunning;
-  const showManagedCliRemove = !isAcp && (e.install?.canRemove === true || e.install?.source === "managed");
-  const updateCapability = PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"];
-  const acpBinaryCapability = PROVIDER_LIFECYCLE_CAPABILITIES["server.uninstallAcpRegistryManagedBinary"];
-  const removeCliCapability = PROVIDER_LIFECYCLE_CAPABILITIES["providerInstall.remove"];
+  // Only a CLI this machine's GOAT installed itself can be removed here (the host says so with canRemove).
+  const canRemoveCli = !isAcp && e.install?.canRemove === true && !installRunning;
+  const removeCli = () => act.run("remove-cli", async () => {
+    const confirmed = await confirmDialog(tr("providers.details.removeCliConfirm", { name: titleParts(e).name }), { variant: "destructive", initialFocus: "cancel" });
+    if (confirmed) await call("providerInstall.remove", { instanceId: e.instanceId });
+  });
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBlock: 16 }}>
       <LinkButton onClick={onToggle} expanded={open}>
@@ -942,31 +932,24 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
                 ) : null}
                 {/* An install with the vendor's installer always takes the latest release, so it is also the update. */}
                 {canReinstall ? (
-                  <Button actionId="update-cli" disabled={act.busy !== null} onClick={() => void act.run("update", () => call("providerInstall.start", { instanceId: e.instanceId }))}>
+                  <Button actionId="update-cli" disabled={act.busy !== null} onClick={() => void act.run("update", () => call("server.updateProvider", { instanceId: e.instanceId, provider: e.driver }))}>
                     {act.busy === "update" ? tr("providers.action.installing") : tr("providers.details.updateCli")}
                   </Button>
-                ) : <DisabledLifecycleButton method="server.updateProvider">{tr("providers.details.updateCli")}</DisabledLifecycleButton>}
+                ) : null}
               </>
             ) : undefined}
           >
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <span>{e.probe.version ?? tr("providers.details.unknown")}</span>
-              {e.probe.installed && e.setup?.canInstall !== true ? <span style={text(12, FAINT)}>{updateCapability.reason}</span> : null}
+              {e.probe.installed && e.setup?.canInstall !== true ? <span style={text(12, FAINT)}>{tr("providers.details.updateElsewhere")}</span> : null}
             </div>
           </Row>
-          {isAcp && e.probe.installed ? (
-            <Row
-              label={tr("providers.details.managedBinary")}
-              actions={<DisabledLifecycleButton method="server.uninstallAcpRegistryManagedBinary">{tr("providers.details.uninstallBinary")}</DisabledLifecycleButton>}
-            >
-              <span style={text(12, FAINT)}>{acpBinaryCapability.reason}</span>
-            </Row>
-          ) : showManagedCliRemove ? (
+          {canRemoveCli ? (
             <Row
               label={tr("providers.details.managedCli")}
-              actions={<DisabledLifecycleButton method="providerInstall.remove">{tr("providers.details.removeCli")}</DisabledLifecycleButton>}
+              actions={<Button danger actionId="remove-cli" disabled={act.busy !== null} onClick={() => void removeCli()}>{act.busy === "remove-cli" ? tr("providers.action.removing") : tr("providers.details.removeCli")}</Button>}
             >
-              <span style={text(12, FAINT)}>{removeCliCapability.reason}</span>
+              <span style={text(12, FAINT)}>{tr("providers.details.removeCliHint")}</span>
             </Row>
           ) : null}
           <Row label={tr("providers.details.instanceId")}>{e.instanceId}</Row>

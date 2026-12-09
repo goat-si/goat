@@ -10,7 +10,8 @@ type Forge<K extends keyof ForgeCommands> = Parameters<ForgeCommands[K]>;
 type ProviderCommandType =
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_start" | "provider_auth_cancel"
   | "provider_auth_logout" | "provider_auth_respond" | "accept_acp_registry_url_auth" | "search_acp_registry" | "prepare_acp_registry_agent"
-  | "list_acp_registry_sessions" | "set_provider_instance";
+  | "list_acp_registry_sessions" | "set_provider_instance" | "update_provider" | "provider_install_remove" | "provider_auth_complete"
+  | "uninstall_acp_registry_managed_binary";
 /** The provider commands (ClientFrame variants) without reqId / clientRequestId (Web: providers/wire.ts). */
 export type ProviderCommandBody = ClientFrame extends infer F
   ? F extends { type: ProviderCommandType } ? Omit<F, "reqId" | "clientRequestId"> : never

@@ -2162,6 +2162,15 @@ export const client_frame__provider_auth_cancel = {
   "type": "provider_auth_cancel"
 } satisfies ClientFrame;
 
+export const client_frame__provider_auth_complete = {
+  "callbackUrl": "http://localhost:1455/auth/callback?code=c&state=s",
+  "clientRequestId": "c",
+  "flowId": "flow-1",
+  "instanceId": "codex",
+  "reqId": "r",
+  "type": "provider_auth_complete"
+} satisfies ClientFrame;
+
 export const client_frame__provider_auth_logout = {
   "clientRequestId": "c",
   "instanceId": "codex",
@@ -2229,6 +2238,13 @@ export const client_frame__provider_install_cancel = {
   "operationId": "op",
   "reqId": "r",
   "type": "provider_install_cancel"
+} satisfies ClientFrame;
+
+export const client_frame__provider_install_remove = {
+  "clientRequestId": "c",
+  "instanceId": "codex",
+  "reqId": "r",
+  "type": "provider_install_remove"
 } satisfies ClientFrame;
 
 export const client_frame__provider_install_start = {
@@ -3558,6 +3574,13 @@ export const client_frame__trust_machine = {
   "type": "trust_machine"
 } satisfies ClientFrame;
 
+export const client_frame__uninstall_acp_registry_managed_binary = {
+  "agentId": "gemini",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "uninstall_acp_registry_managed_binary"
+} satisfies ClientFrame;
+
 export const client_frame__unlink_thread_pull_request = {
   "clientRequestId": "c",
   "pullRequest": {
@@ -3648,6 +3671,13 @@ export const client_frame__update_project = {
   "reqId": "example",
   "title": "GOAT",
   "type": "update_project"
+} satisfies ClientFrame;
+
+export const client_frame__update_provider = {
+  "clientRequestId": "c",
+  "instanceId": "codex",
+  "reqId": "r",
+  "type": "update_provider"
 } satisfies ClientFrame;
 
 export const client_frame__update_scheduled_task = {
@@ -6036,6 +6066,18 @@ export const host_frame__command_result_pull_request_deployments = {
         }
       ],
       "truncated": false
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_registry_uninstall = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "registryUninstall": {
+      "agentId": "gemini",
+      "removed": true
     }
   }
 } satisfies HostFrame;

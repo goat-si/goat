@@ -717,3 +717,82 @@ async fn a_direct_host_command_naming_another_machine_is_refused() {
     assert_eq!(mesh.a.fake.auth_starts(), 0);
     mesh.close().await;
 }
+
+/// CLI update, a pasted sign-in address and a registry binary uninstall picked for Mac B run on Mac
+/// B (`UiProviderFlow`): its answer and its refusals come back, and nothing runs on Mac A.
+#[tokio::test]
+async fn remote_update_complete_and_uninstall_run_on_the_owner() {
+    let mesh = Mesh::new().await;
+    mesh.b
+        .fake
+        .set_provider_setup(Some((sign_in_methods(), device_code_start("codex"))), None);
+    mesh.b.fake.set_probe(Ok(probe(true)));
+    refresh_local(&mesh.b.host, "b-refresh").await;
+    let mut ws = mesh.connect().await;
+    subscribe_remote_providers(&mut ws, "prov-b").await;
+
+    // No install recipe on Mac B's stand-in engine: Mac B's own refusal comes back.
+    send_json(
+        &mut ws,
+        json!({"type": "update_provider", "reqId": "upd-1", "clientRequestId": "k-upd",
+            "instanceId": "codex", "machine": remote_machine()}),
+    )
+    .await;
+    let update = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "upd-1"
+    })
+    .await;
+    assert_eq!(update["ok"], false, "{update}");
+    assert_eq!(
+        update["error"]["message"],
+        "This provider does not support one-click updates."
+    );
+
+    send_json(
+        &mut ws,
+        json!({"type": "provider_auth_start", "reqId": "start-1", "clientRequestId": "k-start",
+            "instanceId": "codex", "machine": remote_machine()}),
+    )
+    .await;
+    let started = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "start-1"
+    })
+    .await;
+    let flow = started["value"]["authState"]["flowId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    send_json(
+        &mut ws,
+        json!({"type": "provider_auth_complete", "reqId": "done-1", "clientRequestId": "k-done",
+            "instanceId": "codex", "flowId": flow, "machine": remote_machine(),
+            "callbackUrl": "http://localhost:1455/auth/callback?code=CODE-remote-3a&state=s1"}),
+    )
+    .await;
+    let done = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "done-1"
+    })
+    .await;
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["value"]["authState"]["phase"], "verifying");
+    assert_eq!(mesh.b.fake.auth_completions(), vec![flow]);
+    assert!(
+        mesh.a.fake.auth_completions().is_empty(),
+        "nothing finishes on Mac A"
+    );
+
+    // Mac B has no ACP registry in this mesh: its refusal comes back, it never runs on Mac A.
+    send_json(
+        &mut ws,
+        json!({"type": "uninstall_acp_registry_managed_binary", "reqId": "un-1",
+            "clientRequestId": "k-un", "agentId": "example-agent", "machine": remote_machine()}),
+    )
+    .await;
+    let uninstall = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "un-1"
+    })
+    .await;
+    assert_eq!(uninstall["ok"], false, "{uninstall}");
+
+    mesh.close().await;
+}

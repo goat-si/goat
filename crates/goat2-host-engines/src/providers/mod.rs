@@ -152,6 +152,7 @@ mod entries;
 pub mod install_recipes;
 mod instances;
 mod launch;
+mod lifecycle;
 mod refresh;
 pub mod routes;
 pub mod settings;
@@ -166,6 +167,7 @@ use instances::{
     is_secret_config_storage_key, merged_config, partition_instance_secrets, prepare_home, save,
 };
 use launch::plan_mode_support;
+pub use lifecycle::SetupRefusal;
 use refresh::{is_timed_out_marker, row_skills, unknown_auth};
 use usage::{forget_usage, wire_usage_in};
 
@@ -488,6 +490,14 @@ pub struct Providers {
     recipe_installs: Arc<install_recipes::RecipeInstalls>,
     /// Recipes are used only when the host enabled them (real engines; never with stand-ins).
     install_recipes_enabled: std::sync::atomic::AtomicBool,
+    /// Driver -> npm prefix of a CLI this host installed itself ([lifecycle::MANAGED_FILE]), and
+    /// where that record is kept.
+    managed: Mutex<BTreeMap<String, PathBuf>>,
+    managed_path: PathBuf,
+    /// Per driver: admission of an install or a removal, one at a time ([lifecycle]), and the
+    /// drivers whose CLI is being removed (an install waits for none and is refused meanwhile).
+    lifecycle_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    removing: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Providers {
@@ -577,6 +587,12 @@ impl Providers {
             data_dir: data_dir.to_path_buf(),
             path,
             secrets_path,
+            managed: Mutex::new(lifecycle::load_managed(
+                &data_dir.join(lifecycle::MANAGED_FILE),
+            )),
+            managed_path: data_dir.join(lifecycle::MANAGED_FILE),
+            lifecycle_gates: Mutex::default(),
+            removing: Mutex::default(),
             homes: data_dir.join(HOMES),
             factories,
             registry: OnceLock::new(),

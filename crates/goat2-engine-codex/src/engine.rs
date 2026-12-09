@@ -399,6 +399,17 @@ impl EngineFactory for CodexEngineFactory {
             .respond(target, flow_id, interaction_id, response)
             .await
     }
+
+    /// v1 provider.auth.complete: the address the browser was sent back to after a ChatGPT browser
+    /// sign-in, delivered to Codex's own login server on this machine.
+    async fn auth_complete(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        self.auth.complete(target, flow_id, callback_url).await
+    }
 }
 
 /// The configuration flags among launch arguments, which the interactive `codex` takes before a

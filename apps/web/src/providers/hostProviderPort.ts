@@ -1,6 +1,5 @@
 // The GOAT 2 side of the provider seam: answers the v1 methods the lifted provider screens call (seam/state/server.ts)
 // with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
-// v1 methods GOAT 2 does not serve in Part 2 are refused with a plain sentence instead of pretending to work.
 import { newId, type HostClient, type ProviderFeedState } from "../host/client.ts";
 import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "./providerPortTypes.ts";
@@ -13,98 +12,10 @@ export type HostProviderCommandBody =
   | ProviderCommandBody
   | Omit<Extract<ClientFrame, { type: "delete_provider_instance" }>, "reqId" | "clientRequestId">;
 
-export type UnservedProviderLifecycleMethod =
-  | "server.updateProvider"
-  | "server.uninstallAcpRegistryManagedBinary"
-  | "providerInstall.remove"
-  | "providerAuth.complete";
-
-export type SupportedProviderLifecycleMethod = Exclude<HostProviderMethod, UnservedProviderLifecycleMethod>;
-
-export interface UnservedProviderLifecycleCapability {
-  readonly method: UnservedProviderLifecycleMethod;
-  readonly supported: false;
-  readonly hostCommand: string;
-  readonly reason: string;
-}
-
-export interface SupportedProviderLifecycleCapability {
-  readonly method: SupportedProviderLifecycleMethod;
-  readonly supported: true;
-}
-
-export type ProviderLifecycleCapability =
-  | SupportedProviderLifecycleCapability
-  | UnservedProviderLifecycleCapability;
-
-export const PROVIDER_LIFECYCLE_CAPABILITIES: Readonly<
-  Record<UnservedProviderLifecycleMethod, UnservedProviderLifecycleCapability>
-> = Object.freeze({
-  "server.updateProvider": Object.freeze({
-    method: "server.updateProvider",
-    supported: false,
-    hostCommand: "update_provider",
-    get reason() { return webT("providers.lifecycle.updateProvider"); },
-  }),
-  "server.uninstallAcpRegistryManagedBinary": Object.freeze({
-    method: "server.uninstallAcpRegistryManagedBinary",
-    supported: false,
-    hostCommand: "uninstall_acp_registry_managed_binary",
-    get reason() { return webT("providers.lifecycle.uninstallBinary"); },
-  }),
-  "providerInstall.remove": Object.freeze({
-    method: "providerInstall.remove",
-    supported: false,
-    hostCommand: "provider_install_remove",
-    get reason() { return webT("providers.lifecycle.removeCli"); },
-  }),
-  "providerAuth.complete": Object.freeze({
-    method: "providerAuth.complete",
-    supported: false,
-    hostCommand: "provider_auth_complete",
-    get reason() { return webT("providers.lifecycle.authComplete"); },
-  }),
-});
-
-export function isUnservedProviderMethod(method: string): method is UnservedProviderLifecycleMethod {
-  return Object.prototype.hasOwnProperty.call(PROVIDER_LIFECYCLE_CAPABILITIES, method);
-}
-
-export class ProviderLifecycleUnsupportedError extends Error {
-  readonly _tag = "ProviderLifecycleUnsupportedError" as const;
-  readonly code = "PROVIDER_LIFECYCLE_UNSUPPORTED" as const;
-  readonly method: UnservedProviderLifecycleMethod;
-  readonly hostCommand: string;
-  readonly reason: string;
-
-  constructor(capability: UnservedProviderLifecycleCapability) {
-    super(capability.reason);
-    this.name = "ProviderLifecycleUnsupportedError";
-    this.method = capability.method;
-    this.hostCommand = capability.hostCommand;
-    this.reason = capability.reason;
-  }
-}
-
-export function getProviderLifecycleCapability(method: HostProviderMethod): ProviderLifecycleCapability {
-  if (isUnservedProviderMethod(method)) {
-    return PROVIDER_LIFECYCLE_CAPABILITIES[method];
-  }
-  return { supported: true, method };
-}
-
-/** Methods without a GOAT 2 command, and why (shown to the person if a screen ever calls one). */
-export const UNSERVED: Readonly<Partial<Record<ProviderPortMethod, string>>> = Object.freeze({
-  get "server.updateProvider"() { return PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"].reason; },
-  get "server.uninstallAcpRegistryManagedBinary"() { return PROVIDER_LIFECYCLE_CAPABILITIES["server.uninstallAcpRegistryManagedBinary"].reason; },
-  get "providerInstall.remove"() { return PROVIDER_LIFECYCLE_CAPABILITIES["providerInstall.remove"].reason; },
-  get "providerAuth.complete"() { return PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason; },
-});
-
 type Obj = Record<string, unknown>;
 const str = (o: Obj, k: string): string | undefined => (typeof o[k] === "string" ? (o[k] as string) : undefined);
 
-/** v1 payload -> provider command, or null for an unserved method. */
+/** v1 payload -> provider command, or null for a method without one. */
 export function toCommand(method: HostProviderMethod, payload: unknown): HostProviderCommandBody | null {
   const p = (payload ?? {}) as Obj;
   const instanceId = str(p, "instanceId") ?? "";
@@ -145,6 +56,15 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
       return { type: "provider_auth_start", instanceId, ...(methodId ? { methodId } : {}) };
     }
     case "providerAuth.cancel": return { type: "provider_auth_cancel", instanceId, flowId: str(p, "flowId") ?? "" };
+    // The address the browser came back to holds the sign-in code: sent once, never stored, like a respond.
+    case "providerAuth.complete":
+      return { type: "provider_auth_complete", instanceId, flowId: str(p, "flowId") ?? "", callbackUrl: str(p, "callbackUrl") ?? "" };
+    // v1 ServerProviderUpdateInput names the driver and, optionally, the instance (v1 then updates the driver's
+    // default instance, whose id is the driver's); GOAT 2 updates an instance's CLI.
+    case "server.updateProvider": return { type: "update_provider", instanceId: str(p, "instanceId") ?? str(p, "provider") ?? "" };
+    case "providerInstall.remove": return { type: "provider_install_remove", instanceId };
+    case "server.uninstallAcpRegistryManagedBinary":
+      return { type: "uninstall_acp_registry_managed_binary", agentId: str(p, "agentId") ?? "" };
     case "providerAuth.logout": return { type: "provider_auth_logout", instanceId };
     // A response can carry credentials: it is sent once and never stored (HostClient.command sends directly, no outbox).
     case "providerAuth.respond":
@@ -161,8 +81,10 @@ function toResult(method: ProviderPortMethod, value: ProviderCommandValue): unkn
     case "server.prepareAcpRegistryAgent": return value.registryPrepare;
     case "server.acceptAcpRegistryUrlAuth": return { accepted: value.accepted === true };
     case "server.listAcpRegistrySessions": return value.acpSessions;
-    case "providerInstall.start": case "providerInstall.cancel": return value.installState;
-    case "providerAuth.start": case "providerAuth.cancel": case "providerAuth.logout": case "providerAuth.respond": return value.authState;
+    case "server.uninstallAcpRegistryManagedBinary": return value.registryUninstall;
+    case "providerInstall.start": case "providerInstall.cancel": case "providerInstall.remove": return value.installState;
+    case "providerAuth.start": case "providerAuth.cancel": case "providerAuth.logout": case "providerAuth.respond": case "providerAuth.complete":
+      return value.authState;
     default: return undefined;
   }
 }
@@ -192,7 +114,9 @@ type CommandAnswer = Awaited<ReturnType<HostClient["providerCommand"]>>;
 /** Provider setup on another machine whose request key is kept while its outcome is unknown (one per action). */
 function setupActionKey(body: HostProviderCommandBody): string | null {
   switch (body.type) {
-    case "provider_install_start": case "provider_auth_logout": return `${body.type}:${body.instanceId}`;
+    case "provider_install_start": case "provider_auth_logout": case "update_provider": case "provider_install_remove":
+      return `${body.type}:${body.instanceId}`;
+    case "uninstall_acp_registry_managed_binary": return `${body.type}:${body.agentId}`;
     case "provider_install_cancel": return `${body.type}:${body.instanceId}:${body.operationId}`;
     default: return null;
   }
@@ -340,8 +264,10 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     subscribe: (listener) => listen(listener),
     call: async (method, payload) => {
       if (disposed) throw new Error(closedMessage());
-      if (isUnservedProviderMethod(method)) {
-        throw new ProviderLifecycleUnsupportedError(PROVIDER_LIFECYCLE_CAPABILITIES[method]);
+      // GOAT 2 updates with the vendor's installer, which takes the latest release: a pinned version is refused
+      // instead of quietly installing another one (v1 ServerProviderUpdateInput.targetVersion).
+      if (method === "server.updateProvider" && str((payload ?? {}) as Obj, "targetVersion")) {
+        throw new Error(webT("providers.port.updateLatestOnly"));
       }
       const body = toCommand(method, payload);
       if (!body) throw new Error(webT("providers.port.notServed", { method }));
@@ -352,6 +278,8 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
         if (frames === before || !latest) throw new Error(webT("providers.port.noRefreshList"));
         return { providers: latest };
       }
+      // v1 ServerProviderUpdatedPayload: the list as it is now; the update's progress follows on the providers feed.
+      if (method === "server.updateProvider") return { providers: latest ?? [] };
       if (method === "goat2.deleteProviderInstance") return undefined;
       return toResult(method, r.value ?? {});
     },

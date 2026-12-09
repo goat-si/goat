@@ -10,6 +10,7 @@ export type * from "./AccountState.ts";
 export type * from "./AcpRegistryDistribution.ts";
 export type * from "./AcpRegistryIntegrity.ts";
 export type * from "./AcpRegistryListSessionsResult.ts";
+export type * from "./AcpRegistryManagedBinaryUninstallResult.ts";
 export type * from "./AcpRegistryPrepareResult.ts";
 export type * from "./AcpRegistrySearchAgent.ts";
 export type * from "./AcpRegistrySearchResult.ts";

@@ -1,0 +1,6 @@
+{
+  "type": "provider_install_remove",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "instanceId": "codex"
+}

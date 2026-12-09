@@ -175,6 +175,37 @@ impl std::fmt::Debug for ProviderAuthResponse {
     }
 }
 
+/// The address a browser came back to after a sign-in (`provider_auth_complete`, v1
+/// `ProviderAuthCompleteInput.callbackUrl`: trimmed, non-empty, at most 16384 UTF-16 units). It holds
+/// the sign-in code, so `Debug` never shows it.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SignInCallbackUrl(String);
+
+impl SignInCallbackUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SignInCallbackUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignInCallbackUrl(<redacted>)")
+    }
+}
+
+impl<'de> Deserialize<'de> for SignInCallbackUrl {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.encode_utf16().count() > 16_384 {
+            // Never quotes the value.
+            return Err(serde::de::Error::custom("invalid sign-in callback address"));
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+}
+
 /// v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
@@ -381,6 +412,15 @@ pub struct AcpRegistryPrepareResult {
     #[ts(type = "true")]
     #[schemars(schema_with = "true_schema")]
     pub prepared: bool,
+}
+
+/// v1 `AcpRegistryManagedBinaryUninstallResult` (`uninstall_acp_registry_managed_binary`): whether the
+/// agent's downloaded binary was removed (`false` when an instance still uses it or it was just prepared).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpRegistryManagedBinaryUninstallResult {
+    pub agent_id: String,
+    pub removed: bool,
 }
 
 /// v1 `AcpRegistrySession` (`acpRegistry.ts:146-154`): one session an ACP agent keeps, as

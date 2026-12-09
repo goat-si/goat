@@ -1735,6 +1735,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ProviderAuthRespond { .. }
         | ClientFrame::ProviderAuthCancel { .. }
         | ClientFrame::ProviderAuthLogout { .. }
+        | ClientFrame::ProviderAuthComplete { .. }
+        | ClientFrame::UpdateProvider { .. }
+        | ClientFrame::ProviderInstallRemove { .. }
+        | ClientFrame::UninstallAcpRegistryManagedBinary { .. }
         | ClientFrame::AcceptAcpRegistryUrlAuth { .. }
         | ClientFrame::SearchAcpRegistry { .. }
         | ClientFrame::PrepareAcpRegistryAgent { .. }
