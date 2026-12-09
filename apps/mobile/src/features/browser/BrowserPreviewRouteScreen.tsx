@@ -28,6 +28,8 @@ import {
   useHostComputerUseState,
 } from "../../state/goat2PhoneCapabilities";
 import { useThreadServerBrowserTabs } from "../../state/preview";
+import { liveAccessPreviewGate, liveAccessViewOnlyMessage } from "../settings/remoteLiveAccess/remoteLiveAccess.logic";
+import { useRemoteLiveAccess } from "../settings/remoteLiveAccess/useRemoteLiveAccess";
 import {
   useEnvironmentIsGoat2Pen,
   useEnvironmentScope,
@@ -179,6 +181,7 @@ function Goat2LiveViewScreen({
 
   const decodedRemote = decodeRemoteMachineThreadId(threadId);
   const isRemoteThread = decodedRemote !== null;
+  const liveAccess = liveAccessPreviewGate(useRemoteLiveAccess(environmentId, live && !isRemoteThread), surface, isRemoteThread);
   const remoteMachine =
     decodedRemote !== null
       ? {
@@ -227,8 +230,8 @@ function Goat2LiveViewScreen({
     surface === "desktop" && (desktopHostStopped || stoppedLocally);
   const stopErrorMessage = stopErrorState?.scopeKey === stopScopeKey ? stopErrorState.message : null;
 
-  const canStream = canRead && (!phoneCaps.loaded || hostSupportsFrames);
-  const canTakeControl = canOperate && hostSupportsControl;
+  const canStream = canRead && (!phoneCaps.loaded || hostSupportsFrames) && liveAccess.blockReason === null;
+  const canTakeControl = canOperate && hostSupportsControl && !liveAccess.viewOnly;
 
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const stopComputerUse = useAtomCommand(stopHostComputerUseCommand, { reportFailure: false });
@@ -283,14 +286,15 @@ function Goat2LiveViewScreen({
     liveView.frame,
   ]);
 
+  const viewUnavailableReason = liveAccess.blockReason ?? liveView.unavailableReason;
   const effectiveUnavailableReason: string | null = readDenied
     ? "permission_denied"
     : effectiveDesktopStopped
       ? "stopped"
       : phoneCaps.loaded && !hostSupportsFrames
         ? "host_unsupported"
-        : liveView.unavailableReason !== null
-          ? liveView.unavailableReason
+        : viewUnavailableReason !== null
+          ? viewUnavailableReason
           : surface === "browser" &&
               owners?.ready === true &&
               selectableTabs.length === 0 &&
@@ -310,6 +314,7 @@ function Goat2LiveViewScreen({
     effectiveUnavailableReason === "remote_unsupported" ||
     effectiveUnavailableReason === "permission_denied" ||
     effectiveUnavailableReason === "stopped" ||
+    effectiveUnavailableReason?.startsWith("live_access_") === true ||
     effectiveUnavailableReason === "windowGone";
 
   const takeControlDisabled =
@@ -468,7 +473,7 @@ function Goat2LiveViewScreen({
       ? gt("This device does not have permission to take control.")
       : phoneCaps.loaded && !hostSupportsControl && effectiveUnavailableReason === null
         ? gt("Live control is not enabled on this host.")
-        : null;
+        : liveAccess.viewOnly ? liveAccessViewOnlyMessage(surface, gt) : null;
 
   const desktopStopDisclosure: string | null =
     surface === "desktop" && canStop && !effectiveDesktopStopped
@@ -700,26 +705,28 @@ function Goat2LiveViewScreen({
                 </Text>
               </Pressable>
             ) : null}
-            <Pressable
-              testID={inControl ? "goat2-live-view-release-control" : "goat2-live-view-take-control"}
-              accessibilityRole="button"
-              accessibilityLabel={inControl ? gt("Release control") : gt("Take control")}
-              disabled={inControl ? liveView.busy || stopping : takeControlDisabled}
-              onPress={() => {
-                if (inControl) {
-                  void liveView.releaseControl();
-                } else {
-                  setStoppedState(null);
-                  setStopErrorState(null);
-                  void liveView.takeControl();
-                }
-              }}
-              className="min-h-[44px] flex-row items-center justify-center rounded-full border border-border bg-subtle px-4 py-2 active:opacity-80 disabled:opacity-45"
-            >
-              <Text className="font-goat-semibold text-xs text-foreground">
-                {inControl ? gt("Release control") : gt("Take control")}
-              </Text>
-            </Pressable>
+            {inControl || !liveAccess.viewOnly ? (
+              <Pressable
+                testID={inControl ? "goat2-live-view-release-control" : "goat2-live-view-take-control"}
+                accessibilityRole="button"
+                accessibilityLabel={inControl ? gt("Release control") : gt("Take control")}
+                disabled={inControl ? liveView.busy || stopping : takeControlDisabled}
+                onPress={() => {
+                  if (inControl) {
+                    void liveView.releaseControl();
+                  } else {
+                    setStoppedState(null);
+                    setStopErrorState(null);
+                    void liveView.takeControl();
+                  }
+                }}
+                className="min-h-[44px] flex-row items-center justify-center rounded-full border border-border bg-subtle px-4 py-2 active:opacity-80 disabled:opacity-45"
+              >
+                <Text className="font-goat-semibold text-xs text-foreground">
+                  {inControl ? gt("Release control") : gt("Take control")}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
         {canInteract ? (
