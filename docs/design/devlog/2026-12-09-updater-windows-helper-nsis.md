@@ -1,5 +1,10 @@
 # Windows desktop updater: helper spawn, NSIS rename retries, exit-7 recovery, concurrent helpers (#4764)
 
+
+## C-Gate review round 2 on `94fdd2919b`: no P0/P1
+- P2 fixed forward in `ebf8e8af87`: the helper also accepts a registered, missing `<running>.update-old` (the
+  interrupted-recovery state the installer adopts), so an in-app retry is not refused.
+
 ## Goal
 Fix the Windows in-app update path reported in #4764 (audited at `origin/goat2` `3f0af70281e`; this lane starts at
 `e3ba18d2d3`). Scope: `apps/desktop/src/updates/**` and `scripts/release/windows-nsis-script.ts` plus their tests. No
