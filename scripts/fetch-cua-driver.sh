@@ -110,7 +110,8 @@ actual="$(sha256_of "$ARCHIVE")"
 "$GH" attestation verify "$ARCHIVE" -R "$REPO" --source-digest "$COMMIT" \
   --signer-workflow "$REPO/.github/workflows/goat-ci.yml" >/dev/null
 if [[ "$EXT" == zip ]]; then
-  unzip -oq "$ARCHIVE"
+  # No unzip on Windows runners' Git Bash: goat2_extract_zip (ensure-gh.sh) falls back to Windows' tar.exe.
+  goat2_extract_zip "$ARCHIVE" "$PWD"
 else
   tar xzf "$ARCHIVE"
 fi
