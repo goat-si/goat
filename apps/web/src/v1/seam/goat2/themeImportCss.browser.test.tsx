@@ -22,7 +22,7 @@ import { __resetAppearancePrefsForTests, connectAppearanceHost, initializeAppear
 import { __resetThemeStoreForTests } from "../hooks/useTheme.ts";
 import { setGoat2Location } from "../npm/tanstack-react-router.tsx";
 import { AppearanceSettingsScreen } from "./AppearanceSettingsScreen.tsx";
-import { getAppearancePaletteState, setActiveThemePalette } from "./appearanceHostSync.ts";
+import { getAppearancePaletteState, removeImportedCustomTheme, setActiveThemePalette } from "./appearanceHostSync.ts";
 import { __resetThemePaletteForTests } from "./appearanceThemeImport.ts";
 import { V1I18n } from "./i18n.tsx";
 
@@ -241,6 +241,43 @@ describe("Settings › Appearance › theme file CSS", () => {
     await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(both));
     expect(getAppearancePaletteState().activePaletteId).toBe("custom-sand-dune");
     expect(fake.getAppearance().themeId).toBe("custom-sand-dune");
+  });
+
+  it("keeps a palette chosen while the host checks a theme's CSS", async () => {
+    const fake = await connected();
+    let answer: () => void = () => {};
+    fake.holdAppearanceUpdates(new Promise<void>((resolve) => (answer = resolve)));
+    const container = await renderScreen();
+    await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
+    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-harbor-night"]));
+    await act(async () => {
+      setActiveThemePalette("ocean");
+    });
+    fake.holdAppearanceUpdates(null);
+    await act(async () => answer());
+    await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual(["custom-harbor-night"]), WAIT);
+    await vi.waitFor(() => expect(fake.getAppearance().themeId).toBe("ocean"));
+    expect(getAppearancePaletteState().activePaletteId).toBe("ocean");
+    expect(importError(container)).toBeNull();
+  });
+
+  it("never brings back a theme removed while the host checks its CSS", async () => {
+    const fake = await connected();
+    let answer: () => void = () => {};
+    fake.holdAppearanceUpdates(new Promise<void>((resolve) => (answer = resolve)));
+    const container = await renderScreen();
+    const sand = JSON.stringify({ version: 1, name: "Sand Dune", appearance: "dark", colors: { canvas: "#101010", text: "#f5f5f5" }, css: SIDEBAR_CSS });
+    await upload(container, "sand-dune.json", sand);
+    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-sand-dune"]));
+    await act(async () => {
+      removeImportedCustomTheme("custom-sand-dune");
+    });
+    fake.holdAppearanceUpdates(null);
+    await act(async () => answer());
+    await vi.waitFor(() => expect(fake.received.filter((frame) => frame.type === "update_appearance").length).toBe(2));
+    await vi.waitFor(() => expect(fake.getAppearance().customThemes).toEqual([]), WAIT);
+    expect(getAppearancePaletteState().customThemes).toEqual([]);
+    expect(getAppearancePaletteState().activePaletteId).toBe("goat-chat");
   });
 
   it("keeps the themes of a batch whose CSS the host accepts when it refuses another theme's CSS", async () => {
