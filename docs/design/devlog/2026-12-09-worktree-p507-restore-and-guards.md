@@ -83,4 +83,11 @@ All four items above are on the base and wired end to end: the on-merge rule (`p
 
 ### Verification
 - **Failing first** (production files from the base, new tests): `an_open_terminal_keeps_its_worktree_in_the_plan_and_before_the_move` failed with remove "no thread uses it"; `an_open_pull_request_linked_after_the_plan_keeps_a_merged_worktree` failed because the run removed the worktree. Both pass on the branch, with `open_terminals_names_live_folders_of_every_owner_without_starting_a_core` in `goat2-host-terminal`.
-- Gate results are recorded in the lane report.
+- **Gates** (codex `xai/grok-4.7`, xhigh). A-Gate: APPROVE, all four items wired, no P0/P1; its P3s (stale PROVENANCE path, stale inventory comment) are fixed. C-Gate: CHANGES with two P1s in `open_terminals`, both fixed: a `terminal.list` answer without its `terminals` array read as "none open" (now unknown, so every worktree is kept), and terminal folders were canonicalized on an async worker inside the timeout (now `spawn_blocking` under the bound, and the RPC uses `call_within`). Every state but `finished` now counts as open, as the core's own count does (GOAT 1 keeps `starting`). The unit test's `starting` case failed first on the earlier code; the malformed-list case was added to the same test and passes on the fix (its red run was not observed separately).
+- Gate commands and results are listed in the lane report.
+
+### Open (fix forward, P2/P3)
+- GOAT 1 also keeps a worktree for a session whose recorded `worktreePath` is the worktree after its shell has `cd`'d out; GOAT 2 terminals carry only the core's `cwd`.
+- The recheck matches the merged pull request by number. It does not compare a changed `mergedAt` with HEAD's commit time again; the HEAD check still stops a new commit.
+- The recheck lists the core's terminals once per removal, and `list_worktrees` once per call (each bounded by 5 s).
+- A worktree the recheck keeps is reported without the size measured for it.

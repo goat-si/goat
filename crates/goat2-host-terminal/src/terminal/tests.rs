@@ -2341,14 +2341,28 @@ async fn open_terminals_names_live_folders_of_every_owner_without_starting_a_cor
     }
     let mut foreign = record("t1", json!({}), "live");
     foreign["cwd"] = json!(wt.join("nested").display().to_string());
-    let mut ended = record("t2", json!({}), "exited");
+    let mut ended = record("t2", json!({}), "finished");
     ended["cwd"] = json!(ended_dir.display().to_string());
+    // A state this build does not know (GOAT 1 keeps `starting` too) counts as open.
+    let mut starting = record("t3", json!({}), "starting");
+    starting["cwd"] = json!(sibling.join("x").display().to_string());
     let core = FakeCore::start(vec![foreign, ended]).await;
     let terminals = TerminalService::new(config(&core));
     let open = terminals.open_terminals().await;
     assert_eq!(open.reason(&wt).as_deref(), Some("open terminal"));
     assert_eq!(open.reason(&sibling), None);
     assert_eq!(open.reason(&ended_dir), None);
+
+    let core2 = FakeCore::start(vec![starting]).await;
+    let open = TerminalService::new(config(&core2)).open_terminals().await;
+    assert_eq!(open.reason(&sibling).as_deref(), Some("open terminal"));
+    // A list without its terminals is no proof that none is open: every folder is kept.
+    core2.list_result(json!({"hidden_finished": 0}));
+    let open = TerminalService::new(config(&core2)).open_terminals().await;
+    assert_eq!(
+        open.reason(&ended_dir).as_deref(),
+        Some("open terminals could not be read")
+    );
 
     let none = TerminalService::new(TerminalConfig {
         socket: base.path().join("missing.sock"),
