@@ -2732,6 +2732,10 @@ impl WsHost for Host {
         }
         // alerts only the host knows: refused mesh hellos (R-D S16), sorted by key
         snapshot.alerts = self.inner.mesh.identity_alerts().list();
+        // the control record's leader, Home, voters and quorum (P4-15), while it runs
+        if let Some(cp) = self.inner.mesh.control_plane().get() {
+            (snapshot.control_plane, snapshot.home) = cp.fleet_metadata();
+        }
         Some(Ok(snapshot))
     }
 

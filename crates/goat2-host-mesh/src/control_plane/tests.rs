@@ -1,6 +1,5 @@
-use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_control::disk::{ClusterInfo, ControlDir};
@@ -20,6 +19,8 @@ use crate::control_plane::{
     RaftDialer, RaftServiceHealth, RaftServiceState, SwappableRaftDialer,
 };
 use crate::pen_links::Bindings;
+
+use super::test_cluster::{InProcClusterRouter, InProcDialer, fast_timings};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -50,14 +51,6 @@ impl Drop for EnvRestore {
                 None => std::env::remove_var(CONTROL_PLANE_ENV),
             }
         }
-    }
-}
-
-fn fast_timings() -> ControlTimings {
-    ControlTimings {
-        heartbeat_ms: 80,
-        election_min_ms: 200,
-        election_max_ms: 350,
     }
 }
 
@@ -765,61 +758,6 @@ fn config_from_env_supports_cluster_mode_peers_and_dynamic_direct_vs_relay_timin
         assert_eq!(cfg.config_error, None);
         assert_eq!(cfg.transport_mode, ControlTransportMode::Direct);
         assert_eq!(cfg.timings, ControlTimings::direct());
-    }
-}
-
-#[derive(Default)]
-struct InProcClusterRouter {
-    nodes: RwLock<BTreeMap<NodeId, Arc<ControlPlaneHandle>>>,
-}
-
-impl InProcClusterRouter {
-    fn register(&self, id: NodeId, handle: Arc<ControlPlaneHandle>) {
-        self.nodes
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(id, handle);
-    }
-
-    fn unregister(&self, id: NodeId) {
-        self.nodes
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&id);
-    }
-}
-
-struct InProcDialer {
-    caller_pen_node_id: String,
-    router: Arc<InProcClusterRouter>,
-}
-
-impl RaftDialer for InProcDialer {
-    fn dial(&self, target: NodeId, _addr: &str) -> RaftDialFuture {
-        let target_cp = self
-            .router
-            .nodes
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&target)
-            .cloned();
-        let caller_pen_node_id = self.caller_pen_node_id.clone();
-        Box::pin(async move {
-            let Some(target_cp) = target_cp else {
-                return Err(io::Error::new(
-                    io::ErrorKind::ConnectionRefused,
-                    format!("node {target} unreachable"),
-                ));
-            };
-            let (client_half, server_half) = tokio::io::duplex(256 * 1024);
-            let prefixed = goat2_control::wire::Prefixed::new(Vec::new(), server_half);
-            tokio::spawn(async move {
-                target_cp
-                    .serve_verified_stream(caller_pen_node_id, prefixed, std::future::pending())
-                    .await;
-            });
-            Ok(Box::pin(client_half) as BoxedRaftStream)
-        })
     }
 }
 

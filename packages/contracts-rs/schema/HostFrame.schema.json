@@ -5905,6 +5905,140 @@
       ],
       "type": "object"
     },
+    "FleetControlPlane": {
+      "description": "`FleetSnapshot.controlPlane`. Machine ids are device ids (`MachineRef.nodeId`).",
+      "properties": {
+        "error": {
+          "maxLength": 512,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasQuorum": {
+          "description": "Whether a majority of voters answers. Only a leader can tell; absent elsewhere.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "homeNodeId": {
+          "description": "The Home machine (the preferred leader), once set.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leaderNodeId": {
+          "description": "The machine leading now, when this host heard from it recently.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "raftServiceHealthy": {
+          "description": "Whether the Pen `goat2-raft` service stream is registered; absent when not known.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/FleetControlPlaneState"
+        },
+        "superseded": {
+          "type": "boolean"
+        },
+        "term": {
+          "description": "The Raft term this host last saw; absent when the record is not running.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "voterNodeIds": {
+          "default": [],
+          "description": "Voting machines, sorted, each once, at most [MAX_FLEET_CONTROL_VOTERS].",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "FleetControlPlaneState": {
+      "anyOf": [
+        {
+          "enum": [
+            "healthy",
+            "no_leader",
+            "quorum_lost",
+            "reconnecting",
+            "superseded",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "FleetHome": {
+      "description": "`FleetSnapshot.home`: the Home machine and the voters behind it. Sent only once Home is set. The\nshape is the one the web's fleetControlMeta reader and its fixtures use (`voterCount` required).",
+      "properties": {
+        "healthy": {
+          "description": "The control record is healthy as this host sees it; absent when it cannot tell.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "voterCount": {
+          "description": "Voters in the record; equals `voterNodeIds.length` whenever the ids are sent.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "voterNodeIds": {
+          "description": "Sorted, each once, at most [MAX_FLEET_CONTROL_VOTERS]; absent when empty.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "nodeId",
+        "voterCount"
+      ],
+      "type": "object"
+    },
     "FleetHostError": {
       "description": "Per-host error observed while probing the fleet.",
       "properties": {
@@ -6470,6 +6604,14 @@
           "maxItems": 256,
           "type": "array",
           "uniqueItems": true
+        },
+        "controlPlane": {
+          "$ref": "#/$defs/FleetControlPlane",
+          "description": "The replicated control record as this host sees it (P4-15): state, term, leader, Home, voters and quorum.\nAbsent while this host runs no control record (disabled or stopped); null is invalid."
+        },
+        "home": {
+          "$ref": "#/$defs/FleetHome",
+          "description": "The Home machine and the voters behind it, once the control record has set Home (P4-15). Absent otherwise;\nnull is invalid."
         },
         "machines": {
           "items": {

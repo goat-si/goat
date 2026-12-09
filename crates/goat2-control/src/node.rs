@@ -14,8 +14,8 @@ use openraft::{BasicNode, Config, Instant, ServerState};
 
 use crate::state::{
     Command, ControlEntry, ControlState, ENTRY_VERSION, LineageId, MAX_ENTRY_BYTES,
-    MAX_INLINE_PAYLOAD_BYTES, MAX_METADATA_STRING_BYTES, POOL_FOUNDER_KEY, PoolBrainLease,
-    Response, entry_format_key,
+    MAX_INLINE_PAYLOAD_BYTES, MAX_METADATA_STRING_BYTES, MachineId, POOL_FOUNDER_KEY,
+    PoolBrainLease, Response, entry_format_key,
 };
 use crate::store::StateMachineStore;
 use crate::transport::{
@@ -1244,6 +1244,34 @@ impl ControlNode {
         self.state.read(f).await
     }
 
+    /// [`Self::read`] without waiting: None while the state machine is busy applying an entry.
+    pub fn try_read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> Option<R> {
+        self.state.try_read(f)
+    }
+
+    /// What this node's own Raft metrics say now, read without waiting (the fleet snapshot,
+    /// P4-15). The rules are [`Self::status`]'s: a follower names a leader only after a recent
+    /// contact, and a leader counts a majority only while openraft's CheckQuorum lets it write.
+    pub fn metrics_view(&self) -> MetricsView {
+        let m = self.raft.metrics().borrow_watched().clone();
+        let config = self.raft.config();
+        let membership = m.membership_config.membership();
+        let leading = m.state == ServerState::Leader;
+        let voter_ids: std::collections::BTreeSet<NodeId> = membership.voter_ids().collect();
+        let machine_of = |id: NodeId| membership.get_node(&id).map(|n| n.addr.clone());
+        let mut voters: Vec<MachineId> =
+            voter_ids.iter().filter_map(|&id| machine_of(id)).collect();
+        voters.sort();
+        voters.dedup();
+        MetricsView {
+            term: m.current_term,
+            leader: fresh_leader(&m, config, leading).and_then(machine_of),
+            leading,
+            quorum_fresh: quorum_fresh(&m, config, self.id, &voter_ids),
+            voters,
+        }
+    }
+
     pub fn id(&self) -> NodeId {
         self.id
     }
@@ -1421,6 +1449,54 @@ struct StatusView {
     hand_back: Option<crate::reclaim::HandBack>,
 }
 
+/// One node's Raft metrics as [`ControlNode::metrics_view`] reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricsView {
+    pub term: u64,
+    /// The machine leading now, if this node leads or heard from it within the answer window.
+    pub leader: Option<MachineId>,
+    pub leading: bool,
+    /// This node leads and a majority acked it recently (always true for a lone voter); false on
+    /// a follower.
+    pub quorum_fresh: bool,
+    /// Voting machines, sorted, each once.
+    pub voters: Vec<MachineId>,
+}
+
+/// How long a voter may stay silent and still count as answering.
+fn answer_window(config: &Config) -> std::time::Duration {
+    std::time::Duration::from_millis(config.election_timeout_max + 2 * config.heartbeat_interval)
+}
+
+/// A follower keeps naming its last leader after it is gone: only a recent contact counts.
+fn fresh_leader(
+    m: &openraft::RaftMetrics<TypeConfig>,
+    config: &Config,
+    leading: bool,
+) -> Option<NodeId> {
+    m.current_leader.filter(|_| {
+        leading
+            || m.last_leader_contact
+                .as_ref()
+                .is_some_and(|t| t.elapsed() < answer_window(config))
+    })
+}
+
+/// openraft's own rule (CheckQuorum, proposer/leader.rs): a leader writes while a quorum acked
+/// within election max, and always as the only voter.
+fn quorum_fresh(
+    m: &openraft::RaftMetrics<TypeConfig>,
+    config: &Config,
+    id: NodeId,
+    voters: &std::collections::BTreeSet<NodeId>,
+) -> bool {
+    m.state == ServerState::Leader
+        && (voters.len() == 1 && voters.contains(&id)
+            || m.last_quorum_acked.as_ref().is_some_and(|t| {
+                t.elapsed() < std::time::Duration::from_millis(config.election_timeout_max)
+            }))
+}
+
 async fn build_status(v: StatusView) -> crate::status::ControlStatus {
     use crate::status::{
         ControlStatus, MemberRole, MemberStatus, PauseReason, Quorum, TimingsView, Writes,
@@ -1434,9 +1510,7 @@ async fn build_status(v: StatusView) -> crate::status::ControlStatus {
     let config = v.raft.config();
     let membership = m.membership_config.membership();
     let leading = m.state == ServerState::Leader;
-    let answer_window = std::time::Duration::from_millis(
-        config.election_timeout_max + 2 * config.heartbeat_interval,
-    );
+    let answer_window = answer_window(config);
     let heard = |id: &NodeId| -> Option<std::time::Duration> {
         if *id == v.id {
             return Some(std::time::Duration::ZERO);
@@ -1450,13 +1524,7 @@ async fn build_status(v: StatusView) -> crate::status::ControlStatus {
     };
     let machine_of = |id: NodeId| membership.get_node(&id).map(|n| n.addr.clone());
     let voters: std::collections::BTreeSet<NodeId> = membership.voter_ids().collect();
-    // A follower keeps naming its last leader after it is gone: only a recent contact counts.
-    let leader_id = m.current_leader.filter(|_| {
-        leading
-            || m.last_leader_contact
-                .as_ref()
-                .is_some_and(|t| t.elapsed() < answer_window)
-    });
+    let leader_id = fresh_leader(&m, config, leading);
     // During a membership change the newest config is the one being moved to.
     let newest: std::collections::BTreeSet<NodeId> = membership
         .get_joint_config()
@@ -1492,12 +1560,7 @@ async fn build_status(v: StatusView) -> crate::status::ControlStatus {
             .count(),
         needed: newest.len() / 2 + 1,
     });
-    // openraft's own rule (CheckQuorum, proposer/leader.rs): a leader writes while a quorum acked
-    // within election max, and always as the only voter.
-    let quorum_fresh = voters.len() == 1 && voters.contains(&v.id)
-        || m.last_quorum_acked.as_ref().is_some_and(|t| {
-            t.elapsed() < std::time::Duration::from_millis(config.election_timeout_max)
-        });
+    let quorum_fresh = quorum_fresh(&m, config, v.id, &voters);
     let writes = if superseded_by.is_some() {
         Writes::Paused {
             reason: PauseReason::Superseded,

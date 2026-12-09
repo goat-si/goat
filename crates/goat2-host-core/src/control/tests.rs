@@ -3344,3 +3344,82 @@ fn a_lost_machine_with_a_cached_status_is_skipped_and_the_next_one_is_placed() {
     assert!(!unseen(false, true));
     assert!(!unseen(true, false));
 }
+
+/// P4-15: the fleet snapshot carries the control record (state, term, leader, voters, quorum and,
+/// once set, Home) while it runs, and neither field without one or after it stops.
+#[tokio::test]
+async fn fleet_snapshot_carries_the_control_record_while_it_runs() {
+    use crate::control_plane::{Command, ControlPlaneConfig, ControlPlaneHandle};
+    use goat2_contracts::{FleetControlPlaneState, FleetHome, FleetSnapshot};
+
+    let (host, _, _dir) = make_host(sample_probe(None, vec![])).await;
+    let fleet = |host: &Host| -> FleetSnapshot { WsHost::fleet(host).unwrap().unwrap() };
+    let before = fleet(&host);
+    assert_eq!((before.control_plane, before.home), (None, None));
+    assert!(
+        !serde_json::to_string(&fleet(&host))
+            .unwrap()
+            .contains("controlPlane")
+    );
+
+    let cp_dir = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig::standalone(
+        cp_dir.path().to_path_buf(),
+        "local-dev".into(),
+    ))
+    .await
+    .unwrap();
+    assert!(host.inner.mesh.control_plane().set(cp.clone()).is_ok());
+    cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
+
+    async fn wait_for(host: &Host, pred: impl Fn(&FleetSnapshot) -> bool) -> FleetSnapshot {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let snap = WsHost::fleet(host).unwrap().unwrap();
+            if pred(&snap) {
+                return snap;
+            }
+            assert!(Instant::now() < deadline, "fleet never matched: {snap:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let snap = wait_for(&host, |s| {
+        s.control_plane
+            .as_ref()
+            .is_some_and(|c| c.state == FleetControlPlaneState::Healthy)
+    })
+    .await;
+    let c = snap.control_plane.unwrap();
+    assert_eq!(c.leader_node_id.as_deref(), Some("local-dev"));
+    assert_eq!(c.voter_node_ids, ["local-dev"]);
+    assert_eq!(c.has_quorum, Some(true));
+    assert!(c.term.is_some_and(|t| t >= 1));
+    assert_eq!((c.home_node_id, snap.home), (None, None));
+
+    cp.propose(Command::SetHome {
+        machine: "local-dev".into(),
+    })
+    .await
+    .unwrap();
+    let snap = wait_for(&host, |s| s.home.is_some()).await;
+    assert_eq!(
+        snap.home,
+        Some(FleetHome {
+            node_id: "local-dev".into(),
+            voter_count: 1,
+            voter_node_ids: vec!["local-dev".into()],
+            healthy: Some(true),
+        })
+    );
+    assert_eq!(
+        snap.control_plane.unwrap().home_node_id.as_deref(),
+        Some("local-dev")
+    );
+    let wire = serde_json::to_value(fleet(&host)).unwrap();
+    assert_eq!(wire["controlPlane"]["state"], "healthy");
+    assert_eq!(wire["home"]["nodeId"], "local-dev");
+
+    cp.shutdown().await;
+    let after = fleet(&host);
+    assert_eq!((after.control_plane, after.home), (None, None));
+}

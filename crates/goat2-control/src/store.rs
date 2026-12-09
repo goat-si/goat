@@ -166,6 +166,11 @@ impl StateMachineStore {
         f(&self.inner.lock().await.state)
     }
 
+    /// [`Self::read`] without waiting: None while an apply, snapshot or install holds the state.
+    pub fn try_read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> Option<R> {
+        self.inner.try_lock().ok().map(|inner| f(&inner.state))
+    }
+
     /// Reads the applied log index and, when strictly greater than `since_index`, returns a
     /// bounded binary zstd snapshot of the state. Reuses cached bytes for the same `applied_index`
     /// and performs serialization/compression outside the state-machine lock so `apply` is never

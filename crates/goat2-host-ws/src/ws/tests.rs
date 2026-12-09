@@ -411,6 +411,8 @@ async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: Vec::new(),
         alerts: Vec::new(),
+        control_plane: None,
+        home: None,
         relay: None,
     }));
     let mut ws = connect(&url).await;
@@ -446,6 +448,8 @@ async fn host_status_announces_stall_stop_only_when_the_handler_serves_it() {
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: Vec::new(),
         alerts: Vec::new(),
+        control_plane: None,
+        home: None,
         relay: None,
     }));
     for enabled in [false, true] {
@@ -8292,6 +8296,8 @@ fn project_fleet_summary_falls_back_to_sample_admission_and_omits_unknown_counts
     let snap = goat2_contracts::FleetSnapshot {
         machines: vec![m_c, m_b, m_a],
         alerts: Vec::new(),
+        control_plane: None,
+        home: None,
         relay: None,
     };
     let (summaries, alerts) = super::project_fleet_summary(&snap);
@@ -8333,6 +8339,8 @@ fn fleet_summary_carries_thread_counters_and_a_counter_step_is_a_delta() {
     let snap = |m: &goat2_contracts::FleetMachine| goat2_contracts::FleetSnapshot {
         machines: vec![m.clone()],
         alerts: Vec::new(),
+        control_plane: None,
+        home: None,
         relay: None,
     };
     let (before, _) = super::project_fleet_summary(&snap(&m));
@@ -8394,6 +8402,8 @@ async fn subscribe_fleet_usage_is_refused_where_not_served() {
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: Vec::new(),
         alerts: Vec::new(),
+        control_plane: None,
+        home: None,
         relay: None,
     }));
     let mut ws = connect(&url).await;
@@ -8424,6 +8434,8 @@ async fn subscribe_fleet_usage_100_machines_sends_only_changed_machines() {
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: Vec::new(),
         alerts: Vec::new(),
+        control_plane: None,
+        home: None,
         relay: None,
     }));
     *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(None, None)));
@@ -8509,6 +8521,8 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: machines.clone(),
         alerts: Vec::new(),
+        control_plane: None,
+        home: None,
         relay: None,
     }));
     host.host_status_tick.send_modify(|n| *n += 1);
@@ -8545,6 +8559,8 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: machines.clone(),
         alerts: Vec::new(),
+        control_plane: None,
+        home: None,
         relay: None,
     }));
     host.host_status_tick.send_modify(|n| *n += 1);
@@ -8563,6 +8579,8 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: machines.clone(),
         alerts: Vec::new(),
+        control_plane: None,
+        home: None,
         relay: None,
     }));
     host.host_status_tick.send_modify(|n| *n += 1);
@@ -8607,6 +8625,8 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: machines.clone(),
         alerts: vec![alert],
+        control_plane: None,
+        home: None,
         relay: None,
     }));
     host.host_status_tick.send_modify(|n| *n += 1);
