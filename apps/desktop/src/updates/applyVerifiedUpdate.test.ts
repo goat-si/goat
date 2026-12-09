@@ -712,7 +712,8 @@ describe("swap helper script (real /bin/sh)", () => {
     assert.match(await readFile(f.log, "utf8"), /no atomic exchange for this app folder; installed app left unchanged/);
   });
 
-  it("without an atomic exchange a single-file app (AppImage) is replaced by one rename", async () => {
+  // AppImage updates run only on Linux (selectMethod), and this branch uses GNU mv -T, which BSD mv lacks.
+  it("without an atomic exchange a single-file app (AppImage) is replaced by one rename", { skip: process.platform !== "linux" }, async () => {
     const root = await tempRoot();
     const target = join(root, "GOAT.AppImage");
     const newTmp = join(root, ".GOAT.AppImage.goat2-update-new-t");

@@ -189,7 +189,7 @@ export function ConnectionsNewRouteScreen({
   // Deep-link prefill exists for development automation only. Pen QR links (`goat2://pair?pen=…`)
   // are allowed in production because they require interactive 6-digit SAS confirmation on both devices.
   const routePairingUrl = __DEV__ ? (params.pairingUrl?.trim() ?? "") : "";
-  const routePenDeepLink = resolvePenPairingDeepLink(params.pen);
+  const routePenDeepLink = resolvePenPairingDeepLink(params.pen, currentPenChannel);
   const shouldAutoConnect =
     __DEV__ &&
     routePairingUrl.length > 0 &&
