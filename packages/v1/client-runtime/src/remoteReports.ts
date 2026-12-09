@@ -232,44 +232,42 @@ export interface RemoteReportCandidate {
 
 /**
  * The held thread a report came from: the thread with the report's id on the machine the report names, else the one
- * held thread with that id on this client's own machine (a report from this machine names it, while its threads carry
- * no machine). A holder on another named machine, or two holders: null, so the card never opens the wrong one.
+ * held thread with that id on this client's own machine (its threads carry no machine). A thread here matches only a
+ * report naming no machine or a machine this client does not know as another one: every machine a held thread runs on
+ * is another machine, as is each of \`otherMachineNames\` (fleet or linked machines). A holder on another named
+ * machine, or two holders: null, so the card never opens the wrong one.
  */
 export function findRemoteReportSource<T>(
   candidates: Iterable<T>,
   report: Pick<RemoteReport, "threadId" | "machine">,
   describe: (candidate: T) => RemoteReportCandidate,
-  /**
-   * What this client's own machine is called (a report from it names it, its threads carry no machine). Known: a
-   * thread here matches only a report naming one of these or no machine. Empty: unknown, a thread here may match.
-   */
-  localMachineNames: ReadonlyArray<string> = [],
+  otherMachineNames: ReadonlyArray<string> = [],
 ): T | null {
   if (report.threadId === null) return null;
   const machine = report.machine?.trim().toLowerCase() ?? null;
-  const local = localMachineNames.map((name) => name.trim().toLowerCase()).filter((name) => name.length > 0);
-  const namesThisMachine = machine === null || local.length === 0 || local.includes(machine);
+  const described = [...candidates].map((candidate) => ({ candidate, ...describe(candidate) }));
+  const others = new Set(otherMachineNames.map((name) => name.trim().toLowerCase()));
+  for (const entry of described) if (entry.machineName !== null) others.add(entry.machineName.trim().toLowerCase());
+  const namesThisMachine = machine === null || !others.has(machine);
   const sameId: T[] = [];
-  for (const candidate of candidates) {
-    const described = describe(candidate);
-    if (described.threadId !== report.threadId) continue;
-    if (described.machineName === null) {
-      if (namesThisMachine) sameId.push(candidate);
+  for (const entry of described) {
+    if (entry.threadId !== report.threadId) continue;
+    if (entry.machineName === null) {
+      if (namesThisMachine) sameId.push(entry.candidate);
     } else if (machine === null) {
-      sameId.push(candidate);
-    } else if (described.machineName.trim().toLowerCase() === machine) {
-      return candidate;
+      sameId.push(entry.candidate);
+    } else if (entry.machineName.trim().toLowerCase() === machine) {
+      return entry.candidate;
     }
   }
   return sameId.length === 1 ? (sameId[0] ?? null) : null;
 }
 
-/** Whether a report names a machine other than this client's own (unknown own names: false). */
+/** Whether a report names one of the machines this client knows as other than its own. */
 export function remoteReportNamesOtherMachine(
   report: Pick<RemoteReport, "machine">,
-  localMachineNames: ReadonlyArray<string>,
+  otherMachineNames: ReadonlyArray<string>,
 ): boolean {
   const machine = report.machine?.trim().toLowerCase();
-  const local = localMachineNames.map((name) => name.trim().toLowerCase()).filter((name) => name.length > 0);
-  return machine !== undefined && local.length > 0 && !local.includes(machine);
+  return machine !== undefined && otherMachineNames.some((name) => name.trim().toLowerCase() === machine);
 }

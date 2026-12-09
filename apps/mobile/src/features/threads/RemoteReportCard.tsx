@@ -23,7 +23,6 @@ import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { resolveMobileThreadLink } from "../../lib/mobileThreadLinks";
 import { useQuietThreadShells } from "../../state/entities";
-import { useEnvironmentPresentation } from "../../state/presentation";
 import { ThreadDisclosureChevron } from "./thread-work-log";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
@@ -68,17 +67,10 @@ export function remoteReportTarget(input: {
   readonly shells: ReadonlyArray<EnvironmentThreadShell>;
   readonly environmentId: EnvironmentId;
   readonly contextThreadId: string | null;
-  /** The report's environment's own machine name, when known. */
-  readonly localMachineName?: string | null;
 }): { readonly source: EnvironmentThreadShell | null; readonly target: { environmentId: string; threadId: string } | null } {
   // The report arrived in this environment: its source is a thread this environment holds or relays.
   const held = input.shells.filter((shell) => shell.environmentId === input.environmentId);
-  const source = findRemoteReportSource(
-    held,
-    input.report,
-    describeShell,
-    input.localMachineName ? [input.localMachineName] : [],
-  );
+  const source = findRemoteReportSource(held, input.report, describeShell);
   if (source) return { source, target: { environmentId: String(source.environmentId), threadId: String(source.id) } };
   if (input.report.threadId === null || input.report.machine !== null) return { source: null, target: null };
   const resolved = resolveMobileThreadLink({
@@ -107,7 +99,6 @@ export function RemoteReportCard(props: {
 }) {
   const gt = useSafeGT();
   const shells = useQuietThreadShells();
-  const localMachineName = useEnvironmentPresentation(props.environmentId).presentation?.entry.target.label ?? null;
   const openLinkedThread = useOpenLinkedThread();
   const { report } = props;
   const { source, target } = remoteReportTarget({
@@ -115,7 +106,6 @@ export function RemoteReportCard(props: {
     shells,
     environmentId: props.environmentId,
     contextThreadId: props.contextThreadId,
-    localMachineName,
   });
   const machine = report.machine ?? source?.source.remoteMachine?.name ?? null;
   const title =

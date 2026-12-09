@@ -116,13 +116,14 @@ describe("findRemoteReportSource", () => {
     // The only holder runs on another named machine: not the report's thread.
     expect(find("thr_b", "lidge")).toBeNull();
   });
-  it("matches a thread here only for a report from this machine when its name is known", () => {
-    const here = (machine: string | null) =>
-      findRemoteReportSource(held, { threadId: "thr_a", machine }, (candidate) => candidate, ["Mac Studio"]);
-    expect(here("mac studio")).toBe(held[0]);
-    expect(here(null)).toBe(held[0]);
-    expect(here("cc-05")).toBeNull();
-    expect(remoteReportNamesOtherMachine({ machine: "cc-05" }, ["Mac Studio"])).toBe(true);
-    expect(remoteReportNamesOtherMachine({ machine: "cc-05" }, [])).toBe(false);
+  it("refuses a thread here for a report naming a machine known as another one", () => {
+    // cc-05 runs held threads, so a report on cc-05 is not about the thread here with that id.
+    expect(find("thr_a", "cc-05")).toBeNull();
+    // A machine named in the fleet but holding no thread here counts too.
+    expect(
+      findRemoteReportSource(held, { threadId: "thr_a", machine: "pen-cc" }, (candidate) => candidate, ["pen-cc"]),
+    ).toBeNull();
+    expect(remoteReportNamesOtherMachine({ machine: "CC-05" }, ["cc-05"])).toBe(true);
+    expect(remoteReportNamesOtherMachine({ machine: "this-mac" }, ["cc-05"])).toBe(false);
   });
 });
