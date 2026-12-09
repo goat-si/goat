@@ -3,7 +3,7 @@
 
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: the restore state the async setup task carries past the restore call; a struct would only rename it
 pub(super) async fn spawn_async_setup(
     host: crate::core::Host,
     since: crate::projects::scripts::ScriptEpochs,

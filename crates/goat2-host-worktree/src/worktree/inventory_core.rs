@@ -274,7 +274,7 @@ pub fn count_status_probe(repository: &Path) {
 /// One record of `git worktree list` as facts. `probe` reads its status and its commits on no
 /// remote (the git calls that cost); without it both stay unread, which every check that needs
 /// them reads as "could not be read" (GOAT 1 #3757 / PR #4032: probe only what a sweep reaches).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: one record of one scan, with the scan context it is read in
 pub async fn facts_of(
     git: &Git,
     ctx: &InventoryContext,

@@ -25,7 +25,7 @@ pub fn verify_restore_setup_script(
         .map_err(|err| format!("Setup script refused by SHA-256 verification gate: {err}"))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: the setup script runner's inputs, passed through unchanged
 pub async fn run_restore_setup(
     data_dir: &Path,
     shell: &Path,
