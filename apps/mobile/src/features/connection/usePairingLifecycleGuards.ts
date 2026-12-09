@@ -92,14 +92,25 @@ export function usePairedPenMachines(input: {
   };
 }
 
-export async function readClipboardTextSafely(): Promise<
-  { readonly ok: true; readonly text: string } | { readonly ok: false }
-> {
+const CLIPBOARD_READ_TIMEOUT_MS = 6_000;
+
+export async function readClipboardTextSafely(
+  timeoutMs = CLIPBOARD_READ_TIMEOUT_MS,
+): Promise<{ readonly ok: true; readonly text: string } | { readonly ok: false }> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
-    const text = await Clipboard.getStringAsync();
-    return { ok: true, text: text ?? "" };
+    const readPromise = Clipboard.getStringAsync().then(
+      (text): { readonly ok: true; readonly text: string } => ({ ok: true, text: text ?? "" }),
+      (): { readonly ok: false } => ({ ok: false }),
+    );
+    const timeoutPromise = new Promise<{ readonly ok: false }>((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false }), timeoutMs);
+    });
+    return await Promise.race([readPromise, timeoutPromise]);
   } catch {
     return { ok: false };
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 

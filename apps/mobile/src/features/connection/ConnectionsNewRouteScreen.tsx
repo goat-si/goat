@@ -218,6 +218,8 @@ export function ConnectionsNewRouteScreen({
   const attemptedPenDeepLinkRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const scrollOffsetYRef = useRef<number | null>(null);
+  const scrollTopRestYRef = useRef<number | null>(null);
   const penAttemptRef = useRef(0);
   const penControllerRef = useRef<PenPairingController | null>(null);
   const lastPenControllerRef = useRef<PenPairingController | null>(null);
@@ -364,9 +366,20 @@ export function ConnectionsNewRouteScreen({
     setCompletionError(null);
   };
 
-  const revealPairingCardAtTop = () => {
+  const revealPairingCardAtTop = (fromManualField = false) => {
     Keyboard.dismiss();
-    scrollViewRef.current?.scrollTo?.({ y: 0, animated: true });
+    const currentY = scrollOffsetYRef.current;
+    const isSheet = routeName === "ConnectionsNew" || routeName === "Pair";
+    const fallbackTopY =
+      Platform.OS === "ios" && insets.top > 0 ? -(isSheet ? 56 : insets.top + 56) : 0;
+    const restTopY = scrollTopRestYRef.current ?? fallbackTopY;
+    if (currentY === null) {
+      if (!fromManualField) return;
+      scrollViewRef.current?.scrollTo?.({ y: restTopY, animated: true });
+      return;
+    }
+    if (currentY <= restTopY + 8) return;
+    scrollViewRef.current?.scrollTo?.({ y: restTopY, animated: true });
   };
 
   const scrollManualInputIntoView = () => {
@@ -529,13 +542,14 @@ export function ConnectionsNewRouteScreen({
   };
 
   const handleClassifiedInput = (raw: string, source: "qr" | "paste" | "pen-field") => {
+    const fromManualField = source === "pen-field";
     const classified = classifyPairingInput(raw, { currentChannel: currentPenChannel });
     if (classified.kind === "pen-link") {
       if (classified.channelMismatch !== null) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         setPenPairingView(null);
         setPenPairingError(formatPenChannelMismatch(classified.channelMismatch, gt));
-        revealPairingCardAtTop();
+        revealPairingCardAtTop(fromManualField);
         return true;
       }
       setPenLinkInput(classified.payload);
@@ -554,7 +568,7 @@ export function ConnectionsNewRouteScreen({
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     setPenPairingView(null);
     setPenPairingError(formatRejectedPairingInput(classified, gt));
-    revealPairingCardAtTop();
+    revealPairingCardAtTop(fromManualField);
     return false;
   };
 
@@ -848,6 +862,17 @@ export function ConnectionsNewRouteScreen({
           keyboardShouldPersistTaps="handled"
           automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
           showsVerticalScrollIndicator={false}
+          scrollEventThrottle={64}
+          onScroll={(event) => {
+            const y = event.nativeEvent.contentOffset.y;
+            scrollOffsetYRef.current = y;
+            const topInset = event.nativeEvent.contentInset?.top;
+            if (Platform.OS === "ios" && typeof topInset === "number" && topInset > 0) {
+              scrollTopRestYRef.current = -topInset;
+            } else if (scrollTopRestYRef.current === null && y <= 0) {
+              scrollTopRestYRef.current = y;
+            }
+          }}
           className="flex-1"
           contentContainerStyle={{
             paddingHorizontal: 16,
