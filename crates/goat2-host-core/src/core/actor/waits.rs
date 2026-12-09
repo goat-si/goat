@@ -42,16 +42,20 @@ impl Actor {
         }
     }
 
-    /// One timer at a time: a later deadline waits for the armed one, which looks again.
+    /// One timer at a time: a later deadline waits for the armed one, which looks again. It holds
+    /// a weak mailbox sender: with no run it has nothing left to do, so it never keeps an idle
+    /// actor from being evicted (P4-D).
     pub(super) fn arm_wait_check(&mut self, at: Instant) {
         if self.wait_timer_at.is_some_and(|armed| armed <= at) {
             return;
         }
         self.wait_timer_at = Some(at);
-        let tx = self.tx.clone();
+        let tx = self.tx.downgrade();
         tokio::spawn(async move {
             tokio::time::sleep_until(at.into()).await;
-            let _ = tx.send(Msg::ProviderWaitCheck);
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(Msg::ProviderWaitCheck);
+            }
         });
     }
 
