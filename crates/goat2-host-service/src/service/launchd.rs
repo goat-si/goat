@@ -807,6 +807,7 @@ mod manager {
         Ok(canonical)
     }
 
+    #[cfg(test)]
     fn update_with(
         runner: &dyn LaunchdRunner,
         dir: &Path,
