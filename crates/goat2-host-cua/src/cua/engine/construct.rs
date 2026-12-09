@@ -2,11 +2,33 @@
 
 use super::*;
 
+/// The launch and the probe launch an engine resolved when it was made.
+pub(super) type BootLaunch = (Option<DriverLaunch>, Option<DriverLaunch>);
+
 impl CuaAppEngine {
     /// The engine for a host whose data dir is `data_dir`: resolves and re-verifies the helper
     /// dynamically on every use (shared signed helper adoption -> managed atomic install ->
     /// bundled fallback).
     pub async fn for_host(data_dir: &std::path::Path, desk: Arc<dyn ApprovalDesk>) -> Self {
+        let (launch, probe) = Self::resolve_boot_launch(data_dir).await;
+        Self::new_with_data_dir(Some(data_dir.to_path_buf()), launch, probe, desk)
+    }
+
+    /// [CuaAppEngine::for_host] without waiting for the driver resolution and its signature checks
+    /// (P4-B: the host serves before computer use is ready). Every use resolves the driver anyway;
+    /// the boot resolution warms the process cache in the background and becomes the fallback
+    /// when it ends.
+    pub fn for_host_deferred(data_dir: &std::path::Path, desk: Arc<dyn ApprovalDesk>) -> Self {
+        let boot = Arc::new(std::sync::OnceLock::new());
+        let engine = Self::with_boot(Some(data_dir.to_path_buf()), boot.clone(), desk);
+        let data_dir = data_dir.to_path_buf();
+        tokio::spawn(async move {
+            let _ = boot.set(Self::resolve_boot_launch(&data_dir).await);
+        });
+        engine
+    }
+
+    async fn resolve_boot_launch(data_dir: &std::path::Path) -> BootLaunch {
         let busy = crate::cua::driver::is_helper_busy();
         let (launch, _) =
             DriverLaunch::resolve_for_host(data_dir, data_dir.join("cua"), busy).await;
@@ -15,7 +37,7 @@ impl CuaAppEngine {
             state_dir: data_dir.join(crate::cua::status::PROBE_DIR),
             helper: l.helper.clone(),
         });
-        Self::new_with_data_dir(Some(data_dir.to_path_buf()), launch, probe, desk)
+        (launch, probe)
     }
 
     pub fn new(
@@ -32,6 +54,15 @@ impl CuaAppEngine {
         probe: Option<DriverLaunch>,
         desk: Arc<dyn ApprovalDesk>,
     ) -> Self {
+        Self::with_boot(data_dir, Arc::new((launch, probe).into()), desk)
+    }
+
+    fn with_boot(
+        data_dir: Option<std::path::PathBuf>,
+        boot: Arc<std::sync::OnceLock<BootLaunch>>,
+        desk: Arc<dyn ApprovalDesk>,
+    ) -> Self {
+        let (launch, probe) = boot.get().cloned().unwrap_or_default();
         // When running through a macOS helper (or resolving dynamically via `data_dir`), Input
         // Monitoring belongs to the helper process, never the host process. Default fail-safe to
         // `false` until the helper's grant probe confirms `input_monitoring == Some(true)`.
@@ -58,8 +89,7 @@ impl CuaAppEngine {
         desk.set_live_frames_signal(live_frames_signal.clone());
         Self {
             data_dir,
-            launch,
-            probe,
+            boot,
             desk,
             inner: Arc::new(tokio::sync::Mutex::new(Inner {
                 driver: None,
@@ -598,8 +628,8 @@ impl CuaAppEngine {
 
     pub(super) fn uses_helper(&self) -> bool {
         self.data_dir.is_some()
-            || self.launch.as_ref().is_some_and(|l| l.helper.is_some())
-            || self.probe.as_ref().is_some_and(|l| l.helper.is_some())
+            || self.boot_launch().is_some_and(|l| l.helper.is_some())
+            || self.boot_probe().is_some_and(|l| l.helper.is_some())
     }
 
     /// Whether the host process itself runs a native global panic-chord hook.
@@ -611,8 +641,18 @@ impl CuaAppEngine {
         false
     }
 
+    /// The launch resolved when the engine was made (none yet while a deferred warm-up runs).
+    pub(super) fn boot_launch(&self) -> Option<DriverLaunch> {
+        self.boot.get().and_then(|(launch, _)| launch.clone())
+    }
+
+    /// The probe launch resolved when the engine was made.
+    pub(super) fn boot_probe(&self) -> Option<DriverLaunch> {
+        self.boot.get().and_then(|(_, probe)| probe.clone())
+    }
+
     pub(super) fn has_configured_driver(&self) -> bool {
-        self.data_dir.is_some() || self.launch.is_some() || self.probe.is_some()
+        self.data_dir.is_some() || self.boot_launch().is_some() || self.boot_probe().is_some()
     }
 
     /// Configures strict input guards (paste block, chat send guard, table-cell edit guard).

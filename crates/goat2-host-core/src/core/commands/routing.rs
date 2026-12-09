@@ -436,13 +436,19 @@ pub(crate) fn handle_for_connection<'a>(
     frame: Command,
     restrict_workspace: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    if matches!(frame, Command::SlackChannel { .. }) {
-        return box_slack_channel_command(host, frame);
-    }
-    if is_managed_secret_command(&frame) {
-        return box_managed_secret_command(host, frame);
-    }
-    box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive, restrict_workspace)
+    Box::pin(async move {
+        // P4-B: commands wait for restart recovery (dedupe table, bots); a failed one refuses them.
+        let ready = host.inner.sched.startup.wait_operational().await;
+        ready.map_err(|why| command_error(Reason::NotAvailable, why))?;
+        if matches!(frame, Command::SlackChannel { .. }) {
+            return box_slack_channel_command(host, frame).await;
+        }
+        if is_managed_secret_command(&frame) {
+            return box_managed_secret_command(host, frame).await;
+        }
+        box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive, restrict_workspace)
+            .await
+    })
 }
 
 /// `slack_channel` (S4a): Slack settings and the Socket Mode bridge. Its `configure` op carries

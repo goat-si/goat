@@ -2458,6 +2458,9 @@ impl WsHost for Host {
                 ))
             })
     }
+    async fn wait_operational(&self) -> Result<(), String> {
+        self.inner.sched.startup.wait_operational().await
+    }
     fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
         let bot = self
             .inner
