@@ -16,8 +16,8 @@ import { describe, expect, it } from "vite-plus/test";
  *   canParse/parse (react-native Libraries/Core/setUpXHR.js, Libraries/Blob/URL.js).
  *
  * A reference is allowed under typeof, in the branch an if / ?: / && opens after a typeof check of the same name, or
- * with a "hermes-safe: <reason>" comment on its line or the line above it. Code the bundle reaches but the phone never
- * runs is listed in NOT_RUN_ON_MOBILE with its reason.
+ * with a "hermes-safe: <reason>" comment on its line or the line above it. Uses checked by hand (never run on the phone,
+ * or feature-detected in a shape the scanner cannot follow) are listed in CHECKED_SAFE with the reason.
  */
 
 const MOBILE_ROOT = NodePath.resolve(__dirname, "..");
@@ -40,8 +40,10 @@ const MISSING_STATICS: Readonly<Record<string, ReadonlySet<string>>> = {
 };
 const GLOBAL_OBJECTS = new Set(["globalThis", "global", "window", "self"]);
 
-/** "<file> <api>" reached by the bundle but never run on the phone, with the reason. */
-const NOT_RUN_ON_MOBILE: Readonly<Record<string, string>> = {
+/** "<file> <api>" checked by hand, with the reason. */
+const CHECKED_SAFE: Readonly<Record<string, string>> = {
+  "apps/mobile/src/features/goat-bot/goatBotAvatarPicture.ts Intl.Segmenter":
+    "read through a cast and constructed only when present (Constructor ? new Constructor(...) : null)",
   "packages/v1/client-runtime/src/goat2/wire.ts crypto":
     "the fallback id generator; the phone always passes expo-crypto's randomUUID as newId (Goat2MachineIdentity, apps/mobile/src/connection/goat2Session.ts)",
   "packages/v1/source-control-github/src/shared/gitHubMedia.ts URL.parse":
@@ -92,6 +94,19 @@ function stringField(node: AstNode | null | undefined, key: string): string | nu
 const identifierName = (node: AstNode | null | undefined) => (node?.type === "Identifier" ? stringField(node, "name") : null);
 const isMember = (node: AstNode | null | undefined) => node?.type === "MemberExpression" || node?.type === "OptionalMemberExpression";
 
+/** Wrappers that change a value's type, not the value: (Intl as any), Intl!, (Intl satisfies object), (Intl). */
+const VALUE_WRAPPERS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSNonNullExpression", "TSTypeAssertion", "TypeCastExpression", "ParenthesizedExpression"]);
+function unwrapPath(path: AstPath): AstPath {
+  let current = path;
+  while (VALUE_WRAPPERS.has(current.node.type)) current = current.get("expression");
+  return current;
+}
+function unwrapNode(node: AstNode | null): AstNode | null {
+  let current = node;
+  while (current !== null && VALUE_WRAPPERS.has(current.type)) current = child(current, "expression");
+  return current;
+}
+
 interface Offender {
   readonly line: number;
   readonly api: string;
@@ -123,11 +138,12 @@ function memberName(node: AstNode): string | null {
 
 /** The global a value names (Intl, globalThis.Intl, ...) when no local binding shadows it; otherwise null. */
 function globalObjectName(path: AstPath): string | null {
-  const node = path.node;
+  const unwrapped = unwrapPath(path);
+  const node = unwrapped.node;
   const name = identifierName(node);
-  if (name !== null) return isGlobal(path, name) && !GLOBAL_OBJECTS.has(name) ? name : null;
-  const objectName = isMember(node) ? identifierName(child(node, "object")) : null;
-  return objectName !== null && GLOBAL_OBJECTS.has(objectName) && isGlobal(path, objectName) ? memberName(node) : null;
+  if (name !== null) return isGlobal(unwrapped, name) && !GLOBAL_OBJECTS.has(name) ? name : null;
+  const objectName = isMember(node) ? identifierName(unwrapNode(child(node, "object"))) : null;
+  return objectName !== null && GLOBAL_OBJECTS.has(objectName) && isGlobal(unwrapped, objectName) ? memberName(node) : null;
 }
 
 function underTypeof(path: AstPath): boolean {
@@ -143,33 +159,35 @@ function underTypeof(path: AstPath): boolean {
 
 /** Names along a typeof operand: typeof globalThis.crypto?.randomUUID -> globalThis, crypto, randomUUID. */
 function typeofOperandNames(node: AstNode | null, out: Set<string>): void {
-  const name = identifierName(node);
+  const value = unwrapNode(node);
+  const name = identifierName(value);
   if (name !== null) out.add(name);
-  else if (node !== null && isMember(node)) {
-    const property = memberName(node);
+  else if (value !== null && isMember(value)) {
+    const property = memberName(value);
     if (property !== null) out.add(property);
-    typeofOperandNames(child(node, "object"), out);
+    typeofOperandNames(child(value, "object"), out);
   }
 }
 
-function checksTypeofOf(node: AstNode | null, name: string): boolean {
+/** True when node holds a typeof check naming every segment of the API (Intl and ListFormat for Intl.ListFormat). */
+function checksTypeofOf(node: AstNode | null, segments: ReadonlyArray<string>): boolean {
   if (node === null) return false;
   if (node.type === "UnaryExpression" && node.operator === "typeof") {
     const names = new Set<string>();
     typeofOperandNames(child(node, "argument"), names);
-    if (names.has(name)) return true;
+    if (segments.every((segment) => names.has(segment))) return true;
   }
   for (const [key, value] of Object.entries(node)) {
     if (key === "loc" || key.endsWith("Comments")) continue;
     for (const item of Array.isArray(value) ? value : [value]) {
-      if (isNode(item) && checksTypeofOf(item, name)) return true;
+      if (isNode(item) && checksTypeofOf(item, segments)) return true;
     }
   }
   return false;
 }
 
-/** True inside the branch an if / ?: / && opens only after a typeof check of the API's own name. */
-function insideTypeofGuard(path: AstPath, name: string): boolean {
+/** True inside the branch an if / ?: / && opens only after a typeof check of the API itself. */
+function insideTypeofGuard(path: AstPath, segments: ReadonlyArray<string>): boolean {
   let current = path;
   while (current.parentPath) {
     const parent = current.parentPath;
@@ -177,8 +195,8 @@ function insideTypeofGuard(path: AstPath, name: string): boolean {
     const guarded =
       ((node.type === "IfStatement" || node.type === "ConditionalExpression") &&
         node.consequent === current.node &&
-        checksTypeofOf(child(node, "test"), name)) ||
-      (node.type === "LogicalExpression" && node.operator === "&&" && node.right === current.node && checksTypeofOf(child(node, "left"), name));
+        checksTypeofOf(child(node, "test"), segments)) ||
+      (node.type === "LogicalExpression" && node.operator === "&&" && node.right === current.node && checksTypeofOf(child(node, "left"), segments));
     if (guarded) return true;
     current = parent;
   }
@@ -191,7 +209,7 @@ function scanHermesMissingApis(source: string, filename: string): ReadonlyArray<
   const lines = source.split("\n");
   const offenders: Array<Offender> = [];
   const report = (path: AstPath, api: string) => {
-    if (underTypeof(path) || insideTypeofGuard(path, api.split(".").at(-1)!)) return;
+    if (underTypeof(path) || insideTypeofGuard(path, api.split("."))) return;
     const line = path.node.loc?.start.line ?? 0;
     if (HERMES_SAFE_MARKER.test(lines[line - 1] ?? "") || HERMES_SAFE_MARKER.test(lines[line - 2] ?? "")) return;
     offenders.push({ line, api });
@@ -199,7 +217,7 @@ function scanHermesMissingApis(source: string, filename: string): ReadonlyArray<
   const visitMember = (path: AstPath) => {
     const property = memberName(path.node);
     if (property === null) return;
-    const objectPath = path.get("object");
+    const objectPath = unwrapPath(path.get("object"));
     const owner = globalObjectName(objectPath);
     const objectName = identifierName(objectPath.node);
     if (owner === "Intl" && HERMES_MISSING_INTL.has(property)) {
@@ -395,6 +413,10 @@ describe("Hermes-missing API scanner", () => {
     expect(scan("export const f = () => <Text>{new Intl.RelativeTimeFormat('en').format(1, 'day')}</Text>;", "probe.tsx")).toEqual([
       "Intl.RelativeTimeFormat",
     ]);
+    expect(scan("const rules = new (Intl as any).PluralRules('en');")).toEqual(["Intl.PluralRules"]);
+    expect(scan("const segmenter = new Intl!.Segmenter('en'); const rules = Intl?.PluralRules;")).toEqual(["Intl.Segmenter", "Intl.PluralRules"]);
+    expect(scan("const copy = (globalThis as any).structuredClone(value);")).toEqual(["structuredClone"]);
+    expect(scan("const { ListFormat } = Intl as typeof Intl;")).toEqual(["Intl.ListFormat"]);
   });
 
   it("allows what Hermes and React Native provide, local bindings, feature detection and marked lines", () => {
@@ -414,6 +436,8 @@ describe("Hermes-missing API scanner", () => {
     expect(scan("const ok = typeof URL.canParse === 'function' && URL.canParse(input);")).toEqual([]);
     expect(scan("if (typeof globalThis.crypto?.randomUUID === 'function') {} else { crypto.getRandomValues(bytes); }")).toEqual(["crypto"]);
     expect(scan("const list = typeof Intl.Collator === 'function' ? new Intl.ListFormat('en') : null;")).toEqual(["Intl.ListFormat"]);
+    expect(scan("const list = typeof polyfill.ListFormat === 'function' ? new Intl.ListFormat('en') : null;")).toEqual(["Intl.ListFormat"]);
+    expect(scan("const list = typeof globalThis.Intl?.ListFormat === 'function' ? new Intl.ListFormat('en') : null;")).toEqual([]);
   });
 });
 
@@ -427,10 +451,10 @@ describe("modules the mobile bundle can load", { timeout: 120_000 }, () => {
     expect(relative.some((file) => file.startsWith("packages/goat2-client/src/"))).toBe(true);
     expect(relative.some((file) => file.startsWith("packages/v1/client-runtime/src/"))).toBe(true);
     expect(shipped.unresolved).toEqual([]);
-    const notRun = (offender: string) => offender.replace(/:\d+ /, " ") in NOT_RUN_ON_MOBILE;
-    expect(shipped.offenders.filter((offender) => !notRun(offender))).toEqual([]);
-    // A NOT_RUN_ON_MOBILE entry that no longer matches anything is stale and must be removed.
-    const matched = new Set(shipped.offenders.filter(notRun).map((offender) => offender.replace(/:\d+ /, " ")));
-    expect(Object.keys(NOT_RUN_ON_MOBILE).filter((key) => !matched.has(key))).toEqual([]);
+    const checked = (offender: string) => offender.replace(/:\d+ /, " ") in CHECKED_SAFE;
+    expect(shipped.offenders.filter((offender) => !checked(offender))).toEqual([]);
+    // A CHECKED_SAFE entry that no longer matches anything is stale and must be removed.
+    const matched = new Set(shipped.offenders.filter(checked).map((offender) => offender.replace(/:\d+ /, " ")));
+    expect(Object.keys(CHECKED_SAFE).filter((key) => !matched.has(key))).toEqual([]);
   });
 });

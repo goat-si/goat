@@ -25,8 +25,9 @@ and the Android extension order (value imports and re-exports, `import()`, `requ
   and the URL getters are present there, so they are allowed.
 
 A use passes under `typeof`, in the branch an `if` / `?:` / `&&` opens after a `typeof` check of the same name, or with a
-`hermes-safe: <reason>` comment. Two reached-but-not-run uses are listed with reasons (wire.ts fallback id generator,
-host-only `gitHubLfsMediaUrl`); a stale entry fails the test.
+`hermes-safe: <reason>` comment. TypeScript wrappers (`(Intl as any)`, `Intl!`) do not hide a global, and a `typeof` guard must
+name every segment of the API. Three uses checked by hand are listed with reasons (wire.ts fallback id generator,
+host-only `gitHubLfsMediaUrl`, the truthiness-checked `Intl.Segmenter` in `goatBotAvatarPicture.ts`); a stale entry fails the test.
 
 Found: `packages/v1/client-runtime/src/scheduledTasks/scheduleLabel.ts:38` (at `fff2ea7890`) `new Intl.ListFormat`, reached
 once a caller passes `labels` (none does yet; the 2026-12-08 entry noted it as latent). Fixed with a comma fallback.
