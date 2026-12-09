@@ -319,12 +319,13 @@ func TestOnboardingLoginFlightForgetStopsWaitersAndPreAttachCancel(t *testing.T)
 		leaderDone <- err
 	}()
 	<-leaderEntered
+	waiterStarted := make(chan struct{})
 	go func() {
+		close(waiterStarted)
 		_, err := a.d.completeDeviceOnce(context.Background(), key2, AccountLoginResult{}, deadline, redeemFn)
 		waiterDone <- err
 	}()
-	// Wait until waiter joins the flight (brief yield, bounded).
-	time.Sleep(30 * time.Millisecond)
+	<-waiterStarted
 	a.d.loginFlights.forget()
 
 	if err := <-leaderDone; !errors.Is(err, errLoginFlightForgotten) {
