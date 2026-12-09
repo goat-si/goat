@@ -25,6 +25,7 @@ import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "../bot-h
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEmptyState.tsx";
 import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "../bot-home/botActiveWork.ts";
+import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 import { hasVisibleBotChatActivity } from "../bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
 import { Face } from "../bot-home/Face.tsx";
@@ -118,6 +119,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const botAgentThreadKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
   const agents = useAgents(client, botAgentThreadKey);
   const activeWork = useBotActiveWork(botAgentThreadKey);
+  // As the Active Work pill: a worker another machine launched never counts for this bot's same-id thread.
+  const localNodeId = useLocalNodeId();
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const thread = useThread(bot.threadId);
   const view = useThreadView(bot.threadId);
@@ -274,6 +277,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     await (async () => stopParentBackgroundWork({
         parentCard,
         cards: effectiveBotCards,
+        localNodeId,
         run: runCommand as Parameters<typeof stopParentBackgroundWork>[0]["run"],
       }))().finally(() => setStoppingBackgroundWork(false));
   };
@@ -498,7 +502,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   // there, and subagents hold the idle turn, so "holds" is exactly "the banner shows that work".
   const composerShowsBackgroundWork =
     activeWork.length > 0 && bot.card && botAgentThreadKey && view
-      ? pendingBackgroundWorkHoldsTurn({ parentThreadId: botAgentThreadKey, cards: effectiveBotCards, parentCard: bot.card, agents: agents.entries, runningItems: fenced ? BOT_NO_RUNNING : view.running, isParentRunning: running, fenced })
+      ? pendingBackgroundWorkHoldsTurn({ parentThreadId: botAgentThreadKey, cards: effectiveBotCards, parentCard: bot.card, agents: agents.entries, runningItems: fenced ? BOT_NO_RUNNING : view.running, isParentRunning: running, fenced, localNodeId })
       : false;
   const showEmptyState = isBotChatEmpty({
     hasThread: botThreadId !== null,

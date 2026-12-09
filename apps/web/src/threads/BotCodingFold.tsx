@@ -13,6 +13,7 @@ import { useWebT } from "../i18n/index.ts";
 import { cardsSettled } from "../host/store.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { runningBotCodingRows, sameBotCodingRows, type BotCodingRow } from "./botCodingFold.ts";
+import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 import "./botCodingFold.css";
 
 /** As the list's launch folds: at most this many dots, one per running thread. */
@@ -31,7 +32,9 @@ export function BotCodingFold({ activeThreadId, foldKeys, projectNames, onOpenTh
   const [latched, setLatched] = useState(false);
   if (settled && !latched) setLatched(true);
   const ready = settled || latched;
-  const rows = useHostSelector((s) => runningBotCodingRows(s.state.cards, s.state.bots, foldKeys, projectNames), sameBotCodingRows);
+  // Each row's dispatching bot up its lineage, never through another machine's launcher with a same-id thread here.
+  const localNodeId = useLocalNodeId();
+  const rows = useHostSelector((s) => runningBotCodingRows(s.state.cards, s.state.bots, foldKeys, projectNames, localNodeId), sameBotCodingRows);
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
   const t = useWebT();

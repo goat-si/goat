@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { threadKey } from "../../host/threadIdentity.ts";
 import { stopParentBackgroundWork } from "@v1/surfaces";
+import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
 import { usePersistentComposerStop } from "../usePersistentComposerStop.ts";
 import type { ThreadCard } from "../../host/wire.ts";
 import type { ThreadColumnRun } from "./threadColumnHelpers.ts";
@@ -23,6 +24,7 @@ export function useThreadRunControls({ card, viewId, activeRunId, runningPrimary
   const [stoppingHeldTurn, setStoppingHeldTurn] = useState(false);
   const [goalControlPending, setGoalControlPending] = useState(false);
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
+  const localNodeId = useLocalNodeId();
   const stopState = usePersistentComposerStop({
     threadKey: viewId,
     rawThreadId: card?.id ?? null,
@@ -60,6 +62,7 @@ export function useThreadRunControls({ card, viewId, activeRunId, runningPrimary
       await stopParentBackgroundWork({
         parentCard: card,
         cards: effectiveCards,
+        localNodeId,
         run,
       });
     } finally {

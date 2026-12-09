@@ -10,7 +10,7 @@ import { demoWorld } from "../../../../host/demoWorld";
 import { FakeHost } from "../../../../host/fakeHost";
 import { HostProvider } from "../../../../host/HostProvider";
 import { memoryStorage } from "../../../../host/outbox";
-import { threadKey } from "../../../../host/threadIdentity";
+import { resolveThreadOpenKey, threadKey, threadKeyNodeId } from "../../../../host/threadIdentity";
 import { setWebLocaleForTest } from "../../../../i18n";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { V1Boundary } from "../../V1Boundary";
@@ -974,5 +974,55 @@ describe("Thumbnail privacy, retention, age badge, and sidebar a11y polish", () 
     const cards = document.querySelectorAll("[data-thread-hover-preview-card]");
     expect(cards).toHaveLength(1);
     expect(cards[0]?.textContent).toContain("remote.example.test");
+  });
+});
+
+describe("a local space opened from a remote thread with the same raw id", () => {
+  it("opens the local thread, never the remote one (ThreadMode openThreadKey)", () => {
+    vi.useFakeTimers();
+    const remoteKey = threadKey(THREAD_B, { nodeId: "peer" });
+    const remoteRef = rightPanelThreadRef(remoteKey);
+    useRightPanelStore.getState().open(remoteRef, "files");
+    // The local thread with the open remote thread's raw id has a browser space waiting on the person.
+    openGoat2BrowserTab(refB, "tab-local", "https://local.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "tab-local");
+    applyAgentCursorFrame(THREAD_B, makeCursor("tab-local", "resting", { needsYou: true, label: "Local Bot" }));
+    cleanups.push(() => useRightPanelStore.getState().removeThread(remoteRef));
+
+    const fake = new FakeHost(demoWorld(), { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    cleanups.push(() => client.close());
+    const opened: string[] = [];
+    // ThreadMode's two opens: a thread id from the open thread's surfaces resolves on that thread's machine first
+    // (openFromThread); a store key a surface already resolved opens as it is (openThreadKey).
+    const openFromThread = (id: string) => opened.push(resolveThreadOpenKey(client.getSnapshot().state.cards, id, threadKeyNodeId(remoteKey)).key);
+    const openThreadKey = (key: string) => opened.push(key);
+    const row = document.createElement("div");
+    document.body.append(row);
+    const root = createRoot(row);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      row.remove();
+    });
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1Boundary>
+            <V1ThreadRightPanel threadId={remoteKey} cwd="/tmp/spaces" container={row} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey} />
+          </V1Boundary>
+        </HostProvider>,
+      );
+    });
+    const chip = row.querySelector<HTMLButtonElement>("[data-right-panel-surface-content] [data-spaces-chip]");
+    expect(chip).not.toBeNull();
+    act(() => {
+      chip?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      chip?.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+      vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
+    });
+    const jump = document.querySelector<HTMLButtonElement>(`[data-hover-preview-jump="${THREAD_B}"]`);
+    expect(jump).not.toBeNull();
+    act(() => jump?.click());
+    expect(opened).toEqual([THREAD_B]);
   });
 });

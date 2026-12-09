@@ -153,6 +153,9 @@ export interface V1ThreadRightPanelProps {
   /** Ask in a Browser tab: puts the page into this thread's composer. Absent when there is no composer (Ask hidden). */
   readonly onAsk?: ((page: Goat2BrowserAskPage) => void) | undefined;
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
+  /** Opens a store key a surface already resolved (a space's thread, spaceThreadKey) as it is: a local space seen from
+   * a remote thread keeps its raw (local) key. onOpenThread when absent. */
+  readonly onOpenThreadKey?: ((threadKey: string) => void) | undefined;
   readonly agentsCount?: number | undefined;
   readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
 }
@@ -809,7 +812,7 @@ function PresentRightPanel(
           activeSurfaceKind={activeSurface?.kind ?? null}
           mode={mode}
           cards={props.sideChatParent?.cards}
-          onOpenThread={props.onOpenThread}
+          onOpenThread={props.onOpenThreadKey ?? props.onOpenThread}
         />
       }
     >

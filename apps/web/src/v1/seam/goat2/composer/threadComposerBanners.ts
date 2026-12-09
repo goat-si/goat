@@ -267,10 +267,12 @@ export function isDirectOrDelegatedChild(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
   parentCard?: ThreadCard | null,
+  localNodeId?: string | null,
 ): boolean {
   return matchesThreadParent(child, parentThreadId, cards, {
     parentCard,
     matchMode: "direct_or_delegated",
+    localNodeId,
   });
 }
 
@@ -288,6 +290,8 @@ export function derivePendingBackgroundWorkTasks(input: {
   readonly runningItems?: Readonly<Record<string, TurnItem>> | null;
   readonly isParentRunning: boolean;
   readonly fenced: boolean;
+  /** This machine's node id (useLocalNodeId): a task another machine delegated never counts for a same-id thread here. */
+  readonly localNodeId?: string | null | undefined;
 }): ReadonlyArray<OrchestrationV2PendingBackgroundTask> {
   if (input.isParentRunning || input.fenced) return [];
 
@@ -301,6 +305,7 @@ export function derivePendingBackgroundWorkTasks(input: {
           input.parentThreadId,
           input.cards,
           input.parentCard,
+          input.localNodeId,
         ) && isActiveBackgroundChildCard(candidate),
     )
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
@@ -407,11 +412,12 @@ export function deriveRemoteBackgroundStopCards(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
   parentCard?: ThreadCard | null,
+  localNodeId?: string | null,
 ): ReadonlyArray<ThreadCard> {
   const parentScope = resolveParentScope(parentThreadId, cards, parentCard);
   return Object.values(cards)
     .filter((child) => {
-      if (!isDirectOrDelegatedChild(child, parentThreadId, cards, parentCard)) return false;
+      if (!isDirectOrDelegatedChild(child, parentThreadId, cards, parentCard, localNodeId)) return false;
       if (!isActiveBackgroundChildCard(child)) return false;
       const sameMachineDirectWithRun =
         child.parent?.threadId === parentScope.rawId &&
@@ -425,6 +431,8 @@ export function deriveRemoteBackgroundStopCards(
 export async function stopParentBackgroundWork(input: {
   readonly parentCard: ThreadCard;
   readonly cards: Readonly<Record<string, ThreadCard>>;
+  /** This machine's node id: a task another machine delegated from a same-id thread is never stopped from here. */
+  readonly localNodeId?: string | null | undefined;
   readonly run: (
     frame:
       | { readonly type: "stop_agents"; readonly threadId: string; readonly targets: StopAgentTarget[]; readonly machine?: import("@goat2/contracts-rs").MachineRef }
@@ -433,7 +441,7 @@ export async function stopParentBackgroundWork(input: {
 }): Promise<void> {
   const parentKey = threadKey(input.parentCard.id, input.parentCard.machine);
   const sameMachineTargets = deriveStopAgentsTargetsForChildren(parentKey, input.cards, input.parentCard);
-  const otherChildren = deriveRemoteBackgroundStopCards(parentKey, input.cards, input.parentCard);
+  const otherChildren = deriveRemoteBackgroundStopCards(parentKey, input.cards, input.parentCard, input.localNodeId);
   if (sameMachineTargets.length === 0 && otherChildren.length === 0) {
     await input.run({
       type: "stop_thread",
@@ -473,10 +481,12 @@ function isChildOrLaunchedThread(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
   parentCard?: ThreadCard | null,
+  localNodeId?: string | null,
 ): boolean {
   return matchesThreadParent(card, parentThreadId, cards, {
     parentCard,
     matchMode: "any",
+    localNodeId,
   });
 }
 
@@ -498,13 +508,15 @@ export function deriveChildInputShells(input: {
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly parentCard?: ThreadCard | null | undefined;
   readonly agents?: ReadonlyArray<Pick<AgentEntry, "childThreadId" | "viewThreadId" | "title" | "needsYou">>;
+  /** As derivePendingBackgroundWorkTasks. */
+  readonly localNodeId?: string | null | undefined;
 }): ReadonlyArray<ChildInputShellEntry> {
   const entriesByKey = new Map<string, ChildInputShellEntry>();
   const envId = EnvironmentId.make(GOAT2_ENVIRONMENT_ID);
   const matchingCards = Object.values(input.cards)
     .filter(
       (card) =>
-        isChildOrLaunchedThread(card, input.parentThreadId, input.cards, input.parentCard) &&
+        isChildOrLaunchedThread(card, input.parentThreadId, input.cards, input.parentCard, input.localNodeId) &&
         cardNeedsUserInput(card),
     )
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
