@@ -122,6 +122,31 @@ input, live access surface gated on `live_access/1` only, the remote preview tes
 the phone loop applies a pending lowering before each select (the select is unbiased). P2 kept: a preview frame
 already queued on a connection can still be written once after a lowering (control ends synchronously).
 
+Round 2 FAIL on one P1: a hub input cut short sent only its last message, so a shifted iOS key (shift down, key down,
+key up, shift up) could leave the key down. Fixed without a third round (repo rule: at most two): a refused input sends
+every release still owed, in order (`is_release`: touch end or lift, key up), then closes the socket; unit test
+`releases_are_the_lifts_and_key_ups_of_every_hub_protocol`. P2 kept: `/mesh/panel_stream` handles a lowering in its
+biased select arm (second, before any write arm), and a physical iOS input is one fenced call.
+
 ## Verification
-(filled during Check)
+
+Observed on the lane machine (macOS), branch head at PR time:
+
+- Red first: with enforcement switched off (`Host::live_access` returning None, then `fence_check` always Ok) the new
+  tests failed: `phone_live_view_follows_the_owners_remote_live_access`, `a_remote_live_preview_follows_the_owners_remote_live_access`,
+  `owner_advertises_live_access_once_it_enforces_it`, `an_input_admitted_before_an_opt_out_never_reaches_the_device`.
+  All pass with it.
+- `cargo test` for goat2-contracts, goat2-host-kit, goat2-host-ports, goat2-host-ws, goat2-host-core, goat2-host-peer,
+  goat2-host-cli, goat2-host-device (test-support): all pass after the count and fixture updates; one load flake
+  (`scheduled_tasks::cadence_tests::ticker_loop_backs_off...`) passed on rerun.
+- `cargo test -p goat2-host` (all 138 test binaries, RUST_TEST_THREADS=4): one failure,
+  `core_behaviour::shutdown_ends_starts_in_flight_and_those_waiting_for_a_slot`, which passed alone on rerun (scheduler
+  shutdown, not touched here).
+- `cargo clippy --all-targets --locked -D warnings` on the touched crates and `cargo fmt --check`: clean.
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`, then without bless: pass.
+- `pnpm -r typecheck`: pass. `pnpm check:ratchets`: pass (rust-file-lines-over-1000 230/230, host-core-inner-fields
+  61/61, host-core-src-lines 170218/170313). `node scripts/check-discipline.ts`: 0 findings. `scripts/v1-lift.py`: 0 problems.
+
+NOT RUN: a live two-machine Pen 2 check with a real desktop, browser tab or device; a paired phone on a device or
+simulator (no mobile code changed); Linux and Windows runs; full CI (`scripts/ci-full.sh`).
 

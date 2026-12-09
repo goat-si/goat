@@ -55,6 +55,22 @@ pub type AndroidAdbProbe = Arc<dyn Fn(&str, AndroidRead) -> Option<Vec<u8>> + Se
 /// Device tab does).
 const RELAY_OWNER: &str = "operator";
 
+/// Whether a hub input message lets go of something (a touch end or lift, a key or button up).
+pub(crate) fn is_release(message: &Message) -> bool {
+    let bytes: &[u8] = match message {
+        Message::Text(text) => text.as_bytes(),
+        Message::Binary(bytes) => bytes,
+        _ => return false,
+    };
+    [
+        &br#""type":"up""#[..],
+        br#""type":"end""#,
+        br#""action":"up""#,
+    ]
+    .iter()
+    .any(|needle| bytes.windows(needle.len()).any(|w| w == *needle))
+}
+
 /// Refuses with the fence's reason when the remote live access ticket lost its admission.
 pub(crate) fn fence_check(
     ticket: Option<&goat2_host_kit::live_access::LiveAccessTicket>,
@@ -812,19 +828,20 @@ impl DeviceService {
             )
         };
         let total = messages.len();
-        let release = messages.last().cloned();
-        for (i, message) in messages.into_iter().enumerate() {
+        for (i, message) in messages.iter().enumerate() {
             // Checked right before every message (nothing awaits in between): an opt-out stops the
-            // input before its first message, or ends a long swipe at once with its closing
-            // message (the lift or key up), so nothing stays pressed.
+            // input before its first message, or cuts it short after sending every release still
+            // owed in order (touch end, key up, shift up), so nothing stays pressed.
             if let Err(refused) = fence_check(ticket) {
-                if i > 0
-                    && let Some(release) = release.clone()
-                {
-                    let _ = ws.send(release).await;
+                if i > 0 {
+                    for owed in messages[i..].iter().filter(|m| is_release(m)) {
+                        let _ = ws.send(owed.clone()).await;
+                    }
+                    let _ = ws.close(None).await;
                 }
                 return Err(refused);
             }
+            let message = message.clone();
             if ws.send(message).await.is_err() {
                 return Err(unknown());
             }

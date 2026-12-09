@@ -144,3 +144,18 @@ fn reencode_keeps_pixels_only_and_refuses_unreadable_pictures() {
     assert!(reencode_frame(&crate::device::test_support::fake_png(10, 10)).is_err());
     assert!(reencode_frame(b"Device is locked").is_err());
 }
+
+#[test]
+fn releases_are_the_lifts_and_key_ups_of_every_hub_protocol() {
+    // A shifted capital on the iOS Simulator: shift down, key down, key up, shift up.
+    let input = PhoneRelayInput::PressKey { key: "A".into() };
+    let (ios, _) = hub_messages(DevicePlatform::Ios, &input, IosScreen::PORTRAIT).unwrap();
+    let released: Vec<bool> = ios.iter().map(is_release).collect();
+    assert_eq!(released, vec![false, false, true, true], "{ios:?}");
+    let tap = PhoneRelayInput::Tap { x: 10, y: 10 };
+    for platform in [DevicePlatform::Ios, DevicePlatform::Android] {
+        let (messages, _) = hub_messages(platform, &tap, IosScreen::PORTRAIT).unwrap();
+        assert!(!is_release(messages.first().unwrap()), "{messages:?}");
+        assert!(is_release(messages.last().unwrap()), "{messages:?}");
+    }
+}
