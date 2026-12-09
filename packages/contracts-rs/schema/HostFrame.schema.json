@@ -6015,7 +6015,7 @@
           "type": "string"
         },
         "voterCount": {
-          "description": "Voters in the record; equals `voterNodeIds.length` whenever the ids are sent.",
+          "description": "Voters in the record, at most [MAX_FLEET_CONTROL_VOTERS]. The host writes it equal to\n`voterNodeIds.length` when it sends the ids; readers do not refuse a mismatch (JSON Schema\ncannot express it, so serde, the schema and the web reader all accept the same documents).",
           "format": "uint32",
           "maximum": 64,
           "minimum": 0,

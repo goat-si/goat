@@ -137,14 +137,9 @@ fn bounds_are_checked_on_read_and_on_write() {
     bad.push(with(cp));
     // Home without a node id
     bad.push(json!({"machines":[machine()],"home":{"voterCount":0}}));
-    // Home without a voter count, or with one that disagrees with its ids
+    // Home without a voter count, or with one over the cap
     bad.push(json!({"machines":[machine()],"home":{"nodeId":"m1"}}));
-    let mut wrong_count = home();
-    wrong_count["voterCount"] = json!(2);
-    assert!(
-        serde_json::from_value::<FleetSnapshot>(json!({"machines":[machine()],"home":wrong_count}))
-            .is_err()
-    );
+    bad.push(json!({"machines":[machine()],"home":{"nodeId":"m1","voterCount":65}}));
     for value in bad {
         assert!(!validator.is_valid(&value), "schema accepted {value}");
         assert!(
@@ -170,6 +165,13 @@ fn bounds_are_checked_on_read_and_on_write() {
         .voter_node_ids
         .reverse();
     assert!(serde_json::to_string(&unsorted).is_err());
+    // a count that disagrees with its ids is not expressible in JSON Schema: serde accepts it
+    // too, so one odd Home never drops the machines with it
+    let mut odd_count = home();
+    odd_count["voterCount"] = json!(2);
+    let odd = json!({"machines":[machine()],"home":odd_count});
+    assert!(validator.is_valid(&odd));
+    assert!(serde_json::from_value::<FleetSnapshot>(odd).is_ok());
     // the web's own Home fixture shape (bot-home tests) reads
     let web = json!({"machines":[machine()],"home":{"nodeId":"m1","voterCount":3}});
     assert!(validator.is_valid(&web));

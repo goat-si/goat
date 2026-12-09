@@ -6,7 +6,9 @@
  */
 export type FleetHome = { nodeId: string,
 /**
- * Voters in the record; equals `voterNodeIds.length` whenever the ids are sent.
+ * Voters in the record, at most [MAX_FLEET_CONTROL_VOTERS]. The host writes it equal to
+ * `voterNodeIds.length` when it sends the ids; readers do not refuse a mismatch (JSON Schema
+ * cannot express it, so serde, the schema and the web reader all accept the same documents).
  */
 voterCount: number,
 /**

@@ -84,7 +84,9 @@ pub struct FleetControlPlane {
 pub struct FleetHome {
     #[schemars(length(min = 1, max = 256))]
     pub node_id: String,
-    /// Voters in the record; equals `voterNodeIds.length` whenever the ids are sent.
+    /// Voters in the record, at most [MAX_FLEET_CONTROL_VOTERS]. The host writes it equal to
+    /// `voterNodeIds.length` when it sends the ids; readers do not refuse a mismatch (JSON Schema
+    /// cannot express it, so serde, the schema and the web reader all accept the same documents).
     #[schemars(range(max = 64))]
     pub voter_count: u32,
     /// Sorted, each once, at most [MAX_FLEET_CONTROL_VOTERS]; absent when empty.
@@ -186,8 +188,7 @@ impl<'de> Deserialize<'de> for FleetHome {
         }
         let invalid = || serde::de::Error::custom("invalid FleetHome");
         let r = Raw::deserialize(d).map_err(|_| invalid())?;
-        let count_ok = r.voter_count as usize <= MAX_FLEET_CONTROL_VOTERS
-            && (r.voter_node_ids.is_empty() || r.voter_count as usize == r.voter_node_ids.len());
+        let count_ok = r.voter_count as usize <= MAX_FLEET_CONTROL_VOTERS;
         if !id_ok(&r.node_id) || !fleet_voters_ok(&r.voter_node_ids) || !count_ok {
             return Err(invalid());
         }
