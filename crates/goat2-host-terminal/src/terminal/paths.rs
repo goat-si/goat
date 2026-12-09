@@ -153,7 +153,65 @@ impl Env for NoPath<'_> {
     }
 }
 
-/// `<data_dir>/bin/hc`, the `hc` a macOS host runs, made from the bundled `hc`.
+/// The `hc` a core starts from, as [stable_hc] or [versioned_hc] staged it, and what to do with the
+/// file it replaced once the start or restart is over.
+#[derive(Debug)]
+pub struct StagedHc {
+    pub program: PathBuf,
+    /// Unix: a hard link to the file [stable_hc] replaced (same inode, so the identity hc took at
+    /// startup, `dev:ino:mtime:size` or the ELF build id, comes back with it).
+    previous: Option<PathBuf>,
+    /// Windows: the folder of build folders and the one in use ([versioned_hc]).
+    builds: Option<(PathBuf, String)>,
+}
+
+impl StagedHc {
+    /// `program` used as it is (no copy).
+    pub fn as_is(program: PathBuf) -> Self {
+        Self {
+            program,
+            previous: None,
+            builds: None,
+        }
+    }
+
+    /// Whether a replaced file is kept for [Self::restore].
+    pub fn replaced(&self) -> bool {
+        self.previous.is_some()
+    }
+
+    /// The core now runs from [Self::program]: drop the replaced file, and on Windows remove the
+    /// other build folders nothing runs from ([sweep_builds]).
+    pub fn keep(self) {
+        if let Some(previous) = &self.previous {
+            let _ = std::fs::remove_file(previous);
+        }
+        if let Some((root, current)) = &self.builds {
+            sweep_builds(root, current);
+        }
+    }
+
+    /// The core that runs is still the one started from the replaced file (its restart failed): put
+    /// that file back in one rename, so the holders it starts are of its own build again.
+    pub fn restore(self) -> Result<(), String> {
+        let Some(previous) = &self.previous else {
+            return Ok(());
+        };
+        std::fs::rename(previous, &self.program).map_err(|e| {
+            format!(
+                "restore {} from {}: {e}",
+                self.program.display(),
+                previous.display()
+            )
+        })
+    }
+}
+
+/// The name [stable_hc] keeps the replaced `hc` under until the restart is over.
+#[cfg(unix)]
+const PREVIOUS_HC: &str = ".hc.prev";
+
+/// `<data_dir>/bin/hc`, the `hc` a macOS or Linux host runs, made from the bundled `hc`.
 ///
 /// macOS TCC keys a command-line program's privacy grants (Removable Volumes, Full Disk Access) by its
 /// path plus its code signature's designated requirement, and judges a running program by the path
@@ -161,14 +219,16 @@ impl Env for NoPath<'_> {
 /// is deleted is refused, one whose file is replaced in place keeps its path
 /// (docs/design/macos-tcc-external-volumes.md R1-R4). herdr-core's core and holder outlive the host
 /// that started them and own every terminal shell, so they must run from a path no update renames
-/// or deletes: not the host's version folder or its stable copy, which updates swap. The copy here
+/// or deletes: not the host's version folder or its stable copy, which updates swap, and on Linux
+/// not an AppImage mount or a tarball folder an update unmounts or replaces (#4766). The copy here
 /// is replaced only when the bundled `hc` differs, by one rename over the old file, so a running
-/// core keeps its path and its grant.
+/// core keeps its path and its grant. The replaced file stays as a hard link ([StagedHc::restore])
+/// until the caller knows whether the core moved to the new one.
 ///
 /// Refused (the caller keeps the bundled `hc`) when the data dir is on an external volume: a
 /// program there that is its own responsible process waits in dyld on that volume's privacy check.
 #[cfg(unix)]
-pub fn stable_hc(bundled: &Path, data_dir: &Path) -> Result<PathBuf, String> {
+pub fn stable_hc(bundled: &Path, data_dir: &Path) -> Result<StagedHc, String> {
     use std::os::unix::fs::PermissionsExt;
     let data = std::fs::canonicalize(data_dir)
         .map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
@@ -183,18 +243,22 @@ pub fn stable_hc(bundled: &Path, data_dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let target = dir.join("hc");
     if same_content(bundled, &target).map_err(|e| format!("compare {}: {e}", bundled.display()))? {
-        return Ok(target);
+        return Ok(StagedHc::as_is(target));
     }
     // Copies a crashed earlier run left: only names this function makes (`.hc.` and a simple
-    // uuid), in the folder only this data dir's host writes.
+    // uuid, or the replaced file), in the folder only this data dir's host writes.
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            if is_staged_hc(&entry.file_name().to_string_lossy()) {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if is_staged_hc(&name) || name == PREVIOUS_HC {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
     }
     let staged = dir.join(format!(".hc.{}", uuid::Uuid::new_v4().simple()));
+    let previous = dir.join(PREVIOUS_HC);
+    let mut kept = false;
     let result = (|| {
         std::fs::copy(bundled, &staged)?;
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
@@ -203,17 +267,225 @@ pub fn stable_hc(bundled: &Path, data_dir: &Path) -> Result<PathBuf, String> {
                 "the copy differs from the bundled hc",
             ));
         }
+        // The file a running core may have started from stays reachable (same inode) until the
+        // caller knows the core moved on. A folder that cannot hold hard links keeps no copy.
+        if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
+            kept = std::fs::hard_link(&target, &previous).is_ok();
+        }
         std::fs::rename(&staged, &target)
     })();
     if let Err(e) = result {
         let _ = std::fs::remove_file(&staged);
+        if kept {
+            let _ = std::fs::remove_file(&previous);
+        }
         return Err(format!(
             "copy {} to {}: {e}",
             bundled.display(),
             target.display()
         ));
     }
-    Ok(target)
+    Ok(StagedHc {
+        program: target,
+        previous: kept.then_some(previous),
+        builds: None,
+    })
+}
+
+/// The folder under `<data_dir>/bin` that holds [versioned_hc]'s build folders.
+pub const VERSIONED_HC_DIR: &str = "hc";
+
+/// `<data_dir>\bin\hc\<id>\hc.exe`, the `hc` a Windows host runs, with the `conpty\` tree that ships
+/// beside the bundled `hc.exe` (`conpty.dll`, `x64\OpenConsole.exe`) copied next to it.
+///
+/// Windows refuses to replace or delete a running executable or a loaded DLL, so a core, its holders
+/// and every terminal's `OpenConsole.exe` left running from the app's install folder block the next
+/// app update (#4766), and the copy cannot be replaced in place as on Unix. Each build gets its own
+/// folder instead, named by `<id>` (FNV-1a 64 of the copied files' names and bytes) and never
+/// changed once made; a folder of that name with other bytes is refused. Older folders are removed
+/// by [StagedHc::keep] once nothing runs from them ([sweep_builds]).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn versioned_hc(bundled: &Path, data_dir: &Path) -> Result<StagedHc, String> {
+    let files = hc_files(bundled)?;
+    let id = files_id(&files)?;
+    let root = data_dir.join(STABLE_HC_DIR).join(VERSIONED_HC_DIR);
+    std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let dir = root.join(&id);
+    let exe = dir.join(
+        bundled
+            .file_name()
+            .ok_or("the bundled hc has no file name")?,
+    );
+    let same_everywhere = |dir: &Path| -> std::io::Result<bool> {
+        for (relative, source) in &files {
+            if !same_content(source, &dir.join(relative))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let staged_build = || StagedHc {
+        program: exe.clone(),
+        previous: None,
+        builds: Some((root.clone(), id.clone())),
+    };
+    if dir.exists() {
+        return match same_everywhere(&dir) {
+            Ok(true) => Ok(staged_build()),
+            Ok(false) => Err(format!(
+                "{} holds other files than the bundled hc",
+                dir.display()
+            )),
+            Err(e) => Err(format!("compare {}: {e}", dir.display())),
+        };
+    }
+    let staged = root.join(format!(".stage-{}", uuid::Uuid::new_v4().simple()));
+    let result = (|| {
+        for (relative, source) in &files {
+            let to = staged.join(relative);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(source, &to)?;
+        }
+        if !same_everywhere(&staged)? {
+            return Err(std::io::Error::other(
+                "the copy differs from the bundled hc",
+            ));
+        }
+        std::fs::rename(&staged, &dir)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&staged);
+        // Another start made the same folder first: use it when it holds the same files.
+        if same_everywhere(&dir).unwrap_or(false) {
+            return Ok(staged_build());
+        }
+        return Err(format!(
+            "copy {} to {}: {e}",
+            bundled.display(),
+            dir.display()
+        ));
+    }
+    Ok(staged_build())
+}
+
+/// The bundled `hc` and every regular file under the `conpty` folder beside it, as (path relative
+/// to the build folder, source), sorted. Anything else there (a link) is refused.
+fn hc_files(bundled: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let name = bundled
+        .file_name()
+        .ok_or("the bundled hc has no file name")?;
+    let mut files = vec![(PathBuf::from(name), bundled.to_path_buf())];
+    let Some(beside) = bundled.parent() else {
+        return Ok(files);
+    };
+    let conpty = beside.join("conpty");
+    let mut folders = vec![conpty.clone()];
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && folder == conpty => break,
+            other => other.map_err(|e| format!("{}: {e}", folder.display()))?,
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() {
+                let relative = path
+                    .strip_prefix(beside)
+                    .map_err(|e| format!("{}: {e}", path.display()))?
+                    .to_path_buf();
+                files.push((relative, path));
+            } else {
+                return Err(format!("{} is not a regular file", path.display()));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// FNV-1a 64 of each file's relative path (`/`-separated) and bytes, as 16 hex digits.
+fn files_id(files: &[(PathBuf, PathBuf)]) -> Result<String, String> {
+    use std::io::Read;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let mut buf = vec![0u8; 1 << 16];
+    for (relative, source) in files {
+        let name: Vec<String> = relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        eat(name.join("/").as_bytes());
+        eat(&[0]);
+        let mut file =
+            std::fs::File::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
+        loop {
+            let n = file
+                .read(&mut buf)
+                .map_err(|e| format!("{}: {e}", source.display()))?;
+            if n == 0 {
+                break;
+            }
+            eat(&buf[..n]);
+        }
+        eat(&[0]);
+    }
+    Ok(format!("{hash:016x}"))
+}
+
+/// Removes the build folders under `root` other than `current` that nothing runs from, and staging
+/// folders a crashed run left. A build folder is removed only after its `hc` executable was deleted:
+/// Windows refuses that while a core or holder runs it (each runs that same file, and every
+/// `OpenConsole.exe` and loaded `conpty.dll` of the folder belongs to one of them), so a folder in
+/// use is left whole. Errors leave the folder for the next start.
+fn sweep_builds(root: &Path, current: &str) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == current || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let folder = entry.path();
+        let staging = name.starts_with(".stage-");
+        if !staging && !is_build_id(&name) {
+            continue;
+        }
+        if !staging {
+            let gone =
+                ["hc.exe", "hc"]
+                    .iter()
+                    .all(|exe| match std::fs::remove_file(folder.join(exe)) {
+                        Ok(()) => true,
+                        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                    });
+            if !gone {
+                continue;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+/// 16 lowercase hex digits: a folder [versioned_hc] made.
+fn is_build_id(name: &str) -> bool {
+    name.len() == 16
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Whether `path` is on the startup disk's data volume (the same device), whatever symlinks or
@@ -243,7 +515,6 @@ pub fn is_stable_hc(program: &Path, data_dir: &Path) -> bool {
 }
 
 /// Whether `b` exists as a regular file with exactly `a`'s bytes.
-#[cfg(unix)]
 fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
     use std::io::Read;
     let b_meta = match std::fs::symlink_metadata(b) {
@@ -347,7 +618,9 @@ mod tests {
         let bundled = dir.path().join("hc");
         std::fs::write(&bundled, b"hc build one").unwrap();
 
-        let stable = stable_hc(&bundled, &data).unwrap();
+        let first = stable_hc(&bundled, &data).unwrap();
+        assert!(!first.replaced());
+        let stable = first.program;
         let canonical = std::fs::canonicalize(&data).unwrap();
         assert_eq!(stable, canonical.join("bin").join("hc"));
         assert_eq!(std::fs::read(&stable).unwrap(), b"hc build one");
@@ -357,7 +630,9 @@ mod tests {
 
         // Same bytes: the file a running core was started from stays the same file.
         let inode = std::fs::metadata(&stable).unwrap().ino();
-        assert_eq!(stable_hc(&bundled, &data).unwrap(), stable);
+        let same = stable_hc(&bundled, &data).unwrap();
+        assert!(!same.replaced());
+        assert_eq!(same.program, stable);
         assert_eq!(std::fs::metadata(&stable).unwrap().ino(), inode);
 
         // New bytes: moved over the old path in one rename; nothing staged is left behind.
@@ -370,9 +645,15 @@ mod tests {
         )
         .unwrap();
         std::fs::write(canonical.join("bin").join(".hc.notes"), b"kept").unwrap();
-        assert_eq!(stable_hc(&bundled, &data).unwrap(), stable);
+        let next = stable_hc(&bundled, &data).unwrap();
+        assert_eq!(next.program, stable);
         assert_eq!(std::fs::read(&stable).unwrap(), b"hc build two");
         assert_ne!(std::fs::metadata(&stable).unwrap().ino(), inode);
+        // The replaced file stays (same inode) until the caller knows the core moved on.
+        let previous = canonical.join("bin").join(".hc.prev");
+        assert!(next.replaced());
+        assert_eq!(std::fs::metadata(&previous).unwrap().ino(), inode);
+        next.keep();
         let mut names: Vec<_> = std::fs::read_dir(canonical.join("bin"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -382,6 +663,117 @@ mod tests {
 
         // A data dir that cannot be read keeps the bundled hc (the caller falls back).
         assert!(stable_hc(&bundled, &dir.path().join("missing")).is_err());
+    }
+
+    /// #4766: a restart that failed while the old core still runs puts the old file back, the same
+    /// inode (macOS names a build by `dev:ino:mtime:size`), so that core keeps starting holders of its
+    /// own build; a crashed run's leftover is cleared by the next staging.
+    #[cfg(unix)]
+    #[test]
+    fn a_restored_stable_hc_is_the_replaced_file_again() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let bundled = dir.path().join("hc");
+        std::fs::write(&bundled, b"hc build one").unwrap();
+        let stable = stable_hc(&bundled, &data).unwrap().program;
+        let before = std::fs::metadata(&stable).unwrap();
+
+        std::fs::write(&bundled, b"hc build two").unwrap();
+        let next = stable_hc(&bundled, &data).unwrap();
+        assert_eq!(std::fs::read(&stable).unwrap(), b"hc build two");
+        next.restore().unwrap();
+        let after = std::fs::metadata(&stable).unwrap();
+        assert_eq!(std::fs::read(&stable).unwrap(), b"hc build one");
+        assert_eq!(
+            (after.dev(), after.ino(), after.mtime(), after.len()),
+            (before.dev(), before.ino(), before.mtime(), before.len())
+        );
+        assert!(!stable.with_file_name(".hc.prev").exists());
+
+        // A run that crashed before keep or restore left the link: the next staging clears it.
+        let crashed = stable_hc(&bundled, &data).unwrap();
+        drop(crashed);
+        assert!(stable.with_file_name(".hc.prev").exists());
+        std::fs::write(&bundled, b"hc build three").unwrap();
+        let third = stable_hc(&bundled, &data).unwrap();
+        assert_eq!(
+            std::fs::read(stable.with_file_name(".hc.prev")).unwrap(),
+            b"hc build two"
+        );
+        third.keep();
+        assert!(!stable.with_file_name(".hc.prev").exists());
+    }
+
+    /// #4766 (Windows layout, run everywhere): the core runs from a build folder in the data dir
+    /// holding hc.exe and the conpty tree; a new build gets a new folder, the old one goes once its
+    /// hc.exe can be deleted, and a folder whose hc.exe cannot be deleted (it runs) stays whole.
+    #[test]
+    fn versioned_hc_copies_hc_and_conpty_into_one_folder_per_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let install = dir.path().join("install").join("resources").join("bin");
+        std::fs::create_dir_all(install.join("conpty").join("x64")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let bundled = install.join("hc.exe");
+        std::fs::write(&bundled, b"hc one").unwrap();
+        std::fs::write(install.join("conpty").join("conpty.dll"), b"dll one").unwrap();
+        std::fs::write(
+            install.join("conpty").join("x64").join("OpenConsole.exe"),
+            b"console one",
+        )
+        .unwrap();
+
+        let first = versioned_hc(&bundled, &data).unwrap();
+        let build = first.program.parent().unwrap().to_path_buf();
+        assert_eq!(build.parent().unwrap(), data.join("bin").join("hc"));
+        assert!(is_build_id(&build.file_name().unwrap().to_string_lossy()));
+        assert_eq!(std::fs::read(&first.program).unwrap(), b"hc one");
+        assert_eq!(
+            std::fs::read(build.join("conpty").join("x64").join("OpenConsole.exe")).unwrap(),
+            b"console one"
+        );
+        assert!(!first.replaced());
+        first.keep();
+        // Same files: the same folder, nothing copied again.
+        assert_eq!(
+            versioned_hc(&bundled, &data).unwrap().program.parent(),
+            Some(build.as_path())
+        );
+
+        // A changed conpty file is another build.
+        std::fs::write(install.join("conpty").join("conpty.dll"), b"dll two").unwrap();
+        let second = versioned_hc(&bundled, &data).unwrap();
+        let build_two = second.program.parent().unwrap().to_path_buf();
+        assert_ne!(build_two, build);
+        assert!(
+            build.join("hc.exe").exists(),
+            "nothing removed before the start is known"
+        );
+        std::fs::create_dir(data.join("bin").join("hc").join(".stage-leftover")).unwrap();
+        second.keep();
+        assert!(!build.exists());
+        assert!(!data.join("bin").join("hc").join(".stage-leftover").exists());
+        assert!(build_two.join("hc.exe").exists());
+
+        // A folder another build runs from (its hc.exe cannot be deleted) is left whole.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&bundled, b"hc three").unwrap();
+            let third = versioned_hc(&bundled, &data).unwrap();
+            std::fs::set_permissions(&build_two, std::fs::Permissions::from_mode(0o555)).unwrap();
+            third.keep();
+            std::fs::set_permissions(&build_two, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(build_two.join("hc.exe").exists());
+            assert!(build_two.join("conpty").join("conpty.dll").exists());
+        }
+
+        // A folder of a build's name with other bytes is refused.
+        let tampered = versioned_hc(&bundled, &data).unwrap().program;
+        std::fs::write(&tampered, b"other").unwrap();
+        assert!(versioned_hc(&bundled, &data).is_err());
     }
 
     #[test]
