@@ -1,0 +1,919 @@
+/// The join of an already-installed host targets the Pen node goat2-host supervises (<data dir>/pen), as the
+/// installer does, so a non-default data dir never joins ~/.goat2/pen.
+#[test]
+fn pen_join_uses_the_data_dirs_pen_home() {
+    let cmd = super::build_pen_join_command("code", "/srv/goat2 data");
+    assert!(
+        cmd.contains(r#"GOAT2_PEN_HOME='/srv/goat2 data/pen' "$pen" join 'code'"#),
+        "{cmd}"
+    );
+    let cmd = super::build_pen_join_command("code", "~/.goat2");
+    assert!(
+        cmd.contains(r#"GOAT2_PEN_HOME="$HOME"/'.goat2/pen' "$pen" join"#),
+        "{cmd}"
+    );
+}
+use super::*;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+#[derive(Debug, Clone)]
+struct RecordedUpload {
+    host: String,
+    remote_path: String,
+    bytes: Vec<u8>,
+}
+
+type ExecResponder = Box<dyn Fn(&str, &str) -> Result<SshExecOutput, SshTransportError> + Send>;
+
+struct MockTransport {
+    exec_calls: Mutex<Vec<(String, String)>>,
+    uploads: Mutex<Vec<RecordedUpload>>,
+    exec_queue: Mutex<VecDeque<ExecResponder>>,
+}
+
+impl MockTransport {
+    fn new() -> Self {
+        Self {
+            exec_calls: Mutex::new(Vec::new()),
+            uploads: Mutex::new(Vec::new()),
+            exec_queue: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn push_exec_ok(&self, stdout: impl Into<String>) {
+        let stdout = stdout.into();
+        self.push_exec(move |_, _| {
+            Ok(SshExecOutput {
+                exit_code: 0,
+                stdout: stdout.clone(),
+                stderr: String::new(),
+            })
+        });
+    }
+
+    fn push_exec_output(
+        &self,
+        exit_code: i32,
+        stdout: impl Into<String>,
+        stderr: impl Into<String>,
+    ) {
+        let stdout = stdout.into();
+        let stderr = stderr.into();
+        self.push_exec(move |_, _| {
+            Ok(SshExecOutput {
+                exit_code,
+                stdout: stdout.clone(),
+                stderr: stderr.clone(),
+            })
+        });
+    }
+
+    fn push_exec_err(&self, err: SshTransportError) {
+        self.push_exec(move |_, _| Err(err.clone()));
+    }
+
+    fn push_exec<F>(&self, f: F)
+    where
+        F: Fn(&str, &str) -> Result<SshExecOutput, SshTransportError> + Send + 'static,
+    {
+        self.exec_queue.lock().unwrap().push_back(Box::new(f));
+    }
+
+    fn exec_commands(&self) -> Vec<String> {
+        self.exec_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, cmd)| cmd.clone())
+            .collect()
+    }
+
+    fn uploaded(&self) -> Vec<RecordedUpload> {
+        self.uploads.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl SshTransport for MockTransport {
+    async fn exec(
+        &self,
+        host: &str,
+        remote_cmd: &str,
+        _timeout_duration: Duration,
+    ) -> Result<SshExecOutput, SshTransportError> {
+        self.exec_calls
+            .lock()
+            .unwrap()
+            .push((host.to_owned(), remote_cmd.to_owned()));
+        let responder = self
+            .exec_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected extra exec call in MockTransport");
+        responder(host, remote_cmd)
+    }
+
+    async fn upload_file(
+        &self,
+        host: &str,
+        local_path: &Path,
+        remote_path: &str,
+        _timeout_duration: Duration,
+    ) -> Result<(), SshTransportError> {
+        let bytes = fs::read(local_path)
+            .map_err(|e| SshTransportError::Io(format!("mock read local failed: {e}")))?;
+        self.uploads.lock().unwrap().push(RecordedUpload {
+            host: host.to_owned(),
+            remote_path: remote_path.to_owned(),
+            bytes,
+        });
+        Ok(())
+    }
+}
+
+fn sample_provider_diag_stdout() -> String {
+    [
+        "PROVIDER\tcodex\t1\t/usr/local/bin/codex\t1\tcodex-cli 0.12.0",
+        "PROVIDER\tclaude\t1\t/home/ubuntu/.local/bin/claude\t1\t2.1.3 (Claude Code)",
+        "PROVIDER\tagy\t0\t\t0\tnot installed",
+        "PROVIDER\tcursor\t1\t/usr/local/bin/cursor\t0\texit 1: missing token",
+        "PROVIDER\topencode\t0\t\t0\tnot installed",
+        "PROVIDER\tpi\t0\t\t0\tnot installed",
+        "PROVIDER\tocx\t1\t/home/ubuntu/.local/bin/ocx\t1\tocx 1.0.0",
+    ]
+    .join("\n")
+}
+
+fn fast_test_config() -> SshHostPrepareConfig {
+    SshHostPrepareConfig {
+        command_timeout: Duration::from_secs(5),
+        transfer_timeout: Duration::from_secs(5),
+        install_timeout: Duration::from_secs(5),
+        health_wait_timeout: Duration::from_millis(200),
+        health_poll_interval: Duration::from_millis(10),
+        install_script_source: Some("#!/bin/sh\necho mock-installer\n".into()),
+    }
+}
+
+#[tokio::test]
+async fn rejects_unsafe_host_aliases_and_metacharacters() {
+    let bad_hosts = [
+        "",
+        "   ",
+        "-oProxyCommand=evil",
+        "user@-host",
+        "-user@host",
+        "host;id",
+        "host|cat",
+        "host&whoami",
+        "host$(whoami)",
+        "host`id`",
+        "host(1)",
+        "host>out",
+        "host<in",
+        "host\\name",
+        "host'name",
+        "host\"name",
+        "host*glob",
+        "host?glob",
+        "host{a,b}",
+        "~host",
+        "host#comment",
+        "host!bang",
+        "host name",
+        "host\nid",
+        "host\n",
+        "host\r",
+        "host\0",
+        "a@b@c",
+        "@host",
+        "user@",
+        "[not-ipv6]",
+        "host[1]",
+        "..",
+        ".",
+    ];
+
+    for bad in bad_hosts {
+        assert!(
+            validate_ssh_host_alias(bad).is_err(),
+            "expected host {bad:?} to be rejected"
+        );
+    }
+
+    let too_long = "a".repeat(MAX_HOST_ALIAS_BYTES + 1);
+    assert!(validate_ssh_host_alias(&too_long).is_err());
+
+    // End-to-end orchestrator fails closed at Validate with zero SSH calls.
+    let transport = MockTransport::new();
+    let req = SshHostPrepareRequest {
+        host: "devbox;rm -rf /".into(),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::Validate);
+    assert!(!res.server_healthy);
+    assert!(res.error.is_some());
+    assert!(transport.exec_commands().is_empty());
+    assert!(transport.uploaded().is_empty());
+}
+
+#[test]
+fn accepts_valid_ssh_host_aliases() {
+    let valid_cases = [
+        ("devbox", "devbox"),
+        ("  devbox  ", "devbox"),
+        ("user@host", "user@host"),
+        ("pen-cc-09", "pen-cc-09"),
+        ("10.0.0.5", "10.0.0.5"),
+        ("[::1]", "[::1]"),
+        ("ubuntu@[2001:db8::1]", "ubuntu@[2001:db8::1]"),
+        (
+            "ops_1@prod-01.internal.example",
+            "ops_1@prod-01.internal.example",
+        ),
+    ];
+
+    for (raw, expected) in valid_cases {
+        let parsed = validate_ssh_host_alias(raw)
+            .unwrap_or_else(|e| panic!("expected {raw:?} to be accepted, got err: {e}"));
+        assert_eq!(parsed, expected);
+    }
+}
+
+#[tokio::test]
+async fn already_ready_host_skips_install_and_diagnoses_providers() {
+    let transport = MockTransport::new();
+    // 1. Probe reports installed, healthy, matching version
+    transport.push_exec_ok(
+        "OS=Linux\nARCH=x86_64\nBIN=/home/ubuntu/.local/bin/goat2-host\nVERSION={\"version\":\"0.4.0\"}\nHEALTHY=yes\nWRITABLE=yes\n",
+    );
+    // 2. Provider diagnosis runs directly (no mktemp/install/service/health wait)
+    transport.push_exec_ok(sample_provider_diag_stdout());
+
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        version: Some("0.4.0".into()),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+
+    assert_eq!(res.status, SshHostPrepareStatus::Ready);
+    assert_eq!(res.stage, SshHostPrepareStage::Complete);
+    assert!(res.server_healthy);
+    assert_eq!(res.os.as_deref(), Some("linux"));
+    assert_eq!(res.arch.as_deref(), Some("x64"));
+    assert_eq!(res.version.as_deref(), Some("0.4.0"));
+    assert_eq!(res.error, None);
+    assert_eq!(res.providers_diagnosed.len(), 7);
+    assert!(res.providers_diagnosed[0].installed);
+    assert!(res.providers_diagnosed[0].healthy);
+    assert_eq!(res.providers_diagnosed[0].provider, "codex");
+    assert_eq!(
+        res.providers_diagnosed[0].version.as_deref(),
+        Some("codex-cli 0.12.0")
+    );
+    assert!(res.providers_diagnosed[3].installed);
+    assert!(!res.providers_diagnosed[3].healthy);
+    assert!(!res.providers_diagnosed[2].installed);
+
+    // Exactly 2 exec calls (Probe + ProviderDiagnosis) and zero uploads.
+    assert_eq!(transport.exec_commands().len(), 2);
+    assert!(transport.uploaded().is_empty());
+}
+
+#[tokio::test]
+async fn fresh_install_from_archive_verifies_sha256_starts_service_and_waits_health() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive_path = tmp.path().join("goat2-host-linux-arm64.tar.gz");
+    fs::write(&archive_path, b"fake-tar-gz-payload").unwrap();
+    let expected_sha = compute_file_sha256(&archive_path).unwrap();
+
+    let transport = MockTransport::new();
+    // 1. Probe: fresh host
+    transport.push_exec_ok("OS=Linux\nARCH=aarch64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    // 2. mktemp -d
+    transport.push_exec_ok("/tmp/goat2-prepare.abc123\n");
+    // 3. remote sha256 matches local digest
+    transport.push_exec_ok(format!("{expected_sha}\n"));
+    // 4. installer runs (without service confirmation so ServiceStart invokes service install)
+    transport.push_exec_ok("Installed 0.5.0\n");
+    // 5. cleanup remote staging dir
+    transport.push_exec_ok("");
+    // 6. service install
+    transport.push_exec_ok("service installed\n");
+    // 7. health poll #1: not ready yet
+    transport.push_exec_ok("HTTP_STATUS=000\n");
+    // 8. health poll #2: healthy + version
+    transport.push_exec_ok("HTTP_STATUS=200\nVERSION={\"version\":\"0.5.0\"}\n");
+    // 9. provider diagnosis
+    transport.push_exec_ok(sample_provider_diag_stdout());
+
+    let req = SshHostPrepareRequest {
+        host: "pen-cc-09".into(),
+        archive: Some(archive_path),
+        sha256: Some(expected_sha.clone()),
+        version: Some("0.5.0".into()),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+
+    assert_eq!(res.status, SshHostPrepareStatus::Ready);
+    assert_eq!(res.stage, SshHostPrepareStage::Complete);
+    assert!(res.server_healthy);
+    assert_eq!(res.os.as_deref(), Some("linux"));
+    assert_eq!(res.arch.as_deref(), Some("arm64"));
+    assert_eq!(res.version.as_deref(), Some("0.5.0"));
+    assert_eq!(res.error, None);
+    assert_eq!(res.providers_diagnosed.len(), 7);
+
+    let uploads = transport.uploaded();
+    assert_eq!(uploads.len(), 2);
+    assert_eq!(uploads[0].host, "pen-cc-09");
+    assert_eq!(
+        uploads[0].remote_path,
+        "/tmp/goat2-prepare.abc123/install-goat2-server.sh"
+    );
+    assert_eq!(
+        uploads[1].remote_path,
+        "/tmp/goat2-prepare.abc123/goat2-host.tar.gz"
+    );
+    assert_eq!(uploads[1].bytes, b"fake-tar-gz-payload");
+
+    let cmds = transport.exec_commands();
+    assert_eq!(cmds.len(), 9);
+    assert!(cmds[3].contains("--archive '/tmp/goat2-prepare.abc123/goat2-host.tar.gz'"));
+    assert!(cmds[3].contains(&format!("--sha256 '{expected_sha}'")));
+    assert!(cmds[3].contains("--version '0.5.0'"));
+    assert!(cmds[3].contains("--yes"));
+    assert!(cmds[4].contains("rm -rf -- '/tmp/goat2-prepare.abc123'"));
+    assert!(cmds[5].contains("service install --data-dir"));
+}
+
+#[tokio::test]
+async fn upgrade_when_version_differs_or_force_upgrade_set() {
+    // Case A: installed version differs from target version
+    {
+        let transport = MockTransport::new();
+        transport.push_exec_ok(
+            "OS=Darwin\nARCH=arm64\nBIN=/Users/dev/.local/bin/goat2-host\nVERSION={\"version\":\"0.4.0\"}\nHEALTHY=yes\nWRITABLE=yes\n",
+        );
+        transport.push_exec_ok("/tmp/goat2-prepare.upg01\n");
+        transport.push_exec_ok("Service was registered but not started\n");
+        transport.push_exec_ok(""); // cleanup
+        transport.push_exec_ok("{\"running\":true}\n"); // activation
+        transport.push_exec_ok(
+            "HTTP_STATUS=200\nHEALTH_BODY={\"version\":\"0.5.0\"}\nVERSION={\"version\":\"0.5.0\"}\n",
+        );
+        transport.push_exec_ok("ACTIVATION_CODE=0\n"); // receipt removed
+        transport.push_exec_ok(sample_provider_diag_stdout());
+
+        let req = SshHostPrepareRequest {
+            host: "mac-studio".into(),
+            base_url: Some("https://releases.example.com/goat2".into()),
+            version: Some("0.5.0".into()),
+            force_upgrade: false,
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Ready);
+        assert_eq!(res.stage, SshHostPrepareStage::Complete);
+        assert_eq!(res.os.as_deref(), Some("darwin"));
+        assert_eq!(res.arch.as_deref(), Some("arm64"));
+        assert_eq!(res.version.as_deref(), Some("0.5.0"));
+        assert!(res.server_healthy);
+
+        let cmds = transport.exec_commands();
+        assert!(cmds[2].contains("--base-url 'https://releases.example.com/goat2'"));
+        assert!(cmds[2].contains("--version '0.5.0'"));
+        // Files only; the activation switches the service (host_prepare_upgrade.rs).
+        assert!(cmds[2].contains("--no-service"));
+        assert!(cmds[4].contains("service install --data-dir"));
+        assert!(!cmds[4].contains("service restart"));
+    }
+
+    // Case B: same version installed, but force_upgrade = true
+    {
+        let transport = MockTransport::new();
+        transport.push_exec_ok(
+            "OS=Linux\nARCH=x86_64\nBIN=/home/ubuntu/.local/bin/goat2-host\nVERSION={\"version\":\"0.5.0\"}\nHEALTHY=yes\nWRITABLE=yes\n",
+        );
+        transport.push_exec_ok("/tmp/goat2-prepare.force01\n");
+        transport.push_exec_ok("Installed 0.5.0\n");
+        transport.push_exec_ok(""); // cleanup
+        transport.push_exec_ok("{\"running\":true}\n"); // activation
+        transport.push_exec_ok(
+            "HTTP_STATUS=200\nHEALTH_BODY={\"version\":\"0.5.0\"}\nVERSION={\"version\":\"0.5.0\"}\n",
+        );
+        transport.push_exec_ok("ACTIVATION_CODE=0\n"); // receipt removed
+        transport.push_exec_ok(sample_provider_diag_stdout());
+
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            base_url: Some("https://releases.example.com/goat2".into()),
+            version: Some("0.5.0".into()),
+            force_upgrade: true,
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Ready);
+        assert_eq!(res.stage, SshHostPrepareStage::Complete);
+        assert_eq!(res.version.as_deref(), Some("0.5.0"));
+        assert!(transport.exec_commands()[4].contains("service install --data-dir"));
+    }
+}
+
+#[tokio::test]
+async fn sha256_mismatch_local_and_remote_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive_path = tmp.path().join("goat2-host.tar.gz");
+    fs::write(&archive_path, b"authentic-bytes").unwrap();
+    let real_sha = compute_file_sha256(&archive_path).unwrap();
+    let wrong_sha = "0".repeat(64);
+    assert_ne!(real_sha, wrong_sha);
+
+    // Part 1: Local SHA-256 mismatch fails closed immediately at Verify without SSH calls.
+    {
+        let transport = MockTransport::new();
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            archive: Some(archive_path.clone()),
+            sha256: Some(wrong_sha.clone()),
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Failed);
+        assert_eq!(res.stage, SshHostPrepareStage::Verify);
+        assert!(!res.server_healthy);
+        assert!(
+            res.error
+                .as_deref()
+                .is_some_and(|e| e.contains("SHA-256 mismatch"))
+        );
+        assert!(transport.exec_commands().is_empty());
+        assert!(transport.uploaded().is_empty());
+    }
+
+    // Part 2: Remote SHA-256 mismatch cleans up remote staging dir and fails closed at Verify.
+    {
+        let transport = MockTransport::new();
+        transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+        transport.push_exec_ok("/tmp/goat2-prepare.badsha\n");
+        transport.push_exec_ok(format!("{wrong_sha}\n")); // corrupted remote file
+        transport.push_exec_ok(""); // rm -rf cleanup
+
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            archive: Some(archive_path),
+            sha256: Some(real_sha),
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Failed);
+        assert_eq!(res.stage, SshHostPrepareStage::Verify);
+        assert!(!res.server_healthy);
+        assert!(
+            res.error
+                .as_deref()
+                .is_some_and(|e| e.contains("remote SHA-256 mismatch"))
+        );
+
+        let cmds = transport.exec_commands();
+        assert_eq!(cmds.len(), 4);
+        assert!(cmds[3].contains("rm -rf -- '/tmp/goat2-prepare.badsha'"));
+        assert!(!cmds.iter().any(|c| c.contains("install-goat2-server.sh")));
+    }
+}
+
+#[tokio::test]
+async fn ssh_auth_failure_fails_closed_at_probe_without_prompting() {
+    // Verify stderr classification for all non-interactive key auth failures.
+    for sample in [
+        "Permission denied (publickey).",
+        "Authentication failed.",
+        "BatchMode=yes: cannot prompt for password",
+        "No more authentication methods to try.",
+    ] {
+        let err = classify_ssh_exec_failure(255, sample, None)
+            .expect("exit 255 must classify as transport error");
+        assert!(
+            matches!(err, SshTransportError::AuthFailed(_)),
+            "expected AuthFailed for {sample:?}, got {err:?}"
+        );
+    }
+
+    let transport = MockTransport::new();
+    transport.push_exec_err(SshTransportError::AuthFailed(
+        "non-interactive SSH key authentication failed: Permission denied (publickey).".into(),
+    ));
+
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::Probe);
+    assert!(!res.server_healthy);
+    assert!(
+        res.error
+            .as_deref()
+            .is_some_and(|e| e.contains("authentication failed"))
+    );
+    assert_eq!(transport.exec_commands().len(), 1);
+}
+
+#[tokio::test]
+async fn health_wait_timeout_fails_closed_at_health_wait() {
+    let transport = MockTransport::new();
+    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    transport.push_exec_ok("/tmp/goat2-prepare.hlth\n");
+    transport.push_exec_ok(format!("{SERVICE_RUNNING_CONFIRMATION}\n"));
+    transport.push_exec_ok(""); // cleanup
+    // Push plenty of unhealthy poll responses until the 50ms timeout expires.
+    for _ in 0..20 {
+        transport.push_exec_ok("HTTP_STATUS=503\n");
+    }
+
+    let cfg = SshHostPrepareConfig {
+        health_wait_timeout: Duration::from_millis(50),
+        health_poll_interval: Duration::from_millis(15),
+        ..fast_test_config()
+    };
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &cfg).await;
+
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::HealthWait);
+    assert!(!res.server_healthy);
+    assert!(res.providers_diagnosed.is_empty());
+    assert!(
+        res.error
+            .as_deref()
+            .is_some_and(|e| e.contains("failed to become healthy"))
+    );
+}
+
+#[tokio::test]
+async fn join_code_is_passed_to_installer_and_never_leaked_in_errors() {
+    let secret_join = "pen-join-super-secret-987654321";
+
+    // Debug representation must never print join_code.
+    let debug_req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        join_code: Some(secret_join.into()),
+        ..Default::default()
+    };
+    let dbg_str = format!("{debug_req:?}");
+    assert!(!dbg_str.contains(secret_join));
+    assert!(dbg_str.contains(REDACTED_MARKER));
+
+    // Invalid join_code must fail at Validate without echoing the value.
+    {
+        let transport = MockTransport::new();
+        let bad_join = "secret with spaces";
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            join_code: Some(bad_join.into()),
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Failed);
+        assert_eq!(res.stage, SshHostPrepareStage::Validate);
+        assert!(!res.error.as_deref().unwrap_or_default().contains(bad_join));
+    }
+
+    // Success path: --join is passed quoted to installer and never appears in result.
+    {
+        let transport = MockTransport::new();
+        transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+        transport.push_exec_ok("/tmp/goat2-prepare.joinok\n");
+        transport.push_exec_ok(format!("{SERVICE_RUNNING_CONFIRMATION}\n"));
+        transport.push_exec_ok(""); // cleanup
+        transport.push_exec_ok("HTTP_STATUS=200\nVERSION={\"version\":\"0.6.0\"}\n");
+        transport.push_exec_ok(sample_provider_diag_stdout());
+
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            base_url: Some("https://releases.example.com/goat2".into()),
+            join_code: Some(secret_join.into()),
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Ready);
+        assert_eq!(res.stage, SshHostPrepareStage::Complete);
+        assert_eq!(res.error, None);
+
+        let cmds = transport.exec_commands();
+        assert!(cmds[2].contains(&format!("--join '{secret_join}'")));
+    }
+
+    // Failure path: stderr echoes join_code, private key, and bearer token -> all scrubbed.
+    {
+        let transport = MockTransport::new();
+        transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+        transport.push_exec_ok("/tmp/goat2-prepare.joinfail\n");
+        transport.push_exec_output(
+            1,
+            "",
+            format!(
+                "Pen join failed for --join '{secret_join}' ({secret_join})\n\
+                     Authorization: Bearer super_secret_token_value_123456\n\
+                     -----BEGIN OPENSSH PRIVATE KEY-----\n\
+                     b3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n\
+                     -----END OPENSSH PRIVATE KEY-----"
+            ),
+        );
+        transport.push_exec_ok(""); // cleanup
+
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            base_url: Some("https://releases.example.com/goat2".into()),
+            join_code: Some(secret_join.into()),
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Failed);
+        assert_eq!(res.stage, SshHostPrepareStage::Install);
+
+        let err = res.error.as_deref().expect("error must be present");
+        assert!(
+            !err.contains(secret_join),
+            "join_code leaked in error: {err}"
+        );
+        assert!(
+            !err.contains("b3BlbnNzaC1rZXktdjEAAAAABG5vbmU="),
+            "private key leaked in error: {err}"
+        );
+        assert!(
+            !err.contains("super_secret_token_value_123456"),
+            "bearer token leaked in error: {err}"
+        );
+        assert!(err.contains(REDACTED_MARKER));
+    }
+}
+
+#[tokio::test]
+async fn join_code_runs_on_already_ready_host_and_redacts_errors() {
+    let secret_join = "pen2-ready-host-secret-9999";
+    let healthy_probe = "\
+OS=Linux
+ARCH=x86_64
+BIN=/home/ubuntu/.local/bin/goat2-host
+VERSION=0.2.0
+HEALTHY=yes
+WRITABLE=yes";
+
+    // 1. Healthy host with joinCode runs goat2-pen join and proceeds to Ready.
+    let transport = MockTransport::new();
+    transport.push_exec_ok(healthy_probe);
+    transport.push_exec_ok("joined\n");
+    transport.push_exec_ok(sample_provider_diag_stdout());
+
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        join_code: Some(secret_join.into()),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready);
+    assert_eq!(res.stage, SshHostPrepareStage::Complete);
+    let cmds = transport.exec_commands();
+    assert_eq!(cmds.len(), 3, "expected probe + pen join + diagnosis");
+    assert!(cmds[1].contains("goat2-pen") && cmds[1].contains("join"));
+
+    // 2. If Pen 2 join fails on an already-ready host, fail closed and redact joinCode.
+    let fail_transport = MockTransport::new();
+    fail_transport.push_exec_ok(healthy_probe);
+    fail_transport.push_exec(move |_, _| {
+        Ok(SshExecOutput {
+            exit_code: 1,
+            stdout: String::new(),
+            stderr: format!("join rejected for {secret_join}"),
+        })
+    });
+
+    let fail_res = prepare_host_with_config(&fail_transport, &req, &fast_test_config()).await;
+    assert_eq!(fail_res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(fail_res.stage, SshHostPrepareStage::Install);
+    let err = fail_res.error.as_deref().expect("error");
+    assert!(!err.contains(secret_join), "join_code leaked: {err}");
+    assert!(err.contains(REDACTED_MARKER));
+}
+
+const LEAKED_TOKEN: &str = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+
+fn noisy_output_with_token() -> String {
+    format!(
+        "installer: starting\nfatal: Authorization: Bearer {LEAKED_TOKEN}\n{}\nerror: done\n",
+        "x".repeat(100_000)
+    )
+}
+
+/// GOAT 1 #3262 (P0-01.5): remote output is redacted and bounded where the error text is
+/// built, whether the remote command wrote it to stderr or only to stdout.
+#[test]
+fn exec_failure_text_is_redacted_and_bounded_where_it_is_built() {
+    for (stdout, stderr) in [
+        (noisy_output_with_token(), String::new()),
+        (String::new(), noisy_output_with_token()),
+    ] {
+        let out = SshExecOutput {
+            exit_code: 1,
+            stdout,
+            stderr,
+        };
+        let message = format_exec_failure("remote installer", &out, None);
+        assert!(
+            !message.contains(LEAKED_TOKEN),
+            "remote output kept a token"
+        );
+        assert!(
+            message.len() <= MAX_COMMAND_OUTPUT_DETAIL_BYTES + 64,
+            "remote output kept unbounded: {} bytes",
+            message.len()
+        );
+        assert!(message.starts_with("remote installer failed (exit 1): "));
+    }
+}
+
+/// The failed result (sent to the UI and MCP callers) carries a bounded, redacted error.
+#[tokio::test]
+async fn failed_prepare_result_error_is_redacted_and_bounded() {
+    let transport = MockTransport::new();
+    transport.push_exec_output(1, String::new(), noisy_output_with_token());
+    // A failed POSIX probe is asked again through PowerShell (Windows OpenSSH); a POSIX host has none.
+    transport.push_exec_output(127, "", "sh: 1: powershell.exe: not found");
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::Probe);
+    let err = res.error.expect("error");
+    assert!(!err.contains(LEAKED_TOKEN), "result error kept a token");
+    assert!(
+        err.len() <= MAX_COMMAND_OUTPUT_DETAIL_BYTES + 64,
+        "result error unbounded: {} bytes",
+        err.len()
+    );
+}
+
+const JOIN: &str = "join-QwErTy0987654321ZxCv";
+
+/// Output that puts [JOIN] across the place [cut_middle] cuts a long detail.
+fn join_across_the_cut() -> String {
+    let head = (MAX_COMMAND_OUTPUT_DETAIL_BYTES - "\n[... output cut ...]\n".len()) / 2;
+    format!("{}{JOIN}{}", "a".repeat(head - 6), "b".repeat(10_000))
+}
+
+fn assert_no_join_fragment(text: &str) {
+    for start in 0..=JOIN.len() - 6 {
+        let fragment = &JOIN[start..start + 6];
+        assert!(
+            !text.contains(fragment),
+            "join code fragment {fragment:?} kept"
+        );
+    }
+}
+
+struct AlwaysTransport(SshExecOutput);
+
+#[async_trait]
+impl SshTransport for AlwaysTransport {
+    async fn exec(
+        &self,
+        _: &str,
+        _: &str,
+        _: Duration,
+    ) -> Result<SshExecOutput, SshTransportError> {
+        Ok(self.0.clone())
+    }
+    async fn upload_file(
+        &self,
+        _: &str,
+        _: &Path,
+        _: &str,
+        _: Duration,
+    ) -> Result<(), SshTransportError> {
+        Ok(())
+    }
+}
+
+/// Review R1 P1: the join code is redacted before any cut, so no piece of it survives.
+#[tokio::test]
+async fn join_code_across_the_cut_leaves_no_fragment() {
+    // ssh exit 255 (transport error), then the failed result.
+    let transport_err =
+        classify_ssh_exec_failure(255, &join_across_the_cut(), Some(JOIN)).expect("255");
+    let res = RunState::new("devbox".into(), Some(JOIN.into()))
+        .fail(SshHostPrepareStage::Probe, transport_err.to_string());
+    let err = res.error.expect("error");
+    assert_no_join_fragment(&err);
+    assert!(err.len() <= MAX_ERROR_BYTES, "{} bytes", err.len());
+
+    // A health check that keeps failing with the join code in its output.
+    let transport = AlwaysTransport(SshExecOutput {
+        exit_code: 1,
+        stdout: join_across_the_cut(),
+        stderr: String::new(),
+    });
+    let reason = wait_for_remote_health(
+        &transport,
+        "devbox",
+        "health",
+        &fast_test_config(),
+        Some(JOIN),
+        false,
+    )
+    .await
+    .expect_err("never healthy");
+    assert_no_join_fragment(&reason);
+
+    // The staging folder step.
+    let reason =
+        create_remote_staging_dir(&transport, "devbox", Duration::from_secs(5), Some(JOIN))
+            .await
+            .expect_err("mktemp failed");
+    assert_no_join_fragment(&reason);
+}
+
+/// Review R1 P1: values a successful diagnosis keeps are redacted and bounded too.
+#[test]
+fn provider_paths_and_versions_from_output_are_redacted_and_bounded() {
+    let long = "p".repeat(10_000);
+    let stdout = format!(
+        "PROVIDER\tcodex\t1\t/opt/{JOIN}/Bearer {LEAKED_TOKEN}/{long}\t1\tcodex-cli 0.12.0\n"
+    );
+    let parsed = parse_provider_diagnosis_output(&stdout, Some(JOIN));
+    let codex = parsed
+        .iter()
+        .find(|p| p.provider == "codex")
+        .expect("codex");
+    let path = codex.path.as_deref().expect("path");
+    assert!(
+        !path.contains(LEAKED_TOKEN) && !path.contains(JOIN),
+        "{path}"
+    );
+    assert!(path.len() <= MAX_COMMAND_OUTPUT_DETAIL_BYTES);
+
+    let version =
+        parse_host_version(&format!("Bearer {LEAKED_TOKEN}{long}"), None).expect("version");
+    assert!(!version.contains(LEAKED_TOKEN));
+    assert!(version.len() <= MAX_VERSION_BYTES);
+    assert_eq!(
+        parse_host_version("goat2-host 0.4.0", None).as_deref(),
+        Some("0.4.0")
+    );
+}
+
+#[test]
+fn cut_middle_keeps_its_bound_for_any_limit() {
+    let text = "\u{e9}".repeat(100);
+    for max in [0, 1, 5, 21, 43, 44, 45, 100, 199, 200, 1000] {
+        let cut = cut_middle(&text, max);
+        assert!(cut.len() <= max, "max {max}: {} bytes", cut.len());
+    }
+    assert_eq!(cut_middle("", 10), "");
+    assert_eq!(cut_middle("short", 10), "short");
+}
+
+/// Review R2 P1: a version a remote printed is redacted with the join code before it is kept.
+#[tokio::test]
+async fn probe_and_health_versions_never_keep_the_join_code() {
+    let transport = MockTransport::new();
+    transport.push_exec_ok(format!(
+        "OS=Linux\nARCH=x86_64\nBIN=/home/ubuntu/.local/bin/goat2-host\nVERSION={{\"version\":\"{JOIN}\"}}\nHEALTHY=yes\nWRITABLE=yes\n"
+    ));
+    transport.push_exec_ok("joined\n");
+    transport.push_exec_ok(sample_provider_diag_stdout());
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        join_code: Some(JOIN.into()),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+    let version = res.version.unwrap_or_default();
+    assert_no_join_fragment(&version);
+    assert!(!version.contains(JOIN), "probe version kept the join code");
+}
+
+/// Review R2 P1: an ssh exit 255 builds its transport error with the join code redacted.
+#[test]
+fn exit_255_transport_error_never_keeps_the_join_code() {
+    let err = classify_ssh_exec_failure(255, &format!("echoed {JOIN} then failed"), Some(JOIN))
+        .expect("255");
+    assert!(
+        !err.to_string().contains(JOIN),
+        "transport error kept the join code"
+    );
+}
