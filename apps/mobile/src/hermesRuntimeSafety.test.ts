@@ -1,6 +1,6 @@
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
-import { parseSync, traverse, type NodePath as BabelPath, type types as BabelTypes } from "@babel/core";
 import { describe, expect, it } from "vite-plus/test";
 
 /**
@@ -55,101 +55,130 @@ const PLATFORM_EXTENSIONS = {
 const CODE_FILE = /\.(?:[cm]?[jt]sx?)$/;
 const HERMES_SAFE_MARKER = /hermes-safe:\s*\S/;
 
+/** The slice of a Babel AST node and path this guard reads (apps/mobile has no @babel/core types). */
+interface AstNode {
+  readonly type: string;
+  readonly loc?: { readonly start: { readonly line: number } } | null;
+  readonly [field: string]: unknown;
+}
+interface AstPath {
+  readonly node: AstNode;
+  readonly parentPath: AstPath | null;
+  readonly scope: { hasBinding(name: string, noGlobals?: boolean): boolean };
+  get(key: string): AstPath;
+  isReferencedIdentifier(): boolean;
+}
+const babel = NodeModule.createRequire(NodePath.join(MOBILE_ROOT, "package.json"))("@babel/core") as {
+  parseSync(code: string, options: Record<string, unknown>): AstNode | null;
+  traverse(ast: AstNode, visitors: Record<string, (path: AstPath) => void>): void;
+};
+
+function isNode(value: unknown): value is AstNode {
+  return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "string";
+}
+function child(node: AstNode | null | undefined, key: string): AstNode | null {
+  const value = node?.[key];
+  return isNode(value) ? value : null;
+}
+function children(node: AstNode, key: string): ReadonlyArray<AstNode> {
+  const value = node[key];
+  return Array.isArray(value) ? value.filter(isNode) : [];
+}
+function stringField(node: AstNode | null | undefined, key: string): string | null {
+  const value = node?.[key];
+  return typeof value === "string" ? value : null;
+}
+const identifierName = (node: AstNode | null | undefined) => (node?.type === "Identifier" ? stringField(node, "name") : null);
+const isMember = (node: AstNode | null | undefined) => node?.type === "MemberExpression" || node?.type === "OptionalMemberExpression";
+
 interface Offender {
   readonly line: number;
   readonly api: string;
 }
 
-function parse(source: string, filename: string): BabelTypes.File {
+function parse(source: string, filename: string): AstNode {
   const isTypeScript = /\.[cm]?tsx?$/.test(filename);
-  const ast = parseSync(source, {
+  const ast = babel.parseSync(source, {
     babelrc: false,
     configFile: false,
     filename,
     sourceType: "module",
-    parserOpts: { plugins: [isTypeScript ? "typescript" : "flow", ...(/\.[cm]?ts$/.test(filename) ? [] : ["jsx" as const])] },
+    parserOpts: { plugins: [isTypeScript ? "typescript" : "flow", ...(/\.[cm]?ts$/.test(filename) ? [] : ["jsx"])] },
   });
   if (ast === null || ast.type !== "File") throw new Error(`could not parse ${filename}`);
   return ast;
 }
 
-function isGlobal(path: BabelPath, name: string): boolean {
+function isGlobal(path: AstPath, name: string): boolean {
   return !path.scope.hasBinding(name, true);
 }
 
-function memberName(node: BabelTypes.MemberExpression | BabelTypes.OptionalMemberExpression): string | null {
-  if (!node.computed && node.property.type === "Identifier") return node.property.name;
-  if (node.property.type === "StringLiteral") return node.property.value;
+function memberName(node: AstNode): string | null {
+  const property = child(node, "property");
+  if (node.computed !== true && property?.type === "Identifier") return stringField(property, "name");
+  if (property?.type === "StringLiteral") return stringField(property, "value");
   return null;
 }
 
 /** The global a value names (Intl, globalThis.Intl, ...) when no local binding shadows it; otherwise null. */
-function globalObjectName(path: BabelPath): string | null {
+function globalObjectName(path: AstPath): string | null {
   const node = path.node;
-  if (node.type === "Identifier") return isGlobal(path, node.name) && !GLOBAL_OBJECTS.has(node.name) ? node.name : null;
-  if (
-    (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
-    node.object.type === "Identifier" &&
-    GLOBAL_OBJECTS.has(node.object.name) &&
-    isGlobal(path, node.object.name)
-  ) {
-    return memberName(node);
-  }
-  return null;
+  const name = identifierName(node);
+  if (name !== null) return isGlobal(path, name) && !GLOBAL_OBJECTS.has(name) ? name : null;
+  const objectName = isMember(node) ? identifierName(child(node, "object")) : null;
+  return objectName !== null && GLOBAL_OBJECTS.has(objectName) && isGlobal(path, objectName) ? memberName(node) : null;
 }
 
-function underTypeof(path: BabelPath): boolean {
-  let current: BabelPath = path;
+function underTypeof(path: AstPath): boolean {
+  let current = path;
   while (current.parentPath) {
-    const parent: BabelPath = current.parentPath;
-    if (parent.isUnaryExpression({ operator: "typeof" })) return true;
-    const isObjectOfMember = (parent.isMemberExpression() || parent.isOptionalMemberExpression()) && parent.node.object === current.node;
-    if (!isObjectOfMember) return false;
+    const parent = current.parentPath;
+    if (parent.node.type === "UnaryExpression" && parent.node.operator === "typeof") return true;
+    if (!isMember(parent.node) || parent.node.object !== current.node) return false;
     current = parent;
   }
   return false;
 }
 
 /** Names along a typeof operand: typeof globalThis.crypto?.randomUUID -> globalThis, crypto, randomUUID. */
-function typeofOperandNames(node: BabelTypes.Node, out: Set<string>): void {
-  if (node.type === "Identifier") out.add(node.name);
-  else if (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
-    const name = memberName(node);
-    if (name !== null) out.add(name);
-    typeofOperandNames(node.object, out);
+function typeofOperandNames(node: AstNode | null, out: Set<string>): void {
+  const name = identifierName(node);
+  if (name !== null) out.add(name);
+  else if (node !== null && isMember(node)) {
+    const property = memberName(node);
+    if (property !== null) out.add(property);
+    typeofOperandNames(child(node, "object"), out);
   }
 }
 
-function checksTypeofOf(node: BabelTypes.Node | null | undefined, name: string): boolean {
-  if (node == null || typeof node !== "object") return false;
+function checksTypeofOf(node: AstNode | null, name: string): boolean {
+  if (node === null) return false;
   if (node.type === "UnaryExpression" && node.operator === "typeof") {
     const names = new Set<string>();
-    typeofOperandNames(node.argument, names);
+    typeofOperandNames(child(node, "argument"), names);
     if (names.has(name)) return true;
   }
   for (const [key, value] of Object.entries(node)) {
-    if (key === "loc" || key === "start" || key === "end" || key.endsWith("Comments")) continue;
-    const children: ReadonlyArray<unknown> = Array.isArray(value) ? value : [value];
-    for (const child of children) {
-      if (child !== null && typeof child === "object" && "type" in child && checksTypeofOf(child as BabelTypes.Node, name)) return true;
+    if (key === "loc" || key.endsWith("Comments")) continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (isNode(item) && checksTypeofOf(item, name)) return true;
     }
   }
   return false;
 }
 
 /** True inside the branch an if / ?: / && opens only after a typeof check of the API's own name. */
-function insideTypeofGuard(path: BabelPath, name: string): boolean {
-  let current: BabelPath = path;
+function insideTypeofGuard(path: AstPath, name: string): boolean {
+  let current = path;
   while (current.parentPath) {
-    const parent: BabelPath = current.parentPath;
+    const parent = current.parentPath;
     const node = parent.node;
-    if (
-      (node.type === "IfStatement" && node.consequent === current.node && checksTypeofOf(node.test, name)) ||
-      (node.type === "ConditionalExpression" && node.consequent === current.node && checksTypeofOf(node.test, name)) ||
-      (node.type === "LogicalExpression" && node.operator === "&&" && node.right === current.node && checksTypeofOf(node.left, name))
-    ) {
-      return true;
-    }
+    const guarded =
+      ((node.type === "IfStatement" || node.type === "ConditionalExpression") &&
+        node.consequent === current.node &&
+        checksTypeofOf(child(node, "test"), name)) ||
+      (node.type === "LogicalExpression" && node.operator === "&&" && node.right === current.node && checksTypeofOf(child(node, "left"), name));
+    if (guarded) return true;
     current = parent;
   }
   return false;
@@ -160,48 +189,45 @@ function scanHermesMissingApis(source: string, filename: string): ReadonlyArray<
   const ast = parse(source, filename);
   const lines = source.split("\n");
   const offenders: Array<Offender> = [];
-  const report = (path: BabelPath, api: string) => {
+  const report = (path: AstPath, api: string) => {
     if (underTypeof(path) || insideTypeofGuard(path, api.split(".").at(-1)!)) return;
     const line = path.node.loc?.start.line ?? 0;
     if (HERMES_SAFE_MARKER.test(lines[line - 1] ?? "") || HERMES_SAFE_MARKER.test(lines[line - 2] ?? "")) return;
     offenders.push({ line, api });
   };
-  const visitMember = (path: BabelPath<BabelTypes.MemberExpression | BabelTypes.OptionalMemberExpression>) => {
+  const visitMember = (path: AstPath) => {
     const property = memberName(path.node);
     if (property === null) return;
-    const objectPath = path.get("object") as BabelPath;
+    const objectPath = path.get("object");
     const owner = globalObjectName(objectPath);
+    const objectName = identifierName(objectPath.node);
     if (owner === "Intl" && HERMES_MISSING_INTL.has(property)) {
       report(path, `Intl.${property}`);
     } else if (owner !== null && MISSING_STATICS[owner]?.has(property)) {
       report(path, `${owner}.${property}`);
-    } else if (
-      MISSING_GLOBALS.has(property) &&
-      objectPath.node.type === "Identifier" &&
-      GLOBAL_OBJECTS.has(objectPath.node.name) &&
-      isGlobal(path, objectPath.node.name)
-    ) {
+    } else if (MISSING_GLOBALS.has(property) && objectName !== null && GLOBAL_OBJECTS.has(objectName) && isGlobal(path, objectName)) {
       report(path, property);
     }
   };
-  traverse(ast, {
+  babel.traverse(ast, {
     MemberExpression: visitMember,
     OptionalMemberExpression: visitMember,
     VariableDeclarator(path) {
-      const { id, init } = path.node;
-      if (id.type !== "ObjectPattern" || init == null) return;
-      if (globalObjectName(path.get("init") as BabelPath) !== "Intl") return;
-      for (const property of id.properties) {
+      const id = child(path.node, "id");
+      if (id?.type !== "ObjectPattern" || child(path.node, "init") === null) return;
+      if (globalObjectName(path.get("init")) !== "Intl") return;
+      for (const property of children(id, "properties")) {
         if (property.type !== "ObjectProperty") continue;
-        const key =
-          property.key.type === "Identifier" ? property.key.name : property.key.type === "StringLiteral" ? property.key.value : null;
-        if (key !== null && HERMES_MISSING_INTL.has(key)) report(path, `Intl.${key}`);
+        const key = child(property, "key");
+        const name = identifierName(key) ?? (key?.type === "StringLiteral" ? stringField(key, "value") : null);
+        if (name !== null && HERMES_MISSING_INTL.has(name)) report(path, `Intl.${name}`);
       }
     },
     Identifier(path) {
-      const name = path.node.name;
-      if (!MISSING_GLOBALS.has(name) || !path.isReferencedIdentifier() || !isGlobal(path, name)) return;
-      if (path.parentPath.isTSQualifiedName() || path.parentPath.isTSTypeReference() || path.parentPath.isTSTypeQuery()) return;
+      const name = identifierName(path.node);
+      if (name === null || !MISSING_GLOBALS.has(name) || !path.isReferencedIdentifier() || !isGlobal(path, name)) return;
+      const parentType = path.parentPath?.node.type;
+      if (parentType === "TSQualifiedName" || parentType === "TSTypeReference" || parentType === "TSTypeQuery") return;
       report(path, name);
     },
   });
@@ -271,28 +297,34 @@ function resolveFile(base: string, extensions: ReadonlyArray<string>): string | 
 }
 
 /** Specifiers this module loads at runtime: value imports and re-exports, import() and require(). */
-function runtimeImports(ast: BabelTypes.File): ReadonlyArray<string> {
+function runtimeImports(ast: AstNode): ReadonlyArray<string> {
   const specifiers: Array<string> = [];
-  traverse(ast, {
+  const onlyTypes = (node: AstNode, specifierType: string, kindField: string) => {
+    const list = children(node, "specifiers");
+    return list.length > 0 && list.every((specifier) => specifier.type === specifierType && specifier[kindField] === "type");
+  };
+  const push = (node: AstNode | null) => {
+    const value = node?.type === "StringLiteral" ? stringField(node, "value") : null;
+    if (value !== null) specifiers.push(value);
+  };
+  babel.traverse(ast, {
     ImportDeclaration(path) {
       const node = path.node;
-      if (node.importKind === "type" || node.importKind === "typeof") return;
-      if (node.specifiers.length > 0 && node.specifiers.every((s) => s.type === "ImportSpecifier" && s.importKind === "type")) return;
-      specifiers.push(node.source.value);
+      if (node.importKind === "type" || node.importKind === "typeof" || onlyTypes(node, "ImportSpecifier", "importKind")) return;
+      push(child(node, "source"));
     },
     ExportNamedDeclaration(path) {
       const node = path.node;
-      if (node.source == null || node.exportKind === "type") return;
-      if (node.specifiers.length > 0 && node.specifiers.every((s) => s.type === "ExportSpecifier" && s.exportKind === "type")) return;
-      specifiers.push(node.source.value);
+      if (node.exportKind === "type" || onlyTypes(node, "ExportSpecifier", "exportKind")) return;
+      push(child(node, "source"));
     },
     ExportAllDeclaration(path) {
-      if (path.node.exportKind !== "type") specifiers.push(path.node.source.value);
+      if (path.node.exportKind !== "type") push(child(path.node, "source"));
     },
     CallExpression(path) {
-      const { callee, arguments: args } = path.node;
-      const loads = callee.type === "Import" || (callee.type === "Identifier" && callee.name === "require" && isGlobal(path, "require"));
-      if (loads && args[0]?.type === "StringLiteral") specifiers.push(args[0].value);
+      const callee = child(path.node, "callee");
+      const loads = callee?.type === "Import" || (identifierName(callee) === "require" && isGlobal(path, "require"));
+      if (loads) push(children(path.node, "arguments")[0] ?? null);
     },
   });
   return specifiers;
@@ -309,7 +341,7 @@ function walkShippedModules(): ShippedModules {
   const files = new Set<string>();
   const unresolved = new Set<string>();
   const offenders = new Set<string>();
-  const parsed = new Map<string, BabelTypes.File>();
+  const parsed = new Map<string, AstNode>();
   for (const extensions of Object.values(PLATFORM_EXTENSIONS)) {
     const seen = new Set<string>();
     const queue = [ENTRY];
