@@ -201,14 +201,82 @@ export const PLACEHOLDER = /\b(?:(?:not|isn['\u2019]t|aren['\u2019]t) available 
 function addMatches(findings: RatchetFinding[], file: string, text: string, pattern: RegExp, ratchet: RatchetId): void {
   for (const m of text.matchAll(pattern)) findings.push({ ratchet, file, line: (text.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
 }
+
+/**
+ * Runtime wait states the placeholder phrase matches although nothing is unwired: each names a value that arrives later
+ * in a live flow (an OS push token, a window's bounds, a child thread the parent has not created yet). An entry exempts
+ * one finding, in its own file, on the line that holds its exact sentence; a second copy or any other refusal in the
+ * file still counts. The list is exact: an entry whose file or sentence is gone is a finding
+ * (`stalePlaceholderWaitStateFindings`, asserted by ratchets.test.ts). Refusals of options that have not shipped never go
+ * here (docs/design/devlog/2026-12-09-unwired-stub-placeholders.md).
+ */
+export const PLACEHOLDER_WAIT_STATES: Readonly<Record<string, readonly { readonly sentence: string; readonly reason: string }[]>> = {
+  "apps/mobile/src/features/agent-awareness/remoteRegistration.ts": [{
+    sentence: "live activity push token not available yet; waiting for token event",
+    reason: "debug log while registration waits for iOS to deliver the Live Activity push token; the token event retries",
+  }],
+  "apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx": [{
+    sentence: "Its thread is not available yet",
+    reason: "accessibility hint while a workflow member's child thread has no id or loaded shell yet; the row opens once it has",
+  }],
+  "crates/goat2-host-cua/src/cua/live_control.rs": [{
+    sentence: "Window bounds are not available yet for pointer input.",
+    reason: "stale_reference refusal while the admitted window has not reported usable bounds; the next observe supplies them",
+  }],
+};
+function exemptWaitStates(file: string, text: string, findings: RatchetFinding[]): RatchetFinding[] {
+  const entries = PLACEHOLDER_WAIT_STATES[normalizeRepoPath(file)];
+  if (!entries) return findings;
+  const lines = text.split("\n");
+  const used = new Set<number>();
+  return findings.filter((finding) => {
+    if (finding.ratchet !== "unwired-stub-placeholders") return true;
+    const line = lines[finding.line - 1] ?? "";
+    const index = entries.findIndex((entry, i) => !used.has(i) && line.includes(entry.sentence));
+    if (index < 0) return true;
+    used.add(index);
+    return false;
+  });
+}
+
+/** One finding per PLACEHOLDER_WAIT_STATES entry whose file is gone or no longer counts a placeholder on a line holding its sentence. */
+export function stalePlaceholderWaitStateFindings(
+  repoRoot: string,
+  read: (file: string) => string | undefined = (file) => readRepoFile(repoRoot, file),
+): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  for (const [file, entries] of Object.entries(PLACEHOLDER_WAIT_STATES)) {
+    const text = read(file);
+    const raw = text === undefined ? [] : file.endsWith(".rs") ? rustPlaceholderFindings(file, text) : rawPlaceholderFindings(file, text);
+    const lines = text?.split("\n") ?? [];
+    for (const entry of entries) {
+      if (raw.some((finding) => (lines[finding.line - 1] ?? "").includes(entry.sentence))) continue;
+      const now = text === undefined ? "the file is gone" : "no placeholder line holds it";
+      findings.push({ ratchet: "unwired-stub-placeholders", file, line: 1, detail: `PLACEHOLDER_WAIT_STATES lists "${entry.sentence}", ${now}: remove the entry` });
+    }
+  }
+  return findings;
+}
+function readRepoFile(repoRoot: string, file: string): string | undefined {
+  try {
+    return NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+function rustPlaceholderFindings(file: string, text: string): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  if (isProductionRust(file)) addMatches(findings, file, rustProductionMask(text, true), PLACEHOLDER, "unwired-stub-placeholders");
+  return findings;
+}
 export function analyzeRustSource(file: string, text: string): RatchetFinding[] {
   if (!isProductionRust(file)) return [];
-  const findings: RatchetFinding[] = [];
+  const findings: RatchetFinding[] = exemptWaitStates(file, text, rustPlaceholderFindings(file, text));
   const lines = countLines(text);
   if (lines > MAX_FILE_LINES) findings.push({ ratchet: "rust-file-lines-over-1000", file, line: lines, detail: `${lines} lines (> ${MAX_FILE_LINES})` });
   if (lines > GIANT_FILE_LINES) findings.push({ ratchet: "rust-file-lines-over-5000", file, line: lines, detail: `${lines} lines (> ${GIANT_FILE_LINES})` });
   addMatches(findings, file, rustProductionMask(text), /\b(?:todo|unimplemented)\s*!/gu, "rust-unimplemented-macros");
-  addMatches(findings, file, rustProductionMask(text, true), PLACEHOLDER, "unwired-stub-placeholders");
   const hooks: RatchetFinding[] = [];
   addMatches(hooks, file, rustProductionMask(text), /\bpre_exec\s*\(/gu, "production-pre-exec");
   findings.push(...hooks.slice(PRE_EXEC_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
@@ -355,6 +423,9 @@ export function isProductionApp(file: string): boolean {
   return /^(?:apps|crates)\//u.test(file) && CODE_FILE_PATTERN.test(file) && !DECLARATION_FILE_PATTERN.test(file) && !isTestCode(file) && !IGNORED_DIRS_PATTERN.test(file) && !GENERATED_PATTERN.test(file);
 }
 export function analyzePlaceholderSource(file: string, text: string): RatchetFinding[] {
+  return exemptWaitStates(file, text, rawPlaceholderFindings(file, text));
+}
+function rawPlaceholderFindings(file: string, text: string): RatchetFinding[] {
   if (!isProductionApp(file)) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   const diagnostics = (source as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics;

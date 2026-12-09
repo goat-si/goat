@@ -64,3 +64,27 @@ Observed now on the lane branch (docs-only diff on base `f218e68581`):
 
 NOT RUN: typecheck, vitest, cargo check and cargo tests (no code change ships; the reverted constants draft was
 not compiled to completion).
+
+## Follow-up lane: planned registry and wait-state allowlist (ceiling 41 -> 38)
+
+Base `3676f7f336` (origin/goat2). Scope: `apps/web/src/planned/registry.ts` and the findings above.
+
+- Wait states: the 3 runtime wait-state false positives above (`goat2-host-cua` live_control.rs window bounds, the
+  mobile Live Activity push-token debug log, the mobile workflow-row hint) are exempt through
+  `PLACEHOLDER_WAIT_STATES` in `scripts/lib/ratchet-source.ts`. Each entry exempts one finding, in its own file, on
+  the line holding its exact sentence; a second copy or another refusal in the file still counts, and
+  `stalePlaceholderWaitStateFindings` (asserted by `scripts/lib/ratchets.test.ts`) fails when an entry's file or
+  sentence is gone. No mobile source changed. Unshipped-option refusals stay counted, as decided above.
+- `apps/web/src/host/remoteAction.ts`: current hosts forward remote thread actions (`feeds_status.rs`
+  `remote_thread_commands` and `remote_side_chat_fork` are always true), so "isn't available yet · Local threads
+  only for now" was false; the refusal now says the action needs a newer GOAT 2 on this machine. Project settings of a
+  remote thread is still not forwarded (Settings > Projects is device-only) and keeps an honest "isn't available yet",
+  so this file still counts 1.
+- Planned registry: `pull-requests` and `panel-pull-requests` removed. Forge runs on every packaged host; the rail
+  never showed Pulls without forge (v1 `destinationRail.logic.ts`: shown = available && wanted), so the planned rail
+  branch was dead, while the rail More menu listed Pulls as disabled "Planned". It now opens the Pulls screen, which
+  already says "Forge integration is not enabled on this host."; a kept right-panel Pull Requests tab shows the same
+  reason. Translation keys removed in all 9 locales.
+
+Red first: `829f3bd635` (ratchet wait-state test failing on the CUA line counting) and `0c04d74567` (web tests: rail
+Pulls opens without forge, right-panel forge reason, remote-action wording; 8 failing).

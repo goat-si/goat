@@ -21,6 +21,6 @@ describe("rail Pull Requests destination", () => {
     const html = renderToStaticMarkup(createElement("div", null, meta.pullRequests.renderRailItem({})));
     expect(html).not.toContain("data-planned");
     expect(html).not.toContain("aria-disabled");
-    expect(html).toContain('aria-label="Pull Requests"');
+    expect(html).toContain('aria-label="Pull requests"');
   });
 });

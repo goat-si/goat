@@ -13,7 +13,7 @@ import type { TimestampFormat } from "@goat/contracts/settings";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { HostClient } from "../../../../host/client.ts";
-import { remoteActionDetail } from "../../../../host/remoteAction.ts";
+import { remoteActionDetail, remoteProjectSettingsDetail } from "../../../../host/remoteAction.ts";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
@@ -69,7 +69,9 @@ function remoteActionRuns(id: string, forwarding: RemoteThreadForwarding): boole
 function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>, machine: { readonly name: string }, forwarding: RemoteThreadForwarding): ContextMenuItem<ThreadActionMenuId>[] {
   return items.map((item) => ({
     ...item,
-    ...(isRemoteAction(item.id) && !remoteActionRuns(item.id, forwarding) ? { disabled: true, detail: remoteActionDetail(item.label, machine) } : {}),
+    ...(isRemoteAction(item.id) && !remoteActionRuns(item.id, forwarding)
+      ? { disabled: true, detail: (item.id === "project-settings" ? remoteProjectSettingsDetail : remoteActionDetail)(item.label, machine) }
+      : {}),
     ...(item.children ? { children: disableRemoteActions(item.children, machine, forwarding) } : {}),
   }));
 }
