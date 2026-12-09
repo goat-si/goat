@@ -1168,6 +1168,7 @@ jobs:
             --bin-dir "target/${RUST_TARGET}/release"
             --output-dir release-platform
             --server-runtime-dir "$RUNNER_TEMP/server-runtime"
+            --build-version "$TAG"
           )
           [ "$PLATFORM" != "windows" ] || pkg_args+=(--cua-driver-dir "$RUNNER_TEMP/cua-driver")
           if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then

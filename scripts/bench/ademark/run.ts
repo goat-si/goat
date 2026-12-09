@@ -1,0 +1,486 @@
+#!/usr/bin/env node
+// ademark runner: clean-machine preflight, goat2-host cold-boot timing and the before/after diff.
+//
+//   node scripts/bench/ademark/run.ts --mode preflight [--path <dir>] [--min-free-gb 40] [--max-swap-mb 0]
+//     [--max-background-cores 0.1] [--cpu-window-ms 5000] [--json <file>]
+//   node scripts/bench/ademark/run.ts --mode host-boot --host-binary <goat2-host> --sha <40 hex> [--runs 5]
+//     [--timeout-ms 60000] [--engine fake|codex] [--drop-caches] [--official] [--out <run.json>] [--merge]
+//   node scripts/bench/ademark/run.ts --mode diff --before <run.json> --after <run.json> [diff.ts options]
+//
+// preflight exits 0 when the machine is ready and 1 when it is not. host-boot runs the host the way the desktop app
+// does (apps/desktop/src/hostSupervisor.ts): it times spawn -> the JSON start line on stdout (H1) and spawn -> the
+// first /health 200 on the announced port (H2), each run in a fresh scratch data dir and HOME with no inherited
+// GOAT2_* variables, then stops the host by closing its stdin. --drop-caches empties the OS file cache before every
+// sample (sudo -n: passwordless sudo for purge / drop_caches, or it fails). --official runs the preflight first,
+// requires --drop-caches and refuses on a failure. Zero dependencies beyond Node.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { arch, cpus, platform, release, tmpdir, totalmem } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { runDiffCli } from "./diff.ts";
+import {
+  type BenchRun,
+  type MachineProfile,
+  type Measurement,
+  measurementOf,
+  type MetricId,
+  parseBenchRun,
+  SCHEMA_VERSION,
+  sameMachine,
+} from "./schema.ts";
+
+export function machineProfile(): MachineProfile {
+  const list = cpus();
+  return {
+    os: platform(),
+    osRelease: release(),
+    arch: arch(),
+    cpuModel: list[0]?.model.trim() || "unknown",
+    cpuCount: list.length,
+    memoryMb: Math.round(totalmem() / (1024 * 1024)),
+  };
+}
+
+// ---------- preflight ----------
+
+export interface PreflightLimits {
+  readonly minFreeGb: number;
+  readonly maxSwapMb: number;
+  readonly maxBackgroundCores: number;
+}
+
+export interface PreflightReadings {
+  readonly freeGb: number;
+  /** null when the platform gives no swap figure. */
+  readonly swapUsedMb: number | null;
+  readonly backgroundCores: number;
+  /** Process ids of goat2-host processes still running; null when they could not be listed. */
+  readonly leftoverHostPids: readonly number[] | null;
+}
+
+export interface PreflightCheck {
+  readonly id: "disk" | "swap" | "background-cpu" | "leftover-hosts";
+  readonly ok: boolean;
+  readonly value: number | null;
+  readonly limit: number;
+  readonly detail: string;
+}
+
+export interface PreflightReport {
+  readonly schemaVersion: typeof SCHEMA_VERSION;
+  readonly kind: "ademark-preflight";
+  readonly ready: boolean;
+  readonly checkedAt: string;
+  readonly machine: MachineProfile;
+  readonly checks: readonly PreflightCheck[];
+}
+
+/** Pure: judges readings against limits. A reading that could not be taken fails its check. */
+export function evaluatePreflight(readings: PreflightReadings, limits: PreflightLimits): PreflightCheck[] {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  return [
+    {
+      id: "disk",
+      ok: readings.freeGb >= limits.minFreeGb,
+      value: r2(readings.freeGb),
+      limit: limits.minFreeGb,
+      detail: `${r2(readings.freeGb)} GB free, needs >= ${limits.minFreeGb} GB`,
+    },
+    {
+      id: "swap",
+      ok: readings.swapUsedMb !== null && readings.swapUsedMb <= limits.maxSwapMb,
+      value: readings.swapUsedMb === null ? null : r2(readings.swapUsedMb),
+      limit: limits.maxSwapMb,
+      detail:
+        readings.swapUsedMb === null
+          ? "swap use could not be read"
+          : `${r2(readings.swapUsedMb)} MB swap in use, needs <= ${limits.maxSwapMb} MB (reboot clears it)`,
+    },
+    {
+      id: "background-cpu",
+      ok: readings.backgroundCores < limits.maxBackgroundCores,
+      value: Math.round(readings.backgroundCores * 1000) / 1000,
+      limit: limits.maxBackgroundCores,
+      detail: `${Math.round(readings.backgroundCores * 1000) / 1000} cores busy outside the harness, needs < ${limits.maxBackgroundCores}`,
+    },
+    {
+      id: "leftover-hosts",
+      ok: readings.leftoverHostPids !== null && readings.leftoverHostPids.length === 0,
+      value: readings.leftoverHostPids === null ? null : readings.leftoverHostPids.length,
+      limit: 0,
+      detail:
+        readings.leftoverHostPids === null
+          ? "goat2-host processes could not be listed"
+          : readings.leftoverHostPids.length === 0
+            ? "no goat2-host running"
+            : `goat2-host still running: pid ${readings.leftoverHostPids.join(", ")}`,
+    },
+  ];
+}
+
+/** macOS `sysctl -n vm.swapusage`: "total = 2048.00M  used = 1024.50M  free = ...". */
+export function parseMacSwapUsage(text: string): number | null {
+  const m = /used\s*=\s*([\d.]+)([KMG])/.exec(text);
+  if (m === null) return null;
+  const n = Number(m[1]);
+  return m[2] === "G" ? n * 1024 : m[2] === "K" ? n / 1024 : n;
+}
+
+/** Linux /proc/meminfo: SwapTotal - SwapFree, in MB. */
+export function parseLinuxSwapUsage(meminfo: string): number | null {
+  const total = /^SwapTotal:\s+(\d+) kB/m.exec(meminfo);
+  const free = /^SwapFree:\s+(\d+) kB/m.exec(meminfo);
+  if (total === null || free === null) return null;
+  return (Number(total[1]) - Number(free[1])) / 1024;
+}
+
+function readSwapUsedMb(): number | null {
+  if (platform() === "darwin") {
+    const out = spawnSync("sysctl", ["-n", "vm.swapusage"], { encoding: "utf8" });
+    return out.status === 0 ? parseMacSwapUsage(out.stdout) : null;
+  }
+  if (platform() === "linux" && existsSync("/proc/meminfo")) return parseLinuxSwapUsage(readFileSync("/proc/meminfo", "utf8"));
+  return null;
+}
+
+/** Busy cores over the window from the kernel's per-core counters; the harness only sleeps meanwhile. */
+async function sampleBusyCores(windowMs: number): Promise<number> {
+  const snapshot = () => cpus().map((c) => c.times);
+  const a = snapshot();
+  await new Promise((done) => setTimeout(done, windowMs));
+  const b = snapshot();
+  let busy = 0;
+  let total = 0;
+  b.forEach((t, i) => {
+    const s = a[i];
+    if (s === undefined) return;
+    const idle = t.idle - s.idle;
+    const all = t.user - s.user + (t.nice - s.nice) + (t.sys - s.sys) + (t.irq - s.irq) + idle;
+    busy += all - idle;
+    total += all;
+  });
+  return total === 0 ? 0 : (busy / total) * b.length;
+}
+
+/** goat2-host process ids, by exact process name only (never command lines). */
+function listHostPids(): number[] | null {
+  if (platform() === "win32") {
+    const out = spawnSync("tasklist", ["/FI", "IMAGENAME eq goat2-host.exe", "/FO", "CSV", "/NH"], { encoding: "utf8" });
+    if (out.status !== 0) return null;
+    return [...out.stdout.matchAll(/^"goat2-host\.exe","(\d+)"/gm)].map((m) => Number(m[1]));
+  }
+  const out = spawnSync("pgrep", ["-x", "goat2-host"], { encoding: "utf8" });
+  if (out.status === 1) return [];
+  if (out.status !== 0) return null;
+  return out.stdout.split(/\s+/).filter(Boolean).map(Number);
+}
+
+export async function runPreflight(path: string, limits: PreflightLimits, cpuWindowMs: number): Promise<PreflightReport> {
+  const fs = statfsSync(path);
+  const readings: PreflightReadings = {
+    freeGb: (fs.bavail * fs.bsize) / 1024 ** 3,
+    swapUsedMb: readSwapUsedMb(),
+    backgroundCores: await sampleBusyCores(cpuWindowMs),
+    leftoverHostPids: listHostPids(),
+  };
+  const checks = evaluatePreflight(readings, limits);
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    kind: "ademark-preflight",
+    ready: checks.every((c) => c.ok),
+    checkedAt: new Date().toISOString(),
+    machine: machineProfile(),
+    checks,
+  };
+}
+
+// ---------- host boot ----------
+
+/** Empties the OS file cache so the next boot reads the binary from disk. Throws when sudo needs a password. */
+export function dropFileCaches(): void {
+  const args =
+    platform() === "darwin"
+      ? ["-n", "purge"]
+      : platform() === "linux"
+        ? ["-n", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"]
+        : null;
+  if (args === null) throw new Error(`--drop-caches is not supported on ${platform()}`);
+  const out = spawnSync("sudo", args, { encoding: "utf8" });
+  if (out.status !== 0) {
+    throw new Error(`--drop-caches: sudo ${args.slice(1).join(" ")} failed (${out.stderr.trim() || `exit ${out.status}`}); allow it without a password for the bench user`);
+  }
+}
+
+export interface BootSample {
+  readonly announceMs: number;
+  readonly readyMs: number;
+}
+
+/** The start line the desktop app waits for (hostSupervisor.ts parseAnnounce): a JSON object with wsUrl and port. */
+export function parseStartLine(line: string): { readonly port: number } | null {
+  const text = line.trim();
+  if (!text.startsWith("{")) return null;
+  try {
+    const value = JSON.parse(text) as Record<string, unknown>;
+    if (typeof value.wsUrl !== "string" || typeof value.port !== "number") return null;
+    return { port: value.port };
+  } catch {
+    return null;
+  }
+}
+
+async function freePort(): Promise<number> {
+  return await new Promise((done, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      server.close(() => done(port));
+    });
+  });
+}
+
+/** One cold boot in a fresh scratch data dir and HOME. Only PATH and the scratch locations reach the host. */
+export async function bootOnce(hostBinary: string, timeoutMs: number, engine: string | null): Promise<BootSample> {
+  const scratch = mkdtempSync(join(tmpdir(), "goat2-ademark-host-"));
+  const dataDir = join(scratch, "data");
+  const home = join(scratch, "home");
+  mkdirSync(dataDir);
+  mkdirSync(home);
+  const port = await freePort();
+  const env: Record<string, string> = {
+    PATH: process.env.PATH ?? "",
+    HOME: home,
+    TMPDIR: scratch,
+    GOAT2_DATA_DIR: dataDir,
+    GOAT2_HOST_PORT: String(port),
+    ...(engine !== null ? { GOAT2_ENGINE: engine } : {}),
+  };
+  if (platform() === "win32") env.USERPROFILE = home;
+  const started = performance.now();
+  const child = spawn(hostBinary, ["--data-dir", dataDir, "--port", String(port)], {
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let stderrTail = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    stderrTail = (stderrTail + chunk).slice(-4000);
+  });
+  let exited: string | null = null;
+  const exitPromise = new Promise<void>((done) => {
+    child.once("exit", (code, signal) => {
+      exited = `exit ${code ?? signal}`;
+      done();
+    });
+    child.once("error", (error) => {
+      exited = error.message;
+      done();
+    });
+  });
+  try {
+    const announce = await new Promise<{ ms: number; port: number }>((done, fail) => {
+      let pending = "";
+      const timer = setTimeout(() => fail(new Error(`no start line within ${timeoutMs} ms`)), timeoutMs);
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        pending += chunk;
+        let newline = pending.indexOf("\n");
+        while (newline >= 0) {
+          const line = parseStartLine(pending.slice(0, newline));
+          pending = pending.slice(newline + 1);
+          if (line !== null) {
+            clearTimeout(timer);
+            done({ ms: performance.now() - started, port: line.port });
+            return;
+          }
+          newline = pending.indexOf("\n");
+        }
+      });
+      void exitPromise.then(() => {
+        clearTimeout(timer);
+        fail(new Error(`goat2-host ended before its start line (${exited ?? "unknown"})`));
+      });
+    });
+    const deadline = started + timeoutMs;
+    let readyMs: number | null = null;
+    while (readyMs === null) {
+      if (exited !== null) throw new Error(`goat2-host ended before /health answered (${exited})`);
+      if (performance.now() > deadline) throw new Error(`/health did not answer 200 within ${timeoutMs} ms`);
+      try {
+        const res = await fetch(`http://127.0.0.1:${announce.port}/health`, { signal: AbortSignal.timeout(1000) });
+        await res.arrayBuffer();
+        if (res.status === 200) readyMs = performance.now() - started;
+      } catch {
+        // Not listening yet: poll again.
+      }
+      if (readyMs === null) await new Promise((done) => setTimeout(done, 5));
+    }
+    return { announceMs: announce.ms, readyMs };
+  } catch (error) {
+    const tail = stderrTail.trim().split("\n").slice(-10).join("\n");
+    throw new Error(`${error instanceof Error ? error.message : String(error)}${tail ? `\ngoat2-host stderr (last lines):\n${tail}` : ""}`);
+  } finally {
+    // The app's way to stop a host it owns: close stdin. Kill only if it does not leave in 15 s.
+    child.stdin.end();
+    const left = await Promise.race([exitPromise.then(() => true), new Promise<boolean>((done) => setTimeout(() => done(false), 15_000))]);
+    if (!left) {
+      child.kill("SIGKILL");
+      await exitPromise;
+      process.stderr.write("ademark: goat2-host ignored stdin close for 15 s and was killed\n");
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+export function bootRun(sha: string, official: boolean, samples: readonly BootSample[], machine: MachineProfile): BenchRun {
+  return parseBenchRun({
+    schemaVersion: SCHEMA_VERSION,
+    sha,
+    capturedAt: new Date().toISOString(),
+    official,
+    machine,
+    metrics: {
+      H1_host_announce_ms: measurementOf(samples.map((s) => Math.round(s.announceMs * 10) / 10)),
+      H2_host_ready_ms: measurementOf(samples.map((s) => Math.round(s.readyMs * 10) / 10)),
+    },
+  });
+}
+
+/** Adds the new metrics to an existing run of the same commit and machine (other metrics stay). */
+export function mergeRuns(existing: BenchRun, next: BenchRun): BenchRun {
+  if (existing.sha !== next.sha) throw new Error(`--merge: the file measures ${existing.sha}, this run ${next.sha}`);
+  if (!sameMachine(existing.machine, next.machine)) throw new Error("--merge: the file was captured on another machine");
+  const metrics: Partial<Record<MetricId, Measurement>> = { ...existing.metrics, ...next.metrics };
+  return parseBenchRun({ ...next, official: existing.official && next.official, metrics });
+}
+
+// ---------- CLI ----------
+
+interface Flags {
+  readonly values: Map<string, string>;
+  readonly switches: Set<string>;
+}
+
+function parseFlags(argv: readonly string[], valued: readonly string[], switches: readonly string[]): Flags {
+  const values = new Map<string, string>();
+  const on = new Set<string>();
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i] ?? "";
+    if (switches.includes(flag)) {
+      on.add(flag);
+      continue;
+    }
+    if (!valued.includes(flag)) throw new Error(`unknown option ${flag}`);
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value`);
+    values.set(flag, value);
+    i += 1;
+  }
+  return { values, switches: on };
+}
+
+function positive(flags: Flags, flag: string, fallback: number, allowZero = false): number {
+  const raw = flags.values.get(flag);
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || (!allowZero && n === 0)) throw new Error(`${flag} must be a positive number`);
+  return n;
+}
+
+const PREFLIGHT_FLAGS = ["--path", "--min-free-gb", "--max-swap-mb", "--max-background-cores", "--cpu-window-ms"];
+
+function limitsFrom(flags: Flags): PreflightLimits {
+  return {
+    minFreeGb: positive(flags, "--min-free-gb", 40, true),
+    maxSwapMb: positive(flags, "--max-swap-mb", 0, true),
+    maxBackgroundCores: positive(flags, "--max-background-cores", 0.1),
+  };
+}
+
+function printPreflight(report: PreflightReport): void {
+  for (const c of report.checks) process.stderr.write(`preflight ${c.ok ? "ok  " : "FAIL"} ${c.id}: ${c.detail}\n`);
+  process.stderr.write(`preflight: ${report.ready ? "ready" : "NOT ready"}\n`);
+}
+
+async function main(argv: readonly string[]): Promise<number> {
+  const modeAt = argv.indexOf("--mode");
+  const mode = modeAt >= 0 ? argv[modeAt + 1] : undefined;
+  const rest = modeAt >= 0 ? [...argv.slice(0, modeAt), ...argv.slice(modeAt + 2)] : [...argv];
+  if (mode === "diff") return runDiffCli(rest, (t) => process.stdout.write(t), (t) => process.stderr.write(t));
+  if (mode === "preflight") {
+    const flags = parseFlags(rest, [...PREFLIGHT_FLAGS, "--json"], []);
+    const report = await runPreflight(
+      resolve(flags.values.get("--path") ?? "."),
+      limitsFrom(flags),
+      positive(flags, "--cpu-window-ms", 5000),
+    );
+    printPreflight(report);
+    const json = `${JSON.stringify(report, null, 2)}\n`;
+    const out = flags.values.get("--json");
+    if (out !== undefined) writeFileSync(out, json);
+    else process.stdout.write(json);
+    return report.ready ? 0 : 1;
+  }
+  if (mode === "host-boot") {
+    const flags = parseFlags(
+      rest,
+      [...PREFLIGHT_FLAGS, "--host-binary", "--sha", "--runs", "--timeout-ms", "--engine", "--out"],
+      ["--official", "--merge", "--drop-caches"],
+    );
+    const hostBinary = flags.values.get("--host-binary");
+    const sha = flags.values.get("--sha");
+    if (hostBinary === undefined || sha === undefined) throw new Error("host-boot needs --host-binary and --sha");
+    const engine = flags.values.get("--engine") ?? null;
+    if (engine !== null && engine !== "fake" && engine !== "codex") throw new Error("--engine must be fake or codex");
+    const runs = positive(flags, "--runs", 5);
+    if (!Number.isInteger(runs)) throw new Error("--runs must be a whole number");
+    const official = flags.switches.has("--official");
+    const dropCaches = flags.switches.has("--drop-caches");
+    if (official) {
+      if (!dropCaches) throw new Error("--official needs --drop-caches: every official sample starts with a cold file cache");
+      const report = await runPreflight(resolve(flags.values.get("--path") ?? "."), limitsFrom(flags), positive(flags, "--cpu-window-ms", 5000));
+      printPreflight(report);
+      if (!report.ready) {
+        process.stderr.write("host-boot: --official refused, the machine is not clean (see preflight above)\n");
+        return 1;
+      }
+    }
+    const timeoutMs = positive(flags, "--timeout-ms", 60_000);
+    const samples: BootSample[] = [];
+    for (let i = 0; i < runs; i += 1) {
+      if (dropCaches) dropFileCaches();
+      const sample = await bootOnce(resolve(hostBinary), timeoutMs, engine);
+      samples.push(sample);
+      process.stderr.write(`host-boot ${i + 1}/${runs}: start line ${sample.announceMs.toFixed(1)} ms, /health ${sample.readyMs.toFixed(1)} ms\n`);
+    }
+    let run = bootRun(sha, official, samples, machineProfile());
+    const out = flags.values.get("--out");
+    if (flags.switches.has("--merge")) {
+      if (out === undefined || !existsSync(out)) throw new Error("--merge needs an existing --out file");
+      run = mergeRuns(parseBenchRun(JSON.parse(readFileSync(out, "utf8"))), run);
+    }
+    const json = `${JSON.stringify(run, null, 2)}\n`;
+    if (out !== undefined) writeFileSync(out, json);
+    else process.stdout.write(json);
+    return 0;
+  }
+  throw new Error("--mode must be preflight, host-boot or diff");
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error: unknown) => {
+      process.stderr.write(`ademark: ${error instanceof Error ? error.message : String(error)}\n`);
+      process.exitCode = 2;
+    },
+  );
+}

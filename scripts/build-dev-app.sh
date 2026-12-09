@@ -1004,9 +1004,21 @@ cp -R apps/web/dist "$APP_STAGE/web"
 cat > "$APP_STAGE/package.json" <<EOF
 { "name": "goat2-$CHANNEL", "productName": "$APP_NAME", "version": "$APP_VERSION", "type": "module", "main": "dist/main.js" }
 EOF
-cat > "$APP_STAGE/build-info.json" <<EOF
-{ "commit": "$COMMIT", "sha": "$SHA", "branch": "$BRANCH", "dirty": $DIRTY, "builtAt": "$BUILT_AT", "inspect": $([[ "$GOAT2_DEV_INSPECT" == "1" ]] && echo true || echo false), "channel": "$CHANNEL" }
+# build-info.json (read by apps/desktop/src/main.ts): the shared writer runs the goat2-host it bundles and records
+# the version it reports as hostVersion, refusing a binary built from other stamps (write-build-info.ts).
+INSPECT_JSON=false
+[[ "$GOAT2_DEV_INSPECT" == "1" ]] && INSPECT_JSON=true
+if [[ -f apps/desktop/scripts/write-build-info.ts ]]; then
+  node apps/desktop/scripts/write-build-info.ts --out "$APP_STAGE/build-info.json" \
+    --sha "$SHA" --branch "$BRANCH" --dirty "$DIRTY" --built-at "$BUILT_AT" \
+    --inspect "$INSPECT_JSON" --channel "$CHANNEL" \
+    --host-binary "$HOST_BIN" --build-version "$BUILD_VERSION_ENV" --verify exec
+else
+  echo "==> build-info: $COMMIT predates apps/desktop/scripts/write-build-info.ts: hostVersion is NOT recorded"
+  cat > "$APP_STAGE/build-info.json" <<EOF
+{ "commit": "$COMMIT", "sha": "$SHA", "branch": "$BRANCH", "dirty": $DIRTY, "builtAt": "$BUILT_AT", "inspect": $INSPECT_JSON, "channel": "$CHANNEL" }
 EOF
+fi
 echo "==> packing Resources/app.asar + ElectronAsarIntegrity"
 node apps/desktop/scripts/pack-app-asar.ts "$APP_STAGE" "$RES/app.asar" --info-plist "$INFO" --key Resources/app.asar
 rm -rf "$APP_STAGE"
