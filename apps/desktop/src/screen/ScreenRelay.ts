@@ -236,7 +236,7 @@ export async function serveRequest(
     // Past the budget (or cancelled) it is still expired, so the relay remembers the id and never serves a repeat.
     return refused(now() >= deadline ? "expired" : "unavailable");
   }
-  const [{ EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveTablessOp }, { attachVerification, captureActionSnapshot, capturePostActionSnapshot, classifyBrowserActionOutcome }] = modules;
+  const [{ EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveOpenWithProfileOp, serveTablessOp }, { attachVerification, captureActionSnapshot, capturePostActionSnapshot, classifyBrowserActionOutcome }] = modules;
   const op = request["op"];
   const tabRef = request["tabRef"];
   const url = request["url"];
@@ -257,6 +257,12 @@ export async function serveRequest(
           );
         }
         return receiptOutcome(opened);
+      }
+      case "open_with_profile": {
+        const opened = await serveOpenWithProfileOp(port, id, request, deadline);
+        if (!("opened" in opened)) return opened;
+        const { threadId, tabId, generation } = opened.opened;
+        return attachVerification({ kind: "ok", tabRef: { threadId, tabId, generation } }, { verdict: "confirmed", evidence: ["observed:tab_opened"] });
       }
       case "receipt": {
         const requestId = request["requestId"];
@@ -651,10 +657,12 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     }
     guideReplies.set(id, result);
     if (guideReplies.size > 64) {
-      const oldest = guideReplies.keys().next().value!;
-      guideReplies.delete(oldest);
-      const oldParts = idParts(oldest);
-      if (oldParts) guideFloor.set(oldParts.client, Math.max(guideFloor.get(oldParts.client) ?? 0, oldParts.seq));
+      const oldest = guideReplies.keys().next();
+      if (!oldest.done) {
+        guideReplies.delete(oldest.value);
+        const oldParts = idParts(oldest.value);
+        if (oldParts) guideFloor.set(oldParts.client, Math.max(guideFloor.get(oldParts.client) ?? 0, oldParts.seq));
+      }
     }
     void result.then(reply);
   };

@@ -103,6 +103,7 @@ export function workspaceValueAnswer<K extends keyof CommandValue>(
  */
 export function searchThreadsBody(input: HostCommandInput<"search_threads">): HostCommandBody<"search_threads"> {
   const { query, projectIds, includeArchived, titlesOnly, kinds, excludeSideChats, limit, offset, hosts } = input;
+  const { scope, threadId, since, until, roles, hitsPerThread, contextMessages } = input;
   return {
     type: "search_threads",
     query,
@@ -114,6 +115,13 @@ export function searchThreadsBody(input: HostCommandInput<"search_threads">): Ho
     ...(limit !== undefined ? { limit } : {}),
     ...(offset !== undefined ? { offset } : {}),
     ...(hosts !== undefined ? { hosts } : {}),
+    ...(scope !== undefined ? { scope } : {}),
+    ...(threadId !== undefined ? { threadId } : {}),
+    ...(since !== undefined ? { since } : {}),
+    ...(until !== undefined ? { until } : {}),
+    ...(roles !== undefined ? { roles } : {}),
+    ...(hitsPerThread !== undefined ? { hitsPerThread } : {}),
+    ...(contextMessages !== undefined ? { contextMessages } : {}),
   };
 }
 

@@ -9,11 +9,11 @@
     "requires": "either",
     "hostRoutable": true,
     "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "`project.list` parameters (tools.ts:74-78) plus optional detail level.",
       "properties": {
-        "host": { "type": "string" },
+        "host": {
+          "type": "string"
+        },
         "cursor": {
           "description": "Offset into the current project snapshot (v1 NonNegativeInt).",
           "format": "uint64",
@@ -37,7 +37,6 @@
           "type": "integer"
         }
       },
-      "title": "ProjectListInput",
       "type": "object"
     },
     "outputSchema": {
@@ -111,25 +110,19 @@
     "requires": "either",
     "hostRoutable": true,
     "inputSchema": {
-      "$defs": {
-        "ProjectId": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "projectId": {
           "description": "A project the thread belongs to (card index column).",
           "type": "string"
-        }
-      },
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "description": "`project.read` parameters (tools.ts:89).",
-      "properties": {
-        "host": { "type": "string" },
-        "projectId": {
-          "$ref": "#/$defs/ProjectId"
         }
       },
       "required": [
         "projectId"
       ],
-      "title": "ProjectReadInput",
       "type": "object"
     },
     "outputSchema": {
@@ -436,146 +429,7 @@
     "hostRoutable": false,
     "requires": "either",
     "inputSchema": {
-      "$defs": {
-        "ClosedModelSelection": {
-          "additionalProperties": false,
-          "properties": {
-            "instanceId": {
-              "$ref": "#/$defs/ProviderInstanceId"
-            },
-            "model": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "options": {
-              "items": {
-                "$ref": "#/$defs/ClosedProviderOptionSelection"
-              },
-              "type": "array"
-            }
-          },
-          "required": [
-            "instanceId",
-            "model"
-          ],
-          "type": "object"
-        },
-        "ClosedOptionValue": {
-          "anyOf": [
-            {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            {
-              "type": "boolean"
-            }
-          ]
-        },
-        "ClosedProjectScript": {
-          "additionalProperties": false,
-          "properties": {
-            "async": {
-              "type": "boolean"
-            },
-            "autoOpenPreview": {
-              "type": "boolean"
-            },
-            "checkInSharedCheckout": {
-              "description": "Lets the check also run for threads in the shared checkout.",
-              "type": "boolean"
-            },
-            "command": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "icon": {
-              "$ref": "#/$defs/ProjectScriptIcon"
-            },
-            "id": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "name": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "previewUrl": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "runAsCheck": {
-              "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
-              "type": "boolean"
-            },
-            "runOnSettle": {
-              "type": "boolean"
-            },
-            "runOnWorktreeCreate": {
-              "type": "boolean"
-            },
-            "stopOnSettle": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "id",
-            "name",
-            "command",
-            "icon",
-            "runOnWorktreeCreate"
-          ],
-          "type": "object"
-        },
-        "ClosedProviderOptionSelection": {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "value": {
-              "$ref": "#/$defs/ClosedOptionValue"
-            }
-          },
-          "required": [
-            "id",
-            "value"
-          ],
-          "type": "object"
-        },
-        "ProjectScriptIcon": {
-          "anyOf": [
-            {
-              "enum": [
-                "play",
-                "test",
-                "lint",
-                "configure",
-                "build",
-                "debug"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "string"
-            }
-          ]
-        },
-        "ProviderInstanceId": {
-          "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
-          "type": "string"
-        }
-      },
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "Parameters for registering a local project.",
       "properties": {
         "clientRequestId": {
           "type": "string",
@@ -587,7 +441,53 @@
         "defaultModelSelection": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ClosedModelSelection"
+              "additionalProperties": false,
+              "properties": {
+                "instanceId": {
+                  "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+                  "type": "string"
+                },
+                "model": {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "minLength": 1,
+                        "pattern": "\\S",
+                        "type": "string"
+                      },
+                      "value": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "pattern": "\\S",
+                            "type": "string"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "instanceId",
+                "model"
+              ],
+              "type": "object"
             },
             {
               "type": "null"
@@ -597,7 +497,78 @@
         },
         "scripts": {
           "items": {
-            "$ref": "#/$defs/ClosedProjectScript"
+            "additionalProperties": false,
+            "properties": {
+              "async": {
+                "type": "boolean"
+              },
+              "autoOpenPreview": {
+                "type": "boolean"
+              },
+              "checkInSharedCheckout": {
+                "description": "Lets the check also run for threads in the shared checkout.",
+                "type": "boolean"
+              },
+              "command": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "icon": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "play",
+                      "test",
+                      "lint",
+                      "configure",
+                      "build",
+                      "debug"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "id": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "previewUrl": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "runAsCheck": {
+                "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
+                "type": "boolean"
+              },
+              "runOnSettle": {
+                "type": "boolean"
+              },
+              "runOnWorktreeCreate": {
+                "type": "boolean"
+              },
+              "stopOnSettle": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "command",
+              "icon",
+              "runOnWorktreeCreate"
+            ],
+            "type": "object"
           },
           "type": "array"
         },
@@ -616,7 +587,6 @@
         "title",
         "clientRequestId"
       ],
-      "title": "ProjectCreateInput",
       "type": "object"
     },
     "outputSchema": {
@@ -829,192 +799,279 @@
     "hostRoutable": false,
     "requires": "either",
     "inputSchema": {
-      "$defs": {
-        "ClosedModelSelection": {
-          "additionalProperties": false,
-          "properties": {
-            "instanceId": {
-              "$ref": "#/$defs/ProviderInstanceId"
-            },
-            "model": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "options": {
-              "items": {
-                "$ref": "#/$defs/ClosedProviderOptionSelection"
-              },
-              "type": "array"
-            }
-          },
-          "required": [
-            "instanceId",
-            "model"
-          ],
-          "type": "object"
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "description": "Archived projects leave pickers; threads and files are kept.",
+          "type": "boolean"
         },
-        "ClosedOptionValue": {
+        "autoPull": {
+          "type": "boolean"
+        },
+        "defaultModelSelection": {
           "anyOf": [
             {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            {
-              "type": "boolean"
-            }
-          ]
-        },
-        "ClosedProjectIcon": {
-          "oneOf": [
-            {
               "additionalProperties": false,
               "properties": {
-                "color": {
-                  "$ref": "#/$defs/ProjectIconColor"
-                },
-                "kind": {
-                  "const": "lucide",
+                "instanceId": {
+                  "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
                   "type": "string"
                 },
-                "name": {
-                  "maxLength": 64,
-                  "minLength": 1,
-                  "pattern": "^\\s*(?:[a-z0-9]+(?:-[a-z0-9]+)*)\\s*$",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "name",
-                "color"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "emoji": {
-                  "maxLength": 32,
+                "model": {
                   "minLength": 1,
                   "pattern": "\\S",
                   "type": "string"
                 },
-                "kind": {
-                  "const": "emoji",
-                  "type": "string"
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "minLength": 1,
+                        "pattern": "\\S",
+                        "type": "string"
+                      },
+                      "value": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "pattern": "\\S",
+                            "type": "string"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
                 }
               },
               "required": [
-                "kind",
-                "emoji"
+                "instanceId",
+                "model"
               ],
               "type": "object"
             },
             {
-              "additionalProperties": false,
-              "properties": {
-                "color": {
-                  "$ref": "#/$defs/ProjectIconColor"
-                },
-                "kind": {
-                  "const": "monogram",
-                  "type": "string"
-                },
-                "text": {
-                  "maxLength": 32,
-                  "minLength": 1,
-                  "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "text",
-                "color"
-              ],
-              "type": "object"
+              "type": "null"
             }
           ]
         },
-        "ClosedProjectScript": {
-          "additionalProperties": false,
-          "properties": {
-            "async": {
-              "type": "boolean"
-            },
-            "autoOpenPreview": {
-              "type": "boolean"
-            },
-            "checkInSharedCheckout": {
-              "description": "Lets the check also run for threads in the shared checkout.",
-              "type": "boolean"
-            },
-            "command": {
-              "minLength": 1,
-              "pattern": "\\S",
+        "defaultThreadEnvMode": {
+          "anyOf": [
+            {
+              "enum": [
+                "local",
+                "worktree"
+              ],
               "type": "string"
             },
-            "icon": {
-              "$ref": "#/$defs/ProjectScriptIcon"
-            },
-            "id": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "name": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "previewUrl": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "runAsCheck": {
-              "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
-              "type": "boolean"
-            },
-            "runOnSettle": {
-              "type": "boolean"
-            },
-            "runOnWorktreeCreate": {
-              "type": "boolean"
-            },
-            "stopOnSettle": {
-              "type": "boolean"
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "id",
-            "name",
-            "command",
-            "icon",
-            "runOnWorktreeCreate"
-          ],
-          "type": "object"
+          ]
         },
-        "ClosedProviderOptionSelection": {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
+        "faviconPath": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned": {
+          "description": "Pinned projects lead project pickers.",
+          "type": "boolean"
+        },
+        "projectIcon": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "$ref": "#/$defs/ProjectIconColor"
+                    },
+                    "kind": {
+                      "const": "lucide",
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^\\s*(?:[a-z0-9]+(?:-[a-z0-9]+)*)\\s*$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "name",
+                    "color"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "emoji": {
+                      "maxLength": 32,
+                      "minLength": 1,
+                      "pattern": "\\S",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "emoji",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "emoji"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "$ref": "#/$defs/ProjectIconColor"
+                    },
+                    "kind": {
+                      "const": "monogram",
+                      "type": "string"
+                    },
+                    "text": {
+                      "maxLength": 32,
+                      "minLength": 1,
+                      "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "text",
+                    "color"
+                  ],
+                  "type": "object"
+                }
+              ]
             },
-            "value": {
-              "$ref": "#/$defs/ClosedOptionValue"
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "id",
-            "value"
           ],
-          "type": "object"
+          "description": "v1 `ProjectIconOverride`: only the known kinds are accepted from a tool."
         },
+        "projectId": {
+          "description": "A project the thread belongs to (card index column).",
+          "type": "string"
+        },
+        "scripts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "async": {
+                "type": "boolean"
+              },
+              "autoOpenPreview": {
+                "type": "boolean"
+              },
+              "checkInSharedCheckout": {
+                "description": "Lets the check also run for threads in the shared checkout.",
+                "type": "boolean"
+              },
+              "command": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "icon": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "play",
+                      "test",
+                      "lint",
+                      "configure",
+                      "build",
+                      "debug"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "id": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "previewUrl": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "runAsCheck": {
+                "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
+                "type": "boolean"
+              },
+              "runOnSettle": {
+                "type": "boolean"
+              },
+              "runOnWorktreeCreate": {
+                "type": "boolean"
+              },
+              "stopOnSettle": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "command",
+              "icon",
+              "runOnWorktreeCreate"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "projectId",
+        "clientRequestId"
+      ],
+      "type": "object",
+      "$defs": {
         "ProjectIconColor": {
           "anyOf": [
             {
@@ -1044,125 +1101,8 @@
               "type": "string"
             }
           ]
-        },
-        "ProjectId": {
-          "description": "A project the thread belongs to (card index column).",
-          "type": "string"
-        },
-        "ProjectScriptIcon": {
-          "anyOf": [
-            {
-              "enum": [
-                "play",
-                "test",
-                "lint",
-                "configure",
-                "build",
-                "debug"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "string"
-            }
-          ]
-        },
-        "ProviderInstanceId": {
-          "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
-          "type": "string"
-        },
-        "ThreadEnvModeKnown": {
-          "enum": [
-            "local",
-            "worktree"
-          ],
-          "type": "string"
         }
-      },
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "description": "`project.update` parameters (tools.ts:108; `ProjectUpdatePayload` project.ts:203-222). Omitted fields\nstay unchanged. The result is the updated [Project].",
-      "properties": {
-        "archived": {
-          "description": "Archived projects leave pickers; threads and files are kept.",
-          "type": "boolean"
-        },
-        "autoPull": {
-          "type": "boolean"
-        },
-        "defaultModelSelection": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ClosedModelSelection"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "defaultThreadEnvMode": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ThreadEnvModeKnown"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "faviconPath": {
-          "minLength": 1,
-          "pattern": "\\S",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "pinned": {
-          "description": "Pinned projects lead project pickers.",
-          "type": "boolean"
-        },
-        "projectIcon": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ClosedProjectIcon"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "v1 `ProjectIconOverride`: only the known kinds are accepted from a tool."
-        },
-        "projectId": {
-          "$ref": "#/$defs/ProjectId"
-        },
-        "scripts": {
-          "items": {
-            "$ref": "#/$defs/ClosedProjectScript"
-          },
-          "type": "array"
-        },
-        "title": {
-          "minLength": 1,
-          "pattern": "\\S",
-          "type": "string"
-        },
-        "workspaceRoot": {
-          "minLength": 1,
-          "pattern": "\\S",
-          "type": "string"
-        },
-        "clientRequestId": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "required": [
-        "projectId",
-        "clientRequestId"
-      ],
-      "title": "ProjectUpdateInput",
-      "type": "object"
+      }
     },
     "outputSchema": {
       "description": "The updated project. Every Project field with its type; goat_describe {path:\"project.read\", detail:\"full\", includeOutputSchema:true} details the nested script, icon and repository shapes.",

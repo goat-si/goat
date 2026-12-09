@@ -4,6 +4,7 @@ import type { RunId } from "./RunId.ts";
 import type { SearchSnippet } from "./SearchSnippet.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKind } from "./ThreadKind.ts";
+import type { ThreadSearchHitContext } from "./ThreadSearchHitContext.ts";
 import type { ThreadSearchSource } from "./ThreadSearchSource.ts";
 import type { ThreadStatus } from "./ThreadStatus.ts";
 
@@ -55,4 +56,8 @@ hostName?: string,
 /**
  * Remote machine/host identity when the hit came from a federated peer; absent for local hits.
  */
-host?: string, };
+host?: string,
+/**
+ * The messages around a message hit, when the search asked for `contextMessages`.
+ */
+context?: ThreadSearchHitContext, };

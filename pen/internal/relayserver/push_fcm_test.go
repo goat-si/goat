@@ -601,3 +601,33 @@ func TestLoadFCMCredentialsFileIsBounded(t *testing.T) {
 		t.Fatal("oversized credentials file accepted")
 	}
 }
+
+func TestFCMIncludesOpaqueRoutingInData(t *testing.T) {
+	fx := newFCMFixture(t, nil)
+	badge := 5
+	outcome, err := fx.provider.Send(context.Background(), PushTarget{
+		Platform:    PushPlatformAndroid,
+		Environment: PushEnvProduction,
+		Token:       fcmTestToken,
+	}, PushMessage{
+		Kind:          PushKindBotReply,
+		EventID:       "ev-fcm-1",
+		Title:         pushTitle,
+		Body:          pushBodyBotReply,
+		Badge:         &badge,
+		TTL:           time.Minute,
+		CollapseID:    pushCollapseReply,
+		ThreadID:      "thr_456",
+		BotID:         "main",
+		EnvironmentID: "node_xyz",
+	})
+	if err != nil || outcome != PushDelivered {
+		t.Fatalf("Send = (%v, %v)", outcome, err)
+	}
+	payload := pushDecodeJSON(t, fx.sends[0].body)
+	msg := payload["message"].(map[string]any)
+	data := msg["data"].(map[string]any)
+	if data["threadId"] != "thr_456" || data["botId"] != "main" || data["environmentId"] != "node_xyz" {
+		t.Fatalf("unexpected fcm data: %v", data)
+	}
+}

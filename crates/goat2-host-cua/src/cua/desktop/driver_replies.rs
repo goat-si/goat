@@ -9,7 +9,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::cua::action_outcome::ActionOutcomeSafety;
+use crate::cua::action_outcome::{ActionOutcomeSafety, is_value_write_tool, value_write_proven};
 use crate::cua::driver_outcome::{driver_outcome_safety, driver_reply_evidence, refusal_detail};
 use crate::cua::js::{collapse_js_space, is_js_space, js_trim, utf16_len, utf16_prefix};
 use crate::cua::refusal_routing::{RecoveryAction, SafeRefusalCode, clamp_recovery_action};
@@ -1488,9 +1488,17 @@ pub fn driver_result(tool: &str, reply: &Value) -> DispatchResult {
     let unreadable = readback_unreadable(fields);
     let not_editable = refusal_code(fields) == Some("not_editable");
     let keys_not_sent = get(fields, "keys_sent") == Some(&Value::Bool(false));
+    // A typed or set value is confirmed only when the driver read it back (action_outcome.rs).
+    let readback_missing = effect == Some("confirmed")
+        && is_value_write_tool(Some(tool))
+        && !value.is_some_and(value_write_proven);
     let category = match effect {
         Some("confirmed")
-            if !focus_unconfirmed && !unreadable && !not_editable && !keys_not_sent =>
+            if !focus_unconfirmed
+                && !unreadable
+                && !not_editable
+                && !keys_not_sent
+                && !readback_missing =>
         {
             DispatchCategory::Confirmed
         }
@@ -1516,6 +1524,9 @@ pub fn driver_result(tool: &str, reply: &Value) -> DispatchResult {
     }
     if unreadable {
         evidence.push("driver:readback_available=false".to_owned());
+    }
+    if readback_missing {
+        evidence.push("driver:value_readback=missing".to_owned());
     }
     let safety = driver_outcome_safety(Some(tool), reply, None);
     let recovery_action = match category {
@@ -1640,6 +1651,75 @@ mod structured_refusal_tests {
             partial_res.recovery_action,
             Some(RecoveryAction::UseDifferentTool)
         );
+    }
+
+    /// A value write (typed text, a set value) that the driver calls confirmed without saying it
+    /// read the value back is a claim with no proof: it reads as unverifiable, never confirmed,
+    /// and the receipt says the read-back was missing.
+    #[test]
+    fn a_value_write_confirmed_without_read_back_evidence_is_unverifiable() {
+        for tool in ["type_text", "type_text_chars", "set_value"] {
+            for payload in [
+                json!({"effect": "confirmed"}),
+                json!({"effect": "confirmed", "evidence": []}),
+                json!({"effect": "confirmed", "verified": false}),
+                json!({"effect": "confirmed", "verified": "true"}),
+                json!({"effect": "confirmed", "evidence": "value_readback"}),
+                json!({"effect": "confirmed", "evidence": [{"kind": "window_change", "detail": "a popup opened"}]}),
+                json!({"effect": "confirmed", "evidence": [{"detail": "value_readback"}]}),
+                json!({"effect": "confirmed", "verified": false, "evidence": [{"kind": "value_readback"}]}),
+            ] {
+                let reply = json!({"status": "settled", "result": {"isError": false, "structuredContent": payload}});
+                let res = driver_result(tool, &reply);
+                assert_eq!(
+                    res.category,
+                    DispatchCategory::Unverifiable,
+                    "{tool} {payload}"
+                );
+                assert!(
+                    res.evidence
+                        .contains(&"driver:value_readback=missing".to_owned()),
+                    "{tool} {payload}: {:?}",
+                    res.evidence
+                );
+                assert!(!res.evidence.contains(&"driver:effect=confirmed".to_owned()));
+                assert!(res.safety.possible_commit, "{tool} {payload}");
+                assert_eq!(res.safety.code, "write_indeterminate", "{tool} {payload}");
+                assert_eq!(res.recovery_action, Some(RecoveryAction::UseDifferentTool));
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_write_confirmed_with_read_back_evidence_stays_confirmed() {
+        for tool in ["type_text", "type_text_chars", "set_value"] {
+            for payload in [
+                // The pinned drivers' own shape: verified mirrors a trusted read-back.
+                json!({"effect": "confirmed", "verified": true, "path": "ax"}),
+                json!({"effect": "confirmed", "evidence": [{"kind": "value_readback", "detail": "value read back as 42"}]}),
+                json!({"effect": "confirmed", "evidence": [{"kind": "window_change"}, {"kind": "accessibility_readback"}]}),
+                json!({"effect": "confirmed", "evidence": [{"kind": "browser_readback"}]}),
+            ] {
+                let reply = json!({"status": "settled", "result": {"isError": false, "structuredContent": payload}});
+                let res = driver_result(tool, &reply);
+                assert_eq!(
+                    res.category,
+                    DispatchCategory::Confirmed,
+                    "{tool} {payload}"
+                );
+                assert_eq!(res.safety.code, "write_committed", "{tool} {payload}");
+                assert_eq!(res.recovery_action, None);
+            }
+        }
+        // Tools that do not write a value keep reading the driver's confirmed as before.
+        for tool in ["click", "press_key", "scroll"] {
+            let reply = json!({"status": "settled", "result": {"isError": false, "structuredContent": {"effect": "confirmed"}}});
+            assert_eq!(
+                driver_result(tool, &reply).category,
+                DispatchCategory::Confirmed,
+                "{tool}"
+            );
+        }
     }
 
     #[test]

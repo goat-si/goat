@@ -3,6 +3,8 @@
 //!     (cd pen && go build -o /tmp/goat2-pen-e2e .)
 //!     GOAT2_PEN_E2E_BIN=/tmp/goat2-pen-e2e cargo test -p goat2-host-mesh pen_dial::e2e -- --ignored
 //!
+//! On Windows the same with a goat2-pen.exe (the nodes listen on AF_UNIX control sockets there too).
+//!
 //! A local plain relay, node a with service goat2 registered by goat2-mesh (the host's own registration and delivery
 //! proof), and node b joined to it. b's host opens the stream through b's node with op service.dial: the bytes echo,
 //! the path is the relay, b's node counts them, and the goat2-pen given for a pipe is never started.
@@ -34,9 +36,8 @@ impl Nodes {
     /// Runs goat2-pen for node n with a scrubbed environment (AGENTS.md self-hosting isolation).
     fn pen(&self, n: &str, args: &[&str]) -> String {
         let home = self.home(n);
-        let out = Command::new(&self.bin)
+        let out = scrubbed(Command::new(&self.bin))
             .args(args)
-            .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("GOAT2_PEN_HOME", &home)
             .env("GOAT2_PEN_SERVICE", "none")
@@ -63,9 +64,8 @@ impl Nodes {
 impl Drop for Nodes {
     fn drop(&mut self) {
         for n in ["a", "b"] {
-            let _ = Command::new(&self.bin)
+            let _ = scrubbed(Command::new(&self.bin))
                 .arg("down")
-                .env_clear()
                 .env("GOAT2_PEN_HOME", self.home(n))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -80,6 +80,23 @@ fn ls(nodes: &Nodes, n: &str) -> serde_json::Value {
     serde_json::from_str(&nodes.pen(n, &["ls", "--json"])).unwrap()
 }
 
+/// An empty environment (AGENTS.md self-hosting isolation); Windows keeps SystemRoot, which Go's networking needs.
+fn scrubbed(mut cmd: Command) -> Command {
+    cmd.env_clear();
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", root);
+    }
+    cmd
+}
+
+/// A goat2-pen that records a start and fails; on Windows one that does not exist (a pipe could not start).
+#[cfg(windows)]
+fn fake_pen(dir: &Path) -> PathBuf {
+    dir.join("never-pen.exe")
+}
+
+#[cfg(unix)]
 fn fake_pen(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let p = dir.join("never-pen");
@@ -100,13 +117,15 @@ fn fake_pen(dir: &Path) -> PathBuf {
 async fn a_real_node_carries_the_hosts_service_stream_with_no_pipe() {
     let bin = PathBuf::from(std::env::var("GOAT2_PEN_E2E_BIN").expect("GOAT2_PEN_E2E_BIN"));
     // Short: control sockets live under it.
+    #[cfg(unix)]
     let root = tempfile::Builder::new()
         .prefix("g2e")
         .tempdir_in("/tmp")
         .unwrap();
-    let mut relay = Command::new(&bin)
+    #[cfg(windows)]
+    let root = tempfile::Builder::new().prefix("g2e").tempdir().unwrap();
+    let mut relay = scrubbed(Command::new(&bin))
         .args(["relay", "serve", "--plain", "--listen", "127.0.0.1:0"])
-        .env_clear()
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

@@ -147,8 +147,9 @@ export class OpenCodeSession implements EngineSession {
       const initialBase = permissionRules(params.runtimeMode);
       const initialPermission = denySubagents ? [...initialBase, { permission: "task", pattern: "*", action: "deny" as const }] : initialBase;
       const response = params.resume
-        ? resumed!
+        ? resumed
         : await api.session.create({ permission: initialPermission, metadata: { goatPermissionBase: initialBase, goatSubagentDeny: denySubagents } }, { throwOnError: true });
+      if (!response) throw new Error("session missing");
       if (!response.data?.id) throw new Error("session missing");
       if (params.resume) await OpenCodeSession.requireIdle(api, [response.data.id, ...children.map((child) => child.id)]);
       let subagentsDenied = denySubagents;
@@ -173,7 +174,8 @@ export class OpenCodeSession implements EngineSession {
     const seen = new Set([rootId]); const pending = [{ id: rootId, bases: rootBases }]; const found: ChildSnapshot[] = [];
     const signal = AbortSignal.timeout(10_000);
     while (pending.length) {
-      const parent = pending.shift()!;
+      const parent = pending.shift();
+      if (parent === undefined) break;
       const response = await api.session.children({ sessionID: parent.id }, { throwOnError: true, signal });
       if (!response.data) throw new Error("missing children");
       for (const child of response.data) {
@@ -254,7 +256,8 @@ export class OpenCodeSession implements EngineSession {
       }
       return;
     }
-    const usage = turn.lastUsage && ![...turn.usagePending.values()].some((pending) => [...pending.values()].some((entry) => entry.order > turn.lastUsage!.order)) ? turn.lastUsage.usage : undefined;
+    const lastUsage = turn.lastUsage;
+    const usage = lastUsage && ![...turn.usagePending.values()].some((pending) => [...pending.values()].some((entry) => entry.order > lastUsage.order)) ? lastUsage.usage : undefined;
     if (usage && outcome.type === "done" && !turn.usageLookupDone) {
       turn.heldOutcome = outcome;
       if (!turn.usageLookup) {
@@ -659,7 +662,8 @@ export class OpenCodeSession implements EngineSession {
     if (settings.runtimeMode !== this.config.runtimeMode) return { status: "declined" as const, reason: "OpenCode cannot switch runtime mode in a session" };
     const held = this.background;
     if (held && !held.settled) {
-      if (!parsedModel(settings.modelSelection.model) || !promptParts(inputs).length) return { status: "declined" as const, reason: "OpenCode prompt or model is invalid" };
+      const model = parsedModel(settings.modelSelection.model);
+      if (!model || !promptParts(inputs).length) return { status: "declined" as const, reason: "OpenCode prompt or model is invalid" };
       this.background = undefined;
       const turn = this.newTurn(settings, messageId()); turn.admitted = true; turn.deferred = held;
       for (const id of held.promptIds) turn.promptIds.add(id);
@@ -676,7 +680,7 @@ export class OpenCodeSession implements EngineSession {
         try {
           const compact = inputs.every((input) => input.attachments.length === 0) && inputs.map((input) => input.text).filter(Boolean).join("\n").trim() === "/compact";
           if (compact) {
-            const result = await this.api.session.summarize({ sessionID: this.engineRef, ...parsedModel(settings.modelSelection.model)!, auto: false }, { throwOnError: false, signal: turn.controller.signal });
+            const result = await this.api.session.summarize({ sessionID: this.engineRef, ...model, auto: false }, { throwOnError: false, signal: turn.controller.signal });
             if (result.error !== undefined) throw new Error("OpenCode compaction admission failed");
             if (this.active === turn && !turn.interrupted) { this.emitCompaction(turn); this.finish(turn, { type: "done" }); }
           } else { await this.submit(turn, inputs, this.first); this.first = false; }
@@ -697,7 +701,8 @@ export class OpenCodeSession implements EngineSession {
     } catch { return { status: "unknown" as const, reason: "OpenCode session status could not be checked" }; }
     if (this.active) return { status: "declined" as const, reason: "a turn is already running" };
     if (this.background !== prior) return { status: "declined" as const, reason: "OpenCode background work changed while starting the turn" };
-    if (!parsedModel(settings.modelSelection.model)) return { status: "declined" as const, reason: "OpenCode model must use provider/model format" };
+    const model = parsedModel(settings.modelSelection.model);
+    if (!model) return { status: "declined" as const, reason: "OpenCode model must use provider/model format" };
     if (!promptParts(inputs).length) return { status: "declined" as const, reason: "OpenCode requires text or an attachment" };
     const turn = this.newTurn(settings, messageId());
     if (prior) {
@@ -720,7 +725,6 @@ export class OpenCodeSession implements EngineSession {
     try {
       const operation = turn.controller.signal.aborted ? cancelled : (async () => {
         if (compact) {
-          const model = parsedModel(settings.modelSelection.model)!;
           const result = await this.api.session.summarize({ sessionID: this.engineRef, ...model, auto: false }, { throwOnError: false, signal: turn.controller.signal });
           if (result.error !== undefined) {
             if (result.response) throw new Error("OpenCode rejected the request", { cause: { status: result.response.status } });
@@ -809,7 +813,8 @@ export class OpenCodeSession implements EngineSession {
     try {
       const seen = new Set([this.engineRef]); const pending = [this.engineRef];
       while (pending.length) {
-        const parent = pending.shift()!;
+        const parent = pending.shift();
+        if (parent === undefined) break;
         const children = await this.api.session.children({ sessionID: parent }, { throwOnError: true, signal });
         if (!children.data) throw new Error("missing children");
         for (const child of children.data) {

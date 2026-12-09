@@ -16,8 +16,11 @@ function probed(version: string): ProbedOpenCode | undefined {
   const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(normalized);
   if (!match || match[4]?.split(".").some((part) => /^0\d+$/.test(part))) return undefined;
   const numbers = match.slice(1, 4).map(Number);
-  if (!numbers.every(Number.isSafeInteger)) return undefined;
-  return { generation: numbers[0]! >= 2 ? "v2" : "v1", version };
+  const major = numbers[0];
+  const minor = numbers[1];
+  const patch = numbers[2];
+  if (major === undefined || minor === undefined || patch === undefined || !numbers.every(Number.isSafeInteger)) return undefined;
+  return { generation: major >= 2 ? "v2" : "v1", version };
 }
 
 export function classifyOpenCodeCliVersion(output: string): ProbedOpenCode | undefined {

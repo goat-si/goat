@@ -62,6 +62,10 @@ pub fn hello_for_host(host: &dyn WsHost) -> goat2_contracts::MeshHello {
         hello
             .capabilities
             .push(goat2_contracts::LIVE_ACCESS_CAPABILITY.to_owned());
+        // Remote Phone Use is served only under the same enforcement (S6 / 6C-3).
+        hello
+            .capabilities
+            .push(goat2_contracts::remote_phone::REMOTE_PHONE_CAPABILITY.to_owned());
     }
     // Advertised only by a host with a desktop engine that enforces remoteLiveAccess.desktop on it.
     if crate::ws::remote_app::serves_remote_app(host) {

@@ -35,6 +35,8 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
         canAskAgain: true,
       })),
       onBarcodeScanned: null as ((result: { data: string }) => void) | null,
+      dismissKeyboard: vi.fn(),
+      scrollTo: vi.fn(),
     },
   };
 });
@@ -58,6 +60,7 @@ vi.mock("react-native", () => ({
     </button>
   ),
   Linking: { openSettings: vi.fn() },
+  Keyboard: { dismiss: () => harness.dismissKeyboard() },
   Platform: { OS: "ios" },
   StyleSheet: { absoluteFill: {} },
 }));
@@ -97,7 +100,21 @@ vi.mock("expo-haptics", () => ({
 }));
 vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: harness.alert, confirm: harness.confirm }));
-vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
+vi.mock("../../components/ui/ScreenScrollView", async () => {
+  const { useImperativeHandle } = await import("react");
+  return {
+    ScreenScrollView: ({
+      children,
+      ref,
+    }: {
+      children?: ReactNode;
+      ref?: import("react").Ref<{ scrollTo: (opts: { y: number; animated?: boolean }) => void }>;
+    }) => {
+      useImperativeHandle(ref, () => ({ scrollTo: harness.scrollTo }));
+      return <>{children}</>;
+    },
+  };
+});
 vi.mock("../../components/ui/AppText", () => ({
   AppText: Children,
   AppTextInput: (props: {
@@ -1018,4 +1035,43 @@ it("does not dial the same Pen link twice while its pairing runs, and still retr
   });
   expect(retryPair).toHaveBeenCalledWith(link);
   expect(screen.container.textContent).toContain("Machine paired");
+});
+
+it("renders PairingViewCard above PairingScanCard for goat2://pair?pen= deep links so the 6-digit code appears above the fold, and scrolls to top on pasted/invalid Pen links (#4812 P2)", async () => {
+  let emitView: ((view: { tag: string; [key: string]: unknown }) => void) | undefined;
+  const pairDeferred = Promise.withResolvers<{ tag: "paired"; deviceId: string | null }>();
+
+  using screen = setup({ intent: "add-server" }, false);
+  harness.createMobilePenPairing.mockImplementationOnce(
+    async (show: (view: { tag: string; [key: string]: unknown }) => void) => {
+      emitView = show;
+      return { pair: vi.fn(() => pairDeferred.promise), identified: vi.fn(async () => "completed" as const) };
+    },
+  );
+
+  const penToken = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+  await act(async () => {
+    screen.rerender({ intent: "add-server", pen: penToken });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  act(() => emitView?.({ tag: "code", code: "619402" }));
+
+  const text = screen.container.textContent ?? "";
+  expect(text.indexOf("619 402")).toBeGreaterThanOrEqual(0);
+  expect(text.indexOf("Scan QR code")).toBeGreaterThanOrEqual(0);
+  expect(text.indexOf("619 402")).toBeLessThan(text.indexOf("Scan QR code"));
+
+  // Submitting an invalid Pen link from Advanced dismisses the keyboard, scrolls to top, and shows the error above Scan QR code.
+  harness.dismissKeyboard.mockClear();
+  harness.scrollTo.mockClear();
+  await act(async () => {
+    screen.edit("Pen link", "not-a-pen-link");
+  });
+  await screen.pressReturn("Pen link");
+  expect(harness.dismissKeyboard).toHaveBeenCalled();
+  expect(harness.scrollTo).toHaveBeenCalledWith({ y: 0, animated: true });
+  const errorText = screen.container.textContent ?? "";
+  expect(errorText.indexOf("Pairing failed")).toBeGreaterThanOrEqual(0);
+  expect(errorText.indexOf("Pairing failed")).toBeLessThan(errorText.indexOf("Scan QR code"));
 });

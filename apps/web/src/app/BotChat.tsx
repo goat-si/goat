@@ -30,6 +30,7 @@ import { hasVisibleBotChatActivity } from "../bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
 import { Face } from "../bot-home/Face.tsx";
 import { executeReturnToBotAction, sendComputerUseControl } from "../threads/ThreadMode.tsx";
+import { clearThreadManualUnread, isThreadManuallyUnread } from "../threads/useReadBaselines.ts";
 import { QueuedMessages } from "../threads/QueuedMessages.tsx";
 import { PressureHoldBanner } from "../threads/PressureHoldBanner.tsx";
 import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, hasActiveComputerUseStrip, WorkspaceRestoreBanner, stopParentBackgroundWork, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1BotMarkdown, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
@@ -127,6 +128,35 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   // W3-Chat S2g: message Reply/Copy with a quote chip, table copy, the unread jump pill and the document viewer.
   const polish = useBotChatPolish({ threadId: bot.threadId, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
+  const botCardSeq = bot.card?.appliedSeq ?? null;
+  const botCardMachine = bot.card?.machine ?? null;
+  const markBotRead = useStableCallback(() => {
+    const id = bot.threadId;
+    if (!id) return;
+    const card = client.getSnapshot().state.cards[id];
+    if (!card || card.machine) return;
+    if (isThreadManuallyUnread(id)) return;
+    clearThreadManualUnread(id);
+    void client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq }).catch(() => undefined);
+  });
+  // ratchet-allow react-effect-hooks -- Mark the visible bot chat read on open, card arrival, focus return, and leave so host unread state stays synced.
+  useEffect(() => {
+    const id = bot.threadId;
+    if (!id || botCardSeq === null || botCardMachine !== null) return;
+    if (typeof document === "undefined" || (document.visibilityState === "visible" && document.hasFocus())) {
+      markBotRead();
+    }
+    const onFocus = () => {
+      if (document.visibilityState === "visible" && document.hasFocus()) markBotRead();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+      if (!isThreadManuallyUnread(id)) markBotRead();
+    };
+  }, [bot.threadId, botCardSeq, botCardMachine, markBotRead]);
   const [editing, setEditing] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);

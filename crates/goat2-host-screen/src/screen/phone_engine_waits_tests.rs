@@ -65,6 +65,7 @@ fn ctx(epoch: u64, budget: Duration) -> PhoneCallCtx {
         binding: Some(PhoneBinding {
             device_id: DEVICE.to_owned(),
             control_epoch: Some(epoch),
+            host: None,
         }),
         target_ref: None,
         limits: AppLimits::default(),

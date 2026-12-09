@@ -1,5 +1,5 @@
 // Frozen thread-mode parts (lane F, 2026-11-29). The thread boards (1NEM-1, 1N65-1, 1OXX-1) were redrawn from GOAT v1
-// code and are a visual check only; scripts/paper-parts.py copies these into apps/web/src/paper/parts.tsx as they
+// code and are a visual check only; scripts/paper-parts.py copies these into the joined paper parts text as they
 // were last generated, until each thread-view slice retires them. Each block follows its PARTS config line; the
 // generator refuses to run if a frozen part's config in paper-parts.py no longer matches.
 

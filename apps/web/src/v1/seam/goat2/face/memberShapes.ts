@@ -12,8 +12,11 @@ export const memberShapeId = (shape: string): MemberShapeId => (Object.hasOwn(SH
 
 export function memberEyes(shape: MemberShapeId): FaceEyeCentres {
   const [left, right] = SHAPES[shape].eyes;
+  if (left === undefined || right === undefined) {
+    throw new TypeError(`member shape ${shape} is missing an eye`);
+  }
   const at = (eye: { readonly x: string; readonly y: string }) => ({ x: 2 + (Number(eye.x) + EYE_HALF.x) / 2, y: (Number(eye.y) + EYE_HALF.y) / 2 });
-  const l = at(left!), r = at(right!);
+  const l = at(left), r = at(right);
   return { left: Number(l.x.toFixed(3)), right: Number(r.x.toFixed(3)), y: Number(l.y.toFixed(3)) };
 }
 
