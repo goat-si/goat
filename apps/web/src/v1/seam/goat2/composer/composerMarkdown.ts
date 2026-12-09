@@ -151,8 +151,8 @@ function serializeInlineContent(parent: ProseMirrorNode, richText: boolean): str
       }
       let wrapped = text;
       // Apply innermost (code) to outermost (strike)
-      for (let i = active.length - 1; i >= 0; i -= 1) {
-        const delim = MARK_DELIMITERS[active[i]!];
+      for (const name of active.slice().reverse()) {
+        const delim = MARK_DELIMITERS[name];
         wrapped = `${delim}${wrapped}${delim}`;
       }
       out += wrapped;
@@ -590,20 +590,16 @@ export function parseMarkdownToTiptapContent(
     const plainBlocks: JSONContent[] = [];
     let idx = 0;
     while (idx < lines.length) {
-      const line = lines[idx]!;
+      const line = lines[idx];
+      if (line === undefined) break;
       const fenceMatch = /^(`{3,})([\w.+-]*)\s*$/.exec(line);
       if (fenceMatch) {
-        const fence = fenceMatch[1]!;
-        let closeIndex = -1;
-        for (let j = idx + 1; j < lines.length; j += 1) {
-          if (lines[j]!.trim() === fence) {
-            closeIndex = j;
-            break;
-          }
-        }
+        const [, fence] = fenceMatch;
+        const openIndex = idx;
+        const closeIndex = lines.findIndex((candidate, j) => j > openIndex && candidate.trim() === fence);
         if (closeIndex !== -1) {
-          for (let k = idx; k <= closeIndex; k += 1) {
-            plainBlocks.push(plainTextParagraphNode(lines[k]!));
+          for (const fencedLine of lines.slice(idx, closeIndex + 1)) {
+            plainBlocks.push(plainTextParagraphNode(fencedLine));
           }
           idx = closeIndex + 1;
           continue;
@@ -622,20 +618,16 @@ export function parseMarkdownToTiptapContent(
   let i = 0;
 
   while (i < lines.length) {
-    const line = lines[i]!;
+    const line = lines[i];
+    if (line === undefined) break;
 
     // Fenced code block
     const fenceMatch = /^(`{3,})([\w.+-]*)\s*$/.exec(line);
     if (fenceMatch) {
-      const fence = fenceMatch[1]!;
-      const language = fenceMatch[2] || null;
-      let closeIndex = -1;
-      for (let j = i + 1; j < lines.length; j += 1) {
-        if (lines[j]!.trim() === fence) {
-          closeIndex = j;
-          break;
-        }
-      }
+      const [, fence, languageMatch] = fenceMatch;
+      const language = languageMatch || null;
+      const openIndex = i;
+      const closeIndex = lines.findIndex((candidate, j) => j > openIndex && candidate.trim() === fence);
       if (closeIndex !== -1) {
         const code = lines.slice(i + 1, closeIndex).join("\n");
         blocks.push({
@@ -658,8 +650,9 @@ export function parseMarkdownToTiptapContent(
     // Heading
     const headingMatch = /^(#{1,6}) (.*)$/.exec(line);
     if (headingMatch) {
-      const level = headingMatch[1]!.length;
-      const content = parseInlineMarkdownToJson(headingMatch[2]!, true, parseChips, tabRecords, options);
+      const [, hashes = "", headingText = ""] = headingMatch;
+      const level = hashes.length;
+      const content = parseInlineMarkdownToJson(headingText, true, parseChips, tabRecords, options);
       blocks.push({
         type: "heading",
         attrs: { level },
@@ -672,8 +665,10 @@ export function parseMarkdownToTiptapContent(
     // Blockquote (consecutive lines starting with >)
     if (/^>(?: |$)/.test(line)) {
       const quoteLines: string[] = [];
-      while (i < lines.length && /^>(?: |$)/.test(lines[i]!)) {
-        quoteLines.push(lines[i]!.replace(/^> ?/, ""));
+      while (i < lines.length) {
+        const quoteLine = lines[i];
+        if (quoteLine === undefined || !/^>(?: |$)/.test(quoteLine)) break;
+        quoteLines.push(quoteLine.replace(/^> ?/, ""));
         i += 1;
       }
       blocks.push({
@@ -686,8 +681,10 @@ export function parseMarkdownToTiptapContent(
     // Bullet list
     if (/^[-*+] /.test(line)) {
       const items: JSONContent[] = [];
-      while (i < lines.length && /^[-*+] /.test(lines[i]!)) {
-        const itemText = lines[i]!.replace(/^[-*+] /, "");
+      while (i < lines.length) {
+        const itemLine = lines[i];
+        if (itemLine === undefined || !/^[-*+] /.test(itemLine)) break;
+        const itemText = itemLine.replace(/^[-*+] /, "");
         items.push({ type: "listItem", content: [paragraphNode(itemText, true, parseChips, tabRecords, options)] });
         i += 1;
       }
@@ -701,9 +698,10 @@ export function parseMarkdownToTiptapContent(
       const start = Number(orderedFirst[1]);
       const items: JSONContent[] = [];
       while (i < lines.length) {
-        const m = /^(\d+)\. (.*)$/.exec(lines[i]!);
+        const m = /^(\d+)\. (.*)$/.exec(lines[i] ?? "");
         if (!m) break;
-        items.push({ type: "listItem", content: [paragraphNode(m[2]!, true, parseChips, tabRecords, options)] });
+        const [, , itemText = ""] = m;
+        items.push({ type: "listItem", content: [paragraphNode(itemText, true, parseChips, tabRecords, options)] });
         i += 1;
       }
       blocks.push({ type: "orderedList", attrs: { start }, content: items });

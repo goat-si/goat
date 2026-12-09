@@ -17,6 +17,6 @@ paragraph becomes a line break; a blank line still starts a paragraph; code bloc
 and replaces that one function; `apps/web/src/v1/seam/npm-aliases.json` points `@goat/shared/markdownPipeline` at it.
 Recorded in `docs/PROVENANCE.md` (bridge table). Find excerpts (`threadFindText.ts`, relative import) keep v1's rule.
 
-**Checked by** `apps/web/e2e/boards.spec.ts` "an answer's single newlines render as line breaks": twelve lines render
+**Checked by** `apps/web/e2e/boards-thread-new.spec.ts` "an answer's single newlines render as line breaks": twelve lines render
 with eleven line breaks, a blank line still splits paragraphs, a list, a table and a fenced code block render as before,
 in the thread view and the bot chat.

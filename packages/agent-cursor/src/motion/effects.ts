@@ -107,14 +107,15 @@ export function trail(traj: Trajectory, t: number): TrailSeg[] {
     ]);
   }
   let length = 0;
-  for (let i = 1; i <= steps; i++) {
-    length += Math.hypot(pts[i]![0] - pts[i - 1]![0], pts[i]![1] - pts[i - 1]![1]);
+  for (const [i, b] of pts.entries()) {
+    const a = pts[i - 1];
+    if (a) length += Math.hypot(b[0] - a[0], b[1] - a[1]);
   }
   const fade = Math.min(length / spec.fadeLen, 1);
   const out: TrailSeg[] = [];
-  for (let i = 1; i <= steps; i++) {
-    const a = pts[i - 1]!;
-    const b = pts[i]!;
+  for (const [i, b] of pts.entries()) {
+    const a = pts[i - 1];
+    if (!a) continue;
     const k = i / steps;
     if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 0.3) {
       out.push({
