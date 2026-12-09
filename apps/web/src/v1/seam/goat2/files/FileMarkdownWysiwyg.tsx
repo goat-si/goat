@@ -14,7 +14,7 @@ import {
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { ScopedThreadRef } from "@goat/contracts";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
+import { resolvePathLinkTarget } from "../pathLinkTarget";
 import { ScrollArea } from "../../../components/ui/scroll-area";
 import type { DraftId } from "../../../composerDraftStore";
 import { FileMarkdownSelectionToolbar } from "../../../components/files/FileMarkdownSelectionToolbar";

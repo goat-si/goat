@@ -9,7 +9,7 @@ export { closeThreadRightPanelTab, offeredRightPanelSurfaces, OFFERED_SURFACES, 
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
+import { resolvePathLinkTarget } from "../pathLinkTarget";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
