@@ -30,6 +30,9 @@ function focusedElement(event: Pick<ShortcutKeyEventLike, "target">): Element | 
 
 const SPLIT_PANE = "[data-split-thread-pane]";
 
+/** The default rule: a conversation on its own takes the chord wherever focus is (stable, so the listener stays put). */
+const anyFocus = (): boolean => true;
+
 /** The split thread takes the chord when focus is in it or the bot chat beside it is inert (narrow takeover). */
 export function splitPaneOwnsFind(focused: Element | null): boolean {
   return Boolean(focused?.closest(SPLIT_PANE)) || document.querySelector("[data-split-main][inert]") !== null;
@@ -37,7 +40,7 @@ export function splitPaneOwnsFind(focused: Element | null): boolean {
 
 /** Opens find on `threadId` (the timeline's thread key; null: no conversation on screen) on the find chord, when
  *  `owns` (given the focused element) accepts it. */
-export function useThreadFindShortcut(threadId: string | null, owns: (focused: Element | null) => boolean = () => true): void {
+export function useThreadFindShortcut(threadId: string | null, owns: (focused: Element | null) => boolean = anyFocus): void {
   // ratchet-allow react-effect-hooks -- subscribes the window keydown listener for the find chord while this conversation is on screen
   useEffect(() => {
     if (threadId === null) return;
