@@ -207,7 +207,7 @@ export function GoatBotPersonCaption(props: {
             accessibilityRole="button"
             disabled={!props.canSend}
             onPress={() => props.onRetry(delivery.clientKey)}
-            className="p-2"
+            className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
           >
             <Text className="text-sm text-foreground">Retry</Text>
           </Pressable>
@@ -215,7 +215,7 @@ export function GoatBotPersonCaption(props: {
         <Pressable
           accessibilityRole="button"
           onPress={() => props.onDiscard?.(delivery.clientKey)}
-          className="p-2"
+          className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
         >
           <Text className="text-sm text-foreground">Discard</Text>
         </Pressable>
@@ -337,6 +337,7 @@ function GoatBotChoiceBadge(props: { readonly letter: string; readonly chosen?: 
       }
     >
       <Text
+        allowFontScaling={false}
         className={
           props.chosen
             ? "text-xs font-semibold text-goat-person-message-foreground"
