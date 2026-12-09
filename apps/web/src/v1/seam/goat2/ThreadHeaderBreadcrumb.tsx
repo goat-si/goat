@@ -7,6 +7,10 @@
 // sidebar row). The row has no right padding: v1's pr-24 / pr-10 (right panel open) keeps the panel controls clear of a
 // row that also holds notes and side chat, while GOAT 2's ThreadFrame gives every header control its own column
 // (data-window-controls) beside this one.
+// Width budget (owner report 2026-12-09): the open thread's title gets the room first. With a parent crumb each
+// ancestor (project, parent) is capped at a quarter of the row (and a fixed rem cap on wide rows), so a long parent title
+// (a first-message fallback can run past 100 characters) ellipsizes with its full text in the tooltip, and the title
+// keeps at least half the row instead of shrinking to its 40px floor.
 import { FolderIcon } from "../../components/solar";
 import { MiddleTruncate } from "../../components/ui/middle-truncate";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSeparator, WorkspaceBreadcrumbText } from "../../components/WorkspaceBreadcrumb";
@@ -15,6 +19,7 @@ import { HintTooltip } from "./HintTooltip.tsx";
 
 export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onOpenThread }: { project: string; title: string; parent?: { threadId: string; title: string } | null; launchedBy?: { readonly threadId: string; readonly title?: string | null; readonly threadTitle?: string | null } | null; onOpenThread?: (id: string) => void }) {
   const effectiveParent = parent ?? (launchedBy?.threadId ? { threadId: launchedBy.threadId, title: launchedBy.title ?? launchedBy.threadTitle ?? "Parent thread" } : null);
+  const showParent = effectiveParent !== null && onOpenThread !== undefined;
   return (
     <V1Boundary data-thread-header="" style={{ display: "flex", flex: "1 1 0%", minWidth: 0 }}>
       {/* UX audit R12: with no room for text (a narrow window) the breadcrumb turns transparent as a whole; otherwise the
@@ -24,7 +29,7 @@ export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onO
         <WorkspaceBreadcrumb ariaLabel="Thread breadcrumb" className="flex-1 overflow-clip [overflow-clip-margin:2px] @max-[4rem]/thread-header:opacity-0 @max-[4rem]/thread-header:focus-within:opacity-100">
           {project ? (
             <>
-              <WorkspaceBreadcrumbItem className="max-w-1/2 shrink">
+              <WorkspaceBreadcrumbItem className={showParent ? "max-w-[min(12rem,25%)] shrink" : "max-w-1/2 shrink"}>
                 <span data-thread-header-project="" className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-sm font-normal text-muted-foreground">
                   <FolderIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/85" />
                   <MiddleTruncate data-slot="workspace-breadcrumb-text" value={project} showTitle={false} variant="cap-aligned" />
@@ -36,8 +41,8 @@ export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onO
             </>
           ) : null}
           {/* v1 ChatHeader.tsx:373-420 @ 916b5ccc1b2: navigate back through the parent crumb. */}
-          {effectiveParent && onOpenThread ? <>
-            <WorkspaceBreadcrumbItem className="min-w-0 shrink">
+          {showParent ? <>
+            <WorkspaceBreadcrumbItem className="max-w-[min(16rem,25%)] shrink">
               <HintTooltip label={effectiveParent.title}><button type="button" className="min-w-0 truncate" onClick={() => onOpenThread(effectiveParent.threadId)}><WorkspaceBreadcrumbText>{effectiveParent.title}</WorkspaceBreadcrumbText></button></HintTooltip>
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator />
