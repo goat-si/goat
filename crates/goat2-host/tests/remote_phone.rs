@@ -24,10 +24,13 @@ const SIM: &str = "11111111-2222-3333-4444-555555555555";
 const EMU: &str = "emulator-5554";
 const IPHONE: &str = "00008110-0011223344556677";
 
+/// One call Mac B's engine saw: method, its caller thread, bound device, arguments.
+type SeenCall = (PhoneMethod, String, Option<String>, Value);
+
 /// Mac B's phone engine: records what reaches it, as Mac B's own engine would run it.
 #[derive(Default)]
 struct RecordingEngine {
-    calls: Mutex<Vec<(PhoneMethod, String, Option<String>, Value)>>,
+    calls: Mutex<Vec<SeenCall>>,
 }
 
 impl RecordingEngine {
@@ -186,7 +189,7 @@ async fn control_drives_a_remote_simulator_as_the_owners_own_caller() {
     assert_eq!(tap.effect, Effect::Started);
     assert_eq!(tap.value["host"], "device-b");
 
-    let calls = engine.calls.lock().unwrap();
+    let calls = engine.calls.lock().unwrap().clone();
     assert_eq!(
         calls.iter().map(|c| c.0).collect::<Vec<_>>(),
         vec![
@@ -203,7 +206,6 @@ async fn control_drives_a_remote_simulator_as_the_owners_own_caller() {
     }
     assert_eq!(calls[2].2.as_deref(), Some(binding.device_id.as_str()));
     assert_eq!(calls[2].3, json!({"x": 10, "y": 20}));
-    drop(calls);
     mesh.close().await;
 }
 

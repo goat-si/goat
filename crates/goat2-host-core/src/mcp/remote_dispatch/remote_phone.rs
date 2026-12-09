@@ -17,14 +17,16 @@ pub(crate) struct PeerPhoneTransport(pub(crate) std::sync::Weak<crate::core::Inn
 #[async_trait]
 impl RemotePhoneTransport for PeerPhoneTransport {
     fn resolve(&self, target: &str) -> Result<Option<String>, PhoneError> {
-        let host = self.0.upgrade().map(|inner| Host { inner });
-        let resolved = host.map(|host| resolve_target_host(&host, Some(target)));
-        match resolved {
-            Some(Ok(peer)) => Ok(peer),
-            _ => Err(PhoneError::not_sent(
+        let refused = || {
+            PhoneError::not_sent(
                 "invalid_argument",
                 "screen.phone({ host }) needs a machine name or id; nothing was sent.",
-            )),
+            )
+        };
+        let inner = self.0.upgrade().ok_or_else(refused)?;
+        match resolve_target_host(&Host { inner }, Some(target)) {
+            Ok(peer) => Ok(peer),
+            Err(_) => Err(refused()),
         }
     }
 

@@ -17,10 +17,19 @@ use crate::screen::phone_port::{AppImage, AppLimits, Effect, PhoneReadiness, Pho
 
 // ------------------------------------------------------------------ fakes
 
+/// One call the fake engine saw: method, caller thread, binding, "no secret store", arguments.
+type SeenCall = (PhoneMethod, ThreadId, Option<PhoneBinding>, bool, Value);
+/// The fake transport's answer for one request.
+type Answer = Box<
+    dyn Fn(&RemotePhoneRequest) -> Result<RemotePhoneOutcome, RemotePhoneTransportError>
+        + Send
+        + Sync,
+>;
+
 /// Records every call; binds the asked device (or "sim-1"); input is Started, reads NotSent.
 #[derive(Default)]
 struct FakeEngine {
-    calls: Mutex<Vec<(PhoneMethod, ThreadId, Option<PhoneBinding>, bool, Value)>>,
+    calls: Mutex<Vec<SeenCall>>,
     during: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     not_ready: bool,
 }
@@ -90,11 +99,7 @@ impl PhoneEngine for FakeEngine {
 /// Answers each request with what `answer` builds; `me` names this machine.
 struct FakeTransport {
     sent: Mutex<Vec<(String, ThreadId, RemotePhoneRequest)>>,
-    answer: Box<
-        dyn Fn(&RemotePhoneRequest) -> Result<RemotePhoneOutcome, RemotePhoneTransportError>
-            + Send
-            + Sync,
-    >,
+    answer: Answer,
 }
 
 impl FakeTransport {
