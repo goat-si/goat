@@ -147,11 +147,11 @@ Commits on `goat/49077818` from `26f5ca3f7b`, each unit red first unless noted:
 
 ## Check (C)
 
-On `4b66dcdf05`:
+On `4b66dcdf05` (the mobile suite rerun on `a6b433e43c`):
 
 - `pnpm --filter @goat2/client typecheck` and `test`: exit 0. `packages/v1/client-runtime`: `pnpm typecheck` exit 0,
   `vp test run src/goat2 src/connection` exit 0.
-- `apps/mobile` (`@goat/mobile`): `pnpm typecheck` exit 0. `pnpm test`: 842 files, 8071 passed, 1 skipped after moving
+- `apps/mobile` (`@goat/mobile`): `pnpm typecheck` exit 0. `pnpm test`: 842 files, 8072 passed, 1 skipped after moving
   the native calls out of the component (the first run failed only `reactCompilerCoverage` on `import()` in the
   component; that test passes now).
 - `apps/web`: `vitest run --project unit src/settings/machines src/settings/MachinesSettingsPage.test.tsx`: 38 passed.
@@ -159,3 +159,6 @@ On `4b66dcdf05`:
 - `pnpm check:ratchets` exit 0; `pnpm check:i18n` 0 problems; `python3 scripts/v1-lift.py --check` 0 problems;
   `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings (one fixed-sleep finding in a Go test was replaced by a
   wait on the lookup's own done channel).
+- Hermes Release simulator build: `apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh ios` (this branch Go code), then
+  `node scripts/mobile-testflight.ts --simulator --build-number 990409`: BUILD SUCCEEDED; `main.jsbundle` is "Hermes
+  JavaScript bytecode, version 99".
