@@ -119,8 +119,6 @@ pub(super) async fn upgrade(
         .on_upgrade(move |socket| run_session(socket, service, backend, session_id, session_guard))
 }
 
-/// Client JSON control frames sent over `/ws/speech/{session_id}`.
-
 async fn run_session(
     socket: WebSocket,
     service: Arc<SpeechService>,

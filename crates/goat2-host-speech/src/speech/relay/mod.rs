@@ -263,6 +263,7 @@ fn preflight_response(
     response
 }
 
+/// Client JSON control frames sent over `/ws/speech/{session_id}`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientControlFrame {
