@@ -40,6 +40,7 @@ export interface ScreenCellTimelineModel {
   readonly targetLabel: string | null;
   readonly targetKind: "browser" | "desktop" | "site" | "app" | "phone" | null;
   readonly activityLabel: string | null;
+  readonly actionCount: number | null;
   readonly action: ScreenCellAction;
   readonly status: ScreenCellStatus;
   readonly durationMs: number | null;
@@ -681,6 +682,15 @@ export function parseScreenCellEntry(
       : null;
   const durationLabel = formatScreenCellDuration(durationMs);
 
+  const rawActionCount = screenRunRecord?.actionCount;
+  const callsCount = Array.isArray(screenRunRecord?.calls) ? screenRunRecord.calls.length : 0;
+  const actionCount =
+    typeof rawActionCount === "number" && Number.isFinite(rawActionCount) && rawActionCount > 0
+      ? Math.round(rawActionCount)
+      : callsCount > 0
+        ? callsCount
+        : null;
+
   const images = extractScreenCellImages(outputRecord?.images);
   const diagnostic = resolveDiagnostic(
     status,
@@ -694,6 +704,7 @@ export function parseScreenCellEntry(
     targetLabel: target.label,
     targetKind: target.kind,
     activityLabel,
+    actionCount,
     action,
     status,
     durationMs,
@@ -702,6 +713,58 @@ export function parseScreenCellEntry(
     diagnosticNote: diagnostic.note,
     diagnosticKind: diagnostic.kind,
     diagnosticIsCustom: diagnostic.isCustom,
+  };
+}
+
+/** Maps a parsed ScreenCell entry to the cohesive 3-Use surface icon family. */
+export function screenCellSurfaceKind(
+  model: Pick<ScreenCellTimelineModel, "targetKind" | "action">,
+): "browser" | "computer" | "phone" {
+  if (model.targetKind === "phone") return "phone";
+  if (model.targetKind === "site" || model.targetKind === "browser") return "browser";
+  if (model.targetKind === "app" || model.targetKind === "desktop" || model.action === "launch") {
+    return "computer";
+  }
+  return "browser";
+}
+
+/** Formats a ScreenCell into one single-line primary label + compact tail metadata (zero duplication). */
+export function formatScreenCellInlineRow(model: ScreenCellTimelineModel): {
+  readonly primary: string;
+  readonly meta: string | null;
+} {
+  const primary =
+    model.targetLabel !== null && model.activityLabel !== null
+      ? `${model.targetLabel} · ${model.activityLabel}`
+      : model.targetLabel !== null
+        ? model.usesActionFallbackTitle || model.title === model.targetLabel
+          ? model.targetLabel
+          : `${model.targetLabel} · ${model.title}`
+        : model.activityLabel !== null
+          ? model.activityLabel
+          : model.title;
+
+  const hideSubsecondRunningDuration =
+    model.status === "running" && model.durationMs !== null && model.durationMs < 1000;
+  const compactDuration =
+    !hideSubsecondRunningDuration && model.durationLabel !== null
+      ? model.durationLabel.replace(/\s+(ms|s)$/u, "$1")
+      : null;
+
+  const metaParts: string[] = [];
+  if (model.actionCount !== null && model.actionCount > 0) {
+    metaParts.push(model.actionCount === 1 ? "1 action" : `${model.actionCount} actions`);
+  }
+  if (compactDuration !== null) {
+    metaParts.push(compactDuration);
+  }
+  if (model.status === "failed") metaParts.push("Failed");
+  else if (model.status === "blocked") metaParts.push("Blocked");
+  else if (model.status === "cancelled") metaParts.push("Cancelled");
+
+  return {
+    primary,
+    meta: metaParts.length > 0 ? metaParts.join(" · ") : null,
   };
 }
 

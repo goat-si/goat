@@ -323,6 +323,10 @@ function inferPrimarySurface(
   return screenRun.action === "launch" ? "computer" : "browser";
 }
 
+export function inferScreenRunSurface(screenRun: ScreenRunMeta): SurfaceUseKind {
+  return inferPrimarySurface(collectSafeTargets(screenRun), screenRun);
+}
+
 export function deriveSurfaceActivity(
   screenRun: ScreenRunMeta,
 ): SurfaceActivityModel | null {

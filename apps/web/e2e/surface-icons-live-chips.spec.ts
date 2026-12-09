@@ -9,7 +9,7 @@ async function saveShot(page: Page, name: string) {
 }
 
 for (const scheme of ["dark", "light"] as const) {
-  test(`bespoke surface icons, live 3-Use activity chips, and @phone/@computer picker (${scheme})`, async ({
+  test(`bespoke single-line surface icons, live 3-Use activity rows, and @phone/@computer picker (${scheme})`, async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -25,41 +25,88 @@ for (const scheme of ["dark", "light"] as const) {
       .poll(() => page.evaluate(() => document.documentElement.classList.contains("dark")))
       .toBe(scheme === "dark");
 
-    // 1. Expand the completed turn's work log to inspect the 3-Use Activity Chips inside goat_screen_run rows.
+    // 1. Expand the completed turn's work log to inspect the 3-Use rows inside goat_screen_run.
     const workGroupToggle = page
       .getByRole("button", { name: /updated environment preferences 3 times/i })
       .first();
     await expect(workGroupToggle).toBeVisible();
     await workGroupToggle.click();
 
-    const browserChip = page.locator('[data-screen-target-kind="tab"]').first();
-    const computerChip = page.locator('[data-screen-target-kind="app"]').first();
-    const phoneChip = page.locator('[data-screen-target-kind="phone"]').first();
+    const browserRow = page
+      .locator("[data-work-entry-id]")
+      .filter({ has: page.locator('[data-screen-target-kind="tab"]') })
+      .first();
+    const computerRow = page
+      .locator("[data-work-entry-id]")
+      .filter({ has: page.locator('[data-screen-target-kind="app"]') })
+      .first();
+    const phoneRow = page
+      .locator("[data-work-entry-id]")
+      .filter({ has: page.locator('[data-screen-target-kind="phone"]') })
+      .first();
 
-    await expect(browserChip).toBeVisible();
-    await expect(computerChip).toBeVisible();
-    await expect(phoneChip).toBeVisible();
+    await expect(browserRow).toBeVisible();
+    await expect(computerRow).toBeVisible();
+    await expect(phoneRow).toBeVisible();
 
-    await expect(browserChip).toContainText("github.com");
-    await expect(browserChip).toContainText("Navigated");
-    await expect(browserChip.locator('[data-surface-icon="browser"]')).toHaveCount(1);
+    // ZERO indented second-line meta strips while collapsed.
+    await expect(page.locator("[data-screen-run-meta]")).toHaveCount(0);
 
-    await expect(computerChip).toContainText("Notes");
-    await expect(computerChip).toContainText("Clicked");
-    await expect(computerChip.locator('[data-surface-icon="computer"]')).toHaveCount(1);
+    // Leading icon slot contains the bespoke surface icon (ZERO goat-horn GoatWordmark SVG).
+    await expect(browserRow.locator('svg[viewBox="2 2 20 20"]')).toHaveCount(0);
+    await expect(browserRow.locator("svg").first()).toHaveAttribute("data-surface-icon", "browser");
+    await expect(browserRow.locator('[data-surface-icon="browser"]')).toHaveCount(1);
+    await expect(browserRow).toContainText("github.com");
+    await expect(browserRow).toContainText("Navigated");
+    await expect(browserRow).toContainText("2 actions");
+    await expect(browserRow).toContainText("1.2s");
+    await expect(browserRow).not.toContainText("confirmed");
 
-    await expect(phoneChip).toContainText("GOAT Dev iPhone · Settings");
-    await expect(phoneChip).toContainText("Tapping");
-    await expect(phoneChip.locator('[data-surface-icon="phone"]')).toHaveCount(1);
-    await expect(phoneChip.locator("[data-screen-activity-live-dot]")).toHaveCount(1);
+    await expect(computerRow.locator('svg[viewBox="2 2 20 20"]')).toHaveCount(0);
+    await expect(computerRow.locator("svg").first()).toHaveAttribute("data-surface-icon", "computer");
+    await expect(computerRow.locator('[data-surface-icon="computer"]')).toHaveCount(1);
+    await expect(computerRow).toContainText("Notes");
+    await expect(computerRow).toContainText("Clicked");
+    await expect(computerRow).toContainText("3 actions");
+    await expect(computerRow).toContainText("890ms");
+    await expect(computerRow).not.toContainText("confirmed");
 
-    // Typography floor check (>= 12px on all 3 chips).
-    for (const chip of [browserChip, computerChip, phoneChip]) {
-      const fontSize = await chip.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    await expect(phoneRow.locator('svg[viewBox="2 2 20 20"]')).toHaveCount(0);
+    await expect(phoneRow.locator("svg").first()).toHaveAttribute("data-surface-icon", "phone");
+    await expect(phoneRow.locator('[data-surface-icon="phone"]')).toHaveCount(1);
+    await expect(phoneRow).toContainText("GOAT Dev iPhone · Settings");
+    await expect(phoneRow).toContainText("Tapping");
+    await expect(phoneRow).toContainText("2 actions");
+    await expect(phoneRow).toContainText("2.1s");
+    await expect(phoneRow.locator("[data-screen-activity-live-dot]")).toHaveCount(1);
+
+    // Every surface row stays strictly on ONE compact line aligned flush with sibling work rows.
+    const siblingRow = page
+      .locator("[data-work-entry-id]")
+      .filter({ hasText: /Edited Sidebar\.tsx/i })
+      .first();
+    const siblingBox = await siblingRow.boundingBox();
+    if (!siblingBox) throw new Error("Missing sibling row bounding box");
+
+    for (const row of [browserRow, computerRow, phoneRow]) {
+      const box = await row.boundingBox();
+      if (!box) throw new Error("Missing surface row bounding box");
+      expect(box.height).toBeLessThanOrEqual(36);
+      expect(Math.abs(box.x - siblingBox.x)).toBeLessThanOrEqual(1);
+      const inline = row.locator("[data-screen-run-inline]");
+      const fontSize = await inline.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
       expect(fontSize).toBeGreaterThanOrEqual(12);
     }
 
     await saveShot(page, `3use-live-chips-${scheme}`);
+
+    // Clicking a surface row header expands its per-call receipts, and clicking again collapses cleanly.
+    const browserRowToggle = browserRow.locator('[role="button"]').first();
+    await browserRowToggle.click();
+    await expect(browserRow.locator("[data-screen-run-calls]")).toBeVisible();
+    await expect(browserRow.locator("[data-screen-run-calls]")).toContainText("navigate_tab");
+    await browserRowToggle.click();
+    await expect(browserRow.locator("[data-screen-run-calls]")).toHaveCount(0);
 
     // 2. Composer @ mention picker shows Browser, Computer, and Phone with bespoke SVGs.
     const editor = page.locator('[data-chat-composer-form="true"] [contenteditable="true"]').first();

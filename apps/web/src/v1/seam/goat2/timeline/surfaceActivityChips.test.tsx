@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ScreenRunMeta } from "@goat2/contracts-rs";
+import { ScreenRunInlineSummary, ScreenRunRowIcon } from "../../components/chat/ScreenRunInline.tsx";
 import { ScreenRunMetaStrip } from "../../components/chat/ScreenRunMetaStrip.tsx";
 import { deriveSurfaceActivity } from "./surfaceActivityChips.ts";
 import { ToolRowDecorationsContext, type ToolRowDecoration } from "./toolRowDecorations.ts";
@@ -15,6 +16,28 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   document.body.innerHTML = "";
 });
+
+function renderInlineRow(meta: ScreenRunMeta, outcome?: string): HTMLDivElement {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      createElement(
+        "div",
+        { "data-test-row": "" },
+        createElement(ScreenRunRowIcon, { screenRun: meta }),
+        createElement(ScreenRunInlineSummary, { screenRun: meta, outcome }),
+      ),
+    );
+  });
+  cleanups.push(() => {
+    act(() => {
+      root.unmount();
+    });
+  });
+  return container;
+}
 
 function renderStrip(meta: ScreenRunMeta, expanded = false): HTMLDivElement {
   const container = document.createElement("div");
@@ -38,8 +61,8 @@ function renderStrip(meta: ScreenRunMeta, expanded = false): HTMLDivElement {
   return container;
 }
 
-describe("surfaceActivityChips & ScreenRunMetaStrip", () => {
-  it("derives live Browser site chip with navigating verb and bespoke browser SVG", () => {
+describe("surfaceActivityChips, ScreenRunInline, and expanded-only ScreenRunMetaStrip", () => {
+  it("renders a single-line live Browser row with bespoke leading icon, site target, and navigating verb", () => {
     const meta: ScreenRunMeta = {
       status: "running",
       durationMs: 420,
@@ -65,16 +88,20 @@ describe("surfaceActivityChips & ScreenRunMetaStrip", () => {
       running: true,
     });
 
-    const container = renderStrip(meta, false);
+    const container = renderInlineRow(meta, "confirmed");
+    expect(container.querySelectorAll("svg")).toHaveLength(1);
     expect(container.querySelector('[data-surface-icon="browser"]')).not.toBeNull();
-    expect(container.querySelector('[data-screen-target-kind="tab"]')?.textContent).toContain("github.com");
+    expect(container.querySelector('[data-screen-target-kind="tab"]')?.textContent).toBe("github.com");
     expect(container.querySelector('[data-screen-activity-action="navigating"]')?.textContent).toBe("Navigating");
     expect(container.querySelector("[data-screen-activity-live-dot]")).not.toBeNull();
-    // Sub-second running duration is hidden to avoid 0s noise.
+    // Sub-second running duration is hidden to avoid 0s noise, and normal "confirmed" outcome is omitted.
     expect(container.querySelector("[data-screen-run-duration]")).toBeNull();
+    expect(container.querySelector("[data-screen-outcome]")).toBeNull();
+    // Collapsed strip renders nothing (zero indented second line).
+    expect(renderStrip(meta, false).innerHTML).toBe("");
   });
 
-  it("derives completed Computer app chip with clicked verb and bundleId attribute", () => {
+  it("renders a single-line completed Computer row with bespoke icon, bundleId, single duration, and expanded calls", () => {
     const meta: ScreenRunMeta = {
       status: "completed",
       durationMs: 1450,
@@ -90,37 +117,46 @@ describe("surfaceActivityChips & ScreenRunMetaStrip", () => {
       ],
     };
 
-    const container = renderStrip(meta, true);
-    expect(container.querySelector('[data-surface-icon="computer"]')).not.toBeNull();
-    const chip = container.querySelector('[data-screen-target-kind="app"]');
-    expect(chip?.getAttribute("data-screen-target-bundle-id")).toBe("com.apple.Notes");
-    expect(chip?.textContent).toContain("Notes");
-    expect(container.querySelector('[data-screen-activity-action="clicking"]')?.textContent).toBe("Clicked");
-    expect(container.querySelector("[data-screen-activity-live-dot]")).toBeNull();
-    expect(container.querySelector("[data-screen-run-duration]")?.textContent).toContain("1.4s");
-    expect(container.querySelector("[data-screen-run-calls]")?.textContent).toContain("click · confirmed");
+    const row = renderInlineRow(meta, "confirmed");
+    expect(row.querySelector('[data-surface-icon="computer"]')).not.toBeNull();
+    const target = row.querySelector('[data-screen-target-kind="app"]');
+    expect(target?.getAttribute("data-screen-target-bundle-id")).toBe("com.apple.Notes");
+    expect(target?.textContent).toBe("Notes");
+    expect(row.querySelector('[data-screen-activity-action="clicking"]')?.textContent).toBe("Clicked");
+    expect(row.querySelector("[data-screen-activity-live-dot]")).toBeNull();
+    expect(row.querySelector("[data-screen-run-action-count]")?.textContent).toBe("3 actions");
+    expect(row.querySelector("[data-screen-run-duration]")?.textContent).toBe("1.4s");
+    expect(row.textContent).not.toContain("confirmed");
+
+    // Collapsed strip is empty; expanded strip reveals per-call receipts.
+    expect(renderStrip(meta, false).innerHTML).toBe("");
+    const expandedStrip = renderStrip(meta, true);
+    expect(expandedStrip.querySelector("[data-screen-run-calls]")?.textContent).toContain("click · confirmed · 40ms");
   });
 
-  it("derives live Phone device/app chip with mobile-native tapping verb and bespoke phone SVG", () => {
+  it("renders a single-line live Phone row with mobile-native tapping verb and bespoke phone SVG", () => {
     const meta: ScreenRunMeta = {
       status: "running",
       durationMs: 2100,
+      actionCount: 2,
       targets: [{ kind: "phone", label: "GOAT Dev iPhone · Settings", bundleId: "com.apple.Preferences" }],
       steps: ["phoneBind", "phoneObserve", "phoneTap"],
     };
 
-    const container = renderStrip(meta, false);
-    expect(container.querySelector('[data-surface-icon="phone"]')).not.toBeNull();
-    const chip = container.querySelector('[data-screen-target-kind="phone"]');
-    expect(chip?.getAttribute("data-screen-surface")).toBe("phone");
-    expect(chip?.textContent).toContain("GOAT Dev iPhone · Settings");
-    expect(container.querySelector('[data-screen-activity-action="tapping"]')?.textContent).toBe("Tapping");
-    expect(container.querySelector("[data-screen-run-duration]")?.textContent).toContain("2.1s");
+    const row = renderInlineRow(meta);
+    expect(row.querySelector('[data-surface-icon="phone"]')).not.toBeNull();
+    const target = row.querySelector('[data-screen-target-kind="phone"]');
+    expect(target?.getAttribute("data-screen-surface")).toBe("phone");
+    expect(target?.textContent).toBe("GOAT Dev iPhone · Settings");
+    expect(row.querySelector('[data-screen-activity-action="tapping"]')?.textContent).toBe("Tapping");
+    expect(row.querySelector("[data-screen-activity-live-dot]")).not.toBeNull();
+    expect(row.querySelector("[data-screen-run-duration]")?.textContent).toBe("2.1s");
   });
 
-  it("caps target chips at 2 and reports +N overflow count", () => {
+  it("caps inline targets at 2 with +N overflow and surfaces non-confirmed errors inline", () => {
     const meta: ScreenRunMeta = {
-      status: "completed",
+      status: "failed",
+      errorCode: "target_closed",
       targets: [
         { kind: "tab", label: "github.com" },
         { kind: "app", label: "Notes" },
@@ -129,8 +165,9 @@ describe("surfaceActivityChips & ScreenRunMetaStrip", () => {
       steps: ["phoneSwipe"],
     };
 
-    const container = renderStrip(meta, false);
-    expect(container.querySelectorAll("[data-screen-target-kind]")).toHaveLength(2);
-    expect(container.querySelector("[data-screen-target-overflow]")?.textContent).toBe("+1");
+    const row = renderInlineRow(meta, "failed");
+    expect(row.querySelectorAll("[data-screen-target-kind]")).toHaveLength(2);
+    expect(row.querySelector("[data-screen-target-overflow]")?.textContent).toBe("+1");
+    expect(row.querySelector("[data-screen-run-error]")?.textContent).toBe("target_closed");
   });
 });

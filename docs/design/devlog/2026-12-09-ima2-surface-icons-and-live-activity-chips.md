@@ -38,7 +38,7 @@
 ## 3. Non-Overlap & Guardrails
 
 - **Do NOT touch:** `apps/web/src/v1/seam/components/chat/CodeModeInnerCallsCard.tsx` (owned by another lane).
-- **Do NOT touch lifted `v1` files:** `apps/web/src/v1/components/solar/**`, `apps/web/src/v1/components/chat/TimelineWorkEntryRow.tsx`, `packages/v1/contracts/src/composerContext.ts`, `packages/v1/shared/src/turnCapabilities.ts` (`v1-lift.py --check` must stay 0 problems).
+- **Minimal recorded v1-lift adaptation only:** `apps/web/src/v1/components/chat/TimelineWorkEntryRow.tsx` (already an `adapted:` file in `scripts/v1-lift.d/timeline.txt`) delegates `screenMeta` leading icon and inline summary to seam `ScreenRunInline.tsx`, verified byte-exact by `timelineWorkEntryRowAdaptation.test.ts` and `python3 scripts/v1-lift.py --check` (`0 problems`). Lifted `apps/web/src/v1/components/solar/**`, `packages/v1/contracts/src/composerContext.ts`, and `packages/v1/shared/src/turnCapabilities.ts` remain untouched.
 - **Zero raw secrets / PII in chips:** Only sanitized registrable domains, bounded app display names, bounded phone device/app labels, and fixed-vocabulary action verbs reach `ScreenRunMeta` or timeline chips.
 - **No committed scratch PNGs:** `ima2` concept PNGs and traced reference SVGs remain strictly in scratch and are never staged in git.
 
@@ -60,9 +60,18 @@
 - **Fixed P1:** `CellActions::note_phone_target` (`crates/goat2-host-screen/src/screen/supervisor.rs`) now matches refined `"{device} · {app}"` entries on follow-up bare-device calls so multi-step phone cells never duplicate targets or lose app context, and strips trailing `·` after 40-char truncation. Added regression test in `phone_target_metadata_tests`.
 - **Cleanroom / Scope:** Verified zero internal corpus references, zero edits to `CodeModeInnerCallsCard.tsx`, and zero edits to lifted `v1` files.
 
+### Owner Revision — Single-Line Flush Row & Replaced Leading Icon (2026-12-10)
+- **Feedback addressed:** Removed the indented 2-line `ScreenRunMetaStrip` sub-row at rest and replaced the leading goat-horn (`GoatWordmark`) icon on `goat_screen_run` rows with the bespoke `BrowserUseIcon` / `ComputerUseIcon` / `PhoneUseIcon` on both Web and Mobile.
+- **Web (`apps/web/src/v1/seam/components/chat/ScreenRunInline.tsx`, `ScreenRunMetaStrip.tsx`, `TimelineWorkEntryRow.tsx`):**
+  - Replaced `SurfaceActivityChip.tsx` with `ScreenRunRowIcon` + `ScreenRunInlineSummary` mounted inside `TimelineWorkEntryRow`'s leading icon slot and single-line `<p>` row (`[Bespoke Surface Icon] [● if running] [target · verb · N actions · duration]`, omitting redundant `"confirmed"` text and duplicate duration; non-confirmed errors/outcomes remain visible).
+  - `ScreenRunMetaStrip` now returns `null` when `!expanded` and reveals per-call receipts/steps/title only when expanded.
+  - Recorded the minimal seam adaptation in `timelineWorkEntryRowAdaptation.test.ts`, updated `scripts/v1-lift.d/timeline.txt` SHA-256, and refreshed `docs/v1-lift-inventory.md` (`v1-lift.py --check` 0 problems).
+- **Mobile (`apps/mobile/src/features/threads/BrowserAppIcon.tsx`, `screenCellPresentation.ts`, `thread-work-log.tsx`):**
+  - `WorkLogIcon` routes `"browser"`, `"computer"`, and `"device"` through bespoke `SurfaceUseIcon` (`BrowserUseIcon` / `ComputerUseIcon` / `PhoneUseIcon`).
+  - `WorkLogEntryRow` overrides `screen_run` rows' leading icon from `"t3-code"` (`GoatWordmark`) to the matching surface icon and renders a single-line summary (`formatScreenCellInlineRow`: `target · verb` + compact `N actions · duration`, omitting `"Completed"` and sub-second running duration).
+
 ### Verification Proofs
-- Rust: `cargo test -p goat2-contracts screen_call_privacy_tests` (3 passed), `cargo test -p goat2-host-screen phone_target_metadata_tests` (passed including C-Gate P1 regression).
-- Web: `pnpm --filter @goat2/web typecheck` (0 errors); Vitest `surfaceActivityChips.test.tsx`, `phoneCapabilityMention.test.ts`, `CodeModeInnerCallsCard.test.tsx` (17/17 passed); Playwright `e2e/surface-icons-live-chips.spec.ts` Light & Dark (2/2 passed, 0 console errors).
-- Live UI (`aside exec`): All 4 checks passed on live Vite dev server (0 console errors, all 3 chips + bespoke SVGs, `@Phone` picker + inline chip insertion, Settings nav icons).
-- Mobile: `pnpm --dir apps/mobile typecheck` (0 errors); Vitest `screenCellSurfaceActivity.test.ts`, `hermesRuntimeSafety.test.ts`, `catalogs.test.ts`, `thread-work-log.liveView.test.tsx`, `use-composer-command-menu.test.ts`, `use-composer-command-menu.parity.test.tsx`, `ComposerCommandPopover*.test.*`, `threadComputerUseEntry.test.tsx` (all passed); Release Hermes `GOAT Dev iPhone` boot + screenshot uploaded via `scripts/pr-evidence-upload.sh`.
+- Rust: `cargo test -p goat2-contracts screen_call_privacy_tests` (3 passed), `cargo test -p goat2-host-screen phone_target_metadata_tests` (passed including C-Gate P1 regression), `cargo fmt --all --check` (0 diffs).
+- Web: `pnpm --filter @goat2/web typecheck` (0 errors); Vitest `timelineWorkEntryRowAdaptation.test.ts`, `surfaceActivityChips.test.tsx`, `phoneCapabilityMention.test.ts`, `CodeModeInnerCallsCard.test.tsx` (22/22 passed); Playwright `e2e/surface-icons-live-chips.spec.ts` Light & Dark (2/2 passed, asserting 1-line height `<= 36px`, flush x-alignment with sibling rows, zero indented `[data-screen-run-meta]` while collapsed, zero goat-horn `svg[viewBox="2 2 20 20"]`, bespoke leading surface icons, expand/collapse receipts, and 0 console errors).
+- Mobile: `pnpm --dir apps/mobile typecheck` (0 errors); Vitest `screenCellSurfaceActivity.test.ts`, `threadComputerUseEntry.test.tsx`, `thread-work-log.liveView.test.tsx`, `thread-work-log.answer.test.tsx`, `ThreadFeed.streaming-memo.test.tsx`, `hermesRuntimeSafety.test.ts`, `catalogs.test.ts` (33/33 passed); Release Hermes `GOAT Dev iPhone` boot + screenshot uploaded via `scripts/pr-evidence-upload.sh`.
 - Repo gates: `pnpm check:i18n` (9 locales, 0 missing, 0 new hard-coded), `pnpm check:ratchets` (all green), `python3 scripts/v1-lift.py --check` (0 problems), `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings on branch diff).
