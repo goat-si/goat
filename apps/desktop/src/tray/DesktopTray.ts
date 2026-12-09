@@ -21,6 +21,12 @@ export interface TrayDependencies {
   buildMenu(items: MenuItemConstructorOptions[]): MenuPort;
   actions: TrayMenuActions;
 }
+/** The tray tooltip: the running count, then "Needs you N" while anything waits on the person (N-2 badge sync). */
+export function trayToolTip(appName: string, menu: Pick<TrayMenuPayload, 'running' | 'needsYou'>): string {
+  const running = desktopText(desktopPluralId("trayRunning", menu.running), { name: appName, count: menu.running });
+  if (menu.needsYou <= 0) return running;
+  return running + " · " + desktopText(desktopPluralId("trayNeedsYou", menu.needsYou), { count: menu.needsYou });
+}
 export function installDesktopTray(deps: TrayDependencies) {
   const image = deps.createImage();
   const mac = deps.platform === 'darwin';
@@ -42,7 +48,7 @@ export function installDesktopTray(deps: TrayDependencies) {
   let latest = empty;
   const update = (menu: TrayMenuPayload) => {
     latest = menu;
-    tray.setToolTip(desktopText(desktopPluralId("trayRunning", menu.running), { name: deps.appName, count: menu.running }));
+    tray.setToolTip(trayToolTip(deps.appName, menu));
     gate.update(menu);
   };
   const updateComputerUse = (computerUse: TrayComputerUse | null) => {
@@ -51,7 +57,7 @@ export function installDesktopTray(deps: TrayDependencies) {
   };
   update(empty);
   const refresh = () => {
-    tray.setToolTip(desktopText(desktopPluralId("trayRunning", latest.running), { name: deps.appName, count: latest.running }));
+    tray.setToolTip(trayToolTip(deps.appName, latest));
     gate.reapply();
   };
   return { update, updateComputerUse, refresh, destroy: () => tray.destroy() };

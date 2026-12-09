@@ -45,6 +45,7 @@ import type { MachineRef } from "./MachineRef.ts";
 import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { MeshHello } from "./MeshHello.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
+import type { NotificationDismissReason } from "./NotificationDismissReason.ts";
 import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
@@ -58,6 +59,7 @@ import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
 import type { ProviderRouteHealth } from "./ProviderRouteHealth.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
+import type { RequestId } from "./RequestId.ts";
 import type { ResetReason } from "./ResetReason.ts";
 import type { ScreenBrowserPolicy } from "./ScreenBrowserPolicy.ts";
 import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
@@ -514,7 +516,7 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */

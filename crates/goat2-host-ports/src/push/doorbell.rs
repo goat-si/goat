@@ -12,6 +12,7 @@ use goat2_host_kit::{
     push::{
         config::PushRelayConfig,
         held_queue::{HeldKey, HeldQueue, HoldPushOutcome},
+        phone_threads::{DismissAction, PhoneThreads},
         quiet_hours::is_muted_by_quiet_hours,
     },
 };
@@ -34,6 +35,8 @@ pub struct DoorbellEvent {
     pub turn_duration_ms: Option<u64>,
     pub from_held: bool,
     pub enqueued_at: Instant,
+    /// For a [PushKind::Dismiss]: the phone-thread generation it was queued for.
+    pub dismiss_generation: u64,
 }
 impl DoorbellEvent {
     pub fn new(kind: PushKind, thread_id: ThreadId, bot_id: Option<String>) -> Self {
@@ -45,6 +48,7 @@ impl DoorbellEvent {
             turn_duration_ms: None,
             from_held: false,
             enqueued_at: Instant::now(),
+            dismiss_generation: 0,
         }
     }
 }
@@ -114,6 +118,7 @@ struct State {
     run_started_at: HashMap<ThreadId, Instant>,
     cancelled_requests: HashMap<(String, String), Instant>,
     thread_read_at: HashMap<String, Instant>,
+    phone: PhoneThreads,
     stats: DoorbellStats,
 }
 impl State {
@@ -134,6 +139,9 @@ impl State {
         }
     }
     fn is_cancelled(&self, ev: &DoorbellEvent, now: Instant) -> bool {
+        if ev.kind == PushKind::Dismiss {
+            return false;
+        }
         if let Some(req_id) = ev.request_id.as_deref()
             && self
                 .cancelled_requests
@@ -218,6 +226,7 @@ impl Doorbell {
                 run_started_at: HashMap::new(),
                 cancelled_requests: HashMap::new(),
                 thread_read_at: HashMap::new(),
+                phone: PhoneThreads::default(),
                 stats: DoorbellStats::default(),
             }),
             notify: Arc::new(Notify::new()),
@@ -253,7 +262,7 @@ impl Doorbell {
             if let Some(i) = state
                 .queue
                 .iter()
-                .position(|e| e.kind != PushKind::NeedsYou)
+                .position(|e| !matches!(e.kind, PushKind::NeedsYou | PushKind::Dismiss))
             {
                 state.queue.remove(i);
             } else {
@@ -286,15 +295,30 @@ impl Doorbell {
         let mut state = shared.state.lock().unwrap();
         let mut removed = state.held.cancel_thread_read(thread_id.as_str());
         let before = state.queue.len();
-        state
-            .queue
-            .retain(|e| !(e.thread_id == *thread_id && e.kind != PushKind::NeedsYou));
+        state.queue.retain(|e| {
+            e.thread_id != *thread_id || matches!(e.kind, PushKind::NeedsYou | PushKind::Dismiss)
+        });
         removed += before - state.queue.len();
         state.prune_tombstones(now);
         state
             .thread_read_at
             .insert(thread_id.as_str().to_owned(), now);
         state.stats.held_cancelled += removed as u64;
+    }
+    /// The thread settled on some surface (a request resolved or it was read) with `open_asks` still
+    /// open. Queues one silent dismiss when its earlier phone alert reached the relay and no ask is
+    /// left; an alert still in flight gets its dismiss once it is delivered (N-2).
+    pub fn dismiss(&self, thread_id: &ThreadId, open_asks: u32) {
+        let Some(shared) = &self.shared else { return };
+        let mut state = shared.state.lock().unwrap();
+        let action = state
+            .phone
+            .settled(thread_id.as_str(), open_asks, Instant::now());
+        if let DismissAction::Enqueue { generation } = action {
+            state.queue.push_back(dismiss_event(thread_id, generation));
+            drop(state);
+            shared.notify.notify_one();
+        }
     }
     pub fn flush_held_on_away(&self) {
         let Some(shared) = &self.shared else { return };
@@ -398,100 +422,20 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             }
             continue;
         };
-        if !gate.allowed(&ev.thread_id).await {
-            s.state.lock().unwrap().stats.skipped_gate += 1;
-            continue;
-        }
-        {
-            let mut state = s.state.lock().unwrap();
-            if state.is_cancelled(&ev, Instant::now()) {
-                state.stats.held_cancelled += 1;
-                continue;
-            }
-        }
-        let settings = gate.notification_settings();
-        if ev.bot_id.is_some() && ev.kind != PushKind::NeedsYou && !gate.bot_alerts_enabled() {
-            s.state.lock().unwrap().stats.skipped_gate += 1;
-            continue;
-        }
-        if ev.kind == PushKind::TurnCompleted
-            && (settings.turn_complete_mode == TurnCompleteNotificationMode::Off
-                || (settings.turn_complete_mode == TurnCompleteNotificationMode::LongOnly
-                    && ev.turn_duration_ms.unwrap_or(0) < LONG_TURN_THRESHOLD_MS))
-        {
-            s.state.lock().unwrap().stats.skipped_quiet += 1;
-            continue;
-        }
-        if ev.kind == PushKind::TurnFailed
-            && settings.turn_complete_mode == TurnCompleteNotificationMode::Off
-        {
-            s.state.lock().unwrap().stats.skipped_quiet += 1;
-            continue;
-        }
-        if is_muted_by_quiet_hours(&settings, ev.kind, chrono::Utc::now()) {
-            s.state.lock().unwrap().stats.skipped_quiet += 1;
-            continue;
-        }
-        let away_window = if cfg.suppress_window.is_zero() {
-            Duration::ZERO
+        let ev = if ev.kind == PushKind::Dismiss {
+            ev
         } else {
-            Duration::from_secs(u64::from(settings.away_after_secs.max(5)))
+            match admit(&s, &notify, ev, &cfg, gate.as_ref(), &presence).await {
+                Some(ev) => ev,
+                None => continue,
+            }
         };
-        let active_desktop = gate.has_active_desktop();
-        if !ev.from_held
-            && active_desktop
-            && settings.held_escalation_secs > 0
-            && ev.kind == PushKind::NeedsYou
-        {
-            // Verify OS is not locked/asleep/headless or HID-away before holding.
-            let idle = probe_idle(&presence).await;
-            if idle.is_some_and(|d| d < away_window) {
-                let mut state = s.state.lock().unwrap();
-                if state.is_cancelled(&ev, Instant::now()) {
-                    state.stats.held_cancelled += 1;
-                    continue;
-                }
-                let key = HeldKey {
-                    thread_id: ev.thread_id.as_str().to_owned(),
-                    request_id: ev.request_id.clone(),
-                    kind: ev.kind,
-                };
-                let outcome = state.held.push(
-                    key,
-                    ev,
-                    Instant::now(),
-                    Duration::from_secs(u64::from(settings.held_escalation_secs)),
-                );
-                if let HoldPushOutcome::FlushNow(mut oldest) = outcome {
-                    oldest.from_held = true;
-                    state.stats.held_flushed += 1;
-                    state.queue.push_back(oldest);
-                    drop(state);
-                    notify.notify_one();
-                }
-                continue;
-            }
-        } else if ev.kind != PushKind::NeedsYou
-            && (settings.phone_only_when_away || gate.is_viewing_thread(&ev.thread_id))
-        {
-            let idle = probe_idle(&presence).await;
-            if !should_ring(ev.kind, idle, away_window) {
-                s.state.lock().unwrap().stats.skipped_presence += 1;
-                continue;
-            }
-        }
-        {
-            let mut state = s.state.lock().unwrap();
-            if state.is_cancelled(&ev, Instant::now()) {
-                state.stats.held_cancelled += 1;
-                continue;
-            }
-        }
         let source = creds.clone();
         let credentials = match tokio::task::spawn_blocking(move || source.load()).await {
             Ok(Ok(c)) => c,
             result => {
                 let mut state = s.state.lock().unwrap();
+                finish_send(&mut state, &ev, false);
                 state.stats.skipped_creds += 1;
                 if state.stats.skipped_creds.is_power_of_two() {
                     tracing::warn!(kind = ?result.err().map(|_| "loader task failed").unwrap_or("credentials invalid"), count = state.stats.skipped_creds, "push credentials unavailable");
@@ -533,8 +477,12 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
                 .await;
             let delay = match result {
                 Ok(response) if response.status().is_success() => {
-                    success = true;
-                    None
+                    if ev.kind != PushKind::Dismiss || all_devices_accepted(response).await {
+                        success = true;
+                        None
+                    } else {
+                        Some(timeouts.backoff_base * (1 << (attempt - 1)))
+                    }
                 }
                 Ok(response) if response.status().as_u16() == 429 => {
                     Some(retry_after(response.headers()))
@@ -556,7 +504,163 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
         } else {
             state.stats.failed += 1
         }
+        if finish_send(&mut state, &ev, success) {
+            drop(state);
+            notify.notify_one();
+        }
     }
+}
+fn dismiss_event(thread_id: &ThreadId, generation: u64) -> DoorbellEvent {
+    let mut ev = DoorbellEvent::new(PushKind::Dismiss, thread_id.clone(), None);
+    ev.dismiss_generation = generation;
+    ev
+}
+/// Records how a send ended in the phone-thread table; true when it queued a dismiss.
+fn finish_send(state: &mut State, ev: &DoorbellEvent, success: bool) -> bool {
+    let thread = ev.thread_id.as_str();
+    if ev.kind == PushKind::Dismiss {
+        state
+            .phone
+            .dismiss_finished(thread, ev.dismiss_generation, success);
+        return false;
+    }
+    match state.phone.alert_finished(thread, success, Instant::now()) {
+        DismissAction::Enqueue { generation } => {
+            state
+                .queue
+                .push_back(dismiss_event(&ev.thread_id, generation));
+            true
+        }
+        DismissAction::None => false,
+    }
+}
+/// A relay 2xx answer counts for a dismiss only when no device was rate limited or unavailable
+/// (`PushNotifyResult`); an answer without that body (an older relay) counts as accepted.
+async fn all_devices_accepted(response: reqwest::Response) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Result {
+        #[serde(default)]
+        rate_limited: u64,
+        #[serde(default)]
+        unavailable: u64,
+    }
+    match response.bytes().await {
+        Ok(body) if body.is_empty() => true,
+        Ok(body) => serde_json::from_slice::<Result>(&body)
+            .map_or(true, |r| r.rate_limited == 0 && r.unavailable == 0),
+        Err(_) => false,
+    }
+}
+/// Every host gate for an alert (output gate, bot alerts, turn mode, quiet hours, desktop hold and
+/// presence); `None` when it must not go out now. Its last cancel check and the phone-thread
+/// registration share one lock, so a settle either cancels it or sees it in flight.
+async fn admit(
+    s: &Shared,
+    notify: &Notify,
+    ev: DoorbellEvent,
+    cfg: &PushRelayConfig,
+    gate: &dyn OutputGate,
+    presence: &Arc<dyn PresenceProbe>,
+) -> Option<DoorbellEvent> {
+    if !gate.allowed(&ev.thread_id).await {
+        s.state.lock().unwrap().stats.skipped_gate += 1;
+        return None;
+    }
+    {
+        let mut state = s.state.lock().unwrap();
+        if state.is_cancelled(&ev, Instant::now()) {
+            state.stats.held_cancelled += 1;
+            return None;
+        }
+    }
+    let settings = gate.notification_settings();
+    if ev.bot_id.is_some() && ev.kind != PushKind::NeedsYou && !gate.bot_alerts_enabled() {
+        s.state.lock().unwrap().stats.skipped_gate += 1;
+        return None;
+    }
+    if ev.kind == PushKind::TurnCompleted
+        && (settings.turn_complete_mode == TurnCompleteNotificationMode::Off
+            || (settings.turn_complete_mode == TurnCompleteNotificationMode::LongOnly
+                && ev.turn_duration_ms.unwrap_or(0) < LONG_TURN_THRESHOLD_MS))
+    {
+        s.state.lock().unwrap().stats.skipped_quiet += 1;
+        return None;
+    }
+    if ev.kind == PushKind::TurnFailed
+        && settings.turn_complete_mode == TurnCompleteNotificationMode::Off
+    {
+        s.state.lock().unwrap().stats.skipped_quiet += 1;
+        return None;
+    }
+    if is_muted_by_quiet_hours(&settings, ev.kind, chrono::Utc::now()) {
+        s.state.lock().unwrap().stats.skipped_quiet += 1;
+        return None;
+    }
+    let away_window = if cfg.suppress_window.is_zero() {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(u64::from(settings.away_after_secs.max(5)))
+    };
+    let active_desktop = gate.has_active_desktop();
+    if !ev.from_held
+        && active_desktop
+        && settings.held_escalation_secs > 0
+        && ev.kind == PushKind::NeedsYou
+    {
+        // Verify OS is not locked/asleep/headless or HID-away before holding.
+        let idle = probe_idle(presence).await;
+        if idle.is_some_and(|d| d < away_window) {
+            let mut state = s.state.lock().unwrap();
+            if state.is_cancelled(&ev, Instant::now()) {
+                state.stats.held_cancelled += 1;
+                return None;
+            }
+            let key = HeldKey {
+                thread_id: ev.thread_id.as_str().to_owned(),
+                request_id: ev.request_id.clone(),
+                kind: ev.kind,
+            };
+            let outcome = state.held.push(
+                key,
+                ev,
+                Instant::now(),
+                Duration::from_secs(u64::from(settings.held_escalation_secs)),
+            );
+            if let HoldPushOutcome::FlushNow(mut oldest) = outcome {
+                oldest.from_held = true;
+                state.stats.held_flushed += 1;
+                state.queue.push_back(oldest);
+                drop(state);
+                notify.notify_one();
+            }
+            return None;
+        }
+    } else if ev.kind != PushKind::NeedsYou
+        && (settings.phone_only_when_away || gate.is_viewing_thread(&ev.thread_id))
+    {
+        let idle = probe_idle(presence).await;
+        if !should_ring(ev.kind, idle, away_window) {
+            s.state.lock().unwrap().stats.skipped_presence += 1;
+            return None;
+        }
+    }
+    let mut state = s.state.lock().unwrap();
+    let now = Instant::now();
+    if state.is_cancelled(&ev, now)
+        || state
+            .phone
+            .alert_started(ev.thread_id.as_str(), ev.enqueued_at, now)
+            .is_none()
+    {
+        state.stats.held_cancelled += 1;
+        return None;
+    }
+    // A new alert supersedes a dismiss still queued for its thread.
+    state
+        .queue
+        .retain(|e| !(e.kind == PushKind::Dismiss && e.thread_id == ev.thread_id));
+    Some(ev)
 }
 
 #[cfg(test)]

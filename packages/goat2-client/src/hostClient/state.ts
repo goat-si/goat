@@ -12,6 +12,8 @@ import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
 import type { ClientFrame, HostFrame, HostSettings, ServerProviderEntry, StorageCleanupRun, ThreadCard, ThreadId, UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, ClientAppearanceSettings, KeybindingEntry, GitActionProgressEvent, MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator } from "../machineInterest.ts";
+/** A `notification_dismissed` host frame (N-2). */
+export type NotificationDismissedFrame = FrameOf<HostFrame, "notification_dismissed">;
 import { UNKNOWN_HOST_STATUS_FLAGS, type HostStatusFlags } from "../hostStatusFlags.ts";
 import { createMachineCounterStore } from "../fleetCounters.ts";
 import { type InboxPartial } from "../inboxSnapshot.ts";
@@ -167,6 +169,8 @@ export abstract class HostClientState {
   protected settingsSubId: string | null = null;
   /** This machine's custom keybindings pushed by the host after every saved change (`keybindings_updated`). */
   protected keybindingsWatchers = new Set<(rules: ReadonlyArray<KeybindingEntry>) => void>();
+  /** Cross-device notification dismissals (`notification_dismissed`, N-2). */
+  protected notificationDismissedWatchers = new Set<(frame: NotificationDismissedFrame) => void>();
   /** Live appearance updates pushed by the host (`appearance_updated` frame). */
   protected appearanceWatchers = new Set<(appearance: ClientAppearanceSettings) => void>();
   protected lastAppearance: ClientAppearanceSettings | null = null;

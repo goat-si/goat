@@ -1,0 +1,7 @@
+{
+  "type": "account_join_answer",
+  "reqId": "req-1",
+  "clientRequestId": "client-1",
+  "id": "0123456789ABCDEF",
+  "accept": true
+}
