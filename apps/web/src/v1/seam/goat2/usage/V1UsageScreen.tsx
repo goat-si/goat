@@ -6,7 +6,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 import { useUsageScope } from "../../../../usage/usageScopeContext.tsx";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageModelPriceOverride, UsageProviderKind } from "@goat/contracts";
-import { formatCount } from "@goat/shared/usageFormat";
+import { formatCount } from "./usageNumberFormat";
 import type { UsageLedgerRange, UsageLedgerSnapshot } from "@goat2/usage-model";
 import {
   readUsagePagePreferences,

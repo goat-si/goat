@@ -10,7 +10,7 @@ import {
   formatPercent,
   formatTokens,
   formatUsd,
-} from "@goat/shared/usageFormat";
+} from "./usageNumberFormat";
 import type { HourlyTotals } from "@goat/shared/usageMerge";
 import type {
   LedgerChartSeries,
