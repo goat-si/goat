@@ -1,5 +1,5 @@
 // The workspace rail: its button props helpers and the destination table (labels, icons, badges, rail items).
-import { useMemo, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { RailArtifacts } from "../artifacts/RailArtifacts.tsx";
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
@@ -35,14 +35,14 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
   setUi: ReturnType<typeof useUi>[1];
   ui: ReturnType<typeof useUi>[0];
 }) {
-  return useMemo<Record<Goat2RailDestinationId, {
+  const meta: Record<Goat2RailDestinationId, {
     label: string;
     live: boolean;
     badgeCount?: number;
     icon: ReactNode;
     onOpen: () => void;
     renderRailItem: (trigger: P.El) => ReactNode;
-  }>>(() => ({
+  }> = {
     activity: {
       label: webTForLocale("nav.activity", undefined, locale),
       live: false,
@@ -224,5 +224,6 @@ export function useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox
         />
       ),
     },
-  }), [artifactsAvailable, forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.settingsPath, ui.threadId]);
+  };
+  return meta;
 }

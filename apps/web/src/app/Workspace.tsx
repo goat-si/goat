@@ -4,7 +4,7 @@ import { startWorkspaceFocus } from "@v1/surfaces";
 import { HintTooltip } from "@v1/hint-tooltip";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { openPaletteProject } from "@v1/surfaces";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenInArtifacts } from "../artifacts/navigation.ts";
@@ -97,7 +97,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const { projects, unavailable: projectsUnavailable } = useHostProjects();
   // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).
   usePublishHostProjects(projects, projectsUnavailable);
-  const hostSearcher = useMemo(() => resolveHostThreadSearcher(client), [client]);
+  const hostSearcher = resolveHostThreadSearcher(client);
   // The model picker's "Open Providers" and "+" (providers/navigation.ts).
   useEffect(() => {
     setProvidersOpener((target) =>
@@ -168,9 +168,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
   const [botWorkFocusNonce, setBotWorkFocusNonce] = useState(0);
   const botDiffPanel = useThreadRightPanel(botDiffThreadId);
-  const openPalette = useCallback(() => openCommandPalette(), []);
+  const openPalette = () => openCommandPalette();
 
-  const toggleDesktopSidebar = useCallback(() => setUi((s) => ({ sidebarOpen: !s.sidebarOpen })), [setUi]);
+  const toggleDesktopSidebar = () => setUi((s) => ({ sidebarOpen: !s.sidebarOpen }));
   const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar);
   const toggleSidebar = responsiveSidebar.toggle;
   const closeSidebarOverlay = responsiveSidebar.closeOverlay;
@@ -181,7 +181,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     bellCount: globalNeedsYouCount,
   });
   const modeHasSidebar = ui.mode !== "fleet";
-  const toggleDesktopRightPanel = useCallback(() => { setBotDiffThreadId(null); setUi((s) => ({ panelOpen: !s.panelOpen })); }, [setUi]);
+  const toggleDesktopRightPanel = () => { setBotDiffThreadId(null); setUi((s) => ({ panelOpen: !s.panelOpen })); };
   // UX audit R13: the bot's right panel is a sheet below 1024 px, or wherever docking it would leave the chat under 480 px.
   const botPanelQuery = botPanelSheetQuery(responsiveSidebar.inlineOpen && modeHasSidebar ? sharedSidebarWidth.width : 0);
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }), { query: botPanelQuery, sheetSelector: BOT_PANEL_SHEET_SELECTOR });
@@ -305,36 +305,27 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const artifactsFeed = useArtifactsFeed(client);
   // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
   const artifactsAvailable = artifactsFeed.known && artifactsFeed.available;
-  const resolvedRailDestinations = useMemo(() => {
-    const base = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
-    const explicitlyHidden = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
-    return base.map((item) =>
-      item.id === "scheduled" && !explicitlyHidden ? { ...item, shown: true } : item,
-    );
-  }, [artifactsAvailable, forgeEnabled, ui.railPrefs]);
-  const railCustomized = useMemo(
-    () => isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }),
-    [artifactsAvailable, forgeEnabled, ui.railPrefs],
+  const baseRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
+  const scheduledExplicitlyHidden = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
+  const resolvedRailDestinations = baseRailDestinations.map((item) =>
+    item.id === "scheduled" && !scheduledExplicitlyHidden ? { ...item, shown: true } : item,
   );
+  const railCustomized = isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
 
   const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox, locale, setUi, ui });
 
-  const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
-    () =>
-      resolvedRailDestinations.map((entry) => {
-        const meta = railDestinationMeta[entry.id];
-        return {
-          id: entry.id,
-          label: meta.label,
-          shown: entry.shown,
-          live: meta.live,
-          ...(meta.badgeCount !== undefined ? { badgeCount: meta.badgeCount } : {}),
-          icon: meta.icon,
-          onOpen: meta.onOpen,
-        };
-      }),
-    [railDestinationMeta, resolvedRailDestinations],
-  );
+  const railMoreDestinations: RailMoreDestinationEntry[] = resolvedRailDestinations.map((entry) => {
+    const meta = railDestinationMeta[entry.id];
+    return {
+      id: entry.id,
+      label: meta.label,
+      shown: entry.shown,
+      live: meta.live,
+      ...(meta.badgeCount !== undefined ? { badgeCount: meta.badgeCount } : {}),
+      icon: meta.icon,
+      onOpen: meta.onOpen,
+    };
+  });
 
   const railExtra = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main").map((r) => (
     <RailDestinationTooltip key={r.botId} label={r.name}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
@@ -574,17 +565,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     : <P.Main chat={<Disconnected />} panel={null} />;
 
   const projectsUnavailableRef = useLatestRef(projectsUnavailable);
-  const paletteBots = useMemo(
-    () =>
-      rows.map((r) => ({
-        botId: r.botId,
-        name: r.name,
-        purpose: r.purpose,
-        role: r.role,
-        threadId: r.threadId,
-      })),
-    [rows],
-  );
+  const paletteBots = rows.map((r) => ({
+    botId: r.botId,
+    name: r.name,
+    purpose: r.purpose,
+    role: r.role,
+    threadId: r.threadId,
+  }));
   const activePaletteThreadId = ui.mode === "threads" ? ui.threadId : null;
   const activePaletteCwd =
     useHostSelector((s) => activePaletteThreadId ? effectiveThreadCwd(s.state.cards[activePaletteThreadId]) : null, Object.is);
