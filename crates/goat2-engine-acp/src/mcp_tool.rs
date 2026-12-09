@@ -330,7 +330,7 @@ pub fn identity_aliases_conflict(raw_input: &Value) -> bool {
 
 /// [identity_aliases_conflict] for a whole call: also true when `_meta` (`serverId`, `toolName`)
 /// names another server or tool than `rawInput` (`ServerName`, or `server` in a marked wrapper,
-/// and `ToolName`). Compared only
+/// and `ToolName`, or `tool` in a marked wrapper). Compared only
 /// where both sides name it; `toolName` may carry the `mcp__<server>__` / `mcp::<server>::` prefix.
 pub fn call_identity_conflict(state: &ToolState) -> bool {
     let Some(raw_input) = state.raw_input.as_ref().filter(|v| v.is_object()) else {
@@ -353,7 +353,8 @@ pub fn call_identity_conflict(state: &ToolState) -> bool {
     {
         return true;
     }
-    if let (Some(raw_tool), Some(meta_tool)) = (raw_text("ToolName"), meta_text("toolName")) {
+    let raw_tool = raw_text("ToolName").or_else(|| wrapper.then(|| raw_text("tool")).flatten());
+    if let (Some(raw_tool), Some(meta_tool)) = (raw_tool, meta_text("toolName")) {
         let server = meta_server.or(raw_server).unwrap_or_default();
         let meta_tool = [format!("mcp__{server}__"), format!("mcp::{server}::")]
             .iter()

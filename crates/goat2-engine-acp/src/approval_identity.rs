@@ -1470,6 +1470,10 @@ mod tests {
             json!({"toolCallId":"c1", "title":"MCP Tool goat_run",
                 "_meta":{"serverId":"other", "toolName":"goat_run"},
                 "rawInput":{"ServerName":"goat", "ToolName":"goat_run", "Arguments":{"code":"x"}}}),
+            // A marked wrapper's `tool` against _meta.toolName (C-gate round 4).
+            json!({"toolCallId":"c1", "title":"goat_run",
+                "_meta":{"is_mcp_tool_call":true, "toolName":"goat_screen_run"},
+                "rawInput":{"server":"goat", "tool":"goat_run", "arguments":{"code":"x"}}}),
         ] {
             let claim = payload(call.clone());
             assert_eq!(
