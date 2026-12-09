@@ -430,7 +430,10 @@ fn powershell_first_pathext_is_refused_and_padded_path_entries_are_folders() {
     let path = std::env::join_paths([&a]).unwrap();
     // The shim's target is missing: not what the launcher starts.
     assert_eq!(path_hits("codex", &path, &ps1_first), [a.join("codex.ps1")]);
-    let target = a.join(r"node_modules\@openai\codex\bin");
+    // One component per join: a backslash is an ordinary file name character on Linux and macOS.
+    let target = ["node_modules", "@openai", "codex", "bin"]
+        .iter()
+        .fold(a.clone(), |dir, part| dir.join(part));
     std::fs::create_dir_all(&target).unwrap();
     std::fs::write(target.join("codex.exe"), "").unwrap();
     assert_eq!(path_hits("codex", &path, &ps1_first), [a.join("codex.cmd")]);
