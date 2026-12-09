@@ -2660,5 +2660,7 @@
   "b75aa6407c2bec1d": "{count, plural, one {# check failed} other {# checks failed}}",
   "4e28827f04c083b2": "{count, plural, one {# new comment} other {# new comments}}",
   "3305e7eaa2b97351": "{count, plural, one {# workflow run awaiting approval} other {# workflow runs awaiting approval}}",
-  "2609a8aec69554ab": "{count, plural, one {# PR update} other {# PR updates}}"
+  "2609a8aec69554ab": "{count, plural, one {# PR update} other {# PR updates}}",
+  "b377c925a1532fc4": "{count, plural, one {# required check passed} other {All # required checks passed}}",
+  "7315860c997a441d": "{count, plural, one {No checks have reported after # minute} other {No checks have reported after # minutes}}"
 }

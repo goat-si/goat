@@ -2660,5 +2660,7 @@
   "b75aa6407c2bec1d": "{count, plural, other {검사 #개 실패}}",
   "4e28827f04c083b2": "{count, plural, other {새 댓글 #개}}",
   "3305e7eaa2b97351": "{count, plural, other {승인 대기 중인 워크플로 실행 #개}}",
-  "2609a8aec69554ab": "{count, plural, other {PR 업데이트 #개}}"
+  "2609a8aec69554ab": "{count, plural, other {PR 업데이트 #개}}",
+  "b377c925a1532fc4": "{count, plural, other {필수 검사 #개 모두 통과}}",
+  "7315860c997a441d": "{count, plural, other {#분이 지나도 보고된 검사 없음}}"
 }

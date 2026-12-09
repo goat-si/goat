@@ -25,6 +25,18 @@ describe("prWatchSummaryLabel", () => {
     );
   });
 
+  it("keeps required checks, minutes without checks and a stop after read failures", () => {
+    expect(summary(update(2, ["- All 3 required checks passed."]))).toBe("PR #2 · All 3 required checks passed");
+    expect(
+      summary(update(2, ["- No checks have reported after 15 minutes. None may be configured to run on this change."])),
+    ).toBe("PR #2 · No checks have reported after 15 minutes");
+    expect(
+      summary(
+        `GOAT stopped watching pull request #3 (${url(3)}) because it failed to read it from the host 8 times in a row. Check it yourself, and call goat_pull_request_watch only if it is still open.`,
+      ),
+    ).toBe("PR #3 · GOAT stopped watching");
+  });
+
   it("groups a batch by status", () => {
     expect(summary(batch([4833, 4844, 4849, 4854].map(merged)))).toBe(
       "4 PR updates · Merged #4833, #4844, #4849, #4854",

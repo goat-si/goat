@@ -2660,5 +2660,7 @@
   "b75aa6407c2bec1d": "{count, plural, other {# 件のチェックに失敗}}",
   "4e28827f04c083b2": "{count, plural, other {新しいコメント # 件}}",
   "3305e7eaa2b97351": "{count, plural, other {承認待ちのワークフロー実行 # 件}}",
-  "2609a8aec69554ab": "{count, plural, other {PR の更新 # 件}}"
+  "2609a8aec69554ab": "{count, plural, other {PR の更新 # 件}}",
+  "b377c925a1532fc4": "{count, plural, other {# 件の必須チェックすべてに成功}}",
+  "7315860c997a441d": "{count, plural, other {# 分経ってもチェックの報告がありません}}"
 }

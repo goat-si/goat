@@ -2660,5 +2660,7 @@
   "b75aa6407c2bec1d": "{count, plural, other {# 项检查失败}}",
   "4e28827f04c083b2": "{count, plural, other {# 条新评论}}",
   "3305e7eaa2b97351": "{count, plural, other {# 个工作流运行等待批准}}",
-  "2609a8aec69554ab": "{count, plural, other {# 个 PR 更新}}"
+  "2609a8aec69554ab": "{count, plural, other {# 个 PR 更新}}",
+  "b377c925a1532fc4": "{count, plural, other {全部 # 项必需检查已通过}}",
+  "7315860c997a441d": "{count, plural, other {# 分钟后仍没有检查报告结果}}"
 }

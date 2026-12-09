@@ -277,6 +277,22 @@ describe("projectGoat2Thread", () => {
     expect(p.visibleTurnItems.some((r) => r.item.type === "system_notice")).toBe(false);
   });
 
+  it("keeps the engine's echo of a pull request watch update GOAT's own (createdBy system)", () => {
+    const text = "Pull request #4833 (https://github.com/goat-si/goat/pull/4833) was merged, so GOAT stopped watching it.";
+    const echo = (seq: number, inputId: string) =>
+      line(seq, at(seq), { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "echo-" + inputId, at(seq), { type: "user_message", messageId: inputId, text, createdBy: "user", creationSource: "provider", inputIntent: "steer", attachments: [] }) });
+    for (const clientRequestId of ["pr-watch:terminal:w1", ""]) {
+      const p = project([
+        line(1, at(1), { type: "input.accepted", inputId: "w1", from: { kind: "system" }, mode: "steer", text, clientRequestId }),
+        started(2, "r1", []),
+        echo(3, "w1"),
+      ]);
+      expect(p.undecodable).toEqual([]);
+      const users = p.visibleTurnItems.filter((r) => r.item.type === "user_message").map((r) => r.item);
+      expect(users).toMatchObject([{ createdBy: "system", text }]);
+    }
+  });
+
   it("knows inputs accepted before the replay's checkpoint from its fold (the default load path)", () => {
     const card = blankCard("t", "user", "t", at(4), { botId: null, parent: null, model: "m", cwd: "~" });
     const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], openRequests: [], runningChildIds: [], lastRunOutcome: "completed" as const, counters: { inputs: 2, runs: 1, items: 1 },

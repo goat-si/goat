@@ -656,8 +656,14 @@ export function projectGoat2Lines(
           }
           if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
           echoed.add(item.messageId);
+          // The echo of GOAT's own input (a pull request watch update) stays GOAT's, as the input row would be.
+          const echo = acceptedInput?.from === "system" ? { ...item, createdBy: "system" as const } : item;
+          if (acceptedInput?.from === "system" && !acceptedInput.clientRequestId) {
+            place(keyed(fromTurnItem(echo), owners, line.runId, owners.claim(item.id, line.runId)));
+            break;
+          }
           if (acceptedInput?.clientRequestId) {
-            const rewritten = { ...item, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
+            const rewritten = { ...echo, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
             place(keyed(fromTurnItem(rewritten), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }

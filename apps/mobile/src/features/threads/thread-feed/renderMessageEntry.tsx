@@ -113,8 +113,9 @@ export function renderMessageEntry(
       />
     );
   }
-  // A pull request watch update is GOAT's own event, never a person's message (goat2-host-core core/pr_watch.rs).
-  const prWatchWake = isUser ? parsePrWatchWake(message.text) : null;
+  // A pull request watch update is GOAT's own event, never a person's message (goat2-host-core core/pr_watch.rs). Only
+  // a message GOAT created is read: a person's message that quotes the host's words stays theirs.
+  const prWatchWake = isUser && message.createdBy === "system" ? parsePrWatchWake(message.text) : null;
   if (prWatchWake !== null) {
     const rowId = `pr-watch:${message.id}`;
     return (

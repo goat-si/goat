@@ -24,6 +24,7 @@ type T = ReturnType<typeof useWebT>;
 const STATUS_KEY: Readonly<Record<PrWatchStatus, WebTranslationKey>> = {
   merged: "prWatch.status.merged",
   closed: "prWatch.status.closed",
+  stopped: "prWatch.stoppedWatching",
   checks_failed: "prWatch.status.checksFailed",
   conflict: "prWatch.status.conflict",
   queue_removed: "prWatch.status.queueRemoved",
@@ -35,9 +36,16 @@ const STATUS_KEY: Readonly<Record<PrWatchStatus, WebTranslationKey>> = {
   other: "prWatch.status.other",
 };
 
-/** The pull request watch update in a user-role message, or null. */
-export function prWatchWakeOf(message: { readonly role: string; readonly text: string }): PrWatchWake | null {
-  return message.role === "user" ? parsePrWatchWake(message.text) : null;
+/**
+ * The pull request watch update in a message GOAT itself sent into the thread, or null. A person's message that quotes
+ * the host's words stays theirs: the projection marks the system input and its engine echo createdBy "system".
+ */
+export function prWatchWakeOf(message: {
+  readonly role: string;
+  readonly text: string;
+  readonly createdBy?: string | undefined;
+}): PrWatchWake | null {
+  return message.role === "user" && message.createdBy === "system" ? parsePrWatchWake(message.text) : null;
 }
 
 export function prWatchEventLabel(event: PrWatchEvent, t: T): string {
@@ -45,7 +53,11 @@ export function prWatchEventLabel(event: PrWatchEvent, t: T): string {
   const plural = (one: WebTranslationKey, other: WebTranslationKey) => t(count === 1 ? one : other, { count });
   switch (event.kind) {
     case "checks_passed":
-      return event.count === undefined ? t(STATUS_KEY.checks_passed) : plural("prWatch.event.checksPassedOne", "prWatch.event.checksPassedOther");
+      return event.count === undefined
+        ? t(STATUS_KEY.checks_passed)
+        : event.required
+          ? plural("prWatch.event.checksPassedRequiredOne", "prWatch.event.checksPassedRequiredOther")
+          : plural("prWatch.event.checksPassedOne", "prWatch.event.checksPassedOther");
     case "checks_failed":
       return count === 0 ? t(STATUS_KEY.checks_failed) : plural("prWatch.event.checksFailedOne", "prWatch.event.checksFailedOther");
     case "comment":
@@ -59,7 +71,9 @@ export function prWatchEventLabel(event: PrWatchEvent, t: T): string {
     case "queue_removed":
       return t("prWatch.event.queueRemoved");
     case "no_checks":
-      return t("prWatch.event.noChecks");
+      return event.count === undefined
+        ? t("prWatch.event.noChecks")
+        : plural("prWatch.event.noChecksAfterOne", "prWatch.event.noChecksAfterOther");
     case "other":
       // An event this build does not know keeps the host's words.
       return event.text ?? t(STATUS_KEY.other);
@@ -107,7 +121,7 @@ function EventLines({ events, t }: { events: ReadonlyArray<PrWatchEvent>; t: T }
         <ul className="space-y-0.5 ps-3">
           {event.details.map((detail, detailIndex) => (
             <li key={detailIndex} className="flex min-w-0 items-start gap-1.5 text-muted-foreground">
-              <span className="line-clamp-3 min-w-0 flex-1 whitespace-pre-wrap break-words">{detail.text}</span>
+              <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{detail.text}</span>
               {detail.url ? (
                 <a
                   href={detail.url}

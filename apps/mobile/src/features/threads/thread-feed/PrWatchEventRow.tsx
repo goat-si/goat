@@ -25,7 +25,7 @@ function EventLines(props: {
       </Text>
       {event.details.map((detail, detailIndex) => (
         <View key={detailIndex} className="flex-row items-start gap-1.5 pl-3">
-          <Text numberOfLines={3} className="min-w-0 flex-1 text-xs text-foreground-tertiary">
+          <Text className="min-w-0 flex-1 text-xs text-foreground-tertiary">
             {detail.text}
           </Text>
           {detail.url ? (

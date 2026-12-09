@@ -91,7 +91,7 @@ describe("parsePrWatchWake", () => {
       ["queue_removed", undefined, undefined],
       ["approval", 2, undefined],
       ["conflict", undefined, "goat2"],
-      ["no_checks", undefined, undefined],
+      ["no_checks", 16, undefined],
     ]);
     const rebase = parsePrWatchWake(update(9, ["- The branch requires a rebase onto main."]));
     expect(rebase?.items[0]?.events[0]).toMatchObject({ kind: "rebase", base: "main" });
@@ -163,5 +163,77 @@ describe("parsePrWatchWake", () => {
     ]) {
       expect(parsePrWatchWake(text)).toBeNull();
     }
+  });
+});
+
+describe("parsePrWatchWake keeps other people's text opaque (review A-Gate, C-Gate)", () => {
+  const readFailed = (n: number) =>
+    `GOAT stopped watching pull request #${n} (${url(n)}) because it failed to read it from the host 8 times in a row. Check it yourself, and call goat_pull_request_watch only if it is still open.`;
+
+  it("keeps a comment's own list and link inside the comment", () => {
+    const text = `${update(5, ["- 1 new comment:", "  - alice: Please fix:", "- the parser", "  - the tests", "- All of it https://x.test/c1", "- The branch now conflicts with goat2."])}\n\n${PROGRESS_NOTE}`;
+    const item = parsePrWatchWake(text)?.items[0];
+    expect(item?.events.map((event) => event.kind)).toEqual(["comment", "conflict"]);
+    expect(item?.events[0]?.details).toEqual([
+      { text: "alice: Please fix:\n- the parser\n  - the tests\n- All of it", url: "https://x.test/c1" },
+    ]);
+  });
+
+  it("does not stop at the closing note quoted inside a comment", () => {
+    const quoted = "Look into each item and act on it as your task requires.";
+    const text = `${update(5, ["- 1 new comment:", `  - alice: the bot said "${quoted}"`, "- All 1 check passed."])}\n\n${PROGRESS_NOTE}`;
+    const item = parsePrWatchWake(text)?.items[0];
+    expect(item?.events.map((event) => event.kind)).toEqual(["comment", "checks_passed"]);
+    expect(item?.events[0]?.details[0]?.text).toContain(quoted);
+  });
+
+  it("starts a second comment only while the announced count allows it", () => {
+    const text = update(5, ["- 2 new comments:", "  - alice: one", "  - bob: two", "  - carol: still bob's list"]);
+    expect(parsePrWatchWake(text)?.items[0]?.events[0]?.details.map((d) => d.text)).toEqual([
+      "alice: one",
+      "bob: two\n  - carol: still bob's list",
+    ]);
+  });
+
+  it("shows a merge queue reason, also over several lines", () => {
+    const text = update(9, ["- It was removed from the merge queue without merging: checks failed", "on the second try."]);
+    expect(parsePrWatchWake(text)?.items[0]?.events[0]).toEqual({
+      kind: "queue_removed",
+      details: [{ text: "checks failed\non the second try" }],
+      earlier: false,
+    });
+    expect(parsePrWatchWake(update(9, ["- It was removed from the merge queue without merging."]))?.items[0]?.events[0]?.details).toEqual([]);
+  });
+
+  it("keeps required checks, minutes without checks and any commit case", () => {
+    expect(parsePrWatchWake(update(1, ["- All 3 required checks passed on ABCDEF1."]))?.items[0]?.events[0]).toMatchObject({
+      kind: "checks_passed",
+      count: 3,
+      required: true,
+      commit: "ABCDEF1",
+    });
+    expect(parsePrWatchWake(update(1, ["- Checks failed:", "  - a (required status unknown)"]))?.items[0]?.events[0]).toMatchObject({ kind: "checks_failed", count: 1 });
+    expect(parsePrWatchWake(update(1, ["- 1 workflow run is awaiting approval."]))?.items[0]?.events[0]).toMatchObject({ kind: "approval", count: 1 });
+    expect(
+      parsePrWatchWake(update(1, ["- No checks have reported after 15 minutes. None may be configured to run on this change."]))?.items[0]?.events[0],
+    ).toMatchObject({ kind: "no_checks", count: 15 });
+  });
+
+  it("reads the stop after repeated read failures, alone and after a waiting update", () => {
+    expect(parsePrWatchWake(readFailed(3))?.items).toEqual([
+      { number: 3, url: url(3), status: "stopped", events: [], stoppedWatching: true },
+    ]);
+    const after = parsePrWatchWake(`${update(3, ["- 1 new comment:", "  - bob: hi https://x.test/c"])}\n\n${readFailed(3)}`);
+    expect(after?.items).toHaveLength(1);
+    expect(after?.items[0]).toMatchObject({ status: "comment", stoppedWatching: true });
+    expect(after?.items[0]?.events[0]?.details).toEqual([{ text: "bob: hi", url: "https://x.test/c" }]);
+    expect(parsePrWatchWake(batch([merged(1), readFailed(2)]))?.items.map((item) => item.status)).toEqual(["merged", "stopped"]);
+  });
+
+  it("keeps the omitted-context line as an earlier event", () => {
+    const text = `Pull request #12 (${url(12)}) was merged, so GOAT stopped watching it.\n- Earlier watch events retained as context:\n- Earlier retained watch events were omitted after reaching the limit.`;
+    expect(parsePrWatchWake(text)?.items[0]?.events).toEqual([
+      { kind: "other", text: "Earlier retained watch events were omitted after reaching the limit.", details: [], earlier: true },
+    ]);
   });
 });

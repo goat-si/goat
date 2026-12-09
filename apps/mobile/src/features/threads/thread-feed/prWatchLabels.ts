@@ -15,6 +15,8 @@ export function prWatchStatusLabel(status: PrWatchStatus, gt: SafeGTFn): string 
       return gt("Merged");
     case "closed":
       return gt("Closed");
+    case "stopped":
+      return gt("GOAT stopped watching");
     case "checks_failed":
       return gt("Checks failed");
     case "conflict":
@@ -42,7 +44,9 @@ export function prWatchEventLabel(event: PrWatchEvent, gt: SafeGTFn): string {
     case "checks_passed":
       return event.count === undefined
         ? prWatchStatusLabel("checks_passed", gt)
-        : gt("{count, plural, one {# check passed} other {All # checks passed}}", { count });
+        : event.required
+          ? gt("{count, plural, one {# required check passed} other {All # required checks passed}}", { count })
+          : gt("{count, plural, one {# check passed} other {All # checks passed}}", { count });
     case "checks_failed":
       return count === 0
         ? prWatchStatusLabel("checks_failed", gt)
@@ -61,7 +65,12 @@ export function prWatchEventLabel(event: PrWatchEvent, gt: SafeGTFn): string {
     case "queue_removed":
       return gt("Removed from the merge queue");
     case "no_checks":
-      return gt("No checks have reported");
+      return event.count === undefined
+        ? gt("No checks have reported")
+        : gt(
+            "{count, plural, one {No checks have reported after # minute} other {No checks have reported after # minutes}}",
+            { count },
+          );
     case "other":
       // An event this build does not know keeps the host's words.
       return event.text ?? prWatchStatusLabel("other", gt);

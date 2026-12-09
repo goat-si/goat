@@ -26,12 +26,12 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function renderMessage(text: string) {
+function renderMessage(text: string, createdBy: "system" | "user" = "system") {
   const row = {
     kind: "message",
     id: "m1",
     createdAt: "2026-12-10T00:02:00.000Z",
-    message: { id: "m1", role: "user", text, createdAt: "2026-12-10T00:02:00.000Z", inputIntent: "steer", streaming: false },
+    message: { id: "m1", role: "user", text, createdBy, createdAt: "2026-12-10T00:02:00.000Z", inputIntent: "steer", streaming: false },
   } as unknown as Extract<TimelineRow, { kind: "message" }>;
   const ctx = { timestampFormat: "24-hour", workflowOpening: null } as unknown as TimelineRowSharedState;
   const host = document.createElement("div");
@@ -97,6 +97,22 @@ describe("PrWatchEventRow", () => {
     cleanup?.();
     host = renderMessage(batch([...[1, 2, 3, 4, 5].map(merged), update(4856, ["- All 3 checks passed."]).replace(`\n\n${PROGRESS_NOTE}`, "")]));
     expect(host.textContent).toContain("6 PR updates · Merged (5), Checks passed #4856");
+  });
+
+  it("keeps a comment's own list inside the comment and out of the collapsed line", () => {
+    const host = renderMessage(update(5, ["- 1 new comment:", "  - alice: Please fix:", "- the parser", "- the tests https://x.test/c1"]));
+    expect(host.textContent).toContain("PR #5 · 1 new comment");
+    expect(host.textContent).not.toContain("the parser");
+    toggle(host);
+    const comment = host.querySelector('[data-pr-watch-event="comment"]');
+    expect(comment?.textContent).toContain("- the parser");
+    expect(comment?.querySelector("a")?.getAttribute("href")).toBe("https://x.test/c1");
+  });
+
+  it("leaves a person's own message alone, even one that quotes the host's words exactly", () => {
+    const host = renderMessage(merged(4833), "user");
+    expect(host.querySelector("[data-pr-watch-wake]")).toBeNull();
+    expect(host.textContent).toContain("was merged, so GOAT stopped watching it.");
   });
 
   it("leaves a person's message that mentions a pull request as their bubble", () => {
