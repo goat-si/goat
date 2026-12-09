@@ -22,6 +22,8 @@ test-support = []
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-assets.workspace = true
+# storage.usage / storage.clean: the data-dir storage guard and its host.jsonl audit line.
+goat2-host-diagnostics.workspace = true
 goat2-host-engines.workspace = true
 goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true

@@ -887,6 +887,71 @@ pub struct HostDiagnosticsArgs {
     pub host: Option<String>,
 }
 
+/// Items one `storage.clean` call may name (v1 `STORAGE_CLEAN_MAX_ITEMS`, storageUsage.ts @916b5ccc1b2).
+pub const STORAGE_CLEAN_MAX_ITEMS: usize = 200;
+
+/// `storage.usage` (`goat_storage_usage`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageUsageArgs {
+    /// Scan now instead of answering from the last scan.
+    #[serde(default)]
+    pub rescan: Option<bool>,
+}
+
+/// One item a `storage.clean` call names, exactly as `storage.usage` or a dry run listed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageCleanItemArg {
+    pub id: String,
+    pub token: String,
+}
+
+/// `storage.clean` (`goat_storage_clean`) arguments. A dry run (the default) deletes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageCleanArgs {
+    #[serde(default)]
+    pub items: Option<Vec<StorageCleanItemArg>>,
+    #[serde(default)]
+    pub dry_run: Option<bool>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+impl StorageCleanArgs {
+    /// True unless the caller asked to delete (`dryRun: false`).
+    pub fn is_dry_run(&self) -> bool {
+        self.dry_run != Some(false)
+    }
+
+    /// v1's schema checks (storageUsage.ts @916b5ccc1b2) and the required key, before any key is
+    /// reserved or a person is asked.
+    pub fn check(&self) -> Result<(), String> {
+        let text = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 256;
+        if let Some(items) = &self.items {
+            if !(1..=STORAGE_CLEAN_MAX_ITEMS).contains(&items.len()) {
+                return Err(format!(
+                    "items must list 1 to {STORAGE_CLEAN_MAX_ITEMS} entries"
+                ));
+            }
+            if items.iter().any(|i| !text(&i.id) || !text(&i.token)) {
+                return Err("each item needs the id and token storage.usage listed".into());
+            }
+        }
+        if !self.client_request_id.as_deref().is_some_and(text) {
+            return Err("clientRequestId is required".into());
+        }
+        if !self.is_dry_run() && self.items.is_none() {
+            return Err(
+                "dryRun:false needs items, each {id, token} as storage.usage or a dry run listed them"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -1451,6 +1516,11 @@ pub trait McpHost: Send + Sync + 'static {
             "host.status is not supported here",
             false,
         )
+    }
+    /// The diagnostics service whose storage guard answers `storage.usage` and `storage.clean`
+    /// (scan, consent tickets, the host.jsonl audit line); None = not available on this host.
+    fn storage_diagnostics(&self) -> Option<crate::diagnostics::HostDiagnostics> {
+        None
     }
     /// `host.diagnostics` (`goat_host_diagnostics`): read-only local host health, stalls, strays,
     /// storage usage, and structured redacted `host.jsonl` tail.

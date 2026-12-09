@@ -586,6 +586,10 @@ async fn run_handler(
             host.mcp_host_diagnostics(caller, decode!(args, e, api::HostDiagnosticsArgs))
                 .await
         }
+        "storage.usage" => storage_ops::usage(host, decode!(args, e, api::StorageUsageArgs)).await,
+        "storage.clean" => {
+            storage_ops::clean(host, caller, decode!(args, e, api::StorageCleanArgs)).await
+        }
         "environment.settings_read" => {
             host.environment_settings_read(
                 caller,

@@ -41,6 +41,7 @@ pub(crate) use goat2_host_ports::mcp::outbound;
 pub mod part5_ops;
 pub mod pending_request;
 pub mod private_inference_guard;
+pub mod storage_ops;
 pub mod thread_search;
 pub(crate) use goat2_host_ports::mcp::workspace_path;
 use goat2_host_ports::mcp::{remote_dispatch, schedule};

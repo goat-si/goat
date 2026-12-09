@@ -173,6 +173,8 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
         paths: &[
             "host.status",
             "host.diagnostics",
+            "storage.usage",
+            "storage.clean",
             "machine.status",
             "machine.connect",
             "machine.trust",

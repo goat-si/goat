@@ -1168,6 +1168,32 @@ impl Service {
         {
             return result;
         }
+        // storage.clean deletes only what a person approved for this exact call: the items are
+        // checked against the latest scan, then the person is asked, before the key is reserved.
+        // Items the scan no longer offers ask nobody here; the key then replays an earlier outcome,
+        // or the handler (which checks and asks again before any deletion) refuses them.
+        if path == "storage.clean" {
+            let decoded = match serde_json::from_value::<api::StorageCleanArgs>(args.clone()) {
+                Ok(decoded) => decoded,
+                Err(err) => return invalid(e, err.to_string()),
+            };
+            if let Err(message) = decoded.check() {
+                return invalid(e, message);
+            }
+            match storage_ops::approval_target(self.host.as_ref(), &decoded).await {
+                Ok(None) => {}
+                Ok(Some(target)) => {
+                    if let Err(result) = self
+                        .host
+                        .authorize_control_write(&caller, path, Some(&target))
+                        .await
+                    {
+                        return result;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
         if matches!(
             path,
             "environment.settings_update"
