@@ -20,15 +20,20 @@ export type HardwareKeyboardCommand =
 type CommandHandler = (command: HardwareKeyboardCommand) => boolean | void;
 
 const handlers = new Map<HardwareKeyboardCommand, Set<CommandHandler>>();
+// A conversation's find bar takes Cmd+F before list search (priority 1) whatever mounted last;
+// list toolbars re-register on render, so registration order alone is not stable.
+const priorities = new WeakMap<CommandHandler, number>();
 const registrationListeners = new Set<() => void>();
 let registrationVersion = 0;
 
 export function useHardwareKeyboardCommand(
   command: HardwareKeyboardCommand | ReadonlyArray<HardwareKeyboardCommand>,
   handler: CommandHandler,
+  priority = 0,
 ): void {
   useEffect(() => {
     const commands = typeof command === "string" ? [command] : command;
+    priorities.set(handler, priority);
     for (const command of commands) {
       const commandHandlers = handlers.get(command) ?? new Set<CommandHandler>();
       commandHandlers.add(handler);
@@ -45,7 +50,7 @@ export function useHardwareKeyboardCommand(
       registrationVersion += 1;
       registrationListeners.forEach((listener) => listener());
     };
-  }, [command, handler]);
+  }, [command, handler, priority]);
 }
 
 export function getRegisteredHardwareKeyboardCommands(): ReadonlySet<HardwareKeyboardCommand> {
@@ -64,10 +69,11 @@ export function subscribeToHardwareKeyboardCommandRegistrations(listener: () => 
 export function dispatchHardwareKeyboardCommand(command: HardwareKeyboardCommand): boolean {
   const commandHandlers = handlers.get(command);
   if (!commandHandlers) return false;
-  const handlersInRegistrationOrder = Array.from(commandHandlers);
-  for (let index = handlersInRegistrationOrder.length - 1; index >= 0; index -= 1) {
-    const handler = handlersInRegistrationOrder[index];
-    if (!handler) continue;
+  // Newest registration first within a priority (a stable sort keeps that order).
+  const ordered = Array.from(commandHandlers)
+    .reverse()
+    .sort((left, right) => (priorities.get(right) ?? 0) - (priorities.get(left) ?? 0));
+  for (const handler of ordered) {
     if (handler(command) !== false) return true;
   }
   return false;

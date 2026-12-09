@@ -87,6 +87,7 @@ import { registerGoat2NotificationsMethods } from "./notificationsMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { registerGoat2SearchMethods } from "./searchMethods.ts";
+import { registerGoat2HistorySearchMethods } from "./historySearchMethods.ts";
 import { subscribeBrowserOwners } from "./browserOwners.ts";
 import { registerGoat2TerminalMethods } from "./terminalMethods.ts";
 import { registerGoat2UsageMethods } from "./usageMethods.ts";
@@ -853,6 +854,7 @@ export const goat2Methods: Record<
   registerGoat2TerminalMethods(),
   registerGoat2GitMethods(),
   registerGoat2SearchMethods(),
+  registerGoat2HistorySearchMethods(),
   registerGoat2BotMethods(),
   registerGoat2ServerUpdateMethods(),
   registerGoat2BotChannelMethods(),

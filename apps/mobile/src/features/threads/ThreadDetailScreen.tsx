@@ -110,6 +110,7 @@ import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat";
 import { useThreadServerBrowserTabCount } from "../../state/preview";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { ThreadConversationFind } from "../conversation-find/ConversationFind";
 import { finishThreadMessageJump } from "./threadMessageJump";
 import { useThreadMessageJumpLoading } from "./useThreadMessageJumpLoading";
 import {
@@ -1451,6 +1452,21 @@ function ThreadDetailBody(
               />
             </WorkspaceMutationIdProvider>
           </RenderErrorBoundary>
+          <ThreadConversationFind
+            environmentId={props.environmentId}
+            threadId={props.selectedThread.id}
+            feed={props.selectedThreadFeed}
+            top={props.usesAutomaticContentInsets ? navigationHeaderHeight : 0}
+            older={
+              props.historyControls
+                ? {
+                    hasMore: props.historyControls.hasMoreHistory,
+                    loading: props.historyControls.loading,
+                    onLoad: props.historyControls.onLoadEarlier,
+                  }
+                : null
+            }
+          />
         </View>
       ) : (
         <View className="flex-1" />
