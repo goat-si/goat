@@ -74,7 +74,7 @@ import {
   useExplicitTakeoverTabs,
 } from "./personHold";
 import { useLocalMachineName } from "./localMachineName";
-import { RemoteBrowserLiveView, useRemoteBrowserThread } from "./RemoteBrowserLiveView";
+import { RemoteBrowserLiveView, useHostBrowserThread, useRemoteBrowserThread } from "./RemoteBrowserLiveView";
 
 /** The page Ask hands to the thread's composer. */
 export interface Goat2BrowserAskPage {
@@ -125,8 +125,13 @@ interface V1BrowserTabProps {
 export function V1BrowserTab(props: V1BrowserTabProps) {
   // A thread on another machine opens its tabs there: show that machine's live view, never a local <webview>.
   const remote = useRemoteBrowserThread(props.threadRef);
+  // Without the desktop preview bridge (hosted web over WS) the host's own threads show the host's live view too.
+  const hosted = useHostBrowserThread(props.threadRef);
   if (remote) {
     return <RemoteBrowserLiveView threadRef={props.threadRef} tabId={props.tabId} visible={props.visible} thread={remote} />;
+  }
+  if (hosted) {
+    return <RemoteBrowserLiveView threadRef={props.threadRef} tabId={props.tabId} visible={props.visible} thread={hosted} />;
   }
   return (
     <AppAtomRegistryProvider>

@@ -25,7 +25,7 @@ import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSe
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
-import type { MachineRef, PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
+import type { BrowserEngine, EngineChoice, MachineRef, PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
@@ -93,6 +93,10 @@ export interface PreviewCard {
   readonly handoffReason?: string;
   /** The machine of a thread on another machine: it captures the picture, and Stop and Take over act there. */
   readonly machine?: MachineRef | undefined;
+  /** Browser cards: the engine the latest screen_run cell on this tab used (screen_cell / ScreenRunResult.engine). */
+  readonly engine?: BrowserEngine | undefined;
+  /** Browser cards: the host's full engine choice for that cell, when the log kept the result. */
+  readonly engineChoice?: EngineChoice | undefined;
 }
 
 export function resumePhysicalDevice(
@@ -524,8 +528,10 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
             />
             {card.kind === "browser" ? (
               <BrowserEnginePill
-                engine="builtin"
-                device={machineName}
+                engine={card.engine ?? "builtin"}
+                device={card.machine ? card.machine.name.trim() || card.machine.nodeId : machineName}
+                isRemote={Boolean(card.machine)}
+                choice={card.engineChoice ?? null}
                 variant="card"
                 thread={card.thread}
                 onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
