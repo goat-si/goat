@@ -2,11 +2,13 @@
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
 import type { PendingUpdate } from "./UpdateStoragePort.ts";
-/** The last update the Windows installer refused, with its exit code and the folder its message names. */
-export interface DesktopInstallFailure {
+import type { WindowsInstallResult } from "./windowsUpdateInstaller.ts";
+/**
+ * The last update that did not install on Windows and why: the installer's exit code and the folder its message
+ * names, or the update helper's own reason (the process that kept the install folder busy, or its error).
+ */
+export interface DesktopInstallFailure extends WindowsInstallResult {
   readonly version: string;
-  readonly installerExitCode: number;
-  readonly folder: string | null;
 }
 export interface DesktopUpdateState {
   installPolicy: "restart-when-idle" | "install-on-quit" | "paused";

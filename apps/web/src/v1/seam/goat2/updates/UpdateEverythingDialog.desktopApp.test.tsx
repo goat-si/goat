@@ -183,6 +183,29 @@ describe("the GOAT desktop app row", () => {
     );
   });
 
+  it("names the process that kept GOAT's folder busy instead of offering the same restart again in silence", async () => {
+    installBridge(desktopState({
+      status: "downloaded", availableVersion: NEXT, downloadedVersion: NEXT, downloadPercent: 100, notAppliedVersion: NEXT,
+      lastInstallFailure: { version: NEXT, installerExitCode: null, folder: null, helperExitCode: 2, reason: "blocked", blocker: "goat2-host (pid 4242)" },
+    }));
+    await openWith(fleet(MAC));
+    const alert = row("local:desktop").querySelector<HTMLElement>("[data-desktop-app-failure]");
+    expect(alert?.getAttribute("role")).toBe("alert");
+    expect(alert?.textContent).toBe(
+      "Update v" + NEXT + " did not install because goat2-host (pid 4242) was still running from the GOAT folder. Quit it, or end it in Task Manager, then install the update again.",
+    );
+  });
+
+  it("says the downloaded version did not install when the helper left no reason", async () => {
+    installBridge(desktopState({
+      status: "downloaded", availableVersion: NEXT, downloadedVersion: NEXT, downloadPercent: 100, notAppliedVersion: NEXT,
+    }));
+    await openWith(fleet(MAC));
+    expect(row("local:desktop").querySelector("[data-desktop-app-failure]")?.textContent).toBe(
+      "Update v" + NEXT + " did not install, so GOAT started the version you had. GOAT will not restart for this update on its own; install it again when you are ready.",
+    );
+  });
+
   it("in a browser, says the app updates itself on this machine, muted, with no checkbox", async () => {
     await openWith(fleet(MAC));
     const app = row("local:desktop");
