@@ -342,7 +342,7 @@ fn searches_do_not_wait_for_an_indexer_that_stopped() {
     );
 }
 
-fn created(title: &str, project: Option<&str>) -> ThreadCreated {
+pub(super) fn created(title: &str, project: Option<&str>) -> ThreadCreated {
     ThreadCreated {
         capability_ceiling: None,
         kind: ThreadKind::User,
@@ -437,14 +437,14 @@ fn title(text: &str) -> LogEvent {
 }
 
 /// A thread store over a temp folder, wrapped for search, reopenable.
-struct World {
+pub(super) struct World {
     dir: tempfile::TempDir,
     store: Option<Arc<SearchingStore>>,
     runs: usize,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut world = Self {
             dir,
@@ -478,22 +478,22 @@ impl World {
         index
     }
 
-    fn store(&self) -> &Arc<SearchingStore> {
+    pub(super) fn store(&self) -> &Arc<SearchingStore> {
         self.store.as_ref().unwrap()
     }
 
-    fn index(&self) -> &Arc<SearchIndex> {
+    pub(super) fn index(&self) -> &Arc<SearchIndex> {
         self.store().index()
     }
 
-    fn thread(&self, id: &str, title: &str, project: Option<&str>) -> ThreadId {
+    pub(super) fn thread(&self, id: &str, title: &str, project: Option<&str>) -> ThreadId {
         let id = ThreadId::from(id);
         self.store().create(&id, created(title, project)).unwrap();
         id
     }
 
     /// A person's message that ran, and the answer.
-    fn say(&mut self, thread: &ThreadId, user: &str, reply: Option<&str>) {
+    pub(super) fn say(&mut self, thread: &ThreadId, user: &str, reply: Option<&str>) {
         self.runs += 1;
         let run = format!("r{}", self.runs);
         let inp = format!("in{}", self.runs);
@@ -505,7 +505,7 @@ impl World {
         self.store().append(thread, events).unwrap();
     }
 
-    fn find(&self, query: &str) -> Vec<String> {
+    pub(super) fn find(&self, query: &str) -> Vec<String> {
         self.search(SearchRequest {
             query: query.into(),
             limit: 50,
@@ -516,7 +516,7 @@ impl World {
         .collect()
     }
 
-    fn search(&self, req: SearchRequest) -> Vec<super::SearchMatch> {
+    pub(super) fn search(&self, req: SearchRequest) -> Vec<super::SearchMatch> {
         self.index().search(&req).unwrap().matches
     }
 }
