@@ -157,7 +157,8 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 /** read_appearance's answer (nested under appearance or bare), with defaults; null when it is not an object. */
 export function parseAppearanceRead(value: unknown): ClientAppearanceSettings | null {
-  const raw = isObject(value) && "appearance" in value ? value["appearance"] : value;
+  const nested = value !== null && typeof value === "object" ? (value as Record<string, unknown>)["appearance"] : undefined;
+  const raw = nested ?? value;
   if (!isObject(raw)) return null;
   const themeMode = typeof raw["themeMode"] === "string" ? raw["themeMode"] : "system";
   const themeId = typeof raw["themeId"] === "string" ? raw["themeId"] : typeof raw["activeThemeId"] === "string" ? raw["activeThemeId"] : undefined;

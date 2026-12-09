@@ -151,6 +151,7 @@ describe("appearance", () => {
     expect(parseAppearanceRead({ activeThemeId: "legacy", customThemes: [{ id: "c" }], machineColor: { hue: 1 } })).toEqual({
       themeMode: "system", themeId: "legacy", customThemes: [{ id: "c" }], machineColor: { hue: 1 },
     });
+    expect(parseAppearanceRead({ appearance: null, themeMode: "dark" })).toEqual({ themeMode: "dark", customThemes: [] });
     expect(parseAppearanceRead([])).toBeNull();
     expect(parseAppearanceRead(undefined)).toBeNull();
   });
