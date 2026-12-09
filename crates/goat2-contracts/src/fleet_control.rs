@@ -32,6 +32,18 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// This host's own place in the control record's membership.
+    pub enum FleetControlRole {
+        /// Votes and may lead.
+        Voter => "voter",
+        /// Votes, never campaigns; only the witness itself knows it is one.
+        Witness => "witness",
+        /// Receives the record without a vote.
+        Learner => "learner",
+    }
+}
+
 /// `FleetSnapshot.controlPlane`. Machine ids are device ids (`MachineRef.nodeId`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +72,21 @@ pub struct FleetControlPlane {
     #[serde(default, serialize_with = "voters_write")]
     #[schemars(length(max = 64), extend("uniqueItems" = true), inner(length(min = 1, max = 256)))]
     pub voter_node_ids: Vec<String>,
+    /// Members that receive the record without a vote (configured Raft learners), sorted, each once,
+    /// at most [MAX_FLEET_CONTROL_VOTERS]; absent when empty. The host writes them disjoint from
+    /// `voterNodeIds`. This lists replicas of the record, not every machine linked to the mesh.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "voters_write"
+    )]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    #[schemars(length(max = 64), extend("uniqueItems" = true), inner(length(min = 1, max = 256)))]
+    pub learner_node_ids: Vec<String>,
+    /// This host's own role, while it is a member of a running record; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub role: Option<FleetControlRole>,
     /// Whether a majority of voters answers. Only a leader can tell; absent elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -138,6 +165,10 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             home_node_id: Option<String>,
             #[serde(default)]
             voter_node_ids: Vec<String>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            learner_node_ids: Option<Vec<String>>,
+            #[serde(default)]
+            role: Option<FleetControlRole>,
             #[serde(default)]
             has_quorum: Option<bool>,
             #[serde(default)]
@@ -157,7 +188,12 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             .error
             .as_ref()
             .is_none_or(|e| e.chars().count() <= MAX_FLEET_CONTROL_ERROR_CHARS);
-        if !ids_ok || !error_ok || !fleet_voters_ok(&r.voter_node_ids) {
+        let learner_node_ids = r.learner_node_ids.unwrap_or_default();
+        if !ids_ok
+            || !error_ok
+            || !fleet_voters_ok(&r.voter_node_ids)
+            || !fleet_voters_ok(&learner_node_ids)
+        {
             return Err(invalid());
         }
         Ok(Self {
@@ -166,6 +202,8 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             leader_node_id: r.leader_node_id,
             home_node_id: r.home_node_id,
             voter_node_ids: r.voter_node_ids,
+            learner_node_ids,
+            role: r.role,
             has_quorum: r.has_quorum,
             raft_service_healthy: r.raft_service_healthy,
             superseded: r.superseded,

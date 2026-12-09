@@ -249,6 +249,7 @@ export type * from "./FleetAutoUpdateOutcome.ts";
 export type * from "./FleetAutoUpdateState.ts";
 export type * from "./FleetControlPlane.ts";
 export type * from "./FleetControlPlaneState.ts";
+export type * from "./FleetControlRole.ts";
 export type * from "./FleetHome.ts";
 export type * from "./FleetHostError.ts";
 export type * from "./FleetHostErrorReason.ts";

@@ -6159,12 +6159,34 @@
             "null"
           ]
         },
+        "learnerNodeIds": {
+          "description": "Members that receive the record without a vote (configured Raft learners), sorted, each once,\nat most [MAX_FLEET_CONTROL_VOTERS]; absent when empty. The host writes them disjoint from\n`voterNodeIds`. This lists replicas of the record, not every machine linked to the mesh.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        },
         "raftServiceHealthy": {
           "description": "Whether the Pen `goat2-raft` service stream is registered; absent when not known.",
           "type": [
             "boolean",
             "null"
           ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FleetControlRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "This host's own role, while it is a member of a running record; absent otherwise."
         },
         "state": {
           "$ref": "#/$defs/FleetControlPlaneState"
@@ -6210,6 +6232,21 @@
             "reconnecting",
             "superseded",
             "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "FleetControlRole": {
+      "anyOf": [
+        {
+          "enum": [
+            "voter",
+            "witness",
+            "learner"
           ],
           "type": "string"
         },
