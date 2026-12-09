@@ -72,7 +72,9 @@ pub fn measure(root: &Path, limits: &Limits) -> Result<Usage, Incomplete> {
             if usage.files > limits.max_entries {
                 return Err(Incomplete::TooManyEntries);
             }
-            if usage.files % 512 == 0 && limits.deadline.is_some_and(|d| Instant::now() >= d) {
+            if usage.files.is_multiple_of(512)
+                && limits.deadline.is_some_and(|d| Instant::now() >= d)
+            {
                 return Err(Incomplete::OutOfTime);
             }
             // DirEntry::metadata never follows a symbolic link.
