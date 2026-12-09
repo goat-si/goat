@@ -13,7 +13,7 @@ import type {
   ThreadSearchResults,
   VcsListRefsResult,
 } from "@goat2/contracts-rs";
-import type { CommandDispatcher, CommandWaitOptions, HostCommandBody, HostCommandInput, ThreadFields, ThreadTarget } from "./forgeCommands.ts";
+import { dispatchCommand, type CommandDispatcher, type CommandWaitOptions, type HostCommandBody, type HostCommandInput, type ThreadFields, type ThreadTarget } from "./forgeCommands.ts";
 import { findThreadCard, threadKeyParts } from "./threadIdentity.ts";
 import type { CommandResult, FrameOf } from "./wire.ts";
 
@@ -119,7 +119,7 @@ export function searchThreadsBody(input: HostCommandInput<"search_threads">): Ho
 
 export function createWorkspaceCommands(port: WorkspaceCommandPort): WorkspaceCommands {
   const send = (body: HostCommandBody, options?: Parameters<WorkspaceCommandPort["sendCommand"]>[2]) =>
-    port.sendCommand(body, undefined, options);
+    dispatchCommand(port, body, undefined, options);
   return {
     workspaceListEntries: (cwd, directoryPath, scope) => send({ type: "workspace_list_entries", cwd, directoryPath, ...port.workspaceScope(scope) }),
     workspaceGitStatus: (cwd, scope) =>

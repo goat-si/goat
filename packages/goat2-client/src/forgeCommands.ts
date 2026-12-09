@@ -187,6 +187,20 @@ function waitOptions(options: CommandWaitOptions | undefined, retainByDefault: b
   };
 }
 
+/**
+ * Sends with the same arity the Web client always used: a command with no options is sent as (body, id) or (body), so a
+ * platform that tells an omitted argument from undefined sees the call it always saw.
+ */
+export function dispatchCommand(
+  port: Pick<CommandDispatcher, "sendCommand">,
+  body: HostCommandBody,
+  clientRequestId?: string,
+  options?: CommandDispatchOptions,
+): Promise<CommandResult> {
+  if (options !== undefined) return port.sendCommand(body, clientRequestId, options);
+  return clientRequestId === undefined ? port.sendCommand(body) : port.sendCommand(body, clientRequestId);
+}
+
 export function createForgeCommands(port: ForgeCommandPort): ForgeCommands {
   const id = (clientRequestId: string | undefined) => clientRequestId ?? port.newId();
   const scoped = (type: ClientFrameType, input: ThreadFields) =>
@@ -196,7 +210,7 @@ export function createForgeCommands(port: ForgeCommandPort): ForgeCommands {
     Object.entries(FORGE_PANEL_COMMANDS).map(([name, spec]) => [
       name,
       (input: ThreadFields, clientRequestId?: string) =>
-        port.sendCommand(scoped(spec.type, input), id(clientRequestId), "readOnly" in spec ? { readOnly: true } : undefined),
+        dispatchCommand(port, scoped(spec.type, input), id(clientRequestId), "readOnly" in spec ? { readOnly: true } : undefined),
     ]),
   ) as unknown as ForgePanelCommands;
 
@@ -206,7 +220,7 @@ export function createForgeCommands(port: ForgeCommandPort): ForgeCommands {
       (input: ThreadTarget, clientRequestId?: string) => {
         const target = port.resolveThreadTarget(input.threadId, input.machine);
         const body = { type: spec.type, ...input, threadId: target.threadId, ...(target.machine ? { machine: target.machine } : {}) };
-        return port.sendCommand(body as HostCommandBody, id(clientRequestId), "readOnly" in spec ? { readOnly: true } : undefined);
+        return dispatchCommand(port, body as HostCommandBody, id(clientRequestId), "readOnly" in spec ? { readOnly: true } : undefined);
       },
     ]),
   ) as unknown as ThreadTargetCommands;
@@ -214,7 +228,7 @@ export function createForgeCommands(port: ForgeCommandPort): ForgeCommands {
   const unscoped = Object.fromEntries(
     Object.entries(UNSCOPED_COMMANDS).map(([name, type]) => [
       name,
-      (input: object, clientRequestId?: string) => port.sendCommand({ type, ...input } as HostCommandBody, id(clientRequestId)),
+      (input: object, clientRequestId?: string) => dispatchCommand(port, { type, ...input } as HostCommandBody, id(clientRequestId)),
     ]),
   ) as unknown as UnscopedCommands;
 
@@ -222,7 +236,7 @@ export function createForgeCommands(port: ForgeCommandPort): ForgeCommands {
     ...panel,
     ...targets,
     ...unscoped,
-    providerCommand: (body, clientRequestId) => port.sendCommand(body, id(clientRequestId)),
+    providerCommand: (body, clientRequestId) => dispatchCommand(port, body, id(clientRequestId)),
     gitStatus: (input, clientRequestId, options) => {
       const scope = port.panelThreadFields(input.threadId, input.machine);
       const body = panelCommandBody("git_status", input, scope);

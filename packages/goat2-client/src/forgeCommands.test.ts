@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   FORGE_PANEL_COMMANDS,
   createForgeCommands,
+  dispatchCommand,
   issueWriteIsReadOnly,
   panelCommandBody,
   remoteGitStatusResult,
@@ -193,3 +194,23 @@ describe("other forge commands", () => {
   });
 });
 
+describe("dispatch arity", () => {
+  it("sends a command without options as (body, id) and a read with its options, as the web client always did", async () => {
+    const arities: number[] = [];
+    const { port } = fakePort();
+    const counting: ForgeCommandPort = {
+      ...port,
+      sendCommand: (...args: Parameters<ForgeCommandPort["sendCommand"]>) => {
+        arities.push(args.length);
+        return port.sendCommand(...args);
+      },
+    };
+    const forge = createForgeCommands(counting);
+    await forge.linkThreadPullRequest({ threadId: "t", url: "u" } as never, "a");
+    await forge.pullRequestComment({ cwd: "/r" } as never);
+    await forge.pullRequestGet({ cwd: "/r" } as never, "b");
+    expect(arities).toEqual([2, 2, 3]);
+    expect(await dispatchCommand(counting, { type: "git_init", cwd: "/r" } as never)).toMatchObject({ ok: true });
+    expect(arities.at(-1)).toBe(1);
+  });
+});

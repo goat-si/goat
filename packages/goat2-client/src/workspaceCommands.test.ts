@@ -220,3 +220,20 @@ describe("terminal input", () => {
   });
 });
 
+describe("dispatch arity", () => {
+  it("sends workspace and terminal commands without an id, as the web client always did", async () => {
+    const arities: number[] = [];
+    const { port } = fakePort();
+    const ws = createWorkspaceCommands({
+      ...port,
+      sendCommand: (...args: Parameters<WorkspaceCommandPort["sendCommand"]>) => {
+        arities.push(args.length);
+        return port.sendCommand(...args);
+      },
+    });
+    await ws.workspaceAssetUrl("/r", "a.png");
+    await ws.terminalClear("x");
+    await ws.workspaceGitStatus("/r");
+    expect(arities).toEqual([1, 1, 3]);
+  });
+});

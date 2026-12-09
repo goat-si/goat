@@ -86,6 +86,7 @@ export { FAILED_START_SUMMARY, isFailedStartHold } from "./failedStart.ts";
 export {
   FORGE_PANEL_COMMANDS,
   createForgeCommands,
+  dispatchCommand,
   issueWriteIsReadOnly,
   panelCommandBody,
   remoteGitStatusResult,

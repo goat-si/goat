@@ -14,7 +14,7 @@ export abstract class HostClientWorkspace extends HostClientThreads {
   /** The shared workspace and terminal command core, dispatching through this client and its terminal bookkeeping. */
   private get workspaceCommands(): WorkspaceCommands {
     return (this.workspaceCore ??= createWorkspaceCommands({
-      sendCommand: (body, id, options) => this.command(body as CommandBody, id, options),
+      sendCommand: (body, ...rest) => this.command(body as CommandBody, ...rest),
       newId,
       resolveThreadTarget: (threadId, machine) => this.resolveThreadTarget(threadId, machine),
       panelThreadFields: (threadId, machine) => this.panelThreadFields(threadId, machine),

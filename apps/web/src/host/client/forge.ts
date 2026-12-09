@@ -14,7 +14,7 @@ export abstract class HostClientForge extends HostClientSettings {
   /** The shared forge command core, dispatching through this client (remote git status bound, tracked git actions). */
   private get forgeCommands(): ForgeCommands {
     return (this.forgeCore ??= createForgeCommands({
-      sendCommand: (body, id, options) => this.command(body as CommandBody, id, options),
+      sendCommand: (body, ...rest) => this.command(body as CommandBody, ...rest),
       trackedMutation: (body, id, options) => this.trackedMutation(body as CommandBody, id, options),
       newId,
       resolveThreadTarget: (threadId, machine) => this.resolveThreadTarget(threadId, machine),
