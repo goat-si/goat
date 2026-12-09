@@ -455,6 +455,28 @@ pub fn unknown_name_search(name: &str, detail: &str, args: &Value) -> Value {
 mod tests {
     use super::*;
 
+    /// Most bytes of one tool as an engine lists it (name, description, input schema; what the
+    /// Full tool listing sends per tool). Codex cuts the middle out of a resident entry over
+    /// 4,000 B, and Antigravity's 8 KiB tool-result cap (goat_describe detail:"full") is held by
+    /// goat2-host-mcp's describe tests, so every listed tool stays under the tighter one.
+    const LISTED_TOOL_MAX_BYTES: usize = 4_000;
+
+    #[test]
+    fn every_listed_tool_fits_the_4_000_byte_ceiling() {
+        let over: Vec<(String, usize)> = registry()
+            .iter()
+            .map(|e| {
+                let tool = json!({"name": e["name"], "description": e["description"], "inputSchema": e["inputSchema"]});
+                (e["path"].as_str().unwrap_or_default().to_owned(), tool.to_string().len())
+            })
+            .filter(|(_, bytes)| *bytes > LISTED_TOOL_MAX_BYTES)
+            .collect();
+        assert!(
+            over.is_empty(),
+            "listed tools over {LISTED_TOOL_MAX_BYTES} B: {over:?}"
+        );
+    }
+
     /// R1-L2: project.read/create/update output schemas stay typed contracts after the Antigravity
     /// 8 KiB compaction: every `Project` field, its required set, and a type on every field.
     #[test]
