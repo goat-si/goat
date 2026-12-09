@@ -13,6 +13,7 @@ import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { UiStore } from "../ui-state/uiState.ts";
 import { BotCodingFold } from "./BotCodingFold.tsx";
 import { BOT_CODING_HOLD_MS } from "./botCodingFold.ts";
+import { SHOW_BOT_CONVERSATIONS_KEY } from "../settings/bot/botThreadsVisibility.ts";
 import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -268,7 +269,8 @@ describe("BotCodingFold", () => {
 });
 
 describe("Threads with the bot coding fold", () => {
-  it("keeps the open coding thread on screen when its run ends and lists it as a thread again", async () => {
+  async function mountThreads(showBotConversations: boolean) {
+    if (showBotConversations) window.localStorage.setItem(SHOW_BOT_CONVERSATIONS_KEY, "1");
     const transport = new StubTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     transport.open();
@@ -290,19 +292,41 @@ describe("Threads with the bot coding fold", () => {
     expect(list()).toContain("My own thread");
     expect(list()).not.toContain("Fix login");
     expect(host.querySelector("[data-new-thread]")).toBeNull();
-
     await emitted(() => transport.cards([finished(running)], false));
-    // The list draws new cards at most every 100 ms (VISIBLE_CARDS_INTERVAL_MS, v1/seam/goat2/sidebar/ThreadSidebarList.tsx;
-    // not imported: that pulls the v1 tree into this project's typecheck): wait for it, bounded.
-    // The fold holds the thread for BOT_CODING_HOLD_MS first, and it is in exactly one place on every check.
-    for (let i = 0; i < (BOT_CODING_HOLD_MS + 2000) / 50 && !list().includes("Fix login"); i++) {
-      expect(Boolean(fold()) !== list().includes("Fix login")).toBe(true);
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    return { store, list };
+  }
+  // The list draws new cards at most every 100 ms (VISIBLE_CARDS_INTERVAL_MS, v1/seam/goat2/sidebar/ThreadSidebarList.tsx;
+  // not imported: that pulls the v1 tree into this project's typecheck), and the fold holds an ended run for
+  // BOT_CODING_HOLD_MS: each step waits for that, bounded.
+  const pause = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  const steps = (BOT_CODING_HOLD_MS + 2000) / 50;
+
+  it("keeps the open coding thread on screen when its run ends and out of the list while bot conversations are hidden", async () => {
+    const { store, list } = await mountThreads(false);
+    // Before the fix the thread moved to the list once the hold ended: it stays the bot's work (Bot Home > Tasks).
+    for (let i = 0; i < steps && fold() !== null; i++) {
+      expect(list()).not.toContain("Fix login");
+      await pause();
     }
     expect(fold()).toBeNull();
+    // A few more list draws after the fold let it go: still not listed.
+    for (let i = 0; i < 6; i++) await pause();
+    expect(list()).not.toContain("Fix login");
+    expect(list()).toContain("My own thread");
     expect(store.get().threadId).toBe("t-code");
     expect(store.get().mode).toBe("threads");
-    expect(host.querySelector("[data-new-thread]")).toBeNull();
+    expect(host!.querySelector("[data-new-thread]")).toBeNull();
+  });
+
+  it("lists the coding thread once its run ends when bot conversations are shown, never in the fold and the list at once", async () => {
+    const { store, list } = await mountThreads(true);
+    for (let i = 0; i < steps && !list().includes("Fix login"); i++) {
+      expect(Boolean(fold()) !== list().includes("Fix login")).toBe(true);
+      await pause();
+    }
+    expect(fold()).toBeNull();
     expect(list()).toContain("Fix login");
+    expect(store.get().threadId).toBe("t-code");
+    expect(store.get().mode).toBe("threads");
   });
 });
