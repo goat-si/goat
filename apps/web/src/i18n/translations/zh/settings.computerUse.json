@@ -103,6 +103,8 @@
   "settings.computerUse.helper.titleDriver": "Driver & helper",
   "settings.computerUse.helper.waiting": "正在等待主机的辅助程序诊断。",
   "settings.computerUse.helper.zeroRegrant": "无需重新授权",
+  "settings.computerUse.inputGuards.description": "默认开启。智能体不能向应用粘贴，发送聊天消息、窗口外点击和表格单元格编辑会先经过检查。关闭后会移除这些输入检查。",
+  "settings.computerUse.inputGuards.title": "严格输入防护",
   "settings.computerUse.linux.atspiDetail": "Reads UI trees via AT-SPI accessibility. If apps appear empty, enable toolkit accessibility and restart Chrome or Electron apps.",
   "settings.computerUse.linux.atspiTitle": "App controls (AT-SPI)",
   "settings.computerUse.linux.captureDetail": "Wayland requires desktop portal screen-sharing consent (check Remember when prompted). X11 needs a running compositor for offscreen capture.",

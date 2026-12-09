@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
-import { app, BrowserWindow, dialog, nativeImage } from "electron";
+import { app, BrowserWindow, dialog, nativeImage, Notification, type IpcMain } from "electron";
 import { DesktopPowerGuard, isPowerSaveBlockMode, validatePowerSaveKey } from "./app/DesktopPowerGuard.ts";
 import {
   classifyIncomingDeepLink,
@@ -10,6 +10,7 @@ import {
 } from "./app/deepLinks.ts";
 import { setDesktopUiStrings } from "./i18n/desktopText.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
+import type { NotificationIpcMain } from "./notifications/desktopNotificationIpc.ts";
 import {
   PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
   PREVIEW_PERMISSION_DOCK_READY_CHANNEL,
@@ -18,7 +19,6 @@ import {
   PREVIEW_PROMPT_READY_CHANNEL,
 } from "./preview/channels.ts";
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
-import { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
 import type { HostState } from "./hostSupervisor.ts";
 
 type Subsystems = typeof import("./mainSubsystems.ts");
@@ -344,6 +344,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
         : typeof payload === "object" && payload !== null && !Array.isArray(payload)
           ? (payload as Record<string, unknown>)["path"]
           : undefined;
+    const { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } = b.lazy();
     return executeFileDrag(rawPath, {
       platform: process.platform,
       getFileIcon: (filePath) => app.getFileIcon(filePath, { size: "normal" }),
@@ -433,7 +434,36 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
    * IPC handlers here, so they exist before any renderer can call them.
    */
 
+  // The dock/taskbar badge and the N-2 main-process notification service (retained OS notifications, dismissed across
+  // devices, clicks replayed after a reload).
+  const installNotificationIpc = (ipcMain: IpcMain) => {
+    ipcMain.handle(IPC_CHANNELS.SET_NOTIFICATION_BADGE, (event, badge) => setNotificationBadge(event, badge));
+    // The service loads in its own chunk (the boot chunk has a byte budget); the handlers wait for it.
+    const listeners = new Map<string, (event: never, payload?: unknown) => unknown>();
+    const collect: NotificationIpcMain = { handle: (channel, l) => listeners.set(channel, l), on: (channel, l) => listeners.set(channel, l) };
+    const loaded = import("./notifications/desktopNotificationIpc.ts").then(({ installDesktopNotificationIpc }) =>
+      installDesktopNotificationIpc(collect, {
+        platform: process.platform,
+        trusted: (event) => b.trustedInvoke(event),
+        create: (r) =>
+          new Notification({ id: r.id, title: r.title, body: r.body ?? "", silent: r.silent ?? false, timeoutType: r.requireInteraction ? "never" : "default" }),
+        liveAppWindows: () => b.liveAppWindows(),
+        isAppUrl: (url) => b.isAppUrl(url),
+        reveal: (win) => b.reveal(win),
+        log: (line) => b.log(line),
+      }),
+    );
+    for (const channel of [IPC_CHANNELS.NOTIFICATION_SHOW, IPC_CHANNELS.NOTIFICATION_CLOSE, IPC_CHANNELS.NOTIFICATION_DISMISS]) {
+      ipcMain.handle(channel, async (event, payload) => (await loaded, listeners.get(channel)?.(event as never, payload)));
+    }
+    ipcMain.on(IPC_CHANNELS.NOTIFICATION_CLICK_READY, (event) => {
+      void loaded.then(() => listeners.get(IPC_CHANNELS.NOTIFICATION_CLICK_READY)?.(event as never));
+    });
+    return loaded;
+  };
+
   return {
+    installNotificationIpc,
     onUiStrings,
     onPermissionDockReady,
     onPromptReady,

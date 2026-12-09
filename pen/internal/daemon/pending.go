@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"context"
+	"errors"
+	"net"
 	"slices"
 	"sort"
 	"sync"
@@ -43,12 +46,24 @@ type pendingFile struct {
 	Denied  map[string]int64 `json:"denied"`
 }
 
+// PendingView is the sanitized non-secret view of a queued account join for watch/UI/HTTP consumers.
+type PendingView struct {
+	ID          string `json:"id"`
+	Fingerprint string `json:"fingerprint"`
+	Name        string `json:"name"`
+	NodeID      string `json:"nodeId"`
+	Email       string `json:"email,omitempty"`
+	At          int64  `json:"at"`
+	ExpiresAt   int64  `json:"expiresAt"`
+}
+
 // pendingBook keeps pending.json: queued requests and keys denied for 24 hours.
 type pendingBook struct {
-	st     *state.Store
-	mu     sync.Mutex
-	list   []Pending
-	denied map[string]int64
+	st       *state.Store
+	mu       sync.Mutex
+	list     []Pending
+	denied   map[string]int64
+	watchers map[chan []byte]struct{}
 }
 
 func loadPending(st *state.Store) (*pendingBook, error) {
@@ -86,6 +101,21 @@ func (b *pendingBook) saveLocked() error {
 	return b.st.WriteJSON("pending.json", pendingFile{Pending: b.list, Denied: b.denied}, 0o600)
 }
 
+func (b *pendingBook) publishLocked() {
+	if len(b.watchers) == 0 {
+		return
+	}
+	line := pendingJSONLine(b.list)
+	for ch := range b.watchers {
+		select {
+		case ch <- line:
+		default:
+			close(ch)
+			delete(b.watchers, ch)
+		}
+	}
+}
+
 // add queues p, replacing an older request of the same key and dropping the oldest past 32.
 func (b *pendingBook) add(p Pending, now time.Time) error {
 	b.mu.Lock()
@@ -97,7 +127,11 @@ func (b *pendingBook) add(p Pending, now time.Time) error {
 	if len(b.list) > MaxPending {
 		b.list = b.list[len(b.list)-MaxPending:]
 	}
-	return b.saveLocked()
+	if err := b.saveLocked(); err != nil {
+		return err
+	}
+	b.publishLocked()
+	return nil
 }
 
 func (b *pendingBook) all(now time.Time) []Pending {
@@ -105,6 +139,10 @@ func (b *pendingBook) all(now time.Time) []Pending {
 	defer b.mu.Unlock()
 	b.pruneLocked(now)
 	return append([]Pending(nil), b.list...)
+}
+
+func (b *pendingBook) views(now time.Time) []PendingView {
+	return sanitizePendingViews(b.all(now))
 }
 
 func (b *pendingBook) isDenied(signPub string, now time.Time) bool {
@@ -119,6 +157,20 @@ func (b *pendingBook) find(arg string, now time.Time) (Pending, error) {
 	return MatchPending(b.all(now), arg)
 }
 
+// denyKey records a 24-hour denial for signPub without needing a pending machine-join entry
+// (used when denying a mobile OAuth phone admission request so both account-phone and
+// verifySameAccountClientAssertion fail closed for 24 hours).
+func (b *pendingBook) denyKey(signPub string, now time.Time) error {
+	if signPub == "" {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneLocked(now)
+	b.denied[signPub] = now.Add(DenyTTL).UnixMilli()
+	return b.saveLocked()
+}
+
 // remove drops a request; deny also refuses its key for 24 hours.
 func (b *pendingBook) remove(p Pending, deny bool, now time.Time) error {
 	b.mu.Lock()
@@ -127,7 +179,11 @@ func (b *pendingBook) remove(p Pending, deny bool, now time.Time) error {
 	if deny {
 		b.denied[p.SignPub] = now.Add(DenyTTL).UnixMilli()
 	}
-	return b.saveLocked()
+	if err := b.saveLocked(); err != nil {
+		return err
+	}
+	b.publishLocked()
+	return nil
 }
 
 // clearAll removes all pending account join requests and denial records.
@@ -140,5 +196,54 @@ func (b *pendingBook) clearAll() (int, error) {
 	}
 	b.list = nil
 	clear(b.denied)
-	return n, b.saveLocked()
+	if err := b.saveLocked(); err != nil {
+		return n, err
+	}
+	b.publishLocked()
+	return n, nil
+}
+
+// watchPending streams sanitized pending account join requests on the local control socket.
+func (d *Daemon) watchPending(ctx context.Context, c net.Conn, fail func(error)) {
+	b := d.pending
+	ch := make(chan []byte, 16)
+	b.mu.Lock()
+	if len(b.watchers) >= 8 {
+		b.mu.Unlock()
+		fail(errors.New("too many pending watchers"))
+		return
+	}
+	if b.watchers == nil {
+		b.watchers = make(map[chan []byte]struct{})
+	}
+	b.pruneLocked(d.now())
+	b.watchers[ch] = struct{}{}
+	first := pendingJSONLine(b.list)
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.watchers, ch)
+		b.mu.Unlock()
+	}()
+	if _, err := c.Write(first); err != nil {
+		return
+	}
+	gone := clientGone(c)
+	for {
+		select {
+		case p, ok := <-ch:
+			if !ok {
+				return
+			}
+			if _, err := c.Write(p); err != nil {
+				return
+			}
+		case <-gone:
+			return
+		case <-ctx.Done():
+			return
+		case <-d.stopCh:
+			return
+		}
+	}
 }

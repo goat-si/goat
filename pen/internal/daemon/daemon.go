@@ -203,6 +203,13 @@ type Options struct {
 	// RelayFallbackAfter is how long no configured or learned uplink may be up before fallback uplinks open; zero
 	// uses defaultRelayFallbackAfter.
 	RelayFallbackAfter time.Duration
+	// HasHostPhones, when set, reports whether the host's <data_dir>/mesh/phones.json currently lists paired phones
+	// (fail-closed T2 guard for solo mesh transitions even before service.register).
+	HasHostPhones func() bool
+	// AccountJoinRetry, AccountJoinPatience, and AccountJoinInitialWait tune background account-join retries (tests).
+	AccountJoinRetry       time.Duration
+	AccountJoinPatience    time.Duration
+	AccountJoinInitialWait time.Duration
 }
 
 // Daemon is one running node.
@@ -227,7 +234,10 @@ type Daemon struct {
 	logoutMu sync.Mutex
 	// loginFlights runs one completion per device code (login_flight.go).
 	loginFlights deviceLoginFlights
-	cfg          state.Config
+	// acctJoinMu guards the single generation-fenced background account-join worker (account_join.go).
+	acctJoinMu sync.Mutex
+	acctJoin   accountJoinController
+	cfg        state.Config
 	// learned are the relays recovery learned (relayrecovery.go), guarded by cfgMu like cfg.
 	learned []string
 
@@ -318,6 +328,10 @@ type Daemon struct {
 
 	// svc holds the registered local services (services.go).
 	svc serviceBook
+	// phoneAdmits holds queued mobile OAuth phone admission requests (phone_account_admit.go).
+	phoneAdmits       phoneAdmitBook
+	phoneAdmitSlotsMu sync.Mutex
+	phoneAdmitSlots   int
 
 	// controlSlots holds one token per open control connection (serveControl).
 	controlSlots chan struct{}
@@ -659,7 +673,12 @@ func (d *Daemon) Run(ctx context.Context) error {
 }
 
 // Stop ends Run.
-func (d *Daemon) Stop() { d.stopOnce.Do(func() { close(d.stopCh) }) }
+func (d *Daemon) Stop() {
+	d.stopOnce.Do(func() {
+		d.cancelAccountJoinNonBlocking(false)
+		close(d.stopCh)
+	})
+}
 
 // lockDaemon holds daemon.lock for the daemon's lifetime so only one runs per state directory.
 func (d *Daemon) lockDaemon() (func(), error) {

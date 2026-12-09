@@ -225,7 +225,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
                   testID={`fleet-hub-badge-${String(machine.environmentId)}`}
                   className="rounded-full bg-foreground px-1.5 py-0.5"
                 >
-                  <Text className="font-goat-semibold text-[10px] leading-tight text-screen">
+                  <Text className="font-goat-semibold text-2xs leading-tight text-screen">
                     {gt("Hub")}
                   </Text>
                 </View>
@@ -297,7 +297,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
   const confirmPromoteStandby = () => {
     if (!hubOfflineStandby || !currentHubMachine || !props.onSetHub) return;
     const sleepNote = isSleepProneMachine(hubOfflineStandby.label)
-      ? `\n\n${gt("Laptops sleep when closed — Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}`
+      ? `\n\n${gt("Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}`
       : "";
     Dialog.alert(
       gt("Set {name} as Hub?", { name: hubOfflineStandby.label }),

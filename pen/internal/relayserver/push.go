@@ -76,7 +76,18 @@ const (
 	pushBodyTurnFailed     = "Turn failed"
 	pushCollapseReply      = "goat-bot-reply"
 	pushCollapseTurnPrefix = "goat-turn:"
+	// pushCollapseDismissPrefix keys an Android dismiss per thread so only the newest is kept.
+	pushCollapseDismissPrefix = "goat-dismiss:"
 )
+
+// pushDismissCollapseID is the per-thread collapse key of a dismiss (<= 64 bytes, hashed when long).
+func pushDismissCollapseID(threadID string) string {
+	if len(pushCollapseDismissPrefix)+len(threadID) <= pushMaxCollapseID {
+		return pushCollapseDismissPrefix + threadID
+	}
+	sum := sha256.Sum256([]byte(threadID))
+	return pushCollapseDismissPrefix + hex.EncodeToString(sum[:16])
+}
 
 // pushTurnCollapseID builds a deterministic per-thread collapse id that always fits within the
 // 64-byte APNs/FCM collapse id ceiling, hashing thread IDs longer than 54 bytes.
@@ -741,6 +752,10 @@ func (p *PushService) markLocked(k [16]byte, now time.Time) {
 }
 
 func (p *PushService) message(n pushNotify) PushMessage {
+	if n.kind == PushKindDismiss {
+		return PushMessage{Kind: n.kind, EventID: n.eventID, Badge: n.badge, TTL: n.ttl,
+			ThreadID: n.threadID, EnvironmentID: n.environmentID}
+	}
 	m := PushMessage{
 		Kind:          n.kind,
 		EventID:       n.eventID,

@@ -13,6 +13,8 @@ import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import type { SideChatHeaderAction } from "./useSideChatHeader";
 import { copyThreadShell } from "../../lib/copyThreadReference";
 import { useSafeGT } from "../../i18n/safeGT";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { openConversationFind } from "../conversation-find/conversationFindStore";
 
 export function ThreadHeader(
   props: Parameters<typeof useThreadHeaderOptions>[0] & {
@@ -56,6 +58,12 @@ export function ThreadHeader(
           id: "copy-thread",
           title: gt("Copy thread"),
           onPress: () => void copyThreadShell({ environmentId, id: threadId, title: props.title }),
+        },
+        // Find in this conversation (Cmd+F on a keyboard); it reads only what the phone holds, so any thread has it.
+        {
+          id: "find-in-thread",
+          title: gt("Find in thread"),
+          onPress: () => openConversationFind(scopedThreadKey(environmentId, threadId)),
         },
       ];
   const historyActions = [

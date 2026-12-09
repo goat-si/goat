@@ -8,6 +8,15 @@ import { expect, it, vi } from "vite-plus/test";
 // Home lists the phone's saved and fleet computers; these tests do not look at them.
 // S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
 // The box's $ / @ / / suggestions read live machine state; this screen test does not need them.
+// Find in chat has its own tests (features/conversation-find); the chat only places it.
+vi.mock("../conversation-find/ConversationFind", () => ({
+  BotConversationFind: () => null,
+  botConversationFindKey: (environmentId: string, threadId: string) => `bot:${environmentId}:${threadId}`,
+}));
+vi.mock("../conversation-find/BotFindHeaderButton", () => ({
+  BotFindHeaderButton: () => null,
+  BotFindChipButton: () => null,
+}));
 vi.mock("./useGoatBotTriggerSources", () => ({ useGoatBotTriggerSources: () => null }));
 vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => [] }));

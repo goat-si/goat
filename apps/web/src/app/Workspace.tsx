@@ -42,7 +42,6 @@ import { closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, ope
 import { setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
-import { modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
 import { routineBotOptions } from "../settings/routines/types.ts";
@@ -58,6 +57,7 @@ import { isHostedBrowserOrigin, resolveRuntimeSurfaceProfile, useHostedWorkspace
 import { HostedConnectionPill, HostedHostSwitcher, PrimaryHubOfflineBanner } from "../hosted/HostedConnectionPill.tsx";
 import { CodeJoinGate } from "../onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "../onboarding/CodeJoinDock.tsx";
+import { AccountJoinDock } from "../onboarding/AccountJoinDock.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
 import { hostedAuthGateSnapshot, hostedFullScreenOverlayFor } from "./hostedGate.tsx";
 import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected } from "./workspaceParts.tsx";
@@ -392,7 +392,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         >
           {resolvedRailDestinations.filter((item) => item.shown).map((item) => (
             <div key={item.id} data-rail-dest={item.id} style={{ display: "contents" }}>
-              <RailDestinationTooltip label={item.id === "usage" ? webTForLocale("nav.usageShortcut", { shortcut: modShortcutLabel("U") }, locale) : railDestinationMeta[item.id].label}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
+              <RailDestinationTooltip label={railDestinationMeta[item.id].tooltip ?? railDestinationMeta[item.id].label}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
             </div>
           ))}
         </div>
@@ -745,7 +745,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   }
   const [authGateDismissedForKey, setAuthGateDismissedForKey] = useState<string | null>(null);
-  const isForcedAuthGate = scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist";
+  const isForcedAuthGate =
+    scene === "auth-gate" ||
+    scene === "auth-gate-device" ||
+    scene === "auth-gate-waitlist" ||
+    scene === "auth-gate-mesh-pending" ||
+    scene === "auth-gate-mesh-waiting" ||
+    scene === "auth-gate-mesh-conflict";
   const isHostedLive = isHostedBrowserOrigin() && !isForcedAuthGate && !scene;
   const hostedAuthSnap = useHostedAuthStore();
   const hostedAuthGateSnap: CloudAccountStoreSnapshot | null = hostedAuthGateSnapshot(isHostedLive, hostedAuthSnap);
@@ -823,6 +829,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         {!scene && !isHostedLive && !workspaceBlocked ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
         {!scene && !isHostedLive && !workspaceBlocked ? <CodeJoinGate /> : null}
         {!scene && !isHostedLive ? <CodeJoinDock /> : null}
+        {(!scene || scene === "account-join-dock") && !isHostedLive ? <AccountJoinDock /> : null}
         {commandPalette}
         <HelpDocsDialog
           open={helpDialogs.helpOpen}

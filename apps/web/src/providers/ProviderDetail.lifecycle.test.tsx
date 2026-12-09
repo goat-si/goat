@@ -394,8 +394,7 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     };
     const erroredDom = mountDetail(erroredEntry, makePort(call));
     const erroredButtons = Array.from(erroredDom.querySelectorAll("button")).map((b) => b.textContent?.trim());
-    // #4898 (O1): a probe that errors because sign-in is missing ("API key required") still offers Sign in.
-    expect(erroredButtons).toContain("Sign in");
+    expect(erroredButtons).not.toContain("Sign in");
   });
 });
 

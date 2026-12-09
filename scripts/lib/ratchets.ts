@@ -12,7 +12,7 @@ import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from "./ratche
 import {
   CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isProductionApp, isProductionRust, isTestCode, isWebCode,
-  normalizeRepoPath, scriptKindFor, staleAllowlistFindings,
+  normalizeRepoPath, scriptKindFor, spreadsLiteralTitle, staleAllowlistFindings,
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
 import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
@@ -565,13 +565,11 @@ export function analyzeSource(filePath: string, text: string): RatchetFinding[] 
         !TITLE_IS_AN_ACCESSIBLE_NAME.has(node.tagName.text)
       ) {
         for (const attr of node.attributes.properties) {
-          if (ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) && attr.name.text === "title") {
-            findings.push({
-              ratchet: "native-title-tooltips",
-              file,
-              line: lineOf(attr),
-              detail: `<${node.tagName.text} title=...>`,
-            });
+          const named = ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) && attr.name.text === "title";
+          // A spread that builds { title } ({...{ title }}, {...(c ? { title } : {})}) reaches the DOM the same way.
+          if (named || (ts.isJsxSpreadAttribute(attr) && spreadsLiteralTitle(attr.expression))) {
+            const detail = named ? `<${node.tagName.text} title=...>` : `<${node.tagName.text} {...{ title }}>`;
+            findings.push({ ratchet: "native-title-tooltips", file, line: lineOf(attr), detail });
           }
         }
       }

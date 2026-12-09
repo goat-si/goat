@@ -10,6 +10,7 @@ mod feeds_status;
 mod live_access;
 mod live_view_control;
 mod locate_thread;
+mod notification_dismiss;
 pub mod peer;
 mod peer_open;
 pub mod phone;
@@ -1143,6 +1144,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     // This connection's desktop tab relay attachment, once it attached with the relay credential.
     let mut relay_seq: Option<u64> = None;
     let mut subs: HashMap<String, Sub> = HashMap::new();
+    // The notification_dismissed forwarder, started by this connection's first set_client_presence.
+    let mut dismiss_forwarder: Option<Sub> = None;
     // This connection's set_push and open threads (lane goat2_perf_host_push).
     let push_policy = Arc::new(push::PushPolicy::default());
     // Dropping the set aborts this connection's outstanding location probes.
@@ -1626,6 +1629,10 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 voice_active,
                                 banners_deliverable,
                             } => {
+                                if dismiss_forwarder.is_none() && let Some(rx) = app.host.notification_dismissals() {
+                                    let tx = tx.for_subscription(); let live = tx.live.clone();
+                                    dismiss_forwarder = Some(Sub::new(tokio::spawn(notification_dismiss::forward(rx, tx)), None, live));
+                                }
                                 app.host.update_presence(
                                     conn_id,
                                     phone.is_some(),

@@ -578,7 +578,7 @@ async fn monitored_human_event_respects_active_window_and_still_pauses_after_bac
         MonitoredHumanEvent {
             now: t0 + 60_001,
             at: t0 + 60_000,
-            kind: super::super::input_log::InputKind::Pointer,
+            kinds: &[super::super::input_log::InputKind::Pointer],
         },
     ));
     assert!(!engine.pause().is_paused());
@@ -596,7 +596,7 @@ async fn monitored_human_event_respects_active_window_and_still_pauses_after_bac
         MonitoredHumanEvent {
             now: t_step + 100,
             at: t_step + 50,
-            kind: super::super::input_log::InputKind::Keyboard,
+            kinds: &[super::super::input_log::InputKind::Keyboard],
         },
     ));
     assert!(!engine.pause().is_paused());

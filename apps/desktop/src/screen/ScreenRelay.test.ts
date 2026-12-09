@@ -847,6 +847,7 @@ test("ScreenRelay emits deduplicated screen_tab_favicon before screen_tab_reply 
   // First ok request on origin A: emits screen_tab_favicon BEFORE screen_tab_reply.
   socket.receive({
     type: "screen_tab_request",
+    browserPolicy: OPEN_POLICY,
     id: `${EPOCH}.host0123456789abcdef-1:10`,
     threadKey: "env:t",
     budgetMs: 5_000,
@@ -868,6 +869,7 @@ test("ScreenRelay emits deduplicated screen_tab_favicon before screen_tab_reply 
   socket.sent.length = 0;
   socket.receive({
     type: "screen_tab_request",
+    browserPolicy: OPEN_POLICY,
     id: `${EPOCH}.host0123456789abcdef-1:11`,
     threadKey: "env:t",
     budgetMs: 5_000,
@@ -883,6 +885,7 @@ test("ScreenRelay emits deduplicated screen_tab_favicon before screen_tab_reply 
   socket.sent.length = 0;
   socket.receive({
     type: "screen_tab_request",
+    browserPolicy: OPEN_POLICY,
     id: `${EPOCH}.host0123456789abcdef-1:12`,
     threadKey: "env:t",
     budgetMs: 5_000,
@@ -905,6 +908,7 @@ test("ScreenRelay emits deduplicated screen_tab_favicon before screen_tab_reply 
   socket.sent.length = 0;
   socket.receive({
     type: "screen_tab_request",
+    browserPolicy: OPEN_POLICY,
     id: `${EPOCH}.host0123456789abcdef-1:13`,
     threadKey: "env:t",
     budgetMs: 5_000,

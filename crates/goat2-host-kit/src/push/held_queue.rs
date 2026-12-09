@@ -46,7 +46,7 @@ fn kind_priority(kind: PushKind) -> u8 {
         PushKind::NeedsYou => 3,
         PushKind::TurnFailed => 2,
         PushKind::BotReply => 1,
-        PushKind::TurnCompleted => 0,
+        PushKind::TurnCompleted | PushKind::Dismiss => 0,
     }
 }
 

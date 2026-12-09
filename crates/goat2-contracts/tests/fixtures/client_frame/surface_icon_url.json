@@ -1,6 +1,6 @@
 {
   "type": "surface_icon_url",
-  "reqId": "r",
-  "clientRequestId": "c",
-  "iconHash": "0000000000000000000000000000000000000000000000000000000000000000"
+  "reqId": "req-1",
+  "clientRequestId": "client-1",
+  "iconHash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 }

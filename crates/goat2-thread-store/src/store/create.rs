@@ -57,6 +57,8 @@ impl Store {
             Err(e) => {
                 slot.health = Health::Poisoned(e.to_string());
                 self.drop_writer(slot);
+                // The poisoned thread is reported by every flush from now on.
+                self.want_flush();
                 Err(e.into())
             }
         }
@@ -121,7 +123,10 @@ impl Store {
         id: Option<ThreadId>,
         created: ThreadCreated,
     ) -> Result<ThreadCard> {
-        self.create_thread_inner(id, created, u8::MAX)
+        let card = self.create_thread_inner(id, created, u8::MAX)?;
+        // Its index row counts toward the next maintenance, which a flush runs.
+        self.want_flush();
+        Ok(card)
     }
 
     pub(super) fn create_thread_inner(

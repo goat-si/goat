@@ -45,7 +45,6 @@ import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { TelemetryConsentSection } from "./TelemetryConsentSection";
-import { ComputerUseHistoryRetentionRow } from "./computerUse/ComputerUseHistoryRetentionRow";
 import {
   ComputerUseAdvancedRow,
   useComputerUseAdvanced,
@@ -68,6 +67,7 @@ import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { isSourceControlProviderOffered } from "@goat/client-runtime/operations/projects";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { AgentWorkspaceTerminalSettings } from "./AgentWorkspaceTerminalSettings";
+import { RemoteLiveAccessSection } from "./remoteLiveAccess/RemoteLiveAccessSection";
 import { type SettingsPage } from "./settingsServerControlConstants";
 
 function pageTitle(page: SettingsPage, gt: SafeGTFn): string {
@@ -751,11 +751,6 @@ function ServerSettingsDetail(props: {
                       disabled={disabledFor("cuaStrictInputGuards")}
                       onValueChange={(value) => write({ cuaStrictInputGuards: value })}
                     />
-                    <ComputerUseHistoryRetentionRow
-                      value={uniform("computerUseKeepTypedText")}
-                      disabled={disabledFor("computerUseKeepTypedText")}
-                      onChange={(value) => write({ computerUseKeepTypedText: value })}
-                    />
                     {!projectSelected ? (
                       <AllowedApps
                         targets={displayTargets}
@@ -818,6 +813,15 @@ function ServerSettingsDetail(props: {
                       </>
                     ) : null}
                   </SettingsSection>
+                  {!projectSelected
+                    ? selectedTargets.map((target) => (
+                        <RemoteLiveAccessSection
+                          key={target.environmentId}
+                          environmentId={target.environmentId}
+                          machine={target.label}
+                        />
+                      ))
+                    : null}
                   <SettingsSection
                     title={gt("GOAT tools agents see")}
                     trailing={

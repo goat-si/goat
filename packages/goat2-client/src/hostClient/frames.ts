@@ -216,6 +216,12 @@ export abstract class HostClientFrames extends HostClientConnection {
       this.notifySettingsWatchers(frame.settings);
       return;
     }
+    if (frame.type === "notification_dismissed") {
+      for (const cb of [...this.notificationDismissedWatchers]) {
+        try { cb(frame); } catch (error) { this.platform.warn("[goat2] notification dismissal watcher failed", error); }
+      }
+      return;
+    }
     if (frame.type === "keybindings_updated") {
       for (const cb of [...this.keybindingsWatchers]) cb(frame.rules);
       return;

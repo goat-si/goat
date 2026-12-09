@@ -46,6 +46,27 @@ func (b *serviceBook) phoneReachable(now time.Time) bool {
 	return reg.invite != nil && now.Before(reg.invite.expires)
 }
 
+// hasSoloBlocker fails closed on solo mesh replacement whenever a live goat2 service registration
+// holds paired clients, an unexpired pairing invite, or an unvouched initial client list.
+func (b *serviceBook) hasSoloBlocker(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	reg := b.byName[clientsService]
+	if reg == nil || reg.ended {
+		return false
+	}
+	if len(reg.clients) > 0 {
+		return true
+	}
+	if reg.invite != nil && now.Before(reg.invite.expires) {
+		return true
+	}
+	if reg.gen == 0 || reg.vouched != reg.gen {
+		return true
+	}
+	return false
+}
+
 // pokeReach asks the reach loop to recheck the uplinks; it never blocks, so a caller may hold any lock.
 func (d *Daemon) pokeReach() {
 	select {

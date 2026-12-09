@@ -1,0 +1,971 @@
+//! Local-UI HTTP routes for pending account-join approvals and mesh-join status/cancellation.
+//!
+//! Mounted behind `http_guard::middleware` + Bearer `ui_token` auth. Never returns raw assertions,
+//! JWTs, signing keys, or card bytes.
+
+use std::path::Path;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{
+    AccountHttpState, MAX_BODY_BYTES, PEN_MUTATION_TIMEOUT, PEN_STATUS_TIMEOUT, attach_origin_cors,
+    auth_ok, clean_str, json_response, pen_error_response, read_bounded_body, sanitize_pen_error,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountMeshJoinPayload {
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_mesh_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<String>,
+    #[serde(default)]
+    pub can_retry: bool,
+    #[serde(default)]
+    pub requires_sign_in: bool,
+    #[serde(default)]
+    pub registration_pending: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingActionBody {
+    id: String,
+}
+
+pub(super) fn host_has_paired_phones_flag(data_dir: Option<&Path>) -> bool {
+    data_dir.is_some_and(goat2_host_mesh::account_join::host_has_paired_phones)
+}
+
+pub(super) fn extract_mesh_join(raw: &Value) -> Option<AccountMeshJoinPayload> {
+    let mj = raw
+        .get("meshJoin")
+        .or_else(|| raw.get("account").and_then(|a| a.get("meshJoin")))
+        .filter(|v| v.is_object())?;
+    let state = clean_str(mj.get("state"), 48)?;
+    let valid_state = matches!(
+        state.as_str(),
+        "joining"
+            | "joined"
+            | "pending_approval"
+            | "waiting_for_online_member"
+            | "conflict_non_solo"
+            | "refused"
+            | "expired"
+    );
+    if !valid_state {
+        return None;
+    }
+    let reason = mj
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(sanitize_pen_error)
+        .filter(|s| !s.is_empty());
+    Some(AccountMeshJoinPayload {
+        state,
+        mesh_id: clean_str(mj.get("meshId"), 64),
+        target_mesh_id: clean_str(mj.get("targetMeshId"), 64),
+        request_id: clean_str(mj.get("requestId"), 64),
+        queued_by: clean_str(mj.get("queuedBy"), 128),
+        fingerprint: clean_str(mj.get("fingerprint"), 128),
+        expires_at: mj.get("expiresAt").and_then(Value::as_i64),
+        member_count: mj
+            .get("memberCount")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        reason,
+        blocker: clean_str(mj.get("blocker"), 64),
+        can_retry: mj.get("canRetry").and_then(Value::as_bool).unwrap_or(false),
+        requires_sign_in: mj
+            .get("requiresSignIn")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        registration_pending: mj
+            .get("registrationPending")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn validate_pending_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+pub(super) async fn get_pending(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+) -> Response {
+    if !auth_ok(&headers, &state.ui_token) {
+        let mut r = json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let mut response = match state
+        .client
+        .call(json!({ "op": "account.pending" }), PEN_STATUS_TIMEOUT)
+        .await
+    {
+        Ok(val) => {
+            let requests = goat2_host_mesh::account_join::requests_of(&val);
+            json_response(StatusCode::OK, json!({ "requests": requests }))
+        }
+        Err(err) => pen_error_response(err),
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+pub(super) async fn post_pending_approve(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    post_pending_action(state, headers, body, true).await
+}
+
+pub(super) async fn post_pending_deny(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    post_pending_action(state, headers, body, false).await
+}
+
+async fn post_pending_action(
+    state: AccountHttpState,
+    headers: HeaderMap,
+    body: Body,
+    approve: bool,
+) -> Response {
+    if !auth_ok(&headers, &state.ui_token) {
+        let mut r = json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(mut resp) => {
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            return *resp;
+        }
+    };
+    let parsed: PendingActionBody = match serde_json::from_slice(&bytes) {
+        Ok(req) => req,
+        Err(_) => {
+            let mut resp = json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+            );
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            return resp;
+        }
+    };
+    let Some(id) = validate_pending_id(&parsed.id) else {
+        let mut r = json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_request_id", "message": "valid pending request id is required" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    let op = if approve {
+        "account.approve"
+    } else {
+        "account.deny"
+    };
+    let mut response = match state
+        .client
+        .call(json!({ "op": op, "subject": id }), PEN_MUTATION_TIMEOUT)
+        .await
+    {
+        Ok(_) => json_response(
+            StatusCode::OK,
+            json!({
+                "id": id,
+                "state": if approve { "approved" } else { "denied" }
+            }),
+        ),
+        Err(err) => pen_error_response(err),
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+pub(super) async fn post_join_cancel(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+) -> Response {
+    if !auth_ok(&headers, &state.ui_token) {
+        let mut r = json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let mut response = match state
+        .client
+        .call(json!({ "op": "account.join.cancel" }), PEN_MUTATION_TIMEOUT)
+        .await
+    {
+        Ok(_) => json_response(StatusCode::OK, json!({ "cancelled": true })),
+        Err(err) => pen_error_response(err),
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+fn validate_phone_admit_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !(8..=64).contains(&trimmed.len()) {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneAccountAdmitItem {
+    pub id: String,
+    pub device_name: String,
+    pub platform: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    pub code: String,
+    pub fingerprint: String,
+    pub at: u64,
+    pub expires_at: u64,
+}
+
+fn parse_phone_admits(raw: &Value) -> Vec<PhoneAccountAdmitItem> {
+    let Some(list) = raw.get("requests").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .take(16)
+        .filter_map(|entry| {
+            let id = clean_str(entry.get("id"), 64)?;
+            let device_name = clean_str(entry.get("deviceName"), 64)?;
+            let platform = clean_str(entry.get("platform"), 16)?;
+            let code = clean_str(entry.get("code"), 16)?;
+            let fingerprint = clean_str(entry.get("fingerprint"), 64)?;
+            let at = entry.get("at").and_then(Value::as_u64)?;
+            let expires_at = entry.get("expiresAt").and_then(Value::as_u64)?;
+            let email = clean_str(entry.get("email"), 128);
+            Some(PhoneAccountAdmitItem {
+                id,
+                device_name,
+                platform,
+                email,
+                code,
+                fingerprint,
+                at,
+                expires_at,
+            })
+        })
+        .collect()
+}
+
+pub(super) async fn get_phone_admits(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+) -> Response {
+    if !auth_ok(&headers, &state.ui_token) {
+        let mut r = json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let mut response = match state
+        .client
+        .call(json!({ "op": "phone.account.pending" }), PEN_STATUS_TIMEOUT)
+        .await
+    {
+        Ok(raw) => json_response(
+            StatusCode::OK,
+            json!({ "requests": parse_phone_admits(&raw) }),
+        ),
+        Err(err) => pen_error_response(err),
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+pub(super) async fn post_phone_admit_approve(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    post_phone_admit_action(state, headers, body, true).await
+}
+
+pub(super) async fn post_phone_admit_deny(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    post_phone_admit_action(state, headers, body, false).await
+}
+
+async fn post_phone_admit_action(
+    state: AccountHttpState,
+    headers: HeaderMap,
+    body: Body,
+    accept: bool,
+) -> Response {
+    if !auth_ok(&headers, &state.ui_token) {
+        let mut r = json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(mut resp) => {
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            return *resp;
+        }
+    };
+    let parsed: PendingActionBody = match serde_json::from_slice(&bytes) {
+        Ok(req) => req,
+        Err(_) => {
+            let mut resp = json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+            );
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            return resp;
+        }
+    };
+    let Some(id) = validate_phone_admit_id(&parsed.id) else {
+        let mut r = json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_request_id", "message": "valid phone admit request id is required" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    // Serialize phone-admit approval/denial against logout, unbind, and account delete (P1 #4).
+    let _mutation_guard = state.mutation_lock.lock().await;
+    if accept {
+        let status_raw = match state
+            .client
+            .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                let mut r = pen_error_response(err);
+                attach_origin_cors(&state.http_guard, &headers, &mut r);
+                return r;
+            }
+        };
+        let still_signed_in = status_raw
+            .get("signedIn")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let deleting = status_raw
+            .get("deleting")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !still_signed_in || deleting {
+            let mut r = json_response(
+                StatusCode::CONFLICT,
+                json!({ "error": "account_not_active", "message": "account is signed out or deleting" }),
+            );
+            attach_origin_cors(&state.http_guard, &headers, &mut r);
+            return r;
+        }
+    }
+    let pen_reply = match state
+        .client
+        .call(
+            json!({ "op": "phone.account.answer", "id": id, "accept": accept }),
+            PEN_MUTATION_TIMEOUT,
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            let mut r = pen_error_response(err);
+            attach_origin_cors(&state.http_guard, &headers, &mut r);
+            return r;
+        }
+    };
+    let answer_state = pen_reply
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("absent");
+    if !accept || answer_state != "approved" {
+        let mut r = json_response(StatusCode::OK, json!({ "id": id, "state": answer_state }));
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let Some(noise_pub) = clean_str(pen_reply.get("noisePub"), 64) else {
+        let mut r = json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "invalid_pen_reply", "message": "approved phone missing noise key" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    let (Some(approved_mesh_id), Some(approved_acct_gen), Some(approved_account_id)) = (
+        clean_str(pen_reply.get("meshId"), 128),
+        pen_reply.get("acctGen").and_then(Value::as_u64),
+        clean_str(pen_reply.get("accountId"), 128),
+    ) else {
+        let mut r = json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "invalid_pen_reply", "message": "approved phone missing account or mesh epoch" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    let device_name =
+        clean_str(pen_reply.get("deviceName"), 64).unwrap_or_else(|| "Phone".to_owned());
+    let platform = clean_str(pen_reply.get("platform"), 16).unwrap_or_else(|| "mobile".to_owned());
+    let phones = state.host.as_ref().and_then(|h| h.phones()).or_else(|| {
+        state
+            .data_dir
+            .as_deref()
+            .map(|dir| std::sync::Arc::new(goat2_host_mesh::phones::Phones::load(dir)))
+    });
+    let Some(phones) = phones else {
+        let mut r = json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "phones_unavailable", "message": "phone store is unavailable" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    let check_daemon_epoch = || {
+        let client = state.client.clone();
+        let expected_mesh = approved_mesh_id.clone();
+        let expected_gen = approved_acct_gen;
+        let expected_acct = approved_account_id.clone();
+        async move {
+            match client
+                .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+                .await
+            {
+                Ok(post_status) => {
+                    let post_signed_in = post_status
+                        .get("signedIn")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let post_deleting = post_status
+                        .get("deleting")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let post_mesh = clean_str(post_status.get("meshId"), 128);
+                    let post_gen = post_status.get("acctGen").and_then(Value::as_u64);
+                    let post_acct = clean_str(post_status.get("accountId"), 128)
+                        .or_else(|| clean_str(post_status.get("sub"), 128));
+                    let mesh_ok = post_mesh.as_deref() == Some(expected_mesh.as_str());
+                    // Compare monotonic acctGen strictly (fail closed) to prevent ABA logout+re-login.
+                    let gen_ok = post_gen == Some(expected_gen);
+                    let acct_ok = post_acct.as_deref() == Some(expected_acct.as_str());
+                    post_signed_in && !post_deleting && mesh_ok && gen_ok && acct_ok
+                }
+                Err(_) => false,
+            }
+        }
+    };
+    let mut response = match phones
+        .admit_account_phone_checked(noise_pub, device_name, platform, check_daemon_epoch)
+        .await
+    {
+        Ok(device_id) => {
+            // Final post-publish recheck: if a direct daemon logout raced the push window,
+            // explicitly roll back AND check the rollback result (never swallow remove failures).
+            if !check_daemon_epoch().await {
+                match phones.remove(std::slice::from_ref(&device_id)).await {
+                    Ok(()) => json_response(
+                        StatusCode::CONFLICT,
+                        json!({
+                            "error": "account_changed_during_approval",
+                            "message": "account or mesh changed while approving phone; rolled back"
+                        }),
+                    ),
+                    Err(_) => json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({
+                            "error": "rollback_failed",
+                            "message": "account or mesh changed during approval and rollback failed; remove the phone manually"
+                        }),
+                    ),
+                }
+            } else {
+                json_response(
+                    StatusCode::OK,
+                    json!({ "id": id, "state": "approved", "deviceId": device_id }),
+                )
+            }
+        }
+        Err(goat2_host_mesh::phones::AccountAdmitError::EpochChanged) => json_response(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "account_changed_during_approval",
+                "message": "account or mesh changed before publishing phone grant"
+            }),
+        ),
+        Err(goat2_host_mesh::phones::AccountAdmitError::RollbackFailed) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "error": "rollback_failed",
+                "message": "account or mesh changed during approval and rollback failed"
+            }),
+        ),
+        Err(goat2_host_mesh::phones::AccountAdmitError::Full) => json_response(
+            StatusCode::CONFLICT,
+            json!({ "error": "phones_full", "message": "this machine lists the most phones it can" }),
+        ),
+        Err(goat2_host_mesh::phones::AccountAdmitError::NotSaved) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "phones_save_failed", "message": "the approved phone could not be saved" }),
+        ),
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use super::super::{
+        AccountHttpEnv, PenAccountClient, PenAccountError, router_with_client_and_host,
+    };
+    use crate::http_guard::HttpGuard;
+
+    type PenReplyFn = Box<dyn Fn(&Value) -> Result<Value, PenAccountError> + Send + Sync>;
+
+    struct RecordingClient {
+        calls: Mutex<Vec<Value>>,
+        reply: Mutex<PenReplyFn>,
+    }
+
+    impl RecordingClient {
+        fn new(
+            f: impl Fn(&Value) -> Result<Value, PenAccountError> + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+                reply: Mutex::new(Box::new(f)),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PenAccountClient for RecordingClient {
+        async fn call(
+            &self,
+            request: Value,
+            _timeout: std::time::Duration,
+        ) -> Result<Value, PenAccountError> {
+            self.calls.lock().unwrap().push(request.clone());
+            (self.reply.lock().unwrap())(&request)
+        }
+    }
+
+    async fn spawn_test_server(
+        client: Arc<dyn PenAccountClient>,
+        data_dir: Option<PathBuf>,
+        ui_token: &str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let guard = HttpGuard::for_server(port);
+        let app = router_with_client_and_host(
+            client,
+            data_dir,
+            None,
+            AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
+            ui_token.to_owned(),
+            guard,
+        );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    #[tokio::test]
+    async fn anonymous_status_surfaces_mesh_join_and_redacts_jwt_reason() {
+        let client = RecordingClient::new(|_| {
+            Ok(json!({
+                "signedIn": false,
+                "bound": false,
+                "meshJoin": {
+                    "state": "pending_approval",
+                    "targetMeshId": "mesh_a",
+                    "requestId": "8D65 E213",
+                    "queuedBy": "Mac Studio",
+                    "fingerprint": "8D65 E213 933E 02A1",
+                    "expiresAt": 1_770_086_400_000_i64,
+                    "reason": "leaked eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig123456"
+                }
+            }))
+        });
+        let (base, handle) = spawn_test_server(client.clone(), None, "secret-ui-token").await;
+        let http = reqwest::Client::new();
+        let resp = http
+            .get(format!("{base}/api/account/status"))
+            .bearer_auth("secret-ui-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["authenticated"], false);
+        assert_eq!(body["authGateRequired"], true);
+        assert_eq!(body["meshJoin"]["state"], "pending_approval");
+        assert_eq!(body["meshJoin"]["requestId"], "8D65 E213");
+        assert_eq!(body["meshJoin"]["queuedBy"], "Mac Studio");
+        assert!(!body["meshJoin"]["reason"].as_str().unwrap().contains("eyJ"));
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn pending_endpoints_require_ui_token_and_strip_raw_card_fields() {
+        let client = RecordingClient::new(|req| match req["op"].as_str().unwrap_or("") {
+            "account.pending" => Ok(json!({
+                "requests": [{
+                    "id": "8D65 E213",
+                    "fingerprint": "8D65 E213 933E 02A1",
+                    "name": "MacBook Air",
+                    "nodeId": "node_demo_001",
+                    "email": "owner@trygoat.ai",
+                    "at": 1_770_000_000_000_i64,
+                    "expiresAt": 1_770_086_400_000_i64,
+                    "card": { "signPub": "RAW-KEY" },
+                    "assertion": "eyJhbGciOiJFZERTQSJ9.abc.def"
+                }]
+            })),
+            "account.approve" | "account.deny" | "account.join.cancel" => Ok(json!({ "ok": true })),
+            other => Err(PenAccountError::Refused(format!("unknown op {other}"))),
+        });
+        let (base, handle) = spawn_test_server(client.clone(), None, "secret-ui-token").await;
+        let http = reqwest::Client::new();
+
+        // Unauthenticated requests are rejected with 401.
+        assert_eq!(
+            http.get(format!("{base}/api/account/pending"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+        for (path, payload) in [
+            ("/api/account/pending/approve", r#"{"id":"8D65 E213"}"#),
+            ("/api/account/pending/deny", r#"{"id":"8D65 E213"}"#),
+            ("/api/account/join/cancel", "{}"),
+        ] {
+            let resp = http
+                .post(format!("{base}{path}"))
+                .header("content-type", "application/json")
+                .body(payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED, "{path}");
+        }
+
+        // Authenticated GET /api/account/pending strips card/assertion.
+        let resp = http
+            .get(format!("{base}/api/account/pending"))
+            .bearer_auth("secret-ui-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let text = resp.text().await.unwrap();
+        assert!(!text.contains("RAW-KEY"));
+        assert!(!text.contains("eyJ"));
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["requests"][0]["id"], "8D65 E213");
+        assert_eq!(parsed["requests"][0]["name"], "MacBook Air");
+
+        // Authenticated approve & cancel succeed and forward Pen's `subject` field.
+        let resp = http
+            .post(format!("{base}/api/account/pending/approve"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"id":"8D65 E213"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        {
+            let calls = client.calls.lock().unwrap();
+            let approve_call = calls
+                .iter()
+                .find(|c| c["op"] == "account.approve")
+                .expect("account.approve call");
+            assert_eq!(approve_call["subject"], "8D65 E213");
+        }
+
+        let resp = http
+            .post(format!("{base}/api/account/join/cancel"))
+            .bearer_auth("secret-ui-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn login_complete_forwards_has_host_phones_from_mesh_phones_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("mesh")).unwrap();
+        std::fs::write(
+            dir.path().join("mesh").join("phones.json"),
+            br#"{"phones":[{"id":"ph1"}]}"#,
+        )
+        .unwrap();
+
+        let client = RecordingClient::new(|_| {
+            Ok(json!({
+                "signedIn": false,
+                "meshJoin": { "state": "conflict_non_solo", "blocker": "paired_devices" }
+            }))
+        });
+        let (base, handle) = spawn_test_server(
+            client.clone(),
+            Some(dir.path().to_path_buf()),
+            "secret-ui-token",
+        )
+        .await;
+        let http = reqwest::Client::new();
+        let resp = http
+            .post(format!("{base}/api/account/login/complete"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"provider":"google","deviceCode":"dev_123"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let calls = client.calls.lock().unwrap();
+        let complete_call = calls
+            .iter()
+            .find(|c| c["op"] == "account.login.complete")
+            .expect("account.login.complete call");
+        assert_eq!(complete_call["hasHostPhones"], true);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn phone_admit_endpoints_require_ui_token_and_persist_listed_phone_on_approve() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_noise_pub = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 32 zero bytes in base64url
+        let client = RecordingClient::new(move |req| match req["op"].as_str() {
+            Some("account.status") => Ok(json!({
+                "signedIn": true,
+                "deleting": false,
+                "meshId": "mesh_phone_1",
+                "acctGen": 7,
+                "accountId": "acct_phone_1"
+            })),
+            Some("phone.account.pending") => Ok(json!({
+                "requests": [{
+                    "id": "AbCdEfGhIjKlMnOp",
+                    "deviceName": "Jun's iPhone",
+                    "platform": "ios",
+                    "email": "owner@trygoat.ai",
+                    "code": "482913",
+                    "fingerprint": "8D65 E213 AAAA BBBB",
+                    "at": 1_760_000_000_000u64,
+                    "expiresAt": 1_760_000_600_000u64,
+                    "assertion": "RAW_ASSERTION_MUST_NOT_PASS",
+                    "signPub": "RAW_SIGNPUB_MUST_NOT_PASS"
+                }]
+            })),
+            Some("phone.account.answer") if req["accept"] == true => Ok(json!({
+                "id": "AbCdEfGhIjKlMnOp",
+                "state": "approved",
+                "meshId": "mesh_phone_1",
+                "acctGen": 7,
+                "accountId": "acct_phone_1",
+                "deviceName": "Jun's iPhone",
+                "platform": "ios",
+                "noisePub": valid_noise_pub,
+                "email": "owner@trygoat.ai"
+            })),
+            Some("phone.account.answer") => Ok(json!({
+                "id": "AbCdEfGhIjKlMnOp",
+                "state": "denied"
+            })),
+            _ => Ok(json!({})),
+        });
+        let (base, handle) = spawn_test_server(
+            client.clone(),
+            Some(dir.path().to_path_buf()),
+            "secret-ui-token",
+        )
+        .await;
+        let http = reqwest::Client::new();
+
+        // Unauthenticated requests MUST fail 401.
+        for (method, path) in [
+            ("GET", "/api/account/phone-admits"),
+            ("POST", "/api/account/phone-admits/approve"),
+            ("POST", "/api/account/phone-admits/deny"),
+        ] {
+            let req = if method == "GET" {
+                http.get(format!("{base}{path}"))
+            } else {
+                http.post(format!("{base}{path}"))
+                    .header("content-type", "application/json")
+                    .body(r#"{"id":"AbCdEfGhIjKlMnOp"}"#)
+            };
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED, "{path}");
+        }
+
+        // GET returns sanitized view without raw assertion or signPub.
+        let resp = http
+            .get(format!("{base}/api/account/phone-admits"))
+            .bearer_auth("secret-ui-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let text = resp.text().await.unwrap();
+        assert!(!text.contains("RAW_ASSERTION_MUST_NOT_PASS"));
+        assert!(!text.contains("RAW_SIGNPUB_MUST_NOT_PASS"));
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["requests"][0]["code"], "482913");
+
+        // Approve persists the phone into <data_dir>/mesh/phones.json (T6 listed client).
+        let resp = http
+            .post(format!("{base}/api/account/phone-admits/approve"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"id":"AbCdEfGhIjKlMnOp"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let approved: Value = resp.json().await.unwrap();
+        assert_eq!(approved["state"], "approved");
+        assert!(approved["deviceId"].as_str().is_some_and(|s| s.len() == 26));
+        assert!(goat2_host_mesh::account_join::host_has_paired_phones(
+            dir.path()
+        ));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn phone_admit_approve_rolls_back_phones_json_if_daemon_logs_out_or_replaces_mesh_mid_approval()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_noise_pub = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let status_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let status_calls_for_client = status_calls.clone();
+        let client = RecordingClient::new(move |req| match req["op"].as_str() {
+            Some("account.status") => {
+                let n = status_calls_for_client.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    Ok(json!({
+                        "signedIn": true,
+                        "deleting": false,
+                        "meshId": "mesh_before",
+                        "acctGen": 3,
+                        "accountId": "acct_1"
+                    }))
+                } else {
+                    // Direct daemon logout + re-login (ABA acctGen bump) or replaceMesh happened!
+                    Ok(json!({
+                        "signedIn": true,
+                        "deleting": false,
+                        "meshId": "mesh_before",
+                        "acctGen": 4,
+                        "accountId": "acct_1"
+                    }))
+                }
+            }
+            Some("phone.account.answer") => Ok(json!({
+                "id": "AbCdEfGhIjKlMnOp",
+                "state": "approved",
+                "meshId": "mesh_before",
+                "acctGen": 3,
+                "accountId": "acct_1",
+                "deviceName": "Jun's iPhone",
+                "platform": "ios",
+                "noisePub": valid_noise_pub,
+                "email": "owner@trygoat.ai"
+            })),
+            _ => Ok(json!({})),
+        });
+        let (base, handle) = spawn_test_server(
+            client.clone(),
+            Some(dir.path().to_path_buf()),
+            "secret-ui-token",
+        )
+        .await;
+        let http = reqwest::Client::new();
+        let resp = http
+            .post(format!("{base}/api/account/phone-admits/approve"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"id":"AbCdEfGhIjKlMnOp"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["error"], "account_changed_during_approval");
+        // Atomic rollback MUST leave zero persisted phones in <data_dir>/mesh/phones.json.
+        assert!(!goat2_host_mesh::account_join::host_has_paired_phones(
+            dir.path()
+        ));
+        handle.abort();
+    }
+}

@@ -58,6 +58,8 @@ type Request struct {
 	VerificationURI string `json:"verificationUri,omitempty"`
 	Interval        int    `json:"interval,omitempty"`
 	ExpiresIn       int    `json:"expiresIn,omitempty"`
+	// HasHostPhones carries the host's live <data_dir>/mesh/phones.json check on op "account.login.complete".
+	HasHostPhones bool `json:"hasHostPhones,omitempty"`
 	// Confirm and ConfirmPhrase allow top-level confirmation on op "account.delete".
 	Confirm       bool   `json:"confirm,omitempty"`
 	ConfirmPhrase string `json:"confirmPhrase,omitempty"`
@@ -268,6 +270,12 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 	case "join.code.watch":
 		d.watchCodeJoins(ctx, c, fail)
 		return
+	case "pending.watch", "account.pending.watch":
+		d.watchPending(ctx, c, fail)
+		return
+	case "phone.account.watch":
+		d.watchPhoneAccountAdmits(ctx, c, fail)
+		return
 	case "join.code":
 		d.controlJoinCode(ctx, c, r, req, reply, fail)
 		return
@@ -430,14 +438,38 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		return map[string]any{"results": res, "locked": d.view().Locked}, nil
 	case "pending":
 		return map[string]any{"pending": d.pending.all(d.now())}, nil
-	case "approve":
-		return d.approve(ctx, req.Subject)
+	case "account.pending":
+		return map[string]any{"requests": d.pending.views(d.now())}, nil
+	case "approve", "account.approve":
+		subject := req.Subject
+		if subject == "" {
+			subject = req.ID
+		}
+		return d.approve(ctx, subject)
 	case "deny":
 		p, err := d.deny(req.Subject)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"denied": p}, nil
+	case "account.deny":
+		subject := req.Subject
+		if subject == "" {
+			subject = req.ID
+		}
+		p, err := d.deny(subject)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"denied": sanitizePendingViews([]Pending{p})[0]}, nil
+	case "account.join.cancel":
+		return d.CancelAccountJoin(), nil
+	case "phone.account.pending":
+		return map[string]any{"requests": d.phoneAdmits.views(d.now())}, nil
+	case "phone.account.answer":
+		return d.answerPhoneAccountAdmit(req.ID, req.Accept)
+	case "account.room.key":
+		return d.ensureAccountRoomKey()
 	case "adopt":
 		if err := d.adopt(ctx); err != nil {
 			return nil, err
@@ -457,14 +489,14 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		}
 		return d.AccountLogin(ctx, req.Provider, req.LoginURL)
 	case "account.login.complete":
-		return d.AccountLoginCompleteDevice(ctx, req.Provider, req.LoginURL, login.Start{
+		return d.AccountLoginCompleteDeviceWithOptions(ctx, req.Provider, req.LoginURL, login.Start{
 			DeviceCode:      req.DeviceCode,
 			UserCode:        req.UserCode,
 			VerificationURI: req.VerificationURI,
 			Provider:        req.Provider,
 			Interval:        req.Interval,
 			ExpiresIn:       req.ExpiresIn,
-		})
+		}, req.HasHostPhones)
 	case "account.logout":
 		return d.AccountLogoutContext(ctx)
 	case "entitlement.set":

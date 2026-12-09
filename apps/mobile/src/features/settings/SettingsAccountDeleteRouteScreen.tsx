@@ -120,46 +120,51 @@ export function SettingsAccountDeleteRouteScreen() {
     if (!canSubmit || !primaryEnv || !target) return;
     setBusy(true);
     setError(null);
+    const request = requireEmail
+      ? { confirmPhrase: typedPhrase, confirmEmail: typedEmail.trim() }
+      : { confirmPhrase: typedPhrase };
+    let outcome: Awaited<ReturnType<typeof deleteMobileAccount>> | null = null;
+    let requestError: unknown = null;
     try {
-      const outcome = await deleteMobileAccount(target, {
-        confirmPhrase: typedPhrase,
-        ...(requireEmail ? { confirmEmail: typedEmail.trim() } : {}),
-      });
-      if (!mountedRef.current) return;
-      if (outcome.steps.length > 0) setSteps(outcome.steps);
-      if (outcome.status) {
-        cacheMobileAccountStatus(primaryEnv.environmentId, outcome.status);
-      }
-
-      if (outcome.deleted) {
-        setMobileAccountDeletedNotice(
-          {
-            environmentId: primaryEnv.environmentId,
-            message: outcome.message,
-            partialWarnings: outcome.partialWarnings,
-            meshStillBound: outcome.status?.meshBound === true,
-          },
-          outcome.steps,
-        );
-        await runMobileAccountEnvironmentCleanup(primaryEnv.environmentId);
-        if (mountedRef.current && navigation.canGoBack()) navigation.goBack();
-        return;
-      }
-
-      if (outcome.inFlight) {
-        setInFlight(true);
-        setError(outcome.message ?? gt("Account deletion is still finishing. Checking live status…"));
-        pollInFlightStatus(15);
-        return;
-      }
-
-      setError(outcome.message ?? gt("Could not finish deleting your account. Please try again."));
+      outcome = await deleteMobileAccount(target, request);
     } catch (err) {
-      if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : gt("Could not reach your paired computer."));
-    } finally {
-      if (mountedRef.current) setBusy(false);
+      requestError = err;
     }
+    if (!mountedRef.current) return;
+    if (outcome === null) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : gt("Could not reach your paired computer."),
+      );
+      setBusy(false);
+      return;
+    }
+    if (outcome.steps.length > 0) setSteps(outcome.steps);
+    if (outcome.status) {
+      cacheMobileAccountStatus(primaryEnv.environmentId, outcome.status);
+    }
+
+    if (outcome.deleted) {
+      setMobileAccountDeletedNotice(
+        {
+          environmentId: primaryEnv.environmentId,
+          message: outcome.message,
+          partialWarnings: outcome.partialWarnings,
+          meshStillBound: outcome.status?.meshBound === true,
+        },
+        outcome.steps,
+      );
+      await runMobileAccountEnvironmentCleanup(primaryEnv.environmentId);
+      if (mountedRef.current && navigation.canGoBack()) navigation.goBack();
+    } else if (outcome.inFlight) {
+      setInFlight(true);
+      setError(outcome.message ?? gt("Account deletion is still finishing. Checking live status…"));
+      pollInFlightStatus(15);
+    } else {
+      setError(outcome.message ?? gt("Could not finish deleting your account. Please try again."));
+    }
+    if (mountedRef.current) setBusy(false);
   };
 
   return (

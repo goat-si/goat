@@ -261,6 +261,19 @@ export interface Goat2DesktopBridge {
   closePermissionGuide?(): Promise<boolean>;
   revealWindow(): Promise<void>;
   setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;
+  /** N-2: main-process OS notifications (desktop builds with the notification service). */
+  showNotification?(request: {
+    id: string;
+    title: string;
+    body?: string | undefined;
+    silent?: boolean | undefined;
+    requireInteraction?: boolean | undefined;
+    threadId: string;
+    ask?: boolean | undefined;
+  }): Promise<boolean>;
+  closeNotification?(id: string): Promise<void>;
+  dismissNotifications?(threadId: string, kind: "ask" | "other"): Promise<number>;
+  onNotificationClick?(listener: (click: { id: string; threadId: string }) => void): () => void;
   openExternal?(url: string): Promise<boolean>;
   getPrimaryPasteEnabled?(): boolean;
   getSystemLocale?(): string | null;

@@ -4,8 +4,9 @@
 /* eslint-disable */
 import type { AriaAttributes, DOMAttributes, ReactNode } from "react";
 
-/** Props spread onto a board element: handlers, aria, data-*, title. */
-export type El = DOMAttributes<Element> & AriaAttributes & { title?: string; role?: string; tabIndex?: number; className?: string; [key: `data-${string}`]: string | number | boolean | undefined };
+/** Props spread onto a board element: handlers, aria, data-*. No title: a hint goes through HintTooltip
+ * (goat/no-native-title-tooltip), so a spread never brings back the native browser tooltip. */
+export type El = DOMAttributes<Element> & AriaAttributes & { role?: string; tabIndex?: number; className?: string; [key: `data-${string}`]: string | number | boolean | undefined };
 
 // @paper-parts-barrel
 export * from "./parts/2R-1.tsx";

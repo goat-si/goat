@@ -192,3 +192,107 @@ full CI.
     with content that exactly fits, or content grows wider after mount. Then the idle rule keeps the viewport
     unscrollable until the next resize of the viewport. A plain `overflow: auto` does not drop the layers (81 shared
     images, 23 layers on the probe), so only `hidden` saves them.
+
+## Wave 3 (2026-12-10): macOS measurements, hidden-guest GPU audit, sharper posters
+
+Baseline `origin/goat2` 989a6c43d7. Branch `goat2_p4e-crisp-poster`. Machine: mac-studio (macOS arm64, one 1920 x 1080
+display at 1x).
+
+### Audit (observed now on Electron 45.5.0, in a standalone probe unless marked)
+
+Cap 3 / TTL 90 s / poster (#4701, `browserWarmSet.ts:6-8`), memory tiers (#4810) and PERF-P1-05 launch paging (#4853)
+are on the baseline; not changed. `vmmap` still cannot read processes from a GOAT shell here (Developer mode off), so a
+standalone Electron probe using the repo's own 45.5.0 binary (a scratch folder, not
+committed) stood in. It is a synthetic stand-in, not the packaged app: one 1440 x 900 window, six `<webview>` tabs of
+a local 400-card page placed like `hostedBrowserWebviewStyle.ts` (tab 0 shown at 720 x 900; tabs 1-5 each shown once,
+then hidden), measured 8 s after the last hide with a browser-level CDP `Tracing.requestMemoryDump` (memory-infra, JSON
+stream): the GPU process's `gpu/shared_images` (count / MB, IOSurface-backed on Metal) and each renderer's
+`cc/tile_memory`, plus the renderer working set from `app.getAppMetrics()`.
+
+| Probe (runs) | GPU shared images | Tile memory | Renderers (working set) |
+|---|---:|---:|---:|
+| 1 shown + 5 hidden, macOS placement (offscreen, `visibility: visible`) (8) | 40 / 33 MB in 7 of 8, 34 / 30 MB in 1 | 18 MB (3.6 shown + 5 x 2.9) | 7 (776-782 MB) |
+| same, `visibility: hidden` (the Linux/Windows placement) (4) | 40 / 33 MB | 18 MB | 7 |
+| either placement, hidden guests frozen (`Page.setWebLifecycleState`) (6) | 40 / 33 MB | 18 MB | 7 |
+| 2 hidden guests hibernated (destroyed) (1) | 28 / 27 MB | 12.2 MB | 5 (467 MB) |
+| 4 hidden guests hibernated (1) | 16 / 21 MB | 6.5 MB | 3 (285 MB) |
+
+What this shows, for this probe and this page only:
+
+- The offscreen macOS placement held the same GPU memory as `visibility: hidden`: offscreen guests already report
+  `document.visibilityState === "hidden"`, with 0 animation frames per second and timers throttled to about 2 per
+  second. The "Electron 43 can permanently blank a macOS webview after `visibility: hidden`" workaround
+  (`HostedBrowserWebview.tsx`, kept from GOAT 1 `apps/web/src/browser/HostedBrowserWebview.tsx:358-375` @ 916b5ccc1b2)
+  did not reproduce in 15 hide/show cycles here, but switching would save nothing measurable, so it stays.
+- A hidden guest that has painted kept its tiles (about one viewport here) and their GPU images through 30 s idle, a
+  freeze, and a critical `Memory.simulatePressureNotification`. A `setBackgroundThrottling(false)` then `(true)`
+  toggle (Electron 45.5.0 then calls `WasHidden()` on a shown guest) freed them in 6 of 21 runs with a gap between
+  the two calls (0 of 3 with none), always all hidden guests at once and with no consistent gap length (16, 50, 100,
+  250 ms all mixed), so the release was not reliably
+  caused by the toggle and it is not used. Its cause is not established.
+- Hibernation released memory every time: renderer working set fell by 91-155 MB per destroyed guest (776 -> 467 for
+  two, 467 -> 285 for two more), about 3 MB of tiles each, and their GPU images. That is what the cap 3 / 90 s warm set
+  already buys; no new lever for hidden warm guests was found.
+- Poster capture of a hidden guest (wave 1 Open Gap 2), in the probe: with the renderer's paint step (`posterPaint`:
+  wrapper at 0,0, opacity 0.001, z-index -1) the guest's `capturePage` succeeded 30 of 30 times on the first attempt in
+  39-132 ms, including guests frozen and then woken first (as `startFrameCapture` does), and a window capture showed
+  no guest pixels. With the guest left offscreen (no paint step) 0 of 5 captures returned within 4 x 2 s. This does not
+  cover the packaged app's redaction, IPC or wake path.
+- Poster sharpness: `IDLE_POSTER_MAX_WIDTH = 640` scaled every poster to 640 px wide. The panel is 700-1000 CSS px,
+  so on a Retina display the woken tab showed a 640 px JPEG stretched over 1400-2000 device px (about 2.8x), and a 1x
+  panel got 1.1-1.5x. Six real pages (Wikipedia, Hacker News, GitHub, MDN, BBC, Apple) at q70, a 900 CSS px view at
+  2x (zoom 2 in an 1800 px window, 931 px tall): 640 px 23-34 KiB, 960 px 42-65 KiB, 1280 px 59-95 KiB, 1600 px
+  81-130 KiB; a full-height 2x panel roughly doubles these.
+
+### Decisions
+
+- `Screencast.ts captureIdlePoster` fits the one redacted capture into the first box of `IDLE_POSTER_BOXES` (1280 x
+  1600, 960 x 1200, 640 x 800, never upscaled) whose q70 JPEG fits `IDLE_POSTER_MAX_BYTES` (256 KiB, unchanged); null
+  only when the 640 x 800 box does not fit either. The sensitive check still runs once, before any encode, and gates
+  every box (no recapture per box). Manager's reservation, URL, secret-fence and final checks are unchanged.
+- Bounds: the base64 data URL stays under the renderer's 360 KiB validator cap (256 KiB -> 349,528 + 23 chars), so the
+  IPC payload and the stored string per hibernated tab are bounded as before. The decoded poster is bigger: only the
+  shown tab's poster is decoded (`HostedBrowserWebview` draws it while `active`), at most 1280 x 1600 RGBA = 8 MiB.
+  Before, only the width was bounded (640 px wide, any height); the new height bound caps very tall frames.
+- Main-process cost (encode probe, 3 runs each): the whole ladder, all three boxes, takes 7.8-12.2 ms on real pages
+  (1800 x 931 and 3456 x 1788) and 17.7-20.8 ms on 3456 x 2234 random noise, the worst case for JPEG, which still fits
+  at 1280 px (245 KiB). The 8 s `IDLE_POSTER_DEADLINE_MS` race is not a hard bound against synchronous work, but this
+  work is milliseconds.
+- GOAT 1 has no idle poster or hibernation (source grep of 916b5ccc1b2, A-Gate); its capture paint warmup is
+  `apps/desktop/src/preview/Manager.ts:361-393`, `2372-2404` there.
+- No change to the warm set, hibernation, hidden placement or launch paging.
+
+### Reviews (Wave 3)
+
+- A-Gate: Grok 4.7 xhigh could not run (provider answered 402, usage balance exhausted). Ran on Codex `gpt-6.1-terra`
+  xhigh instead (the AGENTS.md default reviewer), read-only on the plan: PASS, no P0/P1. P2s taken: the decoded-memory
+  claim (now stated, plus the height bound), main-thread encode time (measured above), probe conclusions limited to the
+  tested setup and the per-guest renderer number corrected, more boundary tests (960 kept, 1100 -> 960, exact cap, tall
+  frame).
+- C-Gate (Codex `gpt-6.1-terra` xhigh, read-only, on 8f88af0424): PASS, no P0/P1. P3s fixed forward in 9ecda36928 and
+  this entry: sizes deduped on both dimensions, the old decoded bound stated correctly (width only), a sensitive frame
+  asserted to get zero encodes, no local path in this devlog.
+
+### Verification Proofs (Wave 3)
+
+- Red first: in `IdlePoster.test.ts` the 1280 px poster, native-width (900 px) and step-down (1280 -> 960 -> 640)
+  tests failed on the baseline (640 px posters, one encode); the null-when-640-is-over-the-cap test passed on the
+  baseline too, a guard. All 13 pass after (`node --test src/preview/IdlePoster.test.ts`).
+- `pnpm -r typecheck` exit 0. `apps/desktop`: `node --test 'src/**/*.test.ts'` -> 1344 tests, 1336 pass, 3 fail, 5
+  skipped; the 3 failures (desktop boot bundle budget, ScreenRelay favicon ordering, AppImage swap helper) fail the
+  same on the stashed baseline and are outside this change.
+- `pnpm check:i18n` 0 problems; `pnpm check:ratchets` pass; `python3 scripts/v1-lift.py --check` 0 problems;
+  `node scripts/check-discipline.ts origin/goat2` 0 findings.
+- NOT RUN: packaged Dev app with 6+ real tabs (poster pixels on a Retina panel, GPU memory before/after, wake on click
+  and agent use, blank-flash check); `vmmap` IOSurface region count (Developer mode off on this Mac); web unit and
+  browser suites (no web file changed); Light/Dark Playwright screenshots (no web UI change: the poster `<img>` is
+  unchanged, only its JPEG is larger); Rust (none changed); full CI.
+
+## Open Gaps (Wave 3)
+
+1. Packaged-app proof on a Retina Mac: a woken tab shows the 1280 px poster, then its page, with no blank frame;
+   `did-stop-loading` plus two animation frames (`HostedBrowserWebview.tsx`) is not a paint confirmation of the
+   reloaded guest, and sensitive pages sleep without a poster by design.
+2. GPU surfaces 63 -> <= 40 `vmmap` regions (wave 2 gap 1) stays open; hidden warm guests keep their tiles until
+   hibernated, and no reliable earlier release was found on Electron 45.5.0.
+3. Phone launch groups still list every child (wave 2 gap 2).

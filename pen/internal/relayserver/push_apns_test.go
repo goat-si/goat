@@ -279,6 +279,8 @@ func TestAPNsSendDeliversSignedHTTP2Request(t *testing.T) {
 			"alert": map[string]any{"title": "GOAT", "body": "A bot replied"},
 			"sound": "default",
 			"badge": float64(3),
+			// N-2: every alert names its interruption level (needs_you is time-sensitive).
+			"interruption-level": "active",
 		},
 		"v":       float64(1),
 		"kind":    PushKindBotReply,

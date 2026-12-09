@@ -39,6 +39,10 @@ pub struct ArtifactUpdate {
     pub deleted: bool,
 }
 
+/// The `notification_dismissed` feed of a host (N-2).
+pub type DismissReceiver =
+    tokio::sync::broadcast::Receiver<goat2_host_kit::notification_dismiss::NotificationDismissal>;
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -179,6 +183,11 @@ pub trait WsHost: Send + Sync + 'static {
         update: goat2_host_kit::presence_registry::PresenceUpdate,
     ) {
         let _ = (conn_id, is_phone, update);
+    }
+    /// `notification_dismissed` frames (N-2) for connections that registered client presence;
+    /// None = this host sends none.
+    fn notification_dismissals(&self) -> Option<DismissReceiver> {
+        None
     }
     /// The `providers` list: the current value (`None` until the first probes finished) and
     /// every change.
@@ -673,6 +682,11 @@ pub trait WsHost: Send + Sync + 'static {
     /// Machines waiting to join through this one with a code: sent as `host_status.codeJoins` (the host wakes the
     /// status feed when the list changes).
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
+        Vec::new()
+    }
+    /// Machines waiting for owner approval to join this account's locked mesh: sent as
+    /// `host_status.accountJoinApprovals` to local desktop UI windows only (never phones).
+    fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
         Vec::new()
     }
     /// This host answers `tailnet_peers_list`: sent as `host_status.tailnetPeers`.

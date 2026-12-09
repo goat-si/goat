@@ -188,3 +188,39 @@ describe("scrollOffsetsAtPointViaCdp", () => {
     assert.equal(await scrollOffsetsAtPointViaCdp(thrown, { x: 1, y: 1 }), null);
   });
 });
+
+describe("dispatchGuestDirectInput admission", () => {
+  it("never sends a key whose sender stopped admitting it while the focus probe was answering", async () => {
+    const sent: unknown[] = [];
+    const wc: DirectKeyWebContents = {
+      getType: () => "webview",
+      isDestroyed: () => false,
+      isFocused: () => false,
+      focusedFrame: null,
+      sendInputEvent: (event: Electron.InputEvent) => {
+        sent.push(event);
+      },
+      insertText: async () => undefined,
+      selectAll: () => undefined,
+      undo: () => undefined,
+      redo: () => undefined,
+      delete: () => undefined,
+    };
+    let answerProbe: () => void = () => undefined;
+    let admitted = true;
+    const refusedError = new Error("lease ended");
+    let probes = 0;
+    const sendCdp = async () => {
+      if (probes++ === 0) await new Promise<void>((resolve) => (answerProbe = resolve));
+      return { result: { value: true } };
+    };
+    const dispatched = dispatchGuestDirectInput(wc, sendCdp, "Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", text: "\r", modifiers: 0 }, () => {
+      if (!admitted) throw refusedError;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    admitted = false;
+    answerProbe();
+    await assert.rejects(dispatched, refusedError);
+    assert.deepEqual(sent, []);
+  });
+});

@@ -9,6 +9,7 @@ import type { ThreadId } from "@goat2/contracts-rs";
 import { newId } from "../clientSharedTypes.ts";
 import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
 import { HostClientFeeds } from "./feeds.ts";
+import type { NotificationDismissedFrame } from "./state.ts";
 import { type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
 
 type PanelInput = { readonly cwd: string; readonly threadId?: ThreadId; readonly machine?: MachineRef };
@@ -73,6 +74,9 @@ export abstract class HostClientWatches extends HostClientFeeds {
   saveKeybindings(rules: ReadonlyArray<KeybindingEntry>, options?: { readonly ifAbsent?: boolean }, clientRequestId = newId()): Promise<CommandResult> { return this.command(keybindingsSaveBody(rules, options), clientRequestId); }
   /** Subscribes to `keybindings_updated` pushes (a save from any window on this machine). */
   watchKeybindingsUpdated(cb: (rules: ReadonlyArray<KeybindingEntry>) => void): () => void { this.keybindingsWatchers.add(cb); return () => { this.keybindingsWatchers.delete(cb); }; }
+  /** Subscribes to `notification_dismissed`: a request resolved or a thread was read on some surface (N-2). Sent once
+   * this connection reported client presence. */
+  watchNotificationDismissed(cb: (frame: NotificationDismissedFrame) => void): () => void { this.notificationDismissedWatchers.add(cb); return () => { this.notificationDismissedWatchers.delete(cb); }; }
   /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
   watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
   /** host_status.machineIdentity: this host answers identity_read / identity_set (owner and machine name). */

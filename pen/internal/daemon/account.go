@@ -1068,6 +1068,10 @@ func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 // deletion is in progress while writing non-nil state, it aborts under acctSave before mutating
 // localAcct, clearing account-signed-out, or lifting account-deleted.hold.
 func (d *Daemon) setLocalAccountState(ctx context.Context, st *LocalAccountState) error {
+	return d.setLocalAccountStateGuarded(ctx, st, nil)
+}
+
+func (d *Daemon) setLocalAccountStateGuarded(ctx context.Context, st *LocalAccountState, guard func() error) error {
 	d.acctSave.Lock()
 	if st != nil {
 		if ctx != nil && ctx.Err() != nil {
@@ -1077,6 +1081,12 @@ func (d *Daemon) setLocalAccountState(ctx context.Context, st *LocalAccountState
 		if d.isAccountDeleting() {
 			d.acctSave.Unlock()
 			return login.ErrAccountDeleting
+		}
+		if guard != nil {
+			if err := guard(); err != nil {
+				d.acctSave.Unlock()
+				return err
+			}
 		}
 	}
 	d.mu.Lock()
@@ -1165,6 +1175,8 @@ type AccountEarlyAccess struct {
 type AccountStatus struct {
 	Bound       bool                    `json:"bound"`
 	SignedIn    bool                    `json:"signedIn"`
+	MeshID      string                  `json:"meshId,omitempty"`
+	AcctGen     uint64                  `json:"acctGen"`
 	AccountID   string                  `json:"accountId,omitempty"`
 	Sub         string                  `json:"sub,omitempty"`
 	LoginURL    string                  `json:"loginUrl,omitempty"`
@@ -1174,6 +1186,7 @@ type AccountStatus struct {
 	PushDevices []string                `json:"pushDeviceIds,omitempty"`
 	Uplink      string                  `json:"uplink"`
 	EarlyAccess *AccountEarlyAccess     `json:"earlyAccess,omitempty"`
+	MeshJoin    *AccountMeshJoinStatus  `json:"meshJoin,omitempty"`
 }
 
 func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
@@ -1279,11 +1292,19 @@ func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
 // AccountID from delete_intent.json -> localAcct -> mesh.Account without silently overwriting a
 // canonical AccountID with a provider Sub.
 func (d *Daemon) AccountStatus() AccountStatus {
+	// Read mesh view, acctGen, localAcct, signedIn, and deletion/signout markers atomically under
+	// acctSave (lock order: acctSave -> meshMu -> mu) so AccountStatus never mixes two epochs.
+	d.acctSave.Lock()
 	v := d.view()
 	intent, hasIntent, _ := d.loadDeleteIntent()
+	acctGen := d.acctGen
+	deleting := d.isAccountDeleting() || hasIntent
+	signedOutMarker := d.isSignedOutMarker()
+	signedIn := d.signedIn()
 	out := AccountStatus{
-		Deleting: d.isAccountDeleting() || hasIntent,
-		Uplink:   d.uplinkState(),
+		MeshID:   v.MeshID,
+		AcctGen:  acctGen,
+		Deleting: deleting,
 	}
 	if hasIntent && intent != nil {
 		if intent.AccountID != "" {
@@ -1326,7 +1347,10 @@ func (d *Daemon) AccountStatus() AccountStatus {
 	if out.Bound || out.AccountID != "" {
 		out.EarlyAccess = decodeEntitlementEarlyAccess(d.entitlementToken())
 	}
-	out.SignedIn = d.signedIn() && !out.Deleting && !d.isSignedOutMarker()
+	out.SignedIn = signedIn && !out.Deleting && !signedOutMarker
+	d.acctSave.Unlock()
+	out.Uplink = d.uplinkState()
+	out.MeshJoin = d.accountJoinStatus()
 	return out
 }
 
@@ -1356,8 +1380,9 @@ type AccountLoginResult struct {
 	ExpiresAt       int64               `json:"expiresAt,omitempty"`
 	NativeRequired  bool                `json:"nativeRequired,omitempty"`
 	Message         string              `json:"message,omitempty"`
-	Account         AccountStatus       `json:"account"`
-	EarlyAccess     *AccountEarlyAccess `json:"earlyAccess,omitempty"`
+	Account         AccountStatus          `json:"account"`
+	EarlyAccess     *AccountEarlyAccess    `json:"earlyAccess,omitempty"`
+	MeshJoin        *AccountMeshJoinStatus `json:"meshJoin,omitempty"`
 }
 
 // AccountLogin validates provider/loginUrl and initiates a real device flow for Google/GitHub, or
@@ -1426,10 +1451,16 @@ func (d *Daemon) AccountRedeemEarlyAccessCode(ctx context.Context, code, loginUR
 	return res, nil
 }
 
-// AccountLoginCompleteDevice completes an already-started device flow (Wait -> Register ->
+// AccountLoginCompleteDevice completes an already-started device flow (Wait -> Register/Join ->
 // bindAccount -> SetLocalAccountState) so callers can display verificationUri/userCode from
 // AccountLogin before blocking on token polling.
 func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, loginURL string, st login.Start) (AccountLoginResult, error) {
+	return d.AccountLoginCompleteDeviceWithOptions(ctx, provider, loginURL, st, false)
+}
+
+// AccountLoginCompleteDeviceWithOptions is AccountLoginCompleteDevice carrying host-side solo-mesh hints
+// (such as whether <data_dir>/mesh/phones.json already lists paired devices).
+func (d *Daemon) AccountLoginCompleteDeviceWithOptions(ctx context.Context, provider, loginURL string, st login.Start, hasHostPhones bool) (AccountLoginResult, error) {
 	if d.isAccountDeleting() {
 		return AccountLoginResult{}, login.ErrAccountDeleting
 	}
@@ -1486,13 +1517,14 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 	}
 	deadline := time.Now().Add(time.Duration(st.ExpiresIn) * time.Second)
 	return d.completeDeviceOnce(ctx, deviceLoginKey(loginURL, prov, st.DeviceCode), res, deadline, func(flightCtx context.Context) (AccountLoginResult, bool, error) {
-		return d.redeemDeviceCode(flightCtx, res, st, prov, loginURL, deadline)
+		return d.redeemDeviceCode(flightCtx, res, st, prov, loginURL, deadline, hasHostPhones)
 	})
 }
 
 // redeemDeviceCode polls st's device code until the sign-in finishes or deadline passes, then registers and binds
-// the account. redeemed reports that the service handed the token out, so the code cannot be polled again.
-func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, st login.Start, prov, loginURL string, deadline time.Time) (_ AccountLoginResult, redeemed bool, _ error) {
+// the account (or joins tok.Mesh when the account already owns another mesh). redeemed reports that the service
+// handed the token out, so the code cannot be polled again.
+func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, st login.Start, prov, loginURL string, deadline time.Time, hasHostPhones bool) (_ AccountLoginResult, redeemed bool, _ error) {
 	waitCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	cl := login.New(loginURL)
@@ -1516,6 +1548,14 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 	if err := checkCanBind(); err != nil {
 		return res, true, err
 	}
+	// If the account already owns another mesh, branch into the fail-closed account-join flow BEFORE
+	// calling RegisterWithResult, ClaimOwnerLineage, or setLocalAccountState (T1–T4).
+	curMeshID := d.view().MeshID
+	if tok.Mesh != nil && tok.Mesh.MeshID != "" && tok.Mesh.MeshID != curMeshID {
+		return d.startAccountJoinFlow(ctx, res, tok, prov, loginURL, hasHostPhones)
+	}
+	// Joining/binding our own mesh supersedes any stale background join status.
+	d.cancelAccountJoinNonBlocking(true)
 	identities := slices.Clone(tok.Account.Identities)
 	if len(identities) == 0 && tok.Account.Sub != "" {
 		identities = []login.AccountIdentity{{
@@ -1600,8 +1640,21 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 		}
 	}
 	d.pokeEntitlementRefresh()
+	joinState := "bound"
+	if tok.Mesh != nil && tok.Mesh.MeshID != "" && tok.Mesh.MeshID == meshID {
+		joinState = "joined"
+	}
+	if meshID != "" {
+		d.setAccountJoinStatus(&AccountMeshJoinStatus{
+			State:       joinState,
+			MeshID:      meshID,
+			Fingerprint: ident.Fingerprint(d.id.NoisePub),
+			MemberCount: len(d.view().Members),
+		})
+	}
 	res.Account = d.AccountStatus()
 	res.EarlyAccess = res.Account.EarlyAccess
+	res.MeshJoin = res.Account.MeshJoin
 	return res, true, nil
 }
 
@@ -1724,13 +1777,17 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	d.mu.Unlock()
 	acctErr := d.persistLocalAccountState(nil)
 	entErr := d.persistEntitlementToken(nil)
+	roomKeyErr := d.clearAccountRoomKeyFile()
+	d.phoneAdmits.clearAll()
 	d.setSignedOutMarker(true)
-	// Cancel and mark all live login flights BEFORE releasing acctSave or closing clients so no
-	// racing redeemDeviceCode can clear account-signed-out or re-bind after sign-out.
+	// Cancel and mark all live login flights and any background account-join worker BEFORE releasing
+	// acctSave or closing clients so no racing redeemDeviceCode or worker can clear account-signed-out
+	// or re-bind after sign-out. Non-blocking under acctSave to prevent deadlock.
 	d.loginFlights.forget()
+	d.cancelAccountJoinNonBlocking(true)
 	d.acctSave.Unlock()
 	d.closeAccountVerifiedClients()
-	persistErr := errors.Join(acctErr, entErr)
+	persistErr := errors.Join(acctErr, entErr, roomKeyErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
 			if v := d.view(); v != nil && v.Account != nil {
@@ -1943,7 +2000,11 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		}()
 	}
 	intentSaveErr := d.saveDeleteIntent(intent)
+	d.acctSave.Lock()
 	d.loginFlights.forget()
+	d.cancelAccountJoinNonBlocking(true)
+	d.phoneAdmits.clearAll()
+	d.acctSave.Unlock()
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
 	cancelledInvites, invErr := d.inviteBook().CancelAllLive(d.now())
@@ -2142,7 +2203,9 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.mu.Unlock()
 	acctFileErr := d.persistLocalAccountState(nil)
 	d.loginFlights.forget()
+	d.cancelAccountJoinNonBlocking(true)
 	entFileErr := d.persistEntitlementToken(nil)
+	roomKeyErr := d.clearAccountRoomKeyFile()
 	var loginFileErr error
 	if d.st != nil {
 		if err := os.Remove(d.st.Path("login.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -2156,7 +2219,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	if intent.RemoteDeleted && acctFileErr == nil && entFileErr == nil {
 		intentRmErr = d.removeDeleteIntent()
 	}
-	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, loginFileErr, intentRmErr); err != nil {
+	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, roomKeyErr, loginFileErr, intentRmErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "clear_local_state",

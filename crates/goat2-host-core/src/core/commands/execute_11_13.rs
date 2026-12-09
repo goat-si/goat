@@ -480,20 +480,16 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             })
         }
         Command::CodeJoinStart { address, name, .. } => {
-            let target = crate::api::code_join_address::parse_code_join_address(&address)
-                .map_err(|r| r.command_error())?;
-            // Option C: the peer's rendezvous on the relays, for when its address does not answer (TS-3); IPs only.
-            let rendezvous =
-                crate::code_join::rendezvous_for(host.identity_probes(), &target).await;
-            let started = host
+            let v = host
                 .code_join_state()
-                .start(&host.inner.opts.data_dir, target, name, rendezvous)
-                .await
-                .map_err(code_join_error)?;
-            Ok(CommandValue {
-                code_join_started: Some(Box::new(started)),
-                ..CommandValue::default()
-            })
+                .start_value(
+                    &host.inner.opts.data_dir,
+                    host.identity_probes(),
+                    &address,
+                    name,
+                )
+                .await?;
+            Ok(v)
         }
         Command::CodeJoinFinish {
             join_id, confirm, ..
@@ -502,7 +498,7 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
                 .code_join_state()
                 .finish(&join_id, confirm)
                 .await
-                .map_err(code_join_error)?;
+                .map_err(crate::code_join::CodeJoinError::into_command_error)?;
             if result.outcome == goat2_contracts::CodeJoinOutcome::Joined {
                 // The fleet changed under this host: the status feed shows the new machine count.
                 host.inner.sched.touch();
@@ -537,16 +533,17 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
-        Command::CodeJoinAnswer { id, accept, .. } => {
-            let answer = host
+        Command::CodeJoinAnswer { id, accept, .. } => Ok(host
+            .code_join_state()
+            .answer_value(&host.inner.opts.data_dir, &id, accept)
+            .await?),
+        Command::AccountJoinAnswer { id, accept, .. } => {
+            let v = host
                 .code_join_state()
-                .answer(&host.inner.opts.data_dir, &id, accept)
-                .await
-                .map_err(code_join_error)?;
-            Ok(CommandValue {
-                code_join_answer: Some(Box::new(answer)),
-                ..CommandValue::default()
-            })
+                .account_join_answer_value(&host.inner.opts.data_dir, &id, accept)
+                .await?;
+            host.inner.sched.touch();
+            Ok(v)
         }
         // machine_invite_create runs before this match (its token is never kept for a replay).
         Command::MachineInviteCreate { .. } => Err(Refused::passing(

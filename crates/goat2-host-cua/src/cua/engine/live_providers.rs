@@ -13,13 +13,16 @@ impl crate::cua::live_frames::LiveControlProvider for EngineLiveControlProvider 
         let full_access = engine.desk.full_access(&watch.thread_id).await;
         let run_active = engine.desk.run_active(&watch.thread_id).await
             && engine.activity_handle().is_thread_active(&watch.thread_id);
-        let person_run = engine
-            .live_person_runs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&watch.thread_id)
-            .copied()
-            .unwrap_or(false);
+        let person_run = match engine.desk.active_run_full_access(&watch.thread_id).await {
+            Some(allowed) => allowed,
+            None => engine
+                .live_person_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&watch.thread_id)
+                .copied()
+                .unwrap_or(false),
+        };
         let target = engine.resolve_live_target(watch);
         let candidate_key = target
             .as_ref()
@@ -251,13 +254,16 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             ));
         }
         let full_access = engine.desk.full_access(thread_id).await;
-        let person_run = engine
-            .live_person_runs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(thread_id)
-            .copied()
-            .unwrap_or(false);
+        let person_run = match engine.desk.active_run_full_access(thread_id).await {
+            Some(allowed) => allowed,
+            None => engine
+                .live_person_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(thread_id)
+                .copied()
+                .unwrap_or(false),
+        };
         let explicitly_approved = engine
             .live_approved
             .lock()
@@ -483,6 +489,32 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
         }
         // Re-verify ALL gates after awaiting `engine.driver(...)` (TOCTOU fence).
         check_gates(&mut inner)?;
+        let explicitly_approved = engine
+            .live_approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .is_some_and(|apps| apps.contains(&target.app_key));
+        if !explicitly_approved {
+            let full_access = engine.desk.full_access(thread_id).await;
+            let active_allowed = match engine.desk.active_run_full_access(thread_id).await {
+                Some(allowed) => allowed,
+                None => engine
+                    .live_person_runs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(thread_id)
+                    .copied()
+                    .unwrap_or(false),
+            };
+            if !(full_access && active_allowed) {
+                engine.live_control_state.revoke_thread(thread_id);
+                return Err(LiveViewControlError::new(
+                    "not_allowed",
+                    "This app is not approved for live view control on this thread.",
+                ));
+            }
+        }
         // UIPI pre-refusal (Windows): the person's live input to a higher-integrity window would be
         // dropped by Windows without an error.
         if let Some(refusal) = crate::cua::uipi::preflight(target.window_id, u64::from(target.pid))

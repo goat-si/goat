@@ -2,6 +2,9 @@
 export type * from "./AbsoluteWorktreePath.ts";
 export type * from "./AccountAuthStatus.ts";
 export type * from "./AccountIdentity.ts";
+export type * from "./AccountJoinAnswer.ts";
+export type * from "./AccountJoinAnswerState.ts";
+export type * from "./AccountJoinApprovalRequest.ts";
 export type * from "./AccountProvider.ts";
 export type * from "./AccountState.ts";
 export type * from "./AcpRegistryDistribution.ts";
@@ -568,6 +571,7 @@ export type * from "./NativeRefStrength.ts";
 export type * from "./NeedsYou.ts";
 export type * from "./NothingSent.ts";
 export type * from "./NoticeSeverity.ts";
+export type * from "./NotificationDismissReason.ts";
 export type * from "./NotificationSource.ts";
 export type * from "./NotifyKind.ts";
 export type * from "./OpenCodexHostSyncDeferral.ts";

@@ -85,6 +85,8 @@ struct Fake {
     /// The desktop tab relay (P3-S).
     screen_relay: Arc<crate::screen::relay::TabRelay>,
     /// Optional browser live-view frames hub for queue/control unit tests.
+    /// The notification_dismissed feed (N-2).
+    dismissals: goat2_host_kit::notification_dismiss::DismissHub,
     browser_preview_frames:
         std::sync::Mutex<Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>>>,
     /// What [WsHost::search_index] answers (P5-S `search_threads`).
@@ -131,6 +133,9 @@ impl WsHost for Fake {
     }
     fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
         Some(self.screen_relay.clone())
+    }
+    fn notification_dismissals(&self) -> Option<crate::api::DismissReceiver> {
+        Some(self.dismissals.subscribe())
     }
     fn browser_preview_frames(
         &self,
@@ -533,6 +538,7 @@ async fn setup_with_pause(
             crate::screen::relay::new_credential(),
         )),
         browser_preview_frames: std::sync::Mutex::new(None),
+        dismissals: Default::default(),
     });
     tokio::spawn(host.cursor.clone().run());
     let listener = super::test_listener();
@@ -4486,6 +4492,7 @@ async fn setup_served(
             crate::screen::relay::new_credential(),
         )),
         browser_preview_frames: std::sync::Mutex::new(None),
+        dismissals: Default::default(),
     });
     tokio::spawn(host.cursor.clone().run());
     let listener = super::test_listener();
@@ -9542,4 +9549,54 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
         ops.iter().any(|op| op == "release:t-flood-1"),
         "synchronous full-queue release must drain HumanReleaseControl: {ops:?}"
     );
+}
+
+#[tokio::test]
+async fn notification_dismissed_reaches_only_presence_registered_connections() {
+    let (_dir, host, url) = setup().await;
+    let mut registered = connect(&url).await;
+    let mut silent = connect(&url).await;
+    write(
+        &mut registered,
+        json!({"type": "set_client_presence", "seq": 1, "deviceKind": "desktop", "focused": true,
+               "visible": true, "activeThreadIds": [], "voiceActive": false, "bannersDeliverable": true}),
+    )
+    .await;
+    // set_client_presence has no answer: emit until the forwarder it starts delivers one (bounded).
+    let emitter = {
+        let host = host.clone();
+        tokio::spawn(async move {
+            for _ in 0..80 {
+                host.dismissals.emit(
+                    &ThreadId::from("t"),
+                    Some(goat2_contracts::RequestId::from("req_1")),
+                    goat2_contracts::NotificationDismissReason::RequestResolved,
+                    0,
+                    Some(2),
+                );
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+    };
+    let frame = read(&mut registered).await;
+    emitter.abort();
+    assert_eq!(frame["type"], "notification_dismissed");
+    assert_eq!(frame["threadId"], "t");
+    assert_eq!(frame["requestId"], "req_1");
+    assert_eq!(frame["reason"], "request_resolved");
+    assert_eq!(frame["threadOpenAsks"], 0);
+    assert_eq!(frame["badgeCount"], 2);
+    assert!(frame.get("subId").is_none());
+    // The connection that never sent set_client_presence hears nothing.
+    let quiet = tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            let msg = silent.next().await.unwrap().unwrap();
+            let value: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            if !test_ping::answered_ping(&mut silent, &value).await {
+                return value;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "unexpected frame {quiet:?}");
 }

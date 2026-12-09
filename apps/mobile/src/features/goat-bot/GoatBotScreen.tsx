@@ -1,4 +1,6 @@
 import { MobileGoatBotAlertRequest, useMobileAttentionScroll } from "./mobileGoatBotAlertRoute";
+import { BotConversationFind, botConversationFindKey } from "../conversation-find/ConversationFind";
+import { BotFindChipButton, BotFindHeaderButton } from "../conversation-find/BotFindHeaderButton";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import {
   goatBotAccent,
@@ -414,6 +416,18 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: !reducedMotion }));
   }, [caughtUp, reducedMotion]);
   const attentionIndex = useMobileAttentionScroll(listRef, unread.items, props.attentionRequest);
+  // Find in chat: the header button, Cmd+F while the chat is on screen, and the bar over the feed.
+  const findKey =
+    session.historyEnvironmentId && session.threadId
+      ? botConversationFindKey(session.historyEnvironmentId, session.threadId)
+      : null;
+  const revealFindIndex = (index: number) =>
+    void listRef.current?.scrollToIndex({
+      index,
+      viewPosition: 0.3,
+      viewOffset: feedTopOverlayOffset,
+      animated: !reducedMotion,
+    });
   const { clear: clearUnread } = unread;
   const { onAnswer: answer } = session;
   const onAnswer = useCallback(
@@ -691,6 +705,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             conversation={conversation}
           />
         ) : null}
+        <BotFindHeaderButton findKey={findKey} />
         <View style={{ paddingTop: topChromeInset }}>
           <MobileBotWork
             taskId={taskId}
@@ -717,6 +732,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 />
               ) : null
             }
+            chipTrailing={<BotFindChipButton findKey={findKey} />}
             onBack={canGoBack ? onAndroidBack : undefined}
             visible={props.visible}
             seen={props.seen ?? props.visible}
@@ -934,6 +950,15 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               inView={props.visible && props.foreground !== false && !opener.covered}
             />
           ) : null}
+          <BotConversationFind
+            environmentId={session.historyEnvironmentId}
+            threadId={session.threadId}
+            items={unread.items}
+            onScreen={props.visible && props.foreground !== false && !opener.covered && !homeOpen}
+            top={feedTopOverlayOffset}
+            onRevealIndex={revealFindIndex}
+            openThread={(environmentId, threadId) => onSelectThread({ environmentId, id: ThreadId.make(threadId) })}
+          />
         </View>
         <GoatBotComposerPane
           ref={composerPaneRef}

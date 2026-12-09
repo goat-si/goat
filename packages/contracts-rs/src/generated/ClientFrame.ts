@@ -1329,7 +1329,7 @@ address: string,
 /**
  * This machine's name in the joined fleet; absent keeps its Pen name.
  */
-name?: string, } | { "type": "code_join_finish", reqId: string, clientRequestId: string, joinId: string, confirm: boolean, } | { "type": "lan_lease", reqId: string, clientRequestId: string, leaseId: string, release: boolean, } | { "type": "code_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "machine_invite_create", reqId: string, clientRequestId: string, } | { "type": "machine_join_invite", reqId: string, clientRequestId: string,
+name?: string, } | { "type": "code_join_finish", reqId: string, clientRequestId: string, joinId: string, confirm: boolean, } | { "type": "lan_lease", reqId: string, clientRequestId: string, leaseId: string, release: boolean, } | { "type": "code_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "account_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "machine_invite_create", reqId: string, clientRequestId: string, } | { "type": "machine_join_invite", reqId: string, clientRequestId: string,
 /**
  * Single-use Pen 2 invite token minted by the target machine.
  */

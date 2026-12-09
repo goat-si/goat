@@ -257,6 +257,15 @@ const list = vi.hoisted(() => ({
   // Rows whose cells are scrolled out of the window: their items stay in the data.
   unmounted: new Set<string>(),
 }));
+// Find in chat has its own tests (features/conversation-find); the chat only places it.
+vi.mock("../conversation-find/ConversationFind", () => ({
+  BotConversationFind: () => null,
+  botConversationFindKey: (environmentId: string, threadId: string) => `bot:${environmentId}:${threadId}`,
+}));
+vi.mock("../conversation-find/BotFindHeaderButton", () => ({
+  BotFindHeaderButton: () => null,
+  BotFindChipButton: () => null,
+}));
 vi.mock("./GoatBotFace", () => ({
   // Android's chip face beside Home.
   GoatBotChipFace: () => null,
@@ -304,7 +313,7 @@ const picker = vi.hoisted(() => ({
   onPicked: null as null | ((files: ReadonlyArray<DraftComposerAttachment>) => void),
   release: vi.fn(),
   // Picks started from the chat's +, and the one still open: it answers when a test settles it.
-  picks: [] as Array<"media" | "files">,
+  picks: [] as Array<"media" | "files" | "camera">,
   settle: null as null | ((files: ReadonlyArray<DraftComposerAttachment>) => void),
   // Images pasted into the message box: what the box's editor hands the chat, and what it took.
   paste: null as null | ((uris: ReadonlyArray<string>) => void),
@@ -616,7 +625,7 @@ vi.mock("./GoatBotComposerAttachments", () => ({
   goatBotAttachmentPick: (target: GoatBotAttachmentPickTarget) => {
     picker.onPicked = (files) =>
       target.onPicked(files, target.getLifetime() ?? AbortSignal.abort());
-    return async (kind: "media" | "files") => {
+    return async (kind: "media" | "files" | "camera") => {
       const signal = target.getLifetime();
       if (!signal) return;
       picker.picks.push(kind);

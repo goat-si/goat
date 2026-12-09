@@ -671,7 +671,50 @@ async fn phone_post_delete(
     handle_delete_core(&state, &headers, body).await
 }
 
-/// Owner-paired phone router for `/api/account/{status,logout,unbind,delete}` over Pen streams.
+/// Returns the 32-byte E2EE `pen-account-room-v1` room key strictly over an already-admitted
+/// listed-phone Noise_IK session (never over public HTTP, `auth.trygoat.ai`, or unlisted
+/// `account_verified` web sessions).
+async fn phone_get_room_key(State(state): State<AccountHttpState>) -> Response {
+    match state
+        .client
+        .call(json!({ "op": "account.room.key" }), PEN_STATUS_TIMEOUT)
+        .await
+    {
+        Ok(raw) => {
+            let Some(account_id) = clean_str(raw.get("accountId"), 128) else {
+                return json_response(
+                    StatusCode::BAD_GATEWAY,
+                    json!({ "error": "room_key_unavailable", "message": "account room key unavailable" }),
+                );
+            };
+            let Some(mesh_id) = clean_str(raw.get("meshId"), 128) else {
+                return json_response(
+                    StatusCode::BAD_GATEWAY,
+                    json!({ "error": "room_key_unavailable", "message": "account room key unavailable" }),
+                );
+            };
+            let Some(room_key) = clean_str(raw.get("roomKey"), 64) else {
+                return json_response(
+                    StatusCode::BAD_GATEWAY,
+                    json!({ "error": "room_key_unavailable", "message": "account room key unavailable" }),
+                );
+            };
+            let relay_url = clean_str(raw.get("relayUrl"), 256);
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "accountId": account_id,
+                    "meshId": mesh_id,
+                    "roomKey": room_key,
+                    "relayUrl": relay_url,
+                }),
+            )
+        }
+        Err(err) => pen_error_response(err),
+    }
+}
+
+/// Owner-paired phone router for `/api/account/{status,logout,unbind,delete,room-key}` over Pen streams.
 /// Caller MUST wrap this router with `require_paired_phone` AND `require_owner_phone_account_access`.
 pub fn phone_account_router(data_dir: PathBuf, host: Option<Arc<dyn WsHost>>) -> Router {
     phone_account_router_with_client(
@@ -692,6 +735,7 @@ pub fn phone_account_router_with_client(
         AccountHttpState::new_for_phone(client, data_dir, env, host, HttpGuard::for_server(0));
     Router::new()
         .route("/api/account/status", get(phone_get_status))
+        .route("/api/account/room-key", get(phone_get_room_key))
         .route("/api/account/logout", post(phone_post_logout))
         .route("/api/account/unbind", post(phone_post_unbind))
         .route("/api/account/delete", post(phone_post_delete))

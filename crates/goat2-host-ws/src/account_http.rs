@@ -26,12 +26,15 @@ use crate::http_guard::HttpGuard;
 mod manage;
 #[path = "account_oauth_handoff.rs"]
 mod oauth_handoff;
+#[path = "account_pending_http.rs"]
+mod pending_http;
 
 pub use manage::{
     AccountDeleteResponsePayload, AccountUnbindResponsePayload, DELETE_ACCOUNT_CONFIRM_PHRASE,
     DeleteAccountStepPayload, phone_account_router, phone_account_router_with_client,
 };
 pub use oauth_handoff::AccountHandoffCompletePayload;
+pub use pending_http::AccountMeshJoinPayload;
 
 pub const DEFAULT_LOGIN_URL: &str = "https://auth.trygoat.ai";
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -239,6 +242,8 @@ pub struct AccountStatusPayload {
     pub providers: AccountProvidersPayload,
     pub account: Option<AccountIdentityPayload>,
     pub early_access: Option<EarlyAccessPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_join: Option<AccountMeshJoinPayload>,
     pub mesh_bound: bool,
     pub deletion_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -431,6 +436,34 @@ pub fn router_with_client_and_host(
         .route(
             "/api/account/logout",
             post(post_logout).options(preflight_post),
+        )
+        .route(
+            "/api/account/pending",
+            get(pending_http::get_pending).options(preflight_get),
+        )
+        .route(
+            "/api/account/pending/approve",
+            post(pending_http::post_pending_approve).options(preflight_post),
+        )
+        .route(
+            "/api/account/pending/deny",
+            post(pending_http::post_pending_deny).options(preflight_post),
+        )
+        .route(
+            "/api/account/join/cancel",
+            post(pending_http::post_join_cancel).options(preflight_post),
+        )
+        .route(
+            "/api/account/phone-admits",
+            get(pending_http::get_phone_admits).options(preflight_get),
+        )
+        .route(
+            "/api/account/phone-admits/approve",
+            post(pending_http::post_phone_admit_approve).options(preflight_post),
+        )
+        .route(
+            "/api/account/phone-admits/deny",
+            post(pending_http::post_phone_admit_deny).options(preflight_post),
         )
         .route(
             "/api/account/unbind",
@@ -821,6 +854,7 @@ fn build_status_payload(
             providers,
             account: None,
             early_access: None,
+            mesh_join: None,
             mesh_bound: false,
             deletion_pending: false,
             pending_deletion_account_id: None,
@@ -830,6 +864,8 @@ fn build_status_payload(
             push_devices_count: 0,
         };
     };
+
+    let mesh_join = pending_http::extract_mesh_join(v);
 
     // Pen may return top-level AccountStatus or wrap it inside `{ "account": { ... } }`.
     let acct_src = v.get("account").filter(|a| a.is_object()).unwrap_or(v);
@@ -878,6 +914,7 @@ fn build_status_payload(
             providers,
             account: None,
             early_access: None,
+            mesh_join,
             mesh_bound: bound,
             deletion_pending: deleting,
             pending_deletion_account_id: deleting.then_some(account_id).flatten(),
@@ -957,6 +994,7 @@ fn build_status_payload(
             provider,
         }),
         early_access: Some(early_access),
+        mesh_join,
         mesh_bound: bound,
         deletion_pending: false,
         pending_deletion_account_id: None,
@@ -1297,6 +1335,7 @@ async fn post_login_complete(
                             "loginUrl": login_url,
                             "expiresIn": expires_in,
                             "interval": interval,
+                            "hasHostPhones": pending_http::host_has_paired_phones_flag(state.data_dir.as_deref()),
                         });
                         let prior_account_id = state
                             .login_prior_accounts

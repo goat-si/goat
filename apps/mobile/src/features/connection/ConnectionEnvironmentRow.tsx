@@ -160,7 +160,7 @@ export function ConnectionEnvironmentRow(props: {
                 testID={`environment-hub-badge-${String(props.environment.environmentId)}`}
                 className="rounded-full bg-foreground px-2 py-0.5"
               >
-                <Text className="font-goat-semibold text-[11px] leading-tight text-screen">
+                <Text className="font-goat-semibold text-2xs leading-tight text-screen">
                   {gt("Hub")}
                 </Text>
               </View>

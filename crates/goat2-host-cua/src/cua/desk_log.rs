@@ -14,6 +14,7 @@ use super::manifest::app_key;
 
 mod ids;
 mod log_reads;
+mod provenance;
 
 pub use ids::{
     ASK_PREFIX, REVOKED_PREFIX, approval_app, attempt_id, attempt_number, clamp_summary,
@@ -21,9 +22,15 @@ pub use ids::{
     request_id, resume_request_id, revoke_request_base, revoked_app, valid_computer_use_app,
 };
 pub use log_reads::{
-    RequestState, active_run_allowed_app, always_allowed_apps_in, always_allowed_in, answer_of,
-    is_desk_request, is_person_authored_input, mentioned_app_admitted_in, person_facing_thread,
-    person_started_in, request_state_in,
+    ChildWakeRef, DispatchedInputRef, RequestState, RunInputProvenance, active_run_allowed_app,
+    always_allowed_apps_in, always_allowed_in, answer_of, inspect_run_inputs_in, is_desk_request,
+    is_dispatched_agent_input, is_person_authored_input, mentioned_app_admitted_in,
+    person_facing_thread, person_started_in, request_state_in, run_inputs_authorized_in,
+};
+pub use provenance::{
+    CuaProvenanceHost, DispatchedInputRuns, full_access_cua_ancestry,
+    is_full_access_cua_run_with_views, is_full_access_cua_thread,
+    is_top_level_full_access_person_facing_thread,
 };
 
 /// What the desk keeps of a thread's log (everything `request_state_in`, `always_allowed_in`,
@@ -72,13 +79,19 @@ fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::I
 impl crate::gate_log::Selector for DeskEvents {
     fn keep(&mut self, event: &LogEvent) -> Option<LogEvent> {
         match event {
-            LogEvent::InputAccepted(input) if input.from == InputSource::User => {
+            LogEvent::InputAccepted(input)
+                if input.from == InputSource::User || is_dispatched_agent_input(input) =>
+            {
                 Some(LogEvent::InputAccepted(slim_desk_input(input)))
             }
             LogEvent::RunStarted(started) => {
                 let mut started = started.clone();
                 started.engine_ref = None;
                 Some(LogEvent::RunStarted(started))
+            }
+            LogEvent::InputSteering(steering) => Some(LogEvent::InputSteering(steering.clone())),
+            LogEvent::InputDelivered(delivered) => {
+                Some(LogEvent::InputDelivered(delivered.clone()))
             }
             LogEvent::RequestOpened(opened) if is_desk_request(&opened.request_id) => Some(
                 LogEvent::RequestOpened(crate::gate_log::slim_opened(opened)),

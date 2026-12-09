@@ -750,7 +750,8 @@ impl Actor {
             let title_candidate = accepted.from.is_human()
                 && !automatic
                 && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
-                && crate::thread_actions::title::never_used(&card);
+                && (crate::thread_actions::title::never_used(&card)
+                    || crate::thread_actions::title::trivial_seed(&card));
             // An agent run's send to its own thread (MCP thread.send_attachments): this actor ends
             // that run, so checking it here, before the write, is exact.
             if input
@@ -780,6 +781,18 @@ impl Actor {
                     Reason::NotAvailable,
                     "wait wake brain fence expired",
                 ));
+            }
+            let origin_tid = accepted.sender_thread_id.as_ref().or(match &accepted.from {
+                InputSource::Child { thread_id } => Some(thread_id),
+                _ => None,
+            });
+            if let Some(origin_tid) = origin_tid {
+                self.host.inner.screen.bind_dispatched_input(
+                    &self.id,
+                    &accepted.client_request_id,
+                    &accepted.input_id,
+                    origin_tid,
+                );
             }
             self.write_accepted(
                 &pre,
