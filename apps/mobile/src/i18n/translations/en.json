@@ -2637,5 +2637,19 @@
   "df4988ea50804a5b": "This phone dials only private, Tailscale and MagicDNS addresses.",
   "48cc7c83bd902d2f": "Direct connection",
   "b59a5f8d4e5008b9": "This computer's direct mode",
-  "d0ac774a83d0c1e3": "Direct addresses"
+  "d0ac774a83d0c1e3": "Direct addresses",
+  "e044252859304bc3": "Watch and control",
+  "570567bbea004eac": "View only",
+  "75d470b67afcc58d": "This machine does not share its phones and simulators with other devices.",
+  "b55d11ca0bb6cae7": "This machine does not share its desktop with other devices.",
+  "4d85548dddeec891": "This machine does not share its browser tabs with other devices.",
+  "10037565feb7475b": "View only. This machine lets other devices watch its phones and simulators but not control them.",
+  "9c94c5dc0b859c0e": "View only. This machine lets other devices watch its desktop but not control it.",
+  "f65591e6c78a2ca2": "View only. This machine lets other devices watch its browser tabs but not control them.",
+  "4ca66f6fd5494de1": "Live access on this machine changed. Open the live view again.",
+  "f119298aa7483685": "Live access on {machine}",
+  "b64419b14ca52c1d": "What other machines and paired phones may watch or control. Change it in GOAT on {machine}.",
+  "7deddfa3705c1353": "Update GOAT on {machine}",
+  "09dbe02a6464125a": "This version does not limit live access from other devices. Update it to choose what they may watch and control.",
+  "a99e54c2004f2eab": "Could not read live access"
 }

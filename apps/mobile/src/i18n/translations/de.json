@@ -2637,5 +2637,19 @@
   "df4988ea50804a5b": "Dieses Telefon wählt nur private, Tailscale- und MagicDNS-Adressen.",
   "48cc7c83bd902d2f": "Direkte Verbindung",
   "b59a5f8d4e5008b9": "Direktmodus dieses Computers",
-  "d0ac774a83d0c1e3": "Direkte Adressen"
+  "d0ac774a83d0c1e3": "Direkte Adressen",
+  "e044252859304bc3": "Ansehen und steuern",
+  "570567bbea004eac": "Nur ansehen",
+  "75d470b67afcc58d": "Dieser Rechner teilt seine Telefone und Simulatoren nicht mit anderen Geräten.",
+  "b55d11ca0bb6cae7": "Dieser Rechner teilt seinen Desktop nicht mit anderen Geräten.",
+  "4d85548dddeec891": "Dieser Rechner teilt seine Browser-Tabs nicht mit anderen Geräten.",
+  "10037565feb7475b": "Nur ansehen. Dieser Rechner lässt andere Geräte seine Telefone und Simulatoren ansehen, aber nicht steuern.",
+  "9c94c5dc0b859c0e": "Nur ansehen. Dieser Rechner lässt andere Geräte seinen Desktop ansehen, aber nicht steuern.",
+  "f65591e6c78a2ca2": "Nur ansehen. Dieser Rechner lässt andere Geräte seine Browser-Tabs ansehen, aber nicht steuern.",
+  "4ca66f6fd5494de1": "Der Live-Zugriff auf diesem Rechner wurde geändert. Öffnen Sie die Live-Ansicht erneut.",
+  "f119298aa7483685": "Live-Zugriff auf {machine}",
+  "b64419b14ca52c1d": "Was andere Rechner und gekoppelte Telefone ansehen oder steuern dürfen. Ändern Sie es in GOAT auf {machine}.",
+  "7deddfa3705c1353": "GOAT auf {machine} aktualisieren",
+  "09dbe02a6464125a": "Diese Version schränkt den Live-Zugriff anderer Geräte nicht ein. Aktualisieren Sie sie, um festzulegen, was diese ansehen und steuern dürfen.",
+  "a99e54c2004f2eab": "Live-Zugriff konnte nicht gelesen werden"
 }

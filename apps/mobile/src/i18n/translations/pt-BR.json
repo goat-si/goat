@@ -2637,5 +2637,19 @@
   "df4988ea50804a5b": "Este celular só chama endereços privados, do Tailscale e do MagicDNS.",
   "48cc7c83bd902d2f": "Conexão direta",
   "b59a5f8d4e5008b9": "Modo direto deste computador",
-  "d0ac774a83d0c1e3": "Endereços diretos"
+  "d0ac774a83d0c1e3": "Endereços diretos",
+  "e044252859304bc3": "Ver e controlar",
+  "570567bbea004eac": "Somente visualizar",
+  "75d470b67afcc58d": "Esta máquina não compartilha seus celulares e simuladores com outros dispositivos.",
+  "b55d11ca0bb6cae7": "Esta máquina não compartilha sua área de trabalho com outros dispositivos.",
+  "4d85548dddeec891": "Esta máquina não compartilha suas abas do navegador com outros dispositivos.",
+  "10037565feb7475b": "Somente visualizar. Esta máquina permite que outros dispositivos vejam seus celulares e simuladores, mas não os controlem.",
+  "9c94c5dc0b859c0e": "Somente visualizar. Esta máquina permite que outros dispositivos vejam sua área de trabalho, mas não a controlem.",
+  "f65591e6c78a2ca2": "Somente visualizar. Esta máquina permite que outros dispositivos vejam suas abas do navegador, mas não as controlem.",
+  "4ca66f6fd5494de1": "O acesso ao vivo desta máquina mudou. Abra a visualização ao vivo novamente.",
+  "f119298aa7483685": "Acesso ao vivo em {machine}",
+  "b64419b14ca52c1d": "O que outras máquinas e celulares pareados podem ver ou controlar. Altere no GOAT em {machine}.",
+  "7deddfa3705c1353": "Atualize o GOAT em {machine}",
+  "09dbe02a6464125a": "Esta versão não limita o acesso ao vivo de outros dispositivos. Atualize para escolher o que eles podem ver e controlar.",
+  "a99e54c2004f2eab": "Não foi possível ler o acesso ao vivo"
 }

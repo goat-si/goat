@@ -2637,5 +2637,19 @@
   "df4988ea50804a5b": "Este teléfono solo llama a direcciones privadas, de Tailscale y de MagicDNS.",
   "48cc7c83bd902d2f": "Conexión directa",
   "b59a5f8d4e5008b9": "Modo directo de este ordenador",
-  "d0ac774a83d0c1e3": "Direcciones directas"
+  "d0ac774a83d0c1e3": "Direcciones directas",
+  "e044252859304bc3": "Ver y controlar",
+  "570567bbea004eac": "Solo ver",
+  "75d470b67afcc58d": "Este equipo no comparte sus teléfonos y simuladores con otros dispositivos.",
+  "b55d11ca0bb6cae7": "Este equipo no comparte su escritorio con otros dispositivos.",
+  "4d85548dddeec891": "Este equipo no comparte sus pestañas del navegador con otros dispositivos.",
+  "10037565feb7475b": "Solo ver. Este equipo permite que otros dispositivos vean sus teléfonos y simuladores, pero no que los controlen.",
+  "9c94c5dc0b859c0e": "Solo ver. Este equipo permite que otros dispositivos vean su escritorio, pero no que lo controlen.",
+  "f65591e6c78a2ca2": "Solo ver. Este equipo permite que otros dispositivos vean sus pestañas del navegador, pero no que las controlen.",
+  "4ca66f6fd5494de1": "El acceso en vivo de este equipo cambió. Vuelve a abrir la vista en vivo.",
+  "f119298aa7483685": "Acceso en vivo a {machine}",
+  "b64419b14ca52c1d": "Lo que otros equipos y teléfonos emparejados pueden ver o controlar. Cámbialo en GOAT en {machine}.",
+  "7deddfa3705c1353": "Actualiza GOAT en {machine}",
+  "09dbe02a6464125a": "Esta versión no limita el acceso en vivo desde otros dispositivos. Actualízala para elegir qué pueden ver y controlar.",
+  "a99e54c2004f2eab": "No se pudo leer el acceso en vivo"
 }
