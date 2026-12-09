@@ -1950,6 +1950,7 @@ mod windows_tree_tests {
     }
 }
 
-#[cfg(test)]
+// Unix only: the tests run shell fixtures (crate::test_script and symlinks are Unix-only).
+#[cfg(all(test, unix))]
 #[path = "install_lock_tests.rs"]
 mod lock_tests;
