@@ -170,6 +170,7 @@ fn report(platform: &str, still_checking: bool) -> MemberReport {
             update_available: true,
             selectable: true,
             reason: None,
+            migrate_from: None,
         }]
     };
     MemberReport::Answered(FleetUpdateCheckResult {
@@ -418,6 +419,7 @@ impl FleetBackend for Here {
             available_version: Some("0.2.0".into()),
             selectable: true,
             reason: None,
+            migrate_from: None,
         }])
     }
     async fn apply_server_update(

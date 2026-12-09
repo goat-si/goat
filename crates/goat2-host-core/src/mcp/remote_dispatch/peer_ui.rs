@@ -746,6 +746,7 @@ pub(crate) async fn fleet_update_apply_rpc(
     server_ids: Vec<String>,
     runtime_ids: Vec<String>,
     wait: Duration,
+    force: bool,
 ) -> goat2_host_service::service::fleet_member::MemberApply {
     use goat2_host_service::service::fleet_member::MemberApply;
     let one_line = goat2_host_service::service::opencodex_child_sync::one_line;
@@ -772,9 +773,17 @@ pub(crate) async fn fleet_update_apply_rpc(
         );
     }
     client.deadline = deadline;
+    // #4750: only a member that holds its own threads may get an unforced apply; `force` goes only to one that
+    // reads it (an older one rejects unknown fields, and runs every apply as forced anyway).
+    if !force && !client.supports_fleet_update_idle_gate {
+        return MemberApply::Waiting(
+            "runs an older GOAT 2 that cannot wait for its threads during an update; use Force update now, or update GOAT 2 on that machine".to_owned(),
+        );
+    }
     let body = PeerRpcBody::FleetUpdateApply {
         server_ids,
         runtime_ids,
+        force: force && client.supports_fleet_update_idle_gate,
     };
     match send_peer_rpc(client, body).await {
         Ok((response, _, _)) if response.ok => match response

@@ -18,6 +18,7 @@ import { Checkbox } from "../../../components/ui/checkbox";
 import { Spinner } from "../../../components/ui/spinner";
 import { cn } from "../../../lib/utils";
 import { AutoUpdateLine } from "./AutoUpdateParts.tsx";
+import { WaitingStatus } from "./ForceUpdateNow.tsx";
 import {
   describeFleetRowNote,
   formatMachineDisplayName,
@@ -81,6 +82,8 @@ export function RowStatusIndicator({
 }) {
   const t = useWebT();
   if (!progress || progress.status === "idle") return null;
+
+  if (progress.status === "waiting") return <WaitingStatus progress={progress} />;
 
   if (progress.status === "updating") {
     return (
@@ -385,6 +388,11 @@ export function RuntimeRow({
             ) : null}
           </label>
           <RowNote error={rowError} applyFailed={progress?.status === "failed"} runtimeLabel={item.runtimeLabel} />
+          {item.migrateFrom ? (
+            <p data-fleet-migrate={item.id} className="mt-1 text-xs text-muted-foreground">
+              {t("fleetUpdates.dialog.migrateNote", { from: item.migrateFrom })}
+            </p>
+          ) : null}
         </div>
       </div>
 
@@ -429,6 +437,8 @@ export function RuntimeMachineSection({
   onToggleExpanded,
   onToggleMany,
   onRetryMachine,
+  waitingIds = [],
+  onForce,
   children,
 }: {
   readonly group: RuntimeMachineGroup;
@@ -441,6 +451,9 @@ export function RuntimeMachineSection({
   readonly onToggleExpanded: (host: string) => void;
   readonly onToggleMany: (ids: ReadonlyArray<string>, nextChecked: boolean) => void;
   readonly onRetryMachine: (host: string) => void;
+  /** Rows of this machine that waited for its threads (#4750); with onForce, the header offers Force update now. */
+  readonly waitingIds?: ReadonlyArray<string>;
+  readonly onForce?: (ids: ReadonlyArray<string>) => void;
   readonly children: ReactNode;
 }) {
   const t = useWebT();
@@ -517,6 +530,18 @@ export function RuntimeMachineSection({
               data-fleet-machine-retry={group.key}
             >
               {t("fleetUpdates.dialog.retry")}
+            </Button>
+          ) : null}
+          {onForce && waitingIds.length > 0 ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busyApplying}
+              onClick={() => onForce(waitingIds)}
+              data-fleet-machine-force={group.key}
+            >
+              {t("fleetUpdates.dialog.forceNow")}
             </Button>
           ) : null}
         </div>

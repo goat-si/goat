@@ -117,6 +117,7 @@ fn command_value_payloads_have_exact_wire_shapes() {
                 update_available: true,
                 selectable: true,
                 reason: None,
+                migrate_from: None,
             },
             FleetRuntimeUpdateEntry {
                 id: "local:opencodex".into(),
@@ -130,6 +131,7 @@ fn command_value_payloads_have_exact_wire_shapes() {
                 update_available: true,
                 selectable: true,
                 reason: None,
+                migrate_from: None,
             },
         ],
         timed_out_hosts: vec![],
@@ -159,6 +161,7 @@ fn command_value_payloads_have_exact_wire_shapes() {
             to_version: Some("2.98.0".into()),
             open_codex_role: Some(OpenCodexRole::Home),
             error: None,
+            waiting: None,
         }],
         succeeded: 1,
         failed: 0,

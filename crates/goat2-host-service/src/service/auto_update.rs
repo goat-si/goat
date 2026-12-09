@@ -466,6 +466,9 @@ impl AutoUpdateRunner {
                 Some(now + policy::ACTIVATION_INTERVAL_MS),
             ));
         };
+        // Released only once this machine's own updates have ended, also when an installer outlives its wait
+        // or this round is cancelled (fleet_updater::SettlingHolds).
+        let hold = self.updater.settling_hold(hold);
 
         if !runtimes.is_empty() {
             let ids: Vec<String> = runtimes.iter().map(|c| c.id.clone()).collect();
@@ -1190,10 +1193,20 @@ pub(crate) fn claim_server_updater() -> Result<UpdaterClaim, String> {
 #[cfg(test)]
 pub(crate) static CLAIM_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// How the Update dialog's own server update is let go ([start_detached_server_update_from]).
+#[derive(Debug, Clone, Copy)]
+pub struct DialogRelease<'a> {
+    /// `--go-file`: the updater switches, stops or restarts nothing until this file exists; the
+    /// dialog's host writes it once the apply answered.
+    pub go_file: &'a std::path::Path,
+    /// `--interrupt-running`: a person's "Force update now" (#4750); the restart does not wait for
+    /// working threads.
+    pub interrupt_running: bool,
+}
+
 /// [start_detached_server_update] from the release source `base_url` (`--base-url`) when given,
-/// else this build's own: the Update dialog applies the release its check read there. With
-/// `go_file` (`--go-file`) the updater switches, stops or restarts nothing until that file exists:
-/// the Update dialog's host writes it once the apply answered.
+/// else this build's own: the Update dialog applies the release its check read there, let go as
+/// `dialog` says ([DialogRelease]).
 pub fn start_detached_server_update_from(
     exe: &std::path::Path,
     data_dir: &std::path::Path,
@@ -1201,7 +1214,7 @@ pub fn start_detached_server_update_from(
     base_url: Option<&str>,
     log: &std::path::Path,
     not_after_ms: u64,
-    go_file: Option<&std::path::Path>,
+    dialog: Option<DialogRelease<'_>>,
 ) -> Result<UpdaterWatch, String> {
     use std::process::{Command, Stdio};
     let mut claim = claim_server_updater()?;
@@ -1211,8 +1224,14 @@ pub fn start_detached_server_update_from(
     if let Some(base_url) = base_url {
         argv.extend(["--base-url".to_owned(), base_url.to_owned()]);
     }
-    if let Some(go) = go_file {
-        argv.extend(["--go-file".to_owned(), go.to_string_lossy().into_owned()]);
+    if let Some(dialog) = dialog {
+        argv.extend([
+            "--go-file".to_owned(),
+            dialog.go_file.to_string_lossy().into_owned(),
+        ]);
+        if dialog.interrupt_running {
+            argv.push("--interrupt-running".to_owned());
+        }
     }
     let out = std::fs::OpenOptions::new()
         .create(true)

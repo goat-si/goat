@@ -578,6 +578,7 @@ mod tests {
             required_peer_rpc_capability(&PeerRpcBody::FleetUpdateApply {
                 server_ids: vec!["local:server".into()],
                 runtime_ids: Vec::new(),
+                force: false,
             }),
             PeerCapability::RemoteUpdate
         );

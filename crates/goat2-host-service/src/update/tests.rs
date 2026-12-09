@@ -567,6 +567,7 @@ fn update_stage_only_publishes_verified_version_without_touching_launchers_or_se
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     };
@@ -600,6 +601,7 @@ fn update_stage_only_publishes_verified_version_without_touching_launchers_or_se
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     };
@@ -681,6 +683,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     };
@@ -745,6 +748,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     };
@@ -779,6 +783,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     };
@@ -814,6 +819,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     };
@@ -839,6 +845,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     };
@@ -1049,6 +1056,7 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     })
@@ -1098,6 +1106,7 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            interrupt_running: false,
             not_after_ms: None,
             go_file: None,
         })
@@ -1286,6 +1295,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     })
@@ -1343,6 +1353,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     })
@@ -1365,6 +1376,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     })

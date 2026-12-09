@@ -185,6 +185,7 @@ fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options
         yes: false,
         stage_only: true,
         restart_unmanaged: false,
+        interrupt_running: false,
         not_after_ms: None,
         go_file: None,
     }

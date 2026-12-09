@@ -80,6 +80,7 @@ fn item(id: &str, status: FleetApplyItemStatus, error: Option<&str>) -> FleetApp
         to_version: (status == FleetApplyItemStatus::Updated).then(|| "0.2.0".into()),
         open_codex_role: None,
         error: error.map(str::to_owned),
+        waiting: None,
     }
 }
 
@@ -129,6 +130,7 @@ impl MemberReader for PenMember {
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
         _: Duration,
+        _force: bool,
     ) -> MemberApply {
         assert_eq!(target.id, "dev-box");
         if let Some(trace) = &self.trace {
@@ -189,6 +191,7 @@ fn runtime_row(runtime: &str, role: Option<OpenCodexRole>) -> FleetRuntimeUpdate
         update_available: true,
         selectable: true,
         reason: None,
+        migrate_from: None,
     }
 }
 
@@ -486,6 +489,7 @@ fn ocx_home() -> RuntimeProbeSnapshot {
         available_version: Some("0.2.0".into()),
         selectable: true,
         reason: None,
+        migrate_from: None,
     }
 }
 
@@ -674,6 +678,7 @@ impl MemberReader for MultiPenMembers {
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
         _: Duration,
+        _force: bool,
     ) -> MemberApply {
         self.asked.lock().unwrap().push((
             target.id.clone(),
@@ -1016,4 +1021,33 @@ async fn remote_opencodex_home_still_precedes_opencodex_child_when_both_update_w
             assert_eq!(asked[child_pos].2, vec!["local:opencodex".to_owned()]);
         }
     }
+}
+
+/// #4750: a member too old to hold its own threads is not sent an unforced apply (the host-core Pen side answers
+/// Waiting); its rows wait as activity unknown and say why, and nothing ran there.
+#[tokio::test]
+async fn a_member_that_cannot_wait_for_its_threads_leaves_an_unforced_apply_waiting() {
+    let backend = Arc::new(MockFleetBackend::new(vec![local_current(), ssh_hangs()]));
+    let reader = PenMember::new(Some("windows"), true, windows_desktop());
+    let updater = updater(backend, reader.clone());
+    updater.check(true, None).await;
+    *reader.answer.lock().unwrap() = Some(MemberApply::Waiting(
+        "runs an older GOAT 2 that cannot wait for its threads during an update".into(),
+    ));
+    let result = updater
+        .apply(vec!["dev-box:server".into()], vec!["dev-box:codex".into()])
+        .await;
+    for item in result.servers.iter().chain(&result.runtimes) {
+        assert_eq!(item.status, FleetApplyItemStatus::Skipped, "{item:?}");
+        assert_eq!(
+            item.waiting.as_ref().map(|w| w.reason.as_str()),
+            Some("activity_unknown"),
+            "{item:?}"
+        );
+        assert!(
+            item.error.as_deref().unwrap_or("").contains("older GOAT 2"),
+            "{item:?}"
+        );
+    }
+    assert_eq!((result.succeeded, result.failed, result.skipped), (0, 0, 2));
 }

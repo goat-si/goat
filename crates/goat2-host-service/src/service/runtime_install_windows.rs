@@ -28,7 +28,7 @@ use tokio::process::Command;
 
 use super::runtime_install::{
     Candidate, InstallKind, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS, RuntimeInstall,
-    RuntimeLocations, Source, npm_package, program_of,
+    RuntimeLocations, Source, npm_package, program_aliases, program_of,
 };
 
 /// Why OpenCodex is not updated on Windows: its pinned update runs through its own POSIX
@@ -118,16 +118,9 @@ fn npm_kind(name: &str, cand: &Candidate, npm: &NpmFacts, package: &'static str)
             "{name} is an npm package under {prefix}, but GOAT found no npm (node.exe with npm-cli.js) to update it with."
         ));
     };
-    if normalized(&npm.reported_prefix) != normalized(prefix) {
-        let reported = if npm.reported_prefix.is_empty() {
-            "nothing"
-        } else {
-            npm.reported_prefix.as_str()
-        };
-        return InstallKind::Refused(format!(
-            "{name} is an npm package under {prefix}, but the npm GOAT found ({npm_cli}) reports its global prefix as {reported}; GOAT will not guess which npm owns it."
-        ));
-    }
+    // The update passes `--prefix <prefix>` (update_command), so an npm whose own global prefix is
+    // elsewhere (a user .npmrc prefix=, #4746) still installs where this binary lives; the npm of
+    // the prefix itself is preferred when one answers with it (npm_facts).
     let _ = cand;
     InstallKind::WindowsNpm {
         prefix: prefix.clone(),
@@ -148,6 +141,11 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         ));
     }
     if runtime == OPENCODEX {
+        // OpenCodex Desktop's MSI puts its `ocx.exe` beside `opencodex-desktop.exe`; that
+        // installation updates headlessly with `ocx update --desktop` (OpenCodex 2.100.4+).
+        if cand.desktop_cli.is_some() {
+            return InstallKind::OpenCodexDesktop;
+        }
         return InstallKind::Refused(OPENCODEX_WINDOWS.into());
     }
     // A manager's own layout wins over an npm-shaped one inside it (a pnpm or Volta tree).
@@ -170,6 +168,12 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         // Claude Code's native Windows installer keeps claude.exe in %USERPROFILE%\.local\bin and
         // updates it in place (ClaudeMaintenance.ts:28-41: the native install runs `claude update`).
         "claude" if norm.ends_with("/.local/bin/claude.exe") => InstallKind::native(&["update"]),
+        // Cursor's Windows installer keeps the agent in %LOCALAPPDATA%\cursor-agent behind .cmd
+        // launchers, which GOAT does not start (no shell); the agent updates itself there.
+        "cursor" if norm.contains("/cursor-agent/") => InstallKind::Refused(format!(
+            "Cursor Agent at {} updates itself on Windows: run agent update on that machine.",
+            cand.command
+        )),
         _ => InstallKind::Refused(format!(
             "GOAT cannot tell how {name} at {} was installed, so it will not update it.",
             cand.command
@@ -432,6 +436,8 @@ async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFac
         reported_prefix: String::new(),
         node: None,
         npm_cli: None,
+        path_npm: None,
+        writable: false,
     };
     for (node, cli) in npm_candidates(prefix, path, extensions) {
         let path_with_node = with_first(node.parent(), path);
@@ -483,10 +489,19 @@ async fn candidate(
         version_text: String::new(),
         npm: None,
         desktop_cli: None,
+        bun: None,
         windows: true,
     };
     if real.is_empty() {
         return cand;
+    }
+    if runtime == OPENCODEX
+        && extension_of(command) == "exe"
+        && command
+            .parent()
+            .is_some_and(|dir| dir.join("opencodex-desktop.exe").is_file())
+    {
+        cand.desktop_cli = Some(cand.command.clone());
     }
     if let Some(package) = npm_package(runtime)
         && let Some(prefix) = npm_prefix_of(command, &real, package)
@@ -520,8 +535,12 @@ pub async fn probe(
                 .push(candidate(runtime, Source::Provider, &file, path, &extensions).await);
         }
     }
-    for (runtime, program) in RUNTIME_PROGRAMS {
-        let hits = path_hits(program, path, &extensions);
+    for (runtime, _) in RUNTIME_PROGRAMS {
+        let hits = program_aliases(runtime)
+            .iter()
+            .map(|program| path_hits(program, path, &extensions))
+            .find(|hits| !hits.is_empty())
+            .unwrap_or_default();
         let Some((first, rest)) = hits.split_first() else {
             continue;
         };
@@ -550,6 +569,10 @@ pub struct NativeUpdate {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub path: OsString,
+    /// Variables set for this child only.
+    pub env: Vec<(OsString, OsString)>,
+    /// Variables removed for this child only.
+    pub env_remove: Vec<&'static str>,
 }
 
 impl NativeUpdate {
@@ -558,6 +581,12 @@ impl NativeUpdate {
     pub fn command(&self) -> Command {
         let mut cmd = native_command(&self.program);
         cmd.args(&self.args).env("PATH", &self.path);
+        for (key, value) in &self.env {
+            cmd.env(key, value);
+        }
+        for key in &self.env_remove {
+            cmd.env_remove(key);
+        }
         cmd
     }
 }
@@ -598,6 +627,8 @@ pub fn update_command(
                 .into_iter()
                 .map(OsString::from)
                 .collect(),
+                env: Vec::new(),
+                env_remove: Vec::new(),
             })
         }
         InstallKind::SelfUpdating { args, .. } => Ok(NativeUpdate {
@@ -605,12 +636,66 @@ pub fn update_command(
             program: PathBuf::from(&install.command),
             args: args.iter().map(OsString::from).collect(),
             path: OsString::from(login_path),
+            env: Vec::new(),
+            env_remove: Vec::new(),
         }),
+        InstallKind::OpenCodexDesktopHeadless => Ok(desktop_headless(install, login_path, false)),
         kind => Err(kind
             .refusal()
             .unwrap_or("GOAT does not update this install on Windows.")
             .to_owned()),
     }
+}
+
+/// `ocx.exe update --desktop [--check] --json` for a Windows OpenCodex Desktop install's own
+/// `ocx.exe` (OpenCodex src/desktop-update/cli.ts), started natively.
+#[must_use]
+pub fn desktop_headless(install: &RuntimeInstall, login_path: &str, check: bool) -> NativeUpdate {
+    let mut args = vec![OsString::from("update"), OsString::from("--desktop")];
+    if check {
+        args.push(OsString::from("--check"));
+    }
+    args.push(OsString::from("--json"));
+    NativeUpdate {
+        label: "ocx update --desktop --json (OpenCodex Desktop)".to_owned(),
+        program: PathBuf::from(&install.command),
+        args,
+        path: OsString::from(login_path),
+        env: Vec::new(),
+        env_remove: Vec::new(),
+    }
+}
+
+/// Windows twin of [super::runtime_install::claude_direct_retry]: `claude.exe update` again with
+/// `CLAUDE_CONFIG_DIR` set to `config_dir` (a fresh temporary folder the caller owns and removes)
+/// and no proxy variables (#4748).
+#[must_use]
+pub fn claude_direct_retry(
+    install: &RuntimeInstall,
+    login_path: &str,
+    config_dir: &Path,
+) -> Option<NativeUpdate> {
+    if install.runtime != "claude" || !matches!(install.kind, InstallKind::SelfUpdating { .. }) {
+        return None;
+    }
+    Some(NativeUpdate {
+        label: "claude update (again, without the proxy in its settings)".to_owned(),
+        program: PathBuf::from(&install.command),
+        args: vec![OsString::from("update")],
+        path: OsString::from(login_path),
+        env: vec![(
+            OsString::from("CLAUDE_CONFIG_DIR"),
+            config_dir.as_os_str().to_owned(),
+        )],
+        env_remove: vec![
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "ALL_PROXY",
+            "https_proxy",
+            "http_proxy",
+            "all_proxy",
+        ],
+    })
 }
 
 /// `install`'s version now: its package's `package.json` for an npm install, else `--version`.

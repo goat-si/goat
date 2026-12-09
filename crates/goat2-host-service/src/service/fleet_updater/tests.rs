@@ -103,6 +103,7 @@ fn mk_opencodex(
         available_version: Some(available.to_string()),
         selectable: true,
         reason: None,
+        migrate_from: None,
     }
 }
 
@@ -1318,6 +1319,7 @@ async fn fleet_apply_refuses_unknown_version_or_unselectable_instead_of_faking_a
             available_version: None,
             selectable: false,
             reason: Some("latest_version_unknown".into()),
+            migrate_from: None,
         }]),
         probe_delay: None,
         hang_probe: false,
@@ -1551,6 +1553,7 @@ async fn live_backend_resolves_real_server_and_runtime_versions_from_http_and_fa
         update_available: false,
         selectable: false,
         reason: Some("latest_version_unknown".into()),
+        migrate_from: None,
     };
     let err = backend
         .apply_runtime_update(&local_target, &unknown_entry)
@@ -2101,7 +2104,7 @@ async fn no_update_starts_while_this_machine_restarts_onto_its_new_server() {
     }
     drop(claim);
     // Nothing staged: starting the restart is a no-op that claims nothing.
-    assert_eq!(backend.start_staged_server_update().await, Ok(()));
+    assert_eq!(backend.start_staged_server_update(false).await, Ok(()));
     assert!(!crate::service::auto_update::server_updater_running());
 }
 
@@ -2471,5 +2474,244 @@ async fn remote_server_apply_after_remote_filtered_check_reads_current_local_hub
         (res.succeeded, res.failed, res.skipped),
         (1, 0, 0),
         "cc-01 updates once the local Hub is known current: {res:?}"
+    );
+}
+
+/// What the Update dialog's applies read about thread activity (#4750), with counters.
+struct ActivityFake {
+    local_idle: bool,
+    local_busy: Option<u32>,
+    remote: HashMap<String, Option<u32>>,
+    holds_alive: Arc<std::sync::atomic::AtomicUsize>,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+struct HoldToken(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for HoldToken {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[async_trait::async_trait]
+impl ActivityReader for ActivityFake {
+    fn hold_local(&self) -> Option<Box<dyn Send + Sync>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.local_idle.then(|| {
+            self.holds_alive.fetch_add(1, Ordering::SeqCst);
+            Box::new(HoldToken(Arc::clone(&self.holds_alive))) as Box<dyn Send + Sync>
+        })
+    }
+    fn local_busy(&self) -> Option<u32> {
+        self.local_busy
+    }
+    async fn machine_busy(&self, target_id: &str) -> Option<u32> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.remote.get(target_id).copied().flatten()
+    }
+}
+
+fn four_machines() -> Vec<MockTargetBehavior> {
+    let machine = |id: &str, local: bool, runtime: &str| MockTargetBehavior {
+        target: mk_target(id, id, id, local, &[]),
+        servers: Ok(vec![]),
+        runtimes: Ok(vec![mk_cli(runtime, "1.0.0", "1.1.0")]),
+        probe_delay: None,
+        hang_probe: false,
+    };
+    vec![
+        machine("local", true, "codex"),
+        machine("busy-box", false, "claude"),
+        machine("ssh-box", false, "claude"),
+        machine("idle-box", false, "claude"),
+    ]
+}
+
+const FOUR_ROWS: [&str; 4] = [
+    "local:codex",
+    "busy-box:claude",
+    "ssh-box:claude",
+    "idle-box:claude",
+];
+
+/// #4750: the Update dialog's apply leaves rows on a working machine (or one whose activity cannot be
+/// read) waiting, with the reason and the thread count; "Force update now" runs them all; automatic
+/// updates keep their own gate and are not held here.
+#[tokio::test]
+async fn the_dialogs_apply_waits_for_idle_machines_unless_forced() {
+    let fake = Arc::new(ActivityFake {
+        local_idle: false,
+        local_busy: Some(3),
+        remote: HashMap::from([
+            ("busy-box".to_owned(), Some(2)),
+            ("ssh-box".to_owned(), None),
+            ("idle-box".to_owned(), Some(0)),
+        ]),
+        holds_alive: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        reads: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let backend = Arc::new(MockFleetBackend::new(four_machines()));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    updater.set_activity_reader(Arc::clone(&fake) as Arc<dyn ActivityReader>);
+    let rows = || {
+        FOUR_ROWS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let result = updater.apply(vec![], rows()).await;
+    let by_id = |id: &str| result.runtimes.iter().find(|r| r.id == id).unwrap().clone();
+    let waiting = |id: &str| by_id(id).waiting.unwrap_or_else(|| panic!("{id} ran"));
+    assert_eq!(waiting("local:codex").busy_threads, Some(3));
+    assert_eq!(waiting("busy-box:claude").busy_threads, Some(2));
+    assert_eq!(
+        waiting("busy-box:claude").reason,
+        goat2_contracts::FleetApplyWaitReasonKnown::Busy.into()
+    );
+    assert_eq!(
+        waiting("ssh-box:claude").reason,
+        goat2_contracts::FleetApplyWaitReasonKnown::ActivityUnknown.into()
+    );
+    for id in ["local:codex", "busy-box:claude", "ssh-box:claude"] {
+        let item = by_id(id);
+        assert_eq!(item.status, FleetApplyItemStatus::Skipped, "{id}");
+        assert!(
+            item.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("Force update now"),
+            "{item:?}"
+        );
+    }
+    assert_eq!(
+        by_id("idle-box:claude").status,
+        FleetApplyItemStatus::Updated
+    );
+    assert!(by_id("idle-box:claude").waiting.is_none());
+
+    let reads = fake.reads.load(Ordering::SeqCst);
+    let forced = updater.apply_with(vec![], rows(), true).await;
+    assert!(
+        forced
+            .runtimes
+            .iter()
+            .all(|r| r.status == FleetApplyItemStatus::Updated && r.waiting.is_none()),
+        "{forced:?}"
+    );
+    assert_eq!(
+        fake.reads.load(Ordering::SeqCst),
+        reads,
+        "a forced apply read no activity"
+    );
+
+    let automatic = updater
+        .apply_expecting(vec![], rows(), &HashMap::new())
+        .await;
+    assert!(automatic.runtimes.iter().all(|r| r.waiting.is_none()));
+    assert_eq!(
+        fake.reads.load(Ordering::SeqCst),
+        reads,
+        "automatic updates gate themselves"
+    );
+}
+
+/// #4750: an idle machine's own rows run under the admission hold, released when the apply ends.
+#[tokio::test]
+async fn this_machines_rows_run_under_the_admission_hold() {
+    let holds_alive = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fake = Arc::new(ActivityFake {
+        local_idle: true,
+        local_busy: Some(0),
+        remote: HashMap::new(),
+        holds_alive: Arc::clone(&holds_alive),
+        reads: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let backend = Arc::new(MockFleetBackend::new(four_machines()));
+    backend.set_runtime_delay("local:codex", Duration::from_millis(300));
+    let updater = Arc::new(FleetUpdater::new(
+        Arc::clone(&backend) as Arc<dyn FleetBackend>
+    ));
+    updater.set_activity_reader(Arc::clone(&fake) as Arc<dyn ActivityReader>);
+    let running = {
+        let updater = Arc::clone(&updater);
+        tokio::spawn(async move { updater.apply(vec![], vec!["local:codex".to_owned()]).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while holds_alive.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        1,
+        "no hold while the row ran"
+    );
+    let result = running.await.unwrap();
+    assert_eq!(result.runtimes[0].status, FleetApplyItemStatus::Updated);
+    // Released once the backend says nothing this apply started here still runs (the mock: at once).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while holds_alive.load(Ordering::SeqCst) != 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        0,
+        "the hold was never released"
+    );
+}
+
+/// #4750 review: the admission hold outlives an apply that is cancelled after its update started (or an update GOAT
+/// stopped waiting for), and is released only once the backend says this machine's own updates ended.
+#[tokio::test]
+async fn a_cancelled_apply_keeps_admission_closed_until_its_updates_end() {
+    let holds_alive = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fake = Arc::new(ActivityFake {
+        local_idle: true,
+        local_busy: Some(0),
+        remote: HashMap::new(),
+        holds_alive: Arc::clone(&holds_alive),
+        reads: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let backend = Arc::new(MockFleetBackend::new(four_machines()));
+    backend.set_runtime_delay("local:codex", Duration::from_secs(30));
+    let settled = Arc::new(Notify::new());
+    *backend.settle_gate.lock().unwrap() = Some(Arc::clone(&settled));
+    let updater = Arc::new(FleetUpdater::new(
+        Arc::clone(&backend) as Arc<dyn FleetBackend>
+    ));
+    updater.set_activity_reader(Arc::clone(&fake) as Arc<dyn ActivityReader>);
+    let running = {
+        let updater = Arc::clone(&updater);
+        tokio::spawn(async move { updater.apply(vec![], vec!["local:codex".to_owned()]).await })
+    };
+    let wait_for = |want: usize| {
+        let holds_alive = Arc::clone(&holds_alive);
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while holds_alive.load(Ordering::SeqCst) != want
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            holds_alive.load(Ordering::SeqCst)
+        }
+    };
+    assert_eq!(wait_for(1).await, 1, "the row never ran under the hold");
+    running.abort();
+    let _ = running.await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        1,
+        "the hold was dropped with the apply"
+    );
+    settled.notify_one();
+    assert_eq!(
+        wait_for(0).await,
+        0,
+        "the hold outlived this machine's updates"
     );
 }
