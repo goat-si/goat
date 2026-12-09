@@ -48,6 +48,10 @@ checked outside the actor, child cancel failures reported as stopped) and two P2
 descendants). The P1s and the status P2 are fixed; the queue P1 has a regression assertion that failed with the hold
 removed.
 
+Round 2 on `a87e435fbf`: PASS (no P0/P1). Fix forward: remote `task.cancel` now holds a running thread's queue
+(the peer's cancel contract) while local `task.cancel` still does not; `childrenStopped` also lists children that
+were already idle (the peer's capability-change stop must still reach them); descendants on other machines.
+
 ## Verification
 
 Red first: the three tests in `crates/goat2-host/tests/remote_dispatch_pen2/stop_cascade.rs` failed on the base with
