@@ -167,7 +167,18 @@ impl FleetBackend for LiveFleetBackend {
         } else {
             facts.platform
         };
-        let installs = runtime_install::installs(&facts);
+        let mut installs = runtime_install::installs(&facts);
+        // An OpenCodex Desktop install whose own ocx updates headlessly here is offered with the
+        // release that updater reports; any other stays the app's.
+        let mut desktop_latest: HashMap<String, String> = HashMap::new();
+        for install in &mut installs {
+            let check = self
+                .desktop_headless_check(target, install, login_path.as_deref())
+                .await;
+            if let Some(latest) = promote_desktop(install, check.as_ref()) {
+                desktop_latest.insert(install.row.clone(), latest);
+            }
+        }
         let role = match installs
             .iter()
             .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
@@ -190,9 +201,13 @@ impl FleetBackend for LiveFleetBackend {
                     (target.id.clone(), install.row.clone()),
                     (current.clone(), install.identity()),
                 );
-            let latest = self
-                .fetch_latest_runtime_version(&install.runtime, platform)
-                .await;
+            let latest = match desktop_latest.get(&install.row) {
+                Some(latest) => Ok(latest.clone()),
+                None => {
+                    self.fetch_latest_runtime_version(&install.runtime, platform)
+                        .await
+                }
+            };
             snapshots.push(install_snapshot(
                 install,
                 current,
@@ -303,7 +318,7 @@ impl FleetBackend for LiveFleetBackend {
         }
         // Probe again: the update runs against the install as it is now, never a stale snapshot.
         let (facts, login_path) = self.runtime_facts(target).await?;
-        let Some(install) = runtime_install::installs(&facts)
+        let Some(mut install) = runtime_install::installs(&facts)
             .into_iter()
             .find(|i| i.row == entry.runtime)
         else {
@@ -313,6 +328,10 @@ impl FleetBackend for LiveFleetBackend {
                 where_label(target)
             ));
         };
+        let desktop = self
+            .desktop_headless_check(target, &install, login_path.as_deref())
+            .await;
+        promote_desktop(&mut install, desktop.as_ref());
         let current = extract_version_token(&install.version_text)
             .filter(|_| !install.version_text.is_empty());
         if let Some(now) = current.as_deref()
@@ -404,7 +423,7 @@ impl FleetBackend for LiveFleetBackend {
         } else {
             None
         };
-        let (label, out) = if windows {
+        let (label, mut out) = if windows {
             // Windows: a native program (node.exe with npm-cli.js, or the CLI's own updater),
             // never a shell (runtime_install_windows).
             let native = crate::service::runtime_install_windows::update_command(
@@ -435,6 +454,36 @@ impl FleetBackend for LiveFleetBackend {
                 .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
             (command.label, out)
         };
+        // #4748: Claude Code's own settings may hold a proxy that no longer runs.
+        if out.code != Some(0)
+            && let Some(address) =
+                runtime_install::loopback_refused(&format!("{}\n{}", out.stderr, out.stdout))
+            && let Some(retried) = self
+                .claude_direct_retry(target, &install, &login_path, windows)
+                .await
+        {
+            out = match retried {
+                Ok(retry) if retry.code == Some(0) => retry,
+                Ok(retry) => {
+                    return Err(format!(
+                        "{label} on {} {}",
+                        where_label(target),
+                        runtime_install::claude_proxy_failure(&address, &retry.failure())
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "{label} on {} {}",
+                        where_label(target),
+                        runtime_install::claude_proxy_failure(&address, &e)
+                    ));
+                }
+            };
+        }
+        if install.kind == runtime_install::InstallKind::OpenCodexDesktopHeadless {
+            check_desktop_headless_result(&out)
+                .map_err(|why| format!("{label} on {} {why}", where_label(target)))?;
+        }
         if out.code != Some(0) {
             if matches!(
                 install.kind,

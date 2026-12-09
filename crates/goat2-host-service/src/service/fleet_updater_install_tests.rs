@@ -199,11 +199,12 @@ impl Machine {
         std::fs::read_to_string(&self.log).unwrap()
     }
 
-    /// Logged runs other than the read-only role reads (`ocx link status --json`).
+    /// Logged runs other than the read-only reads (`ocx link status --json`, and the headless
+    /// Desktop check `ocx update --desktop --check --json`).
     fn changes(&self) -> String {
         self.log()
             .lines()
-            .filter(|l| !l.ends_with("status --json"))
+            .filter(|l| !l.ends_with("status --json") && !l.ends_with("--desktop --check --json"))
             .map(|l| format!("{l}\n"))
             .collect()
     }
@@ -229,6 +230,10 @@ async fn feeds() -> String {
                     r#"{"version":"2.100.14"}"#
                 } else if path.starts_with("/agy/") {
                     AGY_MANIFEST
+                } else if path == "/npm/@anthropic-ai%2fclaude-code/latest" {
+                    r#"{"version":"2.0.1"}"#
+                } else if path == "/cursor/install" {
+                    "DOWNLOAD_URL=\"https://downloads.cursor.com/lab/2026.12.05-aaaaaaa/${OS}/${ARCH}/agent-cli-package.tar.gz\"\n"
                 } else {
                     ""
                 };
@@ -256,6 +261,7 @@ async fn backend(m: &Machine) -> LiveFleetBackend {
         .with_npm_registry_base_url(format!("{base}/npm"))
         .with_opencodex_latest_url(format!("{base}/ocx/latest.json"))
         .with_agy_manifest_base_url(format!("{base}/agy"))
+        .with_cursor_install_url(format!("{base}/cursor/install"))
         .with_data_dir(Some(m.data.clone()))
         .with_runtime_home(m.home.clone())
         .with_runtime_app_dirs(vec![m.root.join("Applications")])
@@ -1162,4 +1168,153 @@ async fn an_updated_outcome_on_the_same_version_is_a_failure() {
         item.error.as_deref().unwrap_or("").contains("2.1.336"),
         "{item:?}"
     );
+}
+
+/// A fake OpenCodex Desktop whose own ocx has the headless updater (OpenCodex 2.100.4+ on a
+/// Windows MSI install): `update --desktop --check --json` answers `check` with exit `check_code`;
+/// `update --desktop --json` moves it to 2.100.14 and reports `updated`.
+#[cfg(unix)]
+fn headless_desktop(m: &Machine, check: &str, check_code: i32) -> PathBuf {
+    let cli = m.root.join("OpenCodex/ocx-cli");
+    let state = cli.with_extension("version");
+    std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    std::fs::write(&state, "opencodex 2.100.12\n").unwrap();
+    std::fs::write(cli.with_extension("role"), "{}").unwrap();
+    exe(
+        &cli,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then cat '{state}'; exit 0; fi\n\
+             if [ \"$1\" = link ] || [ \"$1\" = status ]; then cat '{role}'; exit 0; fi\n\
+             echo \"desktop-cli $*\" >> '{log}'\n\
+             if [ \"$*\" = 'update --desktop --check --json' ]; then echo '{check}'; exit {check_code}; fi\n\
+             if [ \"$*\" = 'update --desktop --json' ]; then echo 'opencodex 2.100.14' > '{state}'; \
+             echo '{{\"schema\":\"ocx.desktop.headless-update/1\",\"outcome\":\"updated\",\"exitCode\":0,\"installedVersion\":\"2.100.12\",\"targetVersion\":\"2.100.14\",\"message\":\"done\"}}'; exit 0; fi\n\
+             exit 64\n",
+            state = state.display(),
+            role = cli.with_extension("role").display(),
+            log = m.log.display(),
+        ),
+    );
+    let shim = m.home.join(".opencodex-desktop/bin/ocx");
+    exe(
+        &shim,
+        &format!(
+            "#!/bin/sh\n# OpenCodex Desktop ocx shim v1\n_ocx_cli='{}'\nexec \"$_ocx_cli\" \"$@\"\n",
+            cli.display()
+        ),
+    );
+    shim.parent().unwrap().to_path_buf()
+}
+
+/// An OpenCodex Desktop whose own ocx updates headlessly is offered with the release that updater
+/// reports and updated with `ocx update --desktop --json`; one without it stays the app's
+/// (desktop_only_opencodex_is_shown_but_never_offered_or_run).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_desktop_opencodex_with_a_headless_updater_updates_through_it() {
+    let m = Machine::new();
+    let bin = headless_desktop(
+        &m,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"available","exitCode":0,"installedVersion":"2.100.12","targetVersion":"2.100.14","message":"available"}"#,
+        0,
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable, "{ocx:?}");
+    assert_eq!(ocx.available_version.as_deref(), Some("2.100.14"));
+    let outcome = live.apply_runtime_update(&local(), ocx).await.unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
+    assert_eq!(m.changes(), "desktop-cli update --desktop --json\n");
+}
+
+/// Exit 2: OpenCodex installed the new version but its old runtime still serves; the row says so
+/// in OpenCodex's words and is not offered.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_desktop_whose_old_runtime_still_serves_says_so() {
+    let m = Machine::new();
+    let bin = headless_desktop(
+        &m,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"old-runtime-serving","exitCode":2,"installedVersion":"2.100.12","targetVersion":"2.100.12","message":"OpenCodex Desktop 2.100.12 is installed, but the running proxy still serves 2.100.11."}"#,
+        2,
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(!ocx.selectable, "{ocx:?}");
+    assert!(
+        ocx.reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("still serves 2.100.11"),
+        "{ocx:?}"
+    );
+    assert_eq!(m.changes(), "");
+}
+
+/// #4748 through the live backend: `claude update` refused by a loopback proxy is retried once
+/// without it, and the row reports the new version.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_claude_update_through_a_dead_loopback_proxy_is_retried_direct() {
+    let m = Machine::new();
+    let native = m.home.join(".local/share/claude/versions/current");
+    let state = native.with_extension("version");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&state, "2.0.0 (Claude Code)\n").unwrap();
+    exe(
+        &native,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then cat '{state}'; exit 0; fi\n\
+             echo \"claude $*\" >> '{log}'\n\
+             if [ -z \"$CLAUDE_CONFIG_DIR\" ]; then echo 'connect ECONNREFUSED 127.0.0.1:10200' >&2; exit 1; fi\n\
+             echo '2.0.1 (Claude Code)' > '{state}'\n",
+            state = state.display(),
+            log = m.log.display(),
+        ),
+    );
+    let local_bin = m.home.join(".local/bin");
+    link(&native, &local_bin.join("claude"));
+    m.record(&[&local_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let claude = entry(&rows, "claude");
+    assert!(claude.selectable, "{claude:?}");
+    let outcome = live.apply_runtime_update(&local(), claude).await.unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("2.0.1"));
+    assert_eq!(m.changes(), "claude update\nclaude update\n");
+}
+
+/// #4749 through the live backend: Cursor's agent CLI gets its latest release from Cursor's
+/// installer script and updates with `agent update`.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_cursor_agent_cli_is_checked_against_its_installer_and_updates_itself() {
+    let m = Machine::new();
+    let agent = m
+        .home
+        .join(".local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent");
+    m.runtime(
+        &agent,
+        "agent",
+        "2026.12.04-3564be9",
+        OnUpdate::Bump("2026.12.05-aaaaaaa"),
+    );
+    let local_bin = m.home.join(".local/bin");
+    link(&agent, &local_bin.join("agent"));
+    m.record(&[&local_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let cursor = entry(&rows, "cursor");
+    assert!(cursor.selectable, "{cursor:?}");
+    assert_eq!(
+        cursor.available_version.as_deref(),
+        Some("2026.12.05-aaaaaaa")
+    );
+    let outcome = live.apply_runtime_update(&local(), cursor).await.unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("2026.12.05-aaaaaaa"));
+    assert_eq!(m.changes(), "agent update\n");
 }

@@ -618,6 +618,10 @@ pub enum InstallKind {
     },
     /// The OpenCodex Desktop app owns this install; only its own updater updates it.
     OpenCodexDesktop,
+    /// An OpenCodex Desktop install whose own `ocx` answered `update --desktop --check --json`:
+    /// GOAT runs its headless updater (`ocx update --desktop --json`, OpenCodex 2.100.4+ on a
+    /// Windows MSI install) instead of leaving it to the app.
+    OpenCodexDesktopHeadless,
     /// GOAT does not update this install; the reason says who does.
     Refused(String),
 }
@@ -1311,6 +1315,10 @@ pub fn update_command(
             label: format!("bun add -g {package}@latest (BUN_INSTALL={root})"),
             script: bun_script(&path, root, bun, package, relink.as_ref()),
         }),
+        InstallKind::OpenCodexDesktopHeadless => Ok(UpdateCommand {
+            label: "ocx update --desktop --json (OpenCodex Desktop)".to_owned(),
+            script: desktop_headless_command(install, login_path, false),
+        }),
         InstallKind::SelfUpdating { args, codex_home } => Ok(UpdateCommand {
             label: format!("{name} {}", args.join(" ")),
             script: format!(
@@ -1513,6 +1521,58 @@ unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy\n\
 pub fn claude_proxy_failure(address: &str, retry_failure: &str) -> String {
     format!(
         "Claude Code could not reach its download server: the proxy at {address} refused the connection. Claude Code also reads HTTPS_PROXY from the env block of ~/.claude/settings.json, so check that proxy there (GOAT does not change that file). A retry without the proxy failed too: {retry_failure}"
+    )
+}
+
+/// The one result object `ocx update --desktop [--check] --json` prints (OpenCodex 2.100.4+,
+/// src/desktop-update/headless.ts `ocx.desktop.headless-update/1`). Exit codes: 0 done or up to date;
+/// 1 nothing installed; 2 installed but the old runtime still serves; 3 uncertain; 64 usage (also
+/// what an OpenCodex without a headless Desktop updater on this OS answers).
+pub const DESKTOP_HEADLESS_SCHEMA: &str = "ocx.desktop.headless-update/1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopHeadless {
+    pub outcome: String,
+    pub installed_version: String,
+    pub target_version: Option<String>,
+    pub message: String,
+}
+
+/// Reads the last `ocx.desktop.headless-update/1` object on stdout.
+#[must_use]
+pub fn parse_desktop_headless(stdout: &str) -> Option<DesktopHeadless> {
+    let value = stdout
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+        .find(|v| {
+            v.get("schema").and_then(serde_json::Value::as_str) == Some(DESKTOP_HEADLESS_SCHEMA)
+        })?;
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    Some(DesktopHeadless {
+        outcome: text("outcome")?,
+        installed_version: text("installedVersion").unwrap_or_default(),
+        target_version: text("targetVersion"),
+        message: text("message").unwrap_or_default(),
+    })
+}
+
+/// `<ocx> update --desktop [--check] --json` under the login PATH, for an OpenCodex Desktop
+/// install's own `ocx`.
+#[must_use]
+pub fn desktop_headless_command(install: &RuntimeInstall, login_path: &str, check: bool) -> String {
+    format!(
+        "{}exec {} update --desktop{} --json </dev/null\n",
+        path_line(None, login_path),
+        sh_quote(&install.command),
+        if check { " --check" } else { "" }
     )
 }
 

@@ -569,6 +569,10 @@ pub struct NativeUpdate {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub path: OsString,
+    /// Variables set for this child only.
+    pub env: Vec<(OsString, OsString)>,
+    /// Variables removed for this child only.
+    pub env_remove: Vec<&'static str>,
 }
 
 impl NativeUpdate {
@@ -577,6 +581,12 @@ impl NativeUpdate {
     pub fn command(&self) -> Command {
         let mut cmd = native_command(&self.program);
         cmd.args(&self.args).env("PATH", &self.path);
+        for (key, value) in &self.env {
+            cmd.env(key, value);
+        }
+        for key in &self.env_remove {
+            cmd.env_remove(key);
+        }
         cmd
     }
 }
@@ -617,6 +627,8 @@ pub fn update_command(
                 .into_iter()
                 .map(OsString::from)
                 .collect(),
+                env: Vec::new(),
+                env_remove: Vec::new(),
             })
         }
         InstallKind::SelfUpdating { args, .. } => Ok(NativeUpdate {
@@ -624,12 +636,66 @@ pub fn update_command(
             program: PathBuf::from(&install.command),
             args: args.iter().map(OsString::from).collect(),
             path: OsString::from(login_path),
+            env: Vec::new(),
+            env_remove: Vec::new(),
         }),
+        InstallKind::OpenCodexDesktopHeadless => Ok(desktop_headless(install, login_path, false)),
         kind => Err(kind
             .refusal()
             .unwrap_or("GOAT does not update this install on Windows.")
             .to_owned()),
     }
+}
+
+/// `ocx.exe update --desktop [--check] --json` for a Windows OpenCodex Desktop install's own
+/// `ocx.exe` (OpenCodex src/desktop-update/cli.ts), started natively.
+#[must_use]
+pub fn desktop_headless(install: &RuntimeInstall, login_path: &str, check: bool) -> NativeUpdate {
+    let mut args = vec![OsString::from("update"), OsString::from("--desktop")];
+    if check {
+        args.push(OsString::from("--check"));
+    }
+    args.push(OsString::from("--json"));
+    NativeUpdate {
+        label: "ocx update --desktop --json (OpenCodex Desktop)".to_owned(),
+        program: PathBuf::from(&install.command),
+        args,
+        path: OsString::from(login_path),
+        env: Vec::new(),
+        env_remove: Vec::new(),
+    }
+}
+
+/// Windows twin of [super::runtime_install::claude_direct_retry]: `claude.exe update` again with
+/// `CLAUDE_CONFIG_DIR` set to `config_dir` (a fresh temporary folder the caller owns and removes)
+/// and no proxy variables (#4748).
+#[must_use]
+pub fn claude_direct_retry(
+    install: &RuntimeInstall,
+    login_path: &str,
+    config_dir: &Path,
+) -> Option<NativeUpdate> {
+    if install.runtime != "claude" || !matches!(install.kind, InstallKind::SelfUpdating { .. }) {
+        return None;
+    }
+    Some(NativeUpdate {
+        label: "claude update (again, without the proxy in its settings)".to_owned(),
+        program: PathBuf::from(&install.command),
+        args: vec![OsString::from("update")],
+        path: OsString::from(login_path),
+        env: vec![(
+            OsString::from("CLAUDE_CONFIG_DIR"),
+            config_dir.as_os_str().to_owned(),
+        )],
+        env_remove: vec![
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "ALL_PROXY",
+            "https_proxy",
+            "http_proxy",
+            "all_proxy",
+        ],
+    })
 }
 
 /// `install`'s version now: its package's `package.json` for an npm install, else `--version`.

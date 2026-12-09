@@ -29,9 +29,10 @@ use tokio::task::JoinSet;
 use goat2_host_kit::alias::normalize_alias;
 
 use super::fleet_latest::{
-    DEFAULT_AGY_MANIFEST_BASE_URL, DEFAULT_OPENCODEX_LATEST_URL, LatestVersionMiss,
-    LatestVersionSource, RuntimePlatform, agy_manifest_target, latest_version_source,
-    local_platform, parse_agy_manifest, parse_opencodex_latest, runtime_update_available,
+    DEFAULT_AGY_MANIFEST_BASE_URL, DEFAULT_CURSOR_INSTALL_URL, DEFAULT_OPENCODEX_LATEST_URL,
+    LatestVersionMiss, LatestVersionSource, RuntimePlatform, agy_manifest_target,
+    latest_version_source, local_platform, parse_agy_manifest, parse_cursor_install_script,
+    parse_opencodex_latest, runtime_update_available,
 };
 use super::runtime_install::{self, ProbeFacts, RuntimeInstall};
 
@@ -1880,6 +1881,7 @@ pub struct LiveFleetBackend {
     npm_registry_base_url: String,
     opencodex_latest_url: String,
     agy_manifest_base_url: String,
+    cursor_install_url: String,
     remote_peers: RemotePeersFn,
     ssh_config_path: Option<PathBuf>,
     /// Whether this host is owned by the desktop app (`HostOwner::App`) or runs as a headless
