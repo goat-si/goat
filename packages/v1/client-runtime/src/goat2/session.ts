@@ -902,7 +902,7 @@ export const makeGoat2RpcSession = (
     });
     const penSocket = socket as Goat2PenSocketLike;
     const mapError = (error: { code?: number; reason?: string; message?: string }) => {
-      if (error instanceof Goat2WireError && error.kind === "unsupported_version") {
+      if (error instanceof Goat2WireError && (error.kind === "server_too_old" || error.kind === "server_too_new")) {
         return new ConnectionBlockedError({
           reason: "unsupported",
           detail: error.message,

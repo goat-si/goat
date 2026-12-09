@@ -8,6 +8,13 @@ const scoped = <A, E>(f: (host: ReturnType<typeof makeHostDouble>, wire: Effect.
 const body = { type: "rename_thread", threadId: "t", title: "A" } as const;
 
 describe("phone wire", () => {
+  it("reports both incompatible protocol directions", async () => {
+    for (const [version, kind] of [[2, "server_too_new"], [0, "server_too_old"]] as const) {
+      const hello = { type: "phone_hello", environmentId: "e", label: "l", phoneId: "abcdefghijklmnopqrstuvwxyz", hello: { protocolVersion: version, minProtocolVersion: version, capabilities: [], hostVersion: "v" } };
+      const error = await run(scoped((_h, w) => Effect.flip(w.hello), makeHostDouble({ hello })));
+      expect(error).toMatchObject({ kind });
+    }
+  });
   it("closes an open but silent host", async () => {
     const host = makeHostDouble();
     const result = await run(Effect.scoped(Effect.gen(function*() {
