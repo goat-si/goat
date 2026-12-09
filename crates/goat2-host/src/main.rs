@@ -106,28 +106,14 @@ fn main() {
     let (cfg, wait) = match Command::from_env_and_args(args) {
         Ok(Command::Run { cfg, wait }) => (cfg, wait),
         Ok(Command::Service { command, data_dir }) => {
-            match goat2_host::service::dispatch(command, &data_dir) {
-                Ok(report) => {
-                    println!("{report}");
-                    return;
-                }
-                Err((code, err)) => {
-                    eprintln!("goat2-host service: {err}");
-                    std::process::exit(code);
-                }
-            }
+            return goat2_host::service::print_report(goat2_host::service::dispatch(
+                command, &data_dir,
+            ));
         }
         Ok(Command::ServiceActivate { data_dir }) => {
-            match goat2_host::service::activate::run(&data_dir, &goat2_host::server::version()) {
-                Ok(report) => {
-                    println!("{report}");
-                    return;
-                }
-                Err((code, err)) => {
-                    eprintln!("goat2-host service: {err}");
-                    std::process::exit(code);
-                }
-            }
+            let version = goat2_host::server::version();
+            let result = goat2_host::service::activate::run(&data_dir, &version);
+            return goat2_host::service::print_report(result);
         }
         Ok(Command::Version) => {
             println!(

@@ -120,6 +120,17 @@ pub fn dispatch(
     }
 }
 
+/// Print a service command's JSON report, or its error and exit with its code (`goat2-host service`).
+pub fn print_report(result: Result<serde_json::Value, (i32, String)>) {
+    match result {
+        Ok(report) => println!("{report}"),
+        Err((code, err)) => {
+            eprintln!("goat2-host service: {err}");
+            std::process::exit(code);
+        }
+    }
+}
+
 /// Re-register a running managed service at a newly staged version.
 pub fn update(
     dir: &Path,

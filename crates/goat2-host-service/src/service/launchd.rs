@@ -770,19 +770,7 @@ mod manager {
         exe: &Path,
         version: &str,
     ) -> Result<Value, (i32, String)> {
-        let home = service::home().ok_or((1, "no HOME".to_owned()))?;
-        // SAFETY: geteuid has no arguments or memory effects.
-        let uid = unsafe { libc::geteuid() };
-        update_with(
-            &ProcessRunner,
-            dir,
-            &home.join("Library/LaunchAgents"),
-            prefix,
-            exe,
-            version,
-            uid,
-        )
-        .map_err(|e| (1, e))
+        update_planned(dir, prefix, exe, version, None)
     }
 
     fn managed_exe(
@@ -839,6 +827,15 @@ mod manager {
         version: &str,
         expected_old: &str,
     ) -> Result<Value, (i32, String)> {
+        update_planned(dir, prefix, exe, version, Some(expected_old))
+    }
+    fn update_planned(
+        dir: &Path,
+        prefix: &Path,
+        exe: &Path,
+        version: &str,
+        expected_old: Option<&str>,
+    ) -> Result<Value, (i32, String)> {
         let home = service::home().ok_or((1, "no HOME".to_owned()))?;
         // SAFETY: geteuid has no arguments or memory effects.
         let uid = unsafe { libc::geteuid() };
@@ -850,7 +847,7 @@ mod manager {
             exe,
             version,
             uid,
-            Some(expected_old),
+            expected_old,
         )
         .map_err(|e| (1, e))
     }
