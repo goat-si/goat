@@ -659,3 +659,51 @@ async fn phone_use_off_refuses_device_paths_releases_a_mid_open_session_and_keep
     assert_eq!(mid_open.target_calls.load(Ordering::SeqCst), 0);
     assert_eq!(mid_open.close_calls.lock().unwrap().len(), 1);
 }
+
+/// Plan 2026-12-09 S13: only an active thread in a known project or an active project-less thread reaches
+/// the access check; every other caller outcome is refused with its own reason, lookups failing closed.
+#[test]
+fn caller_project_outcomes_fail_closed() {
+    type Card<'a> = Option<(bool, Option<&'a str>)>;
+    let known = |id: &str| Ok::<bool, ()>(id == "prj-a");
+    let cases: [(Card, CallerProject); 6] = [
+        (
+            Some((false, Some("prj-a"))),
+            CallerProject::Project("prj-a".into()),
+        ),
+        (Some((false, None)), CallerProject::Projectless),
+        (Some((true, Some("prj-a"))), CallerProject::Archived),
+        (Some((true, None)), CallerProject::Archived),
+        (None, CallerProject::UnknownCaller),
+        (
+            Some((false, Some("prj-gone"))),
+            CallerProject::MissingProject,
+        ),
+    ];
+    for (card, want) in cases {
+        assert_eq!(CallerProject::classify(card, known), want, "{card:?}");
+    }
+    assert_eq!(
+        CallerProject::classify(Some((false, Some("prj-a"))), |_| Err(())),
+        CallerProject::LookupFailed
+    );
+
+    assert_eq!(
+        CallerProject::Project("p".into()).access_scope(),
+        Ok(Some("p".into()))
+    );
+    assert_eq!(CallerProject::Projectless.access_scope(), Ok(None));
+    for (outcome, reason, retryable) in [
+        (CallerProject::Archived, "thread_archived", false),
+        (CallerProject::UnknownCaller, "caller_unknown", false),
+        (CallerProject::MissingProject, "project_missing", false),
+        (CallerProject::LookupFailed, "project_lookup_failed", true),
+    ] {
+        let (got, message, again) = outcome.clone().access_scope().unwrap_err();
+        assert_eq!((got, again), (reason, retryable), "{outcome:?}");
+        assert!(
+            !message.contains("Agent device access"),
+            "{outcome:?}: {message}"
+        );
+    }
+}

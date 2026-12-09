@@ -283,6 +283,8 @@ async fn phone_mesh() -> (
                 };
                 next.map(String::into_bytes)
             }
+            // No hardware serial for the fake phone: automatic USB grants keep none (plan 2026-12-09 S12).
+            goat2_host_device::AndroidRead::HardwareSerial => None,
         }
     }));
     let devices = service.clone();
