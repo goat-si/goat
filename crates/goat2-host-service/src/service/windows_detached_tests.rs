@@ -25,6 +25,18 @@ fn only_a_kill_on_close_job_without_breakaway_is_refused() {
     assert!(breakaway_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE | 0x200)).is_err());
 }
 
+/// The job limits this process can read are its immediate job's only; an enclosing job may still
+/// kill on close. So inside a job the placement is proven by a probe started with breakaway: only a
+/// probe that is in no job at all lets the restart go on (C-gate review round 2, P1).
+#[test]
+fn only_a_probe_that_left_every_job_proves_the_placement() {
+    assert_eq!(probe_verdict(Ok(false)), Ok(()));
+    let nested = probe_verdict(Ok(true)).unwrap_err();
+    assert!(nested.contains("stays inside a Windows job"), "{nested}");
+    let failed = probe_verdict(Err("Access is denied. (os error 5)".into())).unwrap_err();
+    assert!(failed.contains("os error 5"), "{failed}");
+}
+
 /// #4763: the retry without breakaway runs only when the job check accepts; a refused check means
 /// one start only, and an error that is not os error 5 never asks the check.
 #[test]
@@ -38,7 +50,10 @@ fn the_checked_fallback_never_starts_inside_a_killing_job() {
         ))
         .is_err()
     );
-    assert_eq!(fallback_verdict(Some(JOB_LIMIT_BREAKAWAY_OK)), Ok(()));
+    // An enclosing job this process cannot read may kill on close: inside any job, no retry
+    // (C-gate review round 2, P1).
+    assert!(fallback_verdict(Some(JOB_LIMIT_BREAKAWAY_OK)).is_err());
+    assert!(fallback_verdict(Some(0)).is_err());
     assert_eq!(fallback_verdict(None), Ok(()));
     let mut seen = Vec::new();
     let err = spawn_with_checked_fallback(

@@ -69,13 +69,21 @@ pub fn breakaway_verdict(job_limits: Option<u32>) -> Result<(), String> {
     }
 }
 
-/// [breakaway_verdict] for this process. A job that cannot be read refuses.
+/// Whether a server started from here outlives this process, before anything is stopped (#4763).
+/// Outside any job it does. Inside one, [breakaway_verdict] refuses an immediate job that kills on
+/// close without breakaway, and since an enclosing job is invisible to this process (its limits
+/// cannot be read), a probe (`goat2-host version`) is started with breakaway and must be in no job
+/// at all ([probe_verdict]). A job or probe that cannot be read refuses.
 pub fn breakaway_preflight() -> Result<(), String> {
     #[cfg(windows)]
     {
         let limits = job::current_limits()
             .map_err(|e| format!("cannot read this process's Windows job ({e})"))?;
-        breakaway_verdict(limits)
+        if limits.is_none() {
+            return Ok(());
+        }
+        breakaway_verdict(limits)?;
+        probe_verdict(job::probe_in_job_after_breakaway())
     }
     #[cfg(not(windows))]
     {
@@ -83,17 +91,31 @@ pub fn breakaway_preflight() -> Result<(), String> {
     }
 }
 
-/// Whether a start without breakaway is safe once breakaway was actually refused: only outside a
-/// job, or in a job that does not end its processes on close. A job that kills on close refuses
-/// even when it advertises BREAKAWAY_OK, since the refusal came from somewhere (an enclosing job)
-/// this process cannot see (#4763). Pure, tested on every OS.
-pub fn fallback_verdict(job_limits: Option<u32>) -> Result<(), String> {
-    match job_limits {
-        Some(flags) if flags & JOB_LIMIT_KILL_ON_JOB_CLOSE != 0 => Err(
-            "this process runs in a Windows job that ends its processes with it, so a server started inside it would stop with it; run goat2-host update from a terminal or let the service update it"
+/// The answer of the breakaway probe: Ok(false) (it left every job) proves the placement; a probe
+/// still in a job, or one that could not be started or read, refuses. Pure, tested on every OS.
+pub fn probe_verdict(probe_in_job: Result<bool, String>) -> Result<(), String> {
+    match probe_in_job {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(
+            "a process started from here stays inside a Windows job even when it asks to leave, so a server it started could stop with this process; run goat2-host update from a terminal or let the service update it"
                 .into(),
         ),
-        _ => Ok(()),
+        Err(e) => Err(format!(
+            "cannot prove a server started from here would outlive this process ({e})"
+        )),
+    }
+}
+
+/// Whether a start without breakaway is safe once breakaway was actually refused: only outside any
+/// job. Inside one the child would stay in it and in every enclosing job, whose limits this process
+/// cannot read, so any of them may end it on close (#4763). Pure, tested on every OS.
+pub fn fallback_verdict(job_limits: Option<u32>) -> Result<(), String> {
+    match job_limits {
+        Some(_) => Err(
+            "this process runs in a Windows job that refused to let the server leave, so it could stop with this process; run goat2-host update from a terminal or let the service update it"
+                .into(),
+        ),
+        None => Ok(()),
     }
 }
 
@@ -179,6 +201,37 @@ mod job {
             return Err(std::io::Error::last_os_error());
         }
         Ok(Some(info.BasicLimitInformation.LimitFlags))
+    }
+
+    /// Starts `goat2-host version` (this executable) the way a server is started, with breakaway,
+    /// and answers whether it is still in any job (IsProcessInJob with no job handle checks every
+    /// job, the enclosing ones included). An error 5 on the start is an error: breakaway refused.
+    pub fn probe_in_job_after_breakaway() -> Result<bool, String> {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        use std::os::windows::io::AsRawHandle;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut probe = std::process::Command::new(exe);
+        probe
+            .arg("version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        probe.no_console_window_with(
+            super::CREATE_NEW_PROCESS_GROUP | super::CREATE_BREAKAWAY_FROM_JOB,
+        );
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| probe.spawn())
+            .map_err(|e| e.to_string())?;
+        let mut in_job = 0;
+        // SAFETY: the child's process handle is open until `child` drops; `in_job` is writable.
+        let ok =
+            unsafe { IsProcessInJob(child.as_raw_handle(), std::ptr::null_mut(), &mut in_job) };
+        let answer = if ok == 0 {
+            Err(std::io::Error::last_os_error().to_string())
+        } else {
+            Ok(in_job != 0)
+        };
+        let _ = child.wait();
+        answer
     }
 }
 

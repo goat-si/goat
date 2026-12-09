@@ -67,11 +67,45 @@ pub fn same_path_text(a: &str, b: &str, windows: bool) -> bool {
     if !windows {
         return a == b;
     }
-    let fold = |s: &str| -> String {
-        let plain = crate::service::task::plain_windows_path(Path::new(s));
-        fold_windows_case(&plain.to_string_lossy())
+    #[cfg(windows)]
+    {
+        let plain = |s: &str| -> Vec<u16> {
+            crate::service::task::plain_windows_path(Path::new(s))
+                .to_string_lossy()
+                .encode_utf16()
+                .collect()
+        };
+        ordinal_equal_ignore_case(&plain(a), &plain(b))
+    }
+    #[cfg(not(windows))]
+    {
+        let fold = |s: &str| -> String {
+            let plain = crate::service::task::plain_windows_path(Path::new(s));
+            fold_windows_case(&plain.to_string_lossy())
+        };
+        fold(a) == fold(b)
+    }
+}
+
+/// Windows' own case-insensitive ordinal comparison (the file system's rule), CompareStringOrdinal.
+#[cfg(windows)]
+fn ordinal_equal_ignore_case(a: &[u16], b: &[u16]) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CompareStringOrdinal(
+            a: *const u16,
+            a_len: i32,
+            b: *const u16,
+            b_len: i32,
+            ignore_case: i32,
+        ) -> i32;
+    }
+    let (Ok(a_len), Ok(b_len)) = (i32::try_from(a.len()), i32::try_from(b.len())) else {
+        return false;
     };
-    fold(a) == fold(b)
+    // CSTR_EQUAL
+    // SAFETY: both slices are readable for the lengths passed.
+    unsafe { CompareStringOrdinal(a.as_ptr(), a_len, b.as_ptr(), b_len, 1) == 2 }
 }
 
 /// Upper-cases `text` one character at a time, keeping every character whose upper case is not a
@@ -113,6 +147,8 @@ mod tests {
         assert!(!same_path_text("C:\\İ", "C:\\i\u{307}", true));
         assert!(!same_path_text("C:\\straße", "C:\\STRASSE", true));
         assert!(same_path_text("C:\\straße", "C:\\STRAßE", true));
+        // On Windows the OS answers (CompareStringOrdinal ignoring case); elsewhere the one-to-one fold.
+        assert!(same_path_text("C:\\Ωmega", "c:\\ωMEGA", true));
         assert!(!same_path_text(a, r"C:\Users\Alicia\.goat2", true));
         assert!(!same_path_text(a, &format!(r"{a}\x"), true));
         assert!(!same_path_text(a, b, false));
