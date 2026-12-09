@@ -382,3 +382,36 @@ export {
   rejectedCommandType,
   unsupportedCommandResult,
 } from "./unsupportedCommand.ts";
+export {
+  attributeAnonymousRejection,
+  type AnonymousRejectionContext,
+  type RejectionAttribution,
+  type RejectionGroup,
+} from "./rejectionAttribution.ts";
+export {
+  cleanupLostResult,
+  cleanupRunFailedResult,
+  commandTimeoutResult,
+  commandValueAnswer,
+  failedCommandResult,
+  isUnknownOutcome,
+  isUnsupportedCommandError,
+  noAnswerResult,
+  notConnectedResult,
+  parseAppearanceRead,
+  parseAppearanceUpdate,
+  parseErrorAnswer,
+  pendingStartResult,
+  refusedAnswer,
+  uncertainMutationResult,
+  uncertainStartMessage,
+  uncertainStartResult,
+  type RefusedAnswer,
+  type ValueAnswer,
+} from "./commandAnswer.ts";
+export {
+  INITIAL_COMPUTER_USE_STATE,
+  foldComputerUseState,
+  type ComputerUseStateFrame,
+  type ComputerUseStateSnapshot,
+} from "./computerUseState.ts";
