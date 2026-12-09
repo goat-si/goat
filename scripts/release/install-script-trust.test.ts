@@ -163,6 +163,8 @@ describe("install-goat2-server.ps1 release trust (issue #4762)", () => {
     const dir = await mkdtemp(join(tmpdir(), "goat2-ps1-install-"));
     const routes = new Map<string, { status: number; body?: Buffer; location?: string }>();
     const server: Server = createServer((req, res) => {
+      // Like api.github.com: a request without a User-Agent is refused.
+      if (req.headers["user-agent"] === undefined) { res.writeHead(403).end(); return; }
       const route = routes.get(req.url ?? "");
       if (route === undefined) { res.writeHead(404).end(); return; }
       res.writeHead(route.status, route.location !== undefined ? { location: route.location } : {}).end(route.body);
@@ -197,6 +199,19 @@ describe("install-goat2-server.ps1 release trust (issue #4762)", () => {
       const forgedRun = await install(origin + "/feeds/host-latest.json");
       assert.notEqual(forgedRun.status, 0);
       assert.match(forgedRun.stderr + forgedRun.stdout, /SHA256SUMS signature verification failed/u);
+      assert.equal(existsSync(marker), false);
+
+      // The same through an explicit -Version, found with the GitHub releases API.
+      const asset = (name: string) => ({ name, browser_download_url: origin + "/r/" + tag + "/" + name });
+      routes.set("/repos/goat-si/goat2-releases/releases/tags/" + tag, {
+        status: 200,
+        body: Buffer.from(JSON.stringify({ assets: [asset("goat2-host-windows-x64.zip"), asset("SHA256SUMS"), asset("SHA256SUMS.sig")] })),
+      });
+      const byVersion = await runPwsh("& '" + scriptPath + "' -Version '" + tag + "' -NoService -Yes -Prefix '" + join(dir, "prefix") + "' -DataDir '" + join(dir, "data") + "'", {
+        LOCALAPPDATA: join(dir, "local"), USERPROFILE: dir, PROCESSOR_ARCHITECTURE: "AMD64", GOAT2_GITHUB_API_BASE: origin,
+      });
+      assert.notEqual(byVersion.status, 0);
+      assert.match(byVersion.stderr + byVersion.stdout, /SHA256SUMS signature verification failed/u);
       assert.equal(existsSync(marker), false);
 
       // No signature at all: refused (HTTP 404 for SHA256SUMS.sig).

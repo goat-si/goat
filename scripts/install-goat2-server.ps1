@@ -171,6 +171,8 @@ function Invoke-ReleaseDownload([string]$url, [string]$outFile, [string]$origin 
     if ($current.Scheme -eq 'file') { Copy-Item -LiteralPath $current.LocalPath -Destination $outFile; return }
     $request = [Net.WebRequest]::Create($current)
     $request.AllowAutoRedirect = $false
+    # GitHub (api.github.com in particular) refuses a request without one.
+    if ($request -is [Net.HttpWebRequest]) { $request.UserAgent = 'goat2-installer' }
     try { $response = $request.GetResponse() } catch [Net.WebException] {
       $response = $_.Exception.Response
       if ($null -eq $response) { Fail "download of $current failed: $($_.Exception.Message)" }
