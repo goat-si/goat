@@ -310,6 +310,7 @@
   "providers.port.noRefreshList": "主机没有返回用于刷新的提供方列表。",
   "providers.port.notServed": "GOAT 不提供 {method}。",
   "providers.port.refused": "主机拒绝了此请求。",
+  "providers.port.updateLatestOnly": "GOAT 会把提供方的 CLI 更新到最新版本，无法安装指定的版本。",
   "providers.reconnectMachine": "请重新连接 {machine} 以设置其提供方。",
   "providers.repair.cantStart": "{name} 无法启动。",
   "providers.repair.cantStartReason": "{name} 无法启动：{reason}",

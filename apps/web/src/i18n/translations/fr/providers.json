@@ -310,6 +310,7 @@
   "providers.port.noRefreshList": "L’hôte n’a pas envoyé sa liste de fournisseurs pour l’actualisation.",
   "providers.port.notServed": "GOAT ne prend pas en charge {method}.",
   "providers.port.refused": "L’hôte a refusé cette demande.",
+  "providers.port.updateLatestOnly": "GOAT met à jour la CLI d’un fournisseur vers sa dernière version ; il ne peut pas installer une version choisie.",
   "providers.reconnectMachine": "Reconnectez {machine} pour configurer ses fournisseurs.",
   "providers.repair.cantStart": "{name} ne peut pas démarrer.",
   "providers.repair.cantStartReason": "{name} ne peut pas démarrer : {reason}",

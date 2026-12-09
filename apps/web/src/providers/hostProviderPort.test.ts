@@ -385,6 +385,20 @@ describe("provider CLI lifecycle methods (U-28)", () => {
     port.dispose();
   });
 
+  // v1 ServerProviderUpdateInput: without instanceId the driver's default instance (id = driver) is updated; a pinned
+  // targetVersion is refused before anything is sent (the vendor installer always takes the latest release).
+  it("updates the driver's default instance without an instanceId and refuses a pinned version", async () => {
+    const { port, fake } = setup();
+    await tick(5);
+    await port.call("server.updateProvider", { provider: "codex" });
+    expect(fake.received.at(-1)).toMatchObject({ type: "update_provider", instanceId: "codex" });
+    const sent = fake.received.length;
+    await expect(port.call("server.updateProvider", { provider: "codex", targetVersion: "0.160.0" }))
+      .rejects.toThrow("GOAT updates a provider's CLI to its latest release; it cannot install a chosen version.");
+    expect(fake.received.length).toBe(sent);
+    port.dispose();
+  });
+
   it("removes only a CLI the host installed itself (install.canRemove) and resolves with its install state", async () => {
     const { port, fake, providers } = setup();
     await tick(5);

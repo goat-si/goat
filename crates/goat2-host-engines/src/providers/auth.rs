@@ -299,6 +299,15 @@ impl Providers {
         instance_id: &str,
     ) -> Result<ProviderInstallState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        // Admitted one at a time with a removal of the same driver's CLI (providers/lifecycle.rs).
+        let gate = self.lifecycle_gate(&instance.driver);
+        let _admission = gate.lock().await;
+        if self.is_removing(&instance.driver) {
+            return Err(ProviderRefusal::Invalid(format!(
+                "The {} CLI is being removed. Install it again when that ends.",
+                instance.driver
+            )));
+        }
         let running = self
             .state
             .lock()

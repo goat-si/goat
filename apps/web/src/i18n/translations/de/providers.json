@@ -310,6 +310,7 @@
   "providers.port.noRefreshList": "Der Host hat seine Anbieterliste für die Aktualisierung nicht gesendet.",
   "providers.port.notServed": "GOAT stellt {method} nicht bereit.",
   "providers.port.refused": "Der Host hat diese Anfrage abgelehnt.",
+  "providers.port.updateLatestOnly": "GOAT aktualisiert die CLI eines Anbieters auf die neueste Version; eine bestimmte Version kann es nicht installieren.",
   "providers.reconnectMachine": "Verbinde {machine} erneut, um die Anbieter dort einzurichten.",
   "providers.repair.cantStart": "{name} lässt sich nicht starten.",
   "providers.repair.cantStartReason": "{name} lässt sich nicht starten: {reason}",

@@ -494,6 +494,10 @@ pub struct Providers {
     /// where that record is kept.
     managed: Mutex<BTreeMap<String, PathBuf>>,
     managed_path: PathBuf,
+    /// Per driver: admission of an install or a removal, one at a time ([lifecycle]), and the
+    /// drivers whose CLI is being removed (an install waits for none and is refused meanwhile).
+    lifecycle_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    removing: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Providers {
@@ -587,6 +591,8 @@ impl Providers {
                 &data_dir.join(lifecycle::MANAGED_FILE),
             )),
             managed_path: data_dir.join(lifecycle::MANAGED_FILE),
+            lifecycle_gates: Mutex::default(),
+            removing: Mutex::default(),
             homes: data_dir.join(HOMES),
             factories,
             registry: OnceLock::new(),

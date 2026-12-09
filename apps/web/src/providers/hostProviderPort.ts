@@ -59,8 +59,9 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
     // The address the browser came back to holds the sign-in code: sent once, never stored, like a respond.
     case "providerAuth.complete":
       return { type: "provider_auth_complete", instanceId, flowId: str(p, "flowId") ?? "", callbackUrl: str(p, "callbackUrl") ?? "" };
-    // v1 ServerProviderUpdateInput names the driver and, optionally, the instance; GOAT 2 updates an instance's CLI.
-    case "server.updateProvider": return { type: "update_provider", instanceId };
+    // v1 ServerProviderUpdateInput names the driver and, optionally, the instance (v1 then updates the driver's
+    // default instance, whose id is the driver's); GOAT 2 updates an instance's CLI.
+    case "server.updateProvider": return { type: "update_provider", instanceId: str(p, "instanceId") ?? str(p, "provider") ?? "" };
     case "providerInstall.remove": return { type: "provider_install_remove", instanceId };
     case "server.uninstallAcpRegistryManagedBinary":
       return { type: "uninstall_acp_registry_managed_binary", agentId: str(p, "agentId") ?? "" };
@@ -263,6 +264,11 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     subscribe: (listener) => listen(listener),
     call: async (method, payload) => {
       if (disposed) throw new Error(closedMessage());
+      // GOAT 2 updates with the vendor's installer, which takes the latest release: a pinned version is refused
+      // instead of quietly installing another one (v1 ServerProviderUpdateInput.targetVersion).
+      if (method === "server.updateProvider" && str((payload ?? {}) as Obj, "targetVersion")) {
+        throw new Error(webT("providers.port.updateLatestOnly"));
+      }
       const body = toCommand(method, payload);
       if (!body) throw new Error(webT("providers.port.notServed", { method }));
       const before = frames;

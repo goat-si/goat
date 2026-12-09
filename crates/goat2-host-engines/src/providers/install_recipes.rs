@@ -614,6 +614,17 @@ impl Run {
         first_message: Option<String>,
     ) -> ProviderInstallState {
         let recipe = self.recipe;
+        // GOAT owns only a CLI it put on a machine that had none: a repair or update of an existing
+        // install (any copy the search finds before) never becomes GOAT's to remove.
+        let fresh = self.repair_prefix.is_none()
+            && find_installed(
+                recipe,
+                &search_dirs(
+                    std::env::var_os("PATH").as_deref(),
+                    std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+                ),
+            )
+            .is_none();
         let ended = self.run(installs, state, first_message).await;
         let _ = std::fs::remove_dir_all(&self.work);
         match ended {
@@ -645,11 +656,12 @@ impl Run {
                     dirs.push(prefix.join("bin"));
                 }
                 match find_installed(recipe, &dirs) {
-                    // An npm install this host made is recorded as its own (`source: managed`), so
-                    // it may later remove it (`provider_install_remove`, providers/lifecycle.rs).
+                    // A fresh npm install this host made is recorded as its own (`source: managed`),
+                    // so it may later remove it (`provider_install_remove`, providers/lifecycle.rs).
                     Some(found) => {
                         let mut done = state(ProviderInstallPhase::Succeeded, None);
                         if let Method::Npm { package, .. } = &recipe.method
+                            && fresh
                             && npm_prefix_of(&found, package).is_some()
                         {
                             done.executable_path = Some(Some(found.display().to_string()));

@@ -6,9 +6,12 @@
 //! Removal follows GOAT 1 (`providerInstallation.ts` `remove` at 916b5ccc1b): only an install GOAT itself
 //! made, never a program a person chose (`binaryPath`). GOAT 2 installs with each vendor's installer, so
 //! "made by GOAT" is recorded when an npm install this host ran succeeds: the npm prefix the CLI landed
-//! in, per driver ([MANAGED_FILE]). A removal runs `npm uninstall -g` in that prefix, and only while the
-//! CLI the check finds is still in it. A vendor-script install (Claude Code, Cursor, OpenCode) has no
-//! uninstaller to run and is never removed here.
+//! in, per driver ([MANAGED_FILE]), and only for a fresh install on a machine that had no copy of the CLI
+//! (a repair or update of an existing install never becomes GOAT's). A removal runs `npm uninstall -g` in
+//! that prefix, only while the CLI the check finds is still in it and no instance's program (`binaryPath`,
+//! GOAT 1's protected paths) points into the package. A vendor-script install (Claude Code, Cursor,
+//! OpenCode) has no uninstaller to run and is never removed here. An install and a removal of one
+//! driver's CLI are admitted one at a time, and an install is refused while a removal runs.
 
 use super::auth::{auth_running, bounded, clean_auth, install_running};
 use super::*;
@@ -27,6 +30,21 @@ pub enum SetupRefusal {
     Passing(ProviderRefusal),
 }
 
+/// Drops the driver from [Providers::removing] when its removal ends, however it ends.
+struct Removing<'a> {
+    set: &'a Mutex<std::collections::HashSet<String>>,
+    driver: String,
+}
+
+impl Drop for Removing<'_> {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.driver);
+    }
+}
+
 pub(super) fn load_managed(path: &Path) -> BTreeMap<String, PathBuf> {
     std::fs::read(path)
         .ok()
@@ -35,6 +53,22 @@ pub(super) fn load_managed(path: &Path) -> BTreeMap<String, PathBuf> {
 }
 
 impl Providers {
+    /// The admission gate of `driver`'s installs and removals.
+    pub(super) fn lifecycle_gate(&self, driver: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(
+            self.lifecycle_gates
+                .lock()
+                .expect("lifecycle gates")
+                .entry(driver.to_owned())
+                .or_default(),
+        )
+    }
+
+    /// Whether `driver`'s CLI is being removed.
+    pub(super) fn is_removing(&self, driver: &str) -> bool {
+        self.removing.lock().expect("removing").contains(driver)
+    }
+
     /// The npm prefix of `driver`'s CLI when this host installed it and the check (`probe`) still finds
     /// it there.
     fn managed_prefix(&self, driver: &str, probe: &ProviderProbeResult) -> Option<PathBuf> {
@@ -75,25 +109,25 @@ impl Providers {
         })
     }
 
-    /// Record (or drop) the npm prefix of a CLI an install of this host put there.
+    /// Record the npm prefix of a CLI a fresh install of this host put there. Any other install (an
+    /// update or repair, a vendor installer) leaves the record as it is: an update of GOAT's own CLI
+    /// stays GOAT's, and [Self::managed_prefix] still checks the CLI is found in the recorded prefix.
     pub(super) fn note_install(&self, driver: &str, state: &ProviderInstallState) {
-        if state.phase != ProviderInstallPhase::Succeeded {
+        if state.phase != ProviderInstallPhase::Succeeded
+            || state.source != Some(Some(ProviderInstallSource::Managed))
+        {
             return;
         }
-        let prefix = (state.source == Some(Some(ProviderInstallSource::Managed)))
-            .then(|| {
-                let recipe = install_recipes::recipe_for(driver)?;
-                install_recipes::repair_prefix(
-                    recipe,
-                    state.executable_path.clone().flatten().as_deref(),
-                )
-            })
-            .flatten();
-        let mut managed = self.managed.lock().expect("managed installs");
-        let changed = match prefix {
-            Some(prefix) => managed.insert(driver.to_owned(), prefix.clone()) != Some(prefix),
-            None => managed.remove(driver).is_some(),
+        let Some(prefix) = install_recipes::recipe_for(driver).and_then(|recipe| {
+            install_recipes::repair_prefix(
+                recipe,
+                state.executable_path.clone().flatten().as_deref(),
+            )
+        }) else {
+            return;
         };
+        let mut managed = self.managed.lock().expect("managed installs");
+        let changed = managed.insert(driver.to_owned(), prefix.clone()) != Some(prefix);
         if changed && settings::save_private(&self.managed_path, &*managed).is_err() {
             tracing::warn!(%driver, "the provider install record could not be saved");
         }
@@ -144,21 +178,48 @@ impl Providers {
                 "{name} runs a program set in its details here. GOAT does not remove a program you chose."
             )));
         }
-        let (running, probe) = {
-            let state = self.state.lock().expect("providers");
-            let running =
-                (state.installs.get(&instance.driver)).is_some_and(|s| install_running(&s.phase));
-            (running, state.probes.get(instance_id).cloned())
-        };
-        if running {
-            return Err(ProviderRefusal::Invalid(format!(
-                "{name} is being installed. Remove it when that ends."
-            )));
-        }
-        let Some(prefix) = probe.and_then(|p| self.managed_prefix(&instance.driver, &p)) else {
-            return Err(ProviderRefusal::Invalid(format!(
-                "GOAT did not install this {name} CLI, so it does not remove it. Remove it the way it was installed."
-            )));
+        // Admission under the driver's gate: no install runs, none starts until the removal ends.
+        let gate = self.lifecycle_gate(&instance.driver);
+        let (prefix, _removing) = {
+            let _admission = gate.lock().await;
+            if self.is_removing(&instance.driver) {
+                return Err(ProviderRefusal::Invalid(format!(
+                    "{name} is already being removed."
+                )));
+            }
+            let (running, probe, programs) = {
+                let state = self.state.lock().expect("providers");
+                let running = (state.installs.get(&instance.driver))
+                    .is_some_and(|s| install_running(&s.phase));
+                let programs: Vec<String> = (state.instances.iter())
+                    .filter_map(|i| i.config.get(settings::BINARY_PATH).cloned())
+                    .collect();
+                (running, state.probes.get(instance_id).cloned(), programs)
+            };
+            if running {
+                return Err(ProviderRefusal::Invalid(format!(
+                    "{name} is being installed. Remove it when that ends."
+                )));
+            }
+            let Some(prefix) = probe.and_then(|p| self.managed_prefix(&instance.driver, &p)) else {
+                return Err(ProviderRefusal::Invalid(format!(
+                    "GOAT did not install this {name} CLI, so it does not remove it. Remove it the way it was installed."
+                )));
+            };
+            if programs.iter().any(|p| uses_package(p, &prefix, recipe)) {
+                return Err(ProviderRefusal::Invalid(format!(
+                    "Another provider runs a program from this {name} install (set in its details). GOAT does not remove it."
+                )));
+            }
+            self.removing
+                .lock()
+                .expect("removing")
+                .insert(instance.driver.clone());
+            let removing = Removing {
+                set: &self.removing,
+                driver: instance.driver.clone(),
+            };
+            (prefix, removing)
         };
         self.recipe_installs
             .remove_npm(
@@ -329,6 +390,23 @@ impl Providers {
     }
 }
 
+/// Whether program `path` (an instance's `binaryPath`) is part of `recipe`'s npm package in `prefix`: its
+/// own path or the file it resolves to is in the package folder, or it is one of the package's links in
+/// `prefix/bin`.
+fn uses_package(path: &str, prefix: &Path, recipe: &install_recipes::Recipe) -> bool {
+    let install_recipes::Method::Npm { package, .. } = &recipe.method else {
+        return false;
+    };
+    let path = Path::new(path.trim());
+    let package_root = prefix.join("lib/node_modules").join(package);
+    let links: Vec<PathBuf> = std::iter::once(recipe.binary)
+        .chain(recipe.aliases.iter().copied())
+        .map(|name| prefix.join("bin").join(name))
+        .collect();
+    let inside = |p: &Path| p.starts_with(&package_root) || links.iter().any(|l| l == p);
+    inside(path) || std::fs::canonicalize(path).is_ok_and(|real| inside(&real))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -434,7 +512,7 @@ mod tests {
                 .is_none()
         );
 
-        // The record outlives the host; a later install that is not npm's drops it.
+        // The record outlives the host, and a later update that is not a fresh install keeps it.
         drop(providers);
         let reopened = Providers::open(&data, BTreeMap::new());
         assert!(
@@ -446,8 +524,34 @@ mod tests {
         assert!(
             reopened
                 .managed_install_state(&codex(), &probe_at(Some(&exe)))
-                .is_none()
+                .is_some()
         );
-        assert_eq!(load_managed(&data.join(MANAGED_FILE)), BTreeMap::new());
+        assert_eq!(load_managed(&data.join(MANAGED_FILE)).len(), 1);
+    }
+
+    /// GOAT 1 protects every configured program (providerInstallation.ts:234-252): one that points into
+    /// the package, by its path or the file it resolves to, blocks the removal; others do not.
+    #[test]
+    fn a_program_any_instance_runs_from_the_package_protects_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = std::fs::canonicalize(dir.path())
+            .unwrap()
+            .join("npm-global");
+        let exe = npm_global_install(&prefix, "@openai/codex", "codex");
+        let codex = install_recipes::recipe_for("codex").unwrap();
+        let script = prefix.join("lib/node_modules/@openai/codex/bin/cli.js");
+        assert!(uses_package(&exe.display().to_string(), &prefix, codex));
+        assert!(uses_package(&script.display().to_string(), &prefix, codex));
+        let elsewhere = dir.path().join("my-codex");
+        std::fs::write(&elsewhere, "").unwrap();
+        assert!(!uses_package(
+            &elsewhere.display().to_string(),
+            &prefix,
+            codex
+        ));
+        // A link elsewhere that resolves into the package counts too.
+        let link = dir.path().join("codex-link");
+        std::os::unix::fs::symlink(&script, &link).unwrap();
+        assert!(uses_package(&link.display().to_string(), &prefix, codex));
     }
 }

@@ -2303,10 +2303,10 @@ async fn uninstalling_a_registry_binary_keeps_what_an_agent_still_uses() {
     // Just prepared, then used by an instance: kept both times.
     command(&s.host, prepare("example-agent")).await;
     let kept = command(&s.host, uninstall("example-agent")).await;
-    assert_eq!(kept.registry_uninstall.unwrap().removed, false);
+    assert!(!kept.registry_uninstall.unwrap().removed);
     command(&s.host, add_agent("example-agent")).await;
     let used = command(&s.host, uninstall("example-agent")).await;
-    assert_eq!(used.registry_uninstall.unwrap().removed, false);
+    assert!(!used.registry_uninstall.unwrap().removed);
     assert!(s.data.join("tools/example-agent").exists());
 
     let bad = s.host.command(uninstall("../escape")).await.unwrap_err();

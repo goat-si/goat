@@ -310,6 +310,7 @@
   "providers.port.noRefreshList": "Хост не прислал список провайдеров для обновления.",
   "providers.port.notServed": "GOAT не поддерживает {method}.",
   "providers.port.refused": "Хост отклонил этот запрос.",
+  "providers.port.updateLatestOnly": "GOAT обновляет CLI провайдера до последней версии; установить выбранную версию он не может.",
   "providers.reconnectMachine": "Переподключите {machine}, чтобы настроить её провайдеров.",
   "providers.repair.cantStart": "{name} не запускается.",
   "providers.repair.cantStartReason": "{name} не запускается: {reason}",

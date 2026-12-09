@@ -310,6 +310,7 @@
   "providers.port.noRefreshList": "The host did not send its provider list for the refresh.",
   "providers.port.notServed": "GOAT does not serve {method}.",
   "providers.port.refused": "The host refused this request.",
+  "providers.port.updateLatestOnly": "GOAT updates a provider's CLI to its latest release; it cannot install a chosen version.",
   "providers.reconnectMachine": "Reconnect {machine} to set up its providers.",
   "providers.repair.cantStart": "{name} can’t start.",
   "providers.repair.cantStartReason": "{name} can’t start: {reason}",

@@ -9617,6 +9617,7 @@
         "callbackUrl": {
           "maxLength": 16384,
           "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         },
         "clientRequestId": {

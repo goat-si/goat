@@ -77,3 +77,27 @@ strips. GOAT sends the checked address once to 127.0.0.1 on that port, follows o
 Fix-forward found on the way: `screen_tab_favicon` and `surface_icon_url` (#4915) had no contract fixtures, so
 `roundtrip inventory_covers_all_tags` was red on 989a6c43d7; ProviderDetail's errored-Antigravity test expected the
 behaviour #4898 removed.
+
+## C-Gate (round 2, the last allowed)
+
+`xai/grok-4.7` again answered HTTP 402 (usage balance exhausted); `gpt-6.1-terra / xhigh` reviewed 475f39d21b: FAIL, four
+P1s, all fixed:
+
+1. Ownership by update: an install is marked GOAT's only when it is fresh (no repair prefix, and the search found no copy
+   of the CLI before it ran, `install_recipes.rs` `Run::go`); a later non-managed install keeps an existing record instead
+   of dropping it.
+2. Other instances' programs: removal refuses when any instance's `binaryPath` (its path or what it resolves to) is in
+   the package folder or is one of its `prefix/bin` links (`lifecycle.rs` `uses_package`, GOAT 1
+   `providerInstallation.ts:234-252`).
+3. Install/remove race: one admission gate per driver; removal checks, marks the driver as being removed and holds that
+   until it ends; `install_start` (and so `update_provider`) takes the same gate and is refused while a removal runs.
+4. v1 update input: without `instanceId` the Web updates the driver's default instance (`provider`); a `targetVersion`
+   is refused with a sentence before anything is sent (the vendor installer only installs the latest release).
+
+GOAT 1 also completes Antigravity sign-ins with a pasted address; GOAT 2's Antigravity flow already takes the pasted
+callback page itself (`goat2-engine-acp` `antigravity_auth.rs` `login_code_or_callback_page`), so only Codex needed it.
+
+NOT RUN: a test of the fresh-install rule through a real recipe run (it reads the host's PATH and HOME, which tests
+cannot change safely in parallel); covered by review and the lifecycle unit tests. NOT RUN: a real Codex ChatGPT
+sign-in with a pasted address (needs an account); the callback delivery runs against a stand-in login server in
+`goat2-engine-codex/tests/auth.rs`.
