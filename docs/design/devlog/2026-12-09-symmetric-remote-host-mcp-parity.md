@@ -14,7 +14,31 @@ Live friction that started this:
 
 ## Status
 
-- P (plan): this file. A (Terra xhigh plan audit): pending. B, C: pending.
+- P (plan): this file. A: Terra xhigh plan audit r1 CHANGES (3 P1), folded below. B: in progress. C: pending.
+
+## Plan audit r1 (Terra xhigh, CHANGES) and what changed
+
+Three P1s, all folded before code:
+
+1. Mode checks were not atomic for stop and queue writes (a mode change between `remote_write_target` and the
+   actor command could admit a write above the ceiling). Fix: a new actor wrapper `Msg::Ceiling(mode, msg)`. The
+   owning machine runs a full peer's write inside `with_call_ceiling` (a task-local in
+   `crates/goat2-host-ports/src/remote_symmetry.rs`); `commands::with_call_deadline` wraps every actor message
+   the write sends, and the actor loop refuses it (`runtime_mode_escalation_denied`, nothing done) when the
+   thread's live mode is above the ceiling. Runtime mode changes go through the same actor (`Msg::ChangeThread`),
+   so check and effect are one step. Under a ceiling `Host::stop_thread` skips its start-in-flight fast path
+   (which acts outside the actor); the launcher's stop keeps it. Interrupts keep `InterruptWithCeiling`.
+2. Project details carry script commands, which can hold credentials no secret store knows. Fix: another machine
+   gets only `remote_project_summary` (id, title, folder, default model, dates, script count), for list and
+   read, plus redaction on both machines.
+3. `queued_run.start` was refused before routing by `authorize_queued_run_start`, and remote queue writes had no
+   proven replay. Fix: the pre-dispatch checks (`authorize_queued_run_start`, `authorize_extra_write`, part5
+   `authorize_host`) skip the local ownership check when `host` names a peer (the peer checks it), and every
+   remote queue write that fails after sending answers `unknown_outcome` (read `queue.list` with `host` first),
+   keyed or not.
+
+P2s folded: a `runId`-less remote interrupt is treated as unfenced like a stop; tests cover worker, older
+sender and older owner, host inside args, read-vs-write op mismatch.
 
 ## How remote calls are authorized today
 

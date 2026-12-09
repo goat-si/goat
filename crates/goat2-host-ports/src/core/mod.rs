@@ -1,11 +1,15 @@
 //! The parts of goat2-host `core/` that the shared MCP model and the routers name without the
 //! host (PART_HOT Wave 2 W2-ports). goat2-host re-exports each at its old `crate::core::...` path.
 
+/// The host command lock (moved from goat2-host-core, a pure type).
+pub mod command_lock;
 pub mod command_receipts;
 pub mod commands;
 pub mod fork;
 pub mod inbox_feed;
 pub mod mcp_ops;
+/// Adaptive sampling schedule of the pressure readers (moved from goat2-host-core, host free).
+pub mod pressure_schedule;
 
 /// Returns `true` when `id` names an option that controls Plan interaction mode.
 pub fn is_plan_mode_option_id(id: &str) -> bool {

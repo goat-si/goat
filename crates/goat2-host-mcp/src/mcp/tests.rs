@@ -2511,16 +2511,12 @@ async fn thread_send_refuses_an_unknown_mode_before_dispatch() {
     );
 }
 
-/// Local-only project reads refuse host and out-of-range pages before the host runs.
+/// Project reads refuse out-of-range pages before the host runs, and reach the host with host
+/// (another machine answers them, owner directive 2026-12-09); creating a project stays local.
 #[tokio::test]
-async fn project_reads_refuse_host_and_bad_pages_before_dispatch() {
+async fn project_reads_refuse_bad_pages_before_dispatch_and_route_host() {
     let (url, host) = serve().await;
     for (path, args) in [
-        ("project.list", json!({"host": "mac-studio"})),
-        (
-            "project.read",
-            json!({"projectId": "p", "host": "mac-studio"}),
-        ),
         ("project.list", json!({"limit": 0})),
         ("project.list", json!({"limit": 101})),
         ("project.list", json!({"detail": "bogus"})),
@@ -2547,20 +2543,35 @@ async fn project_reads_refuse_host_and_bad_pages_before_dispatch() {
             "{path} {args} reached the host"
         );
     }
+    for (path, args) in [
+        ("project.list", json!({"host": "mac-studio"})),
+        (
+            "project.read",
+            json!({"projectId": "p", "host": "mac-studio"}),
+        ),
+    ] {
+        let before = host.routes.lock().unwrap().len();
+        let _ = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": path, "args": args}),
+        )
+        .await;
+        assert_eq!(
+            host.routes.lock().unwrap().len(),
+            before + 1,
+            "{path} {args} must reach the host, which routes it to that machine"
+        );
+    }
     let result = call(
         &url,
         "good",
         "goat_call",
-        json!({"path": "project.list", "args": {"host": "mac-studio"}}),
+        json!({"path": "project.create", "args": {"workspaceRoot": "/tmp/x", "clientRequestId": "k", "host": "mac-studio"}}),
     )
     .await;
-    assert!(
-        result["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("host is not supported"),
-        "{result}"
-    );
+    assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
 }
 
 #[test]

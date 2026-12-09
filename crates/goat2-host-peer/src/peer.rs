@@ -51,6 +51,17 @@ pub const MESH_CAP_REMOTE_DECISIONS: &str = "remote_dispatch.decisions/1";
 /// read-only diagnostics snapshot (`host.diagnostics` with `host`), redacted here before it is
 /// sent. Rescans are never run for another machine.
 pub const MESH_CAP_REMOTE_DIAGNOSTICS: &str = "remote_dispatch.diagnostics/1";
+/// Peer reads `callerRuntimeMode` on `PeerRpcBody::StopThread` and `InterruptThread` and then lets
+/// the thread's launcher, or a full peer ([PeerCapability::RemoteThreads]) for any thread not above
+/// that mode, stop or interrupt it, and takes an `InterruptThread` without `runId` (the active run).
+/// Owner directive 2026-12-09: control is open between trusted peers; a narrower role closes it.
+pub const MESH_CAP_REMOTE_STOP_ANY: &str = "remote_dispatch.stop_any/1";
+/// Peer serves `PeerRpcBody::QueueRead` and `QueueWrite`: `queue.*` and `queued_run.start` with
+/// `host`, for the thread's launcher or a full peer under the caller's runtime mode.
+pub const MESH_CAP_REMOTE_QUEUE: &str = "remote_dispatch.queue/1";
+/// Peer serves `PeerRpcBody::ProjectRead`: `project.list` and `project.read` with `host` for a full
+/// peer, redacted with this machine's secrets before the answer leaves.
+pub const MESH_CAP_REMOTE_PROJECTS: &str = "remote_dispatch.projects/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -324,6 +335,9 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_RESEND,
     MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_REMOTE_DIAGNOSTICS,
+    MESH_CAP_REMOTE_STOP_ANY,
+    MESH_CAP_REMOTE_QUEUE,
+    MESH_CAP_REMOTE_PROJECTS,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,

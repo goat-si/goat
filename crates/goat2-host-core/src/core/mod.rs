@@ -8,7 +8,7 @@
 pub mod actor;
 pub mod card_forward;
 pub(crate) mod child_preparation;
-pub(crate) mod command_lock;
+pub(crate) use goat2_host_ports::core::command_lock;
 pub mod presence;
 pub(crate) use goat2_host_ports::core::command_receipts;
 #[cfg(test)]
@@ -71,7 +71,7 @@ mod memory_withdraw_tests;
 pub mod phone_policy;
 pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
-mod pressure_schedule;
+use goat2_host_ports::core::pressure_schedule;
 pub mod production;
 pub mod provider_wait;
 mod providers_host;

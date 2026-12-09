@@ -696,6 +696,9 @@ pub struct UserSendArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueuedRunStartArgs {
     pub thread_id: ThreadId,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// The queued input's id, as queue.list names it.
     pub queued_run_id: goat2_contracts::InputId,
     /// The MCP key: a retry with the same key and arguments replays the first outcome.

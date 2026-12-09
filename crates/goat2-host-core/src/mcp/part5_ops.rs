@@ -344,7 +344,12 @@ pub(crate) async fn authorize_host(
                 })?;
             require_not_approval_required(host, caller, "Promoting a queued run to steer")
                 .map_err(|e| *e)?;
-            resolve_thread_target(host, caller, decoded.thread_id.as_ref()).map_err(|e| *e)?;
+            // A thread on another machine is checked there (queue_with_host).
+            let on =
+                crate::mcp::remote_dispatch::resolve_target_host(host, decoded.host.as_deref());
+            if on.is_ok_and(|peer| peer.is_none()) {
+                resolve_thread_target(host, caller, decoded.thread_id.as_ref()).map_err(|e| *e)?;
+            }
             Ok(())
         }
         "worktree.restore" => {
@@ -3198,72 +3203,33 @@ async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value) -> Surfac
 // ------------------------------------------------------------------ 6. queue.promote_to_steer
 
 async fn handle_queue_promote_to_steer(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
-    let args: QueuePromoteToSteerArgs = match serde_json::from_value(args) {
-        Ok(v) => v,
-        Err(err) => return invalid_params(err.to_string()),
-    };
     if let Err(err) = require_not_approval_required(host, caller, "Promoting a queued run to steer")
     {
         return (*err).into();
     }
+    let path = "queue.promote_to_steer";
+    if let Some(remote) =
+        crate::mcp::extra_dispatch::queue_with_host(host, caller, path, &args).await
+    {
+        return remote;
+    }
+    let args: QueuePromoteToSteerArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
     let card = match resolve_thread_target(host, caller, args.thread_id.as_ref()) {
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
-
-    let fold_before = host.store().fold(&card.id).unwrap_or_default();
-    let exists_pending = fold_before.queued_inputs.iter().any(|q| {
-        q.input_id == args.queued_run_id && !fold_before.active_run_input_ids.contains(&q.input_id)
-    });
-    if !exists_pending {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
-            "not_found",
-            format!(
-                "Queued run '{}' was not found on thread '{}'.",
-                args.queued_run_id, card.id
-            ),
-            false,
-        );
-    }
-
     let _fenced = match fence_for_target_actor(host, caller, &card.id).await {
         Ok(guard) => guard,
         Err(e) => return *e,
     };
-
-    let client_request_id =
-        mcp_command_key(caller, "queue.promote_to_steer", &args.client_request_id);
-    let reply = WsHost::command(
-        host,
-        Command::PromoteToSteer {
-            machine: None,
-            req_id: crate::util::new_id("mcp"),
-            client_request_id,
-            thread_id: card.id.clone(),
-            input_id: args.queued_run_id.clone(),
-        },
-    )
-    .await;
-
-    if let Err(err) = reply {
-        return command_surface(Err(err));
-    }
-
-    let fold_after = host.store().fold(&card.id).unwrap_or_default();
-    let remaining_queued = fold_after
-        .queued_inputs
-        .iter()
-        .filter(|q| !fold_after.active_run_input_ids.contains(&q.input_id))
-        .count();
-
-    SurfaceResult::ok(json!({
-        "promoted": true,
-        "threadId": card.id,
-        "queuedRunId": args.queued_run_id,
-        "mode": "steer",
-        "remainingQueued": remaining_queued,
-    }))
+    let call = goat2_host_ports::remote_symmetry::RemoteQueueCall::PromoteToSteer(args);
+    crate::mcp::extra_dispatch::queue_effect(host, &card, call, &|k| {
+        mcp_command_key(caller, path, k)
+    })
+    .await
 }
 
 #[cfg(test)]

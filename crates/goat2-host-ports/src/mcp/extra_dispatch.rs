@@ -172,6 +172,9 @@ pub struct ComputerUseUpdateArgs {
 pub struct QueueListArgs {
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `queue.read` arguments.
@@ -180,6 +183,9 @@ pub struct QueueListArgs {
 pub struct QueueReadArgs {
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     pub queued_run_id: InputId,
 }
 
@@ -189,6 +195,9 @@ pub struct QueueReadArgs {
 pub struct QueueEditArgs {
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     pub queued_run_id: InputId,
     pub text: String,
     #[serde(default)]
@@ -201,6 +210,9 @@ pub struct QueueEditArgs {
 pub struct QueueCancelArgs {
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     pub queued_run_id: InputId,
     #[serde(default)]
     pub client_request_id: Option<String>,
@@ -212,6 +224,9 @@ pub struct QueueCancelArgs {
 pub struct QueueReorderArgs {
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     #[serde(default)]
     pub queued_run_id: Option<InputId>,
     #[serde(default)]
@@ -228,6 +243,9 @@ pub struct QueueReorderArgs {
 pub struct QueueResumeArgs {
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     #[serde(default)]
     pub client_request_id: Option<String>,
 }

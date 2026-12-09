@@ -669,7 +669,45 @@ pub(super) async fn handle_peer_rpc_body(
         PeerRpcBody::StopThread {
             caller_thread_id,
             thread_id,
-        } => handle_remote_stop(host, peer, caller_thread_id, thread_id).await,
+            caller_runtime_mode,
+        } => {
+            let access = access.map(Arc::as_ref);
+            handle_remote_stop(
+                host,
+                peer,
+                caller_thread_id,
+                thread_id,
+                caller_runtime_mode,
+                access,
+            )
+            .await
+        }
+        PeerRpcBody::QueueRead {
+            caller_thread_id,
+            path,
+            args,
+        } => {
+            let access = access.map(Arc::as_ref);
+            handle_remote_queue(host, peer, caller_thread_id, None, path, args, access).await
+        }
+        PeerRpcBody::QueueWrite {
+            caller_thread_id,
+            caller_runtime_mode,
+            path,
+            args,
+        } => {
+            let access = access.map(Arc::as_ref);
+            let mode = Some(caller_runtime_mode);
+            handle_remote_queue(host, peer, caller_thread_id, mode, path, args, access).await
+        }
+        PeerRpcBody::ProjectRead {
+            caller_thread_id,
+            path,
+            args,
+        } => {
+            let access = access.map(Arc::as_ref);
+            handle_remote_projects(host, peer, caller_thread_id, path, args, access).await
+        }
         PeerRpcBody::HostDiagnostics {
             caller_thread_id,
             include_logs,
@@ -712,6 +750,7 @@ pub(super) async fn handle_peer_rpc_body(
             run_id,
             reason,
             ceiling,
+            caller_runtime_mode,
         } => {
             handle_remote_interrupt(
                 host,
@@ -721,6 +760,8 @@ pub(super) async fn handle_peer_rpc_body(
                 run_id,
                 reason,
                 ceiling,
+                caller_runtime_mode,
+                access.map(Arc::as_ref),
             )
             .await
         }

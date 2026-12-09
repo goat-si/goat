@@ -551,15 +551,24 @@ impl McpHost for Host {
 
     async fn project_read(
         &self,
-        _: &Caller,
+        caller: &Caller,
         args: goat2_contracts::ProjectReadInput,
     ) -> SurfaceResult {
-        if args.host.is_some() {
-            return err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "host is not supported",
-            );
+        match crate::mcp::remote_dispatch::resolve_target_host(
+            self,
+            args.host.as_ref().map(|h| h.as_str()),
+        ) {
+            Ok(Some(peer)) => {
+                let args = serde_json::to_value(&args).unwrap_or_default();
+                let args = goat2_host_ports::remote_symmetry::without_host(args);
+                let path = "project.read";
+                return crate::mcp::remote_dispatch::project_remote(
+                    self, caller, &peer, path, args,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(refused) => return refused,
         }
         let projects = match self.inner.forge.projects() {
             Ok(projects) => projects,
@@ -1579,12 +1588,24 @@ impl McpHost for Host {
         caller: &Caller,
         args: &QueuedRunStartArgs,
     ) -> Result<(), SurfaceError> {
+        // A thread on another machine is authorized there (queue_with_host).
+        let on = crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref());
+        if on.is_ok_and(|peer| peer.is_some()) {
+            return Ok(());
+        }
         self.own_child(caller, &args.thread_id)
             .map(|_| ())
             .map_err(refusal)
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
+        let raw = serde_json::to_value(&args).unwrap_or_default();
+        let path = "queued_run.start";
+        if let Some(remote) =
+            crate::mcp::extra_dispatch::queue_with_host(self, caller, path, &raw).await
+        {
+            return remote;
+        }
         match self.own_child(caller, &args.thread_id) {
             Ok(_) => self.probe_queued_start_plan(&args.thread_id).await,
             Err(e) => return *e,
