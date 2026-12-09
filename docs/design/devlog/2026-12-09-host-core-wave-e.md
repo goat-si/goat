@@ -55,6 +55,15 @@ Observed on the branch tip (2026-12-09):
 NOT RUN: the full `cargo test --workspace`, the full goat2-host-core and goat2-host test suites,
 and macOS/Windows runs (Linux only; fast CI and the batched full CI cover them).
 
+2026-12-09 resync (PR #4858): merged `origin/goat2` daa25c34dd (Wave A #4835) into the branch (no rebase).
+Upstream never touched the moved files. Ratchets re-measured on the merge: host-core-src-lines 154,649
+(goat2 159,252), rust-file-lines-over-1000 216 (goat2 219). Observed on the merge: `cargo check --workspace
+--all-targets` ok; host-mcp + host-ports tests 358 passed; host-core moved-code + `extra_dispatch::tests`
+60 passed, 1 ignored; test inventory 3,494 = 3,494 with identical names; check:ratchets, check-layers,
+v1-lift and check-discipline clean. `cargo clippy ... -- -D warnings` fails on an upstream Linux-only
+`unused_mut` in `crates/goat2-host-kit/src/presence.rs:258` (from #4856, outside this wave's boundary);
+`cargo clippy --no-deps` on the three touched crates with `-D warnings` is clean.
+
 ## Open Gaps
 - P3: a few items became `pub` across the crate boundary for host-core's tests
   (`write_config_atomic_0600`, `ws_loop::{serve_ws_session, WsTimingConfig, TestInFlightHook}`).
