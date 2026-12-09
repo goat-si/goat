@@ -64,3 +64,66 @@ machine; those are recorded as NOT RUN with the reason.
 ## Progress
 
 - P: this plan (`c05ee1f4a0`).
+
+## Audit (Terra xhigh, round 1) and how each P1 was folded in
+
+- Every helper service generation is stopped, and the process-wide manager stays usable for a later host:
+  `HelperServiceManager::shutdown_all` tracks all generations through weak references and refuses nothing afterwards.
+- The phone cannot reach `fleet_update_check` today (LocalUiOnly): a read path pinned to `hosts: ["local"]` under
+  `orchestration:read` was added, with the runtime method `goat2.serverUpdateCheck`.
+- The atomic exchange needs a primitive a POSIX sh script can call: `renameatx_np` through `/usr/bin/perl` syscall
+  488 on macOS, `mv -T --exchange` or python3 `renameat2` on Linux; without one, two renames with a journal that the
+  next start settles (the only remaining kill window is between two rename(2) calls).
+- Distinct handshake refusals reach the UI: `server_too_old` and `server_too_new` through the v1 client runtime.
+- `ProcessTree` follows every stop path; the cua-driver keeps its one `WinChildLifecycle` job (resume only after it).
+
+## What landed (branch `goat/41384187`)
+
+Slice A (helpers): `1a7e4525e3`, `e8ba66cef5`, `372f196060`, rustfmt.
+- `Host::shutdown` stops the live frames hub (its capture source process) and the computer use engine
+  (`AppEngine::shutdown`, bounded 8 s): the driver as when disabled, then `HelperServiceManager::shutdown_all`, which
+  ends each service's whole process group while its leader is unreaped.
+- Windows `cua-driver.exe` starts `CREATE_SUSPENDED`, joins its kill-on-close job, then resumes
+  (`windows_job::resume_suspended`).
+- `ProcessTree` for browser-helper, forge-helper, speech-helper, the device hub, agent-iphone and the iOS sidecar;
+  speech and agent-iphone also end their Unix process group before the leader is reaped.
+- `SpeechService::shutdown` ends engines still stuck in a request after the 5 s drain.
+- Windows stale device hub reaping: `hub.json` records the hub's executable and write time; a process with that image
+  created no later than the record is terminated on the same handle (`windows_process::terminate_if`).
+- `computer-use-helper` arms its parent-death watch in every launcher mode and refuses an orphaned start.
+
+Slice B (desktop update install): `c56c7eee63`, `0153efd0e8`, `97b305fa50`, `a3fc3a91c2`, `2af3fa5fd5`.
+- The verified update moves beside the installed app before quit (EXDEV copy after a free-space check; ENOSPC,
+  EROFS and EACCES become diagnostics before anything quits; quarantine stripped first on macOS).
+- The swap is an atomic exchange where the OS has one, else a journaled two-rename fallback; startup settles any
+  journal (`recoverSwapJournals`) and only for paths that are this app's update siblings.
+- The helper waits at most 900 s and gives up on a cancel marker that `cancelHandOff()` writes when a quit is
+  cancelled or the host does not detach (main.ts); `handedOff` resets so a newer update can stage.
+- EROFS reports a read-only volume; Linux tarballs are listed and validated before extraction; desktop, host stage
+  and install script extract with `--no-same-owner --no-same-permissions`; release downloads use stall limits.
+
+Slice C (skew, passkeys, mobile): `7f390e61d0`, `8ff6c0323d`, `ecc9fd7df4`, `6ea710c80a`.
+- Phone handshake is symmetric (`PHONE_WIRE_MIN_PROTOCOL_VERSION`), with separate too-old and too-new states.
+- Desktop and web show a banner for an attached `owner: "service"` host older than the app (the host record carries
+  no protocol range, so release ordering is used there).
+- Desktop quit awaits passkey bridge disposal (bounded 2 s): socket closed and probes/ceremonies ended.
+- Mobile asks the connected host for its update; the GitHub HTML/Atom lookup is gone. A host this app cannot
+  connect to (outdated) has no authenticated source, so the phone tells the person to update GOAT on that machine
+  instead of offering a version guessed from public pages.
+
+## Verification (Linux, this branch)
+
+- Red first, then green: helper service grandchild outlived shutdown (`shared_helper_service_shutdown_all_...`);
+  stuck speech request never ended (`shutdown_ends_stuck_speech_engines_...`); host shutdown never called the
+  engine (`shutdown_stops_the_computer_use_engine`, left 0 right 1); the old swap helper ignored a cancel marker
+  with WAIT=0 (still waiting after 6 s); child slices recorded their own red runs (tar, read-only, handshake, banner,
+  passkeys, phone policy).
+- `node --test apps/desktop/src/updates/*.test.ts`: 216 passed; desktop `tsc` clean.
+- client-runtime `vp test` session, phonePolicy, serverUpdateMethods: 29 passed; mobile settings: 460 passed;
+  mobile `tsc` clean; `cargo test -p goat2-host-ws` phone fleet check passed.
+- `cargo check --target x86_64-pc-windows-msvc -p goat2-engine-api`: passed.
+
+NOT RUN: Windows runtime (job objects, suspended spawn, stale hub reaping) and a Windows-target check of the host
+crates (`ring` needs Windows C headers here); macOS runtime of the swap (perl `renameatx_np`), the Swift helper
+build and its parent watch; the iOS simulator (mobile production code changed: the coordinator captures the Hermes
+screenshot on macOS); packaged-app end to end.
