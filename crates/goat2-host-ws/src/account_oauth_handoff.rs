@@ -10,6 +10,7 @@
 //!    SSH / headless / remote setups where the cloud callback displays the handoff code to paste.
 
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,6 +44,8 @@ pub(super) struct PendingHandoff {
 #[derive(Clone, Default)]
 pub(super) struct PendingHandoffStore {
     entries: Arc<Mutex<Vec<PendingHandoff>>>,
+    /// Bumped by clear() (sign-out), so a callback that took its entry before a sign-out cannot put it back.
+    cleared: Arc<AtomicU64>,
 }
 
 impl PendingHandoffStore {
@@ -69,6 +72,27 @@ impl PendingHandoffStore {
             }
         }
         matched_idx.map(|idx| guard.remove(idx))
+    }
+
+    /// The sign-out generation; pass it back to restore().
+    pub(super) fn generation(&self) -> u64 {
+        self.cleared.load(Ordering::SeqCst)
+    }
+
+    /// Puts back an entry take_by_nonce returned when its redemption did not reach the auth service, unless it
+    /// expired or a sign-out cleared the store since `generation` was read.
+    pub(super) fn restore(&self, entry: PendingHandoff, generation: u64, now_ms: i64) {
+        let Ok(mut guard) = self.entries.lock() else {
+            return;
+        };
+        if self.cleared.load(Ordering::SeqCst) != generation || entry.expires_at_ms <= now_ms {
+            return;
+        }
+        guard.retain(|e| e.expires_at_ms > now_ms && e.device_code != entry.device_code);
+        while guard.len() >= MAX_PENDING_HANDOFFS {
+            guard.remove(0);
+        }
+        guard.push(entry);
     }
 
     pub(super) fn find_for_manual_handoff(
@@ -101,6 +125,7 @@ impl PendingHandoffStore {
 
     pub(super) fn clear(&self) {
         if let Ok(mut guard) = self.entries.lock() {
+            self.cleared.fetch_add(1, Ordering::SeqCst);
             guard.clear();
         }
     }
@@ -309,8 +334,22 @@ fn spawn_pen_login_completion(state: AccountHttpState, pending: PendingHandoff) 
             "expiresIn": 120,
             "interval": 1,
         });
-        let _ = state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await;
+        // Pen keeps polling on its own after this call times out (login_flight.go); the app's own poll joins it.
+        if let Err(err) = state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await {
+            tracing::warn!(
+                reason = pen_error_kind(&err),
+                "oauth callback: Pen login completion did not answer"
+            );
+        }
     });
+}
+
+fn pen_error_kind(err: &super::PenAccountError) -> &'static str {
+    match err {
+        super::PenAccountError::Unavailable(_) => "pen_unavailable",
+        super::PenAccountError::Refused(_) => "pen_refused",
+        super::PenAccountError::Protocol(_) => "pen_protocol",
+    }
 }
 
 fn html_callback_response(
@@ -424,6 +463,7 @@ pub(super) async fn get_oauth_callback(
     }
 
     if error_param.is_some() {
+        tracing::warn!("oauth callback: the auth service reported an error or cancellation");
         return html_callback_response(
             StatusCode::BAD_REQUEST,
             "로그인 취소됨 · GOAT 2 앱에서 다시 시도하세요",
@@ -435,6 +475,7 @@ pub(super) async fn get_oauth_callback(
     }
 
     let Some(state_val) = state_param.filter(|s| is_valid_token_param(s, 16, 256)) else {
+        tracing::warn!("oauth callback: missing or malformed state");
         return html_callback_response(
             StatusCode::BAD_REQUEST,
             "유효하지 않은 로그인 요청입니다",
@@ -446,6 +487,7 @@ pub(super) async fn get_oauth_callback(
     };
 
     let Some(handoff_val) = handoff_param.filter(|h| is_valid_token_param(h, 4, 256)) else {
+        tracing::warn!("oauth callback: missing or malformed handoff code");
         return html_callback_response(
             StatusCode::BAD_REQUEST,
             "유효하지 않은 로그인 코드입니다",
@@ -456,10 +498,12 @@ pub(super) async fn get_oauth_callback(
         );
     };
 
+    let generation = state.pending_handoffs.generation();
     let Some(pending) = state
         .pending_handoffs
         .take_by_nonce(&state_val, now_unix_ms())
     else {
+        tracing::warn!("oauth callback: state unknown, already used or expired");
         return html_callback_response(
             StatusCode::BAD_REQUEST,
             "로그인 세션이 만료되었거나 이미 사용되었습니다",
@@ -489,7 +533,8 @@ pub(super) async fn get_oauth_callback(
                 true,
             )
         }
-        Err(HandoffRedeemError::Rejected(_) | HandoffRedeemError::RateLimited(_)) => {
+        Err(HandoffRedeemError::Rejected(_)) => {
+            tracing::warn!("oauth callback: the auth service rejected the handoff");
             html_callback_response(
                 StatusCode::BAD_REQUEST,
                 "로그인 확인에 실패했습니다",
@@ -499,14 +544,24 @@ pub(super) async fn get_oauth_callback(
                 false,
             )
         }
-        Err(HandoffRedeemError::Upstream(_)) => html_callback_response(
-            StatusCode::BAD_GATEWAY,
-            "인증 서버에 연결하지 못했습니다",
-            "Auth service unreachable · Return to GOAT 2",
-            "잠시 후 GOAT 2 앱에서 다시 로그인을 시도하세요.",
-            "Could not reach the GOAT auth service. Please retry from GOAT 2.",
-            false,
-        ),
+        // The auth service did not consume the handoff (busy or unreachable): keep the state so reloading this tab
+        // retries; the code stays single-use at the service either way.
+        Err(HandoffRedeemError::RateLimited(_) | HandoffRedeemError::Upstream(_)) => {
+            tracing::warn!(
+                "oauth callback: the auth service was busy or unreachable; reloading retries"
+            );
+            state
+                .pending_handoffs
+                .restore(pending, generation, now_unix_ms());
+            html_callback_response(
+                StatusCode::BAD_GATEWAY,
+                "인증 서버에 연결하지 못했습니다",
+                "Auth service unreachable · Return to GOAT 2",
+                "잠시 후 이 페이지를 새로 고쳐 다시 시도하세요.",
+                "Could not reach the GOAT auth service. Reload this page in a moment to try again.",
+                false,
+            )
+        }
     }
 }
 

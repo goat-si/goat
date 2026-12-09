@@ -561,3 +561,31 @@ async fn oauth_callback_keeps_state_after_a_transient_auth_failure_so_a_reload_r
     app_handle.abort();
     auth_handle.abort();
 }
+
+#[test]
+fn a_sign_out_between_take_and_restore_keeps_the_state_gone() {
+    use super::{PendingHandoff, PendingHandoffStore};
+    let store = PendingHandoffStore::default();
+    let entry = PendingHandoff {
+        nonce: "n".repeat(64),
+        device_code: "dev-signed-out".to_owned(),
+        provider: "google".to_owned(),
+        login_url: DEFAULT_LOGIN_URL.to_owned(),
+        expires_at_ms: 10_000,
+    };
+    store.insert(entry.clone(), 0);
+    let generation = store.generation();
+    let taken = store.take_by_nonce(&entry.nonce, 1).expect("entry");
+    store.clear();
+    store.restore(taken, generation, 2);
+    assert!(store.take_by_nonce(&entry.nonce, 3).is_none());
+
+    // Without a sign-out it comes back, and an expired one does not.
+    store.insert(entry.clone(), 0);
+    let generation = store.generation();
+    let taken = store.take_by_nonce(&entry.nonce, 1).expect("entry");
+    store.restore(taken.clone(), generation, 2);
+    let again = store.take_by_nonce(&entry.nonce, 3).expect("restored");
+    store.restore(again, generation, 10_000);
+    assert!(store.take_by_nonce(&entry.nonce, 10_001).is_none());
+}
