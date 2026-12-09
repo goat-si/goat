@@ -213,6 +213,7 @@ fn real_claude_starts_no_project_server_under_goats_launch() {
             if child.try_wait().ok().flatten().is_some() {
                 break;
             }
+            // discipline-allow: test-fixed-sleep bounded poll for the marker the server writes, 15 s deadline
             std::thread::sleep(Duration::from_millis(100));
         }
         let spawned = marker.exists();

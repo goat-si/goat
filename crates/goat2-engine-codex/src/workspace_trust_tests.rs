@@ -41,4 +41,3 @@ fn the_app_server_launch_never_trusts_a_project_for_the_person() {
         );
     }
 }
-

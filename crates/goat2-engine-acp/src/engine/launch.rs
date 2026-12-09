@@ -116,7 +116,7 @@ pub(super) fn readable_roots_for_client_read(
 /// Gemini CLI's switch that trusts the workspace for one run (docs/cli/trusted-folders.md).
 pub(crate) const GEMINI_TRUST_WORKSPACE_ENV: &str = "GEMINI_CLI_TRUST_WORKSPACE";
 
- /// Merge the flavor's command with the host's `SessionSpec.launch` overrides.
+/// Merge the flavor's command with the host's `SessionSpec.launch` overrides.
 pub(crate) fn launch_for(
     flavor: &dyn AcpFlavor,
     spec: &SessionSpec,

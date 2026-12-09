@@ -207,9 +207,12 @@ fn project_keys(cwd: &Path) -> Vec<String> {
 }
 
 /// `git ls-files` exits 1 for a path it does not track. Anything else (tracked, no git, not a
-/// repository, git missing) counts as tracked.
+/// repository, git missing, no answer within [GIT_CHECK_TIMEOUT]) counts as tracked.
 fn git_says_untracked(cwd: &Path, path: &Path) -> bool {
-    std::process::Command::new("git")
+    use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+    let mut command = std::process::Command::new("git");
+    command
+        .no_console_window()
         .arg("-C")
         .arg(cwd)
         .args(["ls-files", "--error-unmatch", "--"])
@@ -219,10 +222,28 @@ fn git_says_untracked(cwd: &Path, path: &Path) -> bool {
         .env_remove("GIT_INDEX_FILE")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.code() == Some(1))
+        .stderr(std::process::Stdio::null());
+    let Ok(mut child) = spawn_locked(|| command.spawn()) else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + GIT_CHECK_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code() == Some(1),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
+
+/// How long a launch waits for the `settings.local.json` tracking check.
+const GIT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The server names one `.mcp.json` declares. Missing (or not a file): none. Anything Claude
 /// might still read that GOAT cannot read as a list of names: `Err`.

@@ -104,4 +104,3 @@ fn goats_built_in_agent_arguments_carry_no_trust_bypass() {
         );
     }
 }
-
