@@ -1,0 +1,502 @@
+//! Projection of one Pi RPC record into engine events.
+
+use goat2_contracts::{ContentStreamKind, ProviderRetry, TurnItemBody, TurnItemStatus};
+use goat2_engine_api::{EngineEvent, TurnOutcome};
+use serde_json::Value;
+
+use super::{Stream, Tool, Translator, build_pi_new_file_patch, content, number, s, tool_output};
+
+impl Translator {
+    pub(super) fn translate_raw(&mut self, record: &Value, turn_id: &str) -> Vec<EngineEvent> {
+        let mut out = Vec::new();
+        match s(record, "type").unwrap_or("") {
+            "message_start" if s(&record["message"], "role") == Some("assistant") => {
+                self.message += 1;
+                self.streams.clear();
+            }
+            "message_update" => {
+                let usage = &record["usage"];
+                if let Some(used) = number(usage, "totalTokens").filter(|n| *n > 0) {
+                    let mut fields = serde_json::Map::new();
+                    let cached = number(usage, "cacheRead");
+                    if let Some(input) = number(usage, "input")
+                        .and_then(|n| n.checked_add(cached.unwrap_or(0)))
+                        .and_then(|n| n.checked_add(number(usage, "cacheWrite").unwrap_or(0)))
+                    {
+                        fields.insert("inputTokens".into(), input.into());
+                    }
+                    if let Some(n) = cached {
+                        fields.insert("cachedInputTokens".into(), n.into());
+                    }
+                    if let Some(n) = number(usage, "output") {
+                        fields.insert("outputTokens".into(), n.into());
+                    }
+                    self.message_usage = Some(Value::Object(fields));
+                    if self.last_live != Some(used)
+                        && let Some(max) = self.context_window
+                    {
+                        self.last_live = Some(used);
+                        if let Some(event) = self.usage_event(turn_id, used, max) {
+                            out.push(event);
+                        }
+                    }
+                }
+                if let Some((retry, message)) = self.retry.take() {
+                    out.push(self.retry_item(
+                        turn_id,
+                        retry,
+                        message,
+                        TurnItemStatus::Completed,
+                        true,
+                    ));
+                    self.failure = None;
+                }
+                let d = &record["assistantMessageEvent"];
+                let kind = s(d, "type").unwrap_or("");
+                let index = d.get("contentIndex").and_then(Value::as_u64).unwrap_or(0);
+                if kind.ends_with("_start") {
+                    if let Some(item) = self.streams.get_mut(&index).filter(|item| !item.done) {
+                        item.text.clear();
+                    }
+                    return out;
+                }
+                if matches!(
+                    kind,
+                    "text_delta" | "thinking_delta" | "text_end" | "thinking_end"
+                ) {
+                    let item = self.streams.entry(index).or_insert_with(|| Stream {
+                        id: format!("{turn_id}:m{}:c{index}", self.message),
+                        text: String::new(),
+                        reasoning: kind.starts_with("thinking"),
+                        done: false,
+                    });
+                    if kind.ends_with("_delta") && !item.done {
+                        let delta = s(d, "delta").unwrap_or("");
+                        item.text.push_str(delta);
+                        if !delta.is_empty() {
+                            let item_id = Self::item_id(turn_id, &item.id);
+                            out.push(if item.reasoning {
+                                EngineEvent::ContentDelta {
+                                    turn_id: turn_id.into(),
+                                    item_id,
+                                    stream_kind: ContentStreamKind::ReasoningText,
+                                    text: delta.into(),
+                                }
+                            } else {
+                                EngineEvent::TextDelta {
+                                    turn_id: turn_id.into(),
+                                    item_id,
+                                    text: delta.into(),
+                                }
+                            });
+                        }
+                    }
+                    if kind.ends_with("_end")
+                        && let Some(e) = self.finish_stream(
+                            turn_id,
+                            index,
+                            s(d, "content").or_else(|| s(d, "thinking")),
+                        )
+                    {
+                        out.push(e);
+                    }
+                }
+            }
+            "message_end" if s(&record["message"], "role") == Some("assistant") => {
+                out.extend(self.finish_streams(turn_id));
+                let m = &record["message"];
+                if s(m, "stopReason") == Some("error") {
+                    self.failure = Some(super::super::failure::safe(
+                        s(m, "errorMessage"),
+                        "Pi reported a model error.",
+                    ));
+                }
+                if s(m, "stopReason") == Some("aborted") {
+                    self.interrupted = true;
+                }
+            }
+            "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => {
+                let Some(id) = s(record, "toolCallId") else {
+                    return out;
+                };
+                let phase = s(record, "type").unwrap_or("");
+                if phase == "tool_execution_start" {
+                    self.tools.insert(
+                        id.into(),
+                        Tool {
+                            name: s(record, "toolName").unwrap_or("tool").into(),
+                            args: record.get("args").cloned().unwrap_or(Value::Null),
+                            parent: s(record, "parentToolCallId").map(str::to_owned),
+                            active: true,
+                        },
+                    );
+                }
+                let tool = self.tools.get(id);
+                let name = s(record, "toolName")
+                    .or_else(|| tool.map(|t| t.name.as_str()))
+                    .unwrap_or("tool")
+                    .to_owned();
+                let args = record
+                    .get("args")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .or_else(|| tool.map(|t| t.args.clone()))
+                    .unwrap_or(Value::Null);
+                let parent = s(record, "parentToolCallId")
+                    .map(str::to_owned)
+                    .or_else(|| tool.and_then(|t| t.parent.clone()));
+                let result = if phase == "tool_execution_end" {
+                    &record["result"]
+                } else {
+                    &record["partialResult"]
+                };
+                if phase == "tool_execution_update"
+                    && matches!(name.as_str(), "bash" | "powershell")
+                {
+                    let tail = content(&result["content"]);
+                    let total = number(&result["details"]["truncation"], "totalBytes")
+                        .unwrap_or(tail.len() as u64);
+                    let previous = self
+                        .command_output_bytes
+                        .insert(id.to_owned(), total)
+                        .unwrap_or(0);
+                    if total > previous {
+                        let mut start = tail
+                            .len()
+                            .saturating_sub((total - previous).min(usize::MAX as u64) as usize);
+                        while !tail.is_char_boundary(start) {
+                            start += 1;
+                        }
+                        if start < tail.len() {
+                            out.push(EngineEvent::ContentDelta {
+                                turn_id: turn_id.into(),
+                                item_id: Self::item_id(turn_id, id),
+                                stream_kind: ContentStreamKind::CommandOutput,
+                                text: tail[start..].into(),
+                            });
+                        }
+                    }
+                }
+                let subagent_tool = name == "subagent"
+                    || (self.driver == "omo"
+                        && matches!(
+                            name.as_str(),
+                            "task" | "team_create" | "workpool" | "workflow"
+                        ));
+                if subagent_tool {
+                    self.subagents(&mut out, turn_id, id, result, phase == "tool_execution_end");
+                }
+                if phase != "tool_execution_end" {
+                    return out;
+                }
+                if let Some(tool) = self.tools.get_mut(id) {
+                    tool.active = false;
+                }
+                let error = record
+                    .get("isError")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let status = if error {
+                    if self.interrupted {
+                        TurnItemStatus::Interrupted
+                    } else {
+                        TurnItemStatus::Failed
+                    }
+                } else {
+                    TurnItemStatus::Completed
+                };
+                let text = content(&result["content"]);
+                let body = if name == "bash" || name == "powershell" {
+                    TurnItemBody::CommandExecution {
+                        input: s(&args, "command").unwrap_or("").into(),
+                        command_actions: None,
+                        output: (!text.is_empty()).then_some(text),
+                        output_omitted: None,
+                        output_indicates_failure: None,
+                        exit_code: result
+                            .pointer("/structuredContent/exit_code")
+                            .or_else(|| result.pointer("/details/exitCode"))
+                            .and_then(Value::as_i64)
+                            .and_then(|n| i32::try_from(n).ok()),
+                    }
+                } else if (name == "edit" || name == "write")
+                    && (s(&args, "path").or_else(|| s(&args, "file_path"))).is_some()
+                {
+                    let file_name = s(&args, "path")
+                        .or_else(|| s(&args, "file_path"))
+                        .unwrap_or("")
+                        .to_owned();
+                    let diff_str = s(&result["details"], "patch")
+                        .or_else(|| s(&result["details"], "diff"))
+                        .map(str::to_owned)
+                        .or_else(|| (error && !text.trim().is_empty()).then_some(text));
+                    let (additions, deletions, patch, patch_omitted) = if name == "write"
+                        && !error
+                        && diff_str.is_none()
+                        && let Some(content) = s(&args, "content")
+                    {
+                        build_pi_new_file_patch(&file_name, content)
+                    } else {
+                        (None, None, None, None)
+                    };
+                    TurnItemBody::FileChange {
+                        file_name,
+                        additions,
+                        deletions,
+                        diff_str,
+                        patch,
+                        patch_omitted,
+                        changes: None,
+                    }
+                } else {
+                    // A failed subagent tool's result is the child's error text, which can quote a
+                    // key: show a fixed sentence instead (v1 shows the raw result here).
+                    let output = if error && subagent_tool {
+                        let detail = format!(
+                            "{text}\n{}",
+                            result
+                                .get("structuredContent")
+                                .map(Value::to_string)
+                                .unwrap_or_default()
+                        );
+                        Some(Value::String(super::super::failure::safe(
+                            Some(&detail),
+                            "Pi subagent failed.",
+                        )))
+                    } else {
+                        tool_output(result, &name)
+                    };
+                    TurnItemBody::DynamicTool {
+                        tool_name: Some(name.clone()),
+                        input: if args.is_null() {
+                            serde_json::json!({})
+                        } else {
+                            args
+                        },
+                        output,
+                        output_omitted: None,
+                        tool_summary: None,
+                        output_meta: None,
+                    }
+                };
+                out.push(self.emit(turn_id, id, status, Some(name), body, parent.as_deref()));
+            }
+            "compaction_start" => {
+                self.compaction = Some(format!("{turn_id}:compaction:{}", self.ordinal));
+            }
+            "compaction_end" => {
+                if !record["result"].is_null() {
+                    self.compact_after = number(&record["result"], "estimatedTokensAfter");
+                }
+                let id = self
+                    .compaction
+                    .take()
+                    .unwrap_or_else(|| format!("{turn_id}:compaction:{}", self.ordinal));
+                let result = &record["result"];
+                let status = if result.is_null() {
+                    if record["aborted"] == true {
+                        TurnItemStatus::Cancelled
+                    } else {
+                        TurnItemStatus::Failed
+                    }
+                } else {
+                    TurnItemStatus::Completed
+                };
+                let summary = s(result, "summary").map(str::to_owned).or_else(|| {
+                    (status == TurnItemStatus::Failed).then(|| {
+                        super::super::failure::safe(
+                            s(record, "errorMessage"),
+                            "Pi context compaction failed.",
+                        )
+                    })
+                });
+                if !result.is_null() && record["willRetry"] == true {
+                    self.failure = None;
+                }
+                out.push(self.emit(
+                    turn_id,
+                    &id,
+                    status,
+                    Some("Compaction".into()),
+                    TurnItemBody::Compaction {
+                        driver: Some(self.driver.into()),
+                        summary,
+                        before_token_count: result.get("tokensBefore").and_then(Value::as_u64),
+                        after_token_count:
+                            result.get("estimatedTokensAfter").and_then(Value::as_u64),
+                    },
+                    None,
+                ));
+            }
+            "extension_ui_request"
+                if s(record, "method") == Some("setWidget")
+                    && s(record, "widgetKey") == Some("subagent-async") =>
+            {
+                if let Some(lines) = record.get("widgetLines").and_then(Value::as_array) {
+                    for line in lines.iter().filter_map(Value::as_str) {
+                        if line.len() > 262144 {
+                            continue;
+                        }
+                        if let Some(json) = line.strip_prefix("PI_SUBAGENT_ASYNC_JSON:")
+                            && let Ok(snapshot) = serde_json::from_str::<Value>(json)
+                            && let Some(runs) = snapshot.get("runs").and_then(Value::as_array)
+                        {
+                            self.async_latest = runs.iter().take(128).cloned().collect();
+                            self.async_snapshot(&mut out, turn_id);
+                        }
+                    }
+                }
+            }
+            "extension_ui_request" => self.request(&mut out, record, turn_id),
+            "extension_error" => {
+                // The extension path, event name and error text all come from Pi and can carry a
+                // credential: the item says only that an extension failed.
+                let name = "Pi extension";
+                let message = "Pi extension failed.".to_owned();
+                let id = format!("extension-error:{turn_id}:{}", self.ordinal);
+                let mut e = self.error(turn_id, &id, message);
+                if let EngineEvent::ItemCompleted { item, .. } = &mut e {
+                    item.title = Some(name.to_owned());
+                    if let TurnItemBody::Error { failure, .. } = &mut item.body {
+                        failure.retryable = Some(false);
+                    }
+                }
+                out.push(e);
+            }
+            "auto_retry_start" => {
+                let attempt = record
+                    .get("attempt")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .clamp(1, u32::MAX as u64) as u32;
+                let max = record
+                    .get("maxAttempts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(attempt as u64)
+                    .clamp(attempt as u64, u32::MAX as u64) as u32;
+                let safe_message = super::super::failure::safe(
+                    s(record, "errorMessage"),
+                    "Pi provider request failed.",
+                );
+                if super::super::failure::class_of(&safe_message).0
+                    == goat2_contracts::ProviderFailureClass::UsageLimit
+                {
+                    out.push(EngineEvent::UsageLimited {
+                        turn_id: Some(turn_id.into()),
+                        message: safe_message.clone(),
+                        reset_at: None,
+                    });
+                }
+                self.retry = Some((
+                    ProviderRetry {
+                        attempt,
+                        max_attempts: Some(max),
+                        retry_delay_ms: Some(
+                            record.get("delayMs").and_then(Value::as_u64).unwrap_or(0),
+                        ),
+                    },
+                    safe_message,
+                ));
+            }
+            "auto_retry_end" => {
+                if record["success"] == true {
+                    if let Some((mut retry, message)) = self.retry.take() {
+                        if let Some(n) = record.get("attempt").and_then(Value::as_u64) {
+                            retry.attempt = n.clamp(1, u32::MAX as u64) as u32;
+                        }
+                        out.push(self.retry_item(
+                            turn_id,
+                            retry,
+                            message,
+                            TurnItemStatus::Completed,
+                            true,
+                        ));
+                    }
+                    self.failure = None;
+                } else {
+                    let message = super::super::failure::safe(
+                        s(record, "finalError"),
+                        "Pi auto-retry failed.",
+                    );
+                    let attempt = record
+                        .get("attempt")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1)
+                        .clamp(1, u32::MAX as u64) as u32;
+                    let mut retry = self.retry.take().map(|x| x.0).unwrap_or(ProviderRetry {
+                        attempt,
+                        max_attempts: Some(attempt),
+                        retry_delay_ms: None,
+                    });
+                    retry.attempt = attempt;
+                    self.retry = Some((retry, message.clone()));
+                    self.failure = Some(message);
+                }
+            }
+            "agent_error" => {
+                self.failure = Some(super::super::failure::safe(
+                    s(record, "error")
+                        .or_else(|| s(record, "message"))
+                        .or_else(|| s(record, "errorMessage")),
+                    "Pi agent error.",
+                ));
+            }
+            "agent_settled" if !self.finished => {
+                out.extend(self.finish_streams(turn_id));
+                for key in std::mem::take(&mut self.pending) {
+                    out.push(EngineEvent::RequestClosed { key });
+                }
+                if let Some((retry, message)) = self.retry.take() {
+                    let status = if self.interrupted || record["aborted"] == true {
+                        TurnItemStatus::Interrupted
+                    } else if self.failure.is_some() {
+                        TurnItemStatus::Failed
+                    } else {
+                        TurnItemStatus::Completed
+                    };
+                    out.push(self.retry_item(
+                        turn_id,
+                        retry,
+                        message,
+                        status.clone(),
+                        status != TurnItemStatus::Failed,
+                    ));
+                }
+                let outcome = if self.interrupted || record["aborted"] == true {
+                    TurnOutcome::Interrupted
+                } else if let Some(reason) = self.failure.take() {
+                    let (failure_class, auth_required) = super::super::failure::class_of(&reason);
+                    if auth_required {
+                        out.push(EngineEvent::AuthRequired {
+                            key: None,
+                            turn_id: Some(turn_id.into()),
+                            url: None,
+                            message: reason.clone(),
+                        });
+                    }
+                    if failure_class == goat2_contracts::ProviderFailureClass::UsageLimit {
+                        out.push(EngineEvent::UsageLimited {
+                            turn_id: Some(turn_id.into()),
+                            message: reason.clone(),
+                            reset_at: None,
+                        });
+                    }
+                    let id = format!("error:{turn_id}:{}", self.ordinal);
+                    if !out.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::Error { retry: Some(_), .. }))) {
+                        out.push(self.error(turn_id, &id, reason.clone()));
+                    }
+                    TurnOutcome::Failed { reason }
+                } else {
+                    TurnOutcome::Done
+                };
+                self.finished = true;
+                out.push(EngineEvent::TurnFinished {
+                    turn_id: turn_id.into(),
+                    outcome,
+                });
+            }
+            _ => {}
+        }
+        out
+    }
+}
