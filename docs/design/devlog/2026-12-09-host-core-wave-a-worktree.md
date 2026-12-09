@@ -49,8 +49,11 @@ On the branch head before this entry (observed):
 - A-Gate (independent read-only review, codex `xai/grok-4.7` xhigh): every moved item compared against
   `fff2ea78904`, only visibility, path and wrapping deltas; no P0/P1/P2.
 
-NOT RUN: `scripts/v1-lift.py --check`: GOAT 1 at `916b5ccc1b2` is not on this machine nor fetchable from
-origin; the diff touches no lifted v1 file, so the lane-merge gate skips it for this change.
+- C-Gate (codex `xai/grok-4.7` xhigh, fresh runs on `ad53abb7ce`): fmt, workspace check, clippy, worktree tests,
+  ratchets, discipline all PASS; `scripts/v1-lift.py --check` against a GOAT 1 checkout at `916b5ccc1b2` ->
+  1571 lifted, 0 problems.
+- After merging `origin/goat2` once: host-core-src-lines measures 165755 (goat2's own changes included),
+  locked at that number; the cut from this change alone is 4328 lines.
 NOT RUN: Windows build of `managed_record.rs` (`windows_file_id` copy); no Windows target on this machine.
 
 ## Open Gaps
