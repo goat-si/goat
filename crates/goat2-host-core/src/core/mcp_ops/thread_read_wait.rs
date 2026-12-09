@@ -201,13 +201,8 @@ impl Host {
                 Err(e) => return e,
             };
         if let Some(peer_host) = remote_host {
-            return err(
-                ErrorCode::Unavailable,
-                "not_supported",
-                format!(
-                    "Remote thread.wait on host '{peer_host}' waits only for a reply: pass afterSeq (thread.send's baselineSeq), inputId or returnReply"
-                ),
-            );
+            return crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
+                .await;
         }
         let card = match self.readable_local_thread(&args.thread_id) {
             Ok(c) if c.id != caller.thread_id => c,
@@ -220,6 +215,17 @@ impl Host {
             }
             Err(e) => return *e,
         };
+        self.run_wait_on(caller, card, &args, &|_| true).await
+    }
+
+    /// A run-end `thread.wait` on `card` here, following only delegated threads `may_follow` admits.
+    pub(crate) async fn run_wait_on(
+        &self,
+        caller: &Caller,
+        card: ThreadCard,
+        args: &ThreadWaitArgs,
+        may_follow: &(dyn Fn(&ThreadCard) -> bool + Sync),
+    ) -> SurfaceResult {
         let max_wait = self.inner.opts.max_wait;
         let total_budget = args
             .timeout_ms
@@ -290,6 +296,11 @@ impl Host {
                         && self.is_owned_child_or_launch(&card.id, c)
                         && self.runtime_of(&c.id).is_some_and(|rt| rt.busy)
                 });
+                if busy_child.as_ref().is_some_and(|child| !may_follow(child)) {
+                    // Never waits on, or names, a thread this caller may not read.
+                    value["delegatedWorkSettled"] = json!(false);
+                    return base_result;
+                }
                 let wait_target = if let Some(child) = busy_child {
                     Some(child.id)
                 } else if self.runtime_of(&card.id).is_some_and(|rt| rt.busy) {
