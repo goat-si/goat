@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
 import { createGoat2FleetAdapter } from "./fleetAdapter";
-import { reconcileHostControls } from "./fleetHelpers";
+import { machineMatchesStatusFilter, reconcileHostControls } from "./fleetHelpers";
 
 const since = "2026-11-29T00:00:00.000Z";
 const sample = (cpuPercent: number): HostSample => ({
@@ -304,4 +304,72 @@ it("blocks the refused identity, not the holder of its claimed device", () => {
   const blocked = createGoat2FleetAdapter(() => 1)(input, true).identityBlockedIds;
   expect(blocked.has("suspect")).toBe(true);
   expect(blocked.has("dev-1")).toBe(false);
+});
+
+describe("Fleet: a machine switched Off (#4778)", () => {
+  const machine = (id: string, extra: Record<string, unknown> = {}, status: Record<string, unknown> = {}) =>
+    ({ status: { machine: { nodeId: id, name: id }, state: "online", ...status }, ...extra }) as unknown as import("@goat2/contracts-rs").FleetMachine;
+  const on = () => machine("on", { work: { running: 2, attention: 1, agents: [] } }, { enabled: true });
+  // Pen still sees the machine, so an Off machine arrives as state "online" with no sample or work (fleet_rows.rs).
+  const off = (extra: Record<string, unknown> = {}) => machine("off", extra, { enabled: false });
+
+  it("is not answering, so it stays out of the totals and does not hold runningKnown back", () => {
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [on(), off()] }, true);
+    expect(view.snapshot.machines.find((m) => m.id === "off")?.answering).toBe(false);
+    expect(view.snapshot.totals).toMatchObject({ running: 2, attention: 1, machines: 1 });
+    expect(view.runningKnown).toBe(true);
+    expect(view.attentionKnown).toBe(true);
+    expect(view.connections.get("off")?.label).toBe("Switched off");
+    expect(view.connections.get("on")?.state).toBe("connected");
+  });
+
+  it("a stale cached reading from before it was switched off counts for nothing", () => {
+    const hot = { ...sample(99), admission: { running: 4, waiting: 0, waitingThreadIds: [], maxRuns: null } };
+    const stale = { cached: true, sample: hot, work: { running: 5, attention: 3, agents: [{ instanceId: "codex", running: 5, attention: 3 }] } };
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [on(), off(stale)] }, true);
+    expect(view.snapshot.totals).toMatchObject({ running: 2, attention: 1, machines: 1 });
+    expect(view.snapshot.machines.find((m) => m.id === "off")).toMatchObject({ running: 0, attention: 0, agents: [] });
+    // No reading for the table bars, Analysis or heat, and no known run count.
+    expect(view.samples.has("off")).toBe(false);
+    expect(view.entries.has("off")).toBe(false);
+    expect(view.heat.get("off")?.status).toBe("none");
+    expect(view.runningKnownIds.has("off")).toBe(false);
+    expect(machineMatchesStatusFilter(view, "off", true, "attention")).toBe(false);
+  });
+
+  it("a closed or refused feed still reads as reconnecting or last known first", () => {
+    const adapt = createGoat2FleetAdapter(() => 1);
+    expect(adapt({ machines: [off()] }, false).connections.get("off")?.label).toBe("Reconnecting");
+    expect(adapt({ machines: [off()] }, true, true).connections.get("off")?.label).toBe("Last known");
+  });
+
+  it("reads 'Switched off' with a grey dot, counts as off and filters as Offline", async () => {
+    const { machineLine, summaryLine, dotOf } = await import("./FleetScreen");
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [on(), off()] }, true);
+    const offMachine = view.snapshot.machines.find((m) => m.id === "off")!;
+    expect(machineLine(view, offMachine, true)).toBe("Switched off");
+    expect(dotOf(view, "off", true)).toBe(dotOf(view, "missing", true));
+    expect(dotOf(view, "off", true)).not.toBe(dotOf(view, "on", true));
+    expect(summaryLine(view, true)).toBe("1 online · 1 off · 2 running · 1 need you");
+    expect(machineMatchesStatusFilter(view, "off", true, "online")).toBe(false);
+    expect(machineMatchesStatusFilter(view, "off", true, "offline")).toBe(true);
+  });
+
+  it("turned back On it follows the host again: syncing, then its counts", async () => {
+    const { machineLine } = await import("./FleetScreen");
+    const adapt = createGoat2FleetAdapter(() => 1);
+    adapt({ machines: [off()] }, true);
+    const syncing = adapt({ machines: [machine("off", {}, { enabled: true })] }, true);
+    expect(machineLine(syncing, syncing.snapshot.machines[0]!, true)).toBe("Syncing…");
+    const live = adapt({ machines: [machine("off", { work: { running: 1, attention: 0, agents: [] } }, { enabled: true })] }, true);
+    expect(machineLine(live, live.snapshot.machines[0]!, true)).toBe("1 running");
+    expect(live.snapshot.machines[0]!.answering).toBe(true);
+  });
+
+  it("an older host that sends no switch keeps today's reading", async () => {
+    const { machineLine } = await import("./FleetScreen");
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [machine("old")] }, true);
+    expect(view.snapshot.machines[0]!.answering).toBe(true);
+    expect(machineLine(view, view.snapshot.machines[0]!, true)).toBe("Syncing…");
+  });
 });

@@ -848,7 +848,7 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
         env: { [DEFAULT_ED25519_SIGNING_KEY_ENV]: privatePem, [DEFAULT_MLDSA65_SIGNING_KEY_ENV]: mldsaPrivatePem },
       });
 
-      assert.equal(assembled.signedFeed, true);
+      assert.equal(assembled.signedFeed && assembled.feed.channel === "latest" && typeof assembled.feed.manifestSignature === "string", true);
       assert.equal(assembled.manifest.promotedFromTag, `goat2-v${NIGHTLY_VERSION}`);
       assert.equal(assembled.manifest.promotedFromVersion, NIGHTLY_VERSION);
       assert.equal(assembled.manifest.assets.length, 11);

@@ -21,8 +21,15 @@ export interface FakeInPlaceOptions {
   readonly currentBundleId?: string;
   readonly stagedBundleId?: string;
   readonly codesignFails?: boolean;
-  readonly currentTeam?: string;
-  readonly stagedTeam?: string;
+  /** TeamIdentifier codesign reports (default TEAM123); null: "not set" (ad-hoc or unsigned). */
+  readonly currentTeam?: string | null;
+  readonly stagedTeam?: string | null;
+  /** CFBundleShortVersionString of the staged app (default 1.2.0, the version the fixtures offer). */
+  readonly stagedVersion?: string;
+  /** The running app has no designated requirement codesign can print. */
+  readonly noRequirement?: boolean;
+  /** The staged app does not satisfy the running app's designated requirement. */
+  readonly requirementFails?: boolean;
   readonly spawnFails?: boolean;
   readonly dittoFails?: boolean;
   readonly detachFails?: boolean;
@@ -153,6 +160,7 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
         return ok();
       }
       if (file === "plutil") {
+        if (args.includes("CFBundleShortVersionString")) return ok((options.stagedVersion ?? "1.2.0") + "\n");
         const id = isStaged(last)
           ? (options.stagedBundleId ?? "si.goat.goat2.nightly")
           : (options.currentBundleId ?? "si.goat.goat2.nightly");
@@ -160,11 +168,19 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
       }
       if (file === "codesign" && args[0] === "--verify") {
         if (options.codesignFails === true) throw new Error("invalid signature");
+        if (options.requirementFails === true && args.some((arg) => arg.startsWith("-R="))) {
+          throw new Error("code failed to satisfy specified code requirement(s)");
+        }
         return ok();
+      }
+      if (file === "codesign" && args[0] === "-d" && args[1] === "-r-") {
+        if (options.noRequirement === true) return ok("", "Executable=x\n");
+        return ok("", 'Executable=x\ndesignated => identifier "si.goat.goat2.nightly" and anchor apple generic and certificate leaf[subject.OU] = TEAM123\n');
       }
       if (file === "codesign" && args[0] === "-d") {
         const team = isStaged(last) ? options.stagedTeam : options.currentTeam;
-        return ok("", "Identifier=x\nTeamIdentifier=" + (team ?? "not set") + "\n");
+        const shown = team === undefined ? "TEAM123" : (team ?? "not set");
+        return ok("", "Identifier=x\nTeamIdentifier=" + shown + "\n");
       }
       if (file === "tar") {
         const dest = args[args.indexOf("-C") + 1] as string;

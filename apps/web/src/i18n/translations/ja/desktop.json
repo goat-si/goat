@@ -328,6 +328,7 @@
   "desktop.updateInstallNeedsAdmin": "アカウントに GOAT またはそのフォルダーへの書き込み権限がないため、更新のインストールには管理者が必要です。この{machineMid}の SSH ランタイムを含む接続先サーバーは引き続き独自に更新されます。",
   "desktop.updateInstallReadOnly": "GOAT は読み取り専用ディスクから自身を更新できません。GOAT をアプリケーションに移動して開き直してください。この Mac の SSH ランタイムを含む接続先サーバーは引き続き独自に更新されます。",
   "desktop.updateInstallTranslocated": "GOAT はダウンロードした場所から実行中は自身を更新できません。GOAT をアプリケーションに移動して開き直してください。この Mac の SSH ランタイムを含む接続先サーバーは引き続き独自に更新されます。",
+  "desktop.updateInstallWindowsCustomFolder": "GOAT は自分で選んだフォルダーにインストールされています。更新で置き換えられるのは既定のフォルダーだけなので、GOAT は自身を更新できません。アンインストールしてから最新のインストーラーを実行してください。このアプリの接続先サーバーは引き続き独自に更新されます。",
   "desktop.updateNestedCause": "{error}。原因: {cause}",
   "desktop.updateNewest": "{name} {version} は現在利用可能な最新バージョンです。",
   "desktop.updateNoTrustedKeys": "更新の署名を検証する信頼済み公開鍵が設定されていません。",

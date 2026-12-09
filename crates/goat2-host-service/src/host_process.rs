@@ -609,7 +609,9 @@ pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
 /// Read the activity count from the same verified service connection before asking to restart.
 pub fn service_busy_threads(data_dir: &Path) -> Result<u64, String> {
     let record = read_host_json(&data_dir.join("host.json")).ok_or("no readable host record")?;
-    if record.owner != HostOwner::Service || record.data_dir != data_dir.to_string_lossy() {
+    if record.owner != HostOwner::Service
+        || !crate::windows_system::same_data_dir(Some(&record.data_dir), data_dir)
+    {
         return Err("host is not the service for this data directory".into());
     }
     let mut conn = LocalConn::open(record.port, std::time::Duration::from_secs(2))
@@ -618,7 +620,7 @@ pub fn service_busy_threads(data_dir: &Path) -> Result<u64, String> {
         Some((200, ref h)) if h["instance"].as_str() == Some(record.instance.as_str())
             && h["pid"].as_u64() == Some(u64::from(record.pid))
             && h["owner"].as_str() == Some("service")
-            && h["dataDir"].as_str() == data_dir.to_str());
+            && crate::windows_system::same_data_dir(h["dataDir"].as_str(), data_dir));
     if !valid {
         return Err("host identity changed while checking activity".into());
     }
@@ -641,7 +643,7 @@ pub fn service_stopping(
     if record.pid != pid
         || record.instance.is_empty()
         || record.owner != HostOwner::Service
-        || record.data_dir != data_dir.to_string_lossy()
+        || !crate::windows_system::same_data_dir(Some(&record.data_dir), data_dir)
     {
         return Err("host record does not match the expected service".into());
     }
@@ -650,7 +652,7 @@ pub fn service_stopping(
         Some((200, ref h)) if h["instance"].as_str() == Some(record.instance.as_str())
             && h["pid"].as_u64() == Some(u64::from(pid))
             && h["owner"].as_str() == Some("service")
-            && h["dataDir"].as_str() == data_dir.to_str());
+            && crate::windows_system::same_data_dir(h["dataDir"].as_str(), data_dir));
     if !verified {
         return Err("service identity changed while checking lifecycle".into());
     }
@@ -745,7 +747,7 @@ fn request_stop_inner(
     if let Some(pid) = expected_pid
         && (record.pid != pid
             || record.owner != HostOwner::Service
-            || record.data_dir != data_dir.to_string_lossy())
+            || !crate::windows_system::same_data_dir(Some(&record.data_dir), data_dir))
     {
         return Err(
             "host record does not match the scheduled service; not stopping anything".into(),
@@ -780,7 +782,7 @@ fn request_stop_inner(
         conn.request("GET", "/health", None),
         Some((200, ref h)) if h["instance"].as_str() == Some(record.instance.as_str())
             && h["pid"].as_u64() == Some(u64::from(record.pid))
-            && (expected_pid.is_none() || (h["owner"].as_str() == Some("service") && h["dataDir"].as_str() == data_dir.to_str()))
+            && (expected_pid.is_none() || (h["owner"].as_str() == Some("service") && crate::windows_system::same_data_dir(h["dataDir"].as_str(), data_dir)))
     );
     if !verified {
         return not_answering();
@@ -873,8 +875,8 @@ pub fn service_host(data_dir: &Path, timeout: std::time::Duration) -> serde_json
         LocalConn::open(record.port, timeout).and_then(|mut c| c.request("GET", "/health", None));
     let answering = matches!(health, Some((200, ref h)) if h["pid"].as_u64() == Some(u64::from(record.pid))
         && h["instance"].as_str() == Some(record.instance.as_str()) && !record.instance.is_empty()
-        && h["owner"].as_str() == Some(owner) && h["dataDir"].as_str() == data_dir.to_str()
-        && record.data_dir == data_dir.to_string_lossy());
+        && h["owner"].as_str() == Some(owner) && crate::windows_system::same_data_dir(h["dataDir"].as_str(), data_dir)
+        && crate::windows_system::same_data_dir(Some(&record.data_dir), data_dir));
     let version = if answering {
         health
             .as_ref()

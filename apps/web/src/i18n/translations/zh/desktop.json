@@ -328,6 +328,7 @@
   "desktop.updateInstallNeedsAdmin": "您的账户无法写入 GOAT 或其文件夹，因此安装更新需要管理员。此应用连接的服务器（包括此{machineMid}的 SSH 运行环境）仍会自行更新。",
   "desktop.updateInstallReadOnly": "GOAT 无法从只读磁盘自行更新。请将 GOAT 移到“应用程序”并重新打开。此应用连接的服务器（包括此 Mac 的 SSH 运行环境）仍会自行更新。",
   "desktop.updateInstallTranslocated": "GOAT 在下载位置运行时无法自行更新。请将 GOAT 移到“应用程序”并重新打开。此应用连接的服务器（包括此 Mac 的 SSH 运行环境）仍会自行更新。",
+  "desktop.updateInstallWindowsCustomFolder": "GOAT 安装在您自选的文件夹中，而更新只能替换其默认文件夹，因此 GOAT 无法自行更新。请先卸载，然后运行最新的安装程序。此应用连接的服务器仍会自行更新。",
   "desktop.updateNestedCause": "{error}；原因：{cause}",
   "desktop.updateNewest": "{name} {version} 是目前可用的最新版本。",
   "desktop.updateNoTrustedKeys": "未配置用于验证更新签名的受信任公钥。",

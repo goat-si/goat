@@ -9,6 +9,11 @@ import {
   classifyDesktopUpdateInstallation,
   getDesktopUpdateInstallationMessage,
 } from "./updateInstallation.ts";
+import {
+  isWindowsDefaultInstallFolder,
+  resolveWindowsInstallIdentity,
+  type WindowsInstallPathProbes,
+} from "./windowsUpdateInstaller.ts";
 
 export interface DesktopUpdateRuntimeInfo {
   readonly hostArch: string;
@@ -32,6 +37,9 @@ export interface DetectUpdateEnvironmentInput {
   readonly execPath?: string;
   readonly appBundlePath?: string | null;
   readonly probes?: UpdateInstallationFsProbes;
+  /** Windows: LOCALAPPDATA locates the default install folder (default: process.env). */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly windowsPaths?: WindowsInstallPathProbes;
 }
 
 export interface DetectedUpdateEnvironment {
@@ -102,8 +110,12 @@ export function detectDesktopUpdateInstallationNotice(input: {
   readonly execPath?: string;
   readonly appBundlePath?: string | null;
   readonly probes?: UpdateInstallationFsProbes;
+  readonly bundleId?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly windowsPaths?: WindowsInstallPathProbes;
 }): string | undefined {
   const platform = input.platform ?? process.platform;
+  if (platform === "win32") return detectWindowsInstallationNotice(input);
   if (platform !== "darwin") return undefined;
   if (input.isPackaged === false) return undefined;
 
@@ -125,6 +137,34 @@ export function detectDesktopUpdateInstallationNotice(input: {
     readOnlyVolume: bundleProbe.readOnlyVolume || parentProbe.readOnlyVolume,
   });
 
+  return reason === null ? undefined : getDesktopUpdateInstallationMessage(reason);
+}
+
+/** An installed Windows release outside the folder its installer updates (the same check the install runs). */
+function detectWindowsInstallationNotice(input: {
+  readonly isPackaged?: boolean;
+  readonly execPath?: string;
+  readonly bundleId?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly windowsPaths?: WindowsInstallPathProbes;
+}): string | undefined {
+  if (input.isPackaged === false) return undefined;
+  const execPath = input.execPath ?? process.execPath;
+  let identity: ReturnType<typeof resolveWindowsInstallIdentity>;
+  try {
+    identity = resolveWindowsInstallIdentity(input.bundleId, execPath);
+  } catch {
+    // Not an installed release (a dev build): it does not install updates at all.
+    return undefined;
+  }
+  const reason = classifyDesktopUpdateInstallation({
+    platform: "win32",
+    appBundlePath: execPath,
+    bundleWritable: true,
+    parentWritable: true,
+    readOnlyVolume: false,
+    windowsDefaultFolder: isWindowsDefaultInstallFolder(execPath, identity, input.env ?? process.env, input.windowsPaths),
+  });
   return reason === null ? undefined : getDesktopUpdateInstallationMessage(reason);
 }
 
@@ -181,6 +221,9 @@ export function detectUpdateEnvironment(
     ...(input.execPath !== undefined ? { execPath: input.execPath } : {}),
     ...(input.appBundlePath !== undefined ? { appBundlePath: input.appBundlePath } : {}),
     ...(input.probes !== undefined ? { probes: input.probes } : {}),
+    ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),
+    ...(input.env !== undefined ? { env: input.env } : {}),
+    ...(input.windowsPaths !== undefined ? { windowsPaths: input.windowsPaths } : {}),
   });
 
   return {

@@ -96,6 +96,7 @@ pub(super) fn build_runtime_entry(
         update_available,
         selectable: snap.selectable,
         reason: snap.reason,
+        migrate_from: snap.migrate_from,
     }
 }
 
@@ -304,6 +305,7 @@ pub(super) fn server_outcome_to_result(
         to_version,
         open_codex_role: None,
         error: None,
+        waiting: None,
     }
 }
 
@@ -346,6 +348,7 @@ pub(super) fn runtime_outcome_to_result(
         to_version,
         open_codex_role: entry.open_codex_role,
         error: None,
+        waiting: None,
     }
 }
 
@@ -378,6 +381,7 @@ pub(super) fn failed_server_result(
         to_version: None,
         open_codex_role: None,
         error: Some(error),
+        waiting: None,
     }
 }
 
@@ -395,6 +399,7 @@ pub(super) fn failed_runtime_result(
         to_version: None,
         open_codex_role: entry.open_codex_role,
         error: Some(error),
+        waiting: None,
     }
 }
 
@@ -408,6 +413,7 @@ pub(super) fn unknown_target_result(requested_id: &str) -> FleetApplyItemResult 
         to_version: None,
         open_codex_role: None,
         error: Some(format!("unknown update target: {requested_id}")),
+        waiting: None,
     }
 }
 

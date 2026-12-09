@@ -104,61 +104,18 @@ pub(super) async fn open_and_handshake_peer_rpc(
         ));
     }
 
-    let supports_lineage = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == MESH_CAP_REMOTE_DISPATCH_LINEAGE);
-    let supports_ui_start = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == MESH_CAP_UI_START_THREAD);
-    let supports_ui_new_thread_options = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == MESH_CAP_UI_NEW_THREAD_OPTIONS);
-    let supports_ui_list_refs = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == MESH_CAP_UI_LIST_REFS);
-    let supports_ui_thread_control = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == MESH_CAP_UI_THREAD_CONTROL);
-    let supports_ui_remote_panels = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == MESH_CAP_UI_REMOTE_PANELS);
-    let supports_ui_remote_settings = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == MESH_CAP_UI_REMOTE_SETTINGS);
-    let supports_ui_mark_read = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == MESH_CAP_UI_MARK_READ);
-    let supports_ui_attachments = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == MESH_CAP_UI_ATTACHMENTS);
-    let supports_ui_thread_commands = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS);
-    let supports_ui_secret_answers = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS);
+    let has = |cap: &str| hello.hello.capabilities.iter().any(|c| c == cap);
+    let supports_lineage = has(MESH_CAP_REMOTE_DISPATCH_LINEAGE);
+    let supports_ui_start = has(MESH_CAP_UI_START_THREAD);
+    let supports_ui_new_thread_options = has(MESH_CAP_UI_NEW_THREAD_OPTIONS);
+    let supports_ui_list_refs = has(MESH_CAP_UI_LIST_REFS);
+    let supports_ui_thread_control = has(MESH_CAP_UI_THREAD_CONTROL);
+    let supports_ui_remote_panels = has(MESH_CAP_UI_REMOTE_PANELS);
+    let supports_ui_remote_settings = has(MESH_CAP_UI_REMOTE_SETTINGS);
+    let supports_ui_mark_read = has(MESH_CAP_UI_MARK_READ);
+    let supports_ui_attachments = has(MESH_CAP_UI_ATTACHMENTS);
+    let supports_ui_thread_commands = has(goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS);
+    let supports_ui_secret_answers = has(goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS);
 
     Ok(PeerRpcClient {
         socket,
@@ -168,32 +125,12 @@ pub(super) async fn open_and_handshake_peer_rpc(
         peer_machine: hello.machine,
         peer_name,
         supports_lineage,
-        supports_session_caps: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS),
-        supports_bot_work_kind: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND),
-        supports_brain_fence: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE),
+        supports_session_caps: has(MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS),
+        supports_bot_work_kind: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND),
+        supports_brain_fence: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE),
         brain: BrainStamp::Unstamped,
-        supports_interaction_mode: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_REMOTE_DISPATCH_INTERACTION),
-        supports_send_mode: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_REMOTE_SEND_MODE),
+        supports_interaction_mode: has(MESH_CAP_REMOTE_DISPATCH_INTERACTION),
+        supports_send_mode: has(MESH_CAP_REMOTE_SEND_MODE),
         supports_remote_stop: hello
             .hello
             .capabilities
@@ -245,6 +182,9 @@ pub(super) async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY),
+        supports_fleet_update_idle_gate: has(
+            goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_IDLE_GATE,
+        ),
         supports_machine_drain: hello
             .hello
             .capabilities

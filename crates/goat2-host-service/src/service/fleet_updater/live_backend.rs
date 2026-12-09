@@ -22,6 +22,7 @@ impl LiveFleetBackend {
             npm_registry_base_url: DEFAULT_NPM_REGISTRY_BASE_URL.to_string(),
             opencodex_latest_url: DEFAULT_OPENCODEX_LATEST_URL.to_string(),
             agy_manifest_base_url: DEFAULT_AGY_MANIFEST_BASE_URL.to_string(),
+            cursor_install_url: DEFAULT_CURSOR_INSTALL_URL.to_string(),
             remote_peers,
             ssh_config_path,
             host_owner: crate::config::HostOwner::App,
@@ -145,6 +146,13 @@ impl LiveFleetBackend {
         self
     }
 
+    /// Overrides where Cursor's installer script (its latest release) is read (tests only).
+    #[must_use]
+    pub fn with_cursor_install_url(mut self, url: impl Into<String>) -> Self {
+        self.cursor_install_url = url.into();
+        self
+    }
+
     pub(super) fn cached_version(&self, cache_key: &str) -> Option<Option<String>> {
         let guard = self.version_cache.lock().unwrap_or_else(|e| e.into_inner());
         let (ts, val) = guard.get(cache_key)?;
@@ -224,6 +232,11 @@ impl LiveFleetBackend {
                         parse_agy_manifest,
                     )
                 }
+                LatestVersionSource::CursorInstaller => (
+                    format!("runtime:{runtime}"),
+                    self.cursor_install_url.clone(),
+                    parse_cursor_install_script,
+                ),
             };
         if let Some(hit) = self.cached_version(&cache_key) {
             return hit.ok_or(LatestVersionMiss::FeedUnreachable);
@@ -326,7 +339,10 @@ impl LiveFleetBackend {
     /// updater and no other update (the claim automatic updates share,
     /// [crate::service::auto_update::server_updater_running]); an end that cannot be confirmed keeps
     /// it so until this host restarts. Its output goes to `<data dir>/server-update.log`.
-    pub(super) async fn start_own_server_update(&self) -> Result<(), String> {
+    pub(super) async fn start_own_server_update(
+        &self,
+        interrupt_running: bool,
+    ) -> Result<(), String> {
         let Some(version) = self
             .staged_server
             .lock()
@@ -364,7 +380,10 @@ impl LiveFleetBackend {
                 base_url.as_deref(),
                 &data_dir.join("server-update.log"),
                 not_after_ms,
-                Some(&go_arg),
+                Some(crate::service::auto_update::DialogRelease {
+                    go_file: &go_arg,
+                    interrupt_running,
+                }),
             )
         })
         .await
@@ -661,6 +680,9 @@ impl LiveFleetBackend {
         install: &RuntimeInstall,
         login_path: Option<&str>,
     ) -> RoleRead {
+        if self.windows_local(target) {
+            return self.opencodex_role_windows(install, login_path).await;
+        }
         self.opencodex_role_sh(target, install, login_path).await
     }
 
@@ -746,6 +768,10 @@ impl ScriptOutput {
 /// the writers bound a stalled write (a `/mesh/rpc` answer gets 10 s), so the restart never begins
 /// while that answer may still be going out.
 pub(super) const REPLY_HANDOFF: Duration = Duration::from_secs(15);
+
+/// The longest an update command GOAT stopped waiting for keeps this machine's admission closed
+/// ([FleetBackend::local_updates_settled]).
+pub(super) const INSTALLER_HOLD_MAX: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// A step only a POSIX shell runs (OpenCodex's role, sync and plan) asked of this Windows machine.
 pub(super) const WINDOWS_SH: &str =
@@ -925,6 +951,10 @@ pub(super) fn install_snapshot(
         available_version: available,
         selectable,
         reason,
+        migrate_from: match &install.kind {
+            runtime_install::InstallKind::NpmMigrate { from, .. } => Some((*from).to_owned()),
+            _ => None,
+        },
     }
 }
 
@@ -936,7 +966,13 @@ pub(super) fn unknown_role_reason(why: &str) -> String {
 
 /// Whether the install's command is an `ocx` to run (an app bundle row is not).
 pub(super) fn runs_ocx(install: &RuntimeInstall) -> bool {
-    install.command.rsplit('/').next() == Some("ocx")
+    let base = install
+        .command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    base == "ocx" || base == "ocx.exe"
 }
 
 pub(super) fn same_version(a: &str, b: &str) -> bool {

@@ -328,6 +328,7 @@
   "desktop.updateInstallNeedsAdmin": "Tu cuenta no puede escribir en GOAT o en su carpeta, por lo que instalar actualizaciones requiere un administrador. Los servidores a los que se conecta esta aplicación, incluido el entorno SSH de este {machineNoun}, se actualizan por su cuenta.",
   "desktop.updateInstallReadOnly": "GOAT no puede actualizarse desde un disco de solo lectura. Mueve GOAT a Aplicaciones y vuelve a abrirlo. Los servidores a los que se conecta esta aplicación, incluido el entorno SSH de este Mac, se actualizan por su cuenta.",
   "desktop.updateInstallTranslocated": "GOAT no puede actualizarse mientras se ejecuta desde donde se descargó. Mueve GOAT a Aplicaciones y vuelve a abrirlo. Los servidores a los que se conecta esta aplicación, incluido el entorno SSH de este Mac, se actualizan por su cuenta.",
+  "desktop.updateInstallWindowsCustomFolder": "GOAT está instalado en una carpeta que elegiste y sus actualizaciones solo pueden reemplazar su carpeta predeterminada, así que no puede actualizarse solo. Desinstálalo y luego ejecuta el instalador más reciente. Los servidores a los que se conecta esta aplicación se siguen actualizando por su cuenta.",
   "desktop.updateNestedCause": "{error}; causado por {cause}",
   "desktop.updateNewest": "{name} {version} es la versión más reciente disponible.",
   "desktop.updateNoTrustedKeys": "No hay claves públicas de confianza configuradas para verificar la firma de la actualización.",

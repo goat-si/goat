@@ -11,11 +11,13 @@
 pub mod config;
 pub mod decommission;
 pub mod host_process;
+pub(crate) mod lock_retry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod process_identity;
 pub mod service;
 pub mod ssh;
 pub mod update;
+pub(crate) mod windows_system;
 
 // Moved out of goat2-host: the old in-crate paths `crate::util::...` and `crate::http_guard::...`
 // keep resolving.

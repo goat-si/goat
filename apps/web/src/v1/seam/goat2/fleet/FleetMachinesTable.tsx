@@ -5,7 +5,7 @@ import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { useWebT } from "../../../../i18n/index.ts";
 import { knownMachinePath } from "../../../../fleet/machinePath.ts";
 import { decommissionPill } from "../../../../fleet/fleetDecommissionClient.ts";
-import type { Goat2FleetView } from "./fleetAdapter";
+import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
 import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
 import {
@@ -141,7 +141,7 @@ function ConnectionCell({
   readonly warningThreshold: number | null;
 }) {
   const webT = useWebT();
-  const known = status === null || status.state !== "online" ? null : knownMachinePath(status);
+  const known = status === null || fleetMachineState(status) !== "online" ? null : knownMachinePath(status);
   const pathLabel =
     known === "relay"
       ? webT("fleet.table.pathRelay")
@@ -149,7 +149,7 @@ function ConnectionCell({
         ? webT("fleet.table.pathDirectLan")
         : known === "tailscale"
           ? webT("fleet.table.pathDirectTailscale")
-          : status?.state === "online" && status.path != null
+          : status !== null && fleetMachineState(status) === "online" && status.path != null
             ? webT("fleet.table.pathConnected")
             : null;
   const bytes = relayBytes === undefined ? null : formatRelayBytes(relayBytes);
@@ -157,7 +157,7 @@ function ConnectionCell({
     <div
       role="cell"
       data-fleet-host-relay={machineId}
-      data-fleet-path={known ?? (status?.state === "online" && status.path != null ? "connected" : undefined)}
+      data-fleet-path={known ?? (status !== null && fleetMachineState(status) === "online" && status.path != null ? "connected" : undefined)}
       style={{
         ...text(12, 16, MUTED),
         ...line,

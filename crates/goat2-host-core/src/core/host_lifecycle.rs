@@ -27,6 +27,8 @@ impl Host {
         // The fleet check asks Pen members for their own update report (#4264), set here for the same reason.
         self.fleet_updater()
             .set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
+        self.fleet_updater()
+            .set_activity_reader(crate::auto_update::fleet_activity(self));
         // Restore completion watchers BEFORE queued runs resume (P1-NEW-2).
         self.inner.mesh.remote_dispatch().restore_watchers(self);
         crate::mcp::remote_dispatch::start_cancel_retries(self);

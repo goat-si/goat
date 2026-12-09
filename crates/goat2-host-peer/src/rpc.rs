@@ -192,6 +192,10 @@ pub enum PeerRpcBody {
         server_ids: Vec<String>,
         #[serde(default)]
         runtime_ids: Vec<String>,
+        /// A person's "Force update now" (#4750): run the rows even while threads work on this machine.
+        /// Absent (and from askers before it): the rows wait while threads work here.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers

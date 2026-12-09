@@ -295,6 +295,11 @@ async fn props(serial: &str) -> HashMap<String, String> {
         _ => HashMap::new(),
     }
 }
+/// Whether a physical Android phone's adb serial is a USB transport: Wi-Fi ones are `ip:port` or an
+/// mDNS Wireless debugging name (`adb-<serial>-<id>._adb-tls-connect._tcp`).
+pub(crate) fn is_usb_serial(serial: &str) -> bool {
+    !serial.contains(':') && !serial.contains("_adb-tls-connect")
+}
 /// adb's hardware serial (`ro.serialno`) for a connected transport, shared by its USB and Wi-Fi
 /// serials; `None` when adb cannot read it.
 pub async fn hardware_serial(serial: &str) -> Option<String> {
@@ -377,10 +382,10 @@ pub async fn list_adb_devices(host_id: &str) -> Option<(Vec<DeviceSummary>, Vec<
             .unwrap_or_else(|| "Android".into());
         let physical = !emulator;
         let transport = physical.then(|| {
-            if e.serial.contains(':') || e.serial.contains("_adb-tls-connect") {
-                "wifi".to_owned()
-            } else {
+            if is_usb_serial(&e.serial) {
                 "usb".to_owned()
+            } else {
+                "wifi".to_owned()
             }
         });
         devices.push(DeviceSummary {

@@ -36,9 +36,11 @@ pub fn detach_private_console() -> io::Result<()> {
 /// it runs leaves any private console and appends its stdout and stderr to `log` (stdin reads NUL).
 /// Rust's stdio and every child started with inherited stdio read the standard handles at use.
 pub fn redirect_to_log(log: &Path) -> io::Result<()> {
-    detach_private_console()?;
+    // Opened first, while the console still shows an error (#4763): after FreeConsole a failed
+    // open would be reported to nowhere.
     let file = OpenOptions::new().create(true).append(true).open(log)?;
     let nul = OpenOptions::new().read(true).open("NUL")?;
+    detach_private_console()?;
     // SAFETY: called before any other thread or runtime starts. Both handles outlive all stdio users.
     unsafe {
         for (id, handle) in [

@@ -262,6 +262,11 @@ pub const MESH_CAP_FLEET_UPDATE_REPORT: &str = "fleet.update_report/1";
 /// and OpenCodex Home first). A machine that advertises this keeps its rows selectable in the asker's dialog, Windows
 /// included, and is never probed over SSH once known; an older peer's updates say to update on that machine.
 pub const MESH_CAP_FLEET_UPDATE_APPLY: &str = "fleet.update_apply/1";
+/// Peer's own `fleet_update_apply` waits for its threads unless the asker sends `force` (#4750): it holds
+/// admission of new runs while its rows update and answers rows on a busy machine as waiting. Older peers decode
+/// `PeerRpcBody` with `deny_unknown_fields`, so `force` is sent only to a peer that advertises this, and an
+/// unforced apply is not sent to one that does not (it could not hold its threads).
+pub const MESH_CAP_FLEET_UPDATE_IDLE_GATE: &str = "fleet.update_idle_gate/1";
 /// Peer reads `botWorkKind` on a `launch_thread` RPC and records it on the new thread's card
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
@@ -402,6 +407,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,
     MESH_CAP_FLEET_UPDATE_APPLY,
+    MESH_CAP_FLEET_UPDATE_IDLE_GATE,
     MESH_CAP_REMOTE_ATTACHMENTS,
     MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
     MESH_CAP_REMOTE_ARTIFACTS,

@@ -67,6 +67,9 @@ pub enum Command {
         command: crate::service::systemd::ServiceCommand,
         data_dir: PathBuf,
     },
+    /// Switch the per-user service to this launcher's version (the remote upgrade's activation):
+    /// [crate::service::activate::run].
+    ServiceActivate { data_dir: PathBuf },
     /// Print `{"version": ...}`.
     Version,
     /// Print whether a live server answers for the data dir (exit 0) or not (exit 1).
@@ -140,6 +143,12 @@ impl Command {
                         crate::update::Options::parse(args)?,
                     )))
                 }
+            }
+            Some("service") if args.first().map(String::as_str) == Some("activate") => {
+                // Only --data-dir, as for status.
+                args[0] = "status".into();
+                let (_, data_dir) = crate::service::systemd::parse_args(args)?;
+                Ok(Self::ServiceActivate { data_dir })
             }
             Some("service") => {
                 let (command, data_dir) = crate::service::systemd::parse_args(args)?;
@@ -459,6 +468,11 @@ mod tests {
             Command::Status { .. }
         ));
         assert!(Command::from_env_and_args(args(&["version", "--port", "1"])).is_err());
+        assert!(matches!(
+            Command::from_env_and_args(args(&["service", "activate", "--data-dir", "/tmp/x"])).unwrap(),
+            Command::ServiceActivate { data_dir } if data_dir == std::path::Path::new("/tmp/x")
+        ));
+        assert!(Command::from_env_and_args(args(&["service", "activate", "--no-start"])).is_err());
         assert!(matches!(
             Command::from_env_and_args(args(&["stop", "--data-dir", "/tmp/x"])).unwrap(),
             Command::Stop { .. }

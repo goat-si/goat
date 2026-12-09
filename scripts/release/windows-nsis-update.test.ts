@@ -60,10 +60,14 @@ interface Faults {
   readonly unpackFailsIn?: string;
   /** These exact renames fail (e.g. antivirus holding a folder, or a folder appearing at the target). */
   readonly renameFails?: readonly string[];
+  /** These renames fail this many times, then work (a scanner holding a file for a moment). */
+  readonly renameFailsTimes?: Readonly<Record<string, number>>;
   /** Files (full paths) that cannot be deleted because they are open. */
   readonly locked?: readonly string[];
   /** The installer process is killed after this many Delete lines. */
   readonly killAfterDeletes?: number;
+  /** The installer process is killed right after this many renames that worked. */
+  readonly killAfterRenames?: number;
   /** Links (full paths) whose RMDir fails: the link stays. */
   readonly linkRemovalFails?: readonly string[];
   /** Paths whose attributes cannot be read (GetFileAttributesW returns -1). */
@@ -178,7 +182,10 @@ function run(
   const handles = new Map<string, { files: Set<string>; rel: string; mode: string } | { entries: string[]; next: number }>();
   const inUse = new Set(faults.inUse ?? []);
   const locked = new Set(faults.locked ?? []);
+  const transientRenames = new Map(Object.entries(faults.renameFailsTimes ?? {}));
+  let slept = 0;
   let deletes = 0;
+  let renames = 0;
   let cwd = "C:\\Windows";
   let errors = false;
   let steps = 0;
@@ -265,7 +272,7 @@ function run(
           break;
         }
         case "IfErrors":
-          if (errors) pc = target(args[0] as string, pc);
+          pc = target(errors ? (args[0] as string) : (args[1] ?? "0"), pc);
           break;
         case "Goto":
           pc = target(args[0] as string, pc);
@@ -286,7 +293,10 @@ function run(
         }
         case "Rename": {
           const [from, to] = args as [string, string];
+          const transient = transientRenames.get(from + " -> " + to) ?? 0;
+          if (transient > 0) transientRenames.set(from + " -> " + to, transient - 1);
           const blocked =
+            transient > 0 ||
             !disk.folders.has(from) ||
             disk.folders.has(to) ||
             disk.links.has(to) ||
@@ -303,6 +313,8 @@ function run(
               disk.links.delete(link);
               disk.links.set(to + link.slice(from.length), linkTarget);
             }
+            renames++;
+            if (faults.killAfterRenames !== undefined && renames >= faults.killAfterRenames) return -1;
           }
           break;
         }
@@ -420,10 +432,14 @@ function run(
         }
         case "IntOp": {
           const [, a, operator, b] = args as [string, string, string, string];
-          assert.equal(operator, "&", "only IntOp & is modelled");
-          setVar(raw[0] as string, String(Number(a) & Number(b)));
+          assert.ok(operator === "&" || operator === "+", "only IntOp & and + are modelled");
+          setVar(raw[0] as string, String(operator === "&" ? Number(a) & Number(b) : Number(a) + Number(b)));
           break;
         }
+        case "Sleep":
+          slept += Number(args[0]);
+          assert.ok(slept <= 60_000, "the installer sleeps more than a minute in all");
+          break;
         case "IntCmp": {
           const [a, b, equal, less = "0", more = "0"] = args as [string, string, string, string?, string?];
           const x = Number(a);
@@ -692,6 +708,26 @@ describe("Windows NSIS installer run with /S", () => {
     assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
   });
 
+  it("#4764: retries each swap rename a scanner holds for a moment, and the update completes", () => {
+    const disk = installedDisk();
+    const code = run(disk, "Install", undefined, {
+      renameFailsTimes: { [DEFAULT_DIR + " -> " + OLD_DIR]: 3, [NEW_DIR + " -> " + DEFAULT_DIR]: 5 },
+    });
+    assert.equal(code, 0);
+    assertUpdated(disk);
+  });
+
+  it("#4764: retries moving the old install back after a failed swap (exit 5, not 7)", () => {
+    const disk = installedDisk();
+    const code = run(disk, "Install", undefined, {
+      renameFails: [NEW_DIR + " -> " + DEFAULT_DIR],
+      renameFailsTimes: { [OLD_DIR + " -> " + DEFAULT_DIR]: 4 },
+    });
+    assert.equal(code, 5);
+    assertOldInstallKept(disk);
+    assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
+  });
+
   it("exits 3 without touching the old install when unpacking fails", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR, { unpackFailsIn: NEW_DIR }), 3);
@@ -710,7 +746,7 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.shortcut, true);
   });
 
-  it("registers the old app where it is (exit 7) when it cannot be moved back after a failed swap", () => {
+  it("registers the old app where it is (exit 7) when it cannot be moved back, and the next run moves it back and updates", () => {
     const disk = installedDisk();
     const code = run(disk, "Install", undefined, {
       renameFails: [NEW_DIR + " -> " + DEFAULT_DIR, OLD_DIR + " -> " + DEFAULT_DIR],
@@ -720,9 +756,46 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.registry.get("InstallLocation"), OLD_DIR);
     assert.equal(disk.registry.get("DisplayVersion"), OLD_VERSION);
     assert.ok(disk.folders.has(NEW_DIR), "the unpacked update is kept");
-    // The next run starts from the registered folder beside the default one and refuses it as a custom folder.
+    // #4764: the next run starts from the registered folder beside the default one, moves it back and updates.
+    assert.equal(run(disk, "Install"), 0);
+    assertUpdated(disk);
+  });
+
+  it("#4764: a recovery run that still cannot move the old app back exits 7 again and keeps it registered where it is", () => {
+    const disk = installedDisk(OLD_DIR);
+    assert.equal(run(disk, "Install", undefined, { renameFails: [OLD_DIR + " -> " + DEFAULT_DIR] }), 7);
+    assertOldInstallKept(disk, OLD_DIR);
+    assert.deepEqual([...disk.folders.keys()], [OLD_DIR]);
+    // Killed right after the move back: the registry already names the default folder, so the next run updates it.
+    const killed = installedDisk(OLD_DIR);
+    assert.equal(run(killed, "Install", undefined, { killAfterDeletes: 0 }), KILLED);
+    assert.equal(killed.registry.get("InstallLocation"), DEFAULT_DIR);
+    assert.equal(run(killed, "Install"), 0);
+    assertUpdated(killed);
+  });
+
+  it("#4764: a recovery run killed between moving the app back and registering it is finished by the next run", () => {
+    const disk = installedDisk(OLD_DIR);
+    assert.equal(run(disk, "Install", undefined, { killAfterRenames: 1 }), KILLED);
+    assert.equal(disk.registry.get("InstallLocation"), OLD_DIR, "killed before the registry names the default folder");
+    assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
+    assert.equal(run(disk, "Install"), 0);
+    assertUpdated(disk);
+  });
+
+  it("#4764: never treats the folder beside the install as a recovery when the default folder exists (exit 8)", () => {
+    const disk = installedDisk(OLD_DIR, [], [[DEFAULT_DIR, [...OLD_FILES, "Uninstall.exe"], "shipped"]]);
     assert.equal(run(disk, "Install"), 8);
     assert.deepEqual(sorted(disk.folders.get(OLD_DIR)), OLD_INSTALL);
+    assert.equal(disk.registry.get("InstallLocation"), OLD_DIR);
+  });
+
+  it("#4764: a recovery run moves the old app back, then stops (exit 6) at a folder beside it that is not its own", () => {
+    const disk = installedDisk(OLD_DIR, [], [[NEW_DIR, ["notes.txt"]]]);
+    assert.equal(run(disk, "Install"), 6);
+    assertOldInstallKept(disk);
+    assert.deepEqual(sorted(disk.folders.get(NEW_DIR)), ["notes.txt"], "a folder this installer did not make is never touched");
+    assert.equal(disk.folders.has(OLD_DIR), false);
   });
 
   it("uninstalls exactly what an update installed", () => {
