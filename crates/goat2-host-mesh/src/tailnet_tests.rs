@@ -18,9 +18,20 @@ use crate::identity::IdentityProbes;
 fn device(name: &str, ips: &[&str], online: bool) -> TailnetDevice {
     TailnetDevice {
         host_name: name.into(),
+        dns_name: None,
         ips: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
         online,
         os: String::new(),
+    }
+}
+
+fn device_with_dns(name: &str, dns: Option<&str>, ips: &[&str], online: bool) -> TailnetDevice {
+    TailnetDevice {
+        host_name: name.into(),
+        dns_name: dns.map(str::to_owned),
+        ips: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
+        online,
+        os: "macOS".into(),
     }
 }
 
@@ -245,4 +256,90 @@ async fn the_health_probe_reads_pens_answer() {
     assert!(HealthzProbe.goat_at(pen).await);
     assert!(!HealthzProbe.goat_at(other).await);
     assert!(!HealthzProbe.goat_at(closed).await);
+}
+
+#[test]
+fn fleet_matcher_uses_4_tiers_excludes_self_and_fails_closed() {
+    let self_peer = device_with_dns("Workstation", Some("laptop.tail1.ts.net"), &["100.64.0.10"], true);
+    let by_ip = device_with_dns("Localized Studio", Some("other.tail1.ts.net"), &["100.64.0.11"], true);
+    let by_dns = device_with_dns("Localized Mini", Some("mini.tail1.ts.net"), &["100.64.0.12"], true);
+    let by_ssh = device_with_dns("Localized Air", Some("air-box.tail1.ts.net"), &["100.64.0.13"], true);
+    let by_host = device_with_dns("DESKTOP-ABC", None, &["100.64.0.14"], true);
+    let disagree = device_with_dns("studio", Some("mini.tail1.ts.net"), &["100.64.0.15"], true);
+    let dup_a = device_with_dns("dup-node", None, &["100.64.0.16"], true);
+    let dup_b = device_with_dns("dup-node", None, &["100.64.0.17"], true);
+
+    let hints = vec![
+        // Self must be excluded even if included in hints.
+        FleetMemberMatchHint {
+            device_id: "self-id".into(),
+            pen_name: "laptop".into(),
+            tailscale_ips: vec![ip("100.64.0.10")],
+            tailscale_dns_name: Some("laptop.tail1.ts.net".into()),
+            ssh_hostnames: vec![],
+        },
+        FleetMemberMatchHint {
+            device_id: "dev-studio".into(),
+            pen_name: "studio".into(),
+            tailscale_ips: vec![ip("100.64.0.11")],
+            tailscale_dns_name: None,
+            ssh_hostnames: vec![],
+        },
+        FleetMemberMatchHint {
+            device_id: "dev-mini".into(),
+            pen_name: "mini".into(),
+            tailscale_ips: vec![],
+            tailscale_dns_name: None,
+            ssh_hostnames: vec![],
+        },
+        FleetMemberMatchHint {
+            device_id: "dev-air".into(),
+            pen_name: "air".into(),
+            tailscale_ips: vec![],
+            tailscale_dns_name: None,
+            ssh_hostnames: vec!["100.64.0.13".into()],
+        },
+        FleetMemberMatchHint {
+            device_id: "dev-win".into(),
+            pen_name: "desktop-abc".into(),
+            tailscale_ips: vec![],
+            tailscale_dns_name: None,
+            ssh_hostnames: vec![],
+        },
+        FleetMemberMatchHint {
+            device_id: "dev-dup".into(),
+            pen_name: "dup-node".into(),
+            tailscale_ips: vec![],
+            tailscale_dns_name: None,
+            ssh_hostnames: vec![],
+        },
+    ];
+
+    let matched = match_fleet_members(
+        &[
+            Some(&self_peer),
+            Some(&by_ip),
+            Some(&by_dns),
+            Some(&by_ssh),
+            Some(&by_host),
+            Some(&disagree),
+            Some(&dup_a),
+            Some(&dup_b),
+        ],
+        Some("self-id"),
+        &hints,
+    );
+    assert_eq!(
+        matched,
+        vec![
+            None,                      // self excluded!
+            Some("dev-studio".into()), // tier 1 IP
+            Some("dev-mini".into()),   // tier 2 MagicDNS
+            Some("dev-air".into()),    // tier 3 SSH HostName
+            Some("dev-win".into()),    // tier 4 normalized HostName
+            None,                      // tier 2 (dev-mini) vs tier 4 (dev-studio) disagreed -> fail closed
+            None,                      // 2-to-1 peer collision on dev-dup -> fail closed
+            None,                      // 2-to-1 peer collision on dev-dup -> fail closed
+        ]
+    );
 }

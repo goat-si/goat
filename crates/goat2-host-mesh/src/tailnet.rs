@@ -1,13 +1,8 @@
 //! "tailnet_peers_list" (Part 10 done condition 2: find the first Mac in the tailnet's device list): the online devices
-//! on this machine's tailnet that are not members of this fleet, each with whether GOAT 2 answers there. GOAT 1 had no
-//! tailnet peer list (`packages/tailscale/src/tailscale.ts:210-235` @ 916b5ccc1b2 reads only this machine), so this
-//! follows the PRD, kept minimal (lane goat2_pen_connection_path_join slice 2). Tailscale is read as for
-//! "identity_read" ([crate::identity::IdentityProbes]); "GOAT answers" means the device's Pen node answers its direct
-//! listener's `GET /healthz` on this channel's port (pen/protocol/CONTRACT.md "Direct listener"), which every GOAT 2
-//! machine runs by default and admits from tailnet addresses; a member is a device holding an address some member of
-//! this mesh published in its `addrs` record (Pen `ls`).
+//! on this machine's tailnet that are not members of this fleet, each with whether GOAT 2 answers there, plus
+//! fail-closed 1:1 host-side fleet-member tagging for `DirectMode::Off` members that publish no Pen `addrs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -24,6 +19,18 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 /// One device's whole probe: connect, ask, read the answer.
 pub const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const HEALTHZ_ANSWER_CAP: u64 = 4096;
+
+/// Remote fleet member metadata used strictly inside the host to tag already-connected tailnet peers
+/// in `DirectMode::Off` with their authoritative `fleet_node_id`. Never contains this machine (self)
+/// and never leaks SSH target addresses onto `TailnetPeer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetMemberMatchHint {
+    pub device_id: String,
+    pub pen_name: String,
+    pub tailscale_ips: Vec<IpAddr>,
+    pub tailscale_dns_name: Option<String>,
+    pub ssh_hostnames: Vec<String>,
+}
 
 /// Pen's direct listener port for a channel (pen/internal/cli/common.go: `:47021`, Dev `:47022`).
 pub fn direct_port(channel: PenChannel) -> u16 {
@@ -141,6 +148,165 @@ fn clean_name(name: &str) -> Option<String> {
     .then(|| name.to_owned())
 }
 
+fn first_label(s: &str) -> &str {
+    s.trim().split('.').next().unwrap_or("")
+}
+
+fn name_key(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().to_lowercase().chars() {
+        if ch == '\'' || ch == '\u{2019}' {
+            continue;
+        }
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TierOutcome {
+    None,
+    One(String),
+    Ambiguous,
+}
+
+fn collapse_ids(ids: impl Iterator<Item = String>) -> TierOutcome {
+    let mut unique: HashSet<String> = HashSet::new();
+    for id in ids {
+        unique.insert(id);
+        if unique.len() > 1 {
+            return TierOutcome::Ambiguous;
+        }
+    }
+    match unique.into_iter().next() {
+        Some(id) => TierOutcome::One(id),
+        None => TierOutcome::None,
+    }
+}
+
+fn match_single_device(
+    device: &TailnetDevice,
+    remote_members: &[&FleetMemberMatchHint],
+) -> Option<String> {
+    if remote_members.is_empty() {
+        return None;
+    }
+    // Tier 1: Authoritative IP match (PeerHostStatus.tailscale_ipv4).
+    let tier_ip = collapse_ids(
+        remote_members
+            .iter()
+            .filter(|m| device.ips.iter().any(|ip| m.tailscale_ips.contains(ip)))
+            .map(|m| m.device_id.clone()),
+    );
+
+    // Tier 2: MagicDNS name match (exact FQDN or first label vs member's MagicDNS / Pen name).
+    let tier_dns = match device.dns_name.as_deref() {
+        Some(dns) => {
+            let dns_label = name_key(first_label(dns));
+            collapse_ids(
+                remote_members
+                    .iter()
+                    .filter(|m| {
+                        m.tailscale_dns_name.as_deref().is_some_and(|m_dns| {
+                            m_dns == dns
+                                || (!dns_label.is_empty()
+                                    && name_key(first_label(m_dns)) == dns_label)
+                        }) || (!dns_label.is_empty() && name_key(&m.pen_name) == dns_label)
+                    })
+                    .map(|m| m.device_id.clone()),
+            )
+        }
+        None => TierOutcome::None,
+    };
+
+    // Tier 3: Local ~/.ssh/config literal Host <pen_name> -> HostName resolving to peer IP or MagicDNS.
+    let ip_strings: Vec<String> = device.ips.iter().map(ToString::to_string).collect();
+    let tier_ssh = collapse_ids(
+        remote_members
+            .iter()
+            .filter(|m| {
+                m.ssh_hostnames.iter().any(|target| {
+                    ip_strings.iter().any(|ip| ip == target)
+                        || device.dns_name.as_deref().is_some_and(|dns| {
+                            dns == target
+                                || (!target.contains('.')
+                                    && first_label(dns).eq_ignore_ascii_case(target))
+                        })
+                })
+            })
+            .map(|m| m.device_id.clone()),
+    );
+
+    // Tier 4: Unambiguous normalized HostName first-label match.
+    let host_key = name_key(first_label(&device.host_name));
+    let tier_host = if host_key.is_empty() {
+        TierOutcome::None
+    } else {
+        collapse_ids(
+            remote_members
+                .iter()
+                .filter(|m| name_key(&m.pen_name) == host_key)
+                .map(|m| m.device_id.clone()),
+        )
+    };
+
+    // Fail-closed: if any tier matched multiple members ambiguously, or if two tiers disagree on
+    // which member this peer belongs to, return None so we never suppress Connect on a guess.
+    let mut chosen: Option<String> = None;
+    for outcome in [tier_ip, tier_dns, tier_ssh, tier_host] {
+        match outcome {
+            TierOutcome::None => {}
+            TierOutcome::Ambiguous => return None,
+            TierOutcome::One(id) => match &chosen {
+                None => chosen = Some(id),
+                Some(prev) if prev == &id => {}
+                Some(_) => return None,
+            },
+        }
+    }
+    chosen
+}
+
+/// Fail-closed 1:1 matching from selected tailnet candidates to remote fleet members (strictly
+/// excluding `self_device_id`). If two distinct tailnet peers match the same `device_id`, both are
+/// cleared to `None`.
+pub fn match_fleet_members(
+    devices: &[Option<&TailnetDevice>],
+    self_device_id: Option<&str>,
+    fleet_members: &[FleetMemberMatchHint],
+) -> Vec<Option<String>> {
+    let remote_members: Vec<&FleetMemberMatchHint> = fleet_members
+        .iter()
+        .filter(|m| !m.device_id.is_empty() && self_device_id != Some(m.device_id.as_str()))
+        .collect();
+    let mut matched: Vec<Option<String>> = devices
+        .iter()
+        .map(|d| d.and_then(|dev| match_single_device(dev, &remote_members)))
+        .collect();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for id in matched.iter().flatten() {
+        *counts.entry(id.clone()).or_insert(0) += 1;
+    }
+    for slot in &mut matched {
+        if let Some(id) = slot
+            && counts.get(id).copied().unwrap_or(0) > 1
+        {
+            *slot = None;
+        }
+    }
+    matched
+}
+
 /// "tailnet_peers_list": Tailscale's online peers that are not in this mesh, probed for GOAT 2 all at once (each
 /// bounded by [PROBE_TIMEOUT]), GOAT machines first, then by name. Pen not running here: no member is known, so every
 /// online peer is offered.
@@ -148,6 +314,18 @@ pub async fn list(
     data_dir: &Path,
     probes: Arc<dyn crate::identity::IdentityProbes>,
     goat: Arc<dyn GoatProbe>,
+) -> TailnetPeerList {
+    list_with_fleet(data_dir, probes, goat, None, &[]).await
+}
+
+/// Same as [list], additionally tagging already-connected remote fleet members (`DirectMode::Off`)
+/// with their authoritative `fleet_node_id` via fail-closed 1:1 matching (never matching self).
+pub async fn list_with_fleet(
+    data_dir: &Path,
+    probes: Arc<dyn crate::identity::IdentityProbes>,
+    goat: Arc<dyn GoatProbe>,
+    self_device_id: Option<&str>,
+    fleet_members: &[FleetMemberMatchHint],
 ) -> TailnetPeerList {
     let read = tokio::task::spawn_blocking(move || probes.tailscale())
         .await
@@ -164,34 +342,50 @@ pub async fn list(
         .unwrap_or_default();
     let port = direct_port(goat2_host_peer::pen::pen_node(data_dir).channel);
     let found = candidates(&read.peers, &members);
-    // Each address's operating system, so code join can tell a computer that may answer once its person opens Add a
-    // machine from a Windows one that never takes a code join (docs/design/pen-lan-off.md rule 4).
-    let os_of = |ip: &IpAddr| {
-        read.peers
-            .iter()
-            .find(|d| d.ips.contains(ip))
-            .filter(|d| !d.os.is_empty())
-            .map(|d| TailnetOs::from_tailscale(&d.os))
-    };
+    let device_for: Vec<Option<&TailnetDevice>> = found
+        .iter()
+        .map(|(_, ip)| read.peers.iter().find(|d| d.ips.contains(ip)))
+        .collect();
+    let matched_ids = match_fleet_members(&device_for, self_device_id, fleet_members);
     let answers = futures_util::future::join_all(
         found
             .iter()
-            .map(|(_, ip)| goat.goat_at(SocketAddr::new(*ip, port))),
+            .zip(matched_ids.iter())
+            .map(|((_, ip), fleet_node_id)| {
+                let goat = goat.clone();
+                let addr = SocketAddr::new(*ip, port);
+                let skip = fleet_node_id.is_some();
+                async move {
+                    if skip {
+                        false
+                    } else {
+                        goat.goat_at(addr).await
+                    }
+                }
+            }),
     )
     .await;
     let mut peers: Vec<TailnetPeer> = found
         .into_iter()
+        .zip(device_for)
+        .zip(matched_ids)
         .zip(answers)
-        .map(|((name, ip), goat)| TailnetPeer {
-            os: os_of(&ip),
+        .map(|((((name, ip), device), fleet_node_id), goat)| TailnetPeer {
+            os: device
+                .filter(|d| !d.os.is_empty())
+                .map(|d| TailnetOs::from_tailscale(&d.os)),
+            dns_name: device.and_then(|d| d.dns_name.clone()),
+            fleet_node_id,
             name,
             address: ip.to_string(),
             goat,
         })
         .collect();
     peers.sort_by(|a, b| {
-        b.goat
-            .cmp(&a.goat)
+        a.fleet_node_id
+            .is_some()
+            .cmp(&b.fleet_node_id.is_some())
+            .then(b.goat.cmp(&a.goat))
             .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then(a.address.cmp(&b.address))
     });

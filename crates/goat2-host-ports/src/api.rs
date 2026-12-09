@@ -641,6 +641,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_code_join(&self) -> bool {
         false
     }
+    /// This host answers `machine_invite_create` and `machine_join_invite`: sent as
+    /// `host_status.machineInvite`.
+    fn serves_machine_invite(&self) -> bool {
+        false
+    }
     /// Machines waiting to join through this one with a code: sent as `host_status.codeJoins` (the host wakes the
     /// status feed when the list changes).
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {

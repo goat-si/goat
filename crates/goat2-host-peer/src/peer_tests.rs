@@ -34,6 +34,8 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
         drain_state: Some(DrainState::Draining),
         auto_update: None,
         live_heads: Some(goat2_mesh::live_heads::LiveHeadTracker::new("dev-1", 7, 64).poke()),
+        tailscale_ipv4: Some("100.64.10.20".to_owned()),
+        tailscale_dns_name: Some("dev-1.tail1234.ts.net".to_owned()),
     };
 
     let raw = serde_json::to_value(&sample).unwrap();

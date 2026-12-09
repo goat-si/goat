@@ -326,6 +326,7 @@ fn both_machines_derive_the_same_rendezvous_label() {
     joiner.magic_dns = Some("Office-Mac.Tail1234.ts.net.".into());
     joiner.peers = vec![TailnetDevice {
         host_name: "win-box".into(),
+        dns_name: None,
         ips: vec![
             "100.101.1.2".parse().unwrap(),
             "fd7a:115c:a1e0::2".parse().unwrap(),

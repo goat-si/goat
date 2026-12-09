@@ -273,7 +273,7 @@ describe("Add a machine › computers on your tailnet", () => {
     await act(async () => answer!({ ok: false, message: "unused" }));
   });
 
-  it("keeps the user and port typed before the click", async () => {
+  it("keeps the user and port typed before the click across tab switches", async () => {
     const connect = vi.fn<AddMachinePort["connect"]>().mockResolvedValue({ ok: false, message: "unused" });
     const { container } = mount({
       listHosts: async () => ({ ok: true, value: { hosts: [] } }),
@@ -281,14 +281,16 @@ describe("Add a machine › computers on your tailnet", () => {
       connect,
     });
     await flush();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tab="ssh"]')!.click());
     setValue(container.querySelector<HTMLInputElement>('input[name="ssh-user"]')!, "jun");
     setValue(container.querySelector<HTMLInputElement>('input[name="ssh-port"]')!, "2222");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tab="tailscale"]')!.click());
     await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-peer="100.64.0.21"]')!.click());
     await flush();
     expect(connect).toHaveBeenCalledWith({ target: "100.64.0.21", user: "jun", port: 2222 });
   });
 
-  it("shows no tailnet list when the host has none or cannot read it", async () => {
+  it("shows unavailable state when the host cannot read tailnet peers", async () => {
     const { container } = mount({
       listHosts: async () => ({ ok: true, value: { hosts: [] } }),
       listTailnetPeers: async () => ({ ok: false, message: "Tailscale is not running." }),
@@ -296,12 +298,13 @@ describe("Add a machine › computers on your tailnet", () => {
     });
     await flush();
     expect(container.querySelector("[data-add-machine-tailnet]")).toBeNull();
+    expect(container.querySelector("[data-add-machine-tailnet-unavailable]")?.textContent).toContain("Tailscale is not running.");
   });
 
   // TS-2: in direct mode off a fleet member publishes no tailnet address, so the host's member filter lets it through
-  // and it would read as a computer to add over SSH again. A row that names a machine already in this fleet says so and
-  // opens that machine instead.
-  it("an already-linked machine says so and opens it instead of connecting over SSH", async () => {
+  // and it would read as a computer to add over SSH again. Already-linked machines move into the collapsible
+  // "Already in your fleet" section and open that machine instead of connecting over SSH again.
+  it("an already-linked machine separates into Already in your fleet and opens it instead of connecting over SSH", async () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     const connect = vi.fn<AddMachinePort["connect"]>();
     const open = vi.fn();
@@ -316,7 +319,7 @@ describe("Add a machine › computers on your tailnet", () => {
         value: {
           tailscale: "running",
           peers: [
-            { name: "studio", address: "100.64.0.20", goat: false, os: "macos" },
+            { name: "jun's Mac Studio", dnsName: "studio.tail1234.ts.net", fleetNodeId: "node-studio", address: "100.64.0.20", goat: false, os: "macos" },
             { name: "mini", address: "100.64.0.21", goat: false, os: "linux" },
           ],
         },
@@ -332,9 +335,13 @@ describe("Add a machine › computers on your tailnet", () => {
     };
     act(() => root.render(<AddMachineDialog port={port} onClose={onClose} fleet={fleet} />));
     await flush();
-    const rows = [...container.querySelectorAll<HTMLButtonElement>("[data-add-machine-tailnet-peer]")];
-    expect(rows.every((r) => r.tagName === "BUTTON")).toBe(true);
+    // Ready to connect lists only the unlinked peer; linked peers start collapsed.
+    expect(container.querySelector('[data-add-machine-tailnet-ready]')?.querySelectorAll('[data-add-machine-tailnet-peer]').length).toBe(1);
+    expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.21"]')?.textContent).toContain("Connect");
+    expect(container.querySelector('[data-add-machine-tailnet-linked-toggle]')?.textContent).toContain("Already in your fleet (1)");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-linked-toggle]')!.click());
     const linked = container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-linked="node-studio"]')!;
+    expect(linked.textContent).toContain("Studio");
     expect(linked.textContent).toContain("In your fleet");
     expect(linked.textContent).toContain("Online");
     expect(linked.textContent).toContain("Open");
@@ -342,9 +349,6 @@ describe("Add a machine › computers on your tailnet", () => {
     expect(open).toHaveBeenCalledWith("node-studio");
     expect(onClose).toHaveBeenCalled();
     expect(connect).not.toHaveBeenCalled();
-    // The other computer still connects over SSH.
-    expect(container.querySelector('[data-add-machine-tailnet-linked]')?.getAttribute("data-add-machine-tailnet-peer")).toBe("100.64.0.20");
-    expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.21"]')?.textContent).toContain("Connect");
     act(() => root.unmount());
   });
 
@@ -378,8 +382,177 @@ describe("Add a machine › computers on your tailnet", () => {
     act(() => root.render(<AddMachineDialog port={port} onClose={() => {}} fleet={fleet} />));
     await flush();
     expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.21"]')?.hasAttribute("data-add-machine-tailnet-linked")).toBe(false);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-linked-toggle]')!.click());
     expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.20"]')?.getAttribute("data-add-machine-tailnet-linked")).toBe("studio-node");
     expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.20"]')?.textContent).toContain("Offline");
+    act(() => root.unmount());
+  });
+});
+
+describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
+  it("generates a Pen 2 invite token + OS commands and joins with an invite token", async () => {
+    const createInvite = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        token: "goat2pen1_testToken12345",
+        relay: "https://relay.example",
+        expiresAt: "2030-01-01T00:00:00Z",
+        command: "curl -fsSL https://dl.example/i.sh | sh",
+        windowsCommand: "irm https://dl.example/i.ps1 | iex",
+      },
+    });
+    const joinInvite = vi.fn().mockResolvedValue({ ok: true, value: { machines: 2 } });
+    const onJoined = vi.fn();
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <AddMachineDialog
+          port={{
+            listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+            connect: async () => ({ ok: false, message: "unused" }),
+            createInvite,
+            joinInvite,
+          }}
+          identity={{ machines: 1, account: "anonymous" }}
+          onJoined={onJoined}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    expect(container.querySelector('[data-add-machine-tab="pen"]')?.getAttribute("aria-selected")).toBe("true");
+    await act(async () => button(container, "Generate invite code").click());
+    await flush();
+    expect(createInvite).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-add-machine-invite-token]")?.textContent).toBe("goat2pen1_testToken12345");
+    expect(container.querySelector("[data-add-machine-invite-command]")?.textContent).toContain("curl -fsSL");
+    await act(async () => button(container, "Windows (PowerShell)").click());
+    expect(container.querySelector("[data-add-machine-invite-command]")?.textContent).toContain("irm https://dl.example/i.ps1");
+
+    // Paste invite token to join another computer.
+    const input = container.querySelector<HTMLInputElement>("[data-add-machine-join-input]")!;
+    setValue(input, "goat2pen1_remoteToken999");
+    await act(async () => button(container, "Join").click());
+    await flush();
+    expect(joinInvite).toHaveBeenCalledWith({ token: "goat2pen1_remoteToken999" });
+    expect(onJoined).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-add-machine-pen-joined]")?.textContent).toContain("2 machines");
+    act(() => root.unmount());
+  });
+
+  it("refuses 6-digit SAS code join on account-bound machines (A-Gate P1-1)", async () => {
+    const codeJoinStart = vi.fn();
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <AddMachineDialog
+          port={{
+            listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+            connect: async () => ({ ok: false, message: "unused" }),
+            createInvite: async () => ({ ok: false, message: "unused" }),
+            joinInvite: async () => ({ ok: false, message: "unused" }),
+            codeJoinStart,
+            codeJoinFinish: async () => ({ ok: false, message: "unused" }),
+          }}
+          identity={{ machines: 1, account: "account" }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    const input = container.querySelector<HTMLInputElement>("[data-add-machine-join-input]")!;
+    setValue(input, "100.64.0.20");
+    await act(async () => button(container, "Join").click());
+    await flush();
+    expect(codeJoinStart).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-add-machine-join-error]")?.textContent).toContain("signed in to an account");
+    act(() => root.unmount());
+  });
+
+  it("guides Windows Tailscale peers to Pen 2 invite + PowerShell with SSH fallback", async () => {
+    const createInvite = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        token: "goat2pen1_winToken777",
+        relay: "https://relay.example",
+        expiresAt: "2030-01-01T00:00:00Z",
+        windowsCommand: "irm https://dl.example/i.ps1 | iex",
+      },
+    });
+    const connect = vi.fn<AddMachinePort["connect"]>().mockResolvedValue({ ok: false, message: "unused" });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <AddMachineDialog
+          port={{
+            listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+            listTailnetPeers: async () => ({
+              ok: true,
+              value: {
+                tailscale: "running",
+                peers: [{ name: "DESKTOP-WIN", address: "100.88.192.37", goat: false, os: "windows" }],
+              },
+            }),
+            createInvite,
+            connect,
+          }}
+          identity={{ machines: 3, account: "account" }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tab="tailscale"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-peer="100.88.192.37"]')!.click());
+    await flush();
+    expect(connect).not.toHaveBeenCalled();
+    expect(createInvite).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-add-machine-tailnet-guided="100.88.192.37"]')?.textContent).toContain("PowerShell");
+    expect(container.textContent).toContain("goat2pen1_winToken777");
+    await act(async () => button(container, "Connect over SSH").click());
+    await flush();
+    expect(connect).toHaveBeenCalledWith({ target: "100.88.192.37" });
+    act(() => root.unmount());
+  });
+
+  it("validates non-ASCII machine names before join and offers a 1-click ASCII slug suggestion", async () => {
+    const joinInvite = vi.fn().mockResolvedValue({ ok: true, value: { machines: 2 } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <AddMachineDialog
+          port={{
+            listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+            connect: async () => ({ ok: false, message: "unused" }),
+            joinInvite,
+          }}
+          identity={{ machines: 1, account: "anonymous" }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    setValue(container.querySelector<HTMLInputElement>("[data-add-machine-join-input]")!, "goat2pen1_validToken123");
+    setValue(container.querySelector<HTMLInputElement>("[data-add-machine-join-name]")!, "운동박스");
+    expect(button(container, "Join").disabled).toBe(true);
+    expect(container.querySelector("[data-add-machine-join-name-invalid]")?.textContent).toContain("undongbakseu");
+    await act(async () => button(container, 'Use "undongbakseu"').click());
+    expect(button(container, "Join").disabled).toBe(false);
+    await act(async () => button(container, "Join").click());
+    await flush();
+    expect(joinInvite).toHaveBeenCalledWith({ token: "goat2pen1_validToken123", name: "undongbakseu" });
     act(() => root.unmount());
   });
 });

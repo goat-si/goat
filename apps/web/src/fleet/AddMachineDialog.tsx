@@ -1,39 +1,49 @@
-import { HostErrorText } from "../i18n/HostErrorText";
-import { localizeHostError } from "../i18n/hostErrors";
-// Add a machine over SSH (lane goat2_ssh_fleet_connect): pick an ~/.ssh/config, Pen or known_hosts host or type an
-// address, review the host key once, and GOAT installs itself there and joins it to this fleet.
-// GOAT 1 parity @ 916b5ccc1b2: ConnectionEnvironmentsSection.tsx:1496-1751 (fields, "Connect"), HandoffReview.tsx:19-92
-// (the trust review copy), SshPreflightChecklist / preflight.ts copy for failures, PendingSshAddRow toasts.
+// Add a machine onboarding dialog: top-anchored 3-zone scrollable L3-Overlay with 3-tab IA
+// (Pen 2 Desktop-to-Desktop | Tailscale 1-click & deduplicated fleet | SSH Advanced).
+// GOAT 1 parity @ 916b5ccc1b2: ConnectionEnvironmentsSection.tsx:1496-1751 (SSH fields, Connect),
+// HandoffReview.tsx:19-92 (trust review copy), SshPreflightChecklist / preflight.ts failure copy.
 import { useEffect, useId, useRef, useState } from "react";
-import type { LanConnectionsStatus, SshConnectResult, SshForgetResult, SshHostList, SshHostSource, TailnetPeer, TailnetPeerList } from "@goat2/contracts-rs";
+import type {
+  LanConnectionsStatus,
+  MachineInvite,
+  SshConnectResult,
+  SshHostList,
+  TailnetPeer,
+  TailscaleState,
+} from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import type { TailscaleOffKey } from "../identity/tailscaleReach.ts";
-import { Button, INK, MUTED, FAINT, text } from "../providers/ui.tsx";
+import { isValidPenMachineName } from "../onboarding/machineSlug.ts";
+import { Button } from "../providers/ui.tsx";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
+import { AddMachinePenTab } from "./addMachine/AddMachinePenTab.tsx";
+import { AddMachineSshTab } from "./addMachine/AddMachineSshTab.tsx";
+import { AddMachineTailscaleTab } from "./addMachine/AddMachineTailscaleTab.tsx";
+import "./addMachine/addMachine.css";
+import { CloseIcon } from "./addMachine/icons.tsx";
+import {
+  canUseCodeJoin,
+  classifyJoinInput,
+  linkedMember,
+  sshCandidate,
+  type AddMachineAnswer,
+  type AddMachineFleet,
+  type AddMachineFleetMember,
+  type AddMachineIdentityInfo,
+  type AddMachinePort,
+  type AddMachineTab,
+  type CodeJoinPhase,
+  type SshPhase,
+} from "./addMachine/types.ts";
 
-export type AddMachineAnswer<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly message: string };
-
-/** What the dialog needs from the host (HostClient.sshHostsList / sshConnect in the app; fakes in tests). */
-export interface AddMachinePort {
-  readonly listHosts: () => Promise<AddMachineAnswer<SshHostList>>;
-  /** The computers Tailscale sees that are not in this fleet yet (tailnet_peers_list). Absent on a host without
-   * host_status.tailnetPeers; each one connects over SSH to its tailnet address in one click. */
-  readonly listTailnetPeers?: () => Promise<AddMachineAnswer<TailnetPeerList>>;
-  readonly connect: (input: {
-    readonly target: string;
-    readonly user?: string;
-    readonly port?: number;
-    readonly trustToken?: string;
-  }) => Promise<AddMachineAnswer<SshConnectResult>>;
-  /** Forget a host GOAT saved (its alias and pinned key). */
-  readonly forget?: (alias: string) => Promise<AddMachineAnswer<SshForgetResult>>;
-  /** Take or renew (release false) or end (release true) the lease that keeps connections on this network open while
-   * the dialog is open, so a new machine can join this one with a code (lan_lease, docs/design/pen-lan-off.md rule 4 B).
-   * Absent on a host without the switch; refused on Windows (relay only). */
-  readonly lease?: (leaseId: string, release: boolean) => Promise<AddMachineAnswer<LanConnectionsStatus>>;
-}
+export type {
+  AddMachineAnswer,
+  AddMachineFleet,
+  AddMachineFleetMember,
+  AddMachineIdentityInfo,
+  AddMachinePort,
+  AddMachineTab,
+};
 
 /** How often an open dialog renews its lease; the host ends one not renewed for 10 minutes. */
 export const LAN_LEASE_RENEW_MS = 60_000;
@@ -43,68 +53,12 @@ function newLeaseId(): string {
   return uuid ?? `lease-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-type Phase =
-  | { readonly kind: "form"; readonly error?: string }
-  | { readonly kind: "connecting"; readonly approving: boolean }
-  | { readonly kind: "review"; readonly result: SshConnectResult }
-  | { readonly kind: "failed"; readonly result: SshConnectResult }
-  | { readonly kind: "connected"; readonly result: SshConnectResult };
-
-const SOURCE_KEY: Record<SshHostSource, "fleet.add.source.sshConfig" | "fleet.add.source.pen" | "fleet.add.source.goat" | "fleet.add.source.knownHosts"> = {
-  ssh_config: "fleet.add.source.sshConfig",
-  pen: "fleet.add.source.pen",
-  goat: "fleet.add.source.goat",
-  known_hosts: "fleet.add.source.knownHosts",
-};
-
-const OS_LABEL: Record<string, string> = { linux: "Linux", darwin: "macOS", macos: "macOS", windows: "Windows" };
-
-/** A tailnet device SSH can add: a computer, or any device whose GOAT answers. Phones, other devices and ones of unknown
- * kind are left out (as the code join list does). */
-function sshCandidate(peer: TailnetPeer): boolean {
-  return peer.goat || peer.os === "macos" || peer.os === "linux" || peer.os === "windows";
+function initialTabFor(port: AddMachinePort, initialTarget: string): AddMachineTab {
+  if (initialTarget.trim() !== "") return "ssh";
+  if (port.createInvite || port.joinInvite || port.codeJoinStart) return "pen";
+  if (port.listTailnetPeers) return "tailscale";
+  return "ssh";
 }
-
-/** A machine already in this fleet, as the dialog matches tailnet devices against it. */
-export interface AddMachineFleetMember {
-  readonly nodeId: string;
-  readonly name: string;
-  readonly online: boolean;
-}
-
-/** The fleet the dialog adds to, and how to open one of its machines (Settings › Machines detail). */
-export interface AddMachineFleet {
-  readonly machines: ReadonlyArray<AddMachineFleetMember>;
-  readonly open: (nodeId: string) => void;
-}
-
-/** A name compared loosely: case and punctuation aside ("Jun's Mini" and "juns-mini" match). */
-function nameKey(name: string): string {
-  return name.trim().toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
-}
-
-/** The fleet member a tailnet device is, by name. tailnet_peers_list leaves out devices holding an address a member
- * published, but a member in direct mode off publishes none (TS-1), so it can still be listed: it is then opened, not
- * added over SSH again. Only the first label of a MagicDNS name counts ("studio.tail1234.ts.net" is "studio"), and only
- * a name exactly one member has links: GOAT names are not unique, and a guess between two would hide Connect. */
-function linkedMember(peer: TailnetPeer, fleet: AddMachineFleet | undefined): AddMachineFleetMember | null {
-  if (!fleet) return null;
-  const [label = ""] = peer.name.trim().split(".");
-  const key = nameKey(label);
-  if (key === "") return null;
-  const matches = fleet.machines.filter((machine) => nameKey(machine.name) === key);
-  return matches.length === 1 ? (matches[0] ?? null) : null;
-}
-
-const field = {
-  boxSizing: "border-box",
-  height: 32,
-  borderRadius: 8,
-  border: "1px solid var(--goat2-input-border, #DFDFDF)",
-  paddingInline: 10,
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  ...text(13, INK),
-} as const;
 
 export function AddMachineDialog({
   port,
@@ -113,45 +67,78 @@ export function AddMachineDialog({
   initialTarget = "",
   onJoined,
   fleet,
+  identity,
 }: {
   readonly port: AddMachinePort;
   readonly onClose: () => void;
-  /** Set while this machine has no account and Tailscale is off (PRD part10 done condition 2): said above the form. */
+  /** Set while this machine has no account and Tailscale is off (PRD part10 done condition 2). */
   readonly tailscaleOff?: TailscaleOffKey | null;
-  /** The host field filled in on open (a tailnet computer the code join list handed over). */
+  /** The host field filled in on open (opens directly on the SSH tab). */
   readonly initialTarget?: string;
   /** Called once a machine joined this fleet (before the person closes the dialog). */
-  readonly onJoined?: (result: SshConnectResult) => void;
-  /** This fleet's machines: a tailnet device that is one of them opens it instead of connecting over SSH. */
+  readonly onJoined?: (result?: SshConnectResult) => void;
+  /** This fleet's machines: a tailnet device already in it opens that machine instead of connecting again. */
   readonly fleet?: AddMachineFleet | undefined;
+  /** This machine's identity (fleet count + anonymous/account mode) to choose legal Pen 2 flows. */
+  readonly identity?: AddMachineIdentityInfo | undefined;
 }) {
   const webT = useWebT();
   const titleId = useId();
-  const listId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const [tab, setTab] = useState<AddMachineTab>(() => initialTabFor(port, initialTarget));
   const [hosts, setHosts] = useState<SshHostList["hosts"]>([]);
+  const [tailnetState, setTailnetState] = useState<TailscaleState | null>(null);
+  const [tailnetError, setTailnetError] = useState<string | null>(null);
   const [tailnetPeers, setTailnetPeers] = useState<ReadonlyArray<TailnetPeer>>([]);
+  const [tailnetLoading, setTailnetLoading] = useState(Boolean(port.listTailnetPeers));
+  const [tailnetScanning, setTailnetScanning] = useState(false);
+  const [guidedPeer, setGuidedPeer] = useState<TailnetPeer | null>(null);
+
+  // SSH tab state (preserved across tab switches)
   const [target, setTarget] = useState(initialTarget);
   const [user, setUser] = useState("");
   const [portText, setPortText] = useState("");
-  const [phase, setPhase] = useState<Phase>({ kind: "form" });
-  const [forgetting, setForgetting] = useState<string | null>(null);
-  const [forgetError, setForgetError] = useState<string | null>(null);
+  const [sshPhase, setSshPhase] = useState<SshPhase>({ kind: "form" });
   const [listRound, setListRound] = useState(0);
-  // The lease function as the dialog opened with it: the port object is rebuilt on every parent render.
+
+  // Pen 2 tab state (preserved across tab switches)
+  const [invite, setInvite] = useState<MachineInvite | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [joinInput, setJoinInput] = useState("");
+  const [joinName, setJoinName] = useState("");
+  const [joinBusy, setJoinBusy] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [joinSuccessMachines, setJoinSuccessMachines] = useState<number | null>(null);
+  const [codeJoin, setCodeJoin] = useState<CodeJoinPhase>({ kind: "idle" });
+  const activeCodeJoinRef = useRef<string | null>(null);
+
+  // LAN lease state
   const [lease] = useState(() => port.lease);
   const [leased, setLeased] = useState(false);
-  // A second click before React shows the connecting state must not start a second ssh_connect.
-  const inFlight = useRef(false);
-  const busy = phase.kind === "connecting";
+  const [lanStatus, setLanStatus] = useState<LanConnectionsStatus | null>(null);
+
+  // Single-flight guard for SSH connect so double-clicks cannot overlap.
+  const sshInFlight = useRef(false);
+  const hasPenTab = Boolean(port.createInvite || port.joinInvite || port.codeJoinStart);
+  const hasTailscaleTab = Boolean(port.listTailnetPeers);
+  const canCodeJoin = canUseCodeJoin(port, identity, fleet);
+  const sshBusy = sshPhase.kind === "connecting";
+  const busy = sshBusy || joinBusy || codeJoin.kind === "starting";
+
+  const tabs: ReadonlyArray<AddMachineTab> = [
+    ...(hasPenTab ? (["pen"] as const) : []),
+    ...(hasTailscaleTab ? (["tailscale"] as const) : []),
+    "ssh",
+  ];
+  const activeTab: AddMachineTab = tabs.includes(tab) ? tab : (tabs[0] ?? "ssh");
+  const unlinkedTailnetCount = tailnetPeers.filter((p) => linkedMember(p, fleet) === null).length;
 
   // oxlint-disable-next-line goat/react-effect-budget -- Keep connections on this network open while the dialog is open (lan_lease): take on open, renew every minute, end on close.
   useEffect(() => {
     if (!lease) return;
     const id = newLeaseId();
     let live = true;
-    // One call at a time, in order: the end of the lease never overtakes a take still in flight, which would leave
-    // the host holding it for ten minutes after the dialog closed (slice 2b review r1).
     let chain: Promise<unknown> = Promise.resolve();
     const send = (release: boolean) => {
       const next = chain.then(() => lease(id, release));
@@ -160,7 +147,9 @@ export function AddMachineDialog({
     };
     const take = () => {
       void send(false).then((answer) => {
-        if (live) setLeased(answer.ok);
+        if (!live) return;
+        setLeased(answer.ok);
+        if (answer.ok) setLanStatus(answer.value);
       }, () => undefined);
     };
     take();
@@ -172,21 +161,35 @@ export function AddMachineDialog({
     };
   }, [lease]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Load the host's ssh host list and the computers on its tailnet once when the dialog opens.
+  // oxlint-disable-next-line goat/react-effect-budget -- Load the host's SSH host list and tailnet peers on open and rescan; cancel any pending code join on unmount.
   useEffect(() => {
     let live = true;
     void port.listHosts().then((answer) => {
       if (live && answer.ok) setHosts(answer.value.hosts);
     });
-    void port.listTailnetPeers?.().then((answer) => {
-      if (live && answer.ok) setTailnetPeers(answer.value.peers.filter(sshCandidate));
-    });
+    if (port.listTailnetPeers) {
+      setTailnetScanning(true);
+      void port.listTailnetPeers().then((answer) => {
+        if (!live) return;
+        setTailnetLoading(false);
+        setTailnetScanning(false);
+        if (answer.ok) {
+          setTailnetState(answer.value.tailscale);
+          setTailnetError(null);
+          setTailnetPeers(answer.value.peers.filter(sshCandidate));
+        } else {
+          setTailnetState(null);
+          setTailnetError(answer.message);
+          setTailnetPeers([]);
+        }
+      });
+    }
     return () => {
       live = false;
     };
   }, [port, listRound]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Modal focus trap and Escape while the dialog is open.
+  // oxlint-disable-next-line goat/react-effect-budget -- Modal focus trap and Escape handling while the dialog is open.
   useEffect(() => {
     const detach = dialogRef.current ? attachModalFocusTrap(dialogRef.current) : undefined;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -199,23 +202,28 @@ export function AddMachineDialog({
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       detach?.();
+      const pendingJoinId = activeCodeJoinRef.current;
+      if (pendingJoinId !== null && port.codeJoinFinish) {
+        activeCodeJoinRef.current = null;
+        void port.codeJoinFinish(pendingJoinId, false);
+      }
     };
-  }, [busy, onClose]);
+  }, [busy, onClose, port]);
 
-  const run = async (trustToken?: string, targetOverride?: string) => {
-    if (inFlight.current) return;
+  const runSsh = async (trustToken?: string, targetOverride?: string) => {
+    if (sshInFlight.current) return;
     const t = (targetOverride ?? target).trim();
     if (t.length === 0) {
-      setPhase({ kind: "form", error: webT("fleet.add.error.emptyHost") });
+      setSshPhase({ kind: "form", error: webT("fleet.add.error.emptyHost") });
       return;
     }
     const portNumber = portText.trim() === "" ? undefined : Number(portText.trim());
     if (portNumber !== undefined && !(Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535)) {
-      setPhase({ kind: "form", error: webT("fleet.add.error.port") });
+      setSshPhase({ kind: "form", error: webT("fleet.add.error.port") });
       return;
     }
-    setPhase({ kind: "connecting", approving: trustToken !== undefined });
-    inFlight.current = true;
+    setSshPhase({ kind: "connecting", approving: trustToken !== undefined });
+    sshInFlight.current = true;
     const answer = await port
       .connect({
         target: t,
@@ -224,54 +232,245 @@ export function AddMachineDialog({
         ...(trustToken !== undefined ? { trustToken } : {}),
       })
       .finally(() => {
-        inFlight.current = false;
+        sshInFlight.current = false;
       });
     if (!answer.ok) {
-      setPhase({ kind: "form", error: answer.message });
+      setSshPhase({ kind: "form", error: answer.message });
       return;
     }
     const result = answer.value;
-    if (result.outcome === "needs_trust") setPhase({ kind: "review", result });
+    if (result.outcome === "needs_trust") setSshPhase({ kind: "review", result });
     else if (result.outcome === "connected") {
-      setPhase({ kind: "connected", result });
+      setSshPhase({ kind: "connected", result });
       onJoined?.(result);
-    } else setPhase({ kind: "failed", result });
+    } else setSshPhase({ kind: "failed", result });
   };
 
-  /** One click on a tailnet computer: its address goes in the host field and the SSH connect starts. */
-  const connectTailnetPeer = (peer: TailnetPeer) => {
-    setTarget(peer.address);
-    void run(undefined, peer.address);
+  const generateInvite = async () => {
+    if (!port.createInvite || inviteBusy) return;
+    setInviteBusy(true);
+    setInviteError(null);
+    const answer = await port.createInvite().finally(() => {
+      setInviteBusy(false);
+    });
+    if (answer.ok) {
+      setInvite(answer.value);
+    } else {
+      setInviteError(answer.message);
+    }
   };
 
-  const tailnetRows = tailnetPeers.map((peer) => ({ peer, member: linkedMember(peer, fleet) }));
-  const saved = hosts.filter((h) => h.source === "goat");
-  const confirmForget = async (alias: string) => {
-    if (!port.forget) return;
-    const answer = await port.forget(alias);
-    if (!answer.ok) {
-      setForgetError(answer.message);
+  const startCodeJoin = async (address: string, peerName: string, machineName?: string) => {
+    if (!port.codeJoinStart || !canCodeJoin) return;
+    setTab("pen");
+    setJoinError(null);
+    setCodeJoin({ kind: "starting", peerName });
+    const started = await port.codeJoinStart({ address, ...(machineName ? { name: machineName } : {}) });
+    if (!started.ok) {
+      setCodeJoin({ kind: "error", message: started.message, peerAddress: address, peerName });
       return;
     }
-    setForgetting(null);
-    setForgetError(null);
+    activeCodeJoinRef.current = started.value.joinId;
+    setCodeJoin({ kind: "verify", joinId: started.value.joinId, code: started.value.code, peerName });
+  };
+
+  const confirmCodeJoin = async () => {
+    if (codeJoin.kind !== "verify" || !port.codeJoinFinish) return;
+    const { joinId, code, peerName } = codeJoin;
+    activeCodeJoinRef.current = joinId;
+    setCodeJoin({ kind: "waiting", joinId, code, peerName });
+    const done = await port.codeJoinFinish(joinId, true);
+    if (activeCodeJoinRef.current !== joinId) return;
+    activeCodeJoinRef.current = null;
+    if (done.ok && done.value.outcome === "joined") {
+      setCodeJoin({ kind: "joined", machines: done.value.machines ?? null });
+      onJoined?.();
+      return;
+    }
+    const message = !done.ok
+      ? done.message
+      : done.value.outcome === "declined"
+        ? webT("onboarding.j3.declined", { peerName })
+        : done.value.outcome === "expired"
+          ? webT("onboarding.j3.expired", { peerName })
+          : done.value.message ?? webT("fleet.add.failedGeneric");
+    setCodeJoin({ kind: "error", message, peerName });
+  };
+
+  const cancelCodeJoin = () => {
+    if ((codeJoin.kind === "verify" || codeJoin.kind === "waiting") && port.codeJoinFinish) {
+      activeCodeJoinRef.current = null;
+      void port.codeJoinFinish(codeJoin.joinId, false);
+    }
+    setCodeJoin({ kind: "idle" });
+  };
+
+  const submitJoinInput = async () => {
+    const parsed = classifyJoinInput(joinInput);
+    if (parsed.kind === "empty") return;
+    const trimmedName = joinName.trim();
+    if (trimmedName !== "" && !isValidPenMachineName(trimmedName)) {
+      setJoinError(webT("onboarding.j0.machineInvalid"));
+      return;
+    }
+    setJoinError(null);
+    if (parsed.kind === "token") {
+      if (!port.joinInvite || joinBusy) return;
+      setJoinBusy(true);
+      const answer = await port
+        .joinInvite({ token: parsed.token, ...(trimmedName !== "" ? { name: trimmedName } : {}) })
+        .finally(() => {
+          setJoinBusy(false);
+        });
+      if (!answer.ok) {
+        setJoinError(answer.message);
+        return;
+      }
+      setJoinSuccessMachines(answer.value.machines ?? 2);
+      onJoined?.();
+      return;
+    }
+    if (!canCodeJoin) {
+      setJoinError(
+        identity?.account === "account"
+          ? webT("fleet.add.pen.accountRequiresInvite")
+          : webT("fleet.add.pen.invalidTokenOnly"),
+      );
+      return;
+    }
+    await startCodeJoin(parsed.address, parsed.address, trimmedName !== "" ? trimmedName : undefined);
+  };
+
+  const connectOverSshFromPeer = (peer: TailnetPeer) => {
+    setGuidedPeer(null);
+    setTarget(peer.address);
+    setTab("ssh");
+    void runSsh(undefined, peer.address);
+  };
+
+  const handleSelectUnlinkedPeer = (peer: TailnetPeer) => {
+    // 1. Anonymous solo machine + running GOAT peer: 1-click Pen 2 6-digit SAS code join.
+    if (canCodeJoin && peer.goat) {
+      void startCodeJoin(peer.address, peer.name);
+      return;
+    }
+    // 2. Running GOAT peer or Windows peer when this host can mint a Pen 2 invite: guided Pen 2 invite panel (zero Windows OpenSSH pain).
+    if (port.createInvite && (peer.goat || peer.os === "windows")) {
+      setGuidedPeer(peer);
+      if (!invite && !inviteBusy) {
+        void generateInvite();
+      }
+      return;
+    }
+    // 3. Headless macOS/Linux peer (or legacy host without Pen invite): 1-click SSH connect (with Pen 2 fallback on failure).
+    connectOverSshFromPeer(peer);
+  };
+
+  const forgetSavedHost = async (alias: string) => {
+    if (!port.forget) return { ok: false, message: webT("fleet.add.failedGeneric") };
+    const answer = await port.forget(alias);
+    if (!answer.ok) return { ok: false, message: answer.message };
     setListRound((n) => n + 1);
+    return { ok: true };
+  };
+
+  const switchToSsh = (prefill?: string) => {
+    if (prefill) setTarget(prefill);
+    setSshPhase({ kind: "form" });
+    setTab("ssh");
+  };
+
+  const switchToPen = () => {
+    setSshPhase({ kind: "form" });
+    setTab("pen");
+  };
+
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = index;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabs.length - 1;
+    else return;
+    event.preventDefault();
+    const next = tabs[nextIndex];
+    if (next) {
+      setTab(next);
+      setGuidedPeer(null);
+      dialogRef.current?.querySelector<HTMLButtonElement>(`[data-add-machine-tab="${next}"]`)?.focus();
+    }
   };
 
   const title =
-    phase.kind === "review"
+    activeTab === "ssh" && sshPhase.kind === "review"
       ? webT("fleet.add.trustTitle")
-      : phase.kind === "failed"
-        ? webT("fleet.add.failedTitle", { host: phase.result.target })
+      : activeTab === "ssh" && sshPhase.kind === "failed"
+        ? webT("fleet.add.failedTitle", { host: sshPhase.result.target })
         : webT("fleet.add.title");
+
+  const showTabBar = tabs.length > 1 && !(activeTab === "ssh" && (sshPhase.kind === "review" || sshPhase.kind === "failed" || sshPhase.kind === "connected"));
+
+  const renderFooter = () => {
+    if (activeTab === "ssh") {
+      if (sshPhase.kind === "review") {
+        return (
+          <div className="add-machine-footer">
+            <Button onClick={() => setSshPhase({ kind: "form" })}>{webT("fleet.add.decline")}</Button>
+            <Button primary onClick={() => void runSsh(sshPhase.result.trustToken)}>
+              {webT("fleet.add.approve")}
+            </Button>
+          </div>
+        );
+      }
+      if (sshPhase.kind === "failed") {
+        return (
+          <div className="add-machine-footer">
+            <Button onClick={onClose}>{webT("fleet.add.close")}</Button>
+            <Button primary onClick={() => setSshPhase({ kind: "form" })}>
+              {webT("fleet.add.tryAgain")}
+            </Button>
+          </div>
+        );
+      }
+      if (sshPhase.kind === "connected") {
+        return (
+          <div className="add-machine-footer">
+            <Button primary onClick={onClose}>
+              {webT("fleet.add.done")}
+            </Button>
+          </div>
+        );
+      }
+      return (
+        <div className="add-machine-footer">
+          <Button onClick={onClose} disabled={sshBusy}>
+            {webT("fleet.add.cancel")}
+          </Button>
+          <Button primary onClick={() => void runSsh()} disabled={sshBusy}>
+            {sshBusy ? webT("fleet.add.connectingShort") : webT("fleet.add.connect")}
+          </Button>
+        </div>
+      );
+    }
+    if (activeTab === "pen" && (codeJoin.kind === "verify" || codeJoin.kind === "waiting" || codeJoin.kind === "joined" || joinSuccessMachines !== null)) {
+      return null;
+    }
+    return (
+      <div className="add-machine-footer">
+        <Button onClick={onClose} disabled={busy}>
+          {webT("fleet.add.close")}
+        </Button>
+      </div>
+    );
+  };
 
   return (
     <div
       data-add-machine-backdrop=""
+      className="add-machine-backdrop"
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
-      style={{ alignItems: "center", backgroundColor: "rgba(0, 0, 0, 0.35)", display: "flex", inset: 0, justifyContent: "center", padding: 20, position: "fixed", zIndex: 1000 }}
     >
       <div
         ref={dialogRef}
@@ -280,221 +479,159 @@ export function AddMachineDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         data-add-machine-dialog=""
-        style={{
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          border: "1px solid var(--goat2-border, #ECECEC)",
-          borderRadius: 12,
-          boxShadow: "0 12px 32px rgba(0, 0, 0, 0.14)",
-          boxSizing: "border-box",
-          display: "flex",
-          flexDirection: "column",
-          gap: 14,
-          maxWidth: 480,
-          padding: "20px 22px",
-          width: "100%",
-        }}
+        className="add-machine-dialog"
       >
-        <h2 id={titleId} style={{ ...text(15, INK, 600), margin: 0 }}>{title}</h2>
-
-        {phase.kind === "form" || phase.kind === "connecting" ? (
-          <>
-            <div style={text(13, MUTED)}>{webT("fleet.add.description")}</div>
-            {leased ? (
-              <div role="note" data-add-machine-lan-lease="" style={text(12, MUTED)}>
-                {webT("fleet.add.lanLease")}
-              </div>
-            ) : null}
-            {tailscaleOff !== null ? (
-              <div
-                role="note"
-                data-add-machine-tailscale-off=""
-                style={{ ...text(13, INK), backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderRadius: 8, padding: "8px 10px" }}
-              >
-                {webT(tailscaleOff)}
-              </div>
-            ) : null}
-            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span style={text(12, MUTED, 500)}>{webT("fleet.add.hostLabel")}</span>
-              <input
-                name="ssh-host"
-                list={listId}
-                value={target}
-                disabled={busy}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={webT("fleet.add.hostPlaceholder")}
-                onChange={(e) => setTarget(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !busy) void run();
-                }}
-                style={field}
-              />
-              <datalist id={listId}>
-                {hosts.map((h) => (
-                  <option key={h.target} value={h.target} label={webT(SOURCE_KEY[h.source])} />
-                ))}
-              </datalist>
-            </label>
-            <div style={{ display: "flex", gap: 10 }}>
-              <label style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 6 }}>
-                <span style={text(12, MUTED, 500)}>{webT("fleet.add.userLabel")}</span>
-                <input name="ssh-user" value={user} disabled={busy} autoComplete="off" spellCheck={false} placeholder={webT("fleet.add.userPlaceholder")} onChange={(e) => setUser(e.target.value)} style={field} />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 6, width: 96 }}>
-                <span style={text(12, MUTED, 500)}>{webT("fleet.add.portLabel")}</span>
-                <input name="ssh-port" value={portText} disabled={busy} inputMode="numeric" placeholder="22" onChange={(e) => setPortText(e.target.value)} style={field} />
-              </label>
+        <div className="add-machine-header">
+          <div className="add-machine-header-row">
+            <div className="add-machine-title-group">
+              <h2 id={titleId} className="add-machine-title">
+                {title}
+              </h2>
+              {showTabBar ? <p className="add-machine-subtitle">{webT("fleet.add.subtitle")}</p> : null}
             </div>
-            <div style={text(12, FAINT)}>{webT("fleet.add.keysOnly")}</div>
-            {tailnetPeers.length > 0 ? (
-              <div data-add-machine-tailnet="" style={{ borderTop: "1px solid var(--goat2-line)", display: "flex", flexDirection: "column", gap: 6, paddingTop: 10 }}>
-                <span style={text(12, MUTED, 500)}>{webT("fleet.add.tailnetTitle")}</span>
-                {tailnetRows.map(({ peer, member }) => (
+            <button
+              type="button"
+              className="add-machine-close"
+              aria-label={webT("fleet.add.close")}
+              disabled={busy}
+              onClick={onClose}
+            >
+              <CloseIcon />
+            </button>
+          </div>
+
+          {showTabBar ? (
+            <div role="tablist" aria-label={webT("fleet.add.methodAria")} className="add-machine-tablist">
+              {tabs.map((id, index) => {
+                const selected = activeTab === id;
+                const label =
+                  id === "pen"
+                    ? webT("fleet.add.tab.pen")
+                    : id === "tailscale"
+                      ? webT("fleet.add.tab.tailscale")
+                      : webT("fleet.add.tab.ssh");
+                return (
                   <button
-                    key={peer.address}
+                    key={id}
                     type="button"
-                    data-add-machine-tailnet-peer={peer.address}
-                    data-add-machine-tailnet-linked={member?.nodeId}
+                    role="tab"
+                    data-add-machine-tab={id}
+                    aria-selected={selected}
+                    tabIndex={selected ? 0 : -1}
                     disabled={busy}
+                    className="add-machine-tab"
                     onClick={() => {
-                      if (member !== null && fleet) {
-                        fleet.open(member.nodeId);
-                        onClose();
-                        return;
-                      }
-                      connectTailnetPeer(peer);
+                      setTab(id);
+                      setGuidedPeer(null);
                     }}
-                    style={{
-                      alignItems: "center",
-                      appearance: "none",
-                      backgroundColor: "var(--goat2-surface-subtle)",
-                      border: "1px solid var(--goat2-border)",
-                      borderRadius: 8,
-                      boxSizing: "border-box",
-                      cursor: busy ? "default" : "pointer",
-                      display: "flex",
-                      font: "inherit",
-                      gap: 8,
-                      justifyContent: "space-between",
-                      opacity: busy ? 0.6 : 1,
-                      padding: "7px 10px",
-                      textAlign: "start",
-                      width: "100%",
-                    }}
+                    onKeyDown={(event) => onTabKeyDown(event, index)}
                   >
-                    <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                      <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{peer.name}</span>
-                      <span style={text(12, FAINT)}>
-                        {(member !== null
-                          ? [peer.address, webT("fleet.add.tailnetLinked"), member.online ? webT("fleet.add.tailnetLinkedOnline") : webT("fleet.add.tailnetLinkedOffline")]
-                          : [peer.address, peer.os ? OS_LABEL[peer.os] : null, peer.goat ? webT("fleet.add.tailnetGoat") : null]
-                        ).filter(Boolean).join(" · ")}
+                    <span>{label}</span>
+                    {id === "tailscale" && unlinkedTailnetCount > 0 ? (
+                      <span className="add-machine-tab-count" data-add-machine-tailnet-count="">
+                        {unlinkedTailnetCount}
                       </span>
-                    </span>
-                    <span style={{ ...text(12, INK, 500), flexShrink: 0 }}>{member !== null ? webT("fleet.add.tailnetOpen") : webT("fleet.add.connect")}</span>
+                    ) : null}
                   </button>
-                ))}
-              </div>
-            ) : null}
-            {phase.kind === "form" && phase.error ? (
-              <div role="alert" style={text(13, "var(--goat2-danger-text, #b42318)")}><HostErrorText message={phase.error} /></div>
-            ) : null}
-            {phase.kind === "connecting" ? (
-              <div role="status" style={text(13, MUTED)}>
-                {phase.approving ? webT("fleet.add.connectingApproved") : webT("fleet.add.connecting")}
-              </div>
-            ) : null}
-            {phase.kind === "form" && port.forget && saved.length > 0 ? (
-              <div data-add-machine-saved="" style={{ borderTop: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", flexDirection: "column", gap: 6, paddingTop: 10 }}>
-                <span style={text(12, MUTED, 500)}>{webT("fleet.add.savedTitle")}</span>
-                {saved.map((h) =>
-                  forgetting === h.target ? (
-                    <div key={h.target} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                      <div style={text(13, INK)}>{webT("fleet.add.forgetConfirm", { alias: h.target })}</div>
-                      {forgetError ? <div role="alert" style={text(12, "var(--goat2-danger-text, #b42318)")}><HostErrorText message={forgetError} /></div> : null}
-                      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                        <Button onClick={() => setForgetting(null)}>{webT("fleet.add.cancel")}</Button>
-                        <Button danger onClick={() => void confirmForget(h.target)}>{webT("fleet.add.forgetHost")}</Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div key={h.target} style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" }}>
-                      <span style={{ ...text(13, INK), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.target}</span>
-                      <Button onClick={() => setForgetting(h.target)}>{webT("fleet.add.forget")}</Button>
-                    </div>
-                  ),
-                )}
-              </div>
-            ) : null}
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-              <Button onClick={onClose} disabled={busy}>{webT("fleet.add.cancel")}</Button>
-              <Button primary onClick={() => void run()} disabled={busy}>
-                {busy ? webT("fleet.add.connectingShort") : webT("fleet.add.connect")}
-              </Button>
+                );
+              })}
             </div>
-          </>
-        ) : null}
+          ) : null}
+        </div>
 
-        {phase.kind === "review" ? (
-          <>
-            <div style={text(13, INK)}>
-              {webT("fleet.add.trustBody", { host: phase.result.target, alias: phase.result.alias ?? phase.result.target })}
+        <div className="add-machine-body" data-add-machine-body="">
+          {tailscaleOff !== null && activeTab !== "tailscale" ? (
+            <div role="note" data-add-machine-tailscale-off="" className="add-machine-notice">
+              <span>{webT(tailscaleOff)}</span>
             </div>
-            <div style={text(13, MUTED)}>{webT("fleet.add.trustCheck")}</div>
-            <code data-add-machine-fingerprint="" style={{ ...text(13, INK), backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderRadius: 8, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", overflowWrap: "anywhere", padding: "8px 10px" }}>
-              {`${phase.result.hostKey?.fingerprint ?? ""} (${phase.result.hostKey?.algorithm ?? ""})`}
-            </code>
-            <div style={text(12, FAINT)}>{webT("fleet.add.trustPrivate")}</div>
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-              <Button onClick={() => setPhase({ kind: "form" })}>{webT("fleet.add.decline")}</Button>
-              <Button primary onClick={() => void run(phase.result.trustToken)}>{webT("fleet.add.approve")}</Button>
-            </div>
-          </>
-        ) : null}
+          ) : null}
 
-        {phase.kind === "failed" ? (
-          <>
-            <div role="alert" style={text(13, INK)}>{phase.result.message ? localizeHostError(phase.result.message) : webT("fleet.add.failedGeneric")}</div>
-            {phase.result.fix ? (
-              <code style={{ ...text(13, INK), backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderRadius: 8, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", overflowWrap: "anywhere", padding: "8px 10px" }}>
-                {phase.result.fix}
-              </code>
-            ) : null}
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-              <Button onClick={onClose}>{webT("fleet.add.close")}</Button>
-              <Button primary onClick={() => setPhase({ kind: "form" })}>{webT("fleet.add.tryAgain")}</Button>
-            </div>
-          </>
-        ) : null}
+          {activeTab === "pen" ? (
+            <AddMachinePenTab
+              port={port}
+              identity={identity}
+              canCodeJoin={canCodeJoin}
+              lanStatus={lanStatus}
+              leased={leased}
+              invite={invite}
+              inviteBusy={inviteBusy}
+              inviteError={inviteError}
+              onGenerateInvite={() => void generateInvite()}
+              joinInput={joinInput}
+              onJoinInputChange={setJoinInput}
+              joinName={joinName}
+              onJoinNameChange={setJoinName}
+              joinBusy={joinBusy}
+              joinError={joinError}
+              joinSuccessMachines={joinSuccessMachines}
+              onSubmitJoin={() => void submitJoinInput()}
+              codeJoin={codeJoin}
+              onConfirmCodeJoin={() => void confirmCodeJoin()}
+              onCancelCodeJoin={cancelCodeJoin}
+              onResetCodeJoin={() => setCodeJoin({ kind: "idle" })}
+              onSwitchToSsh={switchToSsh}
+              onClose={onClose}
+            />
+          ) : null}
 
-        {phase.kind === "connected" ? (
-          <>
-            <div role="status" style={text(13, INK, 500)}>
-              {webT("fleet.add.joined", { name: phase.result.machine?.name ?? phase.result.target })}
-            </div>
-            {phase.result.prepare ? (
-              <div style={text(13, MUTED)}>
-                {[
-                  phase.result.prepare.version ? `GOAT ${phase.result.prepare.version}` : null,
-                  [OS_LABEL[phase.result.prepare.os ?? ""] ?? phase.result.prepare.os, phase.result.prepare.arch].filter(Boolean).join(" ") || null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </div>
-            ) : null}
-            {phase.result.prepare && phase.result.prepare.providersDiagnosed.some((p) => p.installed) ? (
-              <div style={text(12, MUTED)}>
-                {phase.result.prepare.providersDiagnosed
-                  .filter((p) => p.installed)
-                  .map((p) => `${p.provider.slice(0, 1).toUpperCase()}${p.provider.slice(1)}${p.version ? ` ${p.version}` : ""}`)
-                  .join(" · ")}
-              </div>
-            ) : null}
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <Button primary onClick={onClose}>{webT("fleet.add.done")}</Button>
-            </div>
-          </>
-        ) : null}
+          {activeTab === "tailscale" ? (
+            <AddMachineTailscaleTab
+              tailscaleState={tailnetState}
+              tailscaleOff={tailscaleOff}
+              tailnetError={tailnetError}
+              loading={tailnetLoading}
+              scanning={tailnetScanning}
+              peers={tailnetPeers}
+              fleet={fleet}
+              busy={busy}
+              canCodeJoin={canCodeJoin}
+              canCreateInvite={Boolean(port.createInvite)}
+              guidedPeer={guidedPeer}
+              invite={invite}
+              inviteBusy={inviteBusy}
+              inviteError={inviteError}
+              onRescan={() => setListRound((n) => n + 1)}
+              onSelectUnlinkedPeer={handleSelectUnlinkedPeer}
+              onClearGuidedPeer={() => setGuidedPeer(null)}
+              onGenerateInvite={() => void generateInvite()}
+              onConnectOverSsh={connectOverSshFromPeer}
+              onSwitchToPen={switchToPen}
+              onClose={onClose}
+            />
+          ) : null}
+
+          {activeTab === "ssh" ? (
+            <>
+              {!hasPenTab && leased ? (
+                <div role="note" data-add-machine-lan-lease="" className="add-machine-notice">
+                  <span>
+                    {lanStatus?.relayOnly ? webT("fleet.add.lanLeaseRelayOnly") : webT("fleet.add.lanLease")}
+                  </span>
+                </div>
+              ) : null}
+              <AddMachineSshTab
+                hosts={hosts}
+                target={target}
+                user={user}
+                portText={portText}
+                phase={sshPhase}
+                busy={sshBusy}
+                canForget={Boolean(port.forget)}
+                hasPenTab={hasPenTab}
+                onTargetChange={setTarget}
+                onUserChange={setUser}
+                onPortChange={setPortText}
+                onSubmit={() => void runSsh()}
+                onApprove={(token) => void runSsh(token)}
+                onBackToForm={() => setSshPhase({ kind: "form" })}
+                onForget={forgetSavedHost}
+                onSwitchToPen={switchToPen}
+              />
+            </>
+          ) : null}
+        </div>
+
+        {renderFooter()}
       </div>
     </div>
   );

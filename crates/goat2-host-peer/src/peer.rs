@@ -720,6 +720,13 @@ pub struct PeerHostStatus {
         deserialize_with = "lenient_live_heads_poke"
     )]
     pub live_heads: Option<goat2_mesh::live_heads::LiveHeadPoke>,
+    /// This machine's Tailscale IPv4 (`100.x.y.z`), when Tailscale is running locally. Used by peers
+    /// to recognize already-connected fleet members in `tailnet_peers_list` even in `DirectMode::Off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_ipv4: Option<String>,
+    /// This machine's Tailscale MagicDNS name (lowercased, no trailing dot), when running locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_dns_name: Option<String>,
 }
 
 fn lenient_live_heads_poke<'de, D: serde::Deserializer<'de>>(

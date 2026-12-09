@@ -1224,7 +1224,15 @@ address: string,
 /**
  * This machine's name in the joined fleet; absent keeps its Pen name.
  */
-name?: string, } | { "type": "code_join_finish", reqId: string, clientRequestId: string, joinId: string, confirm: boolean, } | { "type": "lan_lease", reqId: string, clientRequestId: string, leaseId: string, release: boolean, } | { "type": "code_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "identity_read", reqId: string, clientRequestId: string, } | { "type": "identity_set", reqId: string, clientRequestId: string, ownerName?: string, machineName?: string, } | { "type": "fleet_update_check", reqId: string, clientRequestId: string, includeRuntimes?: boolean, force?: boolean, hosts?: Array<string>, } | { "type": "fleet_update_apply", reqId: string, clientRequestId: string, serverIds: Array<string>, runtimeIds: Array<string>,
+name?: string, } | { "type": "code_join_finish", reqId: string, clientRequestId: string, joinId: string, confirm: boolean, } | { "type": "lan_lease", reqId: string, clientRequestId: string, leaseId: string, release: boolean, } | { "type": "code_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "machine_invite_create", reqId: string, clientRequestId: string, } | { "type": "machine_join_invite", reqId: string, clientRequestId: string,
+/**
+ * Single-use Pen 2 invite token minted by the target machine.
+ */
+token: string,
+/**
+ * Optional Pen name for this machine in the joined fleet.
+ */
+name?: string, } | { "type": "identity_read", reqId: string, clientRequestId: string, } | { "type": "identity_set", reqId: string, clientRequestId: string, ownerName?: string, machineName?: string, } | { "type": "fleet_update_check", reqId: string, clientRequestId: string, includeRuntimes?: boolean, force?: boolean, hosts?: Array<string>, } | { "type": "fleet_update_apply", reqId: string, clientRequestId: string, serverIds: Array<string>, runtimeIds: Array<string>,
 /**
  * A person's "Force update now" (#4750): run even while threads are working on the
  * target machines (they may be interrupted). Absent or false: those items wait.

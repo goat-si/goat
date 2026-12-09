@@ -457,6 +457,8 @@ export type * from "./MachineDecommissionState.ts";
 export type * from "./MachineDecommissionWipe.ts";
 export type * from "./MachineIdentity.ts";
 export type * from "./MachineInterest.ts";
+export type * from "./MachineInvite.ts";
+export type * from "./MachineJoinResult.ts";
 export type * from "./MachineLinkPhase.ts";
 export type * from "./MachineLinkReason.ts";
 export type * from "./MachineLinkStatus.ts";

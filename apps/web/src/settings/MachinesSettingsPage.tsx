@@ -438,12 +438,13 @@ function MachineList(props: {
   readonly selected: string | null;
   readonly onSelect: (id: string) => void;
   readonly alerts: readonly FleetAlert[];
+  readonly canAddMachine: boolean;
+  readonly onAddMachine: () => void;
 }) {
   const webT = useWebT();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const all = props.snapshot?.machines ?? [];
-  const addMachine = useAddMachine({ fleet: addMachineFleet(all, props.onSelect) });
   const matches = (m: FleetMachine) => q === "" || m.status.machine.name.toLowerCase().includes(q);
   const current = all[0] !== undefined && matches(all[0]) ? all[0] : null;
   const others = all.slice(1).filter(matches);
@@ -678,11 +679,11 @@ function MachineList(props: {
       <V1Boundary style={{ marginBottom: 6 }}>
         <ProviderUpdatesAction variant="machines" className="w-full justify-center" />
       </V1Boundary>
-      {addMachine.available ? (
+      {props.canAddMachine ? (
         <button
           type="button"
           data-machines-add=""
-          onClick={addMachine.open}
+          onClick={props.onAddMachine}
           style={{
             all: "unset",
             alignItems: "center",
@@ -701,7 +702,6 @@ function MachineList(props: {
           <span style={mText(13, 18, INK, 500)}>{webT("settings.machines.addMachine")}</span>
         </button>
       ) : null}
-      {addMachine.dialog}
     </nav>
   );
 }
@@ -759,6 +759,7 @@ export function MachinesSettingsMain({
     setSubpage(null);
     onSelect(nextId);
   };
+  const addMachine = useAddMachine({ fleet: addMachineFleet(machines, handleSelectMachine) });
 
   const pickedAlert = machines.some((m) => m.status.machine.nodeId === machineId)
     ? null
@@ -781,6 +782,8 @@ export function MachinesSettingsMain({
         alerts={alerts}
         selected={activeSubpage === null ? (pickedAlert?.machine.nodeId ?? picked?.status.machine.nodeId ?? null) : null}
         onSelect={handleSelectMachine}
+        canAddMachine={addMachine.available}
+        onAddMachine={addMachine.open}
       />
       <div data-settings-ld-detail="" data-settings-ld-pad="" style={{ flex: "1 1 0%", minWidth: 0, overflowY: "auto", paddingBottom: 32, paddingInline: 36, paddingTop: 28 }}>
         {onShowList ? <SettingsBackToList list={webT("settings.machines.navAria")} onBack={onShowList} /> : null}
@@ -844,6 +847,7 @@ export function MachinesSettingsMain({
         )}
       </div>
       </SettingsListDetail>
+      {addMachine.dialog}
     </div>
   );
 }

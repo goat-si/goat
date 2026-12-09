@@ -22,6 +22,7 @@ export const CODE_JOIN_DISMISSED_KEY = "goat2.codeJoin.dismissed";
  * answer once its person opens Add a machine (macOS, Linux) or that never takes a code join (Windows, said so). Phones
  * and devices of unknown kind are left out, so they never bring the gate up. */
 function offerable(peer: TailnetPeer): boolean {
+  if (peer.fleetNodeId) return false;
   return peer.goat || peer.os === "macos" || peer.os === "linux" || peer.os === "windows";
 }
 
@@ -207,7 +208,7 @@ export function CodeJoinGate() {
           unreachable={unreachable}
           connectingPeerId={connecting}
           onRescan={() => setRound((n) => n + 1)}
-          onSshPeer={addMachine.available ? (peer) => addMachine.openWithTarget(peer.id) : undefined}
+          onSshPeer={addMachine.sshAvailable ? (peer) => addMachine.openWithTarget(peer.id) : undefined}
           subtitle={webT("onboarding.j2.tailnetSubtitle")}
           backLabel={webT("onboarding.j2.standalone")}
           notice={notice}

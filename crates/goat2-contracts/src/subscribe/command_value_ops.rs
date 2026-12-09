@@ -243,6 +243,24 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::CodeJoinAnswer")]
             pub code_join_answer: Option<Box<crate::CodeJoinAnswer>>,
+            /// Result of `machine_invite_create`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::MachineInvite")]
+            pub machine_invite: Option<Box<crate::MachineInvite>>,
+            /// Result of `machine_join_invite`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::MachineJoinResult")]
+            pub machine_join: Option<Box<crate::MachineJoinResult>>,
             /// Result of `tailnet_peers_list`.
             #[serde(
                 default,
