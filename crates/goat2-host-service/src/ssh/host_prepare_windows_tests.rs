@@ -638,6 +638,44 @@ fn the_embedded_windows_installer_is_ascii() {
     assert_eq!(super::DEFAULT_WINDOWS_INSTALL_SCRIPT, PS1);
 }
 
+/// #4763: the installer passes user paths literally ([ and ] are wildcards to -Path), keeps the user
+/// Path's REG_EXPAND_SZ entries unexpanded, refuses zip entries that are alternate data streams or
+/// reparse points, and retries the moves a scanner briefly blocks. PowerShell does not run here, so
+/// the script's text is checked.
+#[test]
+fn the_installer_uses_literal_paths_the_raw_user_path_and_lock_retries() {
+    for line in PS1.lines() {
+        let code = line.trim_start();
+        if code.starts_with('#') {
+            continue;
+        }
+        for wildcard in ["New-Item", "Get-ChildItem -Path", "Expand-Archive"] {
+            assert!(!code.contains(wildcard), "{wildcard} in: {line}");
+        }
+        assert!(
+            !code.contains("SetEnvironmentVariable('Path'") && !code.contains("GetEnvironmentVariable('Path'"),
+            "the user Path goes through the registry: {line}"
+        );
+    }
+    for needle in [
+        "DoNotExpandEnvironmentNames",
+        "RegistryValueKind]::ExpandString",
+        "$entry.FullName.Contains(':')",
+        "($entry.ExternalAttributes -band 0x400)",
+        "function Invoke-LockRetry",
+        "Invoke-LockRetry { Move-Item -LiteralPath $stage -Destination $target }",
+    ] {
+        assert!(PS1.contains(needle), "installer lacks {needle}");
+    }
+    // Every shim swap (goat2-host, goat2, goat2-pen) runs under the retry.
+    let swaps: Vec<&str> = PS1.lines().filter(|l| l.contains("[IO.File]::Replace(")).collect();
+    assert_eq!(swaps.len(), 2, "{swaps:?}");
+    for swap in swaps {
+        assert!(swap.contains("Invoke-LockRetry"), "{swap}");
+    }
+}
+
+
 /// A wrapper on the Windows host that echoes the command it ran puts the whole EncodedCommand in the error; the
 /// payload decodes to the join code, so no part of it may reach the result (review of the Windows slice, P1).
 #[tokio::test]

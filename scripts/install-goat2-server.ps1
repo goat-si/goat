@@ -15,6 +15,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 function Fail([string]$message) { throw "goat2 install: $message" }
+# Windows Defender and other scanners briefly open a file just written or run without sharing it; a move or
+# replace then fails with access denied (0x80070005), a sharing violation (0x80070020) or a lock violation
+# (0x80070021). Those are retried on a short backoff (about 11.5 s in all); anything else fails at once.
+function Invoke-LockRetry([scriptblock]$op) {
+  $waits = @(50, 100, 200, 400, 800) + @(1000) * 10
+  for ($i = 0; ; $i++) {
+    try { & $op; return } catch {
+      $lock = $false; $e = $_.Exception
+      while ($e) { if ($e.HResult -in @(-2147024891, -2147024864, -2147024863)) { $lock = $true }; $e = $e.InnerException }
+      if (-not $lock -or $i -ge $waits.Count) { throw }
+      Start-Sleep -Milliseconds $waits[$i]
+    }
+  }
+}
 # Every piece a Windows server archive must hold, relative to its folder (scripts/release/release-types.ts
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host.exe finds
 # each one beside itself, so the whole archive folder becomes the version folder.
@@ -61,9 +75,10 @@ $speechServerPieces = @('speech-helper/package.json', 'speech-helper/dist/main.j
 if ($arch -eq 'x64') { $windowsServerPieces += $speechServerPieces }
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $versions = Join-Path $Prefix 'versions'
-New-Item -ItemType Directory -Force -Path $versions | Out-Null
+# Folders are made through .NET: -Path treats [ and ] in a user path as wildcards.
+[IO.Directory]::CreateDirectory($versions) | Out-Null
 $work = Join-Path $versions ('.i-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-New-Item -ItemType Directory -Path $work | Out-Null
+[IO.Directory]::CreateDirectory($work) | Out-Null
 try {
   if (-not ($Archive -or $Binary)) {
     if ($BaseUrl) {
@@ -166,19 +181,20 @@ try {
     if (-not ($Binary -and $AllowUnverified)) { Fail 'SHA256SUMS or -Sha256 is required' }
     Write-Warning 'Installing an unverified binary.'
   } elseif ($Sha256 -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $Sha256) { Fail 'checksum mismatch or invalid SHA256' }
-  $stage = Join-Path $work 'stage'; New-Item -ItemType Directory -Path $stage | Out-Null
+  $stage = Join-Path $work 'stage'; [IO.Directory]::CreateDirectory($stage) | Out-Null
   if ($Archive) {
-    # Reject traversal and links before extraction; PS 5.1's Expand-Archive is not a trust boundary.
+    # Reject traversal, links, alternate data streams (a ':' in a name) and reparse points (attribute 0x400)
+    # before extraction; the extraction itself is not a trust boundary.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($file)
     try {
       foreach ($entry in $zip.Entries) {
         $name = $entry.FullName.Replace('\','/')
-        if ($name.StartsWith('/') -or $name -match '(^|/)\.\.(/|$)' -or $name -match '^[A-Za-z]:' -or (($entry.ExternalAttributes -shr 16) -band 61440) -eq 40960) { Fail 'unsafe zip entry' }
+        if ($name.StartsWith('/') -or $name -match '(^|/)\.\.(/|$)' -or $entry.FullName.Contains(':') -or ($entry.ExternalAttributes -band 0x400) -or (($entry.ExternalAttributes -shr 16) -band 61440) -eq 40960) { Fail 'unsafe zip entry' }
       }
     } finally { $zip.Dispose() }
-    $unpack = Join-Path $work 'u'; Expand-Archive -LiteralPath $file -DestinationPath $unpack
-    $found = @(Get-ChildItem -Path $unpack -Recurse -File -Filter 'goat2-host.exe')
+    $unpack = Join-Path $work 'u'; [IO.Compression.ZipFile]::ExtractToDirectory($file, $unpack)
+    $found = @(Get-ChildItem -LiteralPath $unpack -Recurse -File -Filter 'goat2-host.exe')
     if ($found.Count -ne 1) { Fail 'archive must contain one goat2-host.exe' }
     $built = $found[0].FullName
     $root = Split-Path $built -Parent
@@ -190,7 +206,7 @@ try {
   if ($LASTEXITCODE -ne 0) { Fail 'host binary does not run' }
   if ($Archive) {
     foreach ($binName in @('goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'goat2-pen.exe')) {
-      $extra = @(Get-ChildItem -Path $unpack -Recurse -File -Filter $binName)
+      $extra = @(Get-ChildItem -LiteralPath $unpack -Recurse -File -Filter $binName)
       if ($extra.Count -gt 1) { Fail "multiple $binName binaries in archive" }
     }
     # The archive folder is the version: helpers, Node, hc and the Pen 2 node sit beside goat2-host.exe, where it looks for them.
@@ -226,10 +242,10 @@ try {
         Fail "version $Version already exists with different contents; choose a new version"
       }
     }
-  } else { Move-Item -LiteralPath $stage -Destination $target }
+  } else { Invoke-LockRetry { Move-Item -LiteralPath $stage -Destination $target } }
   $hostExe = Join-Path $target 'goat2-host.exe'
   $hasCliExe = Test-Path -LiteralPath (Join-Path $target 'goat2.exe')
-  $bin = Join-Path $Prefix 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
+  $bin = Join-Path $Prefix 'bin'; [IO.Directory]::CreateDirectory($bin) | Out-Null
   # Only our marked regular shims may be replaced. Check both slots first so a
   # foreign second launcher cannot leave the first launcher switched on refusal.
   $marker = '@rem GOAT2-HOST INSTALLER SHIM v1'
@@ -249,7 +265,7 @@ try {
     [IO.File]::WriteAllText($new, "$marker`r`n@echo off`r`n`"%~dp0..\versions\$Version\$targetExeName`" %*`r`n", [Text.Encoding]::ASCII)
     try {
       Assert-OwnedShim $shim
-      if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, [NullString]::Value) } else { [IO.File]::Move($new, $shim) }
+      Invoke-LockRetry { if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, [NullString]::Value) } else { [IO.File]::Move($new, $shim) } }
     } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force } }
   }
   if (Test-Path -LiteralPath (Join-Path $target 'goat2-pen.exe')) {
@@ -265,12 +281,25 @@ try {
       $new = Join-Path $bin ('.goat2-pen-' + [Guid]::NewGuid().ToString('N') + '.cmd')
       [IO.File]::WriteAllText($new, "$marker`r`n@echo off`r`n`"%~dp0..\versions\$Version\goat2-pen.exe`" %*`r`n", [Text.Encoding]::ASCII)
       try {
-        if (Test-Path -LiteralPath $penShim) { [IO.File]::Replace($new, $penShim, [NullString]::Value) } else { [IO.File]::Move($new, $penShim) }
+        Invoke-LockRetry { if (Test-Path -LiteralPath $penShim) { [IO.File]::Replace($new, $penShim, [NullString]::Value) } else { [IO.File]::Move($new, $penShim) } }
       } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force } }
     }
   }
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  if (($userPath -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', (($userPath, $bin | Where-Object { $_ }) -join ';'), 'User') }
+  # The user Path is read and written raw: [Environment]::GetEnvironmentVariable expands %VAR% entries and
+  # SetEnvironmentVariable writes REG_SZ, which froze every %USERPROFILE%-style entry. A REG_EXPAND_SZ value
+  # (the default for a new one) stays REG_EXPAND_SZ and a REG_SZ value stays REG_SZ.
+  $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+  try {
+    $userPath = [string]$envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $pathKind = if ($envKey.GetValueNames() -contains 'Path') { $envKey.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+    if ($pathKind -notin @([Microsoft.Win32.RegistryValueKind]::ExpandString, [Microsoft.Win32.RegistryValueKind]::String)) { Fail "the user Path is not a string value ($pathKind); add $bin to it by hand" }
+    if (($userPath -split ';') -notcontains $bin) {
+      $envKey.SetValue('Path', (($userPath, $bin | Where-Object { $_ }) -join ';'), $pathKind)
+      # Setting and clearing a user variable broadcasts the settings change, so new consoles see the Path.
+      [Environment]::SetEnvironmentVariable('GOAT2_INSTALL_PATH_CHANGED', '1', 'User')
+      [Environment]::SetEnvironmentVariable('GOAT2_INSTALL_PATH_CHANGED', $null, 'User')
+    }
+  } finally { $envKey.Close() }
   if (($env:Path -split ';') -notcontains $bin) { $env:Path = ($env:Path, $bin | Where-Object { $_ }) -join ';' }
   Write-Host "Installed $Version at $target; $bin added to user PATH."
   if (-not $NoService) {
