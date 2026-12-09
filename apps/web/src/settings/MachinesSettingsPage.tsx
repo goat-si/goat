@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { ProviderUpdatesAction, V1Boundary } from "@v1/surfaces";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
+import { useFleetControlSync, type FleetControlSyncResult } from "../fleet/fleetControlClient.ts";
 import { fleetMachineState, machineOnline } from "../fleet/machineState.ts";
 import { readHostRelayMetadata, shouldShowDeviceRelayWarning, formatRelayBytes } from "../fleet/fleetControlMeta.ts";
 import {
@@ -27,6 +28,7 @@ import {
   INK,
   Laptop,
   MachineDetailsDisclosure,
+  MachineSchedulingSection,
   MetricCard,
   MUTED,
   NEEDS_YOU,
@@ -269,6 +271,7 @@ function Detail({
   live,
   alerts,
   actions,
+  scheduling,
   onOpenSubpage,
 }: {
   readonly machine: FleetMachine;
@@ -277,6 +280,7 @@ function Detail({
   readonly live: boolean;
   readonly alerts: readonly FleetAlert[];
   readonly actions: MachineActions;
+  readonly scheduling: FleetControlSyncResult;
   readonly onOpenSubpage: (subpage: Exclude<MachinesSubpage, null>) => void;
 }) {
   const webT = useWebT();
@@ -378,6 +382,7 @@ function Detail({
       )}
 
       {current ? <OnThisMachineSection /> : null}
+      <MachineSchedulingSection key={machine.status.machine.nodeId} machine={machine} control={scheduling} />
       {/* A host without a phone list shows no Devices section here; System › Devices says why. */}
       {current ? <DevicesSection unavailable={null} /> : null}
 
@@ -740,6 +745,8 @@ export function MachinesSettingsMain({
   const machines = feed.snapshot?.machines ?? [];
   const alerts = identityAlerts(feed.snapshot);
   const actions = useMachineActions();
+  // The host's cordon and drain (POST /api/fleet/*), as Fleet uses them; no handlers on a host without that surface.
+  const scheduling = useFleetControlSync(feed.snapshot, live);
 
   const routeKey = `${subpage ?? ""}|${hash ?? ""}`;
   const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
@@ -842,6 +849,7 @@ export function MachinesSettingsMain({
             live={live}
             alerts={alerts}
             actions={actions}
+            scheduling={scheduling}
             onOpenSubpage={(next) => setSubpage(next)}
           />
         )}

@@ -695,6 +695,7 @@ export type * from "./ProviderRouteHealth.ts";
 export type * from "./ProviderRouteState.ts";
 export type * from "./ProviderSetup.ts";
 export type * from "./ProviderSwitched.ts";
+export type * from "./ProviderUsageRoute.ts";
 export type * from "./ProviderUsageSnapshot.ts";
 export type * from "./ProviderUsageStatus.ts";
 export type * from "./ProviderUsageWindow.ts";
