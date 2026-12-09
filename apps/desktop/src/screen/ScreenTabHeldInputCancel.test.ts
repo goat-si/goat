@@ -7,6 +7,7 @@ import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import type { CdpLease } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { HELD_RELEASE_WAIT_MS } from "../preview/automation/AutomationHeldInput.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
@@ -337,3 +338,34 @@ test("a takeover that ends the lease before its first input is refused as user_i
   h.destroy();
 });
 
+
+test("a press that lands after the next lease stopped waiting for it never lets go of that lease's button", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let landPress: () => void = () => undefined;
+  const pressInFlight = new Promise<void>((resolve) => (landPress = resolve));
+  const h = harness({ hold: (call) => (isMouse("mousePressed")(call) && call.params["x"] === 12 ? pressInFlight : undefined) });
+  const tabRef = await openTab(h);
+  const leaseA = (await h.port.cdp(tabRef)) as CdpLease;
+  const pressA = leaseA.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 12, y: 9, button: "left", clickCount: 1 }, reqId(30));
+  await settle();
+  // A's press is stuck on its way to the page; B waits for it at most HELD_RELEASE_WAIT_MS (before and after superseding A).
+  let leased = false;
+  const leaseB = h.port.cdp(tabRef).then((lease) => ((leased = true), lease));
+  for (let i = 0; i < 5 && !leased; i += 1) {
+    await settle();
+    t.mock.timers.tick(HELD_RELEASE_WAIT_MS);
+    await settle();
+  }
+  assert.ok(leased, "B stops waiting once the bound passes");
+  const b = (await leaseB) as CdpLease;
+  await b.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 80, y: 70, button: "left", clickCount: 1 }, reqId(31));
+  const pressBAt = h.sent.findIndex((c) => isMouse("mousePressed")(c) && c.params["x"] === 80);
+  // Now A's press finally lands, after B's press.
+  landPress();
+  await pressA;
+  await settle();
+  const after = h.sent.slice(pressBAt + 1).filter((c) => c.method === "Input.cancelDragging" || isMouse("mouseReleased")(c));
+  assert.deepEqual(after, [], "the outlived press's release is fenced: B's button stays held");
+  b.end();
+  h.destroy();
+});

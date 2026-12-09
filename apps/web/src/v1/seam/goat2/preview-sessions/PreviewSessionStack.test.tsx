@@ -658,3 +658,44 @@ it("Track 6A-3: a browser card's pill shows the recorded engine, its EngineChoic
   }
 });
 
+
+it("lets a popover or dialog above an expanded card answer Escape first, and collapses the card only on an Escape nothing else owns", async () => {
+  await act(async () => root.render(<PreviewSessionCards {...props} />));
+  document.body.appendChild(container);
+  try {
+    const article = () => container.querySelector("article")!;
+    const escapeOn = async (target: EventTarget) => act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!.click());
+    expect(article().getAttribute("data-expanded")).toBe("true");
+
+    // The card's own session-info popover: the first Escape closes it and leaves the card expanded.
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-card-session-info="desktop"]')!.click());
+    const popover = () => document.querySelector('[role="dialog"]');
+    expect(popover()).not.toBeNull();
+    await escapeOn(document.activeElement ?? document.body);
+    expect(popover()).toBeNull();
+    expect(article().getAttribute("data-expanded")).toBe("true");
+
+    // An app dialog opened over the card (focus inside it) owns Escape too.
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const field = document.createElement("input");
+    dialog.appendChild(field);
+    let dialogEscapes = 0;
+    dialog.addEventListener("keydown", (event) => { if (event.key === "Escape") dialogEscapes += 1; });
+    document.body.appendChild(dialog);
+    field.focus();
+    await escapeOn(field);
+    expect(dialogEscapes).toBe(1);
+    expect(article().getAttribute("data-expanded")).toBe("true");
+    dialog.remove();
+
+    // With nothing above it, the next Escape collapses the card.
+    await escapeOn(document.body);
+    expect(article().getAttribute("data-expanded")).toBe("false");
+  } finally {
+    container.remove();
+  }
+});
