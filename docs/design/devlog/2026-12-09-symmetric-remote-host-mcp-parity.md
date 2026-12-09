@@ -14,7 +14,7 @@ Live friction that started this:
 
 ## Status
 
-- P (plan): this file. A: Terra xhigh plan audit r1 CHANGES (3 P1), folded below. B: in progress. C: pending.
+- P: this file. A: Terra xhigh plan audit r1 CHANGES (3 P1), folded. B: done. C: gates green, C-Gate r1 CHANGES (2 P1) folded, r2 APPROVE.
 
 ## Plan audit r1 (Terra xhigh, CHANGES) and what changed
 
@@ -39,6 +39,38 @@ Three P1s, all folded before code:
 
 P2s folded: a `runId`-less remote interrupt is treated as unfenced like a stop; tests cover worker, older
 sender and older owner, host inside args, read-vs-write op mismatch.
+
+## C-Gate (xai/grok-4.7 xhigh, owner directive 2026-12-09 to use Grok for new subagents)
+
+- r1 on `07fd68e7ac`: CHANGES. P1: `stop_remote` sent a caller mode read before the handshake with no recheck; a
+  launcher's remote stop/interrupt skipped the actor ceiling. P2: Plan not rechecked after the handshake for queue
+  writes; project summaries sent the raw `defaultModelSelection` (free-text options). P3: host-aware pre-auth
+  swallowed resolve errors and a missing `threadId`; pre-send queue write failures reported `unknown_outcome`.
+- Fixed in `734ca81220`: `recheck_caller` (live run, same mode, not Plan) right before a mode-bearing stop or queue
+  write leaves; the launcher's stop/interrupt with a mode runs under the stricter of binding and caller ceiling in
+  the actor (an older sender without a mode keeps the unchanged fast path); projects send a clamped
+  `instance/model` label; pre-auth propagates errors and requires `threadId`; only retryable (possibly sent)
+  failures become `unknown_outcome`.
+- r2 on `734ca81220`: APPROVE. Fix-forward noted: a stop to a peer without `stop_any/1` (old launcher-only frame)
+  still does not recheck liveness/Plan after the handshake, as before this change.
+
+## Verification (merged tip with `origin/goat2` @ `3676f7f336`)
+
+- Red: with the `Msg::Ceiling` wrap and the full-peer path removed, `symmetry_tests` failed 3 of 5
+  (`a_full_peer_stops_and_interrupts…`, `the_actor_refuses_a_write_above_the_call_ceiling`,
+  `queue_and_stop_with_host_reach…`); restored, all pass.
+- `cargo clippy -p goat2-host-{peer,ports,core,mcp,ws,api,mcp-catalog} --all-targets -- -D warnings`: exit 0.
+- `cargo fmt --check` on the touched crates: exit 0.
+- `RUST_TEST_THREADS=4 cargo test --no-fail-fast` on the same seven crates: 2162 passed, 1 failed:
+  goat2-host-core runtime_locations::tests::the_record_holds_each_runtimes_default_instance_binary, which arrived
+  with origin/goat2 (#4789 adds a grok runtime target the test's expected list lacks); this branch does not touch
+  runtime_locations.rs or the provider crates. NOT RUN: that test on the bare goat2 tip (separate build).
+- `pnpm check:ratchets`: pass, `host-core-src-lines` 170285 / 170313 (offset by moving
+  `core/command_lock.rs` and `core/pressure_schedule.rs` to goat2-host-ports).
+- `node scripts/check-discipline.ts <merge-base> HEAD`: 0 findings.
+- NOT RUN: live two-machine Pen 2 run (no second linked machine from this lane); covered by the in-process
+  two-host `/mesh/rpc` test. NOT RUN: Windows/macOS hosts (host change, post-merge run on the other OS per review
+  rules). NOT RUN: full workspace `cargo test` (touched crates and their reverse deps in the PR's fast CI).
 
 ## How remote calls are authorized today
 
