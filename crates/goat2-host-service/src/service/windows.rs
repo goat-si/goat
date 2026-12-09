@@ -32,45 +32,17 @@ trait Manager: Runner {
     fn host_stopping(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<bool, String> {
         crate::host_process::service_stopping(dir, pid, timeout)
     }
-    fn process_exited(&self, pid: u32, timeout: Duration) -> Result<bool, String> {
-        let script = format!(
-            "$ErrorActionPreference='Stop'; if (Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}') {{ 'running' }} else {{ 'exited' }}"
-        );
-        let encoded = encode_script(&script);
-        let output = self.run(
-            "powershell.exe",
-            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
-            timeout,
-        )?;
-        if output.code != Some(0) {
-            return Err("cannot inspect old process existence".into());
-        }
-        match task::decode_output(&output.stdout)?.trim() {
-            "running" => Ok(false),
-            "exited" => Ok(true),
-            _ => Err("ambiguous old process existence".into()),
-        }
+    /// Through Win32 (service/windows_process.rs, #4763): no PowerShell per poll.
+    fn process_exited(&self, pid: u32, _timeout: Duration) -> Result<bool, String> {
+        super::windows_process::exited(pid)
     }
     fn wait_for_stop_poll(&self, duration: Duration) {
         std::thread::sleep(duration);
     }
-    fn process_executable(&self, pid: u32, timeout: Duration) -> Result<PathBuf, String> {
-        let script = format!("$ErrorActionPreference='Stop'; (Get-Process -Id {pid}).Path");
-        let encoded = encode_script(&script);
-        let output = self.run(
-            "powershell.exe",
-            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
-            timeout,
-        )?;
-        if output.code != Some(0) {
-            return Err("cannot inspect running task executable".into());
-        }
-        let text = task::decode_output(&output.stdout)?;
-        let path = text.trim();
-        if path.is_empty() || path.lines().count() != 1 {
-            return Err("ambiguous running task executable".into());
-        }
-        Ok(PathBuf::from(path))
+    /// Through Win32 QueryFullProcessImageNameW (service/windows_process.rs, #4763): readable across
+    /// an elevation boundary and in any console code page.
+    fn process_executable(&self, pid: u32, _timeout: Duration) -> Result<PathBuf, String> {
+        super::windows_process::executable(pid)
     }
     fn stop_timeout(&self) -> Duration {
         Duration::from_secs(120)
