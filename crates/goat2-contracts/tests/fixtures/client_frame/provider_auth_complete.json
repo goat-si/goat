@@ -1,0 +1,8 @@
+{
+  "type": "provider_auth_complete",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "instanceId": "codex",
+  "flowId": "flow-1",
+  "callbackUrl": "http://localhost:1455/auth/callback?code=c&state=s"
+}

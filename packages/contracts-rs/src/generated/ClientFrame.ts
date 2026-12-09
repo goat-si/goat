@@ -661,6 +661,18 @@ machine?: MachineRef, } | { "type": "provider_install_cancel", reqId: string, cl
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
+machine?: MachineRef, } | { "type": "provider_install_remove", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId,
+/**
+ * Run this step on another Pen-linked machine (only sent when
+ * `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+ * credential store and install folder; this host only relays the frame.
+ */
+machine?: MachineRef, } | { "type": "update_provider", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId,
+/**
+ * Run this step on another Pen-linked machine (only sent when
+ * `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+ * credential store and install folder; this host only relays the frame.
+ */
 machine?: MachineRef, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string,
 /**
  * Run this step on another Pen-linked machine (only sent when
@@ -668,6 +680,12 @@ machine?: MachineRef, } | { "type": "provider_auth_start", reqId: string, client
  * credential store and install folder; this host only relays the frame.
  */
 machine?: MachineRef, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse,
+/**
+ * Run this step on another Pen-linked machine (only sent when
+ * `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+ * credential store and install folder; this host only relays the frame.
+ */
+machine?: MachineRef, } | { "type": "provider_auth_complete", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, callbackUrl: string,
 /**
  * Run this step on another Pen-linked machine (only sent when
  * `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
@@ -696,6 +714,12 @@ machine?: MachineRef, } | { "type": "search_acp_registry", reqId: string, client
  * credential store and install folder; this host only relays the frame.
  */
 machine?: MachineRef, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string,
+/**
+ * Run this step on another Pen-linked machine (only sent when
+ * `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+ * credential store and install folder; this host only relays the frame.
+ */
+machine?: MachineRef, } | { "type": "uninstall_acp_registry_managed_binary", reqId: string, clientRequestId: string, agentId: string,
 /**
  * Run this step on another Pen-linked machine (only sent when
  * `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,

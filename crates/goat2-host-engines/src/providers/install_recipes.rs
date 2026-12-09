@@ -42,6 +42,8 @@ const NPM_LOCK_WAIT: Duration = Duration::from_secs(30 * 60);
 const FINISHED_KEPT: usize = 16;
 /// What an npm install waiting for another one says.
 pub const WAITING: &str = "Waiting for another install to finish.";
+/// How long removing a CLI with npm may take.
+pub const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
 /// The tail of the installer's output kept in memory to classify a failure (never sent).
 const OUTPUT_TAIL: usize = 16 * 1024;
 
@@ -247,6 +249,33 @@ pub fn repair_prefix(recipe: &Recipe, found: Option<&str>) -> Option<PathBuf> {
         .flatten()
 }
 
+/// The POSIX sh script that removes `recipe`'s npm package from the global prefix `$1` (an install
+/// this host made, see providers/lifecycle.rs). Fixed text, as [script]; None for a vendor installer.
+pub fn remove_script(recipe: &Recipe) -> Option<String> {
+    let Method::Npm { package, .. } = &recipe.method else {
+        return None;
+    };
+    Some(format!(
+        "set -eu\ncommand -v npm >/dev/null 2>&1 || {{ printf 'GOAT2_MISSING\\tnpm\\n'; exit 90; }}\nnpm uninstall -g --prefix \"${{1:?}}\" {}\n",
+        sh_quote(package)
+    ))
+}
+
+/// What a person reads when removing a CLI fails, from its exit and its (private) output.
+pub fn describe_remove_failure(recipe: &Recipe, exit: Option<i32>, output: &str) -> String {
+    let name = recipe.display_name;
+    match exit {
+        None => format!("Removing {name} did not finish within 5 minutes."),
+        Some(90) => format!(
+            "{name} was installed with npm, and npm is not on this machine's PATH any more. Remove it by hand."
+        ),
+        Some(code) if output.to_ascii_lowercase().contains("eacces") => format!(
+            "npm could not change {name}'s install folder for this user (exit code {code}). Fix that folder's permissions, then Remove again."
+        ),
+        Some(code) => format!("npm could not remove {name} (exit code {code})."),
+    }
+}
+
 /// What a person reads when an install fails, from its exit and its (private) output.
 pub fn describe_failure(recipe: &Recipe, exit: Option<i32>, output: &str) -> String {
     let name = recipe.display_name;
@@ -388,6 +417,96 @@ impl RecipeInstalls {
             .cloned()
     }
 
+    /// Remove `recipe`'s npm package from `prefix`: `program` + `args` run the [remove_script] (tests
+    /// pass a fake) with `prefix` as `$1`, in npm's turn on this host and under the machine's npm lock,
+    /// as an npm install runs. Its whole process group ends with it, also after `timeout`.
+    pub async fn remove_npm(
+        &self,
+        recipe: &Recipe,
+        program: &Path,
+        args: &[String],
+        prefix: &Path,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let name = recipe.display_name;
+        let _turn = self
+            .npm
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| format!("Could not remove {name}."))?;
+        let _machine = match self.npm_lock.as_deref() {
+            Some(path) => Some(
+                goat2_engine_api::install_lock::acquire(path, NPM_LOCK_WAIT)
+                    .await
+                    .map_err(|_| {
+                        format!("Another install on this machine is still running. Remove {name} again when it ends.")
+                    })?,
+            ),
+            None => None,
+        };
+        let mut command = std::process::Command::new(program);
+        {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            command.no_console_window();
+        }
+        command
+            .args(args)
+            .arg("goat2-remove")
+            .arg(prefix)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut command = tokio::process::Command::from(command);
+        command.kill_on_drop(true);
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .map_err(|_| format!("Could not start removing {name}."))?;
+        #[cfg(unix)]
+        let mut group = child.id().map(group::Group::new);
+        let mut stderr = child.stderr.take();
+        let ran = tokio::time::timeout(timeout, async {
+            let read = async {
+                let mut out = Vec::new();
+                if let Some(pipe) = stderr.as_mut() {
+                    let _ = pipe.read_to_end(&mut out).await;
+                }
+                out
+            };
+            tokio::join!(child.wait(), read)
+        })
+        .await;
+        let ended = match ran {
+            Ok((Ok(status), out)) => Ok((status.code(), out)),
+            Ok((Err(_), _)) => Err(format!("Could not remove {name}.")),
+            Err(_) => {
+                #[cfg(unix)]
+                if let Some(group) = &group {
+                    group.kill();
+                }
+                let _ = child.wait().await;
+                Ok((None, Vec::new()))
+            }
+        };
+        #[cfg(unix)]
+        if let Some(group) = group.as_mut() {
+            group.reaped();
+        }
+        match ended? {
+            (Some(0), _) => Ok(()),
+            (code, out) => Err(describe_remove_failure(
+                recipe,
+                code,
+                &String::from_utf8_lossy(&out),
+            )),
+        }
+    }
+
     /// Start `recipe` (`program` + `args` run the script; tests pass a fake) and return its first
     /// state; later phases go to `updates`. `repair_prefix`: the npm prefix to repair into
     /// ([repair_prefix]), passed to the script as its second argument.
@@ -526,7 +645,20 @@ impl Run {
                     dirs.push(prefix.join("bin"));
                 }
                 match find_installed(recipe, &dirs) {
-                    Some(_) => state(ProviderInstallPhase::Succeeded, None),
+                    // An npm install this host made is recorded as its own (`source: managed`), so
+                    // it may later remove it (`provider_install_remove`, providers/lifecycle.rs).
+                    Some(found) => {
+                        let mut done = state(ProviderInstallPhase::Succeeded, None);
+                        if let Method::Npm { package, .. } = &recipe.method
+                            && npm_prefix_of(&found, package).is_some()
+                        {
+                            done.executable_path = Some(Some(found.display().to_string()));
+                            done.source =
+                                Some(Some(goat2_contracts::ProviderInstallSource::Managed));
+                            done.can_remove = true;
+                        }
+                        done
+                    }
                     None => state(
                         ProviderInstallPhase::Failed,
                         Some(format!(

@@ -1414,6 +1414,18 @@ pub trait EngineFactory: Send + Sync + 'static {
         let _ = (target, flow_id);
         Err(EngineError::Unsupported("auth_cancel".into()))
     }
+    /// Finish a browser sign-in of flow `flow_id` whose interaction `accepts_callback` with the
+    /// address the browser was sent back to (v1 `provider.auth.complete`). The address carries the
+    /// sign-in code: a secret, as for [Self::auth_respond]. Stream rule as for [Self::auth_respond].
+    async fn auth_complete(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let _ = (target, flow_id, callback_url);
+        Err(EngineError::Unsupported("auth_complete".into()))
+    }
     async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
         let _ = target;
         Err(EngineError::Unsupported("auth_logout".into()))

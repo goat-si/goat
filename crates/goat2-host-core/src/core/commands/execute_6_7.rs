@@ -361,38 +361,33 @@ pub(super) async fn execute_7(
     match frame {
         // Part 2 commands whose host module has not landed yet (provider install, sign-in and
         // ACP registry: lane E slice 2).
-        Command::ProviderAuthStart {
-            instance_id,
-            method_id,
-            ..
-        } => {
-            let state = host
-                .inner
-                .providers
-                .auth_start(host, instance_id.as_str(), method_id)
-                .await
-                .map_err(provider_refusal_passing)?;
-            Ok(CommandValue {
-                auth_state: Some(state),
-                ..Default::default()
-            })
+        // Sign-in, install, update and removal run in the providers module; sign-out stays here
+        // (it first stops the instance's sessions).
+        setup @ (Command::ProviderAuthStart { .. }
+        | Command::ProviderAuthCancel { .. }
+        | Command::ProviderAuthRespond { .. }
+        | Command::ProviderAuthComplete { .. }
+        | Command::ProviderInstallStart { .. }
+        | Command::ProviderInstallCancel { .. }
+        | Command::ProviderInstallRemove { .. }
+        | Command::UpdateProvider { .. }) => {
+            use crate::providers::SetupRefusal as R;
+            match host.inner.providers.run_setup_command(host, setup).await {
+                Some(Ok(value)) => Ok(value),
+                Some(Err(R::Passing(refusal))) => Err(provider_refusal_passing(refusal)),
+                Some(Err(R::Plain(refusal))) => Err(provider_refusal(refusal).into()),
+                None => Err(command_error(Reason::InvalidRequest, "not a provider step").into()),
+            }
         }
-        Command::ProviderAuthCancel {
-            instance_id,
-            flow_id,
-            ..
-        } => {
-            let state = host
-                .inner
-                .providers
-                .auth_cancel(host, instance_id.as_str(), &flow_id)
-                .await
-                .map_err(provider_refusal_passing)?;
-            Ok(CommandValue {
-                auth_state: Some(state),
-                ..Default::default()
-            })
-        }
+        Command::UninstallAcpRegistryManagedBinary { agent_id, .. } => Ok(CommandValue {
+            registry_uninstall: Some(
+                acp_registry(host)?
+                    .uninstall_managed_binary(agent_id)
+                    .await
+                    .map_err(registry_refusal)?,
+            ),
+            ..Default::default()
+        }),
         Command::ProviderAuthLogout { instance_id, .. } => {
             if host
                 .inner
@@ -409,58 +404,6 @@ pub(super) async fn execute_7(
                 .map_err(provider_refusal_passing)?;
             Ok(CommandValue {
                 auth_state: Some(state),
-                ..Default::default()
-            })
-        }
-        Command::ProviderAuthRespond {
-            instance_id,
-            flow_id,
-            interaction_id,
-            response,
-            ..
-        } => {
-            let state = host
-                .inner
-                .providers
-                .auth_respond(
-                    host,
-                    instance_id.as_str(),
-                    &flow_id,
-                    &interaction_id,
-                    response,
-                )
-                .await
-                .map_err(provider_refusal_passing)?;
-            Ok(CommandValue {
-                auth_state: Some(state),
-                ..Default::default()
-            })
-        }
-        Command::ProviderInstallStart { instance_id, .. } => {
-            let state = host
-                .inner
-                .providers
-                .install_start(host, instance_id.as_str())
-                .await
-                .map_err(provider_refusal)?;
-            Ok(CommandValue {
-                install_state: Some(state),
-                ..Default::default()
-            })
-        }
-        Command::ProviderInstallCancel {
-            instance_id,
-            operation_id,
-            ..
-        } => {
-            let state = host
-                .inner
-                .providers
-                .install_cancel(host, instance_id.as_str(), &operation_id)
-                .await
-                .map_err(provider_refusal)?;
-            Ok(CommandValue {
-                install_state: Some(state),
                 ..Default::default()
             })
         }

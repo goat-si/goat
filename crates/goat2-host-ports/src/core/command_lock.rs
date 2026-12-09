@@ -144,6 +144,12 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ProviderAuthRespond { .. } => "ProviderAuthRespond",
         crate::api::Command::ProviderAuthCancel { .. } => "ProviderAuthCancel",
         crate::api::Command::ProviderAuthLogout { .. } => "ProviderAuthLogout",
+        crate::api::Command::ProviderAuthComplete { .. } => "ProviderAuthComplete",
+        crate::api::Command::UpdateProvider { .. } => "UpdateProvider",
+        crate::api::Command::ProviderInstallRemove { .. } => "ProviderInstallRemove",
+        crate::api::Command::UninstallAcpRegistryManagedBinary { .. } => {
+            "UninstallAcpRegistryManagedBinary"
+        }
         crate::api::Command::AcceptAcpRegistryUrlAuth { .. } => "AcceptAcpRegistryUrlAuth",
         crate::api::Command::SearchAcpRegistry { .. } => "SearchAcpRegistry",
         crate::api::Command::PrepareAcpRegistryAgent { .. } => "PrepareAcpRegistryAgent",

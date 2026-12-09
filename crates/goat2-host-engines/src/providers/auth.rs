@@ -517,6 +517,7 @@ pub(super) async fn watch_install(
     while let Some(state) = rx.recv().await {
         let providers = host.providers();
         let succeeded = state.phase == ProviderInstallPhase::Succeeded;
+        let finished = succeeded.then(|| state.clone());
         // Same rule as sign-in: a terminal install state is never replaced by a running phase
         // queued before it.
         let running = install_running(&state.phase);
@@ -532,6 +533,9 @@ pub(super) async fn watch_install(
             }
         };
         if stored && succeeded {
+            if let Some(finished) = &finished {
+                providers.note_install(&driver, finished);
+            }
             let _ = providers.refresh(&*host, None).await;
         }
     }

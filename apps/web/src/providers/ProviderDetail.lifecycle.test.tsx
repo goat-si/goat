@@ -4,14 +4,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
-import { PROVIDER_LIFECYCLE_CAPABILITIES, type HostProviderPort } from "./hostProviderPort.ts";
+import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ProviderDetail } from "./ProviderDetail.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const confirmDialogMock = vi.fn<(message: string, options?: unknown) => Promise<boolean>>();
+const toastMock = vi.fn<(type: string, title: string, description?: string) => void>();
 
 vi.mock("@v1/surfaces", () => ({
   confirmDialog: (message: string, options?: unknown) => confirmDialogMock(message, options),
+  projectSettingsToast: (type: string, title: string, description?: string) => toastMock(type, title, description),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,6 +34,7 @@ afterEach(() => {
     activeHost = null;
   }
   confirmDialogMock.mockReset();
+  toastMock.mockReset();
 });
 
 function makePort(
@@ -140,8 +143,7 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     };
     const container = mountDetail(codex, makePort(call), { openDetails: true });
 
-    expect(container.querySelector('[data-lifecycle-method="server.updateProvider"]')).toBeNull();
-    expect(container.textContent).not.toContain(PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"].reason);
+    expect(container.textContent).not.toContain("GOAT cannot update this provider's CLI.");
     const updateBtn = container.querySelector<HTMLButtonElement>('[data-provider-action="update-cli"]');
     expect(updateBtn).not.toBeNull();
     expect(updateBtn!.textContent).toBe("Update CLI");
@@ -149,7 +151,7 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
       updateBtn!.click();
       await Promise.resolve();
     });
-    expect(call).toHaveBeenCalledWith("providerInstall.start", { instanceId: "codex" });
+    expect(call).toHaveBeenCalledWith("server.updateProvider", { instanceId: "codex", provider: "codex" });
     call.mockClear();
 
     const reinstallBtn = container.querySelector<HTMLButtonElement>('[data-provider-action="reinstall"]');
@@ -184,86 +186,73 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     };
     const domInstalling = mountDetail(installingCodex, makePort(call), { openDetails: true });
     expect(domInstalling.querySelector('[data-provider-action="reinstall"]')).toBeNull();
-    expect(domInstalling.querySelector('[data-lifecycle-method="server.updateProvider"]')).not.toBeNull();
+    expect(domInstalling.querySelector('[data-provider-action="update-cli"]')).toBeNull();
+    expect(domInstalling.querySelector("button[disabled][aria-disabled]")).toBeNull();
   });
 
-  it("shows disabled Uninstall binary in Details for installed acpRegistry while keeping header Delete agent working", async () => {
-    confirmDialogMock.mockResolvedValueOnce(true);
+  it("says where to update a CLI GOAT cannot update, with no dead button", () => {
+    const call = vi.fn().mockResolvedValue({});
+    const grok: ServerProviderEntry = { ...baseEntry("grok"), setup: { canAuthenticate: true, canInstall: false } };
+    const dom = mountDetail(grok, makePort(call), { openDetails: true });
+    expect(dom.querySelector('[data-provider-action="update-cli"]')).toBeNull();
+    expect(dom.textContent).toContain("GOAT cannot update this provider's CLI. Update it the way it was installed.");
+  });
+
+  it("deletes a registry agent, then asks the host to uninstall its downloaded binary (GOAT 1), warning when that fails", async () => {
+    confirmDialogMock.mockResolvedValue(true);
     const call = vi.fn().mockResolvedValue({});
     const onDeleted = vi.fn<(instanceId: string) => void>();
     const kimi = baseEntry("acp-kimi-code");
     const container = mountDetail(kimi, makePort(call), { openDetails: true, onDeleted });
-
-    const uninstallBtn = container.querySelector<HTMLButtonElement>(
-      '[data-lifecycle-method="server.uninstallAcpRegistryManagedBinary"]',
-    );
-    expect(uninstallBtn).not.toBeNull();
-    expect(uninstallBtn!.textContent).toBe("Uninstall binary");
-    expect(uninstallBtn!.disabled).toBe(true);
-    expect(uninstallBtn!.getAttribute("aria-disabled")).toBe("true");
-    expect(uninstallBtn!.hasAttribute("title")).toBe(false);
-    expect(container.textContent).toContain("Managed binary");
-    expect(container.textContent).toContain(
-      PROVIDER_LIFECYCLE_CAPABILITIES["server.uninstallAcpRegistryManagedBinary"].reason,
-    );
-    expect(container.querySelector('[data-lifecycle-method="providerInstall.remove"]')).toBeNull();
+    expect(container.textContent).not.toContain("Uninstall binary");
+    expect(container.querySelector('[data-provider-action="remove-cli"]')).toBeNull();
 
     const deleteAgentBtn = container.querySelector<HTMLButtonElement>('[data-provider-action="delete"]');
-    expect(deleteAgentBtn).not.toBeNull();
     expect(deleteAgentBtn!.textContent).toBe("Delete agent");
-
     await act(async () => {
       deleteAgentBtn!.click();
       await Promise.resolve();
       await Promise.resolve();
+      await Promise.resolve();
     });
-
     expect(confirmDialogMock).toHaveBeenCalledTimes(1);
+    expect(call.mock.calls.map(([method]) => method)).toEqual(["goat2.deleteProviderInstance", "server.uninstallAcpRegistryManagedBinary"]);
     expect(call).toHaveBeenCalledWith("goat2.deleteProviderInstance", { instanceId: "acp-kimi-code" });
+    expect(call).toHaveBeenCalledWith("server.uninstallAcpRegistryManagedBinary", { agentId: kimi.acpAgentId });
     expect(onDeleted).toHaveBeenCalledWith("acp-kimi-code");
+    expect(toastMock).not.toHaveBeenCalled();
+
+    act(() => activeRoot!.unmount());
+    activeRoot = null;
+    activeHost!.remove();
+    activeHost = null;
+
+    const failing = vi.fn().mockImplementation(async (method: string) => {
+      if (method === "server.uninstallAcpRegistryManagedBinary") throw new Error("disk is read-only");
+      return {};
+    });
+    const dom = mountDetail(kimi, makePort(failing), { onDeleted });
+    await act(async () => {
+      dom.querySelector<HTMLButtonElement>('[data-provider-action="delete"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(toastMock).toHaveBeenCalledWith("warning", "Agent deleted, but its downloaded program is still on this machine.", "disk is read-only");
+    expect(onDeleted).toHaveBeenCalledTimes(2);
   });
 
-  it("shows disabled Remove CLI in Details when install.canRemove is true or install.source is managed, and omits it otherwise", () => {
+  it("offers Remove CLI only for a CLI the host installed itself (install.canRemove) and removes it after confirming", async () => {
     const call = vi.fn().mockResolvedValue({});
     const unmanagedDom = mountDetail(baseEntry("codex"), makePort(call), { openDetails: true });
-    expect(unmanagedDom.querySelector('[data-lifecycle-method="providerInstall.remove"]')).toBeNull();
+    expect(unmanagedDom.querySelector('[data-provider-action="remove-cli"]')).toBeNull();
 
     act(() => activeRoot!.unmount());
     activeRoot = null;
     activeHost!.remove();
     activeHost = null;
 
-    const removableCodex: ServerProviderEntry = {
-      ...baseEntry("codex"),
-      install: {
-        driver: "codex",
-        operationId: null,
-        phase: "succeeded",
-        downloadedBytes: 100,
-        totalBytes: 100,
-        version: "0.167.0",
-        installedVersion: "0.167.0",
-        source: "local",
-        canRemove: true,
-        message: null,
-      },
-    };
-    const removableDom = mountDetail(removableCodex, makePort(call), { openDetails: true });
-    const removeBtn = removableDom.querySelector<HTMLButtonElement>('[data-lifecycle-method="providerInstall.remove"]');
-    expect(removeBtn).not.toBeNull();
-    expect(removeBtn!.textContent).toBe("Remove CLI");
-    expect(removeBtn!.disabled).toBe(true);
-    expect(removeBtn!.getAttribute("aria-disabled")).toBe("true");
-    expect(removeBtn!.hasAttribute("title")).toBe(false);
-    expect(removableDom.textContent).toContain("Managed CLI");
-    expect(removableDom.textContent).toContain(PROVIDER_LIFECYCLE_CAPABILITIES["providerInstall.remove"].reason);
-
-    act(() => activeRoot!.unmount());
-    activeRoot = null;
-    activeHost!.remove();
-    activeHost = null;
-
-    const managedSourceCodex: ServerProviderEntry = {
+    const managedCodex: ServerProviderEntry = {
       ...baseEntry("codex"),
       install: {
         driver: "codex",
@@ -274,15 +263,44 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
         version: null,
         installedVersion: "0.167.0",
         source: "managed",
-        canRemove: false,
+        canRemove: true,
         message: null,
       },
     };
-    const managedDom = mountDetail(managedSourceCodex, makePort(call), { openDetails: true });
-    expect(managedDom.querySelector('[data-lifecycle-method="providerInstall.remove"]')).not.toBeNull();
+    const dom = mountDetail(managedCodex, makePort(call), { openDetails: true });
+    const removeBtn = dom.querySelector<HTMLButtonElement>('[data-provider-action="remove-cli"]');
+    expect(removeBtn).not.toBeNull();
+    expect(removeBtn!.textContent).toBe("Remove CLI");
+    expect(removeBtn!.disabled).toBe(false);
+    expect(dom.textContent).toContain("GOAT installed this CLI with npm on this machine.");
+
+    confirmDialogMock.mockResolvedValueOnce(false);
+    await act(async () => {
+      removeBtn!.click();
+      await Promise.resolve();
+    });
+    expect(call).not.toHaveBeenCalledWith("providerInstall.remove", expect.anything());
+
+    confirmDialogMock.mockResolvedValueOnce(true);
+    await act(async () => {
+      removeBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(confirmDialogMock.mock.calls.at(-1)![0]).toContain("Remove the Codex CLI from this machine?");
+    expect(call).toHaveBeenCalledWith("providerInstall.remove", { instanceId: "codex" });
+
+    act(() => activeRoot!.unmount());
+    activeRoot = null;
+    activeHost!.remove();
+    activeHost = null;
+
+    // A managed source the host does not offer to remove (canRemove false) shows nothing.
+    const notRemovable: ServerProviderEntry = { ...managedCodex, install: { ...managedCodex.install!, canRemove: false } };
+    expect(mountDetail(notRemovable, makePort(call), { openDetails: true }).querySelector('[data-provider-action="remove-cli"]')).toBeNull();
   });
 
-  it("surfaces the typed providerAuth.complete notice during waiting browser auth when acceptsCallback is true", () => {
+  it("finishes a waiting browser sign-in that acceptsCallback with the pasted address", async () => {
     const call = vi.fn().mockResolvedValue({});
     const antigravity = baseEntry("antigravity");
     const waitingEntry: ServerProviderEntry = {
@@ -304,9 +322,26 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
       },
     };
     const dom = mountDetail(waitingEntry, makePort(call));
-    const notice = dom.querySelector<HTMLDivElement>('[data-lifecycle-method="providerAuth.complete"]');
-    expect(notice).not.toBeNull();
-    expect(notice!.textContent).toBe(PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason);
+    const pasteArea = dom.querySelector<HTMLDivElement>("[data-provider-callback]");
+    expect(pasteArea).not.toBeNull();
+    expect(pasteArea!.textContent).toContain("copy the whole address it shows and paste it here");
+    const finish = dom.querySelector<HTMLButtonElement>('[data-provider-action="complete-sign-in"]')!;
+    expect(finish.disabled).toBe(true);
+    const input = pasteArea!.querySelector<HTMLInputElement>("input")!;
+    expect(input.type).toBe("password");
+    const callbackUrl = "http://localhost:51121/oauth-callback?code=c1&state=s1";
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, callbackUrl);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      dom.querySelector<HTMLButtonElement>('[data-provider-action="complete-sign-in"]')!.click();
+      await Promise.resolve();
+    });
+    expect(call).toHaveBeenCalledWith("providerAuth.complete", { instanceId: "antigravity", flowId: "flow-1", callbackUrl });
+    // The address (it holds the sign-in code) is not kept in the field.
+    expect(input.value).toBe("");
 
     act(() => activeRoot!.unmount());
     activeRoot = null;
@@ -321,7 +356,7 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
       },
     };
     const verifyingDom = mountDetail(verifyingEntry, makePort(call));
-    expect(verifyingDom.querySelector('[data-lifecycle-method="providerAuth.complete"]')).toBeNull();
+    expect(verifyingDom.querySelector("[data-provider-callback]")).toBeNull();
   });
 
   it("keeps the Sign in button visible for installed Antigravity when auth status is unknown", () => {
@@ -359,7 +394,8 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     };
     const erroredDom = mountDetail(erroredEntry, makePort(call));
     const erroredButtons = Array.from(erroredDom.querySelectorAll("button")).map((b) => b.textContent?.trim());
-    expect(erroredButtons).not.toContain("Sign in");
+    // #4898 (O1): a probe that errors because sign-in is missing ("API key required") still offers Sign in.
+    expect(erroredButtons).toContain("Sign in");
   });
 });
 

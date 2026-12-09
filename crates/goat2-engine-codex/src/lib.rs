@@ -7,6 +7,7 @@
 pub mod approvals;
 pub mod attachments;
 pub mod auth;
+mod auth_callback;
 pub mod capabilities;
 pub mod context;
 pub mod contract;

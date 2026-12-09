@@ -2154,6 +2154,15 @@ export const client_frame__provider_auth_cancel = {
   "type": "provider_auth_cancel"
 } satisfies ClientFrame;
 
+export const client_frame__provider_auth_complete = {
+  "callbackUrl": "http://localhost:1455/auth/callback?code=c&state=s",
+  "clientRequestId": "c",
+  "flowId": "flow-1",
+  "instanceId": "codex",
+  "reqId": "r",
+  "type": "provider_auth_complete"
+} satisfies ClientFrame;
+
 export const client_frame__provider_auth_logout = {
   "clientRequestId": "c",
   "instanceId": "codex",
@@ -2221,6 +2230,13 @@ export const client_frame__provider_install_cancel = {
   "operationId": "op",
   "reqId": "r",
   "type": "provider_install_cancel"
+} satisfies ClientFrame;
+
+export const client_frame__provider_install_remove = {
+  "clientRequestId": "c",
+  "instanceId": "codex",
+  "reqId": "r",
+  "type": "provider_install_remove"
 } satisfies ClientFrame;
 
 export const client_frame__provider_install_start = {
@@ -2915,6 +2931,14 @@ export const client_frame__screen_tab_event = {
   "type": "screen_tab_event"
 } satisfies ClientFrame;
 
+export const client_frame__screen_tab_favicon = {
+  "dataUrl": "data:image/png;base64,iVBORw0KGgo=",
+  "origin": "https://example.org",
+  "tabId": "tab-9",
+  "threadKey": "env-1:thread-1",
+  "type": "screen_tab_favicon"
+} satisfies ClientFrame;
+
 export const client_frame__screen_tab_reply = {
   "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "outcome": {
@@ -3447,6 +3471,13 @@ export const client_frame__subscribe_workspace = {
   "type": "subscribe_workspace"
 } satisfies ClientFrame;
 
+export const client_frame__surface_icon_url = {
+  "clientRequestId": "c",
+  "iconHash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "reqId": "r",
+  "type": "surface_icon_url"
+} satisfies ClientFrame;
+
 export const client_frame__tailnet_peers_list = {
   "clientRequestId": "cli-tailnet-peers-1",
   "reqId": "req-tailnet-peers-1",
@@ -3533,6 +3564,13 @@ export const client_frame__trust_machine = {
   "penNodeId": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
   "reqId": "example",
   "type": "trust_machine"
+} satisfies ClientFrame;
+
+export const client_frame__uninstall_acp_registry_managed_binary = {
+  "agentId": "gemini",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "uninstall_acp_registry_managed_binary"
 } satisfies ClientFrame;
 
 export const client_frame__unlink_thread_pull_request = {
@@ -3625,6 +3663,13 @@ export const client_frame__update_project = {
   "reqId": "example",
   "title": "GOAT",
   "type": "update_project"
+} satisfies ClientFrame;
+
+export const client_frame__update_provider = {
+  "clientRequestId": "c",
+  "instanceId": "codex",
+  "reqId": "r",
+  "type": "update_provider"
 } satisfies ClientFrame;
 
 export const client_frame__update_scheduled_task = {
@@ -6013,6 +6058,18 @@ export const host_frame__command_result_pull_request_deployments = {
         }
       ],
       "truncated": false
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_registry_uninstall = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "registryUninstall": {
+      "agentId": "gemini",
+      "removed": true
     }
   }
 } satisfies HostFrame;

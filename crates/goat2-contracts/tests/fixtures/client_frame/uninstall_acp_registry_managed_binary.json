@@ -1,0 +1,6 @@
+{
+  "type": "uninstall_acp_registry_managed_binary",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "agentId": "gemini"
+}

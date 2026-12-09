@@ -299,6 +299,8 @@ struct Shared {
     /// When set, auth_respond answers with this flow id and phase instead of the requested
     /// flow and Verifying.
     auth_respond_answer: Option<(Option<String>, goat2_contracts::ProviderAuthPhase)>,
+    /// Flows a pasted sign-in address finished (flow ids only; the address is never kept).
+    auth_completions: Vec<String>,
     install: Option<goat2_contracts::ProviderInstallState>,
     install_updates: Option<mpsc::UnboundedSender<goat2_contracts::ProviderInstallState>>,
     turn_texts: HashMap<ThreadId, Vec<String>>,
@@ -995,6 +997,11 @@ impl FakeEngine {
         self.shared.lock().expect("fake").auth_responses.clone()
     }
 
+    /// Flows a pasted sign-in address finished (flow ids; the address is never kept).
+    pub fn auth_completions(&self) -> Vec<String> {
+        self.shared.lock().expect("fake").auth_completions.clone()
+    }
+
     /// Make auth_respond answer with `flow_id` and `phase` (a driver that names another flow,
     /// or checks a key on submit).
     pub fn set_auth_respond_answer(
@@ -1459,6 +1466,28 @@ impl EngineFactory for FakeEngine {
         };
         shared.install_updates = Some(updates);
         Ok(start)
+    }
+
+    /// Records only the flow a pasted sign-in address finished and answers it as verifying.
+    async fn auth_complete(
+        &self,
+        target: &super::ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        let _ = callback_url;
+        let mut shared = self.shared.lock().expect("fake");
+        let Some((_, start)) = shared.auth.clone() else {
+            return Err(EngineError::Unsupported("auth_complete".into()));
+        };
+        shared.auth_completions.push(flow_id.to_owned());
+        Ok(goat2_contracts::ProviderAuthState {
+            instance_id: target.instance_id.clone(),
+            phase: goat2_contracts::ProviderAuthPhase::Verifying,
+            flow_id: Some(flow_id.to_owned()),
+            authorization_url: None,
+            ..start
+        })
     }
 
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {

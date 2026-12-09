@@ -16,6 +16,7 @@ import { FakeHostFeeds } from "./feeds.ts";
 export type StartCommandType =
   | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "get_turn_item"
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_respond"
+  | "update_provider" | "provider_install_remove" | "provider_auth_complete" | "uninstall_acp_registry_managed_binary"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
   | "search_acp_registry" | "prepare_acp_registry_agent" | "list_acp_registry_sessions" | "set_provider_instance" | "delete_provider_instance"
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
@@ -241,6 +242,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "provider_install_start":
       case "provider_install_cancel":
       case "provider_auth_respond":
+      case "update_provider":
+      case "provider_install_remove":
+      case "provider_auth_complete":
+      case "uninstall_acp_registry_managed_binary":
       case "provider_auth_start":
       case "provider_auth_cancel":
       case "provider_auth_logout":

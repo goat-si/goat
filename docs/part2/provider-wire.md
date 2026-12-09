@@ -31,12 +31,16 @@ deliberately follows GOAT 2's resolved-worktree rule.
 | refresh_providers | server.refreshProviders | {instanceId?, cwd?, refreshModels?} | none; the refreshed list reaches every providers subscription of the connection before this command_result (at most 10 s; a machine check still running then shows "The status check timed out." and updates later). A cwd requires an instanceId and requests that workspace's inventory. Before the host has published any list, if a provider settings save holds the host's provider state, the answer waits for it up to 30 s and then fails with not_available "Provider settings are being saved. Try again in a moment." |
 | provider_install_start | providerInstall.start | {instanceId} | ProviderInstallState |
 | provider_install_cancel | providerInstall.cancel | {instanceId, operationId} | ProviderInstallState |
+| provider_install_remove | providerInstall.remove | {instanceId} | ProviderInstallState (idle). Only a CLI this host installed itself with its npm recipe and still finds in the recorded prefix (`install.canRemove`); refused for a program set in Details, during an install, and for vendor-script installs |
+| update_provider | server.updateProvider | {instanceId} | ProviderInstallState: the vendor installer of an installed CLI (it takes the latest release); progress on the providers feed. The Web answers v1 with {providers}. No recipe: not_available "This provider does not support one-click updates." |
 | provider_auth_start | providerAuth.start | {instanceId, methodId?} | ProviderAuthState (authorizationUrl = the AuthRequired url) |
 | provider_auth_cancel | providerAuth.cancel | {instanceId, flowId} | ProviderAuthState |
+| provider_auth_complete | providerAuth.complete | {instanceId, flowId, callbackUrl} | ProviderAuthState. For a browser interaction with `acceptsCallback`: the address the browser came back to, sent once to the provider's own loopback login server (Codex ChatGPT). Holds the sign-in code: never logged or kept (dedupe keeps a digest) |
 | provider_auth_logout | providerAuth.logout | {instanceId} | ProviderAuthState |
 | accept_acp_registry_url_auth | server.acceptAcpRegistryUrlAuth | {instanceId, elicitationId} | {accepted} |
 | search_acp_registry | server.searchAcpRegistry | {query, limit?} | AcpRegistrySearchResult {agents[]} |
 | prepare_acp_registry_agent | server.prepareAcpRegistryAgent | {agentId} | AcpRegistryPrepareResult |
+| uninstall_acp_registry_managed_binary | server.uninstallAcpRegistryManagedBinary | {agentId} | {registryUninstall: {agentId, removed}}; kept (removed false) while an instance uses the agent or it was prepared in the last 30 s. The Web sends it after deleting a registry agent (GOAT 1) |
 | set_provider_instance | settings providerInstances upsert (v1 updateSettings) | {instanceId, driver, acpAgentId?, enabled, displayName?} | none |
 
 EngineEvent::AuthRequired{url} during a run maps to probe.auth.action (AcpRegistryUrlAuthAction) on the entry, so the

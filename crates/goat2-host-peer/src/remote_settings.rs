@@ -519,6 +519,12 @@ const ALLOWED_PROVIDER_FLOW_TYPES: &[&str] = &[
     "search_acp_registry",
     "prepare_acp_registry_agent",
     "list_acp_registry_sessions",
+    // CLI update and removal, a pasted sign-in address and a registry binary uninstall run on the
+    // owning machine too (they change it, as an install does).
+    "update_provider",
+    "provider_install_remove",
+    "provider_auth_complete",
+    "uninstall_acp_registry_managed_binary",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiProviderFlow`: accepts only the provider step frames
@@ -560,6 +566,10 @@ pub fn is_provider_flow_frame(frame: &ClientFrame) -> bool {
         ClientFrame::ProviderAuthStart { .. }
             | ClientFrame::ProviderAuthRespond { .. }
             | ClientFrame::ProviderAuthCancel { .. }
+            | ClientFrame::ProviderAuthComplete { .. }
+            | ClientFrame::UpdateProvider { .. }
+            | ClientFrame::ProviderInstallRemove { .. }
+            | ClientFrame::UninstallAcpRegistryManagedBinary { .. }
             | ClientFrame::AcceptAcpRegistryUrlAuth { .. }
             | ClientFrame::SearchAcpRegistry { .. }
             | ClientFrame::PrepareAcpRegistryAgent { .. }
@@ -573,6 +583,10 @@ pub fn provider_flow_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         ClientFrame::ProviderAuthStart { machine, .. }
         | ClientFrame::ProviderAuthRespond { machine, .. }
         | ClientFrame::ProviderAuthCancel { machine, .. }
+        | ClientFrame::ProviderAuthComplete { machine, .. }
+        | ClientFrame::UpdateProvider { machine, .. }
+        | ClientFrame::ProviderInstallRemove { machine, .. }
+        | ClientFrame::UninstallAcpRegistryManagedBinary { machine, .. }
         | ClientFrame::AcceptAcpRegistryUrlAuth { machine, .. }
         | ClientFrame::SearchAcpRegistry { machine, .. }
         | ClientFrame::PrepareAcpRegistryAgent { machine, .. }
@@ -588,6 +602,10 @@ pub fn clear_provider_flow_machine(frame: &mut ClientFrame) -> bool {
         ClientFrame::ProviderAuthStart { machine, .. }
         | ClientFrame::ProviderAuthRespond { machine, .. }
         | ClientFrame::ProviderAuthCancel { machine, .. }
+        | ClientFrame::ProviderAuthComplete { machine, .. }
+        | ClientFrame::UpdateProvider { machine, .. }
+        | ClientFrame::ProviderInstallRemove { machine, .. }
+        | ClientFrame::UninstallAcpRegistryManagedBinary { machine, .. }
         | ClientFrame::AcceptAcpRegistryUrlAuth { machine, .. }
         | ClientFrame::SearchAcpRegistry { machine, .. }
         | ClientFrame::PrepareAcpRegistryAgent { machine, .. }
@@ -610,6 +628,18 @@ pub fn provider_flow_request_id_mut(frame: &mut ClientFrame) -> Option<&mut Stri
             client_request_id, ..
         }
         | ClientFrame::ProviderAuthCancel {
+            client_request_id, ..
+        }
+        | ClientFrame::ProviderAuthComplete {
+            client_request_id, ..
+        }
+        | ClientFrame::UpdateProvider {
+            client_request_id, ..
+        }
+        | ClientFrame::ProviderInstallRemove {
+            client_request_id, ..
+        }
+        | ClientFrame::UninstallAcpRegistryManagedBinary {
             client_request_id, ..
         }
         | ClientFrame::AcceptAcpRegistryUrlAuth {

@@ -52,6 +52,22 @@
       ],
       "type": "object"
     },
+    "AcpRegistryManagedBinaryUninstallResult": {
+      "description": "v1 `AcpRegistryManagedBinaryUninstallResult` (`uninstall_acp_registry_managed_binary`): whether the\nagent's downloaded binary was removed (`false` when an instance still uses it or it was just prepared).",
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agentId",
+        "removed"
+      ],
+      "type": "object"
+    },
     "AcpRegistryPrepareResult": {
       "description": "v1 `AcpRegistryPrepareResult` (`prepare_acp_registry_agent`); `prepared` is always `true`.",
       "properties": {
@@ -3341,6 +3357,17 @@
               "type": "null"
             }
           ]
+        },
+        "registryUninstall": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AcpRegistryManagedBinaryUninstallResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `uninstall_acp_registry_managed_binary`."
         },
         "requestId": {
           "anyOf": [

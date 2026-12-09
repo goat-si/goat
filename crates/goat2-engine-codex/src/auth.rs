@@ -84,6 +84,9 @@ const KEY_SAVED: &str = "Codex saved this API key. It is checked the first time 
 const KEY_REFUSED: &str = "Codex did not accept this API key. Check it and try again.";
 const INTERACTION_GONE: &str = "This sign-in interaction is no longer available.";
 const RESPONSE_IN_PROGRESS: &str = "A sign-in response is already in progress.";
+const NO_CALLBACK: &str = "This sign-in does not take a pasted address.";
+const WRONG_CALLBACK: &str = "This address does not belong to the running sign-in. Copy the whole address the browser shows after you sign in.";
+const CALLBACK_FAILED: &str = "Codex could not finish the sign-in with this address. Start again.";
 
 /// The sign-in flows, one slot per provider instance (v1 keeps one flow per instance).
 ///
@@ -575,6 +578,10 @@ struct Flow {
     /// Process group of the flow's Codex once started (0 before): after an abort the slot waits
     /// for it before the next flow or logout runs.
     group: Arc<std::sync::atomic::AtomicU32>,
+    /// Where Codex's login server waits for the browser (ChatGPT browser sign-in only), for
+    /// `complete`; `completing` while a pasted address is being sent.
+    callback: Option<crate::auth_callback::LoopbackCallback>,
+    completing: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -889,10 +896,12 @@ fn interaction(
             login_id,
             ProviderAuthInteraction::Browser {
                 id: flow_id.into(),
-                url: sign_in_url(text("authUrl")?)?,
-                // Codex's own callback server finishes the login; there is nothing to paste.
                 requires_consent: false,
-                accepts_callback: None,
+                // Codex's own login server finishes the login; when the browser cannot reach it,
+                // the address it was sent back to can be pasted (`complete`).
+                accepts_callback: crate::auth_callback::loopback_callback(&text("authUrl")?)
+                    .map(|_| true),
+                url: sign_in_url(text("authUrl")?)?,
             },
         )),
         (METHOD_DEVICE_CODE, "chatgptDeviceCode") => Some((
@@ -1036,6 +1045,8 @@ impl AuthFlows {
                 task: None,
                 key,
                 group: Arc::clone(&group),
+                callback: None,
+                completing: false,
             });
         }
         let task = {
@@ -1260,6 +1271,60 @@ impl AuthFlows {
             None,
         );
         let _ = active.updates.send(verifying.clone());
+        Ok(verifying)
+    }
+
+    /// v1 `providerAuthFlow.complete` (CodexChatGptAuth.ts `codexCallbackUrl`): the address the
+    /// browser was sent back to after a ChatGPT browser sign-in goes, once, to Codex's own login
+    /// server for the running flow (`auth_callback`); the answer is the verifying state, and the
+    /// flow ends as it does when the browser reaches Codex itself. An address of another sign-in
+    /// is refused and the flow keeps waiting. The address carries the sign-in code: never logged.
+    pub async fn complete(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let refuse = |message: &str| Err(EngineError::Unavailable(message.into()));
+        let instance = target.instance_id.clone();
+        let slot = self.slot(&instance);
+        let (callback, request, updates) = {
+            let _op = slot.op.lock().await;
+            let mut flow = lock(&slot.flow);
+            let Some(active) = flow.as_mut().filter(|f| f.id == flow_id) else {
+                return refuse(NOT_ACTIVE);
+            };
+            let Some(callback) = active.callback.clone() else {
+                return refuse(NO_CALLBACK);
+            };
+            if active.completing {
+                return refuse(RESPONSE_IN_PROGRESS);
+            }
+            let Some(request) = crate::auth_callback::checked_target(callback_url, &callback)
+            else {
+                return refuse(WRONG_CALLBACK);
+            };
+            active.completing = true;
+            (callback, request, active.updates.clone())
+        };
+        if crate::auth_callback::deliver(&callback, &request)
+            .await
+            .is_err()
+        {
+            if let Some(active) = lock(&slot.flow).as_mut().filter(|f| f.id == flow_id) {
+                active.completing = false;
+            }
+            return refuse(CALLBACK_FAILED);
+        }
+        let verifying = state(
+            &instance,
+            ProviderAuthPhase::Verifying,
+            Some(flow_id),
+            None,
+            VERIFYING,
+            None,
+        );
+        let _ = updates.send(verifying.clone());
         Ok(verifying)
     }
 
@@ -1493,6 +1558,11 @@ async fn run(
     else {
         return end(ProviderAuthPhase::Failed, FAILED);
     };
+    if let ProviderAuthInteraction::Browser { url, .. } = &interaction
+        && let Some(flow) = lock(&slot.flow).as_mut().filter(|f| f.id == flow_id)
+    {
+        flow.callback = crate::auth_callback::loopback_callback(url);
+    }
     slot.publish(
         flow_id,
         state(

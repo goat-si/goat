@@ -223,6 +223,11 @@ fn deserialize_ui_provider_flow_accepts_every_provider_step_and_nothing_else() {
         json!({ "type": "search_acp_registry", "reqId": "r8", "clientRequestId": "c8", "query": "q" }),
         json!({ "type": "prepare_acp_registry_agent", "reqId": "r9", "clientRequestId": "c9", "agentId": "a" }),
         json!({ "type": "list_acp_registry_sessions", "reqId": "r10", "clientRequestId": "c10", "instanceId": "x", "projectId": "p", "cursor": "next" }),
+        json!({ "type": "update_provider", "reqId": "r11", "clientRequestId": "c11", "instanceId": "codex" }),
+        json!({ "type": "provider_install_remove", "reqId": "r12", "clientRequestId": "c12", "instanceId": "codex" }),
+        json!({ "type": "provider_auth_complete", "reqId": "r13", "clientRequestId": "c13", "instanceId": "codex",
+            "flowId": "f", "callbackUrl": "http://localhost:1455/auth/callback?code=c&state=s" }),
+        json!({ "type": "uninstall_acp_registry_managed_binary", "reqId": "r14", "clientRequestId": "c14", "agentId": "a" }),
     ];
     for raw in steps {
         let parsed: ProviderFlowEnvelope = serde_json::from_value(json!({ "frame": raw.clone() }))
@@ -257,6 +262,15 @@ fn deserialize_ui_provider_flow_refuses_a_second_hop_and_never_quotes_a_typed_se
         "response": { "type": "credentials", "values": secret } } });
     let error = serde_json::from_value::<ProviderFlowEnvelope>(bad).unwrap_err();
     assert!(!error.to_string().contains(secret), "{error}");
+    // A pasted sign-in address holds the sign-in code: never quoted either, never two hops.
+    let code = "CODE-never-quoted-8e2b";
+    let bad = json!({ "frame": { "type": "provider_auth_complete", "reqId": "r", "clientRequestId": "c",
+        "instanceId": "codex", "flowId": "f", "callbackUrl": { "code": code } } });
+    let error = serde_json::from_value::<ProviderFlowEnvelope>(bad).unwrap_err();
+    assert!(!error.to_string().contains(code), "{error}");
+    let two_hop = json!({ "frame": { "type": "update_provider", "reqId": "r", "clientRequestId": "c",
+        "instanceId": "codex", "machine": { "nodeId": "n", "name": "N" } } });
+    assert!(serde_json::from_value::<ProviderFlowEnvelope>(two_hop).is_err());
 }
 
 #[test]
