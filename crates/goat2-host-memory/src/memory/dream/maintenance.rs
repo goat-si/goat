@@ -2,17 +2,34 @@
 
 use super::*;
 
-/// Copy verified facts to L2 first; an interrupted or refused L1 edit can only leave duplicates.
+/// Copy verified dream-owned facts to L2 `## History` first; an interrupted or refused L1 edit can
+/// only leave duplicates. Operates on both `USER.md` (`2,000 / 1,800`) and `MEMORY.md`
+/// (`2,500 / 2,250`) aligned to their prompt slot budgets, validating L1 rewrites through the
+/// claim-level diff gate with archive proof.
+#[cfg(test)]
 pub(super) async fn demote_oversized_l1(
     service: &MemoryService,
     dry_run: bool,
 ) -> Result<(), MemoryError> {
-    let doc = match service.read_file("MEMORY.md".to_owned(), false).await {
+    demote_oversized_l1_file(service, "USER.md", dry_run).await?;
+    demote_oversized_l1_file(service, "MEMORY.md", dry_run).await?;
+    Ok(())
+}
+
+async fn demote_oversized_l1_file(
+    service: &MemoryService,
+    l1_path: &str,
+    dry_run: bool,
+) -> Result<(), MemoryError> {
+    let (max_chars, target_chars) = l1_budget_for_path(l1_path);
+    let doc = match service.read_file(l1_path.to_owned(), false).await {
         Ok(doc) => doc,
         Err(MemoryError::NotFound { .. }) => return Ok(()),
         Err(err) => return Err(err),
     };
-    if doc.content.chars().count() <= L1_MAX_CHARS {
+    if doc.content.chars().count() <= max_chars
+        && doc.content.len() <= goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
+    {
         return Ok(());
     }
     let items = parse_file_items(&doc.content);
@@ -28,17 +45,16 @@ pub(super) async fn demote_oversized_l1(
             && !history
             && b.owned_by_dream
             && !item_is_pinned(&items, idx)
-            && let Some(date) = b.dream_date
         {
-            candidates.push((date, idx));
+            candidates.push((b.dream_date, idx));
         }
     }
-    candidates.sort_unstable();
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let mut keep = vec![true; items.len()];
     let mut moved = Vec::new();
     for (_, idx) in candidates {
         let remaining = render_filtered_items(&items, &keep);
-        if remaining.chars().count() <= L1_DEMOTION_TARGET_CHARS
+        if remaining.chars().count() <= target_chars
             && remaining.len() <= goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
         {
             break;
@@ -51,88 +67,24 @@ pub(super) async fn demote_oversized_l1(
     if moved.is_empty() || dry_run {
         return Ok(());
     }
-    let mut groups: BTreeMap<String, Vec<ParsedBullet>> = BTreeMap::new();
-    let page_exists = memory_page_exists(service);
-    let facts = ConceptFactIndex::load(service).await?;
-    for bullet in moved {
-        // L1 carries no project key; reuse the normal no-project topic routing.
-        let entry = CollectedEpisodicEntry {
-            entry_id: String::new(),
-            provenance: EpisodicProvenance::User,
-            observed_date: String::new(),
-            scope: "shared".into(),
-            project_key: None,
-            thread_id: None,
-            bullets: vec![bullet.clean_text.clone()],
-        };
-        groups
-            .entry(topic_path_for_episodic(&entry, &page_exists, &facts))
-            .or_default()
-            .push(bullet);
-    }
+    let archived_keys: BTreeSet<String> = moved
+        .iter()
+        .map(|b| canonical_dedup_key(&b.clean_text))
+        .filter(|k| !k.is_empty())
+        .collect();
+    let groups = route_demoted_l1_bullets(service, moved).await?;
     for (target, bullets) in groups {
-        let (mut l2, revision) = match service.read_file(target.clone(), false).await {
+        let (existing_l2, revision) = match service.read_file(target.clone(), false).await {
             Ok(existing) => (existing.content, Some(existing.revision)),
             Err(MemoryError::NotFound { .. }) => (String::new(), None),
             Err(err) => return Err(err),
         };
-        let mut in_history = false;
-        let mut existing_history = String::new();
-        for line in l2.lines() {
-            if line.trim().starts_with("## ") {
-                in_history = line.trim() == "## History";
-                continue;
-            }
-            if in_history {
-                existing_history.push_str(line);
-                existing_history.push('\n');
-            }
-        }
-        let mut blocks = String::new();
-        for bullet in bullets {
-            let block = render_file_items(&[FileItem::Bullet(bullet)]);
-            let marker = format!("<!-- demoted:{} -->", sha256_str_hex(&block));
-            let complete = format!("{marker}\n{block}");
-            if !existing_history.contains(&complete) && !blocks.contains(&complete) {
-                blocks.push_str(&marker);
-                blocks.push('\n');
-                blocks.push_str(&block);
-                if !blocks.ends_with('\n') {
-                    blocks.push('\n');
-                }
-            }
-        }
-        if !blocks.is_empty() {
-            if let Some(start) = l2
-                .lines()
-                .scan(0usize, |offset, line| {
-                    let current = *offset;
-                    *offset += line.len() + 1;
-                    Some((current, line))
-                })
-                .find_map(|(i, line)| (line.trim() == "## History").then_some(i + line.len()))
-            {
-                let end = l2[start..]
-                    .lines()
-                    .scan(start, |offset, line| {
-                        let current = *offset;
-                        *offset += line.len() + 1;
-                        Some((current, line))
-                    })
-                    .find_map(|(i, line)| line.trim().starts_with("## ").then_some(i))
-                    .unwrap_or(l2.len());
-                l2.insert_str(end, &format!("\n{blocks}"));
-            } else {
-                if !l2.is_empty() && !l2.ends_with('\n') {
-                    l2.push('\n');
-                }
-                l2.push_str("\n## History\n");
-                l2.push_str(&blocks);
-            }
+        let (updated_l2, changed) = append_demoted_bullets_to_l2_content(&existing_l2, &bullets);
+        if changed {
             service
                 .write_file(EditRequest {
                     path: target,
-                    content: l2,
+                    content: updated_l2,
                     base_revision: revision,
                     require_base_if_exists: true,
                     allow_shrink: false,
@@ -142,10 +94,26 @@ pub(super) async fn demote_oversized_l1(
                 .await?;
         }
     }
+    let next_l1 = render_filtered_items(&items, &keep);
+    let root = service.memory_root().to_path_buf();
+    let tombstones = tokio::task::spawn_blocking(move || read_tombstones(&root))
+        .await
+        .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
+    if validate_claim_level_diff_gate_with_archive(
+        l1_path,
+        &doc.content,
+        &next_l1,
+        &tombstones,
+        &archived_keys,
+    )
+    .is_err()
+    {
+        return Ok(());
+    }
     service
         .write_file(EditRequest {
-            path: "MEMORY.md".into(),
-            content: render_filtered_items(&items, &keep),
+            path: l1_path.to_owned(),
+            content: next_l1,
             base_revision: Some(doc.revision),
             require_base_if_exists: true,
             allow_shrink: true,
@@ -162,14 +130,20 @@ pub(super) async fn prune_and_decay_memory_files(
     now: DateTime<Utc>,
 ) -> Result<MaintenanceOutcome, MemoryError> {
     let mut outcome = MaintenanceOutcome::default();
-    demote_oversized_l1(service, config.dry_run).await?;
+    let require_l1_approval = service.dream_require_l1_approval();
+    demote_oversized_l1_file(service, "USER.md", config.dry_run).await?;
+    if !require_l1_approval {
+        demote_oversized_l1_file(service, "MEMORY.md", config.dry_run).await?;
+    }
     let entries = service.list_files(None, false).await?;
     let cutoff = now
         .date_naive()
         .checked_sub_days(Days::new(config.stale_decay_days));
 
     for entry in entries {
-        let managed = entry.path == "MEMORY.md"
+        let is_memory_rules = entry.path == "MEMORY.md";
+        let managed = entry.path == "USER.md"
+            || (is_memory_rules && !require_l1_approval)
             || matches!(entry.kind, MemoryFileKind::Project | MemoryFileKind::Thread);
         if !managed {
             continue;
@@ -296,23 +270,34 @@ pub(super) fn build_maintenance_plan(
     let pinned: BTreeSet<usize> = (0..items.len())
         .filter(|&idx| item_is_pinned(items, idx))
         .collect();
-    // Identify duplicate bullet item indices (keeping newest provenance / latest occurrence).
-    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    // Identify duplicate bullet item indices using strictly ordered equivalence (keeping newest
+    // provenance / latest occurrence).
+    let mut groups: Vec<Vec<usize>> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         if let FileItem::Bullet(b) = item
             && !archived.contains(&idx)
             && !expired.contains(&idx)
             && !pinned.contains(&idx)
         {
-            let key = normalize_for_dedup(&b.clean_text);
-            if !key.is_empty() {
-                groups.entry(key).or_default().push(idx);
+            if canonical_dedup_key(&b.clean_text).is_empty() {
+                continue;
+            }
+            let existing_group = groups.iter_mut().find(|g| {
+                let FileItem::Bullet(rep) = &items[g[0]] else {
+                    return false;
+                };
+                are_ordered_equivalent_claims(&rep.clean_text, &b.clean_text)
+            });
+            if let Some(g) = existing_group {
+                g.push(idx);
+            } else {
+                groups.push(vec![idx]);
             }
         }
     }
 
     let mut dup_indices: Vec<usize> = Vec::new();
-    for indices in groups.values() {
+    for indices in &groups {
         if indices.len() <= 1 {
             continue;
         }

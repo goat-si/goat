@@ -12,6 +12,7 @@ import type {
   ScreenTargetLabel,
   TurnItem,
 } from "@goat2/contracts-rs";
+import { isRecord, trimNonEmpty } from "@goat2/client";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { wireThread } from "./remoteThreadIdentity.ts";
@@ -34,17 +35,8 @@ const MAX_SAFE_WIRE_SEQ = Number.MAX_SAFE_INTEGER;
 const COMPUTER_USE_OR_BROWSER_TOOL_RE =
   /(?:^|[.:/_-])(?:screen[._]run|cua[._-]|computer[._-]?use|preview[._-]|browser[._-])/iu;
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function nonEmptyString(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
+const asRecord = (value: unknown): Record<string, unknown> | undefined => (isRecord(value) ? value : undefined);
+const nonEmptyString = (value: unknown): string | null => trimNonEmpty(value) ?? null;
 
 function parseTimestampMs(raw: string | null | undefined): number {
   if (!raw) return 0;

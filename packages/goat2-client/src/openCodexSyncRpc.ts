@@ -1,5 +1,6 @@
-// OpenCodex sync results (`opencodex_sync`): split from fleetUpdateRpc.ts, which re-exports them. P1-03.1 adds the
-// Children not synced this time (deferredHosts) and those whose answer never came (unknownHosts).
+// OpenCodex sync results (`opencodex_sync`), re-exported by fleetUpdateRpc.ts. P1-03.1 adds the Children not synced
+// this time (deferredHosts) and those whose answer never came (unknownHosts). Pure; shared by Web and the phone (moved from
+// apps/web/src/host/openCodexSyncRpc.ts, Part 3 slice 5C).
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
