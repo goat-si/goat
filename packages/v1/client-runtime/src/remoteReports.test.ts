@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   findRemoteReportSource,
   parseRemoteReports,
+  remoteReportNamesOtherMachine,
   remoteReportPreview,
   shortThreadIdLabel,
 } from "./remoteReports.ts";
@@ -114,5 +115,14 @@ describe("findRemoteReportSource", () => {
     expect(find(null, "cc-05")).toBeNull();
     // The only holder runs on another named machine: not the report's thread.
     expect(find("thr_b", "lidge")).toBeNull();
+  });
+  it("matches a thread here only for a report from this machine when its name is known", () => {
+    const here = (machine: string | null) =>
+      findRemoteReportSource(held, { threadId: "thr_a", machine }, (candidate) => candidate, ["Mac Studio"]);
+    expect(here("mac studio")).toBe(held[0]);
+    expect(here(null)).toBe(held[0]);
+    expect(here("cc-05")).toBeNull();
+    expect(remoteReportNamesOtherMachine({ machine: "cc-05" }, ["Mac Studio"])).toBe(true);
+    expect(remoteReportNamesOtherMachine({ machine: "cc-05" }, [])).toBe(false);
   });
 });

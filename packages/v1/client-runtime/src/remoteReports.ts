@@ -239,15 +239,37 @@ export function findRemoteReportSource<T>(
   candidates: Iterable<T>,
   report: Pick<RemoteReport, "threadId" | "machine">,
   describe: (candidate: T) => RemoteReportCandidate,
+  /**
+   * What this client's own machine is called (a report from it names it, its threads carry no machine). Known: a
+   * thread here matches only a report naming one of these or no machine. Empty: unknown, a thread here may match.
+   */
+  localMachineNames: ReadonlyArray<string> = [],
 ): T | null {
   if (report.threadId === null) return null;
   const machine = report.machine?.trim().toLowerCase() ?? null;
+  const local = localMachineNames.map((name) => name.trim().toLowerCase()).filter((name) => name.length > 0);
+  const namesThisMachine = machine === null || local.length === 0 || local.includes(machine);
   const sameId: T[] = [];
   for (const candidate of candidates) {
     const described = describe(candidate);
     if (described.threadId !== report.threadId) continue;
-    if (machine !== null && described.machineName?.trim().toLowerCase() === machine) return candidate;
-    if (machine === null || described.machineName === null) sameId.push(candidate);
+    if (described.machineName === null) {
+      if (namesThisMachine) sameId.push(candidate);
+    } else if (machine === null) {
+      sameId.push(candidate);
+    } else if (described.machineName.trim().toLowerCase() === machine) {
+      return candidate;
+    }
   }
   return sameId.length === 1 ? (sameId[0] ?? null) : null;
+}
+
+/** Whether a report names a machine other than this client's own (unknown own names: false). */
+export function remoteReportNamesOtherMachine(
+  report: Pick<RemoteReport, "machine">,
+  localMachineNames: ReadonlyArray<string>,
+): boolean {
+  const machine = report.machine?.trim().toLowerCase();
+  const local = localMachineNames.map((name) => name.trim().toLowerCase()).filter((name) => name.length > 0);
+  return machine !== undefined && local.length > 0 && !local.includes(machine);
 }

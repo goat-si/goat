@@ -6,6 +6,7 @@ import { EnvironmentId } from "@goat/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import {
   findRemoteReportSource,
+  remoteReportNamesOtherMachine,
   remoteReportPreview,
   shortThreadIdLabel,
   type RemoteReport,
@@ -16,6 +17,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
+import { useEnvironment } from "../../state/environments.ts";
 import { locateOutcome } from "./MarkdownThreadLink.tsx";
 import { ArrowUpRightIcon, ChevronDownIcon } from "../../../components/solar";
 import { toastManager } from "../../../components/ui/toast.tsx";
@@ -86,6 +88,9 @@ function RemoteReportCard({ report, findActive }: { readonly report: RemoteRepor
   const t = useWebT();
   const navigate = useNavigate();
   const client = useOptionalHostClient();
+  // This machine's own name: a report from it names it, while its threads carry no machine.
+  const localName = useEnvironment(GOAT2_ENVIRONMENT_ID)?.label ?? null;
+  const localNames = localName ? [localName] : [];
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
   const [locating, setLocating] = useState(false);
@@ -94,7 +99,7 @@ function RemoteReportCard({ report, findActive }: { readonly report: RemoteRepor
     client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );
-  const source = findRemoteReportSource(Object.values(cards), report, describeCard);
+  const source = findRemoteReportSource(Object.values(cards), report, describeCard, localNames);
   const machine = report.machine ?? (source?.machine ? source.machine.name : null);
   const title =
     source?.title.trim() ||
@@ -120,10 +125,11 @@ function RemoteReportCard({ report, findActive }: { readonly report: RemoteRepor
       const location = answer.ok ? answer.value : null;
       const otherMachine =
         report.machine !== null &&
-        location?.outcome === "remote" &&
-        location.machine !== undefined &&
-        location.machine !== null &&
-        location.machine.name.trim().toLowerCase() !== report.machine.trim().toLowerCase();
+        ((location?.outcome === "remote" &&
+          location.machine !== undefined &&
+          location.machine !== null &&
+          location.machine.name.trim().toLowerCase() !== report.machine.trim().toLowerCase()) ||
+          (location?.outcome === "local" && remoteReportNamesOtherMachine(report, localNames)));
       if (otherMachine) {
         toastManager.add({ type: "info", title: t("chat.threadNotFound") });
         return;

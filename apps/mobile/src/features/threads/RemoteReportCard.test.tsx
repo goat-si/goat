@@ -8,6 +8,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({ open: vi.fn(), shells: [] as unknown[] }));
 vi.mock("../../state/entities", () => ({ useQuietThreadShells: () => harness.shells }));
+vi.mock("../../state/presentation", () => ({
+  useEnvironmentPresentation: () => ({ isReady: true, presentation: { entry: { target: { label: "hub-mac" } } } }),
+}));
 vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => harness.open }));
 vi.mock("./thread-work-log", () => ({ ThreadDisclosureChevron: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
