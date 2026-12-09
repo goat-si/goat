@@ -104,6 +104,20 @@ describe("RemoteStorageCleanupRegistry", () => {
     stopFeed();
   });
 
+  it("answers no_answer once a later run shows up, keeps the key and drops its own watch", async () => {
+    const { registry, sent } = setup([
+      { type: "command_result", reqId: "r1", ok: true, value: { storageCleanupRun: run("run-1", 4, "running") } },
+    ]);
+    const answer = registry.run(MAC_B);
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    expect(sent).toEqual([{ type: "subscribe_storage_cleanup", subId: "remote-storage-node-mac-b-1", machine: MAC_B }]);
+    registry.handleFrame(frame({ type: "storage_cleanup_run", subId: "remote-storage-node-mac-b-1", run: run("run-2", 5, "running") }));
+    await expect(answer).resolves.toMatchObject({ ok: false, error: { code: "unknown_outcome", reason: "no_answer" } });
+    await Promise.resolve();
+    expect(sent.at(-1)).toEqual({ type: "unsubscribe", subId: "remote-storage-node-mac-b-1" });
+    expect(registry.hasPendingRun(MAC_B)).toBe(true);
+  });
+
   it("keeps the request key across an open outcome so the retry dedupes", async () => {
     const lost: RemoteStorageCommandResult = {
       type: "command_result",

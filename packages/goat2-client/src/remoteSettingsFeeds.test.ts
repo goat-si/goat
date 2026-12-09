@@ -98,6 +98,25 @@ describe("RemoteSettingsFeedRegistry", () => {
     expect(feeds.at(-1)).toMatchObject({ status: "refused", providers: [{ id: "codex" }] });
   });
 
+  it("bumps generation per subscription and tells feed watchers before refusal listeners", () => {
+    const { registry } = setup();
+    const order: string[] = [];
+    const feeds: RemoteProviderFeedState<Entry>[] = [];
+    registry.watchProviderState(MAC_B, (s) => {
+      feeds.push(s);
+      order.push("feed:" + s.status);
+    });
+    registry.onProvidersRefused(MAC_B, () => order.push("refused"));
+    registry.handleFrame(frame({ type: "providers", subId: "remote-providers-node-mac-b-1", providers: [], providerHandoff: true }));
+    registry.handleFrame(frame({ type: "error", subId: "remote-providers-node-mac-b-1", code: "denied", message: "no" }));
+    expect(order).toEqual(["feed:connecting", "feed:live", "feed:refused", "refused"]);
+    expect(feeds.map((s) => [s.generation, s.providerHandoff])).toEqual([
+      [1, false],
+      [1, true],
+      [1, false],
+    ]);
+  });
+
   it("marks feeds disconnected on close and resubscribes on open", () => {
     const harness = setup();
     const states: RemoteSettingsFeedState[] = [];
