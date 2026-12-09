@@ -64,6 +64,21 @@ v1-lift and check-discipline clean. `cargo clippy ... -- -D warnings` fails on a
 `unused_mut` in `crates/goat2-host-kit/src/presence.rs:258` (from #4856, outside this wave's boundary);
 `cargo clippy --no-deps` on the three touched crates with `-D warnings` is clean.
 
+2026-12-10 resync 2 (PR #4858): merged `origin/goat2` 5444802c05 (#4841, #4861, #4871, #4874, #4877, #4878, #4880)
+into the branch in merge commit e72f79736d (no rebase). In the meantime #4880 had moved the bundled docs catalog
+(`BundledDoc`, `USER_GUIDE_DOCS`, `BUNDLED_DOCS`) into `crates/goat2-host-ports/src/mcp/docs.rs`. The docs split was
+redone on top of upstream's files: that file keeps its path (for its `include_str!` paths) and gains the host-free
+helpers, with `search`, `read` and `tests` as `docs/` child modules; `docs/mod.rs` and `docs/bundled.rs` are gone.
+#4841's OAuth status change in `mcp_server_status_json` was carried into `control_extended/mcp_servers.rs`. A
+line-multiset compare against upstream shows only wrapper, import and comment differences for both files.
+host-core-src-lines is set to the measured 154,794 (`origin/goat2` measures 159,043, ceiling 159,252: -4,249 now that
+#4880 moved the catalog itself); rust-file-lines-over-1000 stays at 216. Observed on the merge: `cargo fmt --check`,
+`cargo check --workspace --all-targets` ok; host-mcp + host-ports tests 390 passed; host-core moved-code +
+`extra_dispatch::tests` 60 passed, 1 ignored; goat2-host `mcp_control_extended` 10 + `remote_dispatch_pen2` 117 passed;
+test inventory 3,543 = 3,543 with identical names; check:ratchets, check-layers, v1-lift and check-discipline
+(both forms) clean. Full `cargo clippy ... -- -D warnings` now fails on an upstream `type_complexity` in
+`crates/goat2-fleet/src/naming.rs:385` (#4871), outside this wave; `--no-deps` on the three touched crates is clean.
+
 ## Open Gaps
 - P3: a few items became `pub` across the crate boundary for host-core's tests
   (`write_config_atomic_0600`, `ws_loop::{serve_ws_session, WsTimingConfig, TestInFlightHook}`).
