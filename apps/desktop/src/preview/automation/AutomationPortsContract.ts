@@ -1,6 +1,6 @@
 // What the automation ports need from the renderer, the tab's debugger session and the Manager, plus the thread key
 // to runtime tab id mapping and the agent tab caps (split out of ./AutomationPorts.ts, which re-exports every name).
-import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import type { DesktopPreviewDownloadRecord, DesktopPreviewTabState } from "../previewContracts.ts";
 import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { AgentInputInjectionOptions, RemoteInputEcho } from "../Input.ts";
 import type { RedactedCaptureOptions } from "../Screencast.ts";
@@ -15,7 +15,7 @@ export interface AgentTabRenderer {
    * deadlineAt (deadlineClock, P3-S): the renderer must not act past it (Manager.ts stamps it for the renderer).
    * false: the deadline had already passed, so nothing was sent to the renderer (the port answers refused expired).
    */
-  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly deadlineAt?: number }): boolean | void;
+  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly profileId?: string; readonly deadlineAt?: number }): boolean | void;
   close(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): boolean | void;
 }
 
@@ -86,6 +86,11 @@ export interface AutomationTabSource {
   fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   listPopups?(openerTabId?: string): ReadonlyArray<ManagedPopupTabRecord>;
+  /** Browser 4.1: the registered partition the tab's guest runs in (profile readback), and whether one is registered. */
+  guestPartition?(runtimeTabId: string): string | null;
+  hasPartition?(partition: string): boolean;
+  /** Browser 4.1: the download records of the tab's guest (agent tabs save headless). */
+  downloadsFor?(runtimeTabId: string): ReadonlyArray<DesktopPreviewDownloadRecord>;
   getPopup?(popupTabId: string): ManagedPopupTabRecord | undefined;
   adoptPopup?(popupTabId: string): boolean;
 }

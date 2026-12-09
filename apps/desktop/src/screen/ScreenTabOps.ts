@@ -11,6 +11,7 @@ import type {
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
+import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
@@ -49,6 +50,7 @@ import {
 
 export type { ScreenTabOutcome };
 export { serveTablessOp };
+export { serveOpenWithProfileOp } from "./ScreenTabLeapfrog.ts";
 
 export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "open",
@@ -73,7 +75,7 @@ export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "fill_secret",
   "fill_login",
   "fill_card",
-  "emulate",
+  "emulate", ...LEAPFROG_EFFECTING_OPS,
 ]);
 
 export const READ_OPS: ReadonlySet<string> = new Set([
@@ -94,7 +96,7 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "fetch",
   "network",
   "ws_frames",
-  "analyze",
+  "analyze", ...LEAPFROG_READ_OPS,
 ]);
 
 export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ_OPS]);
@@ -990,6 +992,6 @@ export async function serveExtendedTabOp(input: {
         : { kind: "unknown", reason: "lost_channel" };
     }
     default:
-      return refused("unsupported_op");
+      return serveLeapfrogOp(input);
   }
 }
