@@ -19,7 +19,7 @@ import {
   type PageLike,
 } from "./pageAdapter.ts";
 import { runPageNavWithAbort } from "./abortUtils.ts";
-import { deliveredStrings } from "./deliverySession.ts";
+import { fenceReply } from "./deliverySession.ts";
 import { isHumanTakeoverActive } from "./liveControl.ts";
 import { ThreadReceiptLedger } from "./receiptLedger.ts";
 import { TabGuardStore } from "./tabGuards.ts";
@@ -48,8 +48,6 @@ const DEFAULT_BUDGET_MS = 30_000;
 const DEFAULT_VIEWPORT = { width: 1440, height: 900 } as const;
 const MAX_CLOSED_TABS = 4096;
 const EPOCH_PREFIX_RE = /^([0-9a-f]{32})\./;
-/** Replies that carry an image, not page text: left out of the delivery fence. */
-const NON_TEXT_REPLY_OPS: ReadonlySet<string> = new Set(["screenshot", "live_frame"]);
 class BrowserLaunchError extends Error {
   constructor(message: string) {
     super(message);
@@ -525,19 +523,9 @@ export class TabManager {
     requestUploadRoots?: ReadonlyArray<string>,
   ): Promise<TabRequestResult> {
     const result = await this.dispatchOperationUnfenced(op, requestId, threadKey, request, deadline, signal, requestUploadRoots);
-    return { ...result, outcome: this.admitDelivery(op, threadKey, result.outcome) };
-  }
-  /**
-   * Passes a reply's strings through the thread's delivery fence (deliverySession.ts) before the reply is recorded
-   * or sent, so a value GOAT filled cannot leave split across replies or fields. Images are left out (screenshot
-   * redaction covers them). A refused read answers the fence's reason; a refused effecting op answers unknown,
-   * since it may already have acted.
-   */
-  private admitDelivery(op: string, threadKey: string, outcome: ScreenTabOutcome): ScreenTabOutcome {
-    if (outcome.kind !== "ok" || NON_TEXT_REPLY_OPS.has(op)) return outcome;
-    const verdict = this.guards.admitDelivery(threadKey, deliveredStrings(outcome.value ?? null));
-    if (verdict.kind === "admitted") return outcome;
-    return EFFECTING_OPS.has(op) ? { kind: "unknown", reason: "lost_channel" } : refused(verdict.reason);
+    // Every reply passes the thread's delivery fence before it is recorded or sent (deliverySession.ts).
+    const outcome = fenceReply(op, EFFECTING_OPS.has(op), result.outcome, (texts) => this.guards.admitDelivery(threadKey, texts));
+    return { ...result, outcome };
   }
   private async dispatchOperationUnfenced(
     op: string,

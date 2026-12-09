@@ -15,6 +15,8 @@
 //   is incomplete, learning a new value fails closed (redaction_history_lost).
 // Every cap fails closed for that thread: from then on it answers redaction_history_lost. Memory only, never on disk.
 
+import type { ScreenTabOutcome } from "./observation.ts";
+
 export const TAIL_CHARS = 4096;
 export const COVERAGE_MIN_VALUE = 3;
 export const MIN_FRAGMENT = 3;
@@ -240,6 +242,25 @@ export class DeliverySessions {
 }
 
 const MAX_WALK_DEPTH = 64;
+
+/** Replies that carry an image, not page text: left out of the delivery fence (screenshot redaction covers them). */
+const NON_TEXT_REPLY_OPS: ReadonlySet<string> = new Set(["screenshot", "live_frame"]);
+
+/**
+ * Passes an `ok` reply's strings through the thread's delivery fence before the reply is recorded or sent. A refused
+ * read answers the fence's reason; a refused effecting op answers unknown, since it may already have acted.
+ */
+export function fenceReply(
+  op: string,
+  effecting: boolean,
+  outcome: ScreenTabOutcome,
+  admit: (texts: ReadonlyArray<string>) => DeliveryVerdict,
+): ScreenTabOutcome {
+  if (outcome.kind !== "ok" || NON_TEXT_REPLY_OPS.has(op)) return outcome;
+  const verdict = admit(deliveredStrings(outcome.value ?? null));
+  if (verdict.kind === "admitted") return outcome;
+  return effecting ? { kind: "unknown", reason: "lost_channel" } : { kind: "refused", reason: verdict.reason };
+}
 
 /** Every string a reply value carries (object keys included, since page script can choose them), in order. */
 export function deliveredStrings(value: unknown): string[] {

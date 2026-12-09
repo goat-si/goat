@@ -173,7 +173,6 @@ const CARD_FILL_FN = String.raw`function (expectedOrigin, card, mode, selector) 
   }
 }`;
 
-export const IN_PAGE_FILL_FUNCTIONS = { secret: SECRET_FILL_FN, login: LOGIN_FILL_FN, card: CARD_FILL_FN } as const;
 
 type FillStatus =
   | "ok"
