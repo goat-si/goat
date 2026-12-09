@@ -48,6 +48,11 @@ beyond the person's input taking the tab (`apps/desktop/src/preview/GuestInput.t
   If its press lands while a lease on the tab is live, the live lease takes the release over and lets go of both when it ends
   (`mergeHeldInput`, each button and key once), so neither its button nor an old key stays held.
 - The per-tab bookkeeping moved out of `AutomationPorts.ts` (989 lines at base, 960 now; file-size ratchet).
+- C-Gate round 1 P1s (Codex gpt-6.1-terra xhigh): the direct guest key path awaits its session and a focus probe before
+  `sendInputEvent`/`insertText`, so the lease check moved into the actual send: `dispatchDirectInput` takes an `admit` callback
+  that `GuestDirectKeyInput.ts` runs right before the guest receives the input, and the CDP fallback is admitted again. Live
+  leases are counted per tab across ports (`openLease`/`hasLiveLease`), since a reconnect leaves the old port's sends in
+  flight while a new port leases the tab.
 - `crates/goat2-host-core/src` untouched. GOAT 1's Shift+Escape blur in `ServerBrowserSurface.tsx` belongs to a remote page a
   person types into; GOAT 2 has no web surface that sends keys to a remote browser (`serverBrowserStream.ts` has no consumer,
   `RemoteBrowserLiveView.tsx` shows pictures only), so there is nothing to blur.
@@ -62,7 +67,9 @@ beyond the person's input taking the tab (`apps/desktop/src/preview/GuestInput.t
   takeover during the wake, outlived key, button released once when the live lease ends, popup open elsewhere). With the source
   of fc48304b34, `node --test src/screen/ScreenTabHeldInputCancel.test.ts` (apps/desktop) fails the three new cases (10 pass, 3
   fail); the web case failed on fc48304b34 (popover still open) and on the first fix (menu open elsewhere collapsed the card).
-- Green on the branch tip (merged with origin/goat2): `node --test 'src/**/*.test.ts'` (apps/desktop) 1347 pass, 0 fail, 6
+- C-Gate red: the commit after 76c1cd4b85 adds a takeover during the direct key probe with CDP fallback, a late press of a
+  disconnected port, and a `dispatchGuestDirectInput` admission case; on 76c1cd4b85's source they fail (20 pass, 3 fail).
+- Green on the branch tip (merged with origin/goat2): `node --test 'src/**/*.test.ts'` (apps/desktop) 1350 pass, 0 fail, 6
   skipped; vitest unit `src/v1/seam/goat2/preview-sessions/` + `src/v1/seam/goat2/cua/` (apps/web) 192 pass; vitest browser
   project `src/v1/seam/goat2/preview-sessions/` 25 pass; `pnpm -r typecheck` exit 0; `cargo fmt --all --check` exit 0;
   `pnpm check:i18n` exit 0; `pnpm check:ratchets` exit 0; `python3 scripts/v1-lift.py --check` 0 problems;
