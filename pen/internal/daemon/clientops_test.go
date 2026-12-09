@@ -324,6 +324,8 @@ func TestTheInviteAnswerCarriesTheNodesDirectCandidates(t *testing.T) {
 		o.DirectListen = "[::]:0"
 		o.DirectPrivatePeersOnly = true
 		o.InterfaceAddrs = func() []IfaceAddr { return ifaces }
+		// 192.168.1.20 is not this test machine's: the self-probe (lanaddrs.go) is told it answers.
+		o.DirectProbe = func(context.Context, netip.AddrPort) error { return nil }
 	})
 	port := netip.MustParseAddrPort(a.d.DirectAddr()).Port()
 	in := time.Now().Add(5 * time.Minute).UnixMilli()
