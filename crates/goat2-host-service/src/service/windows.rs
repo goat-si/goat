@@ -673,11 +673,11 @@ struct InstallChanges<'a> {
     restart: bool,
 }
 
-struct TempXml {
-    path: PathBuf,
+pub(crate) struct TempXml {
+    pub(crate) path: PathBuf,
 }
 impl TempXml {
-    fn create(dir: &Path, bytes: &[u8]) -> Result<Self, String> {
+    pub(crate) fn create(dir: &Path, bytes: &[u8]) -> Result<Self, String> {
         let path = dir.join(format!(".goat2-task-{}.xml", uuid::Uuid::new_v4().simple()));
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -695,7 +695,7 @@ impl Drop for TempXml {
         let _ = std::fs::remove_file(&self.path);
     }
 }
-fn encode_script(script: &str) -> String {
+pub(crate) fn encode_script(script: &str) -> String {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
@@ -749,7 +749,7 @@ fn elevation_hint(binary: &Path, dir: &Path) -> String {
     )
 }
 
-fn identity(runner: &dyn Runner) -> Result<(String, String), String> {
+pub(crate) fn identity(runner: &dyn Runner) -> Result<(String, String), String> {
     let script = encode_script(
         "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $i=[System.Security.Principal.WindowsIdentity]::GetCurrent(); $i.Name; $i.User.Value",
     );

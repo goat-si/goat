@@ -20,6 +20,9 @@ pub mod systemd;
 pub mod task;
 pub mod updater;
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_console;
+pub mod windows_detached;
 pub mod windows_stable;
 
 // Advisory lock serializes GOAT commands. An unrelated editor that ignores it is outside this guarantee.

@@ -1306,36 +1306,52 @@ fn the_updater_never_stays_in_the_service_cgroup_it_restarts() {
     assert!(!in_service_cgroup(manager_child));
     // A reachable user manager and systemd-run: a transient unit of its own.
     assert_eq!(
-        updater_placement(true, true, true, Some(service)),
+        updater_placement(true, false, true, true, Some(service)),
         UpdaterPlacement::TransientUnit
     );
     // Inside the service without a way out: refused (it used to stay in the process group).
     assert_eq!(
-        updater_placement(true, false, true, Some(service)),
+        updater_placement(true, false, false, true, Some(service)),
         UpdaterPlacement::Refuse
     );
     assert_eq!(
-        updater_placement(true, true, false, Some(system)),
+        updater_placement(true, false, true, false, Some(system)),
         UpdaterPlacement::Refuse
     );
     // Membership unknown: refused.
     assert_eq!(
-        updater_placement(true, false, false, None),
+        updater_placement(true, false, false, false, None),
         UpdaterPlacement::Refuse
     );
     // A login session or a container keepalive: nothing kills the group, it may stay.
     assert_eq!(
-        updater_placement(true, false, false, Some(session)),
+        updater_placement(true, false, false, false, Some(session)),
         UpdaterPlacement::ProcessGroup
     );
     assert_eq!(
-        updater_placement(true, false, false, Some(container)),
+        updater_placement(true, false, false, false, Some(container)),
         UpdaterPlacement::ProcessGroup
     );
-    // Not Linux: launchd and Windows have their own detachment.
+    // Not Linux: launchd and a Windows host outside Task Scheduler start it in its own group.
     assert_eq!(
-        updater_placement(false, false, false, None),
+        updater_placement(false, false, false, false, None),
         UpdaterPlacement::ProcessGroup
+    );
+}
+
+/// Task Scheduler's Job Object refuses breakaway (os error 5), and a child left in it keeps the service
+/// task running: a host that runs as a scheduled task starts the updater as a one-shot task of its own.
+#[test]
+fn a_windows_service_task_starts_the_updater_as_a_task_of_its_own() {
+    use super::{UpdaterPlacement, updater_placement};
+    assert_eq!(
+        updater_placement(false, true, false, false, None),
+        UpdaterPlacement::TransientTask
+    );
+    // Linux never reports a Windows task; its placement is unchanged.
+    assert_eq!(
+        updater_placement(true, false, true, true, None),
+        UpdaterPlacement::TransientUnit
     );
 }
 

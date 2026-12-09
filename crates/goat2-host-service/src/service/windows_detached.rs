@@ -1,0 +1,331 @@
+//! Processes that must outlive this host on Windows: the server updater and the decommission finalizer.
+//!
+//! Task Scheduler runs each task (the host's own service task included) inside a Job Object that does not
+//! allow breakaway, so `CreateProcessW` with `CREATE_BREAKAWAY_FROM_JOB` fails there with
+//! `ERROR_ACCESS_DENIED` (os error 5). Dropping the flag is not enough under the service task: the child
+//! would stay in the task's job, so Task Scheduler would still count the service task as running (the stop
+//! the updater makes waits for it to leave the running tasks, and `/Run` under `IgnoreNew` does nothing)
+//! and the child would end with the task's job. So a host that runs as a scheduled task starts these
+//! processes as a one-shot task of their own ([start_transient_task]), which Task Scheduler runs in a new
+//! job: the Windows counterpart of the transient systemd unit on Linux. Any other host spawns them directly
+//! ([spawn_detached]), asking for breakaway and dropping that request only when the job refuses it.
+use super::task::{self, Runner};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// `CREATE_NEW_PROCESS_GROUP`: Ctrl+C sent to this host's group does not reach the child.
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+/// `CREATE_BREAKAWAY_FROM_JOB`: the child leaves this process's Job Object (when the job allows it).
+pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+/// `ERROR_ACCESS_DENIED`: what `CreateProcessW` answers when the job does not allow breakaway.
+const ERROR_ACCESS_DENIED: i32 = 5;
+
+/// The leading `goat2-host` flag that sends its stdout and stderr to a file: a Task Scheduler action
+/// inherits no handles from the process that registered it, so the one-shot task's command names its log.
+pub const DETACHED_LOG_FLAG: &str = "--detached-log";
+
+/// Runs `spawn` with `CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`, and once more with
+/// `CREATE_NEW_PROCESS_GROUP` alone only when that failed with `ERROR_ACCESS_DENIED` (a job without
+/// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`). Every other error is returned as it is.
+pub fn spawn_with_breakaway_fallback<T>(
+    mut spawn: impl FnMut(u32) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    match spawn(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => spawn(CREATE_NEW_PROCESS_GROUP),
+        other => other,
+    }
+}
+
+/// Spawns `cmd` detached from this host (no console window, its own process group, out of this host's
+/// job when the job allows it; see [spawn_with_breakaway_fallback]) under the host's spawn lock.
+pub fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    spawn_with_breakaway_fallback(|flags| {
+        cmd.no_console_window_with(flags);
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+    })
+}
+
+/// Takes a leading `--detached-log <file>` off `args` (the arguments after the program).
+pub fn take_detached_log(args: &mut Vec<String>) -> Result<Option<PathBuf>, String> {
+    if args.first().map(String::as_str) != Some(DETACHED_LOG_FLAG) {
+        return Ok(None);
+    }
+    match args.get(1) {
+        Some(path) if !path.is_empty() && !path.starts_with("--") => {
+            let path = PathBuf::from(path);
+            args.drain(..2);
+            Ok(Some(path))
+        }
+        _ => Err(format!("{DETACHED_LOG_FLAG} needs a file")),
+    }
+}
+
+/// `goat2-host` startup: takes a leading [DETACHED_LOG_FLAG] off `args` and, on Windows, sends this
+/// process's stdout and stderr to that file (`windows_console::redirect_to_log`). Call before any other
+/// thread or runtime starts.
+pub fn apply_detached_log(args: &mut Vec<String>) -> Result<(), String> {
+    let Some(log) = take_detached_log(args)? else {
+        return Ok(());
+    };
+    #[cfg(windows)]
+    let redirected = super::windows_console::redirect_to_log(&log)
+        .map_err(|e| format!("cannot write to {}: {e}", log.display()));
+    #[cfg(not(windows))]
+    let redirected = Err(format!(
+        "{DETACHED_LOG_FLAG} is used on Windows only ({})",
+        log.display()
+    ));
+    redirected
+}
+
+/// The task path of a one-shot task: `\<prefix>-<pid>-<unix ms>`, new per start, so a task from an
+/// earlier start is never mistaken for this one. It lives in the root folder, which every user may create
+/// tasks in; a `\GOAT 2` folder an administrator session created may refuse a standard token.
+#[must_use]
+pub fn transient_task_name(prefix: &str, pid: u32, unix_ms: u128) -> String {
+    format!("\\{prefix}-{pid}-{unix_ms}")
+}
+
+/// The command a one-shot task runs: `argv` (`goat2-host` and its arguments) with
+/// [DETACHED_LOG_FLAG] `log` in front of the arguments.
+pub fn task_argv(argv: &[String], log: &Path) -> Result<Vec<String>, String> {
+    let (exe, rest) = argv.split_first().ok_or("nothing to start")?;
+    let mut out = vec![
+        exe.clone(),
+        DETACHED_LOG_FLAG.to_owned(),
+        log.to_string_lossy().into_owned(),
+    ];
+    out.extend(rest.iter().cloned());
+    Ok(out)
+}
+
+/// The one-shot task definition: no trigger (it is started once, on demand), the person's interactive
+/// token at least privilege (the principal of the host's service task), never stopped by Task Scheduler
+/// (no time limit, no hard terminate, no battery or idle stop), one instance. Task Scheduler expands
+/// `%VAR%` in a command without an escape, so an argument with `%` is refused.
+pub fn render_transient_task(argv: &[String], account: &str) -> Result<String, String> {
+    let (exe, args) = argv.split_first().ok_or("nothing to start")?;
+    if account.is_empty() || super::bad_text(account) {
+        return Err("task requires an account without control characters".into());
+    }
+    if !Path::new(exe).is_absolute() {
+        return Err(format!("task requires an absolute program path: {exe}"));
+    }
+    for arg in argv {
+        if super::bad_text(arg) {
+            return Err("cannot start a task with control characters in its command".into());
+        }
+        if arg.contains('%') {
+            return Err(format!(
+                "cannot start a task whose command holds '%' (Task Scheduler would expand it): {arg}"
+            ));
+        }
+    }
+    let arguments: Vec<String> = args.iter().map(|a| super::win_quote(a)).collect();
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>GOAT 2 one-shot task: runs once outside the server's own task, removed after it ends.</Description>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe}</Command>
+      <Arguments>{arguments}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        user = super::xml_text(account),
+        exe = super::xml_text(exe),
+        arguments = super::xml_text(&arguments.join(" ")),
+    ))
+}
+
+/// A one-shot task this host started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransientTask {
+    /// Its task path ([transient_task_name]).
+    pub name: String,
+    /// `schtasks /Run` exited 0: Task Scheduler started it. False: the start is uncertain (a refusal
+    /// or an answer that was lost), so the caller treats it as possibly running.
+    pub confirmed: bool,
+}
+
+/// Registers `argv` (`goat2-host` and its arguments) as the one-shot task `name` with its output
+/// in `log`, and starts it. Leftover one-shot tasks of `prefix` that ran and ended are removed first
+/// (best effort). A registration that fails starts nothing: the task is removed again and the error
+/// returned. Exit codes only: schtasks prints its messages in the console language.
+pub fn start_transient_task(
+    runner: &dyn Runner,
+    argv: &[String],
+    log: &Path,
+    prefix: &str,
+    name: &str,
+) -> Result<TransientTask, String> {
+    let argv = task_argv(argv, log)?;
+    let (account, _sid) = super::windows::identity(runner)?;
+    let xml = render_transient_task(&argv, &account)?;
+    sweep_ended_tasks(runner, prefix);
+    let dir = log.parent().ok_or("the log has no folder")?;
+    let temp = super::windows::TempXml::create(dir, &super::task_xml_utf16(&xml))?;
+    let temp_path = temp.path.to_string_lossy().into_owned();
+    let created = runner.run(
+        "schtasks.exe",
+        &["/Create", "/TN", name, "/XML", &temp_path, "/F"],
+        Duration::from_secs(30),
+    );
+    drop(temp);
+    match created {
+        Ok(out) if out.code == Some(0) => {}
+        Ok(out) => {
+            delete_task(runner, name);
+            return Err(format!(
+                "Task Scheduler refused to register the task {name} (schtasks exit {:?})",
+                out.code
+            ));
+        }
+        Err(e) => {
+            delete_task(runner, name);
+            return Err(format!("could not register the task {name}: {e}"));
+        }
+    }
+    let confirmed = matches!(
+        runner.run("schtasks.exe", &["/Run", "/TN", name], Duration::from_secs(30)),
+        Ok(out) if out.code == Some(0)
+    );
+    Ok(TransientTask {
+        name: name.to_owned(),
+        confirmed,
+    })
+}
+
+/// Removes a one-shot task's registration (best effort; this never stops a running instance).
+pub fn delete_task(runner: &dyn Runner, name: &str) {
+    let _ = runner.run(
+        "schtasks.exe",
+        &["/Delete", "/TN", name, "/F"],
+        Duration::from_secs(30),
+    );
+}
+
+/// `LastTaskResult` values that say a task has not ended: `SCHED_S_TASK_RUNNING` (0x41301),
+/// `SCHED_S_TASK_HAS_NOT_RUN` (0x41303), `SCHED_S_TASK_QUEUED` (0x41325).
+const RESULT_RUNNING: i64 = 0x41301;
+const RESULT_HAS_NOT_RUN: i64 = 0x41303;
+const RESULT_QUEUED: i64 = 0x41325;
+
+/// Removes this account's one-shot tasks of `prefix` in the root folder that ran and ended (best
+/// effort): a host that restarted itself never saw its updater task end. A task that is queued, running
+/// or has not run yet is kept: it may belong to a start in progress.
+fn sweep_ended_tasks(runner: &dyn Runner, prefix: &str) {
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); $f=$s.GetFolder('\\'); foreach ($t in @($f.GetTasks(1))) {{ $r=[int64]$t.LastTaskResult; if ($t.Name.StartsWith('{}-', [StringComparison]::OrdinalIgnoreCase) -and ($t.State -eq 1 -or $t.State -eq 3) -and $r -ne {RESULT_RUNNING} -and $r -ne {RESULT_HAS_NOT_RUN} -and $r -ne {RESULT_QUEUED}) {{ try {{ $f.DeleteTask($t.Name, 0) }} catch {{}} }} }}",
+        prefix.replace('\'', "''"),
+    );
+    let encoded = super::windows::encode_script(&script);
+    let _ = runner.run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+        Duration::from_secs(30),
+    );
+}
+
+/// Where a one-shot task is, read through the Task Scheduler COM API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskEnd {
+    /// Queued or running.
+    Running,
+    /// Registered but never started.
+    NotStarted,
+    /// It ran and its process ended.
+    Ended,
+    /// No such task (it ended and was removed).
+    Absent,
+}
+
+/// Reads the COM query's `absent` or `"<[int]State> <LastTaskResult>"` line (TASK_STATE 1 disabled,
+/// 2 queued, 3 ready, 4 running); anything else is an error, never an end.
+pub fn parse_task_end(output: &str) -> Result<TaskEnd, String> {
+    let mut lines = output.lines().map(str::trim).filter(|s| !s.is_empty());
+    let line = lines.next().ok_or("missing task state")?;
+    if lines.next().is_some() {
+        return Err("ambiguous task state".into());
+    }
+    if line == "absent" {
+        return Ok(TaskEnd::Absent);
+    }
+    let (state, result) = line.split_once(' ').ok_or("invalid task state")?;
+    let result: i64 = result.parse().map_err(|_| "invalid task result")?;
+    match state {
+        "2" | "4" => Ok(TaskEnd::Running),
+        "1" | "3" => Ok(match result {
+            RESULT_RUNNING | RESULT_QUEUED => TaskEnd::Running,
+            RESULT_HAS_NOT_RUN => TaskEnd::NotStarted,
+            _ => TaskEnd::Ended,
+        }),
+        _ => Err("unknown task state".into()),
+    }
+}
+
+/// [TaskEnd] of the one-shot task `name`; a failed read is an error, never an end. Not found is read by
+/// HRESULT (0x80070002 / 0x80070003), as `windows.rs` `task_exists` does.
+pub fn task_end(runner: &dyn Runner, name: &str) -> Result<TaskEnd, String> {
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $t=$s.GetFolder('\\').GetTask('{}') }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent'; exit 0 }} else {{ throw }} }}; '{{0}} {{1}}' -f [int]$t.State, [int64]$t.LastTaskResult",
+        name.replace('\'', "''")
+    );
+    let encoded = super::windows::encode_script(&script);
+    let out = runner.run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+        Duration::from_secs(30),
+    )?;
+    if out.code != Some(0) {
+        return Err("cannot read the task state".into());
+    }
+    parse_task_end(&task::decode_output(&out.stdout)?)
+}
+
+/// Whether a one-shot task read as `end` is over: it ended or is gone, or it never started and
+/// `now_ms` is past `not_after_ms` (the updater refuses to act after its deadline, so a late start
+/// can no longer stop or restart this host).
+#[must_use]
+pub fn task_is_over(end: TaskEnd, now_ms: u64, not_after_ms: u64) -> bool {
+    match end {
+        TaskEnd::Ended | TaskEnd::Absent => true,
+        TaskEnd::NotStarted => now_ms > not_after_ms,
+        TaskEnd::Running => false,
+    }
+}
+
+#[cfg(test)]
+#[path = "windows_detached_tests.rs"]
+mod tests;

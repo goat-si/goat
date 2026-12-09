@@ -382,6 +382,11 @@ impl UnmanagedHost for LiveUnmanaged {
         if let Some(port) = self.port {
             cmd.arg("--port").arg(port.to_string());
         }
+        {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            // No console window anywhere; on Windows spawn_detached adds its own group and breakaway.
+            cmd.no_console_window();
+        }
         cmd.stdin(Stdio::null()).stdout(out).stderr(err);
         #[cfg(unix)]
         {
@@ -389,15 +394,14 @@ impl UnmanagedHost for LiveUnmanaged {
             // Its own session: it outlives this updater and any group the old server left behind.
             cmd.process_group(0);
         }
+        // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard). On Windows it
+        // leaves this updater's Job Object when the job allows it (see
+        // crate::service::windows_detached::spawn_with_breakaway_fallback).
         #[cfg(windows)]
-        {
-            use goat2_engine_api::spawn_guard::NoConsoleWindow;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-            cmd.no_console_window_with(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-        }
-        // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard).
-        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        let spawned = crate::service::windows_detached::spawn_detached(&mut cmd);
+        #[cfg(not(windows))]
+        let spawned = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
+        spawned
             .map(|_| ())
             .map_err(|e| format!("could not start {}: {e}", exe.display()))
     }
