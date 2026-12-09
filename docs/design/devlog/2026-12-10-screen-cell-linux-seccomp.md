@@ -52,7 +52,14 @@ Baseline `origin/goat2` `ad347e3bba3` (2026-12-10).
 
 ## Verification Proofs
 
-Recorded in the pull request for the exact head.
+Observed on x86-64 Linux at the branch head (2026-12-10):
+
+- `cargo test -p goat2-screen-cell`: all suites pass, `tests/isolation.rs` 17 passed. The three
+  new probes failed on the baseline filter first.
+- `cargo test -p goat2-host-cua`: 731 passed, 10 ignored (crate unchanged by this slice).
+- `cargo clippy -p goat2-screen-cell -p goat2-host-cua --tests -- -D warnings`, `cargo fmt --all
+  --check`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check` (0 problems) and
+  `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings): pass.
 
 NOT RUN: aarch64 Linux build and run (target not installed on the lane machine); the filter code
 is shared and uses only syscall numbers defined on both architectures.
