@@ -81,6 +81,13 @@ export interface AccountPhoneAdmitResult {
   noisePub: string;
   expiresAt: string;
 }
+export interface AccountRoomKeyFetchResult {
+  status: number;
+  accountId?: string;
+  meshId?: string;
+  roomKey?: string;
+  relayUrl?: string;
+}
 /**
  * racer: a machine socket opened beside one it may replace (the foreground resume race). With the machine socket cap
  * enforced it may take one slot past MAX_ACTIVE_SOCKETS, never more; the slot frees when either socket closes.
@@ -290,6 +297,7 @@ interface NativePen {
   startMobileDeviceLogin?(options: MobileDeviceLoginStartOptions): Promise<string>;
   pollMobileDeviceToken?(options: MobileDeviceTokenPollOptions): Promise<string>;
   requestAccountPhoneAdmit?(options: AccountPhoneAdmitOptions): Promise<string>;
+  fetchAccountRoomKey?(options: NodeOptions): Promise<string>;
   pairRequest(id: string, method: string, path: string, body: string, timeoutMs: number): Promise<{status: number; body: string}>;
   closePairing(id: string): Promise<void>;
   openSocket(options: NativeSocketOptions): Promise<string>;
@@ -1336,4 +1344,25 @@ export async function requestAccountPhoneAdmit(
     timeoutMs,
   });
   return JSON.parse(raw) as AccountPhoneAdmitResult;
+}
+
+/**
+ * Fetches `GET /api/account/room-key` strictly in memory over an admitted listed-client
+ * Noise_IK session so the 32-byte E2EE room key never touches unencrypted cache storage.
+ */
+export async function fetchAccountRoomKeyNative(
+  options: NodeOptions,
+): Promise<AccountRoomKeyFetchResult> {
+  if (!native.fetchAccountRoomKey) {
+    throw new Error("in-memory room key fetch requires an updated native Pen bridge");
+  }
+  checkKey(options.noiseKey, 32);
+  checkKey(options.noisePub, 32);
+  const timeoutMs = checkTimeout(options.timeoutMs);
+  const raw = await native.fetchAccountRoomKey({
+    ...options,
+    service: options.service || "goat2",
+    timeoutMs,
+  });
+  return JSON.parse(raw) as AccountRoomKeyFetchResult;
 }

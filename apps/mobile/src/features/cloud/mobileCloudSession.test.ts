@@ -217,4 +217,96 @@ describe("mobileCloudSession Keychain, T6 SAS approval, Account Room & Sign-Out 
     expect(ctrl.getSnapshot().status).toBe("signed_out");
     expect(store.map.size).toBe(0);
   });
+
+  it("fences restore and applySignedInPayload against racing signOut, retains activeRoomId on stop failure, and refuses signed_in when machine registration fails", async () => {
+    const map = new Map<string, string>();
+    const metaHold: { resolve?: (v: string | null) => void; held: boolean } = { held: false };
+    const store: SecureKeyValueStore = {
+      getItemAsync: async (k) => {
+        if (k === MOBILE_CLOUD_META_KEY && !metaHold.held) {
+          metaHold.held = true;
+          return new Promise<string | null>((r) => { metaHold.resolve = r; });
+        }
+        return map.get(k) ?? null;
+      },
+      setItemAsync: async (k, v) => { map.set(k, v); },
+      deleteItemAsync: async (k) => { map.delete(k); },
+    };
+    let failNextStop = true;
+    const stopCalls: string[] = [];
+    const fake = makeFakeBridge();
+    fake.bridge.stopAccountRoom = async (roomId) => {
+      stopCalls.push(roomId);
+      if (failNextStop) {
+        failNextStop = false;
+        throw new Error("transient native stop error");
+      }
+    };
+    const ctrl = createMobileCloudSessionController({
+      store,
+      loadPenBridge: async () => fake.bridge,
+    });
+
+    // 1. restore() racing signOut() MUST NOT resurrect signed-in state.
+    const restorePromise = ctrl.restore();
+    await ctrl.signOut();
+    metaHold.resolve?.(
+      JSON.stringify({
+        accountId: "acct_stale",
+        email: "stale@trygoat.ai",
+        provider: "google",
+        machines: [],
+      }),
+    );
+    await restorePromise;
+    expect(ctrl.getSnapshot().status).toBe("signed_out");
+    expect(ctrl.getSnapshot().account).toBeNull();
+
+    // 2. Machine registration failure inside completeApprovedMachineConnection MUST NOT emit signed_in.
+    await ctrl.applySignedInPayload({
+      accountId: "acct_2",
+      email: "owner@trygoat.ai",
+      provider: "google",
+      members: [
+        {
+          nodeId: "node_mac_2",
+          name: "Mac Mini",
+          noisePub: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          relays: ["https://relay.trygoat.ai"],
+        },
+      ],
+    });
+    await ctrl.requestDesktopApproval({
+      machine: ctrl.getSnapshot().account!.machines[0]!,
+      assertionJson: `{"body":"x","sig":"y"}`,
+      deviceName: "iPhone",
+      platform: "ios",
+      requestId: "req-2",
+    });
+    await expect(
+      ctrl.completeApprovedMachineConnection({
+        machine: ctrl.getSnapshot().account!.machines[0]!,
+        fetchRoomKeyOverPen: async () => ({
+          roomKey: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          relayUrl: "https://relay.trygoat.ai",
+        }),
+        onConnected: async () => {
+          throw new Error("registerPen failed");
+        },
+      }),
+    ).rejects.toThrow(/registerPen failed/);
+    expect(ctrl.getSnapshot().status).toBe("awaiting_approval");
+
+    // 3. stopAccountRoom failure retains activeRoomId so a retry signOut actually stops it.
+    await ctrl.provisionAccountRoomKey({
+      roomKey: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+      relayUrl: "https://relay.trygoat.ai",
+    });
+    await ctrl.signOut();
+    expect(stopCalls).toEqual(["room_1"]);
+    expect(ctrl.getSnapshot().error).toContain("transient native stop error");
+    await ctrl.signOut();
+    expect(stopCalls).toEqual(["room_1", "room_1"]);
+    expect(ctrl.getSnapshot().error).toBeNull();
+  });
 });

@@ -349,6 +349,24 @@ public class GoatPenModule: Module {
         }
       }
     }
+    AsyncFunction("fetchAccountRoomKey") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          let (identity, target, service, timeout) = try self.node(options)
+          var error: NSError?
+          let raw = PenbridgeFetchAccountRoomKey(identity, target, service, timeout, &error)
+          if let error {
+            let (code, message) = openFailure(error)
+            promise.reject(code, message)
+            return
+          }
+          promise.resolve(raw)
+        } catch {
+          let (code, message) = openFailure(error)
+          promise.reject(code, message)
+        }
+      }
+    }
     AsyncFunction("openSocket") { (options: [String: Any], promise: Promise) in
       guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }
       let op = PenbridgeNewOp()!

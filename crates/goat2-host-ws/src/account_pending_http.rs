@@ -449,6 +449,8 @@ async fn post_phone_admit_action(
         attach_origin_cors(&state.http_guard, &headers, &mut r);
         return r;
     };
+    let approved_mesh_id = clean_str(pen_reply.get("meshId"), 128);
+    let approved_account_id = clean_str(pen_reply.get("accountId"), 128);
     let device_name =
         clean_str(pen_reply.get("deviceName"), 64).unwrap_or_else(|| "Phone".to_owned());
     let platform = clean_str(pen_reply.get("platform"), 16).unwrap_or_else(|| "mobile".to_owned());
@@ -470,10 +472,52 @@ async fn post_phone_admit_action(
         .admit_account_phone(noise_pub, device_name, platform)
         .await
     {
-        Ok(device_id) => json_response(
-            StatusCode::OK,
-            json!({ "id": id, "state": "approved", "deviceId": device_id }),
-        ),
+        Ok(device_id) => {
+            // Re-verify daemon account/mesh epoch after persisting into phones.json so a direct
+            // daemon logout or replaceMesh racing the persist window rolls back atomically (T4).
+            let post_ok = match state
+                .client
+                .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+                .await
+            {
+                Ok(post_status) => {
+                    let post_signed_in = post_status
+                        .get("signedIn")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let post_deleting = post_status
+                        .get("deleting")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let post_mesh = clean_str(post_status.get("meshId"), 128);
+                    let post_acct = clean_str(post_status.get("accountId"), 128)
+                        .or_else(|| clean_str(post_status.get("sub"), 128));
+                    let mesh_ok = approved_mesh_id
+                        .as_deref()
+                        .is_none_or(|m| post_mesh.as_deref() == Some(m));
+                    let acct_ok = approved_account_id
+                        .as_deref()
+                        .is_none_or(|a| post_acct.as_deref() == Some(a));
+                    post_signed_in && !post_deleting && mesh_ok && acct_ok
+                }
+                Err(_) => false,
+            };
+            if !post_ok {
+                let _ = phones.remove(std::slice::from_ref(&device_id)).await;
+                json_response(
+                    StatusCode::CONFLICT,
+                    json!({
+                        "error": "account_changed_during_approval",
+                        "message": "account or mesh changed while approving phone; rolled back"
+                    }),
+                )
+            } else {
+                json_response(
+                    StatusCode::OK,
+                    json!({ "id": id, "state": "approved", "deviceId": device_id }),
+                )
+            }
+        }
         Err(goat2_host_mesh::phones::AnswerError::Full) => json_response(
             StatusCode::CONFLICT,
             json!({ "error": "phones_full", "message": "this machine lists the most phones it can" }),
@@ -808,6 +852,70 @@ mod tests {
             dir.path()
         ));
 
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn phone_admit_approve_rolls_back_phones_json_if_daemon_logs_out_or_replaces_mesh_mid_approval()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_noise_pub = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let status_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let status_calls_for_client = status_calls.clone();
+        let client = RecordingClient::new(move |req| match req["op"].as_str() {
+            Some("account.status") => {
+                let n = status_calls_for_client.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    Ok(json!({
+                        "signedIn": true,
+                        "deleting": false,
+                        "meshId": "mesh_before",
+                        "accountId": "acct_1"
+                    }))
+                } else {
+                    // Direct daemon logout or replaceMesh happened during the host persist window!
+                    Ok(json!({
+                        "signedIn": true,
+                        "deleting": false,
+                        "meshId": "mesh_replaced",
+                        "accountId": "acct_1"
+                    }))
+                }
+            }
+            Some("phone.account.answer") => Ok(json!({
+                "id": "AbCdEfGhIjKlMnOp",
+                "state": "approved",
+                "meshId": "mesh_before",
+                "accountId": "acct_1",
+                "deviceName": "Jun's iPhone",
+                "platform": "ios",
+                "noisePub": valid_noise_pub,
+                "email": "owner@trygoat.ai"
+            })),
+            _ => Ok(json!({})),
+        });
+        let (base, handle) = spawn_test_server(
+            client.clone(),
+            Some(dir.path().to_path_buf()),
+            "secret-ui-token",
+        )
+        .await;
+        let http = reqwest::Client::new();
+        let resp = http
+            .post(format!("{base}/api/account/phone-admits/approve"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"id":"AbCdEfGhIjKlMnOp"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["error"], "account_changed_during_approval");
+        // Atomic rollback MUST leave zero persisted phones in <data_dir>/mesh/phones.json.
+        assert!(!goat2_host_mesh::account_join::host_has_paired_phones(
+            dir.path()
+        ));
         handle.abort();
     }
 }

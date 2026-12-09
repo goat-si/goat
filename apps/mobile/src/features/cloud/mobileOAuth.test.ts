@@ -23,6 +23,8 @@ import {
   isAllowedMobileOAuthRedirectUri,
   openSystemAuthBrowser,
   parseMobileOAuthCallback,
+  pollSignedMobileDeviceTokenOnce,
+  redeemMobileOAuthHandoff,
   sanitizeLoginBaseUrl,
   sanitizeMobileAuthError,
 } from "./mobileOAuth";
@@ -115,9 +117,15 @@ describe("mobileOAuth security invariants", () => {
       provider: "google",
       redirectUri: "goat2://oauth/callback",
       pkce,
+      userCode: "ABCD-EFGH",
     });
-    expect(url).toContain("code_challenge_method=S256");
-    expect(url).toContain(`state=${pkce.state}`);
+    const parsedUrl = new URL(url);
+    expect(parsedUrl.searchParams.get("callback")).toBe("goat2://oauth/callback");
+    expect(parsedUrl.searchParams.get("redirect_uri")).toBeNull();
+    expect(parsedUrl.searchParams.get("code")).toBe("ABCD-EFGH");
+    expect(parsedUrl.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(parsedUrl.searchParams.get("state")).toBe(pkce.state);
+    expect(parsedUrl.searchParams.get("prompt")).toBe("select_account");
 
     await openSystemAuthBrowser(url, "goat2://oauth/callback", spy);
     expect(spy).toHaveBeenCalledTimes(1);
@@ -144,5 +152,51 @@ describe("mobileOAuth security invariants", () => {
     expect(cleaned).not.toContain("rk_json_666");
     expect(constantTimeEqual("abc", "abc")).toBe(true);
     expect(constantTimeEqual("abc", "abd")).toBe(false);
+  });
+
+  it("redeems verified OAuth handoff with PKCE verifier fail-closed and surfaces slowDown on poll", async () => {
+    const calls: Array<{ url: string; body: string }> = [];
+    const okFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), body: String(init?.body ?? "") });
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+
+    await redeemMobileOAuthHandoff({
+      loginUrl: "https://auth.trygoat.ai",
+      deviceCode: "dev_code_secret_123456",
+      handoffCode: "handoff_secret_789012",
+      codeVerifier: "verifier_secret_012345678901234567890123456789",
+      fetchFn: okFetch,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://auth.trygoat.ai/v1/device/complete-handoff");
+    expect(JSON.parse(calls[0]!.body)).toEqual({
+      deviceCode: "dev_code_secret_123456",
+      handoffCode: "handoff_secret_789012",
+      codeVerifier: "verifier_secret_012345678901234567890123456789",
+    });
+
+    // Reject HTML captive portal fail-closed.
+    const htmlFetch: typeof fetch = (async () =>
+      new Response("<html>login</html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      })) as typeof fetch;
+    await expect(
+      redeemMobileOAuthHandoff({
+        deviceCode: "dev_code_secret_123456",
+        handoffCode: "handoff_secret_789012",
+        codeVerifier: "verifier_secret_012345678901234567890123456789",
+        fetchFn: htmlFetch,
+      }),
+    ).rejects.toThrow(/HTML/i);
+
+    // Surface RFC 8628 slowDown when pending.
+    const slowOutcome = await pollSignedMobileDeviceTokenOnce({
+      noiseKey: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      deviceCode: "dev_code_1",
+      nativePoll: async () => ({ pending: true, slowDown: true }),
+    });
+    expect(slowOutcome).toEqual({ pending: true, slowDown: true });
   });
 });

@@ -52,6 +52,8 @@ type PhoneAccountAdmitView struct {
 type PhoneAccountAdmitAnswer struct {
 	ID         string `json:"id"`
 	State      string `json:"state"`
+	MeshID     string `json:"meshId,omitempty"`
+	AccountID  string `json:"accountId,omitempty"`
 	DeviceName string `json:"deviceName,omitempty"`
 	Platform   string `json:"platform,omitempty"`
 	NoisePub   string `json:"noisePub,omitempty"`
@@ -412,6 +414,8 @@ func (d *Daemon) answerPhoneAccountAdmit(id string, accept bool) (PhoneAccountAd
 	return PhoneAccountAdmitAnswer{
 		ID:         entry.ID,
 		State:      "approved",
+		MeshID:     entry.MeshID,
+		AccountID:  entry.AccountID,
 		DeviceName: entry.DeviceName,
 		Platform:   entry.Platform,
 		NoisePub:   entry.NoisePub,

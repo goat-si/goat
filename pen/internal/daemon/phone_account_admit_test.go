@@ -270,8 +270,15 @@ func TestMobileSignedDeviceLoginAndReplaceMeshRoomKeyFencing(t *testing.T) {
 		}
 		return false
 	})
-	if polled.AccountID != acct.AccountID || polled.AssertionJSON == "" || len(polled.Members) != 1 || len(polled.Members[0].Relays) == 0 {
-		t.Fatalf("unexpected polled token: %+v", polled)
+	var members []struct {
+		NodeID string   `json:"nodeId"`
+		Relays []string `json:"relays"`
+	}
+	if err := json.Unmarshal([]byte(polled.MembersJSON), &members); err != nil {
+		t.Fatalf("unmarshal MembersJSON: %v", err)
+	}
+	if polled.AccountID != acct.AccountID || polled.AssertionJSON == "" || len(members) != 1 || len(members[0].Relays) == 0 {
+		t.Fatalf("unexpected polled token: %+v members=%+v", polled, members)
 	}
 
 	// 2. Mint roomKey, queue phone admit, then simulate replaceMesh -> MUST zero RoomKey & clear pending admits (P1 #4 & #5).

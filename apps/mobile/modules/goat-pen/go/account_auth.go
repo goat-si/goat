@@ -31,7 +31,7 @@ func StartMobileDeviceLogin(
 }
 
 // PollMobileDeviceToken polls POST /v1/device/token once with canonical Ed25519 PollMessage proof
-// and returns the JSON-encoded MobileDeviceTokenResult.
+// and returns the JSON-encoded MobileDeviceTokenResult with decoded `members` array for JS callers.
 func PollMobileDeviceToken(
 	id *mobile.Identity,
 	loginURL string,
@@ -45,7 +45,33 @@ func PollMobileDeviceToken(
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(res)
+	var membersRaw json.RawMessage
+	if res.MembersJSON != "" && json.Valid([]byte(res.MembersJSON)) {
+		membersRaw = json.RawMessage(res.MembersJSON)
+	}
+	raw, err := json.Marshal(struct {
+		Pending       bool            `json:"pending"`
+		SlowDown      bool            `json:"slowDown,omitempty"`
+		AccountID     string          `json:"accountId,omitempty"`
+		Sub           string          `json:"sub,omitempty"`
+		Email         string          `json:"email,omitempty"`
+		Provider      string          `json:"provider,omitempty"`
+		AssertionJSON string          `json:"assertionJson,omitempty"`
+		Entitlement   string          `json:"entitlement,omitempty"`
+		MeshID        string          `json:"meshId,omitempty"`
+		Members       json.RawMessage `json:"members,omitempty"`
+	}{
+		Pending:       res.Pending,
+		SlowDown:      res.SlowDown,
+		AccountID:     res.AccountID,
+		Sub:           res.Sub,
+		Email:         res.Email,
+		Provider:      res.Provider,
+		AssertionJSON: res.AssertionJSON,
+		Entitlement:   res.Entitlement,
+		MeshID:        res.MeshID,
+		Members:       membersRaw,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -66,6 +92,28 @@ func RequestAccountPhoneAdmit(
 		return "", errors.New("penbridge: identity and node are required")
 	}
 	res, err := mobile.RequestAccountPhoneAdmit(id, node, assertionJSON, deviceName, platform, timeoutMs)
+	if err != nil {
+		return "", classifyOpen(err)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// FetchAccountRoomKey fetches GET /api/account/room-key strictly in memory over an admitted
+// listed-client Noise_IK session, so the 32-byte E2EE room key never touches a filesystem cache.
+func FetchAccountRoomKey(
+	id *mobile.Identity,
+	node *mobile.Node,
+	service string,
+	timeoutMs int,
+) (string, error) {
+	if id == nil || node == nil {
+		return "", errors.New("penbridge: identity and node are required")
+	}
+	res, err := mobile.FetchAccountRoomKey(id, node, service, timeoutMs)
 	if err != nil {
 		return "", classifyOpen(err)
 	}

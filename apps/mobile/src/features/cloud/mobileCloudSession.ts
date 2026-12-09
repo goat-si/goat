@@ -161,9 +161,12 @@ export function createMobileCloudSessionController(deps?: {
   let activeRoomId: string | null = null;
   let roomSubs: Array<{ remove(): void }> = [];
   let appStateSub: { remove(): void } | null = null;
-  // Monotonic generation fenced synchronously by signOut() so an in-flight async
-  // subscribeAccountRoom() can never leave an active room after sign-out (P1 #6).
+  // Monotonic generations:
+  // - `sessionGen` is bumped synchronously by signOut() so NO in-flight async SecureStore write,
+  //   restore, approval, or subscribeAccountRoom can resurrect signed-in state after sign-out (P1 #4).
+  // - `roomOpGen` serializes concurrent account-room subscriptions so an older start never leaks.
   let sessionGen = 0;
+  let roomOpGen = 0;
 
   const emit = (next: MobileCloudSessionSnapshot) => {
     snapshot = next;
@@ -193,17 +196,19 @@ export function createMobileCloudSessionController(deps?: {
 
   const stopAccountRoom = async (): Promise<string | null> => {
     const roomId = activeRoomId;
-    activeRoomId = null;
     cleanupRoomListeners();
-    if (roomId) {
-      try {
-        const bridge = await loadBridge();
-        await bridge.stopAccountRoom(roomId);
-      } catch (err: unknown) {
-        return sanitizeMobileAuthError(err, "Failed to stop account room cleanly.");
+    if (!roomId) return null;
+    try {
+      const bridge = await loadBridge();
+      await bridge.stopAccountRoom(roomId);
+      if (activeRoomId === roomId) {
+        activeRoomId = null;
       }
+      return null;
+    } catch (err: unknown) {
+      // Keep activeRoomId intact on failure so a subsequent stopAccountRoom/signOut retries it.
+      return sanitizeMobileAuthError(err, "Failed to stop account room cleanly.");
     }
-    return null;
   };
 
   const ensurePhoneIdentity = async (): Promise<{ noiseKey: string; noisePub: string; signPub: string }> => {
@@ -232,6 +237,7 @@ export function createMobileCloudSessionController(deps?: {
 
   const startAccountRoomIfProvisioned = async (): Promise<void> => {
     const myGen = sessionGen;
+    const myRoomOp = ++roomOpGen;
     const meta = snapshot.account;
     if (!meta?.accountId || !meta.relayUrl) return;
     const [noiseKey, roomKey, entitlement] = await Promise.all([
@@ -239,13 +245,17 @@ export function createMobileCloudSessionController(deps?: {
       store.getItemAsync(MOBILE_CLOUD_ROOM_KEY),
       store.getItemAsync(MOBILE_CLOUD_ENTITLEMENT_KEY),
     ]);
-    if (myGen !== sessionGen || !noiseKey || !roomKey) return;
+    if (myGen !== sessionGen || myRoomOp !== roomOpGen || !noiseKey || !roomKey) return;
 
-    await stopAccountRoom();
-    if (myGen !== sessionGen) return;
+    const stopErr = await stopAccountRoom();
+    if (myGen !== sessionGen || myRoomOp !== roomOpGen) return;
+    if (stopErr) {
+      emit({ ...snapshot, roomState: "error", error: stopErr });
+      return;
+    }
     emit({ ...snapshot, roomState: "connecting" });
     const bridge = await loadBridge();
-    if (myGen !== sessionGen) return;
+    if (myGen !== sessionGen || myRoomOp !== roomOpGen) return;
     const roomId = await bridge.subscribeAccountRoom({
       noiseKey,
       accountId: meta.accountId,
@@ -253,9 +263,18 @@ export function createMobileCloudSessionController(deps?: {
       relayUrl: meta.relayUrl,
       ...(entitlement ? { entitlement } : {}),
     });
-    // If signOut() ran while subscribeAccountRoom() was in flight, stop immediately and abort!
-    if (myGen !== sessionGen) {
-      await bridge.stopAccountRoom(roomId).catch(() => undefined);
+    // If signOut() or a newer room start ran while subscribeAccountRoom() was in flight, stop immediately!
+    if (myGen !== sessionGen || myRoomOp !== roomOpGen) {
+      try {
+        await bridge.stopAccountRoom(roomId);
+      } catch (err: unknown) {
+        // Track unstopped room so the next signOut/stopAccountRoom can retry cleanup, and surface error.
+        activeRoomId = roomId;
+        emit({
+          ...snapshot,
+          error: sanitizeMobileAuthError(err, "Failed to close superseded account room."),
+        });
+      }
       return;
     }
     activeRoomId = roomId;
@@ -310,7 +329,9 @@ export function createMobileCloudSessionController(deps?: {
   };
 
   const restore = async (): Promise<MobileCloudSessionSnapshot> => {
+    const myGen = sessionGen;
     const rawMeta = await store.getItemAsync(MOBILE_CLOUD_META_KEY);
+    if (myGen !== sessionGen) return snapshot;
     if (!rawMeta) {
       emit({
         status: "signed_out",
@@ -323,6 +344,7 @@ export function createMobileCloudSessionController(deps?: {
     }
     try {
       const meta = JSON.parse(rawMeta) as MobileCloudAccountMeta;
+      if (myGen !== sessionGen) return snapshot;
       emit({
         status: "signed_in",
         account: meta,
@@ -333,7 +355,9 @@ export function createMobileCloudSessionController(deps?: {
       void startAccountRoomIfProvisioned().catch(() => undefined);
       return snapshot;
     } catch {
-      await store.deleteItemAsync(MOBILE_CLOUD_META_KEY);
+      if (myGen === sessionGen) {
+        await store.deleteItemAsync(MOBILE_CLOUD_META_KEY);
+      }
       return snapshot;
     }
   };
@@ -346,6 +370,7 @@ export function createMobileCloudSessionController(deps?: {
     readonly members: readonly MobileAccountMeshMember[];
     readonly entitlement?: string;
   }): Promise<void> => {
+    const myGen = sessionGen;
     const machines: MobileCloudMachineEntry[] = input.members.map((m) => ({
       nodeId: m.nodeId,
       name: m.name,
@@ -362,10 +387,19 @@ export function createMobileCloudSessionController(deps?: {
       ...(relayUrl ? { relayUrl } : {}),
       machines,
     };
+    if (myGen !== sessionGen) return;
     await persistAccountMeta(meta);
+    if (myGen !== sessionGen) {
+      await store.deleteItemAsync(MOBILE_CLOUD_META_KEY).catch(() => undefined);
+      return;
+    }
     if (input.entitlement) {
       assertWithinSecureStoreCap(MOBILE_CLOUD_ENTITLEMENT_KEY, input.entitlement);
       await store.setItemAsync(MOBILE_CLOUD_ENTITLEMENT_KEY, input.entitlement);
+      if (myGen !== sessionGen) {
+        await store.deleteItemAsync(MOBILE_CLOUD_ENTITLEMENT_KEY).catch(() => undefined);
+        return;
+      }
     }
     emit({
       status: "signed_in",
@@ -384,13 +418,24 @@ export function createMobileCloudSessionController(deps?: {
     readonly roomKey: string;
     readonly relayUrl?: string;
   }): Promise<void> => {
+    const myGen = sessionGen;
     assertWithinSecureStoreCap(MOBILE_CLOUD_ROOM_KEY, params.roomKey);
+    if (myGen !== sessionGen) return;
     await store.setItemAsync(MOBILE_CLOUD_ROOM_KEY, params.roomKey);
+    if (myGen !== sessionGen) {
+      await store.deleteItemAsync(MOBILE_CLOUD_ROOM_KEY).catch(() => undefined);
+      return;
+    }
     if (params.relayUrl && snapshot.account) {
       const updated: MobileCloudAccountMeta = { ...snapshot.account, relayUrl: params.relayUrl };
       await persistAccountMeta(updated);
+      if (myGen !== sessionGen) {
+        await store.deleteItemAsync(MOBILE_CLOUD_META_KEY).catch(() => undefined);
+        return;
+      }
       emit({ ...snapshot, account: updated });
     }
+    if (myGen !== sessionGen) return;
     await startAccountRoomIfProvisioned();
   };
 
@@ -406,11 +451,14 @@ export function createMobileCloudSessionController(deps?: {
     readonly requestId: string;
     readonly timeoutMs?: number;
   }): Promise<MobileCloudPendingApproval> => {
+    const myGen = sessionGen;
     const bridge = await loadBridge();
+    if (myGen !== sessionGen) throw new Error("Signed out while requesting approval.");
     if (!bridge.requestAccountPhoneAdmit) {
       throw new Error("This build does not yet include native account phone admission.");
     }
     const { noiseKey } = await ensurePhoneIdentity();
+    if (myGen !== sessionGen) throw new Error("Signed out while requesting approval.");
     const res = await bridge.requestAccountPhoneAdmit({
       noiseKey,
       requestId: params.requestId,
@@ -423,6 +471,7 @@ export function createMobileCloudSessionController(deps?: {
       deviceName: params.deviceName,
       platform: params.platform,
     });
+    if (myGen !== sessionGen) throw new Error("Signed out while requesting approval.");
     const pending: MobileCloudPendingApproval = {
       requestId: res.requestId,
       nodeId: res.nodeId,
@@ -441,12 +490,17 @@ export function createMobileCloudSessionController(deps?: {
 
   /** Marks a listed machine revoked (4401) immediately and stops retries (T6). */
   const markMachineRevoked = async (nodeId: string, nowMs: number = Date.now()): Promise<void> => {
+    const myGen = sessionGen;
     if (!snapshot.account) return;
     const machines = snapshot.account.machines.map((m) =>
       m.nodeId === nodeId ? { ...m, online: false, revokedAt: nowMs } : m,
     );
     const nextMeta: MobileCloudAccountMeta = { ...snapshot.account, machines };
     await persistAccountMeta(nextMeta);
+    if (myGen !== sessionGen) {
+      await store.deleteItemAsync(MOBILE_CLOUD_META_KEY).catch(() => undefined);
+      return;
+    }
     emit({
       ...snapshot,
       account: nextMeta,
@@ -455,10 +509,13 @@ export function createMobileCloudSessionController(deps?: {
   };
 
   /**
-   * Completes connection after Desktop approves a pending mobile OAuth request (P1 #3):
-   * fetches the 32-byte E2EE `pen-account-room-v1` key over the newly-listed Noise_IK session
-   * (`GET /api/account/room-key`), registers the listed Pen machine, and starts the Account Room.
-   * Returns `false` if Desktop has not approved yet (`4401`/unlisted); `true` once connected.
+   * Completes connection after Desktop approves a pending mobile OAuth request:
+   * 1. Fetches the 32-byte E2EE `pen-account-room-v1` key purely in memory over the newly-listed
+   *    Noise_IK session (`GET /api/account/room-key`).
+   * 2. Registers the approved Pen machine into SecureStore + `EnvironmentRegistry` BEFORE marking
+   *    the session connected (never silently swallowing registration failures).
+   * 3. Provisions the E2EE room key into Keychain/Keystore and subscribes to the Account Room.
+   * Returns `false` if Desktop has not approved yet (`4401`/unlisted); `true` once registered & connected.
    */
   const completeApprovedMachineConnection = async (params: {
     readonly machine: MobileCloudMachineEntry;
@@ -480,6 +537,11 @@ export function createMobileCloudSessionController(deps?: {
       relays: params.machine.relays,
     });
     if (!result || myGen !== sessionGen) return false;
+    // Register the approved machine into PenMachines + EnvironmentRegistry FIRST; fail visibly if registration fails!
+    if (params.onConnected) {
+      await params.onConnected(params.machine);
+    }
+    if (myGen !== sessionGen) return false;
     await provisionAccountRoomKey({
       roomKey: result.roomKey,
       ...(result.relayUrl ? { relayUrl: result.relayUrl } : {}),
@@ -491,9 +553,6 @@ export function createMobileCloudSessionController(deps?: {
       pendingApproval: null,
       error: null,
     });
-    if (params.onConnected) {
-      await params.onConnected(params.machine);
-    }
     return true;
   };
 

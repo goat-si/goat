@@ -1175,6 +1175,7 @@ type AccountEarlyAccess struct {
 type AccountStatus struct {
 	Bound       bool                    `json:"bound"`
 	SignedIn    bool                    `json:"signedIn"`
+	MeshID      string                  `json:"meshId,omitempty"`
 	AccountID   string                  `json:"accountId,omitempty"`
 	Sub         string                  `json:"sub,omitempty"`
 	LoginURL    string                  `json:"loginUrl,omitempty"`
@@ -1293,6 +1294,7 @@ func (d *Daemon) AccountStatus() AccountStatus {
 	v := d.view()
 	intent, hasIntent, _ := d.loadDeleteIntent()
 	out := AccountStatus{
+		MeshID:   v.MeshID,
 		Deleting: d.isAccountDeleting() || hasIntent,
 		Uplink:   d.uplinkState(),
 	}

@@ -207,7 +207,7 @@ export async function createMobilePkceSession(deps?: {
   };
 }
 
-/** Builds a direct PKCE `S256` authorization URL for the system browser. */
+/** Builds a direct PKCE `S256` authorization URL aligned with `auth.trygoat.ai`'s `callback` contract. */
 export function buildDirectPkceOAuthUrl(params: {
   readonly loginUrl?: string;
   readonly provider: MobileOAuthProvider;
@@ -220,14 +220,65 @@ export function buildDirectPkceOAuthUrl(params: {
     throw new Error("Redirect URI is not in the GOAT mobile allowlist.");
   }
   const url = new URL(`${base}/v1/oauth/${params.provider}/start`);
-  url.searchParams.set("redirect_uri", params.redirectUri);
+  // Match canonical auth.trygoat.ai OAuth start contract (`crates/goat2-host-ws/src/account_oauth_handoff.rs`):
+  // `callback`, `state`, `code`, `prompt=select_account` (Google) + RFC 7636 PKCE S256 parameters.
+  url.searchParams.set("callback", params.redirectUri);
   url.searchParams.set("code_challenge", params.pkce.codeChallenge);
   url.searchParams.set("code_challenge_method", params.pkce.codeChallengeMethod);
   url.searchParams.set("state", params.pkce.state);
   if (params.userCode) {
     url.searchParams.set("code", params.userCode);
   }
+  if (params.provider === "google") {
+    url.searchParams.set("prompt", "select_account");
+  }
   return url.toString();
+}
+
+/**
+ * Redeems the verified OAuth callback handoff code against `POST /v1/device/complete-handoff`
+ * (aligned with `account_oauth_handoff.rs`) along with the PKCE `codeVerifier`. Fails closed on
+ * any non-2xx or HTML/captive-portal response so an unredeemed callback can never silently advance.
+ */
+export async function redeemMobileOAuthHandoff(params: {
+  readonly loginUrl?: string;
+  readonly deviceCode: string;
+  readonly handoffCode: string;
+  readonly codeVerifier: string;
+  readonly fetchFn?: FetchLike;
+}): Promise<void> {
+  const base = sanitizeLoginBaseUrl(params.loginUrl);
+  const deviceCode = params.deviceCode.trim();
+  const handoffCode = params.handoffCode.trim();
+  const codeVerifier = params.codeVerifier.trim();
+  if (!deviceCode || !handoffCode || codeVerifier.length < 32) {
+    throw new Error("OAuth handoff parameters are incomplete.");
+  }
+  const doFetch = params.fetchFn ?? fetch;
+  const resp = await doFetch(`${base}/v1/device/complete-handoff`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      deviceCode,
+      handoffCode,
+      codeVerifier,
+    }),
+  });
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => "");
+    const safe = sanitizeMobileAuthError(text, `Sign-in handoff failed (${resp.status}).`);
+    if (safe.includes(deviceCode) || safe.includes(handoffCode) || safe.includes(codeVerifier)) {
+      throw new Error("Sign-in handoff was rejected by the auth service.");
+    }
+    throw new Error(safe);
+  }
+  const ct = (resp.headers.get("content-type") ?? "").toLowerCase();
+  if (ct.includes("text/html") || ct.includes("application/xhtml+xml")) {
+    throw new Error("Received an HTML page instead of the GOAT auth service.");
+  }
 }
 
 /** Strictly parses and verifies an OAuth custom-scheme callback URL (allowlist + constant-time state). */
@@ -339,9 +390,13 @@ export async function startSignedMobileDeviceLogin(params: {
   };
 }
 
+export type MobileDeviceTokenPollOutcome =
+  | { readonly pending: true; readonly slowDown: boolean }
+  | { readonly pending: false; readonly payload: MobileDeviceTokenPayload };
+
 /**
  * Polls `POST /v1/device/token` once with canonical Ed25519 `PollMessage` proof via `pen/mobile`,
- * verifying the assertion signature + key binding and returning offered members with channel relays.
+ * verifying the assertion signature + key binding + account match and surfacing RFC 8628 `slowDown`.
  */
 export async function pollSignedMobileDeviceTokenOnce(params: {
   readonly noiseKey: string;
@@ -365,7 +420,7 @@ export async function pollSignedMobileDeviceTokenOnce(params: {
     meshId?: string;
     members?: readonly MobileAccountMeshMember[];
   }>;
-}): Promise<MobileDeviceTokenPayload | null> {
+}): Promise<MobileDeviceTokenPollOutcome> {
   const base = sanitizeLoginBaseUrl(params.loginUrl);
   const pollFn =
     params.nativePoll ?? (await import("@goat/mobile-pen-native")).pollMobileDeviceTokenNative;
@@ -375,18 +430,23 @@ export async function pollSignedMobileDeviceTokenOnce(params: {
     deviceCode: params.deviceCode,
     timeoutMs: params.timeoutMs ?? 15000,
   });
-  if (res.pending) return null;
+  if (res.pending) {
+    return { pending: true, slowDown: Boolean(res.slowDown) };
+  }
   if (!res.accountId || !res.assertionJson) {
     throw new Error("Sign-in response did not contain a valid verified assertion.");
   }
   return {
-    accountId: res.accountId,
-    sub: res.sub ?? res.accountId,
-    email: res.email ?? "",
-    provider: res.provider === "github" ? "github" : "google",
-    assertionJson: res.assertionJson,
-    ...(res.entitlement ? { entitlement: res.entitlement } : {}),
-    ...(res.meshId ? { meshId: res.meshId } : {}),
-    members: res.members ?? [],
+    pending: false,
+    payload: {
+      accountId: res.accountId,
+      sub: res.sub ?? res.accountId,
+      email: res.email ?? "",
+      provider: res.provider === "github" ? "github" : "google",
+      assertionJson: res.assertionJson,
+      ...(res.entitlement ? { entitlement: res.entitlement } : {}),
+      ...(res.meshId ? { meshId: res.meshId } : {}),
+      members: res.members ?? [],
+    },
   };
 }
