@@ -1,0 +1,280 @@
+//! [SecretRequests::answer]'s body: storing a person's answer behind a one-use ref.
+
+use super::*;
+
+impl SecretRequests {
+    pub(super) async fn answer_inner(
+        &self,
+        input: SecretRequestAnswerInput,
+    ) -> Result<(), SecretRequestError> {
+        let SecretRequestAnswerInput {
+            thread_id,
+            request_id,
+            answer,
+        } = input;
+        let entry = self
+            .ledger
+            .load(&thread_id, &request_id)
+            .await
+            .map_err(|_| Reason::LoadFailed)?
+            .ok_or(Reason::NotFound)?;
+        let item = entry.request;
+        if item.status != SecretRequestStatus::Pending {
+            return Err(Reason::AlreadyAnswered.into());
+        }
+        let matches = match (&item.kind, &answer) {
+            (_, SecretRequestAnswer::Decline) => true,
+            (SecretRequestKind::Login, a) => matches!(a, SecretRequestAnswer::SaveLogin { .. }),
+            (SecretRequestKind::Card, a) => matches!(a, SecretRequestAnswer::SaveCard { .. }),
+            (SecretRequestKind::Code | SecretRequestKind::Secret, a) => matches!(
+                a,
+                SecretRequestAnswer::Save { .. } | SecretRequestAnswer::Reference { .. }
+            ),
+            // A kind from a newer build: nothing but a decline is understood.
+            (SecretRequestKind::Unknown(_), _) => false,
+        };
+        if !matches {
+            return Err(Reason::AnswerMismatch.into());
+        }
+        let card = match &answer {
+            SecretRequestAnswer::SaveCard {
+                number,
+                expiry_month,
+                expiry_year,
+                cvc,
+                name,
+            } => Some(normalize_card_details(CardDetails {
+                number: number.clone(),
+                expiry_month: expiry_month.clone(),
+                expiry_year: expiry_year.clone(),
+                cvc: cvc.clone(),
+                name: name.clone(),
+            })),
+            _ => None,
+        };
+        let code_setup = match &answer {
+            SecretRequestAnswer::SaveLogin {
+                authenticator_setup_key: Some(key),
+                ..
+            } => Some(parse_setup_key(key).ok_or(Reason::InvalidAuthenticatorSetupKey)?),
+            _ => None,
+        };
+        if code_setup.is_some() && item.site_origin.is_none() {
+            return Err(Reason::OriginRequired.into());
+        }
+        let card = match card {
+            Some(None) => return Err(Reason::InvalidCard.into()),
+            Some(Some(card)) => Some(card),
+            None => None,
+        };
+        if card.is_some() && item.site_origin.is_none() {
+            return Err(Reason::OriginRequired.into());
+        }
+        match &answer {
+            SecretRequestAnswer::SaveLogin { password, .. }
+                if utf16_len(password) < SIGN_IN_SECRET_MIN_LENGTH =>
+            {
+                return Err(Reason::TooShortForSignIn.into());
+            }
+            SecretRequestAnswer::Save { secret }
+                if item.site_origin.is_some() && utf16_len(secret) < SIGN_IN_SECRET_MIN_LENGTH =>
+            {
+                return Err(Reason::TooShortForSignIn.into());
+            }
+            _ => {}
+        }
+        if !entry.asker_active {
+            return Err(Reason::AgentStopped.into());
+        }
+        let reference_value = match &answer {
+            SecretRequestAnswer::Reference { reference } => {
+                let reader = self.reader.as_deref().ok_or(Reason::ReferenceUnreadable)?;
+                let value = self
+                    .admission
+                    .read(reader, reference)
+                    .await
+                    .map_err(|()| Reason::ReferenceUnreadable)?;
+                if value.expose().trim_matches(is_js_space).is_empty() {
+                    return Err(Reason::ReferenceUnreadable.into());
+                }
+                if item.site_origin.is_some()
+                    && utf16_len(value.expose()) < SIGN_IN_SECRET_MIN_LENGTH
+                {
+                    return Err(Reason::TooShortForSignIn.into());
+                }
+                Some(value)
+            }
+            _ => None,
+        };
+        let name = self.name_of(&thread_id, &item.request_id);
+        // One answer per request at a time from here to the recording and its cleanup (final
+        // review 5), with the status checked again under the lock: a second answer then sees the
+        // first one's status, so it can neither recreate a value already handed out nor delete a
+        // value another answer recorded. Provider reads above stay concurrent (v1 admission).
+        let slot = AnswerSlot::take(name.clone());
+        let _answering = slot.lock.lock().await;
+        let current = self
+            .ledger
+            .load(&thread_id, &item.request_id)
+            .await
+            .map_err(|_| Reason::LoadFailed)?
+            .ok_or(Reason::NotFound)?;
+        if current.request.status != SecretRequestStatus::Pending {
+            return Err(Reason::AlreadyAnswered.into());
+        }
+        if !current.asker_active {
+            return Err(Reason::AgentStopped.into());
+        }
+        let declined = matches!(answer, SecretRequestAnswer::Decline);
+        // Until this answer is recorded and confirmed, a stored value is removed on every way out,
+        // including this future being dropped mid-await (final review 6): nothing is left behind
+        // for a later decline or retry to find.
+        let mut unconfirmed = UnconfirmedValue {
+            service: self,
+            name: &name,
+            armed: false,
+        };
+        if declined {
+            // An earlier answer cancelled or crashed between storing and recording may have left a
+            // value; a decline removes it, and is not recorded while it cannot (final review 7), so
+            // the request stays open for another answer.
+            let _guard = self.lock();
+            // Only a leftover no answer confirmed goes; a confirmed value belongs to a recorded
+            // answer (round 8 P2).
+            let confirmed = matches!(
+                self.store.get(&name),
+                Ok(Some(bytes)) if serde_json::from_slice::<StoredSecret>(&bytes)
+                    .is_ok_and(|stored| stored.unconfirmed.is_none())
+            );
+            if confirmed {
+                return Err(Reason::AlreadyAnswered.into());
+            }
+            if !self.remove_logged(&name) {
+                return Err(Reason::StoreFailed.into());
+            }
+        }
+        let mut encoded_written = Vec::new();
+        // Created before recording, so the request never shows saved before storage. Under the
+        // answer lock with the request still pending, a value already there is one an earlier
+        // answer left without a record (a crash, or a removal that failed): this answer's value
+        // replaces it (final review 6; v1 kept the old one, :244-245).
+        if !declined {
+            let value = match answer {
+                SecretRequestAnswer::Reference { .. } => reference_value
+                    .ok_or(Reason::ReferenceUnreadable)?
+                    .into_inner(),
+                SecretRequestAnswer::Save { secret } => secret,
+                SecretRequestAnswer::SaveLogin {
+                    username, password, ..
+                } => serde_json::to_string(&LoginItem { username, password })
+                    .expect("a login item serializes"),
+                SecretRequestAnswer::SaveCard { .. } => {
+                    let card = card.ok_or(Reason::InvalidCard)?;
+                    serde_json::to_string(&CardItem {
+                        number: card.number,
+                        expiry_month: card.expiry_month,
+                        expiry_year: card.expiry_year,
+                        cvc: card.cvc,
+                        name: card.name,
+                    })
+                    .expect("a card item serializes")
+                }
+                SecretRequestAnswer::Decline => unreachable!("declined above"),
+            };
+            let is_login = matches!(item.kind, SecretRequestKind::Login);
+            let is_card = matches!(item.kind, SecretRequestKind::Card);
+            let scope = self
+                .ledger
+                .scope(&thread_id)
+                .await
+                .map_err(|_| Reason::LoadFailed)?;
+            let stored = StoredSecret {
+                scope,
+                value,
+                saved_at: (self.now)(),
+                origin: item.site_origin.clone(),
+                login_thread_id: is_login.then(|| thread_id.as_str().to_owned()),
+                card_thread_id: is_card.then(|| thread_id.as_str().to_owned()),
+                login_in_flight: None,
+                login_consumed: None,
+                code_setup,
+                code_fills: None,
+                code_expires_at: None,
+                unconfirmed: Some(true),
+            };
+            let encoded = serde_json::to_vec(&stored).expect("a stored secret serializes");
+            unconfirmed.armed = true;
+            encoded_written.clone_from(&encoded);
+            let stored = match self.store.create(&name, &encoded) {
+                Err(error) if error.is_already_exists() => {
+                    let _guard = self.lock();
+                    // Only a leftover no answer confirmed is replaced; a confirmed value belongs
+                    // to a recorded answer and is never overwritten.
+                    let leftover = match self.store.get(&name) {
+                        Ok(Some(bytes)) => serde_json::from_slice::<StoredSecret>(&bytes)
+                            .map_or(true, |existing| existing.unconfirmed == Some(true)),
+                        Ok(None) => true,
+                        Err(_) => false,
+                    };
+                    if !leftover {
+                        unconfirmed.armed = false;
+                        return Err(Reason::AlreadyAnswered.into());
+                    }
+                    self.store.set(&name, &encoded)
+                }
+                other => other,
+            };
+            if let Err(error) = stored {
+                tracing::warn!(
+                    target: "goat2_host_secrets::requests",
+                    error_tag = error.kind(),
+                    "Could not store a secret answer"
+                );
+                return Err(Reason::StoreFailed.into());
+            }
+        }
+        let status = if declined {
+            SecretRequestStatus::Declined
+        } else {
+            SecretRequestStatus::Saved
+        };
+        let record = SecretRequest {
+            status: status.clone(),
+            ..item.clone()
+        };
+        if self.ledger.record(&thread_id, &record).await.is_err() {
+            // Failed saves are cleared (the guard) so the pending card can be answered again
+            // (:302-307).
+            return Err(Reason::RecordFailed.into());
+        }
+        if declined {
+            return Ok(());
+        }
+        // The wait may have closed the card, or the asker stopped while this answer was being
+        // recorded; delete unrecorded answers because no one receives their refs (:310-323). A
+        // request that is gone counts as not recorded (final review 6).
+        let recorded = self
+            .ledger
+            .load(&thread_id, &item.request_id)
+            .await
+            .map_err(|_| Reason::RecordFailed)?
+            .ok_or(Reason::RecordFailed)?;
+        if recorded.request.status != SecretRequestStatus::Saved || !recorded.asker_active {
+            return Err(Reason::AgentStopped.into());
+        }
+        // Confirmed: the value becomes usable. Under the lock, and only if it is still the
+        // envelope this answer wrote.
+        let _guard = self.lock();
+        match self.store.get(&name) {
+            Ok(Some(bytes)) if bytes == encoded_written => {
+                let mut confirmed: StoredSecret =
+                    serde_json::from_slice(&bytes).expect("this answer's envelope decodes");
+                confirmed.unconfirmed = None;
+                self.write_ref(&name, &confirmed)?;
+            }
+            _ => return Err(Reason::StoreFailed.into()),
+        }
+        unconfirmed.armed = false;
+        Ok(())
+    }
+}

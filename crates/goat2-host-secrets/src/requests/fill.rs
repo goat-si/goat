@@ -1,0 +1,603 @@
+//! Using a stored ref: consume, fill callbacks, file delivery and the expiry sweep.
+
+use super::*;
+
+impl SecretRequests {
+    /// v1 `savedRef` (:327-333): the ref minted when this request was saved, for the tool that
+    /// asked.
+    pub fn saved_ref(&self, thread_id: &ThreadId, request_id: &RequestId) -> Option<SecretRef> {
+        let secret_ref = self.ref_for(thread_id, request_id);
+        let name = secret_ref.store_name()?;
+        // An answer still being recorded has no ref yet (final review 7).
+        let usable = matches!(
+            self.store.get(&name),
+            Ok(Some(bytes)) if serde_json::from_slice::<StoredSecret>(&bytes)
+                .is_ok_and(|stored| stored.unconfirmed.is_none())
+        );
+        usable.then_some(secret_ref)
+    }
+
+    /// v1 `consume` (:347-355): a plain ref's value, once, in its scope.
+    pub fn consume(
+        &self,
+        secret_ref: &SecretRef,
+        scope: &str,
+    ) -> Result<SecretValue, SecretRequestError> {
+        let _span =
+            tracing::info_span!(target: "goat2_host_secrets::requests", "SecretRequests.consume")
+                .entered();
+        let _guard = self.lock();
+        self.consume_ref(secret_ref, scope, None)
+    }
+
+    /// v1 `consumeForOrigin` (:415-432): a sign-in ref's value, used only when the destination's
+    /// origin is the one the card showed.
+    pub async fn consume_for_origin(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        origin: &str,
+    ) -> Result<SecretValue, SecretRequestError> {
+        let scope = self
+            .ledger
+            .scope(thread_id)
+            .await
+            .map_err(|_| Reason::LoadFailed)?;
+        let _span = tracing::info_span!(
+            target: "goat2_host_secrets::requests",
+            "SecretRequests.consumeForOrigin"
+        )
+        .entered();
+        let _guard = self.lock();
+        self.consume_ref(secret_ref, &scope, Some(origin))
+    }
+
+    /// A plain ref's value for a device fill (a phone's secure field), once, in the thread's scope.
+    /// Website-bound, login and card refs are refused: they belong to a site's sign-in, never to an
+    /// app on a device. `validate` runs under the lock before removal; if it fails, the ref stays.
+    pub async fn consume_for_device_if<T, E>(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        validate: impl FnOnce(&str) -> Result<T, E>,
+    ) -> Result<T, UseError<E>> {
+        let scope = self
+            .ledger
+            .scope(thread_id)
+            .await
+            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
+        let _span = tracing::info_span!(
+            target: "goat2_host_secrets::requests",
+            "SecretRequests.consumeForDeviceIf"
+        )
+        .entered();
+        let _guard = self.lock();
+        let stored = self.read_ref(secret_ref, &scope, false)?;
+        if stored.card_thread_id.is_some() {
+            return Err(SecretRequestError::new(Reason::CardRef).into());
+        }
+        if stored.login_thread_id.is_some() {
+            return Err(SecretRequestError::new(Reason::LoginRef).into());
+        }
+        if stored.origin.is_some() {
+            return Err(SecretRequestError::new(Reason::OriginBound).into());
+        }
+        let validated = validate(&stored.value).map_err(UseError::Fill)?;
+        let name = secret_ref
+            .store_name()
+            .ok_or_else(|| SecretRequestError::new(Reason::InvalidRef))?;
+        self.remove_used(&name)?;
+        Ok(validated)
+    }
+
+    /// v1 `readRef` (:357-385): a live ref's envelope, left in the store. Call under the lock.
+    fn read_ref(
+        &self,
+        secret_ref: &SecretRef,
+        scope: &str,
+        for_code: bool,
+    ) -> Result<StoredSecret, SecretRequestError> {
+        let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
+        let bytes = self.store.get(&name).map_err(|_| Reason::ReadFailed)?;
+        let stored = bytes
+            .and_then(|bytes| serde_json::from_slice::<StoredSecret>(&bytes).ok())
+            .filter(|stored| stored.scope == scope && stored.unconfirmed.is_none())
+            .ok_or(Reason::RefUnavailable)?;
+        if !for_code && stored.login_consumed == Some(true) {
+            return Err(Reason::RefUnavailable.into());
+        }
+        // A ref a fill holds right now is not handed out again: the fill either spends it or,
+        // when nothing was delivered, puts it back.
+        if !for_code && stored.login_in_flight == Some(true) {
+            return Err(Reason::RefUnavailable.into());
+        }
+        if !for_code && (self.now)() - stored.saved_at > SECRET_REF_TTL_MS {
+            self.remove_logged(&name);
+            return Err(Reason::RefExpired.into());
+        }
+        Ok(stored)
+    }
+
+    /// v1 `consumeRef` (:387-413). Call under the lock.
+    fn consume_ref(
+        &self,
+        secret_ref: &SecretRef,
+        scope: &str,
+        origin: Option<&str>,
+    ) -> Result<SecretValue, SecretRequestError> {
+        let stored = self.read_ref(secret_ref, scope, false)?;
+        if stored.card_thread_id.is_some() {
+            return Err(Reason::CardRef.into());
+        }
+        if stored.login_thread_id.is_some() {
+            return Err(Reason::LoginRef.into());
+        }
+        // Checked before removal, so a wrong destination leaves the ref usable on its own site.
+        match (origin, stored.origin.as_deref()) {
+            (None, Some(_)) => return Err(Reason::OriginBound.into()),
+            (Some(_), None) => return Err(Reason::OriginRequired.into()),
+            (Some(wanted), Some(saved)) if wanted != saved => {
+                return Err(Reason::OriginMismatch.into());
+            }
+            _ => {}
+        }
+        // One use: if the stored copy cannot be deleted, the value is not handed out.
+        let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
+        self.remove_used(&name)?;
+        Ok(SecretValue(stored.value))
+    }
+
+    pub(super) fn write_ref(
+        &self,
+        name: &str,
+        stored: &StoredSecret,
+    ) -> Result<(), SecretRequestError> {
+        let encoded = serde_json::to_vec(stored).expect("a stored secret serializes");
+        self.store.set(name, &encoded).map_err(|error| {
+            tracing::warn!(
+                target: "goat2_host_secrets::requests",
+                error_tag = error.kind(),
+                "Could not update a secret ref"
+            );
+            Reason::StoreFailed.into()
+        })
+    }
+
+    /// v1 `useLogin` (:530-533): hands the login item to `fill`, and spends it by what the fill
+    /// delivered.
+    pub async fn use_login<F, Fut, E>(
+        &self,
+        target: FillTarget<'_>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(LoginItem) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            target,
+            Reserved::Login,
+            |stored| serde_json::from_str::<LoginItem>(&stored.value).ok(),
+            fill,
+        )
+        .await
+    }
+
+    /// A plain sign-in ref's value for a fill on its own origin, reserved like a login item: a
+    /// fill that delivered nothing (refused before typing) puts the ref back so it still works on
+    /// its site; any other outcome, or a failed or dropped fill, spends it. GOAT 1's
+    /// `consumeForOrigin` (:415-432) spent the ref before the fill, so a refusal lost it.
+    pub async fn use_secret<F, Fut, E>(
+        &self,
+        target: FillTarget<'_>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(SecretValue) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            target,
+            Reserved::Secret,
+            |stored| Some(SecretValue(stored.value.clone())),
+            fill,
+        )
+        .await
+    }
+
+    /// A plain ref's value for a device fill (a phone's secure field), reserved like
+    /// [Self::use_secret]: website-bound, login and card refs are refused and kept; a fill that
+    /// delivered nothing (refused before typing) puts the ref back; any other outcome, or a failed
+    /// or dropped fill, spends it.
+    pub async fn use_device_secret<F, Fut, E>(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(SecretValue) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            FillTarget {
+                secret_ref,
+                thread_id,
+                origin: "",
+            },
+            Reserved::Device,
+            |stored| Some(SecretValue(stored.value.clone())),
+            fill,
+        )
+        .await
+    }
+
+    /// v1 `useCard` (:534-537).
+    pub async fn use_card<F, Fut, E>(
+        &self,
+        target: FillTarget<'_>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(CardDetails) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            target,
+            Reserved::Card,
+            |stored| {
+                serde_json::from_str::<CardItem>(&stored.value)
+                    .ok()
+                    .map(|card| CardDetails {
+                        number: card.number,
+                        expiry_month: card.expiry_month,
+                        expiry_year: card.expiry_year,
+                        cvc: card.cvc,
+                        name: card.name,
+                    })
+            },
+            fill,
+        )
+        .await
+    }
+
+    /// v1 `useOneTimeCode` (:538-541): hands the authenticator setup to `fill`, which fills a code
+    /// it generates ([super::super::authenticator::generate_code]); the seed never leaves the host.
+    pub async fn use_one_time_code<F, Fut, E>(
+        &self,
+        target: FillTarget<'_>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(AuthenticatorSetup) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            target,
+            Reserved::Code,
+            |stored| stored.code_setup.clone(),
+            fill,
+        )
+        .await
+    }
+
+    /// v1 `useReserved` (:443-528). The ref is marked in flight while `fill` runs; a fill that
+    /// fails, or is dropped part way (v1 interruption, :484-491), removes it.
+    async fn use_reserved<A, F, Fut, E>(
+        &self,
+        target: FillTarget<'_>,
+        kind: Reserved,
+        decode: impl FnOnce(&StoredSecret) -> Option<A>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(A) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        let scope = self
+            .ledger
+            .scope(target.thread_id)
+            .await
+            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
+        let name = target
+            .secret_ref
+            .store_name()
+            .ok_or(SecretRequestError::new(Reason::InvalidRef))?;
+        let (stored, item) = {
+            let _guard = self.lock();
+            let stored = self.read_ref(target.secret_ref, &scope, kind == Reserved::Code)?;
+            if matches!(kind, Reserved::Secret | Reserved::Device) {
+                // Same order as [Self::consume_ref] and [Self::consume_for_device_if]; the scope
+                // was checked by read_ref.
+                if stored.card_thread_id.is_some() {
+                    return Err(SecretRequestError::new(Reason::CardRef).into());
+                }
+                if stored.login_thread_id.is_some() {
+                    return Err(SecretRequestError::new(Reason::LoginRef).into());
+                }
+                if kind == Reserved::Secret && stored.origin.is_none() {
+                    return Err(SecretRequestError::new(Reason::OriginRequired).into());
+                }
+                if kind == Reserved::Device && stored.origin.is_some() {
+                    return Err(SecretRequestError::new(Reason::OriginBound).into());
+                }
+            }
+            let owner = match kind {
+                Reserved::Card => stored.card_thread_id.as_deref(),
+                Reserved::Login | Reserved::Code => stored.login_thread_id.as_deref(),
+                // Plain refs are bound to their scope (read_ref), not to one thread (v1 :371).
+                Reserved::Secret | Reserved::Device => Some(target.thread_id.as_str()),
+            };
+            if owner != Some(target.thread_id.as_str())
+                || stored.login_in_flight == Some(true)
+                || (kind == Reserved::Login && stored.login_consumed == Some(true))
+                || (kind == Reserved::Code && stored.code_setup.is_none())
+            {
+                return Err(SecretRequestError::new(Reason::RefUnavailable).into());
+            }
+            // A device ref has no origin (checked above); every other kind fills only its own.
+            if kind != Reserved::Device && stored.origin.as_deref() != Some(target.origin) {
+                return Err(SecretRequestError::new(Reason::OriginMismatch).into());
+            }
+            if kind == Reserved::Code
+                && (self.now)()
+                    >= stored
+                        .code_expires_at
+                        .unwrap_or(stored.saved_at + SECRET_REF_TTL_MS)
+            {
+                if stored.login_consumed == Some(true) {
+                    self.remove_logged(&name);
+                }
+                return Err(SecretRequestError::new(Reason::RefExpired).into());
+            }
+            let item = decode(&stored).ok_or(SecretRequestError::new(Reason::ReadFailed))?;
+            let mut in_flight = stored.clone();
+            in_flight.login_in_flight = Some(true);
+            // A reservation that may or may not have been written is not left behind: the item
+            // is removed (fail closed; the person is asked again) rather than stuck in flight.
+            if let Err(error) = self.write_ref(&name, &in_flight) {
+                self.remove_logged(&name);
+                return Err(error.into());
+            }
+            // Live from the moment it is written, under the same lock, so a sweep (which also
+            // holds it) never sees this reservation as abandoned (fix-forward review P2).
+            live_reservations()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(name.clone());
+            (stored, item)
+        };
+        let mut reservation = Reservation {
+            requests: self,
+            name: &name,
+            armed: true,
+        };
+        let delivery = match fill(item).await {
+            Ok(delivery) => delivery,
+            Err(error) => {
+                reservation.release_removing();
+                return Err(UseError::Fill(error));
+            }
+        };
+        let _guard = self.lock();
+        // The reservation must still be there: a sweep may have expired it while the fill ran, and
+        // writing the envelope read before the fill back would restore a used value (final
+        // review 3). Gone or no longer in flight: nothing is written.
+        // Confirmed gone or no longer in flight: nothing to write. A read or decode failure is not
+        // proof it is gone, so the item is removed (it held a value the fill used) and the caller
+        // hears of it (final review 4).
+        match self.store.get(&name) {
+            Ok(None) => {
+                reservation.armed = false;
+                return Ok(delivery);
+            }
+            Ok(Some(bytes)) => match serde_json::from_slice::<StoredSecret>(&bytes) {
+                Ok(current) if current.login_in_flight == Some(true) => {}
+                Ok(_) => {
+                    reservation.armed = false;
+                    return Ok(delivery);
+                }
+                Err(_) => {
+                    self.remove_logged(&name);
+                    reservation.armed = false;
+                    return Err(SecretRequestError::new(Reason::ReadFailed).into());
+                }
+            },
+            Err(error) => {
+                tracing::warn!(
+                    target: "goat2_host_secrets::requests",
+                    error_tag = error.kind(),
+                    "Could not read a secret ref after its fill"
+                );
+                self.remove_logged(&name);
+                reservation.armed = false;
+                return Err(SecretRequestError::new(Reason::ReadFailed).into());
+            }
+        }
+        let settled = self.settle_fill(&name, kind, &stored, delivery);
+        // The fill used the value; a failed update must not leave it on disk in flight, so the
+        // ref is removed then (still under the lock, so the guard below has nothing to do).
+        if settled.is_err() {
+            self.remove_logged(&name);
+        }
+        reservation.armed = false;
+        settled.map_err(UseError::Secret)
+    }
+
+    /// The store update after a fill (v1 :492-526). Call under the lock.
+    fn settle_fill(
+        &self,
+        name: &str,
+        kind: Reserved,
+        stored: &StoredSecret,
+        delivery: LoginDelivery,
+    ) -> Result<LoginDelivery, SecretRequestError> {
+        if delivery == LoginDelivery::None {
+            self.write_ref(name, stored)?;
+            return Ok(delivery);
+        }
+        if kind == Reserved::Login && stored.code_setup.is_some() {
+            let mut spent = stored.clone();
+            spent.value = String::new();
+            spent.login_consumed = Some(true);
+            spent.code_expires_at = Some((self.now)() + CODE_AFTER_LOGIN_MS);
+            self.write_ref(name, &spent)?;
+            return Ok(delivery);
+        }
+        if kind == Reserved::Code
+            && delivery == LoginDelivery::Complete
+            && stored.code_fills.unwrap_or(0) < CODE_EXTRA_FILLS
+        {
+            let mut counted = stored.clone();
+            counted.code_fills = Some(stored.code_fills.unwrap_or(0) + 1);
+            self.write_ref(name, &counted)?;
+            return Ok(delivery);
+        }
+        if kind == Reserved::Code && stored.login_consumed != Some(true) {
+            let mut login = stored.clone();
+            login.code_setup = None;
+            login.code_fills = None;
+            login.code_expires_at = None;
+            self.write_ref(name, &login)?;
+            return Ok(delivery);
+        }
+        self.remove_used(name)?;
+        Ok(delivery)
+    }
+
+    /// v1 `saveToFile` (:543-596): moves a saved `file` request's value to an owner-only file and
+    /// returns its path. Only a card that told the person the agent's commands can read the value
+    /// may write it out.
+    pub async fn save_to_file(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Result<PathBuf, SecretRequestError> {
+        let entry = self
+            .ledger
+            .load(thread_id, request_id)
+            .await
+            .map_err(|_| Reason::LoadFailed)?;
+        let item = match entry {
+            Some(entry)
+                if entry.request.status == SecretRequestStatus::Saved
+                    && entry.request.delivery == Some(SecretDelivery::File) =>
+            {
+                entry.request
+            }
+            _ => return Err(Reason::NotAFileRequest.into()),
+        };
+        let files_dir = self.files_dir.as_deref().ok_or(Reason::StoreFailed)?;
+        let scope = self
+            .ledger
+            .scope(thread_id)
+            .await
+            .map_err(|_| Reason::LoadFailed)?;
+        let secret_ref = self.ref_for(thread_id, &item.request_id);
+        let hex = secret_ref.hex().expect("a minted ref matches the pattern");
+        let name = format!("secret-request-{hex}");
+        let file = files_dir.join(hex);
+        let _guard = self.lock();
+        // One use: the file counts as delivered only once the stored copy is gone. A retry gets
+        // the file the first call wrote and finishes that removal.
+        let remove_stored = |file: PathBuf| {
+            if self.remove_logged(&name) {
+                Ok(file)
+            } else {
+                Err(SecretRequestError::new(Reason::ConsumeFailed))
+            }
+        };
+        // Only a regular file the first call wrote counts (never a link or a directory there).
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            // A fill holding this ref decides it; the file is not handed out alongside it. A row
+            // that cannot be read or decoded counts as held (fail closed).
+            let held = match self.store.get(&name) {
+                Ok(None) => false,
+                Ok(Some(bytes)) => serde_json::from_slice::<StoredSecret>(&bytes)
+                    .map_or(true, |stored| stored.login_in_flight == Some(true)),
+                Err(_) => true,
+            };
+            if held {
+                return Err(Reason::RefUnavailable.into());
+            }
+            return remove_stored(file);
+        }
+        // The stored value goes only after the file is complete, so a failed write can retry.
+        let stored = self.read_ref(&secret_ref, &scope, false)?;
+        if stored.origin.is_some() {
+            return Err(Reason::OriginBound.into());
+        }
+        write_value_file(files_dir, &file, stored.value.as_bytes()).map_err(|_| {
+            tracing::warn!(target: "goat2_host_secrets::requests", "Could not write a secret file");
+            Reason::StoreFailed
+        })?;
+        remove_stored(file)
+    }
+
+    /// v1 `sweepExpired` + `sweepExpiredFiles` (:598-642): removes expired values and files.
+    /// Returns how many of each it removed.
+    pub fn sweep(&self) -> (usize, usize) {
+        let now = (self.now)();
+        let mut removed = 0;
+        match self.store.names() {
+            Ok(names) => {
+                for name in names {
+                    let Some(hex) = name.strip_prefix("secret-request-") else {
+                        continue;
+                    };
+                    if hex.len() != 32
+                        || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    {
+                        continue;
+                    }
+                    let _guard = self.lock();
+                    // A read that fails is not proof the value expired: it stays for the next
+                    // sweep (stage 1 P2s, final review 6).
+                    let stored = match self.store.get(&name) {
+                        Ok(bytes) => bytes
+                            .and_then(|bytes| serde_json::from_slice::<StoredSecret>(&bytes).ok()),
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "goat2_host_secrets::requests",
+                                error_tag = error.kind(),
+                                "Could not read a secret ref while sweeping"
+                            );
+                            continue;
+                        }
+                    };
+                    // A reservation no fill in this process holds was left by one that ended
+                    // mid-fill: the value may have been used, so it goes (fail closed).
+                    let abandoned = stored
+                        .as_ref()
+                        .is_some_and(|stored| stored.login_in_flight == Some(true))
+                        && !live_reservations()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .contains(&name);
+                    let live = !abandoned
+                        && stored.is_some_and(|stored| {
+                            match (stored.login_consumed, stored.code_expires_at) {
+                                (Some(true), Some(expires_at)) => now < expires_at,
+                                _ => now - stored.saved_at <= SECRET_REF_TTL_MS,
+                            }
+                        });
+                    if !live && self.remove_logged(&name) {
+                        removed += 1;
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(
+                target: "goat2_host_secrets::requests",
+                error_tag = error.kind(),
+                "Could not sweep expired secret refs"
+            ),
+        }
+        // Temporary copies a crashed or failed write left behind (final review 2).
+        removed += self.store.remove_stale_temporaries(now);
+        let files_removed = self
+            .files_dir
+            .as_deref()
+            .map_or(0, |dir| sweep_files(dir, now));
+        (removed, files_removed)
+    }
+}
