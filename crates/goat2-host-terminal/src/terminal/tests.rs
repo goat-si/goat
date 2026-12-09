@@ -1988,6 +1988,15 @@ async fn concurrent_refused_opens_restart_the_core_once() {
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_ne!(a.address, b.address);
     assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+    let refused = core
+        .log()
+        .into_iter()
+        .filter(|l| l == "run refused: holder build");
+    assert_eq!(
+        refused.count(),
+        2,
+        "both opens were refused before the restart"
+    );
 }
 
 /// A session's terminal hand-off refused the same way launches on the restarted core through a
@@ -2188,4 +2197,59 @@ async fn real_hc_replaced_file_open_restarts_the_core_and_opens() {
         serde_json::from_slice(&run(&["server", "status", "--json"]).stdout).unwrap();
     assert_eq!(status["holder"]["current"], true, "{status}");
     terminals.close(&info.address).await.unwrap();
+}
+
+/// An open cancelled while `hc server restart` runs does not use up the restart window: the next
+/// refused open restarts again and succeeds.
+#[tokio::test]
+async fn a_cancelled_recovery_leaves_the_restart_window_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = FakeCore::start_with_version(vec![], Some(HC_PINNED_VERSION.to_owned())).await;
+    core.refuse_holders_until(dir.path().join("version"));
+    let (calls, slow, started) = (
+        dir.path().join("calls"),
+        dir.path().join("slow"),
+        dir.path().join("started"),
+    );
+    let hc = dir.path().join("hc");
+    write_test_script(
+        &hc,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\nif [ ! -e '{slow}' ]; then\n  : > '{slow}'\n  : > '{started}'\n  exec sleep 30\nfi\nprintf '%s' '{HC_PINNED_VERSION}' > '{version}'\n",
+            calls = calls.display(),
+            slow = slow.display(),
+            started = started.display(),
+            version = dir.path().join("version").display(),
+        ),
+    );
+    let mut terminals = TerminalService::new(config_with_hc(&core, hc));
+    terminals.set_holder_restart_window(Duration::from_secs(3600));
+
+    let mut open = Box::pin(terminals.open("thr_1", "/work", vec![], 80, 24));
+    // Cancel only once the restart is running (bounded wait for the fake hc to prove it started).
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            result = &mut open => panic!("the open ended before the restart ran: {result:?}"),
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        if started.exists() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the restart never started"
+        );
+    }
+    drop(open);
+
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    assert_eq!(info.thread_id, "thr_1");
+    assert_eq!(
+        hc_calls(dir.path()),
+        vec!["server restart", "server restart"]
+    );
 }

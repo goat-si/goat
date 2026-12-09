@@ -98,12 +98,19 @@ Revised after plan audit round 1 (Codex terra xhigh: FAIL, three P1s, two P2s; a
   `a_refused_tui_open_launches_after_the_restart`,
   `an_idle_core_from_before_this_host_without_a_holder_moves_to_this_hosts_hc` and the real-hc
   `real_hc_replaced_file_open_restarts_the_core_and_opens`.
-- `cargo test -p goat2-host-terminal` -> 71 passed, 3 ignored (real hc). `cargo test -p goat2-host-core --lib terminal::`
+- `cargo test -p goat2-host-terminal` -> 71 passed, 3 ignored (real hc), before the C-gate fixes. `cargo test -p goat2-host-core --lib terminal::`
   -> 18 passed, 1 ignored.
 - `GOAT2_HC_SMOKE_BIN=<hc 0.1.22> cargo test -p goat2-host-terminal --lib terminal::tests::real_hc -- --ignored
   --skip real_hc_older` -> 2 passed, five runs in a row (Linux x86_64); no isolated core left running afterwards.
 - `cargo clippy -p goat2-host-terminal --all-targets -- -D warnings` clean; `cargo fmt --all` no change;
   `pnpm check:ratchets` exit 0; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- C-gate review round 1 (Codex terra xhigh) on `abf59546ae`: PASS-WITH-FIXES, no P0/P1. Fixed forward: a cancelled
+  recovery leaves the restart window as it was (`a_cancelled_recovery_leaves_the_restart_window_open`, which fails with
+  the guard disabled), and the concurrent-open test asserts that both runs were refused before the one restart.
+- Load proof (lidge, a busy loop on each of 16 cores, `RUST_TEST_THREADS=4`): the six new fake-core tests, 50 runs ->
+  50 passed.
+- After the fixes: `cargo test -p goat2-host-terminal` -> 72 passed, 3 ignored; clippy `-D warnings` and fmt clean;
+  the real-hc tests pass again.
 - NOT RUN: `real_hc_older_core_moves_to_this_hosts_hc_once_no_terminal_runs` (no hc 0.1.21 binary on this machine).
 
 ## Open Gaps

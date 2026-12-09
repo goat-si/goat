@@ -1095,7 +1095,7 @@ impl TerminalService {
         let Some(program) = self.config.hc_program.as_deref() else {
             return Ok(false);
         };
-        {
+        let previous = {
             let mut last = self
                 .holder_restart_at
                 .lock()
@@ -1103,8 +1103,23 @@ impl TerminalService {
             if last.is_some_and(|at| at.elapsed() < self.holder_restart_window) {
                 return Ok(false);
             }
-            *last = Some(std::time::Instant::now());
+            last.replace(std::time::Instant::now())
+        };
+        // A caller dropped before the restart was done (its open was cancelled) leaves the window as
+        // it was, so the next refused open restarts again instead of waiting out the window.
+        struct Unfinished<'a>(
+            &'a Mutex<Option<std::time::Instant>>,
+            Option<std::time::Instant>,
+            bool,
+        );
+        impl Drop for Unfinished<'_> {
+            fn drop(&mut self) {
+                if !self.2 {
+                    *self.0.lock().unwrap_or_else(|p| p.into_inner()) = self.1;
+                }
+            }
         }
+        let mut unfinished = Unfinished(&self.holder_restart_at, previous, false);
         connection.take();
         let program = self.program_to_start(program).await;
         tracing::warn!(
@@ -1112,6 +1127,7 @@ impl TerminalService {
             "herdr-core (hc) refused a holder of another build (its hc file was replaced); restarting it on this host's hc"
         );
         let client = self.restart_core(&program).await?;
+        unfinished.2 = true;
         self.adoption_pending.store(false, Ordering::SeqCst);
         self.install_connection(&mut connection, client).await?;
         Ok(true)
