@@ -4,23 +4,29 @@
 //   node scripts/bench/ademark/run.ts --mode preflight [--path <dir>] [--min-free-gb 40] [--max-swap-mb 0]
 //     [--max-background-cores 0.1] [--cpu-window-ms 5000] [--json <file>]
 //   node scripts/bench/ademark/run.ts --mode host-boot --host-binary <goat2-host> --sha <40 hex> [--runs 5]
-//     [--timeout-ms 60000] [--engine fake|codex] [--drop-caches] [--official] [--out <run.json>] [--merge]
+//     [--timeout-ms 60000] [--settle-ms 1000] [--engine fake|codex] [--drop-caches] [--official] [--out <run.json>]
+//     [--merge]
+//   node scripts/bench/ademark/run.ts --mode host-boot --dry-run [--runs 3] [--out <run.json>]
 //   node scripts/bench/ademark/run.ts --mode diff --before <run.json> --after <run.json> [diff.ts options]
 //
 // preflight exits 0 when the machine is ready and 1 when it is not. host-boot runs the host the way the desktop app
 // does (apps/desktop/src/hostSupervisor.ts): it times spawn -> the JSON start line on stdout (H1) and spawn -> the
-// first /health 200 on the announced port (H2), each run in a fresh scratch data dir and HOME with no inherited
-// GOAT2_* variables, then stops the host by closing its stdin. --drop-caches empties the OS file cache before every
+// first /health 200 on the announced port (H2), waits --settle-ms, reads the RSS of the host's process tree (H3) and
+// how many processes run under it (H4), each run in a fresh scratch data dir and HOME with no inherited GOAT2_*
+// variables, then stops the host by closing its stdin. --drop-caches empties the OS file cache before every
 // sample (sudo -n: passwordless sudo for purge / drop_caches, or it fails). --official runs the preflight first,
-// requires --drop-caches and refuses on a failure. Zero dependencies beyond Node.
+// requires --drop-caches and refuses on a failure. --dry-run boots fake-host.ts instead of a goat2-host build, so the
+// whole path can be checked without a build or a packaged app; its numbers are never a baseline. Zero dependencies
+// beyond Node.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { arch, cpus, platform, release, tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { runDiffCli } from "./diff.ts";
+import { readTreeFootprint } from "./footprint.ts";
 import {
   type BenchRun,
   type MachineProfile,
@@ -228,7 +234,29 @@ export function dropFileCaches(): void {
 export interface BootSample {
   readonly announceMs: number;
   readonly readyMs: number;
+  /** RSS of the host and everything under it after --settle-ms (MB); null where it cannot be read (Windows). */
+  readonly rssMb: number | null;
+  /** How many processes ran under the host at that moment; null where it cannot be read. */
+  readonly children: number | null;
+  /** The host's pid and the pids under it at that moment, so a caller can check none outlived the run. */
+  readonly hostPid: number | null;
+  readonly descendantPids: readonly number[];
 }
+
+/** What host-boot starts: a goat2-host binary, or a launcher plus arguments (--dry-run: node fake-host.ts). */
+export interface HostCommand {
+  readonly file: string;
+  readonly args: readonly string[];
+}
+
+/** The stand-in host --dry-run and the tests boot (fake-host.ts, run by this Node). */
+export const FAKE_HOST: HostCommand = {
+  file: process.execPath,
+  args: [fileURLToPath(new URL("./fake-host.ts", import.meta.url))],
+};
+
+/** The all-zero commit a --dry-run run records: it measures no commit. */
+export const DRY_RUN_SHA = "0".repeat(40);
 
 /** The start line the desktop app waits for (hostSupervisor.ts parseAnnounce): a JSON object with wsUrl and port. */
 export function parseStartLine(line: string): { readonly port: number } | null {
@@ -273,7 +301,7 @@ function killTree(pid: number): void {
  * host with GOAT2_SHELL_ENV=desktop, so no login-shell probe). Only PATH, the scratch locations and, on Windows, the
  * variables CreateProcess needs reach the host: no GOAT2_*, GOAT_* or ELECTRON_RUN_AS_NODE from this shell.
  */
-export async function bootOnce(hostBinary: string, timeoutMs: number, engine: string | null): Promise<BootSample> {
+export async function bootOnce(host: HostCommand, timeoutMs: number, engine: string | null, settleMs = 0): Promise<BootSample> {
   const scratch = mkdtempSync(join(tmpdir(), "goat2-ademark-host-"));
   const dataDir = join(scratch, "data");
   const home = join(scratch, "home");
@@ -300,7 +328,7 @@ export async function bootOnce(hostBinary: string, timeoutMs: number, engine: st
     }
   }
   const started = performance.now();
-  const child = spawn(hostBinary, ["--data-dir", dataDir, "--port", String(port)], {
+  const child = spawn(host.file, [...host.args, "--data-dir", dataDir, "--port", String(port)], {
     env,
     stdio: ["pipe", "pipe", "pipe"],
     // Own process group on POSIX, so a stuck host is killed with everything it started.
@@ -363,7 +391,17 @@ export async function bootOnce(hostBinary: string, timeoutMs: number, engine: st
       }
       if (readyMs === null) await new Promise((done) => setTimeout(done, 5));
     }
-    return { announceMs: announce.ms, readyMs };
+    if (settleMs > 0) await new Promise((done) => setTimeout(done, settleMs));
+    if (exited !== null) throw new Error(`goat2-host ended before its footprint was read (${exited})`);
+    const footprint = child.pid !== undefined ? readTreeFootprint(child.pid) : null;
+    return {
+      announceMs: announce.ms,
+      readyMs,
+      rssMb: footprint?.rssMb ?? null,
+      children: footprint === null ? null : footprint.descendantPids.length,
+      hostPid: child.pid ?? null,
+      descendantPids: footprint?.descendantPids ?? [],
+    };
   } catch (error) {
     const tail = stderrTail.trim().split("\n").slice(-10).join("\n");
     throw new Error(`${error instanceof Error ? error.message : String(error)}${tail ? `\ngoat2-host stderr (last lines):\n${tail}` : ""}`);
@@ -381,16 +419,22 @@ export async function bootOnce(hostBinary: string, timeoutMs: number, engine: st
 }
 
 export function bootRun(sha: string, official: boolean, samples: readonly BootSample[], machine: MachineProfile): BenchRun {
+  const metrics: Partial<Record<MetricId, Measurement>> = {
+    H1_host_announce_ms: measurementOf(samples.map((s) => Math.round(s.announceMs * 10) / 10)),
+    H2_host_ready_ms: measurementOf(samples.map((s) => Math.round(s.readyMs * 10) / 10)),
+  };
+  // A footprint is recorded only when every sample has one: a median of some samples would misstate the run.
+  const rss = samples.map((s) => s.rssMb);
+  if (rss.every((v): v is number => typeof v === "number")) metrics.H3_host_rss_mb = measurementOf(rss);
+  const children = samples.map((s) => s.children);
+  if (children.every((v): v is number => typeof v === "number")) metrics.H4_host_children = measurementOf(children);
   return parseBenchRun({
     schemaVersion: SCHEMA_VERSION,
     sha,
     capturedAt: new Date().toISOString(),
     official,
     machine,
-    metrics: {
-      H1_host_announce_ms: measurementOf(samples.map((s) => Math.round(s.announceMs * 10) / 10)),
-      H2_host_ready_ms: measurementOf(samples.map((s) => Math.round(s.readyMs * 10) / 10)),
-    },
+    metrics,
   });
 }
 
@@ -472,17 +516,28 @@ async function main(argv: readonly string[]): Promise<number> {
   if (mode === "host-boot") {
     const flags = parseFlags(
       rest,
-      [...PREFLIGHT_FLAGS, "--host-binary", "--sha", "--runs", "--timeout-ms", "--engine", "--out"],
-      ["--official", "--merge", "--drop-caches"],
+      [...PREFLIGHT_FLAGS, "--host-binary", "--sha", "--runs", "--timeout-ms", "--settle-ms", "--engine", "--out"],
+      ["--official", "--merge", "--drop-caches", "--dry-run"],
     );
+    const dryRun = flags.switches.has("--dry-run");
     const hostBinary = flags.values.get("--host-binary");
-    const sha = flags.values.get("--sha");
-    if (hostBinary === undefined || sha === undefined) throw new Error("host-boot needs --host-binary and --sha");
+    if (dryRun) {
+      // A dry run checks the harness; its numbers describe fake-host.ts, so nothing may mistake them for a baseline.
+      for (const flag of ["--host-binary", "--sha", "--engine"]) {
+        if (flags.values.has(flag)) throw new Error(`--dry-run boots fake-host.ts and takes no ${flag}`);
+      }
+      for (const flag of ["--official", "--merge", "--drop-caches"]) {
+        if (flags.switches.has(flag)) throw new Error(`--dry-run cannot be combined with ${flag}: its numbers are not a baseline`);
+      }
+    }
+    const sha = dryRun ? DRY_RUN_SHA : flags.values.get("--sha");
+    if (!dryRun && (hostBinary === undefined || sha === undefined)) throw new Error("host-boot needs --host-binary and --sha (or --dry-run)");
+    const host: HostCommand = dryRun ? FAKE_HOST : { file: resolve(hostBinary as string), args: [] };
     const official = flags.switches.has("--official");
     // Official runs default to the fake engine so a Codex install (or its absence) stays out of the numbers.
     const engine = flags.values.get("--engine") ?? (official ? "fake" : null);
     if (engine !== null && engine !== "fake" && engine !== "codex") throw new Error("--engine must be fake or codex");
-    const runs = positive(flags, "--runs", 5);
+    const runs = positive(flags, "--runs", dryRun ? 3 : 5);
     if (!Number.isInteger(runs)) throw new Error("--runs must be a whole number");
     const dropCaches = flags.switches.has("--drop-caches");
     if (official) {
@@ -495,14 +550,17 @@ async function main(argv: readonly string[]): Promise<number> {
       }
     }
     const timeoutMs = positive(flags, "--timeout-ms", 60_000);
+    const settleMs = positive(flags, "--settle-ms", dryRun ? 0 : 1000, true);
+    if (dryRun) process.stderr.write("host-boot: dry run with fake-host.ts, the numbers check the harness and are not a baseline\n");
     const samples: BootSample[] = [];
     for (let i = 0; i < runs; i += 1) {
       if (dropCaches) dropFileCaches();
-      const sample = await bootOnce(resolve(hostBinary), timeoutMs, engine);
+      const sample = await bootOnce(host, timeoutMs, engine, settleMs);
       samples.push(sample);
-      process.stderr.write(`host-boot ${i + 1}/${runs}: start line ${sample.announceMs.toFixed(1)} ms, /health ${sample.readyMs.toFixed(1)} ms\n`);
+      const footprint = sample.rssMb === null ? "footprint not readable here" : `${sample.rssMb} MB RSS, ${sample.children} under the host`;
+      process.stderr.write(`host-boot ${i + 1}/${runs}: start line ${sample.announceMs.toFixed(1)} ms, /health ${sample.readyMs.toFixed(1)} ms, ${footprint}\n`);
     }
-    let run = bootRun(sha, official, samples, machineProfile());
+    let run = bootRun(sha as string, official, samples, machineProfile());
     const out = flags.values.get("--out");
     if (flags.switches.has("--merge")) {
       if (out === undefined || !existsSync(out)) throw new Error("--merge needs an existing --out file");

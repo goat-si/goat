@@ -1,10 +1,35 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { platform, tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { bootRun, evaluatePreflight, mergeRuns, parseHostPids, parseLinuxSwapUsage, parseMacSwapUsage, parseStartLine } from "./run.ts";
+import { parseProcessTable, treeFootprint } from "./footprint.ts";
+import {
+  type BootSample,
+  bootOnce,
+  bootRun,
+  DRY_RUN_SHA,
+  evaluatePreflight,
+  FAKE_HOST,
+  mergeRuns,
+  parseHostPids,
+  parseLinuxSwapUsage,
+  parseMacSwapUsage,
+  parseStartLine,
+} from "./run.ts";
 import { parseBenchRun } from "./schema.ts";
 
 const SHA = "3333333333333333333333333333333333333333";
+const RUN_TS = fileURLToPath(new URL("./run.ts", import.meta.url));
+const SCRATCH = mkdtempSync(join(tmpdir(), "goat2-ademark-test-"));
+after(() => rmSync(SCRATCH, { recursive: true, force: true }));
+
+const sample = (announceMs: number, readyMs: number, rssMb: number | null = null, children: number | null = null): BootSample => ({
+  announceMs, readyMs, rssMb, children, hostPid: null, descendantPids: [],
+});
 const MACHINE = { os: "linux", osRelease: "6.8.0", arch: "x64", cpuModel: "Test CPU", cpuCount: 4, memoryMb: 8192 };
 const LIMITS = { minFreeGb: 40, maxSwapMb: 0, maxBackgroundCores: 0.1 };
 const CLEAN = { freeGb: 120, swapUsedMb: 0, backgroundCores: 0.02, leftoverHostPids: [] };
@@ -45,7 +70,7 @@ describe("host boot", () => {
     assert.equal(parseStartLine("goat2-host listening"), null);
   });
   test("boot samples become median metrics, and --merge keeps other metrics of the same commit", () => {
-    const run = bootRun(SHA, false, [{ announceMs: 30, readyMs: 40 }, { announceMs: 10, readyMs: 20 }, { announceMs: 20, readyMs: 25 }], MACHINE);
+    const run = bootRun(SHA, false, [sample(30, 40), sample(10, 20), sample(20, 25)], MACHINE);
     assert.deepEqual(run.metrics.H1_host_announce_ms, { value: 20, samples: [30, 10, 20] });
     assert.equal(run.metrics.H2_host_ready_ms?.value, 25);
     const existing = parseBenchRun({ ...run, official: true, metrics: { A1_cold_start_s: { value: 2 } } });
@@ -54,5 +79,66 @@ describe("host boot", () => {
     assert.equal(merged.official, false);
     assert.throws(() => mergeRuns({ ...existing, sha: "4".repeat(40) }, run), /measures 4444/);
     assert.throws(() => mergeRuns({ ...existing, machine: { ...MACHINE, cpuCount: 8 } }, run), /another machine/);
+  });
+  test("footprint metrics are recorded only when every sample has one", () => {
+    const full = bootRun(SHA, false, [sample(1, 2, 80, 1), sample(1, 2, 120, 3), sample(1, 2, 100, 2)], MACHINE);
+    assert.deepEqual(full.metrics.H3_host_rss_mb, { value: 100, samples: [80, 120, 100] });
+    assert.deepEqual(full.metrics.H4_host_children, { value: 2, samples: [1, 3, 2] });
+    const partial = bootRun(SHA, false, [sample(1, 2, 80, 1), sample(1, 2)], MACHINE);
+    assert.deepEqual(Object.keys(partial.metrics).sort(), ["H1_host_announce_ms", "H2_host_ready_ms"]);
+  });
+});
+
+describe("process tree footprint", () => {
+  const table = parseProcessTable("  1     0  1000\n 10     1  2048\n 11    10  1024\n 12    11   512\n 13    10   512\n 20     1  9999\nPID PPID RSS\n");
+  test("sums the root and every descendant, and lists the descendants", () => {
+    assert.deepEqual(treeFootprint(table, 10), { rssMb: 4, descendantPids: [11, 12, 13] });
+    assert.deepEqual(treeFootprint(table, 12), { rssMb: 0.5, descendantPids: [] });
+  });
+  test("a root that is not in the table has no footprint, and a pid cycle cannot loop", () => {
+    assert.equal(treeFootprint(table, 99), null);
+    assert.deepEqual(treeFootprint(parseProcessTable("5 6 1024\n6 5 1024\n"), 5), { rssMb: 2, descendantPids: [6] });
+  });
+});
+
+describe("host boot against fake-host.ts (no goat2-host build needed)", () => {
+  test("one boot is timed and measured, and neither the host nor its helper outlives it", async () => {
+    const s = await bootOnce(FAKE_HOST, 30_000, null);
+    assert.ok(s.announceMs > 0, "start line time");
+    assert.ok(s.readyMs >= s.announceMs, "/health comes after the start line");
+    if (platform() === "win32") {
+      assert.equal(s.rssMb, null);
+      assert.equal(s.children, null);
+      return;
+    }
+    assert.equal(s.children, 1, "fake-host runs exactly one helper");
+    assert.ok((s.rssMb ?? 0) > 0, "the tree has resident memory");
+    for (const pid of [s.hostPid, ...s.descendantPids]) {
+      assert.throws(() => process.kill(pid as number, 0), { code: "ESRCH" }, `pid ${pid} is still running`);
+    }
+  });
+  test("--dry-run writes a schema-valid run that diffs clean against itself", () => {
+    const out = join(SCRATCH, "dry.json");
+    const boot = spawnSync(process.execPath, [RUN_TS, "--mode", "host-boot", "--dry-run", "--runs", "2", "--out", out], { encoding: "utf8" });
+    assert.equal(boot.status, 0, boot.stderr);
+    assert.match(boot.stderr, /not a baseline/);
+    const run = parseBenchRun(JSON.parse(readFileSync(out, "utf8")));
+    assert.equal(run.sha, DRY_RUN_SHA);
+    assert.equal(run.official, false);
+    assert.equal(run.metrics.H1_host_announce_ms?.samples?.length, 2);
+    const expected = platform() === "win32"
+      ? ["H1_host_announce_ms", "H2_host_ready_ms"]
+      : ["H1_host_announce_ms", "H2_host_ready_ms", "H3_host_rss_mb", "H4_host_children"];
+    assert.deepEqual(Object.keys(run.metrics).sort(), expected);
+    const diff = spawnSync(process.execPath, [RUN_TS, "--mode", "diff", "--before", out, "--after", out], { encoding: "utf8" });
+    assert.equal(diff.status, 0, diff.stderr);
+    assert.match(diff.stdout, /H2_host_ready_ms/);
+  });
+  test("--dry-run refuses anything that would pass its numbers off as a baseline", () => {
+    for (const extra of [["--official"], ["--merge"], ["--drop-caches"], ["--sha", SHA], ["--host-binary", "/bin/true"]]) {
+      const r = spawnSync(process.execPath, [RUN_TS, "--mode", "host-boot", "--dry-run", ...extra], { encoding: "utf8" });
+      assert.equal(r.status, 2, extra.join(" "));
+      assert.match(r.stderr, /--dry-run/);
+    }
   });
 });

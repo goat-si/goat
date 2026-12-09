@@ -36,6 +36,8 @@ export const METRICS = {
   GPU_iosurface_regions: { unit: "count", label: "IOSurface regions held at rest" },
   H1_host_announce_ms: { unit: "ms", label: "goat2-host spawn to start line" },
   H2_host_ready_ms: { unit: "ms", label: "goat2-host spawn to /health 200" },
+  H3_host_rss_mb: { unit: "MB", label: "goat2-host process tree RSS once ready" },
+  H4_host_children: { unit: "count", label: "processes under goat2-host once ready" },
 } as const satisfies Record<string, MetricSpec>;
 
 export type MetricId = keyof typeof METRICS;

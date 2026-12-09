@@ -98,7 +98,7 @@ describe("report", () => {
     assert.match(md, /\| A1_cold_start_s \| s \| 2 \| 2\.5 \| \+0\.5 \| \+25% \| <= \+5% \| regression \|/);
     const rows = md.split("\n").filter((l) => /^\| [A-Z]/.test(l)).map((l) => l.split(" | ")[0]);
     assert.equal(rows[0], "| A1_cold_start_s");
-    assert.equal(rows.at(-1), "| H2_host_ready_ms");
+    assert.equal(rows.at(-1), "| H4_host_children");
   });
   test("the CLI exits 0 on pass, 1 on a breach and 2 on invalid input, and writes the JSON report", () => {
     const write = (name: string, value: unknown) => {
