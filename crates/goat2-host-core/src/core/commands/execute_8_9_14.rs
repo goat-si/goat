@@ -212,6 +212,7 @@ pub(super) async fn execute_9(
             automatic_git_fetch_interval,
             provider_order,
             remote_live_access,
+            notifications,
             ..
         } => {
             if github_account_choices.is_some() && github_account_choice_patch.is_some() {
@@ -454,6 +455,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(ms) = automatic_git_fetch_interval {
                         s.automatic_git_fetch_interval = ms;
+                    }
+                    if let Some(next_notifications) = notifications {
+                        s.notifications = next_notifications.normalized();
                     }
                     next_memory_settings = Some((
                         s.memory_enabled,

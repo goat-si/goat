@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,5 +135,55 @@ func TestPushNotifyRoutingAndAntiSpoofing(t *testing.T) {
 	})
 	if code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when v1 sig is paired with routing fields, got %d", code)
+	}
+
+	// 5. turn_completed and turn_failed deliver distinct bodies and <= 64-byte per-thread collapse IDs,
+	// even when threadId is the maximum 128 bytes.
+	longThreadID := "thr_" + strings.Repeat("a", 124)
+	turnSig := ed25519.Sign(host.SignPriv, relayserver.PushNotifyMessageV2(
+		"acct-1", "ev-turn-1", relayserver.PushKindTurnCompleted, nil, nil, nil, now,
+		longThreadID, "", host.NodeID(),
+	))
+	code, _ = postNotify(relayserver.PushNotifyRequest{
+		AccountID:     "acct-1",
+		EventID:       "ev-turn-1",
+		Kind:          relayserver.PushKindTurnCompleted,
+		ThreadID:      longThreadID,
+		EnvironmentID: host.NodeID(),
+		TsMs:          now,
+		PubKey:        ident.B64.EncodeToString(host.SignPub),
+		Signature:     ident.B64.EncodeToString(turnSig),
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("turn_completed with 128-byte threadId returned %d, want 202", code)
+	}
+	iosTurn := env.ios.next(t)
+	if iosTurn.msg.Body != "Turn finished" {
+		t.Fatalf("turn_completed body = %q, want %q", iosTurn.msg.Body, "Turn finished")
+	}
+	if len(iosTurn.msg.CollapseID) == 0 || len(iosTurn.msg.CollapseID) > 64 || iosTurn.msg.CollapseID == "goat-bot-reply" {
+		t.Fatalf("unexpected turn_completed collapseID: %q", iosTurn.msg.CollapseID)
+	}
+
+	failSig := ed25519.Sign(host.SignPriv, relayserver.PushNotifyMessageV2(
+		"acct-1", "ev-turn-2", relayserver.PushKindTurnFailed, nil, nil, nil, now,
+		"thr_short", "", host.NodeID(),
+	))
+	code, _ = postNotify(relayserver.PushNotifyRequest{
+		AccountID:     "acct-1",
+		EventID:       "ev-turn-2",
+		Kind:          relayserver.PushKindTurnFailed,
+		ThreadID:      "thr_short",
+		EnvironmentID: host.NodeID(),
+		TsMs:          now,
+		PubKey:        ident.B64.EncodeToString(host.SignPub),
+		Signature:     ident.B64.EncodeToString(failSig),
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("turn_failed returned %d, want 202", code)
+	}
+	iosFail := env.ios.next(t)
+	if iosFail.msg.Body != "Turn failed" || iosFail.msg.CollapseID != "goat-turn:thr_short" {
+		t.Fatalf("turn_failed got body=%q collapse=%q", iosFail.msg.Body, iosFail.msg.CollapseID)
 	}
 }

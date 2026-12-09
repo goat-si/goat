@@ -4,6 +4,11 @@ import { renderAssistantCitationsAsText } from "@goat/shared/assistantCitations"
 import { memo, type ReactNode } from "react";
 import type { ThreadFeedRow } from "../pending-thread-feed";
 
+const renderedAssistantCopyTextCache = new WeakMap<
+  Extract<ThreadFeedRow, { readonly type: "message" }>["message"],
+  string
+>();
+
 export function deriveMobileTurnCopyTextByTerminalId(
   presentedFeed: ReadonlyArray<ThreadFeedRow>,
   terminalAssistantMessageIds: ReadonlySet<string>,
@@ -14,9 +19,13 @@ export function deriveMobileTurnCopyTextByTerminalId(
     if (entry.type !== "message" || entry.message.role !== "assistant" || !entry.message.runId) {
       continue;
     }
-    const text = renderAssistantCitationsAsText(
-      resolveUserMessagePresentation(entry.message).text,
-    ).trim();
+    let text = renderedAssistantCopyTextCache.get(entry.message);
+    if (text === undefined) {
+      text = renderAssistantCitationsAsText(
+        resolveUserMessagePresentation(entry.message).text,
+      ).trim();
+      renderedAssistantCopyTextCache.set(entry.message, text);
+    }
     if (text.length > 0) {
       const bucket = segmentsByRunId.get(entry.message.runId);
       if (bucket) {

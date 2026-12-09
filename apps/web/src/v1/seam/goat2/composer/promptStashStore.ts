@@ -1,6 +1,8 @@
 // Persistent bounded Prompt Stash store (localStorage-backed, synchronous durable writes).
 // Adapted from GOAT v1 apps/web/src/promptStashStore.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import { create } from "zustand";
+import { resolveShortcutCommand } from "../../../keybindings";
+import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import {
   countLines,
   formatLargePasteLabel,
@@ -133,8 +135,9 @@ export function stashEntrySnippet(entry: PromptStashEntry): string {
 }
 
 /**
- * Matches Mod+S (Cmd+S on macOS, Ctrl+S on Windows/Linux), matching GOAT v1
- * packages/shared/src/keybindings.ts:240 (`composer.stash`). Does NOT hijack Alt+S (Option+S -> ß on macOS).
+ * Matches the active `composer.stash` keybinding (default Mod+S: Cmd+S on macOS,
+ * Ctrl+S on Windows/Linux), honoring custom rebinds and unassigns without
+ * hijacking Alt+S (Option+S -> ß on macOS).
  */
 export function isPromptStashShortcut(
   event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & {
@@ -142,10 +145,12 @@ export function isPromptStashShortcut(
   },
   macPlatform: boolean,
 ): boolean {
-  const key = event.key.toLowerCase();
-  const isS = /^[a-z]$/.test(key) ? key === "s" : event.code === "KeyS";
-  if (!isS || event.shiftKey || event.altKey) return false;
-  return macPlatform ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return (
+    resolveShortcutCommand(event, getResolvedKeybindings(), {
+      platform: macPlatform ? "MacIntel" : "Linux",
+      context: { terminalFocus: false, editableFocus: true, composerFocus: true },
+    }) === "composer.stash"
+  );
 }
 
 export interface StashWriteResult {

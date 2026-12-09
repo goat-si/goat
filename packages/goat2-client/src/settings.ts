@@ -96,6 +96,13 @@ const defaults = {
     allowedBotLogins: [],
     conflictMaxIdleDays: 3,
   },
+  notifications: {
+    turnCompleteMode: "unfocused",
+    phoneOnlyWhenAway: true,
+    awayAfterSecs: 60,
+    heldEscalationSecs: 30,
+    muteExemptNeedsYou: true,
+  },
 } satisfies HostSettingsDefaults;
 
 /**

@@ -1,4 +1,6 @@
 // Per-device notification delivery mode, sound presets, thread alert scope, and host-backed bot alerts.
+import { DEFAULT_HOST_NOTIFICATION_SETTINGS } from "@goat2/client";
+import type { HostNotificationSettings } from "@goat2/contracts-rs";
 import type { BotAlerts, ThreadAlerts } from "./cards.ts";
 import type { CommandResult, HostSettings } from "../host/wire.ts";
 import { webT } from "../i18n/index.ts";
@@ -89,7 +91,11 @@ export interface PrefsStorage {
 /** The host client calls these prefs need (HostClient structurally). */
 export interface PrefsHost {
   watchSettings(cb: (settings: HostSettings | null) => void): () => void;
-  command(body: { type: "update_settings"; goatBotAlerts: BotAlerts }): Promise<CommandResult>;
+  command(
+    body:
+      | { type: "update_settings"; goatBotAlerts: BotAlerts }
+      | { type: "update_settings"; notifications: HostNotificationSettings },
+  ): Promise<CommandResult>;
 }
 
 export const NOTIFICATION_PREFS_STORAGE_KEY = "goat2:notifications.v1";
@@ -139,6 +145,8 @@ export interface NotificationPrefsSnapshot {
   readonly botAlerts: BotAlerts;
   /** The host keeps the bot alerts choice (it serves settings). */
   readonly botAlertsOnHost: boolean;
+  readonly hostNotifications: HostNotificationSettings;
+  readonly hostNotificationsOnHost: boolean;
   readonly mode: NotificationDeliveryMode;
   readonly soundPresets: NotificationSoundPresets;
 }
@@ -153,6 +161,7 @@ export interface NotificationModeSource {
 export class NotificationPrefs {
   private stored: Stored;
   private host: BotAlerts | null = null;
+  private hostNotif: HostNotificationSettings | null = null;
   private modeSource: NotificationModeSource | null = null;
   private stopModeSource: (() => void) | null = null;
   private snapshot: NotificationPrefsSnapshot;
@@ -173,6 +182,7 @@ export class NotificationPrefs {
   };
   threadAlerts = (): ThreadAlerts => this.snapshot.threadAlerts;
   botAlerts = (): BotAlerts => this.snapshot.botAlerts;
+  hostNotifications = (): HostNotificationSettings => this.snapshot.hostNotifications;
   mode = (): NotificationDeliveryMode => this.snapshot.mode;
   soundPresets = (): NotificationSoundPresets => this.snapshot.soundPresets;
 
@@ -232,6 +242,7 @@ export class NotificationPrefs {
   reload(): void {
     this.stored = readStored(this.storage);
     this.host = null;
+    this.hostNotif = null;
     this.changed();
   }
 
@@ -240,13 +251,26 @@ export class NotificationPrefs {
     const stop = host.watchSettings((settings) => {
       const value = settings?.goatBotAlerts;
       this.host = value && BOT_ALERTS.has(value) ? (value as BotAlerts) : null;
+      this.hostNotif = settings?.notifications ?? null;
       this.changed();
     });
     return () => {
       stop();
       this.host = null;
+      this.hostNotif = null;
       this.changed();
     };
+  }
+
+  /** Saves host-owned cross-surface notification settings (quiet hours, turn completion, away/hold). */
+  async setHostNotifications(host: PrefsHost, value: HostNotificationSettings): Promise<string | null> {
+    if (this.hostNotif === null && this.host === null) {
+      this.hostNotif = value;
+      this.changed();
+      return null;
+    }
+    const result = await host.command({ type: "update_settings", notifications: value });
+    return result.ok ? null : (result.error?.message ?? webT("settings.notifications.saveErrorFallback"));
   }
 
   /** Saves the bot alerts choice: on the host while it keeps it (the feed then sends the new value), else here.
@@ -272,6 +296,8 @@ export class NotificationPrefs {
       threadAlerts: this.stored.threadAlerts ?? "needs_you",
       botAlerts: this.host ?? this.stored.botAlerts ?? "needs_you",
       botAlertsOnHost: this.host !== null,
+      hostNotifications: this.hostNotif ?? DEFAULT_HOST_NOTIFICATION_SETTINGS,
+      hostNotificationsOnHost: this.hostNotif !== null || this.host !== null,
       mode,
       soundPresets: {
         completed: this.stored.soundPresets?.completed ?? DEFAULT_NOTIFICATION_SOUND_PRESETS.completed,
@@ -286,6 +312,8 @@ export class NotificationPrefs {
       next.threadAlerts === prev.threadAlerts &&
       next.botAlerts === prev.botAlerts &&
       next.botAlertsOnHost === prev.botAlertsOnHost &&
+      next.hostNotificationsOnHost === prev.hostNotificationsOnHost &&
+      JSON.stringify(next.hostNotifications) === JSON.stringify(prev.hostNotifications) &&
       next.mode === prev.mode &&
       next.soundPresets.completed === prev.soundPresets.completed &&
       next.soundPresets.needsInput === prev.soundPresets.needsInput

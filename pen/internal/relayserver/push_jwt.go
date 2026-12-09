@@ -161,7 +161,7 @@ func pushReadBoundedFile(path string, max int64) ([]byte, error) {
 // pushValidateMessage checks the fields both adapters rely on. Errors name the field, never its value.
 func pushValidateMessage(m PushMessage) error {
 	switch {
-	case m.Kind != PushKindBotReply && m.Kind != PushKindNeedsYou:
+	case !ValidPushKind(m.Kind):
 		return errors.New("unknown push kind")
 	case len(m.EventID) > pushMaxEventID:
 		return errors.New("event id too long")

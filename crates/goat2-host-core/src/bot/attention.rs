@@ -419,6 +419,7 @@ pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<Thre
             }
         }
     }
+    host.cancel_doorbell_thread_read(thread);
     Some(serve(host, card))
 }
 

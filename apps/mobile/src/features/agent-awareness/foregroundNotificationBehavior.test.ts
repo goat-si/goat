@@ -66,6 +66,19 @@ describe("shouldSuppressForegroundAlert", () => {
     ).toBe(false);
   });
 
+  it("suppresses turn_completed and turn_failed only for the exact thread on screen while active", () => {
+    const turnDone = { ...botReply, kind: "turn_completed" };
+    const turnFail = { ...botReply, kind: "turn_failed" };
+    expect(shouldSuppressForegroundAlert({ appActive: true, threadOnScreen: VIEWING, data: turnDone })).toBe(true);
+    expect(shouldSuppressForegroundAlert({ appActive: true, threadOnScreen: VIEWING, data: turnFail })).toBe(true);
+    expect(
+      shouldSuppressForegroundAlert({ appActive: true, threadOnScreen: VIEWING, data: { ...turnDone, threadId: "other" } }),
+    ).toBe(false);
+    expect(
+      shouldSuppressForegroundAlert({ appActive: true, threadOnScreen: null, onInboxScreen: true, data: turnDone }),
+    ).toBe(false);
+  });
+
   it("shows everything when the app is not active or no thread is on screen", () => {
     expect(shouldSuppressForegroundAlert({ appActive: false, threadOnScreen: VIEWING, data: botReply })).toBe(false);
     expect(shouldSuppressForegroundAlert({ appActive: true, threadOnScreen: null, data: botReply })).toBe(false);

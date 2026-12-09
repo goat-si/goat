@@ -2,11 +2,11 @@
  * Phase 1 push doorbells: an opaque, content-free push that only says "something happened". The payload carries no
  * message text; on tap the app opens the screen and refreshes live state over the paired (E2EE) channel.
  *
- *   { v: 1, kind: "bot_reply" | "needs_you", eventId, threadId?, botId?, environmentId? }
+ *   { v: 1, kind: "bot_reply" | "needs_you" | "turn_completed" | "turn_failed", eventId, threadId?, botId?, environmentId? }
  *
  * FCM data messages deliver every value as a string, so `v` may arrive as "1".
  */
-export type DoorbellKind = "bot_reply" | "needs_you";
+export type DoorbellKind = "bot_reply" | "needs_you" | "turn_completed" | "turn_failed";
 
 export interface Doorbell {
   readonly v: 1;
@@ -34,7 +34,14 @@ export function decodeDoorbell(value: unknown): Doorbell | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const data = value as Record<string, unknown>;
   if (data.v !== 1 && data.v !== "1") return null;
-  if (data.kind !== "bot_reply" && data.kind !== "needs_you") return null;
+  if (
+    data.kind !== "bot_reply" &&
+    data.kind !== "needs_you" &&
+    data.kind !== "turn_completed" &&
+    data.kind !== "turn_failed"
+  ) {
+    return null;
+  }
   const eventId = optionalId(data.eventId);
   if (eventId === undefined) return null;
   const threadId = optionalId(data.threadId);
@@ -72,9 +79,9 @@ export function threadRoute(environmentId: string, threadId: string): string {
 }
 
 /**
- * Where a tapped doorbell opens. A bot reply opens its thread when the environment is paired on this phone; every
- * needs_you opens Needs You, which lists the open asks after it syncs. Anything the phone cannot resolve yet (an
- * opaque event id only, or a machine it does not know) opens Bot Home.
+ * Where a tapped doorbell opens. A bot reply or turn completion/failure opens its thread when the environment is
+ * paired on this phone; every needs_you opens Needs You, which lists the open asks after it syncs. Anything the phone
+ * cannot resolve yet (an opaque event id only, or a machine it does not know) opens Bot Home.
  */
 export function doorbellTapRoute(
   doorbell: Doorbell,

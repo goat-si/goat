@@ -12,6 +12,8 @@ export function NotificationsSettingsMain() {
   const prefs = useSyncExternalStore(notificationPrefs.subscribe, notificationPrefs.get, notificationPrefs.get);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hostSaving, setHostSaving] = useState(false);
+  const [hostError, setHostError] = useState<string | null>(null);
   // The lifted settings page reads its path from the router seam (SettingsPageLead, search targets); the seam's default
   // path is Providers, which would show the Providers lead here.
   useLayoutEffect(() => {
@@ -32,6 +34,17 @@ export function NotificationsSettingsMain() {
           void notificationPrefs.setBotAlerts(client, value).then((message) => {
             setSaving(false);
             setError(message);
+          });
+        }}
+        hostNotifications={prefs.hostNotifications}
+        hostNotificationsSaving={hostSaving}
+        hostNotificationsStatus={hostError}
+        onHostNotificationsChange={(value) => {
+          setHostSaving(true);
+          setHostError(null);
+          void notificationPrefs.setHostNotifications(client, value).then((message) => {
+            setHostSaving(false);
+            setHostError(message);
           });
         }}
       />

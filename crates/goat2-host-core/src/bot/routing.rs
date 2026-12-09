@@ -132,6 +132,9 @@ pub(crate) fn parent_thread_id(
 /// A worker opened `request`: wake its parent once and route the item to it first. Approvals and
 /// sign-ins go to the person only.
 pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) {
+    if request.kind == RequestKind::UsageLimit {
+        return;
+    }
     let should_check =
         !super::decisions::human_required(&request.kind) && request.kind != RequestKind::Resend;
     opened_inner(host.clone(), child.clone(), request.clone()).await;
@@ -432,6 +435,9 @@ fn unrouted(host: &Host) -> Vec<Unrouted> {
             continue;
         };
         for r in fold.open_requests {
+            if r.kind == RequestKind::UsageLimit {
+                continue;
+            }
             if super::asks::is_agent_ask(&r) && super::asks::expired(&r) {
                 continue;
             }

@@ -18,6 +18,7 @@ import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
 import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
 import type { ClientPreferencesPatch } from "./ClientPreferencesPatch.ts";
+import type { ClientSurfaceKind } from "./ClientSurfaceKind.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
@@ -37,6 +38,7 @@ import type { GitRefName } from "./GitRefName.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GoalControlAction } from "./GoalControlAction.ts";
 import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
+import type { HostNotificationSettings } from "./HostNotificationSettings.ts";
 import type { InheritedHistoryCursor } from "./InheritedHistoryCursor.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
@@ -425,9 +427,49 @@ remoteLiveAccess?: RemoteLiveAccessPatch,
  */
 pullRequestWatchPolicy?: PullRequestWatchPolicy,
 /**
+ * Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid.
+ */
+notifications?: HostNotificationSettings,
+/**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
-machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+machine?: MachineRef, } | { "type": "set_client_presence",
+/**
+ * Monotonic sequence number per connection (`seq < last` dropped, `seq == last` refreshes TTL).
+ */
+seq: number,
+/**
+ * Surface kind reported by the client (host overrides to `Mobile` on phone sockets).
+ */
+deviceKind: ClientSurfaceKind,
+/**
+ * Whether the window/app currently holds focus.
+ */
+focused: boolean,
+/**
+ * Whether the window/app is currently visible (not minimized/backgrounded).
+ */
+visible: boolean,
+/**
+ * Current top-level UI mode (for example `"threads"`, `"inbox"`, `"bots"`, `"settings"`).
+ */
+mode?: string,
+/**
+ * Thread ids currently displayed on screen on this connection (capped on the host).
+ */
+activeThreadIds?: Array<string>,
+/**
+ * Currently selected inbox request id on this connection, if any.
+ */
+selectedInboxRequestId?: string,
+/**
+ * Whether voice capture is active on this connection.
+ */
+voiceActive: boolean,
+/**
+ * Whether OS banners are deliverable on this connection (permission granted and enabled).
+ */
+bannersDeliverable: boolean, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
 /**
  * Add or change this MCP server on another Pen-linked machine (only sent when
  * `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel

@@ -348,6 +348,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::OpencodexSync { .. } => "OpencodexSync",
         crate::api::Command::ImportFromDev { .. } => "ImportFromDev",
         crate::api::Command::DismissDevImportOffer { .. } => "DismissDevImportOffer",
+        crate::api::Command::SetClientPresence { .. } => "SetClientPresence",
     }
 }
 

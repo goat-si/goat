@@ -60,6 +60,7 @@ pub mod memory;
 pub mod memory_sync;
 pub mod model;
 pub mod model_policy;
+pub mod notifications;
 pub mod panel;
 pub mod peer;
 pub mod phone;
@@ -170,6 +171,7 @@ pub use memory::*;
 pub use memory_sync::*;
 pub use model::*;
 pub use model_policy::*;
+pub use notifications::*;
 pub use panel::*;
 pub use peer::*;
 pub use phone::{

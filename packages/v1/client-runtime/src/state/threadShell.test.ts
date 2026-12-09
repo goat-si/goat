@@ -556,6 +556,119 @@ describe("v2 thread shell lists", () => {
       harness.registry.dispose();
     }
   });
+
+  it("holds quiet shells steady when active streaming cards bump lastVisitedAt and latestAnswerExcerpt", () => {
+    const harness = makeHarness();
+    const runId = RunId.make("streaming-goat2-card-run");
+    const running: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      itemCount: 1,
+      visibleItemCount: 1,
+      lastVisitedAt: v2Now,
+      latestAnswerExcerpt: "Starting",
+    };
+    const setThread = (thread: OrchestrationV2ThreadShell, sequence: number) =>
+      harness.registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: sequence,
+        threads: [thread],
+      });
+    const at = (seconds: number) => DateTime.add(v2Now, { seconds });
+    const ref = { environmentId, threadId: v2ThreadShell.id };
+    setThread(running, 1);
+    const quietAtom = harness.threads.quietThreadShellAtom(ref);
+    const listAtom = harness.threads.quietThreadShellsAtom;
+    const disposeQuiet = harness.registry.mount(quietAtom);
+    const disposeList = harness.registry.mount(listAtom);
+    let listNotifications = 0;
+    const unsubList = harness.registry.subscribe(listAtom, () => {
+      listNotifications += 1;
+    });
+    try {
+      const firstShell = harness.registry.get(quietAtom);
+      const firstList = harness.registry.get(listAtom);
+
+      // GOAT 2 shellProjection derives lastVisitedAt from card.updatedAt and updates latestAnswerExcerpt on assistant steps.
+      setThread(
+        {
+          ...running,
+          updatedAt: at(1),
+          lastVisitedAt: at(1),
+          latestAnswerExcerpt: "Tool finished",
+          itemCount: 5,
+        },
+        2,
+      );
+      expect(harness.registry.get(quietAtom)).toBe(firstShell);
+      expect(harness.registry.get(listAtom)).toBe(firstList);
+      expect(listNotifications).toBe(0);
+
+      // A follow-up / steer message updates latestUserMessageAt and MUST still propagate.
+      setThread(
+        {
+          ...running,
+          updatedAt: at(2),
+          lastVisitedAt: at(2),
+          latestUserMessageAt: at(2),
+          itemCount: 6,
+        },
+        3,
+      );
+      expect(harness.registry.get(quietAtom)).not.toBe(firstShell);
+      expect(harness.registry.get(listAtom)).not.toBe(firstList);
+      expect(listNotifications).toBe(1);
+
+      // Unread and wake transitions during an active run MUST still propagate.
+      setThread(
+        {
+          ...running,
+          updatedAt: at(3),
+          lastVisitedAt: at(3),
+          latestUserMessageAt: at(2),
+          markedUnreadCompletionAt: at(3),
+          itemCount: 7,
+        },
+        4,
+      );
+      expect(listNotifications).toBe(2);
+
+      setThread(
+        {
+          ...running,
+          updatedAt: at(4),
+          lastVisitedAt: at(4),
+          latestUserMessageAt: at(2),
+          markedUnreadCompletionAt: at(3),
+          wokeAt: at(4),
+          itemCount: 8,
+        },
+        5,
+      );
+      expect(listNotifications).toBe(3);
+
+      // Once the run stops, latestAnswerExcerpt and lastVisitedAt reflect the final state.
+      setThread(
+        {
+          ...running,
+          activeRunId: null,
+          status: "completed",
+          updatedAt: at(5),
+          lastVisitedAt: at(5),
+          latestAnswerExcerpt: "Final answer",
+        },
+        6,
+      );
+      expect(harness.registry.get(quietAtom)?.source.latestAnswerExcerpt).toBe("Final answer");
+    } finally {
+      unsubList();
+      disposeQuiet();
+      disposeList();
+      harness.registry.dispose();
+    }
+  });
 });
 
 describe("child thread requests", () => {

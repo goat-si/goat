@@ -40,6 +40,8 @@ import {
 } from "../../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isMacPlatform } from "../../lib/utils";
+import { effectiveShortcutsForCommand, formatShortcutLabel } from "../../keybindings";
+import { useResolvedKeybindings } from "./keybindingsStore.ts";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
 import { V1Boundary } from "../V1Boundary";
 import { HintTooltip } from "./HintTooltip.tsx";
@@ -303,9 +305,27 @@ export function RailAccountMenu({
   const derivedIdentity = deriveRailAccountIdentity({ identity, owner, hostStatus, localMachine });
   const initial = owner && !identity?.name?.trim() ? avatarInitial(owner.ownerName) : "";
   const canEditNames = hostIdentity !== null && hostIdentity.machineName != null;
+  const effectivePlatform =
+    platform ?? (typeof navigator !== "undefined" ? navigator.platform : "");
   const isMac = isEffectiveMacPlatform(platform);
-  const settingsShortcut = isMac ? "⌘," : "Ctrl+,";
-  const settingsAriaKeyShortcut = isMac ? "Meta+," : "Control+,";
+  const keybindings = useResolvedKeybindings();
+  const settingsBinding =
+    effectiveShortcutsForCommand(keybindings, "settings.open", {
+      platform: effectivePlatform,
+      context: { terminalFocus: false },
+    })[0] ?? null;
+  const settingsShortcut = settingsBinding ? formatShortcutLabel(settingsBinding, effectivePlatform) : null;
+  const settingsAriaKeyShortcut = settingsBinding
+    ? [
+        settingsBinding.ctrlKey || (settingsBinding.modKey && !isMac) ? "Control" : null,
+        settingsBinding.altKey ? "Alt" : null,
+        settingsBinding.shiftKey ? "Shift" : null,
+        settingsBinding.metaKey || (settingsBinding.modKey && isMac) ? "Meta" : null,
+        settingsBinding.key === " " ? "Space" : settingsBinding.key.length === 1 ? settingsBinding.key.toUpperCase() : settingsBinding.key,
+      ]
+        .filter((part): part is string => part !== null)
+        .join("+")
+    : undefined;
   const resolvedThemeLabel =
     resolvedTheme === "dark"
       ? translate("rail.account.themeDark")
@@ -422,7 +442,7 @@ export function RailAccountMenu({
             >
               <SettingsIcon />
               <span>{translate("rail.account.actionSettings")}</span>
-              <MenuShortcut aria-hidden="true">{settingsShortcut}</MenuShortcut>
+              {settingsShortcut ? <MenuShortcut aria-hidden="true">{settingsShortcut}</MenuShortcut> : null}
             </MenuItem>
             <MenuItem
               data-rail-account-action="shortcuts"

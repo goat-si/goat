@@ -160,6 +160,16 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn card_count(&self) -> usize {
         self.cards().len()
     }
+    /// Total open asks and resends across local cards, summed without cloning cards when supported.
+    fn local_open_asks_count(&self) -> u32 {
+        self.cards()
+            .into_iter()
+            .filter(|card| card.machine.is_none())
+            .fold(0u32, |acc, card| {
+                acc.saturating_add(card.open_asks)
+                    .saturating_add(card.open_resends.unwrap_or(0))
+            })
+    }
     /// Cards with `cardSeq` after the cursor; every card + a reset when the cursor is from
     /// another epoch, past the end or before a deletion.
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter;
@@ -614,6 +624,10 @@ impl ThreadStore for LaneAStore {
 
     fn card_count(&self) -> usize {
         self.store.card_count()
+    }
+
+    fn local_open_asks_count(&self) -> u32 {
+        self.store.local_open_asks_count()
     }
 
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
