@@ -58,6 +58,8 @@ struct Fake {
     ended_streams: std::sync::Mutex<HashSet<u64>>,
     /// Run once right after [WsHost::watch_thread] subscribes (before the replay reads).
     on_watch: OnWatch,
+    /// Run once inside [WsHost::wait_operational] (P4-B recovery cards regression tests).
+    on_wait_operational: OnWatch,
     /// What [WsHost::remote_cards] answers (R-D).
     remote: std::sync::Mutex<Option<Arc<RemoteCards>>>,
     /// The inbox list; served by [WsHost::watch_inbox] only while `serves_inbox` is set.
@@ -152,6 +154,13 @@ impl WsHost for Fake {
         self.caught_up
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.caught_up_signal.notify_one();
+    }
+    async fn wait_operational(&self) -> Result<(), String> {
+        let hook = self.on_wait_operational.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(self);
+        }
+        Ok(())
     }
     fn watch_cursor(
         &self,
@@ -514,6 +523,7 @@ async fn setup_with_pause(
         running: Default::default(),
         ended_streams: Default::default(),
         on_watch: Default::default(),
+        on_wait_operational: Default::default(),
         remote: Default::default(),
         read_refreshed: Default::default(),
         overflow: Default::default(),
@@ -1170,6 +1180,76 @@ async fn cards_caught_up_is_signalled_after_the_first_cards_frames() {
         .await
         .expect("signalled once the frames were written");
     assert_eq!(host.caught_up.load(SeqCst), 1);
+}
+
+/// Regression for #4719 (P4-B): a local card created while `cards_answer` awaits
+/// `wait_operational()` (such as the default main GOAT bot thread on a fresh host) must be
+/// delivered before `cards_caught_up`, advance the `cards_caught_up` cursor, and never be
+/// re-emitted as a duplicate live `card_changed` afterwards.
+#[tokio::test]
+async fn cards_created_during_wait_operational_arrive_before_cards_caught_up_without_duplicates() {
+    let (_dir, host, url) = setup().await;
+    *host.on_wait_operational.lock().unwrap() = Some(Box::new(|fake| {
+        let bot_thread = ThreadId::from("bot-boot");
+        fake.store.create(&bot_thread, created()).unwrap();
+        let bot_card = fake.store.card(&bot_thread).unwrap();
+        let _ = fake.cards.send(CardUpdate::Changed(Arc::new(bot_card)));
+        fake.bot_list.lock().unwrap().push(
+            serde_json::from_value(json!({
+                "botId": "goat",
+                "name": "GOAT",
+                "purpose": "Your main bot",
+                "face": {"shape": "goat", "color": "#0169CC", "goat": false},
+                "role": "main",
+                "sessionThreadId": "bot-boot",
+                "defaultModelSelection": {"instanceId": "codex", "model": "gpt-6-astra"}
+            }))
+            .unwrap(),
+        );
+    }));
+
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+
+    let mut card_ids_before_caught_up = Vec::new();
+    let mut saw_bot = false;
+    let caught_up = loop {
+        let frame = read(&mut ws).await;
+        match frame["type"].as_str() {
+            Some("card_changed") => {
+                card_ids_before_caught_up.push(frame["card"]["id"].as_str().unwrap().to_owned());
+            }
+            Some("bot_changed") => {
+                saw_bot = true;
+            }
+            Some("cards_caught_up") => break frame,
+            other => panic!("unexpected frame before cards_caught_up: {other:?} ({frame})"),
+        }
+    };
+    assert_eq!(card_ids_before_caught_up, vec!["t", "bot-boot"]);
+    assert!(saw_bot);
+    let expected_seq = host
+        .store
+        .card(&ThreadId::from("bot-boot"))
+        .unwrap()
+        .card_seq;
+    assert_eq!(caught_up["cursor"]["cardSeq"].as_u64(), Some(expected_seq));
+
+    // The live broadcast emitted during wait_operational() must be deduplicated by `seen`.
+    let trailing = tokio::time::timeout(Duration::from_millis(250), async {
+        loop {
+            let msg = ws.next().await.unwrap().unwrap();
+            let value: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            if !test_ping::answered_ping(&mut ws, &value).await {
+                return value;
+            }
+        }
+    })
+    .await;
+    assert!(
+        trailing.is_err(),
+        "bot-boot card must not be re-emitted after cards_caught_up: {trailing:?}"
+    );
 }
 
 /// Lane D, Part 1 demo criterion 2: cards are published after the store append, outside any
@@ -4468,6 +4548,7 @@ async fn setup_served(
         running: Default::default(),
         ended_streams: Default::default(),
         on_watch: Default::default(),
+        on_wait_operational: Default::default(),
         remote: Default::default(),
         read_refreshed: Default::default(),
         overflow: Default::default(),

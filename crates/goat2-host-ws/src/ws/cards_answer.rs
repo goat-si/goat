@@ -148,6 +148,35 @@ pub(super) async fn cards_answer(
     // P4-B: the cards above go out at once; the bots are loaded by restart recovery, so they (and
     // the caught-up marker after this answer) wait for it.
     let _ = host.wait_operational().await;
+    // Recovery during wait_operational() can create or update local cards (such as the default
+    // main GOAT bot thread on a fresh host). Emit any non-reset additions/updates and advance
+    // the answer cursor before bots and CardsCaughtUp so every bot's session thread arrives
+    // before caught-up and the live feed skips those already-sent versions via `seen`.
+    let mut cursor = read.cursor;
+    let after_operational = host.store().cards_after(Some(&cursor));
+    if after_operational.reset.is_none() {
+        for card in after_operational.cards {
+            if seen.fresh(&card.id, card.card_seq) {
+                let (card, unknown) = host.serve_snapshot_card(card);
+                if unknown {
+                    deferred.push(card.id.clone());
+                }
+                if known_local.get(&card.id) == Some(&card.card_seq)
+                    && !refreshed.contains(&card.id)
+                {
+                    continue;
+                }
+                send(
+                    tx,
+                    HostFrame::CardChanged {
+                        sub_id: sub_id.to_owned(),
+                        card: Box::new(card),
+                    },
+                );
+            }
+        }
+        cursor = after_operational.cursor;
+    }
     let bots = host.bots();
     let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
     let serves_work = host.serves_bot_work_ledger();
@@ -191,7 +220,7 @@ pub(super) async fn cards_answer(
     // answer for that cursor would be a reset.
     // Local cards at or below the store's cursor are covered by this answer (CardsSeen::floor);
     // remote cards keep their own positions (RemoteSide).
-    seen.floor = seen.floor.max(read.cursor.card_seq);
+    seen.floor = seen.floor.max(cursor.card_seq);
     client.bots = current;
     match remote {
         None => {
@@ -200,14 +229,14 @@ pub(super) async fn cards_answer(
                 HostFrame::CardsCaughtUp {
                     remotes_truncated: Vec::new(),
                     sub_id: sub_id.to_owned(),
-                    cursor: read.cursor.clone(),
+                    cursor: cursor.clone(),
                     delta: false,
                 },
             );
-            client.cursor = Some(read.cursor);
+            client.cursor = Some(cursor);
         }
         Some(r) => {
-            r.local = Some(read.cursor);
+            r.local = Some(cursor);
             if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
                 r.caught_up(tx, sub_id, client);
             }
