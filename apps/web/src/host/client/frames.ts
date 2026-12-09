@@ -6,9 +6,8 @@ import { recordCardsReset } from "../sendTrace.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "../wire.ts";
 import type { HostFrame, LogLine } from "../wire.ts";
 import { sanitizeProviderEntries } from "../../providers/sanitize.ts";
-import type { DecisionItem } from "@goat2/contracts-rs";
-import { collectAcceptedClientRequestIds, isStaleCardUpdate, orderFleetMachines } from "@goat2/client";
-import { MAX_INBOX_PARTS, MAX_INBOX_ITEMS, NO_STORAGE_CLEANUP, type AgentCursorFrameEvent, THREAD_STREAM_FRAMES, type ComputerUseStateSnapshot, INITIAL_COMPUTER_USE_STATE } from "./shared.ts";
+import { collectAcceptedClientRequestIds, foldInboxSnapshot, isStaleCardUpdate, namesRejectedCommand, orderFleetMachines, rejectedCommandType, unsupportedCommandResult } from "@goat2/client";
+import { NO_STORAGE_CLEANUP, type AgentCursorFrameEvent, THREAD_STREAM_FRAMES, type ComputerUseStateSnapshot, INITIAL_COMPUTER_USE_STATE } from "./shared.ts";
 import { extractUsageLedgerSnapshot, extractUsageLedgerFromCommandValue } from "./usageLedger.ts";
 import { HostClientConnection } from "./connection.ts";
 
@@ -43,7 +42,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined && this.clientSettingsReqIds.size > 0) {
       const message = frame.message ?? "";
-      const rejectedType = /not a valid ([a-z_]+) frame/.exec(message)?.[1] ?? /unknown variant [`'"]([a-z_]+)[`'"]/.exec(message)?.[1];
+      const rejectedType = rejectedCommandType(message);
       const named = [...this.clientSettingsReqIds].find(([, type]) => rejectedType === type);
       const sole = !rejectedType && this.pending.size === 1 ? this.clientSettingsReqIds.entries().next().value : undefined;
       const target = named ?? sole;
@@ -52,7 +51,7 @@ export abstract class HostClientFrames extends HostClientConnection {
         this.clientSettingsReqIds.delete(reqId);
         const resolve = this.pending.get(reqId);
         this.pending.delete(reqId);
-        resolve?.({ type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "unsupported", message: message || "Unsupported command on this host.", retryable: false } });
+        resolve?.(unsupportedCommandResult(reqId, message));
         return;
       }
       // An anonymous error without a command name cannot be attributed while requests overlap.
@@ -74,23 +73,13 @@ export abstract class HostClientFrames extends HostClientConnection {
         return;
       }
     }
-    if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined && this.appearanceReqIds.size > 0 && (this.clientSettingsReqIds.size === 0 || /(?:not a valid |unknown variant [`'\"])(?:read_appearance|update_appearance)/.test(frame.message ?? ""))) {
+    if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined && this.appearanceReqIds.size > 0 && (this.clientSettingsReqIds.size === 0 || namesRejectedCommand(frame.message, ["read_appearance", "update_appearance"]))) {
       for (const reqId of [...this.appearanceReqIds]) {
         this.appearanceReqIds.delete(reqId);
         const resolve = this.pending.get(reqId);
         if (resolve) {
           this.pending.delete(reqId);
-          resolve({
-            type: "command_result",
-            reqId,
-            ok: false,
-            error: {
-              code: "unavailable",
-              reason: "unsupported",
-              message: frame.message || "Unsupported command on this host.",
-              retryable: false,
-            },
-          });
+          resolve(unsupportedCommandResult(reqId, frame.message));
         }
       }
       return;
@@ -115,39 +104,19 @@ export abstract class HostClientFrames extends HostClientConnection {
           const resolve = this.pending.get(reqId);
           if (resolve) {
             this.pending.delete(reqId);
-            resolve({
-              type: "command_result",
-              reqId,
-              ok: false,
-              error: {
-                code: "unavailable",
-                reason: "unsupported",
-                message: frame.message || "Unsupported command on this host.",
-                retryable: false,
-              },
-            });
+            resolve(unsupportedCommandResult(reqId, frame.message));
           }
         }
         return;
       }
     }
-    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.forwardReadReqIds.size > 0 && (this.clientSettingsReqIds.size === 0 || /(?:not a valid |unknown variant [`'\"])(?:rescan_global_skills|list_desktop_apps)/.test(frame.message ?? ""))) {
+    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.forwardReadReqIds.size > 0 && (this.clientSettingsReqIds.size === 0 || namesRejectedCommand(frame.message, ["rescan_global_skills", "list_desktop_apps"]))) {
       for (const reqId of [...this.forwardReadReqIds]) {
         this.forwardReadReqIds.delete(reqId);
         const resolve = this.pending.get(reqId);
         if (resolve) {
           this.pending.delete(reqId);
-          resolve({
-            type: "command_result",
-            reqId,
-            ok: false,
-            error: {
-              code: "unavailable",
-              reason: "unsupported",
-              message: frame.message || "Unsupported command on this host.",
-              retryable: false,
-            },
-          });
+          resolve(unsupportedCommandResult(reqId, frame.message));
         }
       }
       return;
@@ -384,96 +353,17 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (frame.type === "inbox") {
       if (frame.subId !== this.inboxSubId) return; // a stale subscription's snapshot
-      if (!Array.isArray(frame.items)) {
-        this.scheduleInboxResync("Received malformed inbox frame: items must be an array.");
-        return;
-      }
-      if (frame.part === undefined) {
-        if (this.inboxPartial !== null) {
-          this.scheduleInboxResync("Received whole inbox frame during an incomplete split snapshot.");
-          return;
-        }
-        if (frame.items.length > MAX_INBOX_ITEMS) {
-          this.scheduleInboxResync(`Inbox snapshot exceeded item cap (${MAX_INBOX_ITEMS}).`);
-          return;
-        }
+      const step = foldInboxSnapshot(this.inboxPartial, frame);
+      if (step.kind === "resync") {
+        this.scheduleInboxResync(step.reason);
+      } else if (step.kind === "partial") {
+        this.inboxPartial = step.partial;
+        this.armInboxPartialStallTimer(step.partial.snapshotId, frame.subId);
+      } else {
+        this.clearInboxPartial();
         this.inboxResyncAttempts = 0;
-        this.publishInbox({
-          loaded: true,
-          items: frame.items,
-          ...(frame.unreadable !== undefined ? { unreadable: frame.unreadable } : {}),
-          unavailable: null,
-        });
-        return;
+        this.publishInbox({ loaded: true, items: step.items, ...(step.unreadable !== undefined ? { unreadable: step.unreadable } : {}), unavailable: null });
       }
-      const { part } = frame;
-      if (
-        !part ||
-        typeof part !== "object" ||
-        Array.isArray(part) ||
-        typeof part.snapshotId !== "string" ||
-        part.snapshotId.length === 0 ||
-        typeof part.index !== "number" ||
-        !Number.isSafeInteger(part.index) ||
-        part.index < 0 ||
-        typeof part.last !== "boolean" ||
-        (!part.last && frame.unreadable !== undefined)
-      ) {
-        this.scheduleInboxResync("Received invalid split inbox part metadata.");
-        return;
-      }
-      if (part.index >= MAX_INBOX_PARTS) {
-        this.scheduleInboxResync(`Split inbox snapshot exceeded part cap (${MAX_INBOX_PARTS}).`);
-        return;
-      }
-      if (this.inboxPartial === null) {
-        if (part.index !== 0) {
-          this.scheduleInboxResync(`Expected first inbox part index 0, received ${part.index}.`);
-          return;
-        }
-        if (frame.items.length > MAX_INBOX_ITEMS) {
-          this.scheduleInboxResync(`Split inbox snapshot exceeded item cap (${MAX_INBOX_ITEMS}).`);
-          return;
-        }
-        if (part.last) {
-          this.inboxResyncAttempts = 0;
-          this.publishInbox({
-            loaded: true,
-            items: frame.items,
-            ...(frame.unreadable !== undefined ? { unreadable: frame.unreadable } : {}),
-            unavailable: null,
-          });
-          return;
-        }
-        const items: DecisionItem[] = [];
-        for (const item of frame.items) items.push(item);
-        this.inboxPartial = { snapshotId: part.snapshotId, nextIndex: 1, items };
-        this.armInboxPartialStallTimer(part.snapshotId, frame.subId);
-        return;
-      }
-      if (part.snapshotId !== this.inboxPartial.snapshotId || part.index !== this.inboxPartial.nextIndex) {
-        this.scheduleInboxResync(`Out-of-order inbox part ${part.snapshotId}#${part.index}.`);
-        return;
-      }
-      if (this.inboxPartial.items.length + frame.items.length > MAX_INBOX_ITEMS) {
-        this.scheduleInboxResync(`Split inbox snapshot exceeded item cap (${MAX_INBOX_ITEMS}).`);
-        return;
-      }
-      for (const item of frame.items) this.inboxPartial.items.push(item);
-      this.inboxPartial.nextIndex += 1;
-      if (!part.last) {
-        this.armInboxPartialStallTimer(part.snapshotId, frame.subId);
-        return;
-      }
-      const completedItems = this.inboxPartial.items;
-      this.clearInboxPartial();
-      this.inboxResyncAttempts = 0;
-      this.publishInbox({
-        loaded: true,
-        items: completedItems,
-        ...(frame.unreadable !== undefined ? { unreadable: frame.unreadable } : {}),
-        unavailable: null,
-      });
       return;
     }
     // Usage ledger (subscribe_usage / query_usage): tolerate older hosts gracefully without breaking the WS connection.

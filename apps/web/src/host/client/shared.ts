@@ -28,8 +28,7 @@ export interface InboxFeed {
 export const INBOX_MAX_RESYNC_ATTEMPTS = 5;
 /** Resync waits 25, 50, 100, 200, then 250 ms. */
 export const INBOX_RESYNC_BACKOFF: BackoffPolicy = { baseMs: 25, maxMs: 250 };
-export const MAX_INBOX_PARTS = 256;
-export const MAX_INBOX_ITEMS = 50_000;
+export { MAX_INBOX_ITEMS, MAX_INBOX_PARTS } from "@goat2/client";
 export const INBOX_PARTIAL_STALL_MS = 10_000;
 /** Latest `open_machine` dial outcome for a remote machine on the current connection. */
 export type MachineOpenState =

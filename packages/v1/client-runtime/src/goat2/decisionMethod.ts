@@ -14,9 +14,11 @@ import {
 import {
   approvalRequestKind,
   decisionItemCommonFields,
+  foldInboxSnapshot,
   sanitizeDecisionOptions,
   sanitizeUserInputQuestion,
   trimNonEmpty,
+  type InboxPartial,
 } from "@goat2/client";
 import type {
   DecisionItem as Goat2DecisionItem,
@@ -42,7 +44,6 @@ type InboxSnapshot = {
   readonly environmentId: string;
 };
 type InboxSnapshotCache = { activeSubscribers: number; snapshot: InboxSnapshot | null };
-type PartialInboxSnapshot = { readonly snapshotId: string; nextIndex: number; readonly items: Goat2DecisionItem[] };
 
 class InboxResyncError extends Data.TaggedError("InboxResyncError")<{ readonly message: string }> {}
 
@@ -308,49 +309,19 @@ const backoffDelayMs = (attempt: number): number =>
 
 const singleInboxSnapshotStream = (wire: Wire, environmentId: string): Stream.Stream<InboxSnapshot, unknown> =>
   Stream.suspend(() => {
-    let partial: PartialInboxSnapshot | null = null;
+    let partial: InboxPartial | null = null;
     return wire.subscribe({ type: "subscribe_inbox", acceptParts: true }).pipe(
       Stream.flatMap((frame): Stream.Stream<InboxSnapshot, InboxResyncError> => {
         if (frame.type !== "inbox") return Stream.empty;
-        if (frame.part === undefined) {
-          if (partial !== null) {
-            partial = null;
-            return resync("Received whole inbox frame during an incomplete split snapshot.");
-          }
-          return Stream.succeed(commitSnapshot(wire, environmentId, frame.items, frame.unreadable));
-        }
-
-        const { part } = frame;
-        if (!part.last && frame.unreadable !== undefined) {
-          partial = null;
-          return resync("Received unreadable metadata on a non-last inbox part.");
-        }
-        if (typeof part.snapshotId !== "string" || part.snapshotId.length === 0) {
-          partial = null;
-          return resync("Received inbox part without a valid snapshotId.");
-        }
-
-        if (partial === null) {
-          if (part.index !== 0) return resync(`Expected first inbox part index 0, received ${part.index}.`);
-          if (part.last) {
-            return Stream.succeed(commitSnapshot(wire, environmentId, frame.items, frame.unreadable));
-          }
-          partial = { snapshotId: part.snapshotId, nextIndex: 1, items: [...frame.items] };
+        // The web client's split-snapshot rules (@goat2/client inboxSnapshot.ts); a resync resubscribes.
+        const step = foldInboxSnapshot(partial, frame);
+        if (step.kind === "partial") {
+          partial = step.partial;
           return Stream.empty;
         }
-
-        if (part.snapshotId !== partial.snapshotId || part.index !== partial.nextIndex) {
-          partial = null;
-          return resync(`Out-of-order inbox part ${part.snapshotId}#${part.index}; resubscribing.`);
-        }
-
-        partial.items.push(...frame.items);
-        partial.nextIndex += 1;
-        if (!part.last) return Stream.empty;
-
-        const completedItems = partial.items;
         partial = null;
-        return Stream.succeed(commitSnapshot(wire, environmentId, completedItems, frame.unreadable));
+        if (step.kind === "resync") return resync(step.reason);
+        return Stream.succeed(commitSnapshot(wire, environmentId, step.items, step.unreadable));
       }),
     );
   });

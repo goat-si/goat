@@ -314,6 +314,28 @@ describe("GOAT 2 shell stream", () => {
     expect(result.project).toMatchObject({ kind: "project.updated", project: { id: "goat2-folder:/another" } });
     expect(result.error).toMatchObject({ code: "denied", message: "cards denied" });
   });
+  it("survives a malformed inbox frame and shows a split inbox only once its last part arrives", async () => {
+    const host = hostWithSnapshot();
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const items = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+      yield* Effect.forkChild(Stream.runForEach(subscribeGoat2Shell(wire, {}), item => Queue.offer(items, item)));
+      yield* Queue.take(items); yield* Queue.take(items);
+      const inbox = host.sent.find(f => f.type === "subscribe_inbox");
+      if (!inbox || inbox.type !== "subscribe_inbox") throw new Error("inbox subscription missing");
+      host.push({ type: "inbox", subId: inbox.subId, items: null as never });
+      host.push({ type: "inbox", subId: inbox.subId, items: [], part: { snapshotId: "s", index: 0, last: false } });
+      host.push({ type: "inbox", subId: inbox.subId, items: [{ status: "open", dock: { threadId: "one", requestId: "request-2" }, createdAt: at } as never], part: { snapshotId: "s", index: 1, last: true } });
+      const first = yield* Queue.take(items);
+      host.push({ type: "inbox", subId: inbox.subId, items: [] });
+      const cleared = yield* Queue.take(items);
+      return { first, cleared };
+    })).pipe(Effect.timeout("10 seconds")));
+    // Before the last part nothing changes; a part shown as a whole list would have cleared the request first.
+    expect(result.first).toMatchObject({ kind: "thread.updated", thread: { id: "one" } });
+    expect(result.first.kind === "thread.updated" && result.first.thread.pendingRuntimeRequest).not.toBeNull();
+    expect(result.cleared).toMatchObject({ kind: "thread.updated", thread: { id: "one", pendingRuntimeRequest: null } });
+  });
   it("feeds a real environment shell state through a GOAT 2 session", async () => {
     const host = hostWithSnapshot();
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
