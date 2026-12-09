@@ -434,4 +434,3 @@ func TestStartupInTailnetModeBindsTailscaleOnlyWithoutMDNS(t *testing.T) {
 	}
 	waitPublished(t, a, "100.101.1.2:47021,[fd7a:115c:a1e0::2]:47021")
 }
-
