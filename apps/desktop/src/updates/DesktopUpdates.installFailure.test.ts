@@ -35,7 +35,13 @@ test("an installer result without an update that did not apply is not shown", as
 });
 
 const blocked = { installerExitCode: null, folder: null, helperExitCode: 2, reason: "blocked", blocker: "goat2-host (pid 4242)" } as const;
+// discipline-allow: test-fixed-sleep no child process or deadline: proves an install does NOT start within 6x the 5 ms idle delay
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Polls (bounded, 2 s) until the condition holds. */
+async function until(condition: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (!condition() && Date.now() < deadline) await new Promise((resolve) => setImmediate(resolve));
+}
 
 function restartedAfterFailure(offered: string, installPolicy: "restart-when-idle" | "install-on-quit" = "restart-when-idle") {
   const feed = new FakeUpdateFeed(); const storage = new FakeUpdateStorage();
@@ -76,7 +82,7 @@ test("a newer version than the one that failed restarts on its own again", async
   const { updates, installs } = restartedAfterFailure("1.2.0");
   t.after(() => updates.dispose());
   await updates.check(); await updates.download();
-  await settle();
+  await until(() => installs() > 0);
   assert.equal(installs(), 1);
 });
 
