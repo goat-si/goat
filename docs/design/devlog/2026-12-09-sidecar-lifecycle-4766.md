@@ -106,6 +106,20 @@ goat2-host-terminal`, `-p goat2-host-mesh --lib pen_node`, `-p goat2-host --lib 
 - `cargo test -p goat2-host-terminal` -> 77 passed, 3 ignored (real hc). `cargo test -p goat2-host --lib pen_service::`
   -> 21 passed. `cargo test -p goat2-host-core --lib pen_shutdown_tests` -> 2 passed. `cargo test -p goat2-host-service
   --lib update::` -> 96 passed. `cargo test -p goat2-host-mesh --lib pen_node` -> 12 passed.
+- C-gate round 1 (Codex gpt-6.1-terra xhigh, task thr_cbeb5d27) on `e643ad50b8`: FAIL, two P1s and a P2, fixed in
+  `5034821c5a`: a failed restart restores the old `hc` unless the core that answers is known to have started after the
+  attempt (a status without `uptime_ms` restores; test case added); `stable_hc` refuses to replace an `hc` it cannot keep
+  a hard link to; a launcher switch that fails part way is rolled back (test case added).
+- Ratchets: `pnpm check:ratchets` exit 0 (`windows-visible-child` kept at 0 with `no_console_window` on both hc commands;
+  `paths.rs` tests moved to `paths_tests.rs` to stay under 1000 lines; two public-API Pen supervisor tests moved to
+  `crates/goat2-host/tests/pen_supervisor_public.rs` so `goat2-host-src-lines` does not grow). `python3 scripts/v1-lift.py
+  --check` 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- Final suites on the `5034821c5a` tree (`9b882f3a65` changes only the fake child of one test, run 50 times below): goat2-host-terminal 77 passed / 3 ignored; goat2-host-service `update::` 96; goat2-host-core
+  `pen_shutdown_tests` 2; goat2-host `pen_service:: pen_supervisor::` 36 and `--test pen_supervisor_public` 2;
+  goat2-host-mesh `pen_node` 12. `cargo clippy` on the five crates `--all-targets -D warnings` clean; `cargo fmt --check` clean.
+- Load proof (this Linux VM, 4 cores, a busy loop on each, `RUST_TEST_THREADS=4`): the three new fake-child tests, 50 runs.
+  The first round failed 1/50: the fake goat2-pen wrote its pid before its TERM trap was in place. Fixed in `9b882f3a65`
+  (trap first, then the pid); then 50/50 passed.
 
 ## Open Gaps
 
