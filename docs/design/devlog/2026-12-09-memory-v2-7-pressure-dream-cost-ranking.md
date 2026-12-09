@@ -156,9 +156,78 @@ Gates: `cargo fmt --check`; `cargo clippy --all-targets --locked -p goat2-memory
 
 ## Decisions
 
-(filled in during Build)
+1. **Pressure is measured the way the prompt sees it.** `goat2_memory::context::shared_l1_slot_occupancy`
+   shares `load_v2_slot`'s filter (frontmatter, unverified files and lines, metadata comments) and
+   counts characters before truncation; raw bytes against the 8 KiB L1 cap are a second trigger
+   (`crates/goat2-memory/src/l1_pressure.rs`).
+2. **Spacing is persisted, monotonic and fails closed.** `DreamCursor.last_pressure_dream_at` is
+   written in the same locked cursor update that checks it, before any work
+   (`dream/pressure.rs` `admit_pressure_dream`); the engine also keeps an in-process `Instant`, and a
+   stamp in the future refuses. An unparseable stamp (never written by this code) counts as absent.
+3. **All cursor read-modify-writes are serialized** through `DreamCursorStore::update` (process-wide
+   lock). The normal dream commit merges into the latest cursor (`commit_cursor_snapshot`): the run's
+   own session count plus sessions settled during the run, and the newer pressure stamp.
+4. **A Pressure Dream is Tier 0 L1 maintenance only.** No episodic collection, no
+   `run_optional_semantic_tier` (pool and consolidator untouched), only `dream_epoch` rises at
+   commit, no retention pruning. Pressure-mode demotion (80% -> 70% of the slot) applies only to a
+   file whose own slot is pressured (C-gate P2), and only to dream-owned unpinned non-History bullets
+   with the existing archive proof, claim gate and `require_l1_approval`.
+5. **Triggers coalesce.** `maybe_trigger_pressure_dream` (turn settlement, `write_file_v2` / `remember`
+   on `USER.md` / `MEMORY.md`) is active only once the transactional dream scheduler runs; a CAS
+   handoff with re-check after release keeps every request, and a request that meets a busy dream
+   waits for idle (2 s polls) and runs then. Dream commits use `write_family_v2`, so dreams never
+   trigger themselves.
+6. **Tier 1 `Auto` ranking** (`dream/model_rank.rs`): non-chat families filtered by substring
+   (`stt` as a token), known context window >= 131,072, then known input cost, lightweight keyword
+   (whole tokens), `cost_rank`, id. Active provider first; its active model is reused only when
+   eligible. `Pinned`, consent, the driver allowlist, empty cwd and proposal validation are unchanged.
+7. **Host metadata** comes from `goat2_host_engines::providers::model_price_and_context` (pinned offline
+   pricing table, documented context limits) through `dream_candidates_with_metadata`;
+   `HostDreamProviderPool` was restructured so host-core production lines fell by one.
+
+### Audit trail
+
+- Plan Audit round 1 (codex `gpt-6.1-terra` xhigh): FAIL, 4 P1 (cursor races, lost triggers,
+  future-clock exception, compound non-chat names) + 3 P2; all folded into the plan.
+- Plan Audit round 2: FAIL, 2 P1 (pending/worker handoff window, session merge after a stalled run)
+  + 2 P2; folded into the plan and covered by tests.
+- C-gate review (codex `gpt-6.1-terra` xhigh, read-only): PASS, 0 P0/P1. P2 fixed: pressure demotion
+  only for pressured files (`pressure_demotion_spares_an_l1_file_whose_own_slot_is_not_pressured`,
+  red without the fix, green with it). P2 fix-forward: `recover_incomplete_dreams` still runs at
+  Stage 1 before the spacing check; it is idempotent and also runs at every boot.
 
 ## Verification proofs
 
-(filled in during Check)
+Observed on code head `ccef97b3a6f3ec2f50dece9718953ff72af218cf` (branch merged with `origin/goat2` `26f5ca3f7b`; later commits are
+docs only), 2026-12-09:
+
+- Red first on the baseline: `cargo test --locked -p goat2-host-memory --lib tier_rank_tests` -> 4 failed,
+  2 passed (`text-embedding-3-small` and `audioonly-mini` chosen, `gemini-2.5-pro` lightweight, active
+  embedding model reused). Pressure Dream and cursor tests used the new API (compile-red). C-gate P2
+  test `pressure_demotion_spares_an_l1_file_whose_own_slot_is_not_pressured`: FAILED without the
+  `l1_plan.rs` fix, ok with it.
+- `scripts/disk-preflight.sh` -> ok (101 GB free, kache 2.4.0 healthy)
+- `cargo fmt --check` -> ok
+- `cargo clippy --all-targets --locked -p goat2-memory -p goat2-host-memory -p goat2-host-engines -p goat2-host-core -- -D warnings` -> ok
+- `cargo test --locked -p goat2-memory -p goat2-host-memory` -> goat2-host-memory 252 passed; goat2-memory
+  71 lib + 44 integration passed; 0 failed
+- `cargo test --locked -p goat2-host-engines --lib price_context` -> 1 passed
+- `cargo test --locked -p goat2-host-core memory` -> 41 passed, 0 failed
+- `cargo test --locked -p goat2-host --test memory_tools --test memory_injection --test memory_budget --test remote_memory --test memory_sync_pen2` -> 13 passed, 0 failed
+- `pnpm check:ratchets` -> exit 0 (`rust-file-lines-over-1000` 230 / 230, `host-core-src-lines` 170020 / 170313;
+  this change: `host_services.rs` +8 / -9)
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings
+
+`NOT RUN:`
+- Full `cargo test --workspace` and the cross-platform full CI (batched by the landing desk).
+- Live Tier 1 call against a real provider (Pressure Dream never calls one; Tier 1 wiring is covered by
+  the host-core fake-factory tests).
+- 50-run load proof: the new tests start no child process, so the fake-child rule does not apply.
+- UI / mobile (no `apps/` change).
+
+## Open gaps
+
+1. The documented context-limit table knows few model families, so most models keep an unknown
+   window (eligible). Richer probe metadata would need a provider contract change (C4).
+2. Bot-scoped `bots/<id>/MEMORY.md` pressure is not covered (shared slots only), same as #4740's gap.
 
