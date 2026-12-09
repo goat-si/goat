@@ -18,16 +18,32 @@ export function parseSafeExternalUrl(raw: unknown): string | null {
   }
 }
 
+/** Why a launch failed, safe for the app log: the URL's origin and the OS error with any URL in it replaced. */
+function describeFailure(safeUrl: string, error: unknown): string {
+  const origin = new URL(safeUrl).origin;
+  const raw = error instanceof Error ? error.message : String(error);
+  const message = raw
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+?([.,;:)]*)(?=\s|$)/gi, "<url>$1")
+    .replace(/\s+/g, " ")
+    .slice(0, 300);
+  return `${origin}: ${message}`;
+}
+
 export async function openExternalUrlSafe(
   raw: unknown,
   openFn: (url: string) => Promise<void>,
+  onFailure?: (reason: string) => void,
 ): Promise<boolean> {
   const safeUrl = parseSafeExternalUrl(raw);
-  if (!safeUrl) return false;
+  if (!safeUrl) {
+    onFailure?.("refused an unsafe URL");
+    return false;
+  }
   try {
     await openFn(safeUrl);
     return true;
-  } catch {
+  } catch (error) {
+    onFailure?.(describeFailure(safeUrl, error));
     return false;
   }
 }
