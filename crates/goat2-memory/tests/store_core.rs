@@ -471,5 +471,61 @@ fn remember_same_text_twice_without_id_keeps_one_l1_block() {
         1
     );
     assert_eq!(mem.content.matches("<!-- mem:").count(), 2);
-    assert!(mem.content.contains("src:thread-2:msg-7"));
+    assert!(
+        mem.content.contains("src:thread-1:msg-1"),
+        "a repeat keeps the stored block as is"
+    );
+    assert_eq!(second.revision, first.revision, "a repeat writes nothing");
+}
+
+/// A repeat must not rewrite a pinned block (dropping its comment tokens) nor reuse a block that
+/// dream maintenance moved under `## History`: re-asserting such a fact makes it current again.
+#[test]
+fn remember_repeat_keeps_pins_and_revives_history_facts_as_current() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    store
+        .write_file(edit(
+            "MEMORY.md",
+            "# Rules\n\n<!-- mem:pinned-1 src:user provenance:dream_verified_pinned@2026-12-01 -->\n\
+             - Always run canary before deploy.\n\n## History\n\n\
+             <!-- mem:old-1 src:user -->\n- Ships from the Tokyo region.\n",
+        ))
+        .unwrap();
+    let req = |text: &str| RememberRequest {
+        scope: MemoryScope::User,
+        text: text.to_owned(),
+        memory_id: None,
+        project_key: None,
+        thread_id: None,
+        source_id: Some("thread-5:msg-2".to_owned()),
+        actor: "agent".to_owned(),
+        provenance: None,
+    };
+
+    let pinned = store
+        .remember(req("Always run canary before deploy."))
+        .unwrap();
+    assert!(pinned.replaced);
+    assert_eq!(pinned.memory_id, "pinned-1");
+    let revived = store.remember(req("Ships from the Tokyo region.")).unwrap();
+    assert!(!revived.replaced);
+    assert_ne!(revived.memory_id, "old-1");
+
+    let mem = store.read_file("MEMORY.md", false).unwrap();
+    assert!(
+        mem.content
+            .contains("provenance:dream_verified_pinned@2026-12-01")
+    );
+    assert_eq!(
+        mem.content
+            .matches("Always run canary before deploy.")
+            .count(),
+        1
+    );
+    assert_eq!(
+        mem.content.matches("Ships from the Tokyo region.").count(),
+        2
+    );
+    assert!(mem.content.contains("<!-- mem:old-1 src:user -->"));
 }

@@ -22,7 +22,7 @@
 //!   relevance gate) for shared and bot-scoped memory, degrading to a single-shot Exact + FTS5
 //!   probe when the primary slice of the deadline elapses.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -1003,15 +1003,23 @@ pub async fn recall_for_turn_with_backend(
 
     // The same fact copied onto several pages is recalled once (best-ranked copy); the other
     // copies count as injected with it so a later turn does not bring them back.
-    let mut seen_text: HashSet<String> = HashSet::new();
-    let mut text_copies: Vec<(String, (String, String))> = Vec::new();
+    let mut kept_by_text: HashMap<String, (String, String)> = HashMap::new();
+    let mut text_copies: Vec<((String, String), (String, String))> = Vec::new();
     candidates.retain(|c| {
         let key = recall_text_key(&c.snippet);
-        if key.is_empty() || seen_text.insert(key.clone()) {
+        if key.is_empty() {
             return true;
         }
-        text_copies.push((key, c.chunk_key.clone()));
-        false
+        match kept_by_text.get(&key) {
+            Some(kept) => {
+                text_copies.push((kept.clone(), c.chunk_key.clone()));
+                false
+            }
+            None => {
+                kept_by_text.insert(key, c.chunk_key.clone());
+                true
+            }
+        }
     });
 
     let today = now_utc.date_naive();
@@ -1037,13 +1045,11 @@ pub async fn recall_for_turn_with_backend(
     for chunk in &selected_chunks {
         already_injected.insert(chunk.chunk_key.clone());
     }
-    let selected_text: HashSet<String> = selected_chunks
-        .iter()
-        .map(|c| recall_text_key(&c.snippet))
-        .collect();
-    for (key, chunk_key) in text_copies {
-        if selected_text.contains(&key) {
-            already_injected.insert(chunk_key);
+    let selected_keys: HashSet<&(String, String)> =
+        selected_chunks.iter().map(|c| &c.chunk_key).collect();
+    for (kept, copy) in text_copies {
+        if selected_keys.contains(&kept) {
+            already_injected.insert(copy);
         }
     }
 
@@ -1863,18 +1869,15 @@ pub fn format_observed_date(observed_date: Option<&str>, today: NaiveDate) -> Op
     Some(format!("{date_part} ({rel})"))
 }
 
-/// Case- and whitespace-insensitive text of a recalled snippet, without a leading bullet marker.
+/// Whitespace-insensitive text of a recalled snippet, without a leading bullet marker. Case stays
+/// significant so case-distinct paths and identifiers never merge.
 fn recall_text_key(snippet: &str) -> String {
     let trimmed = snippet.trim();
     let content = trimmed
         .strip_prefix("- ")
         .or_else(|| trimmed.strip_prefix("* "))
         .unwrap_or(trimmed);
-    content
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    content.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn render_recalled_memories_block(

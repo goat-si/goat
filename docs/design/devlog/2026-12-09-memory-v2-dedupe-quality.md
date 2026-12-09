@@ -27,22 +27,34 @@ numbers, paths, operators). Duplicates still reached the prompt through three ot
 
 ## Decisions
 
-- `remember` without an id reuses the id of a single-bullet `mem:` block whose whitespace-collapsed
-  text is equal (`find_memory_id_for_text`, `crates/goat2-memory/src/lib.rs`). It reports
-  `replaced: true` and skips the episodic append. Exact text only: paraphrases stay with the dream.
-- The L1 slot keeps the first copy of a repeated content line (bullet marker and whitespace runs
-  ignored, case and dates significant). Headings, fenced code and lines without letters or digits
+- `remember` without an id, for text equal (whitespace collapsed) to a current, verified
+  single-bullet `mem:` block (`find_memory_id_for_text`, `crates/goat2-memory/src/lib.rs`), writes
+  nothing and returns that block's id and revision with `replaced: true`. Blocks under `## History`
+  and unverified blocks never match, so re-asserting them adds a current block; the stored comment
+  (provenance, pins, source) is never rewritten. Exact text only: paraphrases stay with the dream.
+- The L1 slot keeps one copy of a repeated content line (bullet marker and whitespace runs ignored,
+  case and dates significant): the first copy outside `## History` wins and a History line
+  repeating a current line is dropped. Headings, fenced code and lines without letters or digits
   stay. `shared_l1_slot_occupancy` keeps measuring the text before this step, so on-disk duplicates
   still raise dream pressure and a dream removes them from the file.
-- Recall drops a chunk whose snippet text matches a better-ranked chunk, and marks the dropped
-  copies injected when the kept copy is injected.
+- Recall drops a chunk whose snippet text (case-sensitive) matches a better-ranked chunk, and marks
+  the dropped copies injected, by chunk key, when the kept copy is injected.
+
+## Review
+
+- Round 1 (Grok 4.7 xhigh, `b9e8df187a`): REVISE. P1 a repeat reused a `## History` block, so a
+  re-assertion never became current; P1 the rewrite dropped stored comment tokens (pins). P2
+  file-order dedupe ignored Current over History; recall sibling suppression keyed on rendered text;
+  lowercase key merged case-distinct paths. All folded with tests in round-1 fix commit.
 
 ## Proof (observed on `lidge`, Linux)
 
 - Red before the fix: `store_core::remember_same_text_twice_without_id_keeps_one_l1_block`,
   `context::tests::repeated_slot_lines_are_injected_once_and_free_their_budget`,
   `recall::tests::same_fact_on_two_pages_is_recalled_once_and_not_reinjected_later`.
-- Green after: `cargo test -p goat2-memory` (all binaries), `cargo test -p goat2-host-memory --lib`
-  253 passed.
+- Added after review: `remember_repeat_keeps_pins_and_revives_history_facts_as_current`,
+  `a_line_repeated_in_history_and_current_is_kept_under_current`.
+- Green after: `cargo test -p goat2-memory` 119 passed, `cargo test -p goat2-host-memory --lib`
+  253 passed, clippy `-D warnings` and `cargo fmt --check` on both crates.
 
 NOT RUN: macOS / Windows test runs (post-merge on the other OS per review rules).

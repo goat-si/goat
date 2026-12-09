@@ -426,38 +426,60 @@ fn filtered_slot_lines(raw: &str, filter: SlotFilter<'_>) -> Result<Vec<String>,
     Ok(filtered)
 }
 
-/// Keeps only the first copy of a repeated content line (bullet marker and runs of whitespace
-/// ignored), so a duplicated fact spends its slot budget once. Headings, lines inside fenced code
-/// and lines without any letter or digit (table rules, fences) always stay.
+/// Keeps one copy of a repeated content line (bullet marker and runs of whitespace ignored), so a
+/// duplicated fact spends its slot budget once: the first copy outside `## History` wins, and a
+/// History line repeating a current line is dropped. Headings, lines inside fenced code and lines
+/// without any letter or digit (table rules, fences) always stay.
 fn drop_repeated_lines(lines: Vec<String>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
+    // (dedupe key, is_history) per line; `None` for lines that always stay.
     let mut in_fence = false;
-    let mut out = Vec::with_capacity(lines.len());
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            out.push(line);
-            continue;
-        }
-        if in_fence
-            || heading_level_and_title(trimmed).is_some()
-            || !trimmed.chars().any(char::is_alphanumeric)
-        {
-            out.push(line);
-            continue;
-        }
-        let content = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("+ "))
-            .unwrap_or(trimmed);
-        let key = content.split_whitespace().collect::<Vec<_>>().join(" ");
-        if seen.insert(key) {
-            out.push(line);
-        }
-    }
-    out
+    let mut in_history = false;
+    let keys: Vec<Option<(String, bool)>> = lines
+        .iter()
+        .map(|line| {
+            let trimmed = line.trim();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                return None;
+            }
+            if in_fence {
+                return None;
+            }
+            if let Some((level, _)) = heading_level_and_title(trimmed) {
+                if level <= 2 {
+                    in_history = is_history_heading(trimmed);
+                }
+                return None;
+            }
+            if !trimmed.chars().any(char::is_alphanumeric) {
+                return None;
+            }
+            let content = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+                .or_else(|| trimmed.strip_prefix("+ "))
+                .unwrap_or(trimmed);
+            let key = content.split_whitespace().collect::<Vec<_>>().join(" ");
+            Some((key, in_history))
+        })
+        .collect();
+    let current: std::collections::HashSet<&str> = keys
+        .iter()
+        .flatten()
+        .filter(|(_, history)| !history)
+        .map(|(key, _)| key.as_str())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    lines
+        .into_iter()
+        .zip(keys.iter())
+        .filter(|(_, key)| match key {
+            None => true,
+            Some((key, true)) if current.contains(key.as_str()) => false,
+            Some((key, _)) => seen.insert(key.as_str()),
+        })
+        .map(|(line, _)| line)
+        .collect()
 }
 
 /// Prompt-slot occupancy of one shared L1 file before truncation.
@@ -971,5 +993,22 @@ mod tests {
             user_occ.filtered_chars > user_occ.chars_budget,
             "on-disk duplicates still count as pressure so a dream cleans them"
         );
+    }
+
+    #[test]
+    fn a_line_repeated_in_history_and_current_is_kept_under_current() {
+        let dir = TempDir::new().unwrap();
+        write(
+            dir.path(),
+            "USER.md",
+            "# User\n\n## History\n- Works from Seoul.\n- Older fact.\n\n## Current\n- Works from Seoul.\n",
+        );
+        let res = build_l1_context_v2(dir.path(), &L1ContextV2Options::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.rendered.matches("Works from Seoul.").count(), 1);
+        let current = res.rendered.rsplit("\n## Current\n").next().unwrap();
+        assert!(current.contains("- Works from Seoul."));
+        assert!(res.rendered.contains("- Older fact."));
     }
 }

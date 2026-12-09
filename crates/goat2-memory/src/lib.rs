@@ -456,16 +456,30 @@ fn has_any_memory_files(root: &Path) -> Result<bool, MemoryError> {
     Ok(false)
 }
 
-/// Id of the single-bullet `<!-- mem:<id> ... -->` block whose text equals `text` (whitespace
-/// collapsed), so remembering a fact again updates that block instead of adding a copy.
+/// Id of the current single-bullet `<!-- mem:<id> ... -->` block whose text equals `text`
+/// (whitespace collapsed), so remembering a fact again does not add a copy. Blocks under a
+/// `## History` heading and unverified blocks never match: re-asserting them must add a current,
+/// verified block.
 fn find_memory_id_for_text(existing: &str, text: &str) -> Option<String> {
     let wanted = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if wanted.is_empty() {
         return None;
     }
     let lines: Vec<&str> = existing.lines().collect();
+    let mut in_history = false;
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
+        if let Some(title) = trimmed.strip_prefix("## ") {
+            in_history = title.trim().to_ascii_lowercase().starts_with("history");
+            continue;
+        }
+        if trimmed.starts_with("# ") {
+            in_history = false;
+            continue;
+        }
+        if in_history || trimmed.to_ascii_lowercase().contains("unverified") {
+            continue;
+        }
         let Some(rest) = trimmed
             .strip_prefix("<!-- mem:")
             .filter(|_| trimmed.ends_with("-->"))

@@ -49,8 +49,9 @@ impl MemoryStore {
         let existing =
             safe_read_to_string(&self.root, Path::new(&target_path))?.unwrap_or_default();
 
-        // Without an explicit id, a fact already stored verbatim reuses its block: minting a fresh
-        // id would append a second copy and inflate the L1 prompt slot on every repeat.
+        // Without an explicit id, a fact already stored verbatim as a current block is left as it
+        // is: minting a fresh id would append a second copy and inflate the L1 prompt slot on every
+        // repeat, and rewriting the block would drop its stored provenance and pins.
         let explicit_id = req
             .memory_id
             .as_deref()
@@ -63,11 +64,6 @@ impl MemoryStore {
             None
         };
         let is_repeat = reused_id.is_some();
-        let text = if is_repeat {
-            text.split_whitespace().collect::<Vec<_>>().join(" ")
-        } else {
-            text
-        };
         let memory_id = explicit_id
             .or(reused_id)
             .unwrap_or_else(|| format!("m-{}", Uuid::new_v4().simple()));
@@ -83,6 +79,16 @@ impl MemoryStore {
         ) {
             return Err(MemoryError::Forgotten {
                 tombstone_id: ts.tombstone_id.clone(),
+            });
+        }
+        if is_repeat {
+            let doc = self.read_file(&target_path, false)?;
+            return Ok(MemoryRememberResult {
+                memory_id,
+                path: doc.path,
+                revision: doc.revision,
+                scope: req.scope,
+                replaced: true,
             });
         }
 
@@ -119,10 +125,9 @@ impl MemoryStore {
         })?;
 
         // Append to today's per-device synced episodic shard ONLY when the target path itself is
-        // synced (never leak `threads/*` or `projects/local-*` into synced episodic shards). A
-        // repeat of a stored fact adds no new episode.
+        // synced (never leak `threads/*` or `projects/local-*` into synced episodic shards).
         let target_is_synced = classify_path(&target_path).is_ok_and(|info| info.synced);
-        if target_is_synced && !is_repeat {
+        if target_is_synced {
             let date = today_utc_date();
             let rec = EpisodicRecord {
                 id: memory_id.clone(),
