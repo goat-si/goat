@@ -422,8 +422,10 @@ fn normalized_memory_free(ratio: Option<f64>) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Work a candidate already carries: its running runs or the heavy-work slots it holds,
-/// whichever is larger (heavy slots also count parked runs and workspace preparations).
+/// Work a candidate already carries, for ranking: its running runs or the heavy-work slots it
+/// holds, whichever is larger (heavy slots also count parked runs and workspace preparations).
+/// The fixed-cap check stays on running + pending: the target's scheduler frees a parked run's
+/// slot, so parked work does not fill `max_runs` there.
 fn busy(candidate: &PlacementCandidate) -> u32 {
     candidate.running.max(candidate.heavy_slots)
 }
@@ -483,7 +485,7 @@ pub fn score_and_rank_candidates(
             reasons.push(PlacementExclusionReason::CriticalPressure);
         }
         if let Some(max) = candidate.max_threads
-            && busy(candidate).saturating_add(candidate.pending) >= max
+            && candidate.running.saturating_add(candidate.pending) >= max
         {
             reasons.push(PlacementExclusionReason::AtCapacity);
         }

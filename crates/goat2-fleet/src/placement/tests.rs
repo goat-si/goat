@@ -514,7 +514,7 @@ fn platform_normalization_matches_macos_and_windows_aliases() {
 }
 
 #[test]
-fn heavy_slots_lower_the_score_break_ties_and_fill_the_cap() {
+fn heavy_slots_lower_the_score_and_break_ties_but_leave_the_cap_to_running_work() {
     // Same load and running count; one machine also holds parked runs and preparations.
     // Load 0.5 keeps both scores below the 100 ceiling so the full penalty shows.
     let mut calm = candidate(Some("a-calm"));
@@ -551,17 +551,21 @@ fn heavy_slots_lower_the_score_break_ties_and_fill_the_cap() {
     let r = score_and_rank_candidates(&[later, calm.clone()], &reqs);
     assert_eq!(r.recommended, Some(Some("a-calm".to_owned())));
 
-    // A fixed cap counts held heavy slots, not only running runs: 1 running + 3 parked or
-    // preparing + 4 pending fills a cap of 8 even though running + pending is 5.
-    let mut full = candidate(Some("c-full"));
-    full.running = 1;
-    full.heavy_slots = 4;
-    full.pending = 4;
-    full.max_threads = Some(8);
+    // The fixed cap follows the target's scheduler, which frees a parked run's slot: a machine
+    // whose cap of 4 holds four parked runs (0 running) still admits, so it stays eligible,
+    // ranked behind the calm one; running + pending reaching the cap still refuses it.
+    let mut parked = candidate(Some("c-parked"));
+    parked.load_per_core = Some(0.5);
+    parked.heavy_slots = 4;
+    parked.max_threads = Some(4);
+    let r = score_and_rank_candidates(&[parked.clone(), calm.clone()], &reqs);
+    let keys: Vec<_> = r.eligible.iter().map(|r| r.host_key.as_deref()).collect();
+    assert_eq!(keys, vec![Some("a-calm"), Some("c-parked")]);
+    let mut full = parked;
+    full.running = 2;
+    full.pending = 2;
     let r = score_and_rank_candidates(&[full, calm], &reqs);
-    assert_eq!(r.recommended, Some(Some("a-calm".to_owned())));
     assert_eq!(r.skipped.len(), 1);
-    assert_eq!(r.skipped[0].host_key.as_deref(), Some("c-full"));
     assert_eq!(
         r.skipped[0].reasons,
         vec![PlacementExclusionReason::AtCapacity]

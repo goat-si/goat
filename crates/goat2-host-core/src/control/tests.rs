@@ -3311,6 +3311,26 @@ fn a_lost_machine_with_a_cached_status_is_skipped_and_the_next_one_is_placed() {
     );
 
     // A machine never seen with a status is offered only while it is connected and online.
+    // With a cached status only the fleet's Online state counts: an unlinked machine Pen still sees
+    // online (probed, no open link) stays eligible; a connected link whose host went away does not.
+    let cached = |online: bool, connected: bool| {
+        remote_placement_candidate(
+            "steady".into(),
+            Some(steady.clone()),
+            online,
+            connected,
+            DrainState::Active,
+            false,
+        )
+    };
+    let r = select_placement_target(&[cached(true, false)], &reqs);
+    assert_eq!(r.recommended, Some(Some("steady".to_owned())));
+    let r = select_placement_target(&[cached(false, true)], &reqs);
+    assert_eq!(r.recommended, None);
+    assert_eq!(
+        r.skipped[0].reasons,
+        vec![goat2_fleet::placement::PlacementExclusionReason::Unreachable]
+    );
     let unseen = |online: bool, connected: bool| {
         remote_placement_candidate(
             "new".into(),
