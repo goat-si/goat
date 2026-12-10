@@ -2,7 +2,7 @@
 //! contract: refused when the page shows a secret or embeds a frame from another origin).
 
 use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
-use super::tab::{DEFAULT_VIEWPORT, TabHandle};
+use super::tab::{DEFAULT_VIEWPORT, OpError, TabHandle};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
@@ -14,6 +14,8 @@ const PRINT_TEXT_FN: &str = include_str!("js/print_text.js");
 /// Text checked before printing; a larger page is refused (it cannot be checked).
 const PRINT_TEXT_LIMIT: usize = 2 * 1024 * 1024;
 const PDF_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Forces style and layout so emulated media and generated content are current.
+const FORCE_LAYOUT_FN: &str = "(function () { void document.documentElement.getBoundingClientRect(); void getComputedStyle(document.documentElement).content; return true; })";
 
 type State = Map<String, Value>;
 
@@ -223,43 +225,6 @@ fn has_foreign_frame(tree: &Value) -> bool {
     walk(tree, &top, &origin)
 }
 
-/// Appends every text node value and attribute value under `node` (shadow roots, closed ones too,
-/// and frame documents included) to `out`; false when the page is too large or too deep to check.
-fn dom_strings(node: &Value, out: &mut String, depth: usize) -> bool {
-    if depth > 512 || out.len() > PRINT_TEXT_LIMIT * 2 {
-        return false;
-    }
-    if node["nodeType"].as_u64() == Some(3)
-        && let Some(text) = node["nodeValue"].as_str()
-    {
-        out.push('\n');
-        out.push_str(text);
-    }
-    if let Some(attributes) = node["attributes"].as_array() {
-        for value in attributes
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .filter_map(Value::as_str)
-        {
-            out.push('\n');
-            out.push_str(value);
-        }
-    }
-    let children = ["children", "shadowRoots"]
-        .iter()
-        .filter_map(|key| node[*key].as_array())
-        .flatten()
-        .chain(node.get("contentDocument"))
-        .chain(node.get("templateContent"));
-    for child in children {
-        if !dom_strings(child, out, depth + 1) {
-            return false;
-        }
-    }
-    true
-}
-
 fn holds_secret(text: &str, known: &[String]) -> bool {
     super::redact::redact_observed_text(text) != text
         || super::redact::contains_luhn_card_number(text)
@@ -280,6 +245,65 @@ async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if handle.with_tab(|t| t.dialog.is_some()) != Some(false) {
         return refused("unavailable");
     }
+    // Page scripts and animations stay off from the check through the print: no beforeprint
+    // handler, timer or animation can change what prints after it was checked.
+    if super::ops::freeze(handle, true).await.is_err() {
+        let _ = super::ops::freeze(handle, false).await;
+        return refused("redaction_refused");
+    }
+    let printed = checked_print(handle, &options, width, height).await;
+    let _ = restore_media(handle).await;
+    let _ = super::ops::freeze(handle, false).await;
+    printed
+}
+
+/// Puts back the media the tab emulates (or none) after the print-media check.
+async fn restore_media(handle: &TabHandle) -> Result<(), OpError> {
+    let emulation = handle.with_tab(|t| t.emulation.clone()).flatten();
+    let feature = |name: &str, key: &str, default: &str| {
+        let value = emulation
+            .as_ref()
+            .and_then(|e| e.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or(default)
+            .to_owned();
+        json!({"name": name, "value": value})
+    };
+    let features = if emulation
+        .as_ref()
+        .is_some_and(|e| e.contains_key("colorScheme") || e.contains_key("reducedMotion"))
+    {
+        json!([
+            feature("prefers-color-scheme", "colorScheme", "light"),
+            feature("prefers-reduced-motion", "reducedMotion", "no-preference")
+        ])
+    } else {
+        json!([])
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    handle
+        .browser
+        .conn
+        .call(
+            Some(&handle.session_id),
+            "Emulation.setEmulatedMedia",
+            json!({"media": "", "features": features}),
+            deadline,
+        )
+        .await
+        .map(|_| ())
+        .map_err(OpError::from)
+}
+
+/// With the page frozen: checks everything that can print (DOM text and attributes of every root,
+/// closed shadow roots and same-process frames included, form values, and the generated content of
+/// every pseudo-element under print media) for secrets, prints, and refuses on any DOM mutation.
+async fn checked_print(
+    handle: &TabHandle,
+    options: &Map<String, Value>,
+    width: f64,
+    height: f64,
+) -> Value {
     let origin_before = handle
         .with_tab(|t| t.url.clone())
         .and_then(|u| url::Url::parse(&u).ok())
@@ -290,6 +314,18 @@ async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if has_foreign_frame(&tree["frameTree"]) {
         return refused("redaction_refused");
     }
+    if handle
+        .cdp("Emulation.setEmulatedMedia", json!({"media": "print"}))
+        .await
+        .is_err()
+        || handle.cdp("DOM.enable", json!({})).await.is_err()
+    {
+        return refused("redaction_refused");
+    }
+    // The print media applies at the next style recalculation: force it before reading pseudo-elements.
+    if handle.call_world(FORCE_LAYOUT_FN, &[]).await != Ok(Value::Bool(true)) {
+        return refused("redaction_refused");
+    }
     let Ok(Value::String(mut text)) = handle
         .call_world(PRINT_TEXT_FN, &[json!(PRINT_TEXT_LIMIT)])
         .await
@@ -297,15 +333,15 @@ async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         // Too large or unreadable: it cannot be checked, so it is not printed.
         return refused("redaction_refused");
     };
-    // Page scripts cannot see closed shadow roots; the browser's own DOM (pierce) can, and it holds
-    // every printable text node and attribute of same-process frames too.
-    let Ok(document) = handle
-        .cdp("DOM.getDocument", json!({"depth": -1, "pierce": true}))
-        .await
+    let Ok(root) = super::pierce::document(handle).await else {
+        return refused("redaction_refused");
+    };
+    let Some((strings, pseudos)) = super::pierce::strings_and_pseudos(&root, PRINT_TEXT_LIMIT)
     else {
         return refused("redaction_refused");
     };
-    if !dom_strings(&document["root"], &mut text, 0) {
+    text.push_str(&strings);
+    if !super::pierce::generated_content(handle, &pseudos, &mut text).await {
         return refused("redaction_refused");
     }
     let Some(known) = super::ops::known_secrets(handle).await else {
@@ -316,6 +352,9 @@ async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     }
     if Instant::now() >= handle.deadline {
         return refused("expired");
+    }
+    if handle.call_world(super::ops::WATCH_START_FN, &[]).await != Ok(Value::Bool(true)) {
+        return refused("redaction_refused");
     }
     let mut params = json!({
         "landscape": options.get("landscape") == Some(&json!(true)),
@@ -328,9 +367,14 @@ async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if let Some(ranges) = options.get("pageRanges").and_then(Value::as_str) {
         params["pageRanges"] = json!(ranges);
     }
-    let Ok(printed) = handle.cdp("Page.printToPDF", params).await else {
+    let printed = handle.cdp("Page.printToPDF", params).await;
+    let mutations = handle.call_world(super::ops::WATCH_STOP_FN, &[]).await;
+    let Ok(printed) = printed else {
         return refused("unavailable");
     };
+    if mutations != Ok(json!(0)) {
+        return refused("redaction_refused");
+    }
     let Some(data) = printed["data"].as_str() else {
         return refused("unavailable");
     };

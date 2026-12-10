@@ -27,6 +27,7 @@ pub(crate) mod ops_keys;
 pub(crate) mod ops_nav;
 pub(crate) mod ops_wait;
 pub(crate) mod outcome;
+pub(crate) mod pierce;
 pub(crate) mod png_mask;
 pub(crate) mod port;
 pub use port::{DirectCdpConfig, DirectCdpTabPort};
@@ -36,6 +37,8 @@ pub(crate) mod redact;
 mod review_r1_tests;
 #[cfg(test)]
 mod review_r2_tests;
+#[cfg(test)]
+mod review_r3_tests;
 pub(crate) mod scripts;
 pub(crate) mod socks;
 pub(crate) mod tab;

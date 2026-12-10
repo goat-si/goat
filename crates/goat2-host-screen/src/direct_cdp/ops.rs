@@ -226,7 +226,11 @@ async fn collect(handle: &TabHandle) -> Option<Collected> {
         .call_world(scripts::COLLECT_REDACTION_FN, &[])
         .await
         .ok()?;
-    let collection = scripts::parse_redaction_collection(&raw)?;
+    let mut collection = scripts::parse_redaction_collection(&raw)?;
+    // Closed shadow roots are invisible to the collector: their hosts' whole boxes are masked.
+    collection
+        .opaque
+        .extend(super::pierce::closed_root_masks(handle).await?);
     let decision = redact::decide_screenshot_frame(&scripts::to_collected_frame(&collection), &[]);
     Some(Collected {
         collection,
@@ -260,13 +264,13 @@ fn mask_rects(collected: &Collected) -> Vec<MaskRect> {
 }
 
 /// Starts counting DOM mutations in the isolated world (subtree, attributes, text).
-const WATCH_START_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__ || (globalThis.__goat2_capture_watch__ = {}); if (r.obs) r.obs.disconnect(); r.count = 0; r.obs = new MutationObserver(function (list) { r.count += list.length; }); r.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true}); return true; })";
+pub(crate) const WATCH_START_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__ || (globalThis.__goat2_capture_watch__ = {}); if (r.obs) r.obs.disconnect(); r.count = 0; r.obs = new MutationObserver(function (list) { r.count += list.length; }); r.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true}); return true; })";
 /// Stops counting and answers the number of mutations seen (-1 when the watch is gone).
-const WATCH_STOP_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__; if (!r || !r.obs) return -1; var n = r.count + r.obs.takeRecords().length; r.obs.disconnect(); r.obs = null; return n; })";
+pub(crate) const WATCH_STOP_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__; if (!r || !r.obs) return -1; var n = r.count + r.obs.takeRecords().length; r.obs.disconnect(); r.obs = null; return n; })";
 
 /// Turns page scripts and animations off (or back on). Restoring uses its own short budget so an
 /// expired request still leaves the page running.
-async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
+pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
     let deadline = if on {
         handle.deadline
     } else {
