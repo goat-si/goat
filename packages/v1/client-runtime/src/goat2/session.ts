@@ -8,6 +8,7 @@ import {
   setRemoteSideChatForkCapability,
   setRemoteThreadCommandsCapability,
 } from "@goat2/client/remote-capabilities";
+import { clearPoolBrainStatus, setPoolBrainStatus } from "@goat2/client/pool-brain";
 import {
   AuthDiagnosticsReadScope,
   AuthEnvironmentScope,
@@ -67,6 +68,7 @@ import {
 import { registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2BotChannelMethods } from "./botChannelMethods.ts";
 import { registerGoat2BotModelPolicyMethods } from "./botModelPolicyMethods.ts";
+import { registerGoat2PoolBrainMethods } from "./poolBrainMethods.ts";
 import { readGoat2ComputerUseHistory } from "./computerUseHistoryMethod.ts";
 import { bindGoat2DeviceHttpContext, registerGoat2DeviceMethods } from "./deviceMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
@@ -878,6 +880,7 @@ export const goat2Methods: Record<
   registerGoat2ServerUpdateMethods(),
   registerGoat2BotChannelMethods(),
   registerGoat2BotModelPolicyMethods(),
+  registerGoat2PoolBrainMethods(),
   registerGoat2MediaMethods(),
   registerGoat2McpAppMethods(),
   registerGoat2MemoryMethods(),
@@ -1033,6 +1036,7 @@ export const makeGoat2RpcSession = (
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemotePanelCapability(hello.environmentId, wire)));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemoteSideChatForkCapability(hello.environmentId, wire)));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemoteThreadCommandsCapability(hello.environmentId, wire)));
+          yield* Effect.addFinalizer(() => Effect.sync(() => clearPoolBrainStatus(hello.environmentId, wire)));
           yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(
             Stream.runForEach((frame) => Effect.sync(() => {
               if (frame.type !== "host_status") return;
@@ -1041,6 +1045,7 @@ export const makeGoat2RpcSession = (
               setRemoteThreadCommandsCapability(hello.environmentId, wire, frame.remoteThreadCommands === true);
               setGitPullCapability(hello.environmentId, owner, frame.gitPull === true);
               setGitTextGeneration(hello.environmentId, gitTextOwner, frame.gitTextGeneration === true);
+              setPoolBrainStatus(hello.environmentId, wire, frame.poolBrain);
             })),
           );
         }))),
