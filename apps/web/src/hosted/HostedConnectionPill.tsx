@@ -1,5 +1,5 @@
 // M6 TopBar Connection-Path Pill, Host Switcher, and Primary Hub Offline Fallback Banner (#364 §2).
-import { useState, type CSSProperties } from "react";
+import { useState, type CSSProperties, type KeyboardEvent } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import {
   ChevronDownIcon,
@@ -15,6 +15,7 @@ import {
   type HostedConnectionPath,
   type HostedHostEntry,
 } from "./hostedRuntime.ts";
+import { reloadHostedWeb, useHostedVersionStore } from "./hostedVersion.ts";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
@@ -103,6 +104,32 @@ function popoverPositionStyle(compact: boolean, popoverAlign: "left" | "right"):
   return POPOVER_STYLE;
 }
 
+export function HostedUpdatePill({
+  onReload,
+}: {
+  readonly onReload?: () => void;
+} = {}) {
+  const tr = useWebT();
+  const version = useHostedVersionStore();
+  if (!version.updateAvailable || !version.latest) return null;
+
+  return (
+    <button
+      type="button"
+      data-hosted-update-pill=""
+      onClick={() => (onReload ? onReload() : reloadHostedWeb())}
+      style={{
+        ...PILL_BTN,
+        border: `1px solid ${INPUT_BORDER}`,
+        backgroundColor: SURFACE_SUBTLE,
+      }}
+    >
+      <RefreshCwIcon size={11} style={{ color: INK, flexShrink: 0 }} />
+      <span>{tr("hosted.updateAvailableReload")}</span>
+    </button>
+  );
+}
+
 export function HostedConnectionPill({
   path,
   relayHost,
@@ -110,6 +137,7 @@ export function HostedConnectionPill({
   compact = false,
   popoverAlign = "right",
   onOpenNativeApp,
+  onSignOut,
 }: {
   readonly path: HostedConnectionPath;
   readonly relayHost: string;
@@ -117,13 +145,26 @@ export function HostedConnectionPill({
   readonly compact?: boolean;
   readonly popoverAlign?: "left" | "right";
   readonly onOpenNativeApp?: (href: string) => void;
+  readonly onSignOut?: () => void;
 }) {
   const tr = useWebT();
   const [open, setOpen] = useState(false);
+  const version = useHostedVersionStore();
   const deepLink = buildNativeAppDeepLink(activeNodeId);
 
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" && open) {
+      event.stopPropagation();
+      setOpen(false);
+    }
+  };
+
   return (
-    <div data-hosted-connection-pill="" style={{ position: "relative", display: "inline-flex" }}>
+    <div
+      data-hosted-connection-pill=""
+      onKeyDown={handleKeyDown}
+      style={{ position: "relative", display: "inline-flex" }}
+    >
       <button
         type="button"
         aria-expanded={open}
@@ -174,9 +215,19 @@ export function HostedConnectionPill({
               fontSize: 12,
               color: INK,
               fontVariantNumeric: "tabular-nums",
+              display: "flex",
+              flexDirection: "column",
+              gap: 3,
             }}
           >
-            {tr("hosted.pathLabel")}: {tr(pathLabelKey(path))}
+            <span>
+              {tr("hosted.pathLabel")}: {tr(pathLabelKey(path))}
+            </span>
+            {version.running ? (
+              <span data-hosted-build-stamp="" style={{ color: MUTED }}>
+                {tr("hosted.buildLabel")}: {version.running.channel} · {version.running.shortCommit}
+              </span>
+            ) : null}
           </div>
           <a
             href={deepLink}
@@ -207,6 +258,33 @@ export function HostedConnectionPill({
             <ExternalLinkIcon size={12} />
             <span>{tr("hosted.openNativeApp")}</span>
           </a>
+          {onSignOut ? (
+            <button
+              type="button"
+              data-hosted-popover-signout=""
+              onClick={() => {
+                setOpen(false);
+                onSignOut();
+              }}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                minHeight: 30,
+                padding: "4px 10px",
+                borderRadius: 8,
+                border: `1px solid ${BORDER}`,
+                backgroundColor: "transparent",
+                color: MUTED,
+                fontFamily: FONT,
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: "pointer",
+              }}
+            >
+              {tr("hosted.signOut")}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -231,8 +309,19 @@ export function HostedHostSwitcher({
   const sorted = sortHostsOnlineFirst(hosts);
   const active = sorted.find((h) => h.nodeId === activeNodeId) ?? sorted[0] ?? null;
 
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" && open) {
+      event.stopPropagation();
+      setOpen(false);
+    }
+  };
+
   return (
-    <div data-hosted-host-switcher="" style={{ position: "relative", display: "inline-flex" }}>
+    <div
+      data-hosted-host-switcher=""
+      onKeyDown={handleKeyDown}
+      style={{ position: "relative", display: "inline-flex" }}
+    >
       <button
         type="button"
         aria-expanded={open}
