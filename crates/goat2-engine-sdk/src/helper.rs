@@ -176,6 +176,8 @@ impl HelperLaunch {
         let mut launch = Launch::new(&self.node);
         launch.args.extend(self.node_args.iter().cloned());
         let mut launch = launch.arg(&self.entry).without_host_identity();
+        // Only a value vetted here may ride to the helper's children, never one the host inherited.
+        launch.env_remove.push(HELPER_CHILD_NODE_OPTIONS.into());
         if self.isolate_node_options {
             launch.env_remove.push("NODE_OPTIONS".into());
             let carried = host_node_options.filter(|value| {

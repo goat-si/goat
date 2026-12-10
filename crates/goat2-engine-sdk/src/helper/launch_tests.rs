@@ -190,3 +190,24 @@ fn explicit_helper_variables_win_over_the_carried_options() {
         Some(&OsString::from("--trace-warnings"))
     );
 }
+
+#[test]
+fn every_helper_launch_drops_an_inherited_carry() {
+    let (_dir, entry, _node) = resources(true);
+    for launch in [
+        HelperLaunch::from_parts(Some(entry.clone().into()), None, None, None).unwrap(),
+        HelperLaunch::new("node", "/opt/engine-helper/dist/main.js"),
+    ] {
+        let command = launch.command_with(None, false);
+        assert!(
+            command
+                .env_remove
+                .iter()
+                .any(|n| n == HELPER_CHILD_NODE_OPTIONS)
+        );
+        assert_eq!(env_value(&command.env_set, HELPER_CHILD_NODE_OPTIONS), None);
+    }
+    assert!(goat2_engine_api::process::is_host_runtime_env_key(
+        HELPER_CHILD_NODE_OPTIONS
+    ));
+}
