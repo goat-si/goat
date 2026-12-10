@@ -43,7 +43,8 @@ impl LiveFleetBackend {
     /// (`ocx update --desktop --check --json`, OpenCodex 2.100.4+). None for any other install, and
     /// when that ocx has no headless Desktop updater on this OS (it answers usage, exit 64): the
     /// install then stays the app's ([runtime_install::DESKTOP_MANAGED]). Some((exit code, result))
-    /// for exit 0 (up to date or an update available) and 2 (installed, old runtime still serving).
+    /// for exit 0 (up to date or an update available) and 2 (installed, old runtime still serving;
+    /// [promote_desktop] decides whether the apply can replace it).
     pub(super) async fn desktop_headless_check(
         &self,
         target: &FleetTarget,
@@ -142,23 +143,53 @@ impl LiveFleetBackend {
 }
 
 /// Turns an OpenCodex Desktop row into what its own ocx answered: headless when the check reported
-/// an install it can update (Some(latest version) to offer), refused with ocx's own words when an
-/// install already happened but the old runtime still serves (exit 2). None leaves the row as it was.
+/// an install it can update (Some(latest version) to offer). Exit 2 (`old-runtime-serving`: the
+/// installed version is current but an older runtime still serves) is offered as headless too where
+/// `ocx update --desktop --json` replaces that runtime itself, which is Windows only (OpenCodex
+/// src/desktop-update/headless.ts restarts a stale runtime there and reports `runtime-replaced`, and
+/// on macOS and Linux only reports it again with its owner's command): the row's current version
+/// becomes the serving one and the offer the installed one, so it never reads as up to date. Anywhere
+/// else exit 2 is refused with ocx's own words. None leaves the row as it was.
 pub(super) fn promote_desktop(
     install: &mut RuntimeInstall,
     check: Option<&(i32, runtime_install::DesktopHeadless)>,
 ) -> Option<String> {
     let (code, result) = check?;
     if *code == 2 || result.outcome == "old-runtime-serving" {
-        install.kind = runtime_install::InstallKind::Refused(
-            crate::ssh::host_prepare::command_output_text(&result.message, None, 400),
-        );
+        if let Some(serving) = replaceable_stale_runtime(*code, result) {
+            install.kind = runtime_install::InstallKind::OpenCodexDesktopHeadless;
+            install.version_text = serving.to_owned();
+            return Some(result.installed_version.clone());
+        }
+        let said = crate::ssh::host_prepare::command_output_text(&result.message, None, 400);
+        install.kind = runtime_install::InstallKind::Refused(if said.is_empty() {
+            STALE_RUNTIME_FALLBACK.to_owned()
+        } else {
+            said
+        });
         return None;
     }
     install.kind = runtime_install::InstallKind::OpenCodexDesktopHeadless;
     result.target_version.clone().or_else(|| {
         (!result.installed_version.is_empty()).then(|| result.installed_version.clone())
     })
+}
+
+/// What a stale-runtime refusal says when OpenCodex printed no message (the restart advice of its
+/// macOS and Linux appliers, OpenCodex src/desktop-update/macos.ts and linux.ts).
+const STALE_RUNTIME_FALLBACK: &str = "OpenCodex Desktop is installed, but an older runtime still serves. Quit and reopen OpenCodex Desktop (on Linux, run ocx service restart if a background service runs the proxy).";
+
+/// The serving version of an exit-2 check that `ocx update --desktop --json` can finish: outcome
+/// `old-runtime-serving` on Windows, with a serving runtime older than the installed version.
+fn replaceable_stale_runtime(code: i32, result: &runtime_install::DesktopHeadless) -> Option<&str> {
+    let serving = result.serving_version.as_deref()?;
+    let older = runtime_install::version_triple(serving)?
+        < runtime_install::version_triple(&result.installed_version)?;
+    (code == 2
+        && result.outcome == "old-runtime-serving"
+        && result.platform.as_deref() == Some("windows")
+        && older)
+        .then_some(serving)
 }
 
 /// Whether a finished `ocx update --desktop --json` updated the install: exit 0 with outcome

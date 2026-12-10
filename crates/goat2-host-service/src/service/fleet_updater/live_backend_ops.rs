@@ -179,15 +179,31 @@ impl FleetBackend for LiveFleetBackend {
                 desktop_latest.insert(install.row.clone(), latest);
             }
         }
-        let role = match installs
-            .iter()
-            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
-        {
-            Some(ocx) => {
+        let link_child = installs.iter().find_map(|i| match &i.kind {
+            runtime_install::InstallKind::OpenCodexLinkChild(status)
+                if i.row == OPENCODEX_RUNTIME =>
+            {
+                Some(*status)
+            }
+            _ => None,
+        });
+        let role = match (
+            link_child,
+            installs
+                .iter()
+                .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i)),
+        ) {
+            // OpenCodex Remote Link's agent is a Child while attached to a Home's link.
+            (Some(status), _) => match status.attached {
+                Some(true) => RoleRead::Role(OpenCodexRole::Child),
+                Some(false) => RoleRead::Standalone,
+                None => RoleRead::Unknown("ocx-child did not say whether it is attached".into()),
+            },
+            (None, Some(ocx)) => {
                 self.opencodex_role(target, ocx, login_path.as_deref())
                     .await
             }
-            None => RoleRead::Unknown("no OpenCodex command to ask".into()),
+            (None, None) => RoleRead::Unknown("no OpenCodex command to ask".into()),
         };
         let mut snapshots = Vec::new();
         for install in &installs {
@@ -203,6 +219,14 @@ impl FleetBackend for LiveFleetBackend {
                 );
             let latest = match desktop_latest.get(&install.row) {
                 Some(latest) => Ok(latest.clone()),
+                // Its version is a link protocol, which no release feed publishes.
+                None if matches!(
+                    install.kind,
+                    runtime_install::InstallKind::OpenCodexLinkChild(_)
+                ) =>
+                {
+                    Err(crate::service::fleet_latest::LatestVersionMiss::NoFeed)
+                }
                 None => {
                     self.fetch_latest_runtime_version(&install.runtime, platform)
                         .await
