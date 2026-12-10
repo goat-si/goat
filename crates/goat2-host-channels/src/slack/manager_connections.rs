@@ -312,9 +312,9 @@ impl SlackChannelManager {
         };
 
         self.persist_connection(&stored)?;
-        if req.tool_opt_ins.is_some() {
-            self.persist_tool_opt_ins(connection_id)?;
-        }
+        // Always: an opt-in saved while this call created the row reached memory before the row
+        // existed, so its targeted write found nothing; writing the current value now keeps it.
+        self.persist_tool_opt_ins(connection_id)?;
         self.build_public_config(&stored, now_ms)
     }
 

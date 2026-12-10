@@ -86,6 +86,7 @@ async fn a_short_run_posts_nothing() {
         )
         .await
     });
+    // discipline-allow: test-fixed-sleep paused tokio clock: virtual time inside the 8 s window, no child, no real wait
     tokio::time::sleep(Duration::from_secs(5)).await;
     follow_run(
         io.as_ref(),
@@ -196,9 +197,15 @@ async fn a_run_that_ends_while_the_post_is_in_flight_deletes_it_at_once() {
         )
         .await
     });
-    while io.methods().is_empty() {
+    // Bounded: the paused clock reaches the 8 s timer within 100 virtual steps.
+    for _ in 0..100 {
+        if !io.methods().is_empty() {
+            break;
+        }
+        // discipline-allow: test-fixed-sleep paused tokio clock: virtual steps until the post starts, no child, no real wait
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert_eq!(io.methods(), ["slack/tool_post"]);
     follow_run(
         io.as_ref(),
         &agent,
