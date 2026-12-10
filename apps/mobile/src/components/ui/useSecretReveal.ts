@@ -30,18 +30,43 @@ interface AndroidWindowFocusTracker {
 
 const androidWindowFocusTrackers = new WeakMap<object, AndroidWindowFocusTracker>();
 
+interface NativeWindowFocusHost {
+  readonly expo?: {
+    readonly modules?: {
+      readonly GoatSecretInput?: {
+        readonly hasWindowFocus?: () => boolean;
+      };
+    };
+  };
+}
+
+function readNativeAndroidWindowFocus(): boolean | null {
+  try {
+    const fn = (globalThis as unknown as NativeWindowFocusHost).expo?.modules?.GoatSecretInput
+      ?.hasWindowFocus;
+    if (typeof fn === "function") return Boolean(fn());
+  } catch {
+    // Native module unavailable on this binary or platform.
+  }
+  return null;
+}
+
 /**
  * Keeps a persistent Android window-focus tracker per AppState instance so blur/focus
  * transitions occurring while a secret field is disabled (`editable === false`) or before
- * a new protected secret surface mounts are never missed.
+ * a new protected secret surface mounts are never missed. Queries the authoritative native
+ * `GoatSecretInput.hasWindowFocus()` snapshot on initialization when available.
  */
 function getAndroidWindowFocusTracker(
   appState: typeof ReactNative.AppState,
 ): AndroidWindowFocusTracker {
   const existing = androidWindowFocusTrackers.get(appState);
   if (existing) return existing;
+  const nativeFocus = readNativeAndroidWindowFocus();
+  const initialActive =
+    appState.currentState !== "background" && appState.currentState !== "inactive";
   const tracker: AndroidWindowFocusTracker = {
-    focused: true,
+    focused: nativeFocus !== null ? nativeFocus : initialActive,
     listeners: new Set(),
   };
   androidWindowFocusTrackers.set(appState, tracker);

@@ -28,6 +28,7 @@ interface NativeSecretInputProps extends ViewProps {
   readonly onChangeText: (event: NativeSyntheticEvent<{ readonly value: string }>) => void;
   readonly onSubmit: (event: NativeSyntheticEvent<{ readonly value: string }>) => void;
   readonly onInputFocus: () => void;
+  readonly onInputBlur?: () => void;
 }
 
 // A JS bundle can reach a binary built before this view existed (a development client, or an
@@ -76,6 +77,9 @@ export function SecretTextInput(props: SecretTextInputProps) {
         onChangeText={(event) => props.onChangeText(event.nativeEvent.value)}
         onSubmit={(event) => props.onSubmitEditing(event.nativeEvent.value)}
         onInputFocus={() => props.onFocus?.()}
+        onInputBlur={() => {
+          if (revealed) revealMeta.mask();
+        }}
         style={{ flex: 1, height: LINE_HEIGHT * fontScale }}
       />
       <SecretRevealButton

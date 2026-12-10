@@ -114,6 +114,55 @@ afterEach(() => {
 });
 
 describe("Mobile 4-layer protected secret controls", () => {
+  it("starts unarmed on cold boot when native GoatSecretInput.hasWindowFocus() reports false before any JS blur event arrives", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("expo", {
+      modules: { GoatSecretInput: { hasWindowFocus: () => false } },
+    });
+    initAndroidWindowFocusTracking();
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <PlainSecretTextInput
+            accessibilityLabel="Cold unfocused secret"
+            placeholder="Paste secret"
+            value="sk-cold-native-unfocused"
+            editable
+            maskOnWindowBlur
+            onChangeText={() => {}}
+            onSubmitEditing={() => {}}
+          />,
+        );
+        vi.advanceTimersByTime(5_000);
+      });
+      const toggle = () =>
+        container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!;
+      // Native snapshot reported unfocused at boot (zero blur events emitted): MUST remain unarmed!
+      expect(toggle().disabled).toBe(true);
+
+      // Once Android window focus arrives, fresh 500ms settle starts.
+      await act(async () => {
+        harness.focus.forEach((listener) => listener());
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+      });
+      expect(toggle().disabled).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(toggle().disabled).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+      (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+      harness.focus.forEach((listener) => listener());
+    }
+  });
+
   it("keeps the very first mounted protected input unarmed when Android window blurred after boot before any secret mounted", async () => {
     vi.useFakeTimers();
     initAndroidWindowFocusTracking();
