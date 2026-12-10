@@ -41,6 +41,10 @@ pub(super) async fn request(
         request = request.json(body);
     }
     let response = call.send(&client, request).await?.map_err(failure)?;
+    // `requestFj` validates UTF-8 before interpreting even an error response.
+    if std::str::from_utf8(response.body()).is_err() {
+        return Err(Failure::new(FailureReason::Failed).into());
+    }
     // Unlike ForgeResponse::error_for_status, Forgejo treats every 403 as forbidden, even if
     // the response has quota headers. Do not copy provider-supplied text or retry time.
     let reason = match response.status() {
@@ -53,9 +57,6 @@ pub(super) async fn request(
     };
     if let Some(reason) = reason {
         return Err(Failure::new(reason).into());
-    }
-    if std::str::from_utf8(response.body()).is_err() {
-        return Err(Failure::new(FailureReason::Failed).into());
     }
     Ok(response)
 }
