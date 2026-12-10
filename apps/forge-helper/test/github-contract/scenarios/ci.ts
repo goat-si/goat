@@ -37,3 +37,24 @@ scenarios.push(
 scenarios.push({ file: "ci/log-enterprise-success.json", name: "pr.check_log enterprise redirect and unauthenticated storage", method: "pr.check_log", params: { ...key, host: "ghe.example.com", checkUrl: "https://ghe.example.com/acme/web/actions/runs/12/job/14" }, answer: (r) => r.query ? answer(r, "ghe.example.com") : {body:{head_sha:sha,run_id:12}}, fetch: (r) => r.path.endsWith("/logs") ? { status:302, headers:{location:"https://ghe.example.com/api/storage/log?sig=synthetic"} } : {body:"first\nsecond\n"} });
 scenarios.push(workflow("dispatch-empty", {includeWorkflows:true}, (r) => r.query ? {body:coreResponse({state:"CLOSED",headRefOid:sha,headRepository:{nameWithOwner:"acme/web",viewerPermission:"WRITE"}})} : {body:{total_count:0,workflows:[]}}));
 scenarios.push(scenario("pending", (r) => r.query ? {body:coreResponse({ state:"CLOSED",headRefOid:sha,headRepository:{nameWithOwner:"acme/web",viewerPermission:"WRITE"} })} : r.path.includes("/deployments?") ? {body:[]} : r.path.includes("pending_deployments") ? {body:[{environment:{id:42,name:"prod"},current_user_can_approve:true}]} : {body:{total_count:1,workflow_runs:[{id:12,head_sha:sha,status:"waiting",repository:{full_name:"acme/web"},head_repository:{full_name:"acme/web"},head_branch:"feature",pull_requests:[{number:7}],event:"pull_request"}]}}));
+const fallback = (r: Incoming): Reply => r.query ? answer(r) : r.path.includes("/check-runs/") ? {status:404} : {body:{head_sha:sha,run_id:12}};
+const enterpriseLog = (name: string, fetch: NonNullable<Scenario["fetch"]>): Scenario => ({file:`ci/log-${name}.json`,name:`pr.check_log ${name}`,method:"pr.check_log",params:{...key,host:"ghe.example.com",checkUrl:"https://ghe.example.com/acme/web/actions/runs/12/job/14"},answer:(r) => r.query ? answer(r,"ghe.example.com") : fallback(r),fetch});
+scenarios.push(
+  check("missing-location", fallback, () => ({status:404})),
+  check("refused-host", fallback, () => ({status:302,headers:{location:"https://evil.example/log?sig=synthetic"}})),
+  enterpriseLog("storage-failure", (r) => r.path.endsWith("/logs") ? {status:302,headers:{location:"https://ghe.example.com/api/storage/log?sig=synthetic"}} : {status:404}),
+  enterpriseLog("oversize", (r) => r.path.endsWith("/logs") ? {status:302,headers:{location:"https://ghe.example.com/api/storage/log?sig=synthetic"}} : {body:"x".repeat(4*1024*1024+1)}),
+);
+scenarios.push(check("missing-annotations", (r) => r.query ? answer(r) : r.path.includes("/annotations") ? {body:[{path:"src/a.ts",start_line:3,annotation_level:"failure",message:"build failed"}]} : r.path.includes("/check-runs/") ? {body:{conclusion:"failure",output:{title:"Build",summary:"broken"}}} : {body:{head_sha:sha,run_id:12}}, () => ({status:404})));
+const definitions = [
+  `name: Build\non:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        description: 'Deploy: choose target'\n        required: true\n        options: [dev, prod]\n        default: dev\n      dry_run:\n        type: boolean\n        default: false\n      count:\n        type: number\n        default: 3\n      env:\n        type: environment\n      message:\n        description: "Say: \\"hello\\""\njobs:\n  build:\n    runs-on: ubuntu-latest\n`,
+  `on: [push, workflow_dispatch]\njobs:\n  x:\n    runs-on: ubuntu-latest\n`,
+  `on: workflow_dispatch\n`,
+  `on:\n  workflow_dispatch:\n    inputs:\n      value:\n        type: choice\n        options: [a, a]\n`,
+];
+scenarios.push(workflow("dispatch-definitions", {includeWorkflows:true}, (r) => {
+  if (r.query) return {body:coreResponse({state:"CLOSED",headRefOid:sha,headRepository:{nameWithOwner:"acme/web",viewerPermission:"WRITE"}})};
+  if (r.path.includes("/actions/workflows?")) return {body:{total_count:definitions.length,workflows:definitions.map((_,i)=>({id:i+1,name:`Workflow ${i+1}`,path:`.github/workflows/flow${i+1}.yml`,state:"active"}))}};
+  const match = /flow([1-4])\.yml/u.exec(r.path);
+  return match ? {body:{encoding:"base64",content:Buffer.from(definitions[Number(match[1])-1] ?? "").toString("base64")}} : {status:404};
+}));

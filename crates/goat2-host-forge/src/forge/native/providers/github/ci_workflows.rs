@@ -4,6 +4,7 @@ use super::super::{
     transport::{Ctx, Rest, raw_failure},
 };
 use crate::forge::ForgeError;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 fn positive_id(v: &Value) -> Option<u64> {
     v.as_u64().filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
@@ -125,7 +126,24 @@ pub(super) async fn read(
 }
 
 /// An empty listing needs no workflow source decoding. Active workflows require the YAML port.
-pub(super) async fn dispatch_list(cx: &Ctx, key: &Key<'_>) -> Result<Value, ForgeError> {
+pub(super) async fn dispatch_list(
+    cx: &Ctx,
+    key: &Key<'_>,
+    head: &str,
+) -> Result<Value, ForgeError> {
+    let parts: Vec<_> = key.repository.split('/').collect();
+    if parts.len() != 2
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || *part == "."
+                || *part == ".."
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        })
+    {
+        return Err(ForgeError::Transport);
+    }
     let prefix = api::repo_route(key.repository).ok_or(ForgeError::Transport)?;
     let response = cx
         .rest(
@@ -137,7 +155,11 @@ pub(super) async fn dispatch_list(cx: &Ctx, key: &Key<'_>) -> Result<Value, Forg
         )
         .await
         .map_err(|e| super::super::transport::tagged_failure(&e, ForgeError::Unauthenticated))?;
-    if response.status != 200 || response.invalid_utf8() {
+    if response.status != 200
+        || response.invalid_utf8()
+        || response.truncated
+        || response.body.len() > 262144
+    {
         return Err(ForgeError::Transport);
     }
     let data = response.json().ok_or(ForgeError::Transport)?;
@@ -146,8 +168,110 @@ pub(super) async fn dispatch_list(cx: &Ctx, key: &Key<'_>) -> Result<Value, Forg
         .as_u64()
         .filter(|n| *n <= 9_007_199_254_740_991)
         .ok_or(ForgeError::Transport)?;
-    if !rows.is_empty() {
-        return Err(ForgeError::Unavailable);
+    let mut workflows = Vec::new();
+    let mut incomplete = false;
+    let mut used = 0;
+    for row in rows.iter().take(30) {
+        let Some(id) = positive_id(&row["id"]) else {
+            incomplete = true;
+            continue;
+        };
+        let Some(name) = row["name"]
+            .as_str()
+            .filter(|s| !s.is_empty() && short(s, 256))
+        else {
+            incomplete = true;
+            continue;
+        };
+        let Some(path) = row["path"].as_str().filter(|s| short(s, 512)) else {
+            incomplete = true;
+            continue;
+        };
+        if row["state"] != "active" {
+            continue;
+        }
+        let Some(filename) = path.strip_prefix(".github/workflows/") else {
+            incomplete = true;
+            continue;
+        };
+        if filename.is_empty()
+            || !filename
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            || !(filename.to_ascii_lowercase().ends_with(".yml")
+                || filename.to_ascii_lowercase().ends_with(".yaml"))
+        {
+            incomplete = true;
+            continue;
+        }
+        let response = match cx
+            .rest(
+                Rest::get(
+                    "listDispatchWorkflows",
+                    format!("{prefix}/contents/{path}?ref={head}"),
+                )
+                .max_bytes(262144),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(super::super::transport::GhError::NotFound { .. }) => continue,
+            Err(e) => {
+                return Err(super::super::transport::tagged_failure(
+                    &e,
+                    ForgeError::Unauthenticated,
+                ));
+            }
+        };
+        let parsed = (|| {
+            if response.status != 200
+                || response.invalid_utf8()
+                || response.truncated
+                || response.body.len() > 262144
+            {
+                return None;
+            }
+            let file = response.json()?;
+            if file["encoding"] != "base64" {
+                return None;
+            }
+            let content = file["content"].as_str()?;
+            if content.len() > 100000
+                || !content
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=\r\n".contains(&b))
+            {
+                return None;
+            }
+            let encoded = content.replace(['\r', '\n'], "");
+            let bytes = STANDARD.decode(&encoded).ok()?;
+            if bytes.len() > 65536 || STANDARD.encode(&bytes) != encoded {
+                return None;
+            }
+            let source = std::str::from_utf8(&bytes).ok()?;
+            super::yaml::parse(source).ok()
+        })();
+        let fields = match parsed {
+            None => {
+                incomplete = true;
+                continue;
+            }
+            Some(None) => continue,
+            Some(Some(v)) => v,
+        };
+        let item = json!({"id":id,"name":name,"inputs":fields});
+        used += item.to_string().len();
+        if used > 120 * 1024 {
+            incomplete = true;
+            break;
+        }
+        workflows.push(item);
     }
-    Ok(json!({"runs":[],"jobs":[],"workflows":[],"truncated":total > 30}))
+    Ok(
+        json!({"runs":[],"jobs":[],"workflows":workflows,"truncated":incomplete || total > 30 || rows.len() > 30}),
+    )
+}
+
+fn short(s: &str, limit: usize) -> bool {
+    s.encode_utf16().count() <= limit && !s.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
 }

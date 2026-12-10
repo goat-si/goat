@@ -5,11 +5,15 @@ use crate::forge::ForgeError;
 use serde_json::{Value, json};
 #[path = "ci_deployments.rs"]
 mod deployments;
+#[path = "ci_log.rs"]
+mod log;
 #[cfg(test)]
 #[path = "ci_tests.rs"]
 mod tests;
 #[path = "ci_workflows.rs"]
 mod workflows;
+#[path = "ci_yaml.rs"]
+mod yaml;
 
 pub(crate) async fn rpc_workflow_runs(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
     let mut base = params.clone();
@@ -47,7 +51,7 @@ pub(crate) async fn rpc_workflow_runs(cx: &Ctx, params: &Value) -> Result<Value,
         return Ok(json!({"runs":[],"jobs":[],"workflows":[],"truncated":false}));
     }
     if include {
-        return workflows::dispatch_list(cx, &key).await;
+        return workflows::dispatch_list(cx, &key, head).await;
     }
     workflows::read(cx, &key, head, run_id).await
 }
@@ -126,19 +130,7 @@ pub(crate) async fn rpc_check_log(cx: &Ctx, params: &Value) -> Result<Value, For
     {
         return Ok(json!({"log":null,"detail":"job head does not match pull request"}));
     }
-    // The shared HTTP seam currently discards the Location on 302. Do not follow or expose it.
-    match cx
-        .rest(
-            Rest::get("readCheckJob", format!("{path}/logs"))
-                .timeout(std::time::Duration::from_secs(15)),
-        )
-        .await
-    {
-        Err(GhError::Unauthorized) => Err(ForgeError::Unauthenticated),
-        Err(GhError::Failed { status: 403, .. }) => Err(ForgeError::Forbidden),
-        Err(e) => Err(e.fence().unwrap_or(ForgeError::Transport)),
-        Ok(_) => Err(ForgeError::Transport),
-    }
+    log::read(cx, key.host, &prefix, job, &path).await
 }
 
 pub(crate) async fn rpc_deployments(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
