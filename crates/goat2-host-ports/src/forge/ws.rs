@@ -26,6 +26,7 @@ use crate::ws::remote_panel::validate::{fs_gate_error, thread_cwd_error};
 
 mod pr_reads;
 pub mod pr_writes;
+pub mod apply_patch;
 
 /// Map [`ForgeHostError`] to a wire [`CommandError`] (v1 `AgentSurfaceError` shape).
 pub fn map_forge_error(err: ForgeHostError) -> CommandError {
