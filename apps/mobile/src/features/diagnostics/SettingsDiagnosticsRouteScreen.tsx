@@ -18,9 +18,12 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import {
   formatStartupCrashReport,
+  mergeCrashRecords,
   parseStartupCrashRecords,
   type StartupCrashRecord,
 } from "./crash-log-model";
+import { fatalErrorCrashRecords, readRecordedFatalErrors } from "./fatal-error-log";
+import { appFatalErrorLogFile } from "./fatal-error-log-file";
 import { ThreadStreamsSection, useThreadStreamDiagnostics } from "./ThreadStreamsSection";
 import { formatThreadStreamReport } from "@goat/client-runtime/state/thread-stream-diagnostics";
 
@@ -29,31 +32,42 @@ const LOG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 type CrashLogState =
   | { readonly status: "loading" }
-  | { readonly status: "unavailable" }
-  | { readonly status: "ready"; readonly records: ReadonlyArray<StartupCrashRecord> };
+  | {
+      readonly status: "ready";
+      readonly records: ReadonlyArray<StartupCrashRecord>;
+      /** expo-updates keeps launch crashes only in store and TestFlight builds. */
+      readonly startupLog: boolean;
+    };
 
-// Not kept alive: each visit to the screen re-reads the log.
+const startupCrashRecords: Effect.Effect<ReadonlyArray<StartupCrashRecord> | null> = Updates.isEnabled
+  ? Effect.tryPromise(() => Updates.readLogEntriesAsync(LOG_WINDOW_MS)).pipe(
+      Effect.map(parseStartupCrashRecords),
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          console.warn("[diagnostics] could not read the expo-updates log", error);
+          return null;
+        }),
+      ),
+    )
+  : Effect.succeed(null);
+
+// Not kept alive: each visit to the screen re-reads both logs.
 const crashLogAtom = Atom.make(
-  Effect.tryPromise(() => Updates.readLogEntriesAsync(LOG_WINDOW_MS)).pipe(
-    Effect.map((entries): CrashLogState => ({
+  Effect.map(
+    startupCrashRecords,
+    (startup): CrashLogState => ({
       status: "ready",
-      records: parseStartupCrashRecords(entries),
-    })),
-    Effect.catch((error) =>
-      Effect.sync((): CrashLogState => {
-        console.warn("[diagnostics] could not read the expo-updates log", error);
-        return { status: "unavailable" };
-      }),
-    ),
+      records: mergeCrashRecords(
+        startup ?? [],
+        fatalErrorCrashRecords(readRecordedFatalErrors(appFatalErrorLogFile(), Date.now())),
+      ),
+      startupLog: startup !== null,
+    }),
   ),
 ).pipe(Atom.withLabel("mobile:diagnostics-crash-log"));
 
-const UNAVAILABLE_CRASH_LOG_ATOM = Atom.make(
-  AsyncResult.success<CrashLogState>({ status: "unavailable" }),
-);
-
 function useCrashLogState(): CrashLogState {
-  const result = useAtomValue(Updates.isEnabled ? crashLogAtom : UNAVAILABLE_CRASH_LOG_ATOM);
+  const result = useAtomValue(crashLogAtom);
   return AsyncResult.isSuccess(result) ? result.value : { status: "loading" };
 }
 
@@ -95,23 +109,21 @@ export function SettingsDiagnosticsRouteScreen() {
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
       >
-        <SettingsSection title="Startup crashes">
+        <SettingsSection title="Crashes">
           {state.status === "loading" ? (
             <View className="items-center gap-3 px-6 py-8">
               <AppActivityIndicator />
               <Text className="text-center text-sm text-foreground-muted">Reading crash log…</Text>
             </View>
-          ) : state.status === "unavailable" ? (
-            <EmptyState
-              icon="exclamationmark.triangle"
-              title="Crash log unavailable"
-              detail="Startup crash records are only kept in store and TestFlight builds."
-            />
           ) : records.length === 0 ? (
             <EmptyState
               icon="checkmark.circle"
-              title="No startup crashes"
-              detail="Nothing has taken the app down during launch in the last 7 days."
+              title="No crashes recorded"
+              detail={
+                state.startupLog
+                  ? "No JavaScript error has closed the app in the last 7 days."
+                  : "No JavaScript error has closed the app in the last 7 days. Errors during launch are kept only in store and TestFlight builds."
+              }
             />
           ) : (
             records.map((record, index) => (
@@ -149,7 +161,7 @@ export function SettingsDiagnosticsRouteScreen() {
 }
 
 function EmptyState(props: {
-  readonly icon: "exclamationmark.triangle" | "checkmark.circle";
+  readonly icon: "checkmark.circle";
   readonly title: string;
   readonly detail: string;
 }) {

@@ -1,0 +1,140 @@
+import { compactFrame, type StartupCrashRecord } from "./crash-log-model";
+
+/** The device file holding the JavaScript errors that closed the app (Paths.document). */
+export const FATAL_ERROR_LOG_FILE = "fatal-js-errors.json";
+/** Same window as the expo-updates log the Diagnostics screen reads beside it. */
+export const FATAL_ERROR_LOG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_RECORDS = 5;
+const MAX_MESSAGE_CHARS = 1_000;
+const MAX_STACK_CHARS = 6_000;
+
+export interface FatalErrorLogFile {
+  readonly read: () => string | null;
+  readonly write: (text: string) => void;
+}
+
+export interface RecordedFatalError {
+  readonly timestamp: number;
+  readonly message: string;
+  readonly stack: string;
+}
+
+type GlobalErrorHandler = (error: unknown, isFatal?: boolean) => void;
+
+export interface ErrorUtilsLike {
+  readonly getGlobalHandler: () => GlobalErrorHandler;
+  readonly setGlobalHandler: (handler: GlobalErrorHandler) => void;
+}
+
+const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/([?#&;](?:token|code|key|secret|password|auth|pen|sig|signature)=)[^&#\s"'\x60]+/gi, "$1***"],
+  [/\b(Bearer|Basic)\s+[\w.~+/=-]+/g, "$1 ***"],
+];
+
+/** Masks pairing tokens, keys and bearer credentials an error message may quote from a URL or header. */
+export function redactFatalErrorText(text: string): string {
+  return SECRET_PATTERNS.reduce((result, [pattern, mask]) => result.replace(pattern, mask), text);
+}
+
+function bounded(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}… (${text.length - max} more characters)`;
+}
+
+function describe(error: unknown): { readonly message: string; readonly stack: string } {
+  if (error instanceof Error) {
+    return {
+      message: `${error.name}: ${error.message}`,
+      stack: typeof error.stack === "string" ? error.stack : "",
+    };
+  }
+  try {
+    return { message: String(error), stack: "" };
+  } catch {
+    return { message: "A value that is not an Error was thrown.", stack: "" };
+  }
+}
+
+function isRecordedFatalError(value: unknown): value is RecordedFatalError {
+  if (typeof value !== "object" || value === null) return false;
+  const entry = value as Record<string, unknown>;
+  return (
+    typeof entry.timestamp === "number" &&
+    typeof entry.message === "string" &&
+    typeof entry.stack === "string"
+  );
+}
+
+/** The recorded errors from the last seven days, oldest first; an unreadable log reads as empty. */
+export function readRecordedFatalErrors(
+  file: FatalErrorLogFile,
+  now: number,
+): ReadonlyArray<RecordedFatalError> {
+  let parsed: unknown;
+  try {
+    const text = file.read();
+    if (text === null) return [];
+    parsed = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (entry): entry is RecordedFatalError =>
+      isRecordedFatalError(entry) && now - entry.timestamp <= FATAL_ERROR_LOG_WINDOW_MS,
+  );
+}
+
+/** Appends one bounded, redacted record and keeps the newest five. */
+export function recordFatalError(file: FatalErrorLogFile, error: unknown, now: number): void {
+  const { message, stack } = describe(error);
+  const entry: RecordedFatalError = {
+    timestamp: now,
+    message: bounded(redactFatalErrorText(message), MAX_MESSAGE_CHARS),
+    stack: bounded(redactFatalErrorText(stack), MAX_STACK_CHARS),
+  };
+  const next = [...readRecordedFatalErrors(file, now), entry].slice(-MAX_RECORDS);
+  file.write(JSON.stringify(next));
+}
+
+/**
+ * Release builds turn a fatal JavaScript error into an Objective-C exception (RCTFatal) whose
+ * reason iOS no longer keeps in the crash report, and expo-updates logs only the ones raised during
+ * launch. This writes every fatal error to the device file first, synchronously because the app
+ * aborts right after, then hands it to the handler it replaced, so the app still stops as before.
+ */
+export function installFatalErrorRecorder(
+  errorUtils: ErrorUtilsLike,
+  file: FatalErrorLogFile,
+  now: () => number = Date.now,
+): void {
+  const previous = errorUtils.getGlobalHandler();
+  errorUtils.setGlobalHandler((error, isFatal) => {
+    if (isFatal) {
+      try {
+        recordFatalError(file, error, now());
+      } catch (cause) {
+        console.warn("[diagnostics] could not record a fatal JavaScript error", cause);
+      }
+    }
+    previous(error, isFatal);
+  });
+}
+
+/** Recorded errors as Diagnostics crash rows, newest first. */
+export function fatalErrorCrashRecords(
+  entries: ReadonlyArray<RecordedFatalError>,
+): ReadonlyArray<StartupCrashRecord> {
+  return entries
+    .map((entry) => ({
+      timestamp: entry.timestamp,
+      description: entry.message,
+      frames: entry.stack
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("at "))
+        .map(compactFrame),
+      detail: `Description: ${entry.message}\n${entry.stack}`.trim(),
+    }))
+    .sort((left, right) => right.timestamp - left.timestamp);
+}
+
