@@ -1,0 +1,283 @@
+//! The native GitLab backend behind the router and `ForgeService`: selection, admission order and
+//! the full dispatch path (credential checks, fence, host-side answer validation).
+
+use std::{
+    num::NonZeroU32,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+};
+
+use async_trait::async_trait;
+use serde_json::json;
+
+use super::testkit::{Fixture, TOKEN};
+use super::{GitLabBackend, cli_auth::Glab};
+use crate::forge::native::{
+    NativeContext, NativeForgeBackend, NativeProvider, NativeSelection, Route, RouterForgeBackend,
+};
+use crate::forge::{
+    DispatchFence, ExecutionContext, ForgeError, ForgeOperation, ForgeRead, ForgeService,
+    PrReadParams, PullRequestRef, ScopedForgeBackend, State,
+    credentials::{CredentialError, CredentialMetadata, CredentialSnapshot, CredentialSource},
+};
+use crate::secrets::SecretValue;
+
+fn snapshot(origin: &str) -> CredentialSnapshot {
+    CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "gitlab".into(),
+            origin: origin.into(),
+            account: Some("alice".into()),
+            secret_kind: None,
+        },
+        SecretValue::new(TOKEN),
+    )
+    .unwrap()
+}
+
+fn fence(snapshot: &CredentialSnapshot) -> DispatchFence {
+    DispatchFence {
+        snapshot: snapshot.clone(),
+        state: Arc::new(Mutex::new(State::default())),
+        invalidated: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+fn request(host: &str) -> PullRequestRef {
+    PullRequestRef {
+        cwd: "/repo".into(),
+        host: host.into(),
+        repository: "team/repo".into(),
+        number: NonZeroU32::new(7).unwrap(),
+    }
+}
+
+fn context(operation: ForgeOperation) -> ExecutionContext {
+    ExecutionContext {
+        execution: "local".into(),
+        operation,
+    }
+}
+
+fn refused<T>(
+    dispatched: Result<
+        futures_util::future::BoxFuture<'static, Result<T, crate::forge::ForgeBackendError>>,
+        crate::forge::ForgeBackendError,
+    >,
+) -> ForgeError {
+    match dispatched {
+        Ok(_) => panic!("dispatch was accepted"),
+        Err(error) => *error.downcast::<ForgeError>().unwrap(),
+    }
+}
+
+async fn answer<T>(
+    dispatched: Result<
+        futures_util::future::BoxFuture<'static, Result<T, crate::forge::ForgeBackendError>>,
+        crate::forge::ForgeBackendError,
+    >,
+) -> Result<T, ForgeError> {
+    match dispatched {
+        Ok(future) => future
+            .await
+            .map_err(|e| *e.downcast::<ForgeError>().unwrap()),
+        Err(error) => Err(*error.downcast::<ForgeError>().unwrap()),
+    }
+}
+
+#[test]
+fn gitlab_in_forge_native_routes_to_the_native_backend() {
+    for value in ["gitlab", "all", "github,gitlab"] {
+        let router = RouterForgeBackend::from_selection(
+            None,
+            NativeSelection::parse(Some(value)),
+            &NativeContext::default(),
+        );
+        assert_eq!(
+            router.route("gitlab"),
+            Route::Native(NativeProvider::Gitlab)
+        );
+        assert!(
+            router
+                .gitlab_cli_source("/data".into(), "https://gitlab.com".into(), None)
+                .is_some()
+        );
+    }
+    let helper_only = RouterForgeBackend::from_selection(
+        None,
+        Ok(NativeSelection::helper_only()),
+        &NativeContext::default(),
+    );
+    assert_eq!(helper_only.route("gitlab"), Route::Helper);
+}
+
+#[tokio::test]
+async fn admission_refuses_like_the_helper_path_before_any_request() {
+    let backend = GitLabBackend::for_tests(Glab::from_path());
+    let snap = snapshot("https://gitlab.example.test");
+    let identity = snap.identity().clone();
+    let value = SecretValue::new(TOKEN);
+    let pr = request("gitlab.example.test");
+    // Host frame checks (helper/scoped.rs).
+    assert_eq!(
+        refused(backend.dispatch_pr_write(
+            &pr,
+            "pr.nope",
+            &json!({}),
+            &identity,
+            Some(&value),
+            fence(&snap)
+        )),
+        ForgeError::BadRequest
+    );
+    assert_eq!(
+        refused(backend.dispatch_pr_write(
+            &pr,
+            "pr.comment",
+            &json!({"body": "x"}),
+            &identity,
+            None,
+            fence(&snap)
+        )),
+        ForgeError::Unavailable
+    );
+    // The helper's parse (bad_request reaches the host as Transport) and GitHub-only methods.
+    assert_eq!(
+        refused(backend.dispatch_pr_write(
+            &pr,
+            "pr.comment",
+            &json!({"body": ""}),
+            &identity,
+            Some(&value),
+            fence(&snap)
+        )),
+        ForgeError::Transport
+    );
+    assert_eq!(
+        refused(backend.dispatch_pr_write(
+            &pr,
+            "issue.capabilities",
+            &json!({}),
+            &identity,
+            Some(&value),
+            fence(&snap)
+        )),
+        ForgeError::Unavailable
+    );
+    // The requested host must be the credential origin's authority.
+    assert_eq!(
+        refused(backend.dispatch_pr_write(
+            &request("other.test"),
+            "pr.comment",
+            &json!({"body": "x"}),
+            &identity,
+            Some(&value),
+            fence(&snap)
+        )),
+        ForgeError::Transport
+    );
+    // Reads the helper's GitLab driver never had.
+    for params in [
+        PrReadParams::ViewedFiles,
+        PrReadParams::Deployments,
+        PrReadParams::Issue,
+    ] {
+        assert_eq!(
+            refused(backend.dispatch_pr_read(
+                &pr,
+                &params,
+                &context(ForgeOperation::PullRequestTimeline),
+                &identity,
+                Some(&value),
+                fence(&snap)
+            )),
+            ForgeError::Unavailable
+        );
+    }
+    assert_eq!(
+        refused(backend.dispatch_operation(
+            &pr,
+            &context(ForgeOperation::PullRequestList),
+            &identity,
+            Some(&value),
+            fence(&snap)
+        )),
+        ForgeError::Unavailable
+    );
+}
+
+#[tokio::test]
+async fn a_plain_http_origin_is_refused_in_production() {
+    let backend = GitLabBackend::new(Default::default(), false);
+    let snap = snapshot("http://gitlab.example.test");
+    let value = SecretValue::new(TOKEN);
+    let result = answer(backend.dispatch_operation(
+        &request("gitlab.example.test"),
+        &context(ForgeOperation::PullRequestSummary),
+        snap.identity(),
+        Some(&value),
+        fence(&snap),
+    ))
+    .await;
+    assert_eq!(result.unwrap_err(), ForgeError::Unavailable);
+}
+
+#[tokio::test]
+async fn an_invalidated_fence_sends_nothing() {
+    let backend = GitLabBackend::for_tests(Glab::from_path());
+    let snap = snapshot("http://127.0.0.1:9");
+    let value = SecretValue::new(TOKEN);
+    let stale = fence(&snap);
+    stale
+        .invalidated
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let result = answer(backend.dispatch_operation(
+        &request("127.0.0.1:9"),
+        &context(ForgeOperation::PullRequestSummary),
+        snap.identity(),
+        Some(&value),
+        stale,
+    ))
+    .await;
+    assert_eq!(result.unwrap_err(), ForgeError::Invalidated);
+}
+
+struct Fixed(CredentialSnapshot);
+#[async_trait]
+impl CredentialSource for Fixed {
+    async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The recorded pr.get, end to end: ForgeService -> router -> native backend -> loopback GitLab.
+#[tokio::test]
+async fn a_summary_read_through_forge_service_matches_the_helper() {
+    let fixture = Fixture::load("summary-open");
+    let server = super::testkit::Server::start_fixture(&fixture).await;
+    let router = RouterForgeBackend::with_backends(
+        None,
+        Ok(NativeSelection::of([NativeProvider::Gitlab])),
+        [(
+            NativeProvider::Gitlab,
+            Arc::new(GitLabBackend::for_tests(Glab::from_path())) as Arc<dyn NativeForgeBackend>,
+        )],
+    );
+    let read = ForgeService::with_credentials(Arc::new(router))
+        .read_fresh_scoped(
+            request(&server.host),
+            context(ForgeOperation::PullRequestSummary),
+            Arc::new(Fixed(snapshot(&server.origin))),
+        )
+        .await
+        .unwrap();
+    let ForgeRead::Summary(summary) = read else {
+        panic!("not a summary");
+    };
+    assert_eq!(summary.number.get(), 7);
+    assert_eq!(summary.title, "Improve tests");
+    assert_eq!(
+        summary.url,
+        format!("{}/team/repo/-/merge_requests/7", server.origin)
+    );
+    assert!(server.problems().is_empty(), "{:?}", server.problems());
+}

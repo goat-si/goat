@@ -188,6 +188,42 @@ impl Server {
     }
 
     /// Problems seen so far plus every exchange left unused.
+    pub(crate) fn problems(&self) -> Vec<String> {
+        self.finish()
+    }
+
+    /// A server for a fixture's exchanges, placeholders filled for its own origin.
+    pub(crate) async fn start_fixture(fixture: &Fixture) -> Self {
+        let server = Self::start(Vec::new()).await;
+        let exchanges = fixture
+            .exchanges
+            .iter()
+            .map(|exchange| Exchange {
+                path: exchange
+                    .path
+                    .replace("{{origin}}", &server.origin)
+                    .replace("{{host}}", &server.host),
+                json: exchange
+                    .json
+                    .as_ref()
+                    .map(|v| fill(v, &server.origin, &server.host)),
+                body: String::from_utf8_lossy(&exchange.body)
+                    .replace("{{origin}}", &server.origin)
+                    .replace("{{host}}", &server.host)
+                    .replace("{{token}}", TOKEN)
+                    .into_bytes(),
+                ..exchange.clone()
+            })
+            .collect::<Vec<_>>();
+        server
+            .state
+            .lock()
+            .expect("replay state")
+            .exchanges
+            .extend(exchanges.into_iter().map(|e| (e, false)));
+        server
+    }
+
     fn finish(&self) -> Vec<String> {
         let state = self.state.lock().expect("replay state");
         let mut problems = state.problems.clone();
@@ -388,7 +424,7 @@ fn read_op(method: &str, params: &Map<String, Value>) -> Option<ReadOp> {
 /// Replay one fixture against the native backend built with `glab`.
 pub(crate) async fn run_with(name: &str, glab: Glab) -> Result<(), String> {
     let fixture = Fixture::load(name);
-    let server = Server::start(fixture.exchanges.clone()).await;
+    let server = Server::start_fixture(&fixture).await;
     let backend = GitLabBackend::for_tests(glab);
     let params = fill(&fixture.params, &server.origin, &server.host);
     let params = params.as_object().cloned().unwrap_or_default();

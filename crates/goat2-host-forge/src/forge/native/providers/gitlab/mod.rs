@@ -61,6 +61,8 @@ mod timeline;
 #[cfg(test)]
 mod actions_tests;
 #[cfg(test)]
+mod backend_tests;
+#[cfg(test)]
 mod cli_auth_tests;
 #[cfg(test)]
 mod detail_tests;
