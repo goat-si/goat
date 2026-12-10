@@ -32,7 +32,8 @@ The machine's own goat2-host service was never stopped or touched: every boot us
   abrupt host death. The test binary re-runs itself as an owner that starts a child through
   `ProcessTree::spawn`; the child starts a grandchild with plain CreateProcess. After both prove they started (pid
   file), the owner is ended with TerminateProcess (no destructor, as a crash or hard kill), and the child and
-  grandchild must exit within 10 s (waited on through process handles, so pid reuse cannot fool it).
+  grandchild must exit within one shared 10 s deadline (waited on through process handles, so pid reuse cannot fool
+  it). A drop guard kills and reaps the owner and ends any descendant still running on every path out of the test.
 
 ## Windows-only failures fixed (all in tests)
 
@@ -64,14 +65,17 @@ line: os error 206); it was run per changed crate instead.
   H3 54.6/55.7/54.0/54.9/54.4). Every host left on stdin close; no scratch goat2-host survived (only the machine's
   service process remained).
 - `cargo test -p goat2-engine-api`: 87 lib + the new A9 test pass. Red first by mutation: without
-  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` both survived the owner (`[false, false]`). Load proof: 50/50 runs with 16
-  busy loops on 16 cores, 94 s, every busy loop reaped.
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` both survived the owner (`[false, false]`, failed at 10.2 s, nothing left
+  running afterwards). Load proof on the final test: 50/50 runs with 16 busy loops on 16 cores, 72 s, every busy loop
+  and test process reaped.
 - `cargo test -p goat2-host-ports -p goat2-host-service`: 186 + 405 pass, 0 fail (service: 1 ignored), including the
   17 Windows MCP key ACL tests, the Windows updater/Job Object breakaway tests and the PowerShell quoting tests.
-- `cargo test -p goat2-host-core --lib`: 7 Windows failures before; the 7 tests and their module pass after.
+- `cargo test -p goat2-host-core --lib`: 1316 pass / 7 fail on the base; 1323 pass, 0 fail, 1 ignored after.
+- `cargo clippy --locked --all-targets -p goat2-engine-api -p goat2-host-ports -p goat2-host-core -- -D warnings`:
+  clean; `cargo fmt --check` per changed crate: clean.
 - PowerShell 5.1 / 7: every Windows command the host sends starts `powershell.exe ... -EncodedCommand`, so the outer
   shell only passes base64. Observed: the same command line run from PowerShell 7.7.1 and from cmd.exe ran the
-  script in 5.1 and delivered `C:\Users\R&D x\My Data\` trimmed and intact.
+  script in 5.1 and delivered a synthetic data dir holding `&`, a space and a trailing backslash, trimmed and intact.
 - `pnpm check:ratchets` exit 0 (host-core-src-lines 152078 <= 152090, unchanged; no ratchet raised),
   `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
 
@@ -79,3 +83,15 @@ NOT RUN: macOS/Linux runs of the changed bench code (the POSIX path is unchanged
 fails the sample there too, which it already did). NOT RUN: an official clean-machine Windows baseline. NOT RUN:
 Windows PowerShell under Constrained Language Mode and 32-bit Node (System32 redirection gives 32-bit PowerShell,
 which reads the same table).
+NOT RUN: macOS/Linux builds of the cfg-gated `computer_use_install_tests.rs` (the gate matches the Linux-only tests
+that use those items) and of the test-only host-core edits (each Windows branch is `cfg!(windows)` or a no-op
+`plain_path` off Windows).
+
+## Review (Codex gpt-6.1-terra xhigh, read-only)
+
+- Round 1 on `f021e1c75b`: APPROVE, no P0/P1. P2 fixed: a malformed Windows table row was skipped, so a surviving
+  root could give an understated footprint; the table is now refused (test added). Noted, no change: equal-millisecond
+  pid reuse cannot be excluded by creation time; a 32-bit Node gets 32-bit PowerShell, which reads the same table.
+- Round 2 on `3846e10e40` (final): APPROVE, no P0/P1. P2 fixed: the two 10 s waits were sequential (now one
+  deadline); a failure before the kill left the owner running (now a drop guard reaps everything). P3 fixed: a
+  synthetic test path in this entry read like a local path.

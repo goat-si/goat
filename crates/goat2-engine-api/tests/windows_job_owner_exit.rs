@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
@@ -47,11 +47,35 @@ fn open(pid: u32) -> OwnedHandle {
 }
 
 fn exited_within(process: &OwnedHandle, wait: Duration) -> bool {
-    // SAFETY: the handle is live and owned.
-    match unsafe { WaitForSingleObject(process.as_raw_handle(), wait.as_millis() as u32) } {
-        WAIT_OBJECT_0 => true,
-        WAIT_TIMEOUT => false,
-        other => panic!("WaitForSingleObject returned {other}"),
+    // SAFETY: the handle is live and owned. A failed wait counts as still running, so a caller never panics in a
+    // cleanup path.
+    unsafe {
+        WaitForSingleObject(process.as_raw_handle(), wait.as_millis() as u32) == WAIT_OBJECT_0
+    }
+}
+
+/// Kills and reaps the owner and ends every descendant still running, on every path out of the test (a failed
+/// assertion included), so no process outlives it. An open handle keeps a pid from being reused, so taskkill by pid
+/// can only reach the process the handle names.
+struct Reaper {
+    owner: Option<std::process::Child>,
+    tree: Vec<(u32, OwnedHandle)>,
+}
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        if let Some(mut owner) = self.owner.take() {
+            let _ = owner.kill();
+            let _ = owner.wait();
+        }
+        for (pid, process) in &self.tree {
+            if !exited_within(process, Duration::ZERO) {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .output();
+                let _ = exited_within(process, Duration::from_secs(10));
+            }
+        }
     }
 }
 
@@ -94,44 +118,47 @@ fn job_tree_role() {
 #[test]
 fn owner_killed_abruptly_ends_its_whole_tree() {
     let dir = tempfile::tempdir().unwrap();
-    let mut owner = rerun("owner", dir.path()).spawn().unwrap();
+    let mut reaper = Reaper {
+        owner: Some(rerun("owner", dir.path()).spawn().unwrap()),
+        tree: Vec::new(),
+    };
     // The child proves it started (and started the leaf) before anything is timed.
     let started = Instant::now();
     let pids = loop {
         if let Ok(text) = std::fs::read_to_string(dir.path().join("pids")) {
             break text;
         }
-        if started.elapsed() > Duration::from_secs(30) || owner.try_wait().unwrap().is_some() {
-            let _ = owner.kill();
-            panic!("the owner's child never reported its pids");
-        }
+        let owner_left = reaper.owner.as_mut().unwrap().try_wait().unwrap().is_some();
+        assert!(
+            started.elapsed() < Duration::from_secs(30) && !owner_left,
+            "the owner's child never reported its pids"
+        );
         // discipline-allow: test-fixed-sleep poll interval of the bounded wait for the child's start proof
         std::thread::sleep(Duration::from_millis(20));
     };
     let pids: Vec<u32> = pids.split(' ').map(|p| p.parse().unwrap()).collect();
-    let tree: Vec<OwnedHandle> = pids.iter().map(|&pid| open(pid)).collect();
-    for process in &tree {
+    for &pid in &pids {
+        reaper.tree.push((pid, open(pid)));
+    }
+    for (pid, process) in &reaper.tree {
         assert!(
             !exited_within(process, Duration::ZERO),
-            "the tree runs before its owner dies"
+            "pid {pid} runs before its owner dies"
         );
     }
 
     // TerminateProcess: no destructor, no shutdown path, exactly what a crash or a hard kill leaves.
+    let owner = reaper.owner.as_mut().unwrap();
     owner.kill().unwrap();
     owner.wait().unwrap();
 
-    let ended: Vec<bool> = tree
+    // One 10 s deadline for the whole tree.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ended: Vec<bool> = reaper
+        .tree
         .iter()
-        .map(|p| exited_within(p, Duration::from_secs(10)))
+        .map(|(_, p)| exited_within(p, deadline.saturating_duration_since(Instant::now())))
         .collect();
-    if ended.iter().any(|e| !e) {
-        for &pid in &pids {
-            let _ = Command::new("taskkill")
-                .args(["/F", "/PID", &pid.to_string()])
-                .output();
-        }
-    }
     assert_eq!(
         ended,
         [true, true],
