@@ -15,6 +15,9 @@ pub(crate) struct ActivityKey {
 
 impl ActivityKey {
     pub(crate) fn from_params(params: &Value) -> Option<Self> {
+        for field in ["cwd", "host", "repository"] {
+            params.get(field)?.as_str().filter(|s| !s.is_empty())?;
+        }
         let repository = params.get("repository")?.as_str()?;
         let mut parts = repository.trim().split('/').filter(|s| !s.is_empty()).rev();
         let name = parts.next().unwrap_or("").to_owned();

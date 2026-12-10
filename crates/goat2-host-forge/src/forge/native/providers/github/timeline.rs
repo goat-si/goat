@@ -402,6 +402,13 @@ pub(super) async fn read_activity(cx: &Ctx, params: &Value) -> Result<Value, For
 }
 
 pub(crate) async fn rpc_timeline(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    if params.as_object().is_none_or(|object| {
+        object
+            .keys()
+            .any(|key| !["cwd", "host", "repository", "number"].contains(&key.as_str()))
+    }) {
+        return Err(ForgeError::Transport);
+    }
     let key = ActivityKey::from_params(params).ok_or(ForgeError::Transport)?;
     let activity = super::activity_read::get_change_request_activity(cx, params).await?;
     let mut result = serde_json::to_value(activity).map_err(|_| ForgeError::Transport)?;

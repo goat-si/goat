@@ -43,6 +43,7 @@ bothPages.data.repository.pullRequest.comments.pageInfo = { hasNextPage: true, e
 const commitPagedReviews = structuredClone(commitReviews) as any;
 commitPagedReviews.data.repository.pullRequest.reviewThreads = pagedThreads.data.repository.pullRequest.reviewThreads;
 export const scenarios: Scenario[] = [
+  { file: "timeline/invalid-key.json", name: "timeline rejects an empty cwd", method: "pr.timeline", params: { ...key, cwd: "" }, answer: () => ({ status: 599 }) },
   { file: "timeline/enterprise-threads.json", name: "enterprise timeline with a review thread", method: "pr.timeline", params: { ...key, host: "ghe.example.com" }, answer: (request) => ({ body: request.query.includes("PullRequestActivity") ? activity : oneThread }) },
   { file: "timeline/commit-review-pages.json", name: "timeline interleaves commit stats and review pages", method: "pr.timeline", params: key, answer: (request) => ({ body: request.query.includes("PullRequestActivity") ? commitActivity : request.query.includes("PullRequestCommitStats") ? { data: { nodes: [{ __typename: "Commit", oid: commitOid, additions: 3, deletions: 1 }] } } : request.query.includes("ReviewThreadPages") ? secondThread : commitPagedReviews }) },
   { file: "timeline/concurrent-pages.json", name: "timeline pages activity and reviews", method: "pr.timeline", params: key, answer: (request) => ({ body: request.query.includes("PullRequestActivity") ? request.variables?.commentsAfter ? activity : bothPages : request.query.includes("ReviewThreadPages") ? secondThread : pagedThreads }) },

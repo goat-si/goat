@@ -132,6 +132,53 @@ async fn prefer_pinned(cx: &Ctx, route: &str, page: Value) -> Result<Value, Forg
 }
 
 pub(crate) async fn rpc_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    request_route(params)?;
+    if params.as_object().is_none_or(|object| {
+        object.keys().any(|key| {
+            ![
+                "cwd",
+                "host",
+                "repository",
+                "number",
+                "cursor",
+                "commit",
+                "path",
+                "revision",
+            ]
+            .contains(&key.as_str())
+        })
+    }) {
+        return Err(ForgeError::Transport);
+    }
+    for key in ["cursor", "commit"] {
+        if params
+            .get(key)
+            .is_some_and(|value| value.as_str().is_none_or(|s| s.is_empty() || s.trim() != s))
+        {
+            return Err(ForgeError::Transport);
+        }
+    }
+    if params.get("path").is_some_and(|value| {
+        value
+            .as_str()
+            .is_none_or(|s| s.is_empty() || s.encode_utf16().count() > 4096)
+    }) {
+        return Err(ForgeError::Transport);
+    }
+    if let Some(revision) = params.get("revision") {
+        let valid = revision.as_object().is_some_and(|object| {
+            object.len() == 2
+                && ["baseSha", "headSha"].iter().all(|key| {
+                    object
+                        .get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty() && s.trim() == s)
+                })
+        });
+        if !valid {
+            return Err(ForgeError::Transport);
+        }
+    }
     let resume = frame::resume(cx, params)?;
     let mut provider_params = params.clone();
     if let Some(resume) = resume {
@@ -157,7 +204,8 @@ async fn scoped_commit(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
     if !(7..=64).contains(&wanted.len()) || !wanted.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(ForgeError::NotFound);
     }
-    let timeline = super::timeline::rpc_timeline(cx, params).await?;
+    let timeline_params = json!({"cwd":params["cwd"],"host":params["host"],"repository":params["repository"],"number":params["number"]});
+    let timeline = super::timeline::rpc_timeline(cx, &timeline_params).await?;
     let matches: Vec<_> = timeline["commits"]
         .as_array()
         .ok_or(ForgeError::Transport)?
@@ -299,8 +347,30 @@ async fn provider_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
 pub(crate) async fn rpc_diff_file_contents(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
     use super::api::encode_component;
     use std::collections::HashSet;
-    let scoped = scoped_commit(cx, params).await?;
-    let params = &scoped;
+    request_route(params)?;
+    if params.as_object().is_none_or(|object| {
+        object.keys().any(|key| {
+            ![
+                "cwd",
+                "host",
+                "repository",
+                "number",
+                "commit",
+                "changeType",
+                "oldPath",
+                "newPath",
+            ]
+            .contains(&key.as_str())
+        })
+    }) {
+        return Err(ForgeError::Transport);
+    }
+    if params
+        .get("commit")
+        .is_some_and(|value| value.as_str().is_none_or(|s| s.is_empty() || s.trim() != s))
+    {
+        return Err(ForgeError::Transport);
+    }
     let old_path = params
         .get("oldPath")
         .and_then(Value::as_str)
@@ -316,6 +386,8 @@ pub(crate) async fn rpc_diff_file_contents(cx: &Ctx, params: &Value) -> Result<V
         .and_then(Value::as_str)
         .filter(|s| ["change", "rename-pure", "rename-changed", "new", "deleted"].contains(s))
         .ok_or(ForgeError::Transport)?;
+    let scoped = scoped_commit(cx, params).await?;
+    let params = &scoped;
     let mut seen = HashSet::new();
     let mut cursor: Option<String> = None;
     loop {
