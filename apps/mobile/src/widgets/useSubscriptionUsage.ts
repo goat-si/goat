@@ -21,6 +21,7 @@ export function useSubscriptionUsage(enabled = true) {
   );
 
   useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
     const update = () => {
       if (!enabled || AppState.currentState !== "active") return;
       const connected = [...appAtomRegistry.get(environmentPresentations.presentationsAtom)]
@@ -28,13 +29,20 @@ export function useSubscriptionUsage(enabled = true) {
         .map(([id]) => id);
       void refresh(connected, Date.now());
     };
+    const updateAppState = () => {
+      if (timer !== undefined) clearInterval(timer);
+      timer = undefined;
+      if (!enabled || AppState.currentState !== "active") return;
+      update();
+      timer = setInterval(update, WIDGET_REFRESH_INTERVAL);
+    };
     const unsubscribe = appAtomRegistry.subscribe(
       environmentPresentations.presentationsAtom,
       update,
-      { immediate: true },
+      { immediate: false },
     );
-    const subscription = AppState.addEventListener("change", update);
-    const timer = setInterval(update, WIDGET_REFRESH_INTERVAL);
+    const subscription = AppState.addEventListener("change", updateAppState);
+    updateAppState();
     return () => {
       unsubscribe();
       subscription.remove();
