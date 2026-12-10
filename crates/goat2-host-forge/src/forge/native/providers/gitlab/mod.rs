@@ -423,11 +423,19 @@ impl GitLabBackend {
         Ok(async move {
             let result = async {
                 fence.run(|| ())?;
-                checkout::admit(&folder, shared.credential_context.as_deref(), &key, write).await?;
+                let binding = checkout::Binding {
+                    folder,
+                    context: shared.credential_context.clone(),
+                    key: key.clone(),
+                    write,
+                };
+                binding.check().await?;
                 let token = shared.token(&identity, value).await?;
                 let client = shared.client(identity.origin())?;
                 let call = Call {
-                    api: GitLabApi::new(client, token, identity).with_fence(fence),
+                    api: GitLabApi::new(client, token, identity)
+                        .with_binding(binding)
+                        .with_fence(fence),
                     key,
                     cwd,
                 };

@@ -495,19 +495,70 @@ async fn a_cancelled_revert_removes_its_branch() {
         .unwrap();
     let revert = "/api/v4/projects/team%2Frepo/repository/commits/abcdef1234567890abcdef1234567890abcdef12/revert";
     server.stall("POST", revert);
+    let (served, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+    server.on_served(move |_| {
+        let _ = served.send(());
+    });
     let task = tokio::spawn(dispatched);
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     // The revert request is in flight (and stalled): the branch exists and the guard is armed.
-    while !server.was_served("POST", revert) {
-        assert!(tokio::time::Instant::now() < deadline, "revert never sent");
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    }
+    bounded(served_request(&server, &mut arrivals, "POST", revert)).await;
     task.abort();
     let _ = task.await;
-    while !server.was_served("DELETE", delete) {
-        assert!(tokio::time::Instant::now() < deadline, "branch left behind");
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    bounded(served_request(&server, &mut arrivals, "DELETE", delete)).await;
+}
+
+/// Wakes on each matched request until `method path` has been served.
+async fn served_request(
+    server: &super::testkit::Server,
+    arrivals: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    method: &str,
+    path: &str,
+) {
+    while !server.was_served(method, path) {
+        assert!(arrivals.recv().await.is_some(), "the server stopped");
     }
+}
+
+/// An event-driven wait with an upper bound, so a missing request fails instead of hanging.
+async fn bounded<T>(wait: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        .await
+        .expect("the awaited request never arrived")
+}
+
+/// The checkout binding is re-proved before every request: a folder whose remote changes after the
+/// first read sends no later mutation (the helper re-read the remotes before each glab child).
+#[tokio::test]
+async fn a_remote_changed_mid_call_stops_the_next_request() {
+    let fixture = Fixture::load("action-draft");
+    let server = super::testkit::Server::start_fixture(&fixture).await;
+    let repo = checkout(&format!("{}/team/repo.git", server.origin));
+    let folder = repo.path().to_path_buf();
+    let other = format!("{}/team/other.git", server.origin);
+    server.on_served(move |served| {
+        if served == 1 {
+            let status = std::process::Command::new("git")
+                .args(["remote", "set-url", "origin", &other])
+                .current_dir(&folder)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    });
+    let backend = GitLabBackend::for_tests(Glab::from_path());
+    let snap = snapshot(&server.origin);
+    let value = SecretValue::new(TOKEN);
+    let result = answer(backend.dispatch_pr_write(
+        &request_in(repo.path(), &server.host),
+        "pr.run_action",
+        &json!({"action": "draft"}),
+        snap.identity(),
+        Some(&value),
+        fence(&snap),
+    ))
+    .await;
+    assert_eq!(result.unwrap_err(), ForgeError::Transport);
+    assert_eq!(server.served(), 1, "the PUT must not leave");
 }
 
 /// gitlab.ts `validCommand` refused a mutation whose path holds `..`, even inside a project name:

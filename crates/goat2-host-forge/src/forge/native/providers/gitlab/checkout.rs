@@ -38,6 +38,21 @@ pub(crate) enum Placement {
     Checkout,
 }
 
+/// One call's binding, re-proved before each of its requests.
+#[derive(Clone, Debug)]
+pub(crate) struct Binding {
+    pub folder: std::path::PathBuf,
+    pub context: Option<std::path::PathBuf>,
+    pub key: MrKey,
+    pub write: bool,
+}
+
+impl Binding {
+    pub(crate) async fn check(&self) -> Result<Placement, ForgeError> {
+        admit(&self.folder, self.context.as_deref(), &self.key, self.write).await
+    }
+}
+
 /// Admit `cwd` for `key`. `write` is any write method (capability checks included). Errors are
 /// the host-visible helper codes: `unavailable` for a folder-free write or an unreadable checkout,
 /// `bad_request` (`Transport` on the host) for remotes naming another destination.

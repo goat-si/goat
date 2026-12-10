@@ -119,6 +119,7 @@ pub(crate) struct GitLabApi {
     token: SecretValue,
     identity: CredentialIdentity,
     fence: Option<DispatchFence>,
+    binding: Option<std::sync::Arc<super::checkout::Binding>>,
 }
 
 impl std::fmt::Debug for GitLabApi {
@@ -136,6 +137,7 @@ impl GitLabApi {
             token,
             identity,
             fence: None,
+            binding: None,
         }
     }
 
@@ -143,6 +145,13 @@ impl GitLabApi {
     /// admission sends nothing more (the helper fenced each frame write the same way).
     pub fn with_fence(mut self, fence: DispatchFence) -> Self {
         self.fence = Some(fence);
+        self
+    }
+
+    /// Re-prove the checkout binding before every request, as the helper re-read the folder's
+    /// remotes before each glab child (`gitlab.ts` `binding.run`).
+    pub(crate) fn with_binding(mut self, binding: super::checkout::Binding) -> Self {
+        self.binding = Some(std::sync::Arc::new(binding));
         self
     }
 
@@ -229,6 +238,9 @@ impl GitLabApi {
             .interactive();
         if let Some(body) = body {
             request = request.json(body);
+        }
+        if let Some(binding) = &self.binding {
+            binding.check().await.map_err(GlError::Forge)?;
         }
         // The request is fully built; nothing awaits between the fence check and the send.
         if let Some(fence) = &self.fence {
