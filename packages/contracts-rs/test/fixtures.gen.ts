@@ -1030,6 +1030,12 @@ export const client_frame__code_join_start = {
   "type": "code_join_start"
 } satisfies ClientFrame;
 
+export const client_frame__computer_use_install_driver = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "computer_use_install_driver"
+} satisfies ClientFrame;
+
 export const client_frame__computer_use_permissions = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -4037,6 +4043,35 @@ export const code_run_request__example = {
   "reset": false,
   "title": "List recent threads"
 } satisfies CodeRunRequest;
+
+export const computer_use_permissions__linux_driver_not_installed = {
+  "accessibility": "unknown",
+  "checkedAt": 1764560400000,
+  "driverState": "not_installed",
+  "enabled": true,
+  "linuxSession": {
+    "atspi": "ready",
+    "capture": "ready",
+    "displayServer": "x11",
+    "input": "limited",
+    "session": "ready",
+    "uinputWritable": false
+  },
+  "nextStep": "The computer use driver is not installed on this host yet. Select Install driver in Settings > Computer use (or run `goat2 computer-use install-driver` on this host), then check again. Installing it does not turn computer use on.",
+  "panes": {
+    "accessibility": {
+      "name": "Desktop Accessibility",
+      "url": "about:blank"
+    },
+    "screenRecording": {
+      "name": "Screen Capture",
+      "url": "about:blank"
+    }
+  },
+  "platform": "linux",
+  "screenRecording": "unknown",
+  "state": "driver_unavailable"
+} satisfies ComputerUsePermissions;
 
 export const computer_use_permissions__missing_screen_recording = {
   "accessibility": "granted",

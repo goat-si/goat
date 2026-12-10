@@ -1,6 +1,12 @@
 import type { ComputerUsePermissions, HostFrame } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
-import { HostCapabilityFeed, readComputerUsePermissions } from "./computerUsePermissions.ts";
+import {
+  ComputerUseDriverInstallError,
+  HostCapabilityFeed,
+  canInstallComputerUseDriver,
+  installComputerUseDriver,
+  readComputerUsePermissions,
+} from "./computerUsePermissions.ts";
 import type { CommandResult } from "./wire.ts";
 
 type HostStatus = Extract<HostFrame, { type: "host_status" }>;
@@ -133,3 +139,51 @@ describe("HostCapabilityFeed", () => {
 
 // Keeps the fixture honest against the generated contract.
 export const _macReadyIsContract: ComputerUsePermissions = MAC_READY as unknown as ComputerUsePermissions;
+
+describe("installComputerUseDriver", () => {
+  const send = (result: CommandResult) => {
+    const sent: Array<[unknown, string | undefined]> = [];
+    const command = async (body: unknown, key?: string) => {
+      sent.push([body, key]);
+      return result;
+    };
+    return { command, sent };
+  };
+
+  it("asks this host, or the named machine, and returns the installed driver", async () => {
+    const local = send(ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.9", source: "installed" } }));
+    await expect(installComputerUseDriver(local.command)).resolves.toEqual({ driverVersion: "0.73.1-goat.9", source: "installed" });
+    expect(local.sent).toEqual([[{ type: "computer_use_install_driver" }, undefined]]);
+
+    const remote = send(ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.9", source: "verified_cache" } }));
+    const machine = { nodeId: "node-b", name: "lidge" };
+    await installComputerUseDriver(remote.command, { machine, clientRequestId: "k1" });
+    expect(remote.sent).toEqual([[{ type: "computer_use_install_driver", machine }, "k1"]]);
+  });
+
+  it("throws the host's refusal with its reason, and rejects an unreadable answer", async () => {
+    const refused = send({
+      type: "command_result",
+      reqId: "r1",
+      ok: false,
+      error: { code: "internal", reason: "computer_use_driver_install_failed", message: "Downloading failed.", retryable: true },
+    } as unknown as CommandResult);
+    const err = await installComputerUseDriver(refused.command).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ComputerUseDriverInstallError);
+    expect((err as ComputerUseDriverInstallError).message).toBe("Downloading failed.");
+    expect((err as ComputerUseDriverInstallError).reason).toBe("computer_use_driver_install_failed");
+    expect((err as ComputerUseDriverInstallError).retryable).toBe(true);
+
+    for (const value of [{}, { computerUseDriverInstall: null }, { computerUseDriverInstall: { driverVersion: "", source: "installed" } }]) {
+      await expect(installComputerUseDriver(send(ok(value)).command)).rejects.toBeInstanceOf(ComputerUseDriverInstallError);
+    }
+  });
+
+  it("offers the install only where the host says it can install one", () => {
+    expect(canInstallComputerUseDriver({ ...MAC_READY, driverState: "not_installed" } as unknown as ComputerUsePermissions)).toBe(true);
+    for (const driverState of ["installed", "missing", undefined]) {
+      expect(canInstallComputerUseDriver({ ...MAC_READY, driverState } as unknown as ComputerUsePermissions)).toBe(false);
+    }
+    expect(canInstallComputerUseDriver(null)).toBe(false);
+  });
+});

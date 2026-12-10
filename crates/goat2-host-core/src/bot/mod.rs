@@ -57,6 +57,9 @@ pub struct BotState {
     pub(crate) waits: Mutex<waits::WaitsState>,
     pub(crate) waits_tick: tokio::sync::Mutex<()>,
     pub(crate) waits_fs: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Wakes the waits poller, which parks while no wait and no wake delivery is pending
+    /// ([waits::start], P4-B 0 Hz idle).
+    pub(crate) waits_wake: std::sync::Arc<tokio::sync::Notify>,
     pub(crate) wait_wake_fences:
         Mutex<std::collections::HashMap<(ThreadId, String), waits::WakeFence>>,
     pub(crate) proposals_lock: tokio::sync::Mutex<()>,
@@ -68,6 +71,8 @@ pub struct BotState {
     pub(crate) alerts: Mutex<alerts::Alerts>,
     /// Newest attention event sequence ([alerts::watch]).
     pub(crate) alerts_seq: tokio::sync::watch::Sender<u64>,
+    /// Wakes the attention settle timer, which parks while no event waits ([alerts::preload]).
+    pub(crate) alerts_wake: std::sync::Arc<tokio::sync::Notify>,
     /// Bumped when routing changes what the inbox shows ([decisions::watch]).
     pub(crate) inbox_gen: tokio::sync::watch::Sender<u64>,
     /// Run items for the session-first receipt task ([guards::start]); None until host start.
@@ -116,6 +121,7 @@ impl Default for BotState {
             waits: Mutex::default(),
             waits_tick: tokio::sync::Mutex::new(()),
             waits_fs: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            waits_wake: std::sync::Arc::default(),
             wait_wake_fences: Mutex::default(),
             proposals_lock: tokio::sync::Mutex::new(()),
             briefed: Mutex::default(),
@@ -125,6 +131,7 @@ impl Default for BotState {
             attention_flush: Mutex::default(),
             alerts: Mutex::default(),
             alerts_seq: tokio::sync::watch::channel(0).0,
+            alerts_wake: std::sync::Arc::default(),
             inbox_gen: tokio::sync::watch::channel(0).0,
             seen: Mutex::default(),
             seen_batches: std::sync::atomic::AtomicU64::new(0),

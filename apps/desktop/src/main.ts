@@ -332,9 +332,10 @@ const afterFirstPaint = createAfterFirstPaint({
 /**
  * Once per run, when the host is ready: point ~/.local/bin/{goat2,goat2-host,goat2-pen} at this app's bundled
  * binaries (packaged macOS only; Dev never takes links from Nightly or Release, regular files and a running service
- * host are left alone) and log what it changed or could not change (cliShim.ts syncCliShimsAtStartup). The sync is
- * synchronous and may run each shim's `version`, so it waits for the first window's paint (afterFirstPaint): a host
- * that is already running is ready within milliseconds, while the page is still loading.
+ * host are left alone) and log what it changed or could not change (cliShim.ts syncCliShimsAtStartup). It reads the
+ * regular-file shims' versions as background children, then syncs with small file operations; it still waits for the
+ * first window's paint (afterFirstPaint): a host that is already running is ready within milliseconds, while the page
+ * is still loading.
  */
 // _readyState: the state that made the host ready; the deferred sync reads supervisor.state when it runs instead.
 function syncCliShimsOnce(_readyState?: HostState): void {
@@ -342,22 +343,21 @@ function syncCliShimsOnce(_readyState?: HostState): void {
   if (cliShimSynced || !subsystemsInstalled) return;
   cliShimSynced = true;
   afterFirstPaint.run("cli-shim sync", () => {
-    // Read when the sync runs: the host may have been replaced or stopped since it was first ready.
-    const current = supervisor.state;
-    try {
-      lazy.syncCliShimsAtStartup({
-        packaged: app.isPackaged,
-        platform: process.platform,
-        channel: CHANNEL.channel,
-        resourcesPath: process.resourcesPath,
-        homeDir: homedir(),
-        expectedVersion: expectedHostVersion,
-        runningServiceHost: current.mode === "attached" && current.owner === "service",
-        log,
-      });
-    } catch (error) {
-      log(`cli-shim: sync failed: ${String(error)}`);
-    }
+    void lazy.syncCliShimsAtStartup({
+      packaged: app.isPackaged,
+      platform: process.platform,
+      channel: CHANNEL.channel,
+      resourcesPath: process.resourcesPath,
+      homeDir: homedir(),
+      expectedVersion: expectedHostVersion,
+      // Read when the sync runs (after its background version reads): the host may have been replaced or stopped
+      // since it was first ready.
+      runningServiceHost: () => {
+        const current = supervisor.state;
+        return current.mode === "attached" && current.owner === "service";
+      },
+      log,
+    }).catch((error: unknown) => log(`cli-shim: sync failed: ${String(error)}`));
   });
 }
 

@@ -2842,6 +2842,10 @@
           "$ref": "#/$defs/ComputerUseApps",
           "description": "Result of listing or revoking always-allowed apps; absent-only."
         },
+        "computerUseDriverInstall": {
+          "$ref": "#/$defs/ComputerUseDriverInstall",
+          "description": "`computer_use_install_driver`: the verified driver now in place. Absent-only; null is\ninvalid."
+        },
         "computerUsePermissions": {
           "$ref": "#/$defs/ComputerUsePermissions",
           "description": "`computer_use_permissions` (C5-38). Absent-only; null is invalid."
@@ -4065,6 +4069,73 @@
       ],
       "type": "object"
     },
+    "ComputerUseDisplayServer": {
+      "anyOf": [
+        {
+          "enum": [
+            "x11",
+            "xwayland",
+            "wayland",
+            "headless"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ComputerUseDriverInstall": {
+      "additionalProperties": false,
+      "description": "The answer to `computer_use_install_driver`: the pinned driver version now in place and where\nit came from. Installing never turns computer use on.",
+      "properties": {
+        "driverVersion": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ComputerUseDriverSource"
+        }
+      },
+      "required": [
+        "driverVersion",
+        "source"
+      ],
+      "type": "object"
+    },
+    "ComputerUseDriverSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "bundled",
+            "bundled_materialized",
+            "verified_cache",
+            "installed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ComputerUseDriverState": {
+      "anyOf": [
+        {
+          "enum": [
+            "installed",
+            "not_installed",
+            "missing"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ComputerUseGrant": {
       "anyOf": [
         {
@@ -4118,6 +4189,37 @@
           "type": "string"
         }
       ]
+    },
+    "ComputerUseLinuxSession": {
+      "description": "The Linux desktop session checks, probed from the host's own session (display variables,\nD-Bus, `XDG_RUNTIME_DIR`, the AT-SPI bus, the compositor and `/dev/uinput`) whether or not a\ndriver is installed yet. `uinputWritable` is absent where it was not probed (pure Wayland).",
+      "properties": {
+        "atspi": {
+          "$ref": "#/$defs/ComputerUseProbeStatus"
+        },
+        "capture": {
+          "$ref": "#/$defs/ComputerUseProbeStatus"
+        },
+        "displayServer": {
+          "$ref": "#/$defs/ComputerUseDisplayServer"
+        },
+        "input": {
+          "$ref": "#/$defs/ComputerUseProbeStatus"
+        },
+        "session": {
+          "$ref": "#/$defs/ComputerUseProbeStatus"
+        },
+        "uinputWritable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "displayServer",
+        "session",
+        "atspi",
+        "capture",
+        "input"
+      ],
+      "type": "object"
     },
     "ComputerUsePane": {
       "description": "A system settings pane a person opens to grant a permission: its URL (1..=2048 characters, no\nwhitespace, e.g. `x-apple.systempreferences:...?Privacy_Accessibility`) and display name\n(1..=128 characters, trimmed).",
@@ -4176,6 +4278,10 @@
           "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
           "type": "string"
         },
+        "driverState": {
+          "$ref": "#/$defs/ComputerUseDriverState",
+          "description": "Whether a driver is installed, and whether this host can install the pinned one itself\n(`computer_use_install_driver`). Absent on older hosts; null is invalid."
+        },
         "enabled": {
           "description": "Persisted computer use toggle (`HostSettings.computerUseEnabled`, default true). Absent on\nolder hosts; null is invalid.",
           "type": "boolean"
@@ -4194,6 +4300,10 @@
         "helperSource": {
           "$ref": "#/$defs/ComputerUseHelperSource",
           "description": "Where the active computer use helper `.app` came from (`shared_goat1_nightly`,\n`shared_goat1`, `installed`, `bundled`). Absent when running without a helper or on older\nhosts; null is invalid."
+        },
+        "linuxSession": {
+          "$ref": "#/$defs/ComputerUseLinuxSession",
+          "description": "Linux only: the desktop session checks, probed with or without a driver. Absent elsewhere\nand on older hosts; null is invalid."
         },
         "needsRestart": {
           "description": "True when applying newly granted permissions requires quitting and reopening GOAT (direct\napp mode without a separate helper). False when the separate helper handles grant refresh\nwithout restarting GOAT. Absent on older hosts; null is invalid.",
@@ -4245,6 +4355,23 @@
             "macos",
             "windows",
             "linux"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ComputerUseProbeStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "action_needed",
+            "waiting",
+            "limited",
+            "unavailable"
           ],
           "type": "string"
         },
