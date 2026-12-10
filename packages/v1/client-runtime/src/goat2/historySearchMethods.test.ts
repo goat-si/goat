@@ -1,11 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import {
-  GOAT2_HISTORY_SEARCH_METHOD,
-  historySearchRequest,
-  registerGoat2HistorySearchMethods,
-  searchGoat2History,
-} from "./historySearchMethods.ts";
+import { GOAT2_HISTORY_SEARCH_METHOD, historySearchRequest } from "@goat2/client/history-search";
+import { registerGoat2HistorySearchMethods, searchGoat2History } from "./historySearchMethods.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 

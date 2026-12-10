@@ -1,17 +1,17 @@
 import { describe, expect, it } from "@effect/vitest";
 import type { LogLine, NativeAgentSummary, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import {
-  clearGoat2ConfirmedClientRequestIdsForTests,
+  goat2ThreadConfirmations,
   getGoat2ProjectionFollowUpMode,
   hasGoat2ConfirmedClientRequestId,
   recordGoat2ProjectionClientRequestIds,
   recordGoat2ProjectionFollowUpMode,
-} from "./threadConfirmation.ts";
+} from "@goat2/client/thread-confirmation";
 import { applyItemStarted, applyThreadCaughtUp, applyThreadEvents, emptyThreadState, projectGoat2Thread } from "./threadProjection.ts";
 
 describe("threadConfirmation adapter (WeakMap + independent LRU)", () => {
   it("resolves via projection/messages WeakMaps and evicts clientRequestId and followUpMode LRUs independently", () => {
-    clearGoat2ConfirmedClientRequestIdsForTests();
+    goat2ThreadConfirmations.clearForTests();
 
     const p1 = { messages: { tag: 1 } };
     const p2 = { messages: { tag: 2 } };
@@ -73,7 +73,7 @@ describe("threadConfirmation adapter (WeakMap + independent LRU)", () => {
     recordGoat2ProjectionFollowUpMode(p2, "steer", "env-lru", "f-1");
     expect(getGoat2ProjectionFollowUpMode(p2, "env-lru", "f-1")).toBe("steer");
 
-    clearGoat2ConfirmedClientRequestIdsForTests();
+    goat2ThreadConfirmations.clearForTests();
     expect(
       hasGoat2ConfirmedClientRequestId({
         environmentId: "env-lru",

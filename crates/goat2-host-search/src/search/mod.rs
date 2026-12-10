@@ -28,11 +28,14 @@
 
 pub mod backfill;
 pub mod federated;
+mod peer_scope;
 mod query;
 pub mod rules;
 pub mod scope;
 mod wrapper;
 
+#[cfg(test)]
+mod peer_scope_tests;
 #[cfg(test)]
 mod scope_tests;
 #[cfg(test)]
@@ -165,6 +168,9 @@ pub struct SearchRequest {
     pub hits_per_thread: usize,
     /// Messages returned on each side of a message hit, at most [CONTEXT_MAX] (0: none).
     pub context: usize,
+    /// A `thread` / `subtree` search of another machine: the root it starts at, resolved there
+    /// against that machine's cards ([scope::resolve_scope_root]). Never set for a local search.
+    pub scope_root: Option<scope::ScopeRoot>,
 }
 
 /// At most this many neighbouring messages on each side of a hit.
@@ -185,9 +191,17 @@ impl SearchRequest {
     /// since an older peer would ignore the fields and answer a wider search.
     pub fn local_only(&self) -> bool {
         self.thread_ids.is_some()
+            || self.scope_root.is_some()
             || self.filters_messages()
             || self.hits_per_thread > 1
             || self.context > 0
+    }
+
+    /// Only a peer that advertises `search_threads.scoped/1` may answer this request: it has a scope
+    /// root, a message filter, several hits per thread or context, which an older peer would drop
+    /// and answer a wider search.
+    pub fn needs_scoped_peer(&self) -> bool {
+        self.local_only()
     }
 }
 

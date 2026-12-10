@@ -57,6 +57,13 @@ impl SearchIndex {
         timeout: Duration,
         progress_ops: i32,
     ) -> SearchResult<SearchResults> {
+        // A scope root names a thread of the machine that searches; resolved, it becomes thread ids.
+        // Unresolved it would search every thread, so refuse it (fail closed).
+        if req.scope_root.is_some() {
+            return Err(super::SearchError::Store(
+                "scope root not resolved to this machine's threads".into(),
+            ));
+        }
         // Writes made before this search are found: their index writes run on the indexer
         // thread, so wait for them (bounded; a timeout searches what is indexed).
         if !self.wait_indexed(super::SEARCH_WAITS_FOR_WRITES) {

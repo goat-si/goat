@@ -2,7 +2,7 @@
 // goat2.slackChannel.* session methods (client-runtime goat2/slackChannelMethods.ts). Hosts serve Slack settings to a
 // paired phone only with the slack_channel phone capability, and then only the ops that carry no token
 // (crates/goat2-host-ws/src/ws/phone.rs slack_channel_policy): tokens and Disconnect stay in the desktop app.
-import { redactSlackSecrets } from "@goat/client-runtime/goat2/slack-channel";
+import { redactSlackSecrets } from "@goat2/client/slack-channel";
 import type {
   Goat2SlackAvailability,
   SlackChannelOp,
@@ -10,7 +10,7 @@ import type {
   SlackConnectionConfig,
   SlackConnectionStatus,
   SlackLinkedUserView,
-} from "@goat/client-runtime/goat2/slack-channel";
+} from "@goat2/client/slack-channel";
 
 export type MobileSlackState =
   | { readonly kind: "no_computer" }

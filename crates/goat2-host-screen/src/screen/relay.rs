@@ -113,6 +113,10 @@ pub trait TabPort: Send + Sync {
     fn unavailable_reason(&self) -> Option<TabUnavailableReason> {
         None
     }
+    /// The headless browser install behind a [TabUnavailableReason::BrowserNotInstalled], when one ran.
+    fn browser_install_note(&self) -> Option<BrowserInstallNote> {
+        None
+    }
     /// The scoped thread key ("<environmentId>:<threadId>") this host uses for the thread.
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey>;
     /// Send one request for the thread's tabs and wait for its answer until deadline.
@@ -153,6 +157,15 @@ pub enum TabUnavailableReason {
     BrowserNotInstalled,
     /// No desktop browser is attached and the headless helper is not ready.
     HelperUnavailable,
+}
+
+/// Where GOAT's one-time headless browser install stands, added to a `browser_not_installed` refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserInstallNote {
+    /// The download is still running; the call can be run again shortly.
+    Installing,
+    /// The download or its check failed, with the reason.
+    Failed(String),
 }
 
 /// Why an attach was refused. Each is answered as a command_result error with this reason.

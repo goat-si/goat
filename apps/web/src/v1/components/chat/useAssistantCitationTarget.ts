@@ -85,20 +85,22 @@ export function useAssistantCitationTarget({
       activationRef.current.cancelScroll?.();
     };
     const attachDismissal = (citationViewport: HTMLElement | null) => {
-      // User navigation stops a pending citation scroll; Escape dismisses it outright.
-      const dismiss = (onlyPending: boolean) => {
+      // User navigation stops a pending citation scroll; Escape dismisses it outright. Returns whether it dismissed.
+      const dismiss = (onlyPending: boolean): boolean => {
         const activation = activationRef.current;
-        if (activation.dismissed || (onlyPending && (activation.scrolled || done))) return;
+        if (activation.dismissed || (onlyPending && (activation.scrolled || done))) return false;
         activation.dismissed = true;
         activation.cancelScroll?.();
         if (!activation.scrolled && !done) onManualNavigation();
         done = true;
         setSettlement({ target, dismissed: true });
+        return true;
       };
       const onKeyDown = (event: KeyboardEvent) => {
         if (event.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
-          dismiss(false);
+          // Escape stack tier 4 (ui-state/escapeStack.ts): the Escape that dismisses the citation never also stops the turn.
+          if (dismiss(false)) event.preventDefault();
         } else if (
           CITATION_SCROLL_KEYS.has(event.key) &&
           event.target instanceof Node &&

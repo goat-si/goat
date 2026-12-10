@@ -1,48 +1,13 @@
-import type { CommandValue, MemoryStatusSnapshot } from "@goat2/contracts-rs";
-import { MEMORY_DEFAULT_SEMANTIC_MODEL_ID } from "@goat2/client";
+// The session's memory commands and feed; the method names and the status decode are @goat2/client/memory.
+import type { CommandValue } from "@goat2/contracts-rs";
+import { GOAT2_MEMORY_METHODS, decodeGoat2MemoryStatus } from "@goat2/client/memory";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { CommandBody } from "./frames.ts";
 import { Goat2WireError, type makeGoat2Wire } from "./wire.ts";
 
-export type {
-  MemoryFileDocument,
-  MemoryFileEntry,
-  MemoryHistoryRun,
-  MemoryStatusSnapshot,
-} from "@goat2/contracts-rs";
-
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 type Input<T extends CommandBody["type"]> = Omit<Extract<CommandBody, { type: T }>, "type">;
-
-export const GOAT2_MEMORY_METHODS = {
-  status: "goat2.memory.status",
-  listFiles: "goat2.memory.listFiles",
-  readFile: "goat2.memory.readFile",
-  writeFile: "goat2.memory.writeFile",
-  search: "goat2.memory.search",
-  listHistoryRuns: "goat2.memory.listHistoryRuns",
-  effectivePrompt: "goat2.memory.effectivePrompt",
-  removeFile: "goat2.memory.removeFile",
-  forget: "goat2.memory.forget",
-} as const;
-
-// serde skips these false/default fields in MemoryStatusSnapshot, even though ts-rs marks them required.
-export function decodeGoat2MemoryStatus(status: MemoryStatusSnapshot): MemoryStatusSnapshot {
-  return {
-    ...status,
-    memoryRootPath: status.memoryRootPath ?? "",
-    semantic: status.semantic ?? {
-      enabled: false, state: "not_downloaded", modelId: MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
-      indexedChunks: 0, staleFiles: 0, ramBytes: 0,
-    },
-    episodicRetention: status.episodicRetention ?? "90d",
-    dreamEnabled: status.dreamEnabled ?? false,
-    dreamRequireL1Approval: status.dreamRequireL1Approval ?? false,
-    dreamPendingSessions: status.dreamPendingSessions ?? 0,
-    hasGitDir: status.hasGitDir ?? false,
-  };
-}
 
 export function subscribeGoat2Memory(wire: Wire) {
   return wire.subscribe({ type: "subscribe_memory" }).pipe(

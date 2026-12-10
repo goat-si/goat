@@ -4,7 +4,7 @@ import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useThreadShell } from "../../state/entities";
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 export function RemoteInboxThreadRow({ threadRef, onOpen }: {
   readonly threadRef: ScopedThreadRef;

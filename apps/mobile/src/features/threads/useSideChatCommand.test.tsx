@@ -3,10 +3,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import {
-  clearRemoteSideChatForkCapability,
-  setRemoteSideChatForkCapability,
-} from "@goat/client-runtime/goat2/machine-identity";
+import { clearRemoteSideChatForkCapability, setRemoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
 import { CommandId, OrchestrationV2DispatchCommandError } from "@goat/contracts";
 
 const test = vi.hoisted(() => ({

@@ -32,7 +32,7 @@ import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextThreadRedirect } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { needsYouCount } from "../requests/needsYouCount.ts";
+import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
 import { ReadVisits, excerptKey, type ReadPosition } from "./readState.ts";
 import {
   clearThreadManualUnread,
@@ -151,7 +151,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const pendingParts = selected === null && ui.threadId !== null ? threadKeyParts(ui.threadId) : null;
   const pendingRemote = pendingParts !== null && pendingMachine !== null ? { machine: pendingMachine, threadId: pendingParts.threadId } : null;
   const manualUnread = useManualUnreadThreads();
-  const bellCountOwn = useHostSelector((s) => bellCountProp === undefined ? needsYouCount(Object.values(s.state.cards)) : 0, Object.is);
+  const bellCountOwn = useNeedsYouCount(bellCountProp === undefined);
   const bellCount = bellCountProp ?? bellCountOwn;
   const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH, bellCount });
   const sidebarWidth = sidebarWidthProp ?? fallbackSidebarWidth;

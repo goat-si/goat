@@ -1201,6 +1201,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
         updated_before: None,
         exclude: Vec::new(),
         limit: 20,
+        ..PeerSearchRequest::default()
     };
     ws.send(ClientMessage::Text(
         serde_json::to_string(&req).unwrap().into(),
@@ -1273,6 +1274,66 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
         "remote hit must carry peer device id as host: {remote_hit}"
     );
     assert_eq!(spy_calls.load(Ordering::SeqCst), 1);
+}
+
+/// End-to-end round-trip of `PenPeerSearchClient` against a real `peer_router` `/mesh/search`
+/// endpoint, for a scoped request (W4-1 remote): the peer advertises `search_threads.scoped/1`,
+/// resolves a `thread` root against its own cards, and refuses a root it does not have.
+#[tokio::test]
+async fn peer_search_resolves_a_scoped_root_on_its_own_cards() {
+    use crate::search::SearchIndex;
+    use crate::search::federated::{PeerSearchRequest, PeerSearchResponse};
+    use goat2_contracts::ThreadSearchScope;
+
+    let (dir, host, _url) = setup().await;
+    let index = SearchIndex::open(dir.path()).unwrap();
+    index.rebuild(host.store().as_ref()).unwrap();
+    *host.search.lock().unwrap() = Some(index);
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    let streams = serve(&host, &access);
+    assert!(
+        crate::ws::peer::MESH_CAPABILITIES.contains(&crate::ws::peer::MESH_CAP_SEARCH_THREADS_SCOPED),
+        "the peer advertises the scoped search fields"
+    );
+
+    for (root, found) in [("t", Some(vec!["t"])), ("not-here", None)] {
+        let mut ws = dial(&streams, "p", crate::ws::peer::PEER_SEARCH_PATH)
+            .await
+            .unwrap();
+        let req = PeerSearchRequest {
+            query: "test".into(),
+            limit: 20,
+            scope: Some(ThreadSearchScope::Thread),
+            thread_id: Some(root.into()),
+            hits_per_thread: 5,
+            ..PeerSearchRequest::default()
+        };
+        ws.send(ClientMessage::Text(
+            serde_json::to_string(&req).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+        let raw = next_frame(&mut ws).await.expect("PeerSearchResponse frame");
+        let resp: PeerSearchResponse = serde_json::from_value(raw).unwrap();
+        match found {
+            Some(ids) => {
+                assert!(resp.ok, "{resp:?}");
+                let got: Vec<String> = resp
+                    .results
+                    .unwrap()
+                    .matches
+                    .iter()
+                    .map(|h| h.thread_id.as_str().to_owned())
+                    .collect();
+                assert_eq!(got, ids);
+            }
+            None => {
+                assert!(!resp.ok, "{resp:?}");
+                assert!(resp.results.is_none());
+            }
+        }
+    }
 }
 
 /// End-to-end round-trip of `PenPeerSearchClient` against a real `peer_router` `/mesh/search`

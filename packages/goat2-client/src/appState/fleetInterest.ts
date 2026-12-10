@@ -1,17 +1,12 @@
 import type { FleetMachine, MachineRef } from "@goat2/contracts-rs";
+import { VISIBLE_IDLE_MACHINES, VISIBLE_MACHINES_MAX, fleetMachineBusy, sameFleetMembers, visibleFleetMachines } from "../fleet.ts";
+import { createMachineCounterStore, orderFleetMachines } from "../fleetCounters.ts";
 import {
   type ElevatedMachineInterest,
   MachineInterestCoordinator,
   type MachineInterestHoldOptions,
   type MachineInterestSink,
-  VISIBLE_IDLE_MACHINES,
-  VISIBLE_MACHINES_MAX,
-  createMachineCounterStore,
-  fleetMachineBusy,
-  orderFleetMachines,
-  sameFleetMembers,
-  visibleFleetMachines,
-} from "@goat2/client";
+} from "../machineInterest.ts";
 
 export { VISIBLE_IDLE_MACHINES, VISIBLE_MACHINES_MAX, fleetMachineBusy, visibleFleetMachines };
 

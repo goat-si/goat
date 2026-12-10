@@ -46,13 +46,47 @@ pub(super) fn browser_disabled(policy: crate::screen::browser_policy::BrowserPol
 
 /// [unavailable], made specific when the tab port knows why no browser can serve the call.
 pub(super) fn unavailable_for(reason: Option<super::super::relay::TabUnavailableReason>) -> Value {
-    use super::super::relay::TabUnavailableReason;
+    unavailable_with(reason, None)
+}
+
+/// [unavailable_for] with the port's reason and, for a missing browser, where GOAT's own install stands.
+pub(super) fn unavailable_from<P: super::super::relay::TabPort + ?Sized>(port: &P) -> Value {
+    let reason = port.unavailable_reason();
+    let note = matches!(
+        reason,
+        Some(super::super::relay::TabUnavailableReason::BrowserNotInstalled)
+    )
+    .then(|| port.browser_install_note())
+    .flatten();
+    unavailable_with(reason, note)
+}
+
+fn unavailable_with(
+    reason: Option<super::super::relay::TabUnavailableReason>,
+    note: Option<super::super::relay::BrowserInstallNote>,
+) -> Value {
+    use super::super::relay::{BrowserInstallNote, TabUnavailableReason};
     match reason {
-        Some(TabUnavailableReason::BrowserNotInstalled) => refused(
-            "browser_not_installed",
-            "No browser is installed for GOAT's headless browser on this host, and no GOAT desktop browser is attached; nothing was sent.",
-            "Install Google Chrome or Chromium on this machine (or open the GOAT desktop app here), then run the cell again.",
-        ),
+        Some(TabUnavailableReason::BrowserNotInstalled) => match note {
+            Some(BrowserInstallNote::Installing) => refused_retryable(
+                "browser_not_installed",
+                "GOAT is downloading its verified headless browser (chrome-headless-shell, about 130 MB, once per host) because this host has no Chrome or Chromium; nothing was sent.",
+                "Run the cell again in a minute; the download keeps going in the background.",
+                30_000,
+            ),
+            Some(BrowserInstallNote::Failed(error)) => refused(
+                "browser_not_installed",
+                &format!(
+                    "No browser is installed for GOAT's headless browser on this host, and GOAT could not download one: {error} Nothing was sent."
+                ),
+                "Install Google Chrome or Chromium on this machine, set GOAT2_BROWSER_HELPER_EXECUTABLE, or fix the network and run the cell again in a minute (GOAT retries the download then).",
+            ),
+            None => refused(
+                "browser_not_installed",
+                "No browser is installed for GOAT's headless browser on this host, and no GOAT desktop browser is attached; nothing was sent.",
+                "Install Google Chrome or Chromium on this machine (or open the GOAT desktop app here), then run the cell again.",
+            ),
+        },
         Some(TabUnavailableReason::HelperUnavailable) => refused(
             "helper_unavailable",
             "GOAT's headless browser is not running on this host and no GOAT desktop browser is attached; nothing was sent.",
@@ -422,4 +456,40 @@ pub(super) fn parse_condition(args: &Value) -> Result<ScreenTabCondition, Condit
         selected,
         state,
     })
+}
+
+#[cfg(test)]
+mod install_note_tests {
+    use super::*;
+    use crate::screen::relay::{BrowserInstallNote, TabUnavailableReason};
+
+    #[test]
+    fn browser_not_installed_names_the_running_or_failed_download() {
+        let reason = Some(TabUnavailableReason::BrowserNotInstalled);
+        let installing = unavailable_with(reason, Some(BrowserInstallNote::Installing));
+        assert_eq!(installing["error"]["code"], "browser_not_installed");
+        assert_eq!(installing["error"]["retryable"], true);
+        assert!(
+            installing["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("downloading")
+        );
+        let failed = unavailable_with(
+            reason,
+            Some(BrowserInstallNote::Failed(
+                "GOAT could not install its headless browser: Browser download failed: offline."
+                    .into(),
+            )),
+        );
+        assert_eq!(failed["error"]["code"], "browser_not_installed");
+        assert!(
+            failed["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Browser download failed: offline.")
+        );
+        assert_eq!(failed["error"]["effectStarted"], false);
+        assert_eq!(unavailable_with(reason, None), unavailable_for(reason));
+    }
 }

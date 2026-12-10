@@ -366,8 +366,14 @@ export async function stopProcess(child: cp.ChildProcess, graceMs: number): Prom
   } catch {
     child.kill("SIGTERM");
   }
-  const timer = new Promise<"late">((resolve) => setTimeout(() => resolve("late"), graceMs));
-  if ((await Promise.race([exited.then(() => "ok" as const), timer])) === "ok") return "SIGTERM";
+  // Cleared once the child is gone: a pending grace timer would hold this process (and node --test) open for graceMs.
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  const timer = new Promise<"late">((resolve) => {
+    grace = setTimeout(() => resolve("late"), graceMs);
+  });
+  const first = await Promise.race([exited.then(() => "ok" as const), timer]);
+  clearTimeout(grace);
+  if (first === "ok") return "SIGTERM";
   try {
     process.kill(-(child.pid as number), "SIGKILL");
   } catch {

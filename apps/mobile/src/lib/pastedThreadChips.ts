@@ -12,8 +12,8 @@ import {
   toKindScopedComposerContextId,
 } from "@goat/shared/composerContextReferences";
 
-import { encodeRemoteMachineThreadId } from "../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { resolveMobileThreadLink } from "./mobileThreadLinks";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 export interface PastedThreadShell {
   readonly environmentId: EnvironmentId;

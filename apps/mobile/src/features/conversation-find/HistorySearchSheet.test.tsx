@@ -29,7 +29,7 @@ vi.mock("../../components/ui/Chip", () => ({
   ),
 }));
 
-import { GOAT2_HISTORY_SEARCH_METHOD, type Goat2HistorySearchInput } from "@goat/client-runtime/goat2/history-search";
+import { GOAT2_HISTORY_SEARCH_METHOD, type Goat2HistorySearchInput } from "@goat2/client/history-search";
 import { HISTORY_SEARCH_DEBOUNCE_MS, HistorySearchSheet } from "./HistorySearchSheet";
 
 const asked: Goat2HistorySearchInput[] = [];

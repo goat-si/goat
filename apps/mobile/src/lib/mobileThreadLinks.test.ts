@@ -2,8 +2,8 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { encodeRemoteMachineThreadId } from "../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { resolveMobileThreadLink } from "./mobileThreadLinks";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 // Device bug (ScreenRecording 19-24-48_1): a [title](goat-thread://v1/thr_38a707d8) link to a thread on cc-03 opened
 // as a missing local thread on the MacBook ("Syncing…", then "New thread"): the phone holds that thread under its

@@ -29,7 +29,7 @@ import {
   type GoatBotPendingInput,
 } from "@goat/client-runtime/goatBot";
 import { goatBotIngestInput } from "@goat/client-runtime/state/channels";
-import { hasGoat2ConfirmedClientRequestId } from "@goat/client-runtime/goat2/thread-confirmation";
+import { hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import {
   isAtomCommandInterrupted,

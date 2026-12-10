@@ -5,9 +5,9 @@ import {
   ThreadId,
   type DecisionFeed,
 } from "@goat/contracts";
-import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import type { PendingApproval } from "../../lib/threadActivity";
 import { constrainApprovalWithFeed } from "./approvalFeedConstraints";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 function makeApproval(overrides: Partial<PendingApproval> = {}): PendingApproval {
   return {

@@ -86,7 +86,7 @@ const mocks = vi.hoisted(() => ({
   allThreadShellsAtom: Symbol("allThreadShellsAtom"),
 }));
 
-vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
+vi.mock("@goat2/client/fleet-interest", () => ({
   getMobileFleetSnapshots: () => mocks.fleetSnapshots,
   subscribeMobileFleetSnapshots: () => () => {},
   selectMobileFleetMachine: () => {},

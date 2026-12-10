@@ -23,7 +23,7 @@ vi.mock("../../state/presentation", async () => {
   return { environmentPresentations: { providersByEnvironmentAtom: Atom.make(new Map()) } };
 });
 vi.mock("./useMobileBotModelPolicy", async () => {
-  const { policyThreadFacts } = await import("@goat/client-runtime/goat2/bot-model-policy");
+  const { policyThreadFacts } = await import("@goat2/client/bot-model-policy");
   return {
     useMobileBotModelPolicy: () => ({
       supported: true,

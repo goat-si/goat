@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { createNativeMemoryHarness, nativeEnv, renderNative } from "../../testing/memoryNativeHarness";
-import { GOAT2_MEMORY_METHODS } from "@goat/client-runtime/goat2/memory";
+import { GOAT2_MEMORY_METHODS } from "@goat2/client/memory";
 
 let view: ReturnType<typeof renderNative> | undefined;
 let harness: ReturnType<typeof createNativeMemoryHarness> | undefined;

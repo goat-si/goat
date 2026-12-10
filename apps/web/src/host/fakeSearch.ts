@@ -13,8 +13,15 @@ function snippet(text: string, at: number): string {
   return text.slice(start, start + SNIPPET_CHARS).trim();
 }
 
-/** The thread's hits: its newest matching finished messages (at most `max`, newest first), else its title. */
-function threadHits(thread: FakeThread, needle: string, titlesOnly: boolean, max: number): ThreadSearchHit[] {
+/** The thread's hits: its newest matching finished messages that `keep` lets through (at most `max`, newest first),
+ *  else its title (not when `keep` filters messages). */
+function threadHits(
+  thread: FakeThread,
+  needle: string,
+  titlesOnly: boolean,
+  max: number,
+  keep: ((source: "user" | "assistant", at: string) => boolean) | null,
+): ThreadSearchHit[] {
   const { card } = thread;
   const base = {
     threadId: card.id,
@@ -46,6 +53,7 @@ function threadHits(thread: FakeThread, needle: string, titlesOnly: boolean, max
       if (!message) continue;
       const at = message.text.toLowerCase().indexOf(needle);
       if (at < 0) continue;
+      if (keep && !keep(message.answer ? "assistant" : "user", line.at)) continue;
       found.push({
         ...base,
         source: message.answer ? "assistant" : "user",
@@ -56,7 +64,7 @@ function threadHits(thread: FakeThread, needle: string, titlesOnly: boolean, max
       });
     }
   }
-  if (found.length > 0) return found;
+  if (found.length > 0 || keep) return found;
   const at = card.title.toLowerCase().indexOf(needle);
   return at < 0 ? [] : [{ ...base, source: "title", snippet: snippet(card.title, at) }];
 }
@@ -83,6 +91,18 @@ export function searchFakeThreads(threads: FakeThread[], frame: SearchFrame): Th
   const projects = frame.projectIds ? new Set<string>(frame.projectIds) : null;
   const kinds = frame.kinds ? new Set<string>(frame.kinds) : null;
   const hosts = frame.hosts ? new Set<string>(frame.hosts) : null;
+  // Message filters as the host reads them: a role or time bound matches messages only, `until` as a bare date
+  // covers that whole day.
+  const roles = frame.roles ? new Set<string>(frame.roles) : null;
+  const after = frame.since ? Date.parse(dayOrTime(frame.since, false)) : null;
+  const before = frame.until ? Date.parse(dayOrTime(frame.until, true)) : null;
+  const keep =
+    roles !== null || after !== null || before !== null
+      ? (source: string, at: string) => {
+          const time = Date.parse(at);
+          return (!roles || roles.has(source)) && (after === null || time >= after) && (before === null || time < before);
+        }
+      : null;
   const only =
     frame.threadId === undefined
       ? null
@@ -97,7 +117,7 @@ export function searchFakeThreads(threads: FakeThread[], frame: SearchFrame): Th
     .filter((t) => !hosts || (t.card.machine != null && hosts.has(t.card.machine.nodeId)))
     .filter((t) => !projects || (typeof t.card.projectId === "string" && projects.has(t.card.projectId)))
     .filter((t) => !only || only.has(t.card.id))
-    .flatMap((t) => threadHits(t, needle, frame.titlesOnly === true, perThread))
+    .flatMap((t) => threadHits(t, needle, frame.titlesOnly === true, perThread, keep))
     .sort((a, b) =>
       perThread > 1
         ? (b.messageCreatedAt ?? b.updatedAt).localeCompare(a.messageCreatedAt ?? a.updatedAt)
@@ -114,4 +134,12 @@ export function searchFakeThreads(threads: FakeThread[], frame: SearchFrame): Th
     truncated: false,
     indexComplete: true,
   };
+}
+
+/** A `since` / `until` bound as a time: a bare `YYYY-MM-DD` is midnight UTC, the next one for `until`. */
+function dayOrTime(raw: string, until: boolean): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const day = new Date(raw + "T00:00:00Z");
+  if (until) day.setUTCDate(day.getUTCDate() + 1);
+  return day.toISOString();
 }

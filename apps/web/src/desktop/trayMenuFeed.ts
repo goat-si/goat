@@ -4,7 +4,8 @@ import { isDesktopComputerUseCursor } from '../host/agentCursor.ts';
 import type { HostClient } from '../host/client.ts';
 import type { UiStore } from '../ui-state/uiState.ts';
 import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
-import { cardNeedsYouCount } from '../requests/needsYouCount.ts';
+import { needsYouCount } from '../requests/needsYouCount.ts';
+import { inboxCountReaderFor } from '../requests/inboxCountFeed.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
 import { threadKey } from '../host/threadIdentity.ts';
 import { poolMainCard, poolMainReaderFor, poolMainRows, type PoolMain } from '../bot-home/poolMainBot.ts';
@@ -309,6 +310,8 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   const desktopCursorsByThread = new Map<string, Set<string>>();
   const poolMainReader = poolMainReaderFor(client);
   const poolBrainReader = poolBrainReaderFor(client);
+  // "Needs you N" is the bell's total (N-0): the host's person inbox once loaded, independent of the OS banner mode.
+  const inboxReader = inboxCountReaderFor(client);
 
   const collectDesktopCursorThreadIds = (cards: readonly ThreadCard[]): ReadonlySet<string> => {
     const ids = new Set<string>(desktopCursorsByThread.keys());
@@ -385,7 +388,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const computerUseEmergencyStopped = snapshot.computerUseState?.emergencyStopped === true;
     const activeDesktopCursorThreadIds = ready ? collectDesktopCursorThreadIds(cards) : undefined;
     lastCuaSignature = computeCuaReadinessSignature(snapshot, activeDesktopCursorThreadIds);
-    const needsYou = ready ? cards.reduce((sum, c) => sum + cardNeedsYouCount(c), 0) : 0;
+    const needsYou = ready ? needsYouCount(cards, inboxReader.get()) : 0;
     const poolMain = poolMainReader.get();
     const menu = deriveTrayMenu(cards, needsYou, {
       bots: ready ? snapshot.state.bots : {},
@@ -468,6 +471,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   // W2-Pool: the Pool's main bot on another desktop and the failover line follow host_status (both null with the Pool off).
   const offPoolMain = poolMainReader.subscribe(schedule);
   const offPoolBrain = poolBrainReader.subscribe(schedule);
+  const offInbox = inboxReader.subscribe(schedule);
   const offDismissals = subscribeFailoverDismissals(schedule);
   schedule();
 
@@ -475,6 +479,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     disposed = true;
     if (timer) clearTimeout(timer);
     offDismissals();
+    offInbox();
     offPoolBrain();
     offPoolMain();
     offUi();

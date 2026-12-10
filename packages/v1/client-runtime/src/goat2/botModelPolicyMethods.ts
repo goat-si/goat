@@ -20,7 +20,7 @@ import * as Effect from "effect/Effect";
 import { applyGoat2BotChanged, getGoat2CachedBots } from "./botMethods.ts";
 import type { CommandBody } from "./frames.ts";
 import type { Goat2Wire } from "./threadRegistry.ts";
-import { GOAT2_BOT_MODEL_POLICY_METHODS, type Goat2BotBackups, type Goat2PolicyCommandResult, type Goat2ReplyOverrideInput } from "./botModelPolicy.ts";
+import { GOAT2_BOT_MODEL_POLICY_METHODS, type Goat2BotBackups, type Goat2PolicyCommandResult, type Goat2ReplyOverrideInput } from "@goat2/client/bot-model-policy";
 
 export { GOAT2_BOT_MODEL_POLICY_METHODS };
 

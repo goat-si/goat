@@ -621,3 +621,43 @@ describe('desktop tray feed', () => {
     expect(watched.size).toBe(0);
   });
 });
+
+describe('tray Needs you count (N-0)', () => {
+  it('counts what the host inbox counts, keeps the count with OS banners off, and stops watching the inbox on dispose', () => {
+    vi.useFakeTimers();
+    const send = vi.fn();
+    const approval = { kind: 'approval', summary: 'Approve' } as ThreadCard['needsYou'];
+    const cards = {
+      p: card('p', { kind: 'bot', status: 'running' } as Partial<ThreadCard>),
+      c: card('c', { parent: { threadId: 'p' } as ThreadCard['parent'], openAsks: 1, needsYou: approval }),
+      o: card('o', { openAsks: 1, needsYou: approval }),
+    };
+    let inbox: ((feed: { loaded: boolean; items: unknown[]; unavailable: null }) => void) | null = null;
+    const client = {
+      getSnapshot: () => ({ connection: 'open', state: { cardsCaughtUp: true, cards, bots: {}, threads: {} } }),
+      watchCards: () => () => {},
+      watchInbox: (fn: typeof inbox) => { inbox = fn; return () => { inbox = null; }; },
+    } as unknown as HostClient;
+    const ui = { set: vi.fn(), get: () => ({ pinned: [], railBots: [] }), subscribe: () => () => {} } as unknown as UiStore;
+    const setBadge = vi.fn().mockResolvedValue(undefined);
+    const bridge = { platform: 'darwin', setNotificationBadge: setBadge, setTrayMenu: send, onTrayAction: () => () => {} } as unknown as Goat2DesktopBridge;
+    vi.stubGlobal('window', { goat2Desktop: bridge });
+    const stop = startTrayMenuFeed(client, ui, bridge);
+    vi.runOnlyPendingTimers();
+    expect(send.mock.calls.at(-1)?.[0].needsYou).toBe(2);
+    // OS banners off zero the dock badge (ThreadNotifications); the tray keeps its own count.
+    setNotificationBadge(0);
+    inbox!({
+      loaded: true,
+      items: [
+        { counted: false, from: { threadId: 'c' }, dock: { threadId: 'c', requestId: 'r1' }, routedTo: 'parent' },
+        { counted: true, from: { threadId: 'o' }, dock: { threadId: 'o', requestId: 'r2' } },
+      ],
+      unavailable: null,
+    });
+    vi.advanceTimersByTime(2000);
+    expect(send.mock.calls.at(-1)?.[0].needsYou).toBe(1);
+    stop();
+    expect(inbox).toBeNull();
+  });
+});

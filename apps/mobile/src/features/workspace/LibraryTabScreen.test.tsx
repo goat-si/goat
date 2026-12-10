@@ -229,7 +229,7 @@ vi.mock("../../state/threads", () => ({
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
 }));
-vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
+vi.mock("@goat2/client/fleet-interest", () => ({
   getMobileFleetSnapshots: () => mocks.fleetSnapshots,
   subscribeMobileFleetSnapshots: () => () => {},
   selectMobileFleetMachine: () => {},
@@ -264,6 +264,21 @@ vi.mock("../library/HostMemoryBrowser", () => ({
     mocks.hostMemoryMounts.push(props);
     return <div data-testid="host-memory-browser">{String(props.environmentId)}</div>;
   },
+}));
+vi.mock("../artifacts/ArtifactsBrowser", () => ({
+  ArtifactsBrowser: (props: {
+    environmentId: string;
+    connected: boolean;
+    onSelectThread: (thread: { environmentId: string; id: string }) => void;
+  }) => (
+    <button
+      type="button"
+      data-testid="artifacts-browser"
+      onClick={() => props.onSelectThread({ environmentId: props.environmentId, id: "t-9" })}
+    >
+      {String(props.environmentId) + (props.connected ? ":connected" : ":offline")}
+    </button>
+  ),
 }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({
   useMobileBotRoster: () => ({
@@ -476,6 +491,33 @@ describe("LibraryTabScreen live production data", () => {
     // Linux Box supports goatBotLibrary -> MobileBotLibrary mounts with Linux Box environmentId
     expect(host.querySelector('[data-testid="mobile-bot-library"]')?.textContent).toBe("env-linux");
 
+    unmount();
+  });
+
+  it("adds an Artifacts segment after Files and Memory that opens the machine's artifacts and their thread links", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.phoneCapabilitiesById.set("env-mac", []);
+    const { host, unmount } = renderLibrary();
+    const segments = [...host.querySelectorAll('[data-testid^="library-segment-"]')].map((el) =>
+      el.getAttribute("data-testid"),
+    );
+    expect(segments).toEqual(["library-segment-files", "library-segment-memory", "library-segment-artifacts"]);
+    expect(host.querySelector('[data-testid="artifacts-browser"]')).toBeNull();
+    act(() => {
+      (host.querySelector('[data-testid="library-segment-artifacts"]') as HTMLButtonElement).click();
+    });
+    const browser = host.querySelector('[data-testid="artifacts-browser"]') as HTMLButtonElement;
+    expect(browser.textContent).toBe("env-mac:connected");
+    act(() => {
+      browser.click();
+    });
+    expect(mocks.navigate).toHaveBeenCalledWith("Thread", {
+      draft: undefined,
+      environmentId: "env-mac",
+      threadId: "t-9",
+    });
     unmount();
   });
 

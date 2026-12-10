@@ -1,7 +1,7 @@
 // FLEET-WIRE-3 (#4502): Home's rows for other machines' running and needs-you threads whose shell is not loaded here,
 // from the fleet feed's live heads, so an unlinked busy machine's work shows without opening its link. A tap opens the
 // remote thread as its loaded shell's row would; once that shell loads, the thread is listed by its own row only.
-import { getMobileFleetSnapshots, subscribeMobileFleetSnapshots } from "@goat/client-runtime/goat2/fleet-interest";
+import { getMobileFleetSnapshots, subscribeMobileFleetSnapshots } from "@goat2/client/fleet-interest";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { EnvironmentId } from "@goat/contracts";
 import { memo, useMemo, useSyncExternalStore } from "react";

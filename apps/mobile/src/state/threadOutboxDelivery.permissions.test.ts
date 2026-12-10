@@ -47,7 +47,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 const planSwitch = vi.hoisted(() => ({ on: false }));
-vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
+vi.mock("@goat2/client/plan-mode-switch", () => ({
   get GOAT2_PLAN_MODE_ENABLED() {
     return planSwitch.on;
   },

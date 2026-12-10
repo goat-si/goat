@@ -67,8 +67,8 @@ vi.mock("../native/ProjectChipIconImages", () => ({
   projectGlyphKey: () => "",
 }));
 
-import { encodeRemoteMachineThreadId } from "../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { useContextChipIcons, useLiveThreadLinkLabels } from "./entities";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 const environmentId = EnvironmentId.make("environment-1");
 const href = "goat-thread://v1/unheld";

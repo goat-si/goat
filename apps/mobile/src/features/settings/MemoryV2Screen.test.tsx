@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { EnvironmentId } from "@goat/contracts";
-import { searchGoat2Memory } from "@goat/client-runtime/goat2/memory";
+import { searchGoat2Memory } from "../../connection/goat2RuntimeBridge";
 import * as Effect from "effect/Effect";
 import * as fs from "node:fs";
 import * as path from "node:path";

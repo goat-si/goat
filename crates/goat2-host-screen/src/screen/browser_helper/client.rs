@@ -43,6 +43,8 @@ pub(super) struct Inner {
     /// The person's agent browser policy (Track 6A-2), stamped on every tab_request; see
     /// [BrowserHelperClient::set_browser_policy].
     pub(super) browser_policy: Mutex<goat2_contracts::screen_relay::ScreenBrowserPolicy>,
+    /// The one-time headless browser install on first use (lazy_install.rs).
+    pub(super) lazy_install: LazyInstall,
 }
 
 impl Drop for Inner {
@@ -213,6 +215,7 @@ impl BrowserHelperClient {
                     agent_access: true,
                     blocked_browser_hosts: Vec::new(),
                 }),
+                lazy_install: LazyInstall::new(),
             }),
         }
     }
@@ -366,7 +369,7 @@ impl BrowserHelperClient {
         }
         let probed = if !self.inner.config.helper_files_present() {
             BrowserHelperReadiness::HelperUnavailable
-        } else if self.inner.config.has_browser_binary() {
+        } else if self.inner.browser_present() {
             BrowserHelperReadiness::Ready
         } else {
             BrowserHelperReadiness::BrowserNotInstalled
@@ -408,6 +411,15 @@ impl BrowserHelperClient {
         }
         if Instant::now() >= deadline {
             return TabSend::NotSent;
+        }
+        // First use on a host without a browser: install GOAT's headless browser once, then open.
+        if matches!(request, ScreenTabRequest::Open { .. })
+            && matches!(
+                self.inner.ensure_browser(deadline).await,
+                EnsureBrowser::Missing
+            )
+        {
+            return TabSend::Unavailable;
         }
         let generation = match self.inner.ready(deadline).await {
             Ok(gen_arc) => gen_arc,

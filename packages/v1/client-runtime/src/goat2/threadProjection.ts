@@ -35,8 +35,8 @@ import * as Schema from "effect/Schema";
 import type { FrameOf, HostFrame } from "./frames.ts";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId, scopeRemoteTurnItem } from "./remoteThreadIdentity.ts";
 import { deriveThreadAttribution, projectLaunchLineage } from "./shellProjection.ts";
-import { GOAT2_PLAN_MODE_ENABLED } from "./planModeSwitch.ts";
-import { recordGoat2ProjectionClientRequestIds, recordGoat2ProjectionFollowUpMode } from "./threadConfirmation.ts";
+import { GOAT2_PLAN_MODE_ENABLED } from "@goat2/client/plan-mode-switch";
+import { recordGoat2ProjectionClientRequestIds, recordGoat2ProjectionFollowUpMode } from "@goat2/client/thread-confirmation";
 import {
   buildSpecialRequestCard,
   projectCheckpoints,

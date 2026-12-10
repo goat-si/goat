@@ -3,7 +3,7 @@ import {
   getMobileFleetSnapshots,
   subscribeMobileFleetSnapshots,
   type MobileFleetSnapshot,
-} from "@goat/client-runtime/goat2/fleet-interest";
+} from "@goat2/client/fleet-interest";
 import { useSyncExternalStore } from "react";
 import {
   createMachineCounterStore,

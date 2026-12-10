@@ -4,7 +4,7 @@ import {
   getMobileFleetSnapshots,
   holdMobileMachineInterest,
   subscribeMobileFleetSnapshots,
-} from "@goat/client-runtime/goat2/fleet-interest";
+} from "@goat2/client/fleet-interest";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
@@ -12,7 +12,6 @@ import { keptResultPlace } from "@goat/shared/turnThreadTargets";
 import { use, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
@@ -25,6 +24,7 @@ import {
   type MobileTurnThreadTarget,
   TurnThreadTargetsContext,
 } from "./turnThreadCards.logic";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 // The threads a turn started (thread.launch, task.create, thread_created) or messaged, as live cards after its answer,
 // as on the web (apps/web/src/v1/components/chat/TurnThreadCards.tsx). A thread on another machine shows the card the

@@ -10,7 +10,7 @@ import {
   type Goat2ReplyOverrideInput,
   type PolicyApprovedFallback,
   type PolicyThreadFacts,
-} from "@goat/client-runtime/goat2/bot-model-policy";
+} from "@goat2/client/bot-model-policy";
 import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId } from "@goat/contracts";
 import * as Effect from "effect/Effect";

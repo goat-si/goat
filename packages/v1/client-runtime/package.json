@@ -3,10 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./goat2/browser-owners": "./src/goat2/browserOwners.ts",
-    "./goat2/git-pull-capability": "./src/goat2/gitPullCapability.ts",
-    "./goat2/plan-mode-switch": "./src/goat2/planModeSwitch.ts",
-    "./goat2/git-text-generation": "./src/goat2/gitTextGeneration.ts",
     "./composer-model-mentions": {
       "types": "./src/composerModelMentions.ts",
       "default": "./src/composerModelMentions.ts"
@@ -811,14 +807,6 @@
       "types": "./src/modelTraits.ts",
       "default": "./src/modelTraits.ts"
     },
-    "./goat2/bot-model-policy": {
-      "types": "./src/goat2/botModelPolicy.ts",
-      "default": "./src/goat2/botModelPolicy.ts"
-    },
-    "./goat2/fleet-interest": {
-      "types": "./src/goat2/fleetInterest.ts",
-      "default": "./src/goat2/fleetInterest.ts"
-    },
     "./goat2/machine-identity": {
       "types": "./src/goat2/machineIdentity.ts",
       "default": "./src/goat2/machineIdentity.ts"
@@ -830,26 +818,6 @@
     "./goat2/history-search": {
       "types": "./src/goat2/historySearchMethods.ts",
       "default": "./src/goat2/historySearchMethods.ts"
-    },
-    "./goat2/notifications": {
-      "types": "./src/goat2/notificationsMethods.ts",
-      "default": "./src/goat2/notificationsMethods.ts"
-    },
-    "./goat2/phone-hello": {
-      "types": "./src/goat2/phoneHello.ts",
-      "default": "./src/goat2/phoneHello.ts"
-    },
-    "./goat2/remote-live-access": {
-      "types": "./src/goat2/remoteLiveAccessMethods.ts",
-      "default": "./src/goat2/remoteLiveAccessMethods.ts"
-    },
-    "./goat2/slack-channel": {
-      "types": "./src/goat2/slackChannelMethods.ts",
-      "default": "./src/goat2/slackChannelMethods.ts"
-    },
-    "./goat2/thread-confirmation": {
-      "types": "./src/goat2/threadConfirmation.ts",
-      "default": "./src/goat2/threadConfirmation.ts"
     }
   },
   "scripts": {

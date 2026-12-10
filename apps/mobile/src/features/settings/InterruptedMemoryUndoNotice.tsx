@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { Alert } from "react-native";
 import { useAtomValue } from "@effect/atom-react";
-import type { Goat2MemoryClient } from "@goat/client-runtime/goat2/memory";
+import type { Goat2MemoryClient } from "../../connection/goat2RuntimeBridge";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";

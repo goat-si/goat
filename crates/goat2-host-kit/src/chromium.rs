@@ -14,8 +14,27 @@ use std::path::{Path, PathBuf};
 pub const ENV_EXECUTABLE: &str = "GOAT2_BROWSER_HELPER_EXECUTABLE";
 /// Root of GOAT's `chrome-headless-shell` cache (`<root>/<platform>/<version>/<binary>`).
 pub const ENV_CACHE_DIR: &str = "GOAT2_CHROME_HEADLESS_SHELL_DIR";
+/// `0` (or `false`, `off`, `no`) turns off the one-time `chrome-headless-shell` download for hermetic tests and
+/// offline hosts; the browser helper and html.preview then only use a browser that is already there.
+pub const ENV_AUTO_INSTALL: &str = "GOAT2_BROWSER_AUTO_INSTALL";
 /// The Chrome for Testing release html.preview installs.
 pub const PINNED_VERSION: &str = "157.0.8103.78";
+
+/// Whether GOAT may download its pinned `chrome-headless-shell`, given the `GOAT2_BROWSER_AUTO_INSTALL` value.
+pub fn auto_install_allowed(value: Option<&OsStr>) -> bool {
+    let Some(value) = value.and_then(OsStr::to_str) else {
+        return true;
+    };
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
+    )
+}
+
+/// [auto_install_allowed] for this process's environment.
+pub fn auto_install_enabled() -> bool {
+    auto_install_allowed(std::env::var_os(ENV_AUTO_INSTALL).as_deref())
+}
 
 /// A Chrome for Testing platform folder and the shell binary inside each version folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,6 +288,12 @@ mod tests {
 
     #[test]
     fn platform_keys_cover_the_pinned_release_targets() {
+        assert!(auto_install_allowed(None));
+        assert!(auto_install_allowed(Some(OsStr::new("1"))));
+        assert!(auto_install_allowed(Some(OsStr::new(""))));
+        for off in ["0", "false", " OFF ", "No"] {
+            assert!(!auto_install_allowed(Some(OsStr::new(off))), "{off}");
+        }
         assert_eq!(shell_platform("linux", "x86_64").unwrap(), LINUX);
         assert_eq!(shell_platform("macos", "aarch64").unwrap().key, "mac-arm64");
         assert_eq!(shell_platform("windows", "aarch64").unwrap().key, "win64");

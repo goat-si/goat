@@ -696,7 +696,7 @@ describe("ThreadRouteScreen resolved creation threadId handoff", () => {
   });
 
   it("enables the remote Git controls when the paired host supports panels", async () => {
-    const { setRemotePanelCapability, clearRemotePanelCapability } = await import("@goat/client-runtime/goat2/machine-identity");
+    const { setRemotePanelCapability, clearRemotePanelCapability } = await import("@goat2/client/remote-capabilities");
     const owner = {};
     setRemotePanelCapability(ENV_ID, owner, true);
     initSubmittedDraftStack();

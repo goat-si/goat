@@ -65,6 +65,7 @@ pub(super) fn box_handle_merge_back_inner<'a>(
             | Command::ArtifactCreate { .. }
             | Command::ArtifactPromote { .. }
             | Command::ArtifactRestore { .. }
+            | Command::ArtifactSetPinned { .. }
     ) {
         return Box::pin(async move {
             if caller_run.is_some() {

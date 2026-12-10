@@ -1248,13 +1248,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Durable artifacts (ART-UX, owner 2026-12-08): a phone or the owner's hosted web views this
         // host's artifacts (list, versions, text, a render and its storage bridge) through the same
         // Pen session it reads threads with; another machine's artifacts it reads from that machine
-        // itself (1-hop), never through this host. Writes stay with the local UI (the arm below).
+        // itself (1-hop), never through this host. Content writes stay with the local UI (the arm below).
         ClientFrame::SubscribeArtifacts { machine: None, .. }
         | ClientFrame::ArtifactList { machine: None, .. }
         | ClientFrame::ArtifactGet { machine: None, .. }
         | ClientFrame::ArtifactReadText { machine: None, .. }
         | ClientFrame::ArtifactRenderOpen { machine: None, .. } => {
             PhoneFramePolicy::Scope("orchestration:read")
+        }
+        // Pinning a version on this host (mobile Artifacts, 2026-12-10) holds it from retention: a
+        // write, so it needs the operate scope a read-only pairing lacks. The text never changes.
+        ClientFrame::ArtifactSetPinned { machine: None, .. } => {
+            PhoneFramePolicy::Scope("orchestration:operate")
         }
         ClientFrame::SubscribeArtifacts {
             machine: Some(_), ..
@@ -1263,6 +1268,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             machine: Some(_), ..
         }
         | ClientFrame::ArtifactGet {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ArtifactSetPinned {
             machine: Some(_), ..
         }
         | ClientFrame::ArtifactReadText {
@@ -1765,7 +1773,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RespondWorktreeCleanupPreview { .. }
         | ClientFrame::SubscribeStorageCleanup { .. }
         // - Durable artifact writes stay with the local UI (ART-UX 2026-12-08: the hosted web and phones
-        //   view artifacts, see the read arm above; they never write them)
+        //   view artifacts and manage retention pins, see the read arm above)
         | ClientFrame::ArtifactCreate { .. }
         | ClientFrame::ArtifactPromote { .. }
         | ClientFrame::ArtifactRestore { .. }
@@ -2249,6 +2257,27 @@ mod tests {
                 "{sample}"
             );
         }
+        // A pin is a retention write: operate scope on this host, desktop-only for another machine.
+        let pin = json!({"type":"artifact_set_pinned","artifactId":id,"version":1,"pinned":true});
+        let local_pin = frame(pin.clone());
+        assert_eq!(
+            phone_frame_policy(&local_pin),
+            PhoneFramePolicy::Scope("orchestration:operate")
+        );
+        assert!(!phone_frame_allowed_for_scopes(
+            &local_pin,
+            &["orchestration:read"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &local_pin,
+            &["orchestration:operate"]
+        ));
+        let mut remote_pin = pin;
+        remote_pin["machine"] = json!({"nodeId":"peer","name":"Peer"});
+        assert_eq!(
+            phone_frame_policy(&frame(remote_pin)),
+            PhoneFramePolicy::LocalUiOnly
+        );
         for sample in [
             json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
             json!({"type":"artifact_promote","threadId":"t","path":"a"}),

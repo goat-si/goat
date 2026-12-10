@@ -1,8 +1,5 @@
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import {
-  GOAT2_NOTIFICATIONS_METHODS,
-  type Goat2MobilePresenceInput,
-} from "@goat/client-runtime/goat2/notifications";
+import { GOAT2_NOTIFICATIONS_METHODS, type Goat2MobilePresenceInput } from "@goat2/client/notifications";
 import { isHandoffPending, type DecisionFeed, type EnvironmentId } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

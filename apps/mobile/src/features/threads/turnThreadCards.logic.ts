@@ -1,5 +1,5 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
-import type { MobileFleetSnapshot } from "@goat/client-runtime/goat2/fleet-interest";
+import type { MobileFleetSnapshot } from "@goat2/client/fleet-interest";
 import {
   collectTurnThreadTargets,
   type TurnThreadEntry,
@@ -8,9 +8,9 @@ import {
 } from "@goat/shared/turnThreadTargets";
 import { createContext } from "react";
 
-import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import type { ThreadLinkPlacement } from "../../lib/mobileThreadLinks";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 /** A machine as the fleet names it (contracts-rs MachineRef). */
 export interface MachineRef {

@@ -6,7 +6,7 @@ import {
   type Goat2NotificationSettingsUpdateResult,
   type HostNotificationSettings,
   type TurnCompleteNotificationMode,
-} from "@goat/client-runtime/goat2/notifications";
+} from "@goat2/client/notifications";
 import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";

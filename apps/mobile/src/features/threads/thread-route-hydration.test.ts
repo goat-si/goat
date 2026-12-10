@@ -6,7 +6,7 @@ import {
   threadRouteIsHydrating,
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
-import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 const settled = {
   isLoadingConnections: false,

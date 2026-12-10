@@ -6,11 +6,6 @@ import { AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity.ts";
-import {
-  clearRemoteThreadCommandsCapability,
-  setRemoteThreadCommandsCapability,
-} from "../../../../../packages/v1/client-runtime/src/goat2/remotePanelCapability.ts";
 import { projectThreadShell } from "../../../../../packages/v1/client-runtime/src/goat2/shellProjection.ts";
 
 type ThreadCard = Parameters<typeof projectThreadShell>[0];
@@ -252,6 +247,11 @@ import { ThreadListV2PriorityHeader } from "./thread-list-v2-priority-header";
 import { DONE_STATUS_LABEL, STATUS_LABEL_BY_STATUS } from "./thread-list-v2-row-meta";
 import { buildThreadListV2Items, buildThreadListV2ListItems } from "./threadListV2";
 import { resolveThreadListV2WokeAt } from "./threadListV2LaunchFold";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
+import {
+  clearRemoteThreadCommandsCapability,
+  setRemoteThreadCommandsCapability,
+} from "@goat2/client/remote-capabilities";
 
 const NOW = "2026-12-03T12:05:00.000Z";
 const ENV_ID = EnvironmentId.make("machine");

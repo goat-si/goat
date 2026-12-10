@@ -1,7 +1,7 @@
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat/client-runtime/connection";
 import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId } from "@goat/contracts";
-import type { BrowserOwnersState } from "@goat/client-runtime/goat2/browser-owners";
+import type { BrowserOwnersState } from "@goat2/client/browser-owners";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";

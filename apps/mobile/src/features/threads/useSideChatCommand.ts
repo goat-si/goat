@@ -1,4 +1,4 @@
-import { remoteSideChatForkCapability } from "@goat/client-runtime/goat2/machine-identity";
+import { remoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,

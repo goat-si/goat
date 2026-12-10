@@ -67,3 +67,12 @@ Slice 8 (devlog `docs/design/devlog/2026-12-08-goat2-client-s8-ws-core.md`):
   unknown types dropped). The phone wire and `readPhoneHello` use both; the web transport uses the parser.
 - Silence deadline (`src/silenceWatchdog.ts`): `createSilenceWatchdog` over `TimerPort`, a coalesced deadline that
   frames only touch. The phone wire's 90 s host silence close and the web transport's wake probe use it.
+
+Part 3 closing gate (devlog `docs/design/devlog/2026-12-10-p3-close-3-web-mobile-parity-gate.md`):
+
+- Live visual fences (`src/liveVisualFence.ts`): `parseLiveVisualFenceMeta`, the one reader of a `live-html` fence's
+  info string (wide, compact, quoted or bare title) for the web's ChatMarkdown and the phone's Markdown splitter.
+- Core parity scenarios (`@goat2/client/testing/coreParity`, `src/testing/coreParityScenario.ts`): send, stream and
+  settle; needs-you open, answer and badge clear; reconnect replay without repeats; artifact capabilities and live
+  visual fences. `src/coreParity.test.ts`, `apps/web/src/v1/seam/goat2/coreParity.test.ts` and
+  `apps/mobile/src/lib/coreParity.test.ts` run them through each surface's own folds in the fast PR gate.

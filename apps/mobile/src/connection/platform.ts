@@ -1,5 +1,5 @@
-import { Goat2MachineIdentity } from "@goat/client-runtime/goat2/machine-identity";
-import { setMobileFleetHidden } from "@goat/client-runtime/goat2/fleet-interest";
+import { Goat2MachineIdentity } from "./goat2RuntimeBridge";
+import { setMobileFleetHidden } from "@goat2/client/fleet-interest";
 import { mobileGoat2MachineIdentity } from "./goat2Session";
 import { makeMobileCloudSession } from "./cloud-session";
 import { ClientCapabilities, PlatformConnectionSource } from "@goat/client-runtime/platform";

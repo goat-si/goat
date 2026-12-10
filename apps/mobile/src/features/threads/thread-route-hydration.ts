@@ -2,8 +2,8 @@ import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection
 import type { EnvironmentShellStatus } from "@goat/client-runtime/state/shell";
 import type { EnvironmentThreadStatus } from "@goat/client-runtime/state/threads";
 import * as Option from "effect/Option";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 
 export function threadRouteIsHydrating(input: {
   readonly isLoadingConnections: boolean;

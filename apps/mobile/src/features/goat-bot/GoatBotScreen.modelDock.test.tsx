@@ -25,7 +25,7 @@ const policy = vi.hoisted(() => ({
   resend: vi.fn(async (_threadId: string, _requestId: string) => ({ ok: true })),
 }));
 vi.mock("./useMobileBotModelPolicy", async () => {
-  const { policyThreadFacts } = await import("@goat/client-runtime/goat2/bot-model-policy");
+  const { policyThreadFacts } = await import("@goat2/client/bot-model-policy");
   return {
     useMobileBotModelPolicy: () => ({ supported: policy.supported, facts: policyThreadFacts(policy.lines), replyOverride: policy.replyOverride, resend: policy.resend }),
     useMobileBotBackups: () => ({ loaded: true, backups: { supported: policy.supported === true, botSelection: null, approvedFallbacks: policy.backups }, save: vi.fn() }),

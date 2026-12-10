@@ -1,11 +1,11 @@
 import {
   GOAT2_MEMORY_METHODS,
-  type Goat2MemoryClient,
   type MemoryFileEntry,
   type MemoryFileDocument,
   type MemoryHistoryRun,
   type MemoryStatusSnapshot,
-} from "@goat/client-runtime/goat2/memory";
+} from "@goat2/client/memory";
+import type { Goat2MemoryClient } from "../../connection/goat2RuntimeBridge";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 

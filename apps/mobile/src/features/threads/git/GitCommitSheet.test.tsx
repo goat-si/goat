@@ -116,7 +116,7 @@ vi.mock("./gitSheetComponents", () => ({
 }));
 
 const { GitCommitSheet } = await import("./GitCommitSheet");
-const { beginGitTextGeneration, setGitTextGeneration, clearGitTextGeneration } = await import("@goat/client-runtime/goat2/git-text-generation");
+const { beginGitTextGeneration, setGitTextGeneration, clearGitTextGeneration } = await import("@goat2/client/git-text-generation");
 
 it("requires a message until the selected host reports text generation ready", async () => {
   const owner = {};

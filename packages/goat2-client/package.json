@@ -19,6 +19,70 @@
     "./testing/fleetLiveHeads": {
       "types": "./src/testing/fleetLiveHeadsScenario.ts",
       "import": "./src/testing/fleetLiveHeadsScenario.ts"
+    },
+    "./fleet-interest": {
+      "types": "./src/appState/fleetInterest.ts",
+      "import": "./src/appState/fleetInterest.ts"
+    },
+    "./thread-confirmation": {
+      "types": "./src/appState/threadConfirmation.ts",
+      "import": "./src/appState/threadConfirmation.ts"
+    },
+    "./git-pull-capability": {
+      "types": "./src/appState/gitPullCapability.ts",
+      "import": "./src/appState/gitPullCapability.ts"
+    },
+    "./git-text-generation": {
+      "types": "./src/appState/gitTextGeneration.ts",
+      "import": "./src/appState/gitTextGeneration.ts"
+    },
+    "./bot-model-policy": {
+      "types": "./src/appState/botModelPolicy.ts",
+      "import": "./src/appState/botModelPolicy.ts"
+    },
+    "./plan-mode-switch": {
+      "types": "./src/appState/planModeSwitch.ts",
+      "import": "./src/appState/planModeSwitch.ts"
+    },
+    "./remote-capabilities": {
+      "types": "./src/appState/remoteCapabilities.ts",
+      "import": "./src/appState/remoteCapabilities.ts"
+    },
+    "./remote-live-access": {
+      "types": "./src/appState/remoteLiveAccess.ts",
+      "import": "./src/appState/remoteLiveAccess.ts"
+    },
+    "./memory": {
+      "types": "./src/appState/memoryMethods.ts",
+      "import": "./src/appState/memoryMethods.ts"
+    },
+    "./slack-channel": {
+      "types": "./src/appState/slackChannel.ts",
+      "import": "./src/appState/slackChannel.ts"
+    },
+    "./history-search": {
+      "types": "./src/appState/historySearch.ts",
+      "import": "./src/appState/historySearch.ts"
+    },
+    "./notifications": {
+      "types": "./src/appState/notifications.ts",
+      "import": "./src/appState/notifications.ts"
+    },
+    "./browser-owners": {
+      "types": "./src/appState/browserOwners.ts",
+      "import": "./src/appState/browserOwners.ts"
+    },
+    "./phone-hello": {
+      "types": "./src/appState/phoneHello.ts",
+      "import": "./src/appState/phoneHello.ts"
+    },
+    "./testing/embeddedScriptTokens": {
+      "types": "./src/testing/embeddedScriptTokensScenario.ts",
+      "import": "./src/testing/embeddedScriptTokensScenario.ts"
+    },
+    "./testing/coreParity": {
+      "types": "./src/testing/coreParityScenario.ts",
+      "import": "./src/testing/coreParityScenario.ts"
     }
   },
   "scripts": {

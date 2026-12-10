@@ -21,7 +21,7 @@ import {
   type PolicyApprovedFallback,
   type PolicyModelSelection,
   type PolicyThreadFacts,
-} from "@goat/client-runtime/goat2/bot-model-policy";
+} from "@goat2/client/bot-model-policy";
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
