@@ -132,33 +132,43 @@ async fn mergeability(
 
 /// `OriginPullRequestProvider.ts:401`: enrich the pull with checks, mergeability and settings.
 pub(super) async fn detail(pool: &ClientPool, call: &Call, number: u32) -> V1Result<Value> {
-    let pull = reads::pull(pool, call, number).await?;
-    let (runs, truncated) = if let Some(head) = pull.head.sha.as_deref().filter(|s| !s.is_empty()) {
-        let path = format!(
-            "{}/commits/{}/check-runs",
-            paths::repository(&call.repository),
-            paths::encode(head)
-        );
-        recover(
-            diff::pages::<model::Check>(pool, call, &path, "checkRuns").await,
-            (Vec::new(), false),
-        )?
-    } else {
-        (Vec::new(), false)
+    let pull_read = async {
+        let pull = reads::pull(pool, call, number).await?;
+        let check_read = async {
+            if let Some(head) = pull.head.sha.as_deref().filter(|s| !s.is_empty()) {
+                let path = format!(
+                    "{}/commits/{}/check-runs",
+                    paths::repository(&call.repository),
+                    paths::encode(head)
+                );
+                recover(
+                    diff::pages::<model::Check>(pool, call, &path, "checkRuns").await,
+                    (Vec::new(), false),
+                )
+            } else {
+                Ok((Vec::new(), false))
+            }
+        };
+        let ((runs, truncated), mergeability) =
+            tokio::try_join!(check_read, mergeability(pool, call, number, &pull))?;
+        Ok::<_, V1Error>((pull, runs, truncated, mergeability))
     };
-    let mergeability = mergeability(pool, call, number, &pull).await?;
-    let repository: Option<model::Repository> = recover(
-        transport::api(
-            pool,
-            call,
-            ForgeMethod::Get,
-            &paths::repository(&call.repository),
+    let repository_read = async {
+        recover(
+            transport::api::<model::Repository>(
+                pool,
+                call,
+                ForgeMethod::Get,
+                &paths::repository(&call.repository),
+                None,
+            )
+            .await
+            .map(Some),
             None,
         )
-        .await
-        .map(Some),
-        None,
-    )?;
+    };
+    let ((pull, runs, truncated, mergeability), repository) =
+        tokio::try_join!(pull_read, repository_read)?;
     let (checks, checks_state) = checks(runs, truncated);
     let mut result = model::change_request(&pull);
     if let Some(object) = result.as_object_mut() {

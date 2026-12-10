@@ -48,12 +48,20 @@ pub(super) struct ActorPerson {
     pub display_name: Option<String>,
     pub handle: Option<String>,
 }
+// `originPullRequests.ts:24`: app and service-account schemas ignore email and handle;
+// decoding them as user fields would incorrectly reject unrelated extra properties.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ActorBot {
+    pub id: Option<String>,
+    pub display_name: Option<String>,
+}
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Actor {
     pub user: Option<ActorPerson>,
-    pub app: Option<ActorPerson>,
-    pub service_account: Option<ActorPerson>,
+    pub app: Option<ActorBot>,
+    pub service_account: Option<ActorBot>,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct GitRef {
@@ -290,4 +298,20 @@ pub(super) fn change_request(pull: &Pull) -> Value {
         "deletions":pull.deletions.as_ref().map(Int64::value).unwrap_or_else(|| json!(0)),"createdAt":timestamp(pull.created_at.as_ref()).unwrap_or(updated),
         "closedAt":timestamp(pull.closed_at.as_ref()),"mergedAt":timestamp(pull.merged_at.as_ref()),"updatedAt":updated,
         "reviewRequestLogins":[],"labels":labels})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn actor_schemas_ignore_unknown_fields_but_validate_known_fields() {
+        let actor: Actor =
+            serde_json::from_value(json!({"app":{"id":"bot", "email":42,"handle":false}})).unwrap();
+        assert_eq!(
+            super::actor(Some(&actor)),
+            json!({"login":"bot","name":"bot","avatarUrl":null,"isBot":true})
+        );
+        assert!(serde_json::from_value::<Actor>(json!({"user":{"email":42}})).is_err());
+        assert!(serde_json::from_value::<Actor>(json!({"app":{"id":42}})).is_err());
+    }
 }

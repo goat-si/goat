@@ -173,19 +173,62 @@ impl V1Provider for CursorOriginProvider {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::super::v1_bridge::{Clock, V1Error};
+    use super::*;
     use crate::forge::native::ForgeHttpConfig;
     #[tokio::test]
     async fn provider_declares_v1_members_and_viewer_refusal() {
-        let provider = CursorOriginProvider::new(ClientPool::new(ForgeHttpConfig::default())).with_program("true");
+        let provider = CursorOriginProvider::new(ClientPool::new(ForgeHttpConfig::default()))
+            .with_program("true");
         assert_eq!(provider.kind(), ProviderKind::CursorOrigin);
-        assert_eq!(provider.capabilities()["mergeMethods"], json!(["merge", "squash"]));
-        for member in [Optional::Summary, Optional::UpdateChangeRequest, Optional::UpdateComment] { assert!(provider.supports(member)); }
-        for member in [Optional::ReviewThreadComments, Optional::DiffFilePaths, Optional::DiffFileContents, Optional::RoutingIdentity, Optional::LabelCandidates, Optional::SetLabels] { assert!(!provider.supports(member)); }
-        let call = Call { cwd:".".into(), host:"origin.cursor.com".into(), repository:"a/b".into(), origin:"https://origin.cursor.com".into(), token:SecretValue::new("test-token"), identity:None, fence:None, clock:Clock::default() };
-        assert!(matches!(provider.viewer(&call).await, Err(V1Error::Provider(Failure { reason:FailureReason::MissingTool, .. }))));
-        assert_eq!(provider.status(".", None).await.unwrap()["status"], "available");
-        assert!(matches!(provider.reviewer_candidates(&call, 1, None).await, Err(V1Error::Provider(Failure {reason:FailureReason::Failed, ..}))));
+        assert_eq!(
+            provider.capabilities()["mergeMethods"],
+            json!(["merge", "squash"])
+        );
+        for member in [
+            Optional::Summary,
+            Optional::UpdateChangeRequest,
+            Optional::UpdateComment,
+        ] {
+            assert!(provider.supports(member));
+        }
+        for member in [
+            Optional::ReviewThreadComments,
+            Optional::DiffFilePaths,
+            Optional::DiffFileContents,
+            Optional::RoutingIdentity,
+            Optional::LabelCandidates,
+            Optional::SetLabels,
+        ] {
+            assert!(!provider.supports(member));
+        }
+        let call = Call {
+            cwd: ".".into(),
+            host: "origin.cursor.com".into(),
+            repository: "a/b".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        assert!(matches!(
+            provider.viewer(&call).await,
+            Err(V1Error::Provider(Failure {
+                reason: FailureReason::MissingTool,
+                ..
+            }))
+        ));
+        assert_eq!(
+            provider.status(".", None).await.unwrap()["status"],
+            "available"
+        );
+        assert!(matches!(
+            provider.reviewer_candidates(&call, 1, None).await,
+            Err(V1Error::Provider(Failure {
+                reason: FailureReason::Failed,
+                ..
+            }))
+        ));
     }
 }

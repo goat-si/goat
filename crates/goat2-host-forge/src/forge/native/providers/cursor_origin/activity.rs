@@ -69,24 +69,31 @@ fn threads(comments: &[model::Comment], head: Option<&str>) -> Vec<Value> {
 
 /// `OriginPullRequestProvider.ts:443`: read comments, reviews, commits and head independently.
 pub(super) async fn activity(pool: &ClientPool, call: &Call, number: u32) -> V1Result<Value> {
-    let (comments, comments_truncated): (Vec<model::Comment>, _) =
-        part(pool, call, number, "/comments", "comments").await?;
-    let (reviews, reviews_truncated): (Vec<model::Review>, _) =
-        part(pool, call, number, "/reviews", "reviews").await?;
-    let (commits, _): (Vec<model::Commit>, _) =
-        part(pool, call, number, "/commits", "commits").await?;
-    let pull = match reads::pull(pool, call, number).await {
-        Ok(pull) => Some(pull),
-        Err(V1Error::Provider(failure))
-            if !matches!(
-                failure.reason,
-                FailureReason::RateLimited | FailureReason::Unauthenticated
-            ) =>
-        {
-            None
+    let pull_read = async {
+        match reads::pull(pool, call, number).await {
+            Ok(pull) => Ok(Some(pull)),
+            Err(V1Error::Provider(failure))
+                if !matches!(
+                    failure.reason,
+                    FailureReason::RateLimited | FailureReason::Unauthenticated
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
         }
-        Err(error) => return Err(error),
     };
+    let ((comments, comments_truncated), (reviews, reviews_truncated), (commits, _), pull): (
+        (Vec<model::Comment>, bool),
+        (Vec<model::Review>, bool),
+        (Vec<model::Commit>, bool),
+        Option<model::Pull>,
+    ) = tokio::try_join!(
+        part(pool, call, number, "/comments", "comments"),
+        part(pool, call, number, "/reviews", "reviews"),
+        part(pool, call, number, "/commits", "commits"),
+        pull_read,
+    )?;
     let review_threads = threads(&comments, pull.as_ref().and_then(|p| p.head.sha.as_deref()));
     let mut discussion: Vec<Value> = comments.iter().filter(|c| !c.thread.as_ref().and_then(|t| t.path.as_deref()).is_some_and(|s| !s.is_empty())).map(|c| json!({"id":c.id,"kind":"issue-comment","author":model::actor(c.author.as_ref()),"body":c.body.as_deref().unwrap_or(""),"createdAt":c.created_at,"editedAt":edited(c),"url":null,"path":null,"reviewState":null})).collect();
     discussion.extend(reviews.iter().map(|r| {
@@ -150,6 +157,43 @@ mod tests {
             activity(&pool, &call, 7).await.unwrap(),
             json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreadsTruncated":false,"reviewThreads":[],"commits":[]})
         );
+        server.finish().unwrap();
+    }
+    #[tokio::test]
+    async fn paginated_comments_match_interleaved_recording() {
+        use super::super::super::v1_bridge::Clock;
+        use crate::forge::native::{
+            ForgeHttpConfig,
+            replay::{Exchange, ReplayServer},
+        };
+        use crate::secrets::SecretValue;
+        let server = ReplayServer::start(vec![
+            Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/7/comments?pageSize=100", 200).json(json!({"comments":[{"id":"c1","body":"Hello","createdAt":"2026-01-01","thread":{"id":"t","path":"a.txt","side":"right","endLine":1}}],"nextPageToken":"page-2"})),
+            Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/7/reviews?pageSize=100", 200).json(json!({"reviews":[]})),
+            Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/7/commits?pageSize=100", 200).json(json!({"commits":[]})),
+            Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/7", 200).json(json!({"number":7,"title":"Change","webUrl":"https://cursor.com/codebase/acme/web/pull/7","head":{"ref":"feature"},"base":{"ref":"main"}})),
+            Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/7/comments?pageSize=100&pageToken=page-2", 200).json(json!({"comments":[{"id":"c2","body":"Reply","createdAt":"2026-01-01","thread":{"id":"t","path":"a.txt","side":"right","endLine":1}}]})),
+        ], "test-token").await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            cwd: ".".into(),
+            host: "origin.cursor.com".into(),
+            repository: "acme/web".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let result = activity(&pool, &call, 7).await.unwrap();
+        assert_eq!(
+            result["reviewThreads"][0]["comments"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(result["commentsTruncated"], false);
         server.finish().unwrap();
     }
 }
