@@ -261,6 +261,15 @@ func openServicePathFallback(ctx context.Context, relays, fallback []string, id 
 	return openMemberPathsFallback(ctx, directURLs(m), relays, fallback, id, m.NodeID, noise, session.Payload{V: 1, Stream: "service", Name: name})
 }
 
+// openServiceRelaysOnly is openServicePathFallback on relays alone: no direct candidate and no fallback relay.
+func openServiceRelaysOnly(ctx context.Context, relays []string, id *ident.Identity, m mesh.Member, name string) (*session.Secure, string, string, error) {
+	noise, err := ident.DecodeKey(m.NoisePub)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return openMemberPathsFallback(ctx, nil, relays, nil, id, m.NodeID, noise, session.Payload{V: 1, Stream: "service", Name: name})
+}
+
 // Join runs the joiner side of tok against its relay and returns the verified set (not yet saved).
 func Join(ctx context.Context, st *state.Store, id *ident.Identity, tok mesh.Token, name string) (*mesh.Store, error) {
 	nodeID := tok.NodeID()
