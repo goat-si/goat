@@ -636,6 +636,23 @@ export const createScreencast = (deps: {
             if (typeof viewport?.clientWidth === "number" && viewport.clientWidth > 0) attemptCssWidth = viewport.clientWidth;
             if (typeof viewport?.clientHeight === "number" && viewport.clientHeight > 0) attemptCssHeight = viewport.clientHeight;
           }
+          // Host-side PNG pixel redaction (B033): paint opaque #808080 over verified sensitive rects without DOM mutation.
+          if (redaction.hasRects()) {
+            const rawPng = attemptImage.toPNG();
+            const redactedPng = redaction.redactPng(rawPng, {
+              ...(attemptCssWidth !== undefined ? { cssWidth: attemptCssWidth } : {}),
+              ...(attemptCssHeight !== undefined ? { cssHeight: attemptCssHeight } : {}),
+            });
+            if (redactedPng !== rawPng) {
+              const nativeRedacted = port.imageFromBuffer?.(redactedPng);
+              if (nativeRedacted && nativeRedacted.isEmpty?.() !== true) {
+                attemptImage = nativeRedacted;
+              } else {
+                const original = attemptImage;
+                attemptImage = Object.assign(Object.create(original) as CapturedImage, { toPNG: () => redactedPng });
+              }
+            }
+          }
           return {
             image: attemptImage,
             ...(attemptCssWidth !== undefined ? { cssWidth: attemptCssWidth } : {}),

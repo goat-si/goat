@@ -58,6 +58,7 @@ fn ctx(call_id: u64, binding: Option<AppBinding>) -> AppCallCtx {
         target_ref: None,
         limits: AppLimits::default(),
         binding_hints: Default::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
     }
 }

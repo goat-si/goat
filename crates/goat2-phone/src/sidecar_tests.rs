@@ -357,6 +357,7 @@ async fn uds_sidecar_end_to_end_drives_devices_observe_act_control_estop_and_fai
                         detail: json!({
                             "method": "phone.observe",
                             "deviceId": "ios-uds-01",
+                            "foregroundBundle": "com.example.app",
                             "locked": false,
                             "secureScreenDetected": false,
                             "elements": [],
@@ -1427,6 +1428,7 @@ async fn sim01_sidecar_tap_fills_cached_snapshot_and_maps_unobserved_ref_to_stal
                             "snapshotId": "snap_sim_0007",
                             "platform": "ios_simulator",
                             "orientation": "portrait",
+                            "foregroundBundle": "com.example.app",
                             "locked": false,
                             "secureScreenDetected": false,
                             "privacyCurtainActive": false,
@@ -2170,6 +2172,25 @@ async fn review_r1_legacy_release_owner_check_resume_all_fail_closed_and_batch_t
                     "id": id,
                     "ok": false,
                     "error": { "code": "method_not_found", "message": method }
+                }),
+                "observe" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_legacy_1",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "method": "phone.observe",
+                            "deviceId": params["deviceId"],
+                            "foregroundBundle": "com.example.app",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "elements": [],
+                        }
+                    }
                 }),
                 "batch" => json!({
                     "id": id,

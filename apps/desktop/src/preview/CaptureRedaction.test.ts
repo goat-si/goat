@@ -601,70 +601,64 @@ describe("captureRedactionPage in-page false-positive fixes and security invaria
     };
   };
 
-  it("A1: disables transitions/animations/forced-color-adjust in sheet and inline force masks", () => {
+  it("B033 zero-DOM capture: never mutates attributes/styles/sheets and collects clipped rects for sensitive fields and unshown iframes", () => {
     const h = createPageHarness();
-    assert.ok(h.appliedCss[0]?.includes("transition: none !important"));
-    assert.ok(h.appliedCss[0]?.includes("animation: none !important"));
-    assert.ok(h.appliedCss[0]?.includes("forced-color-adjust: none !important"));
+    assert.equal(h.appliedCss.length, 0, "capture mode must not inject CSSStyleSheets");
 
     const input = new h.MockHTMLInputElement("INPUT", {
-      computed: { "-webkit-text-fill-color": "rgb(0, 0, 0)", "text-shadow": "none", "-webkit-text-stroke-width": "0px" },
-      transitionLocked: true,
+      rects: [{ left: 10, top: 20, right: 110, bottom: 50 }],
     });
     const iframe = new h.MockHTMLElement("IFRAME", {
-      computed: { visibility: "visible" },
-      transitionLocked: true,
+      rects: [{ left: 200, top: 20, right: 400, bottom: 120 }],
     });
     h.docElements.push(input, iframe);
     const res = h.helper.verify();
     assert.equal(res.ok, true);
     assert.equal(res.failures, 0);
-    assert.equal(input._inlineStyle["transition"]?.value, "none");
-    assert.equal(iframe._inlineStyle["transition"]?.value, "none");
-    assert.equal(iframe._inlineStyle["animation"]?.value, "none");
-    assert.equal(iframe._inlineStyle["forced-color-adjust"]?.value, "none");
+    assert.equal(Object.keys(input._inlineStyle).length, 0);
+    assert.equal(Object.keys(iframe._inlineStyle).length, 0);
+    assert.equal(input.hasAttribute("data-mask"), false);
+    assert.equal(input.hasAttribute("data-show"), false);
+    assert.equal(res.rects?.length, 2);
   });
 
-  it("A2 & A3: prunes detached shadow roots and skips non-flat-tree elements while failing closed on real visible or display:none flat-tree elements", () => {
+  it("B033 zero-DOM capture: prunes detached shadow roots, handles non-flat-tree elements, and fails closed on unreadable geometry", () => {
     const h = createPageHarness();
-    // Detached shadow root with an unmasked input
     const detachedHost = new h.MockHTMLElement("DIV", { isConnected: false });
     const detachedShadow = new h.MockShadowRoot(detachedHost);
-    const detachedInput = new h.MockHTMLInputElement("INPUT", {
-      computed: { "-webkit-text-fill-color": "rgb(255, 0, 0)" },
-      isConnected: false,
-    });
+    const detachedInput = new h.MockHTMLInputElement("INPUT", { isConnected: false });
     detachedShadow.elements.push(detachedInput);
     h.helper.addRoot(detachedShadow);
 
-    // Non-flat-tree element (display: "" and 0 client rects, e.g. inside display: none iframe or unslotted light DOM)
     const nonFlatInput = new h.MockHTMLInputElement("INPUT", {
-      computed: { display: "", "-webkit-text-fill-color": "" },
+      computed: { display: "" },
       rects: [],
     });
-    nonFlatInput.style.setProperty = () => {}; // even if inline style cannot change empty computed style
     h.docElements.push(nonFlatInput);
 
     const okRes = h.helper.verify();
     assert.equal(okRes.ok, true);
     assert.equal(okRes.failures, 0);
-    assert.equal(detachedShadow.adoptedStyleSheets.length, 0, "detached shadow root sheet should be cleaned up when pruned");
+    assert.equal(detachedShadow.adoptedStyleSheets.length, 0);
 
-    // Negative security test: real display: "none" flat-tree element that refuses inline masking MUST STILL fail closed!
-    const flatDisplayNoneInput = new h.MockHTMLInputElement("INPUT", {
-      computed: { display: "none", "-webkit-text-fill-color": "rgb(255, 0, 0)" },
-      rects: [],
+    // Negative security test: non-finite/unreadable geometry on a sensitive field MUST fail closed.
+    const brokenInput = new h.MockHTMLInputElement("INPUT", {
+      rects: [{ left: Number.NaN, top: 0, right: 100, bottom: 20 }],
     });
-    flatDisplayNoneInput.style.setProperty = () => {};
-    h.docElements.push(flatDisplayNoneInput);
+    (brokenInput as unknown as { getBoundingClientRect: () => unknown }).getBoundingClientRect = () => ({
+      left: Number.NaN,
+      top: 0,
+      right: 100,
+      bottom: 20,
+    });
+    h.docElements.push(brokenInput);
     const failRes = h.helper.verify();
     assert.equal(failRes.ok, false);
     assert.equal(failRes.failures, 1);
   });
 
-  it("A4 & A5: masks and verifies SVGElement text and skips lowercase SVG metadata/style/title in collect and MutationObserver", () => {
+  it("B033 zero-DOM SVG & contenteditable: collects SVG <defs><text> and contenteditable secret text without DOM mutation and masks host PNG", async () => {
     const h = createPageHarness();
-    // Lowercase SVG tags (XML namespace!)
     const svgStyle = new h.MockSVGElement("style");
     const svgStyleText = svgStyle.appendChild(new h.MockText(".cls { fill: red; }"));
     const svgDesc = new h.MockSVGElement("desc");
@@ -672,45 +666,47 @@ describe("captureRedactionPage in-page false-positive fixes and security invaria
     const svgTitle = new h.MockSVGElement("title");
     const svgTitleText = svgTitle.appendChild(new h.MockText("Icon title"));
     const svgDefs = new h.MockSVGElement("defs");
-    const defsNestedText = svgDefs.appendChild(new h.MockSVGElement("text", {
-      computed: { fill: "rgb(0, 0, 0)", stroke: "none" },
-    }));
+    const defsNestedText = svgDefs.appendChild(new h.MockSVGElement("text", { rects: [{ left: 5, top: 5, right: 45, bottom: 20 }] }));
     const defsTextNode = defsNestedText.appendChild(new h.MockText("sk-live-defs-use-secret-9999"));
-    const visibleSvgText = new h.MockSVGElement("text", {
-      computed: { fill: "rgb(0, 0, 0)", stroke: "none" },
-    });
-    const visibleTextNode = visibleSvgText.appendChild(new h.MockText("sk-live-secret-token-1234567890"));
+    const editor = new h.MockHTMLElement("DIV", { rects: [{ left: 20, top: 40, right: 180, bottom: 70 }] });
+    (editor.setAttribute as (k: string, v: string) => void)("contenteditable", "true");
+    const editorText = editor.appendChild(new h.MockText("Draft sk-live-secret-token-1234567890"));
 
-    h.docTextNodes.push(svgStyleText, svgDescText, svgTitleText, defsTextNode, visibleTextNode);
+    h.docTextNodes.push(svgStyleText, svgDescText, svgTitleText, defsTextNode, editorText);
     const collected = h.helper.collect(64 * 1024);
-    // P0-2: <defs><text> (renderable via <use href>) MUST be collected and masked, never skipped!
     assert.deepEqual(
       Array.from(collected.texts, (t) => t.text),
-      ["sk-live-defs-use-secret-9999", "sk-live-secret-token-1234567890"],
+      ["sk-live-defs-use-secret-9999", "Draft sk-live-secret-token-1234567890"],
     );
 
-    // Mask both <defs><text> and visible SVG <text> -> forceInline must work on SVGElement and verify via fill/stroke
     h.helper.apply({ show: [], mask: [0, 1], maskAllText: false });
     const res = h.helper.verify();
     assert.equal(res.ok, true);
-    assert.equal(defsNestedText._inlineStyle["fill"]?.value, "transparent");
-    assert.equal(visibleSvgText._inlineStyle["fill"]?.value, "transparent");
-    assert.equal(visibleSvgText._inlineStyle["stroke"]?.value, "none");
+    assert.equal(editor.hasAttribute("data-mask"), false, "contenteditable must have zero data-mask attributes");
+    assert.equal(editor.hasAttribute("data-show"), false, "contenteditable must have zero data-show attributes");
+    assert.equal(Object.keys(editor._inlineStyle).length, 0, "contenteditable must have zero inline style mutations");
+    assert.equal(res.rects?.length, 2);
 
-    // P2-2: <foreignObject> inside SVG must verify HTML text properties, not just SVG fill/stroke!
-    const foreignObj = new h.MockSVGElement("foreignObject", {
-      computed: { fill: "rgba(0, 0, 0, 0)", stroke: "none", "-webkit-text-fill-color": "rgb(0, 0, 0)", "text-shadow": "none", "-webkit-text-stroke-width": "0px" },
-    });
-    foreignObj.style.setProperty = () => {};
-    foreignObj.setAttribute("data-mask", "");
-    h.docElements.push(foreignObj);
-    const foreignFail = h.helper.verify();
-    assert.equal(foreignFail.ok, false, "<foreignObject> with unmasked -webkit-text-fill-color must fail closed");
-    h.docElements.pop();
+    // Host PNG redaction masks ONLY the secret rect with opaque #808080 while keeping surrounding pixels untouched.
+    const { decodePngRgba, encodePngRgba, redactPngBuffer } = await import("./pngRedaction.ts");
+    const rgba = new Uint8Array(200 * 100 * 4);
+    rgba.fill(255);
+    const rawPng = encodePngRgba(200, 100, rgba);
+    const redactedPng = redactPngBuffer(rawPng, res.rects ?? [], { cssWidth: 200, cssHeight: 100, marginPx: 0 });
+    const decoded = decodePngRgba(redactedPng);
+    const insideEditor = (50 * 200 + 80) * 4;
+    assert.deepEqual(
+      [decoded.rgba[insideEditor], decoded.rgba[insideEditor + 1], decoded.rgba[insideEditor + 2], decoded.rgba[insideEditor + 3]],
+      [0x80, 0x80, 0x80, 0xff],
+    );
+    const outsideEditor = (90 * 200 + 10) * 4;
+    assert.deepEqual(
+      [decoded.rgba[outsideEditor], decoded.rgba[outsideEditor + 1], decoded.rgba[outsideEditor + 2], decoded.rgba[outsideEditor + 3]],
+      [255, 255, 255, 255],
+    );
 
-    // Mutating <title>, <style>, SVG <desc> via MutationObserver must NOT add them to maskedElements
-    const htmlTitle = new h.MockHTMLElement("TITLE", { computed: { "-webkit-text-fill-color": "rgb(0, 0, 0)" } });
-    htmlTitle.style.setProperty = () => {};
+    // Mutating <title>, <style>, SVG <desc> via MutationObserver must NOT mutate attributes or fail verify.
+    const htmlTitle = new h.MockHTMLElement("TITLE");
     const htmlTitleText = htmlTitle.appendChild(new h.MockText("New Page Title"));
     h.observerCallbacks[0]?.([
       { type: "characterData", target: htmlTitleText, addedNodes: [] },
@@ -722,17 +718,123 @@ describe("captureRedactionPage in-page false-positive fixes and security invaria
     assert.equal(svgDesc.hasAttribute("data-mask"), false);
     const afterMutRes = h.helper.verify();
     assert.equal(afterMutRes.ok, true);
+  });
 
-    // Negative security test: visible SVG <text> whose fill stays non-transparent MUST fail closed!
-    const stubbornSvgText = new h.MockSVGElement("text", {
-      computed: { fill: "rgb(255, 0, 0)", stroke: "none" },
-    });
-    stubbornSvgText.style.setProperty = () => {};
-    stubbornSvgText.setAttribute("data-mask", "");
-    h.docElements.push(stubbornSvgText);
-    const failSvgRes = h.helper.verify();
-    assert.equal(failSvgRes.ok, false);
-    assert.equal(failSvgRes.failures, 1);
+  it("B033 live recording mode: attaches closed-ShadowRoot overlay on documentElement with zero body/contenteditable DOM mutations", () => {
+    const docElChildren: unknown[] = [];
+    let attachedShadowMode: string | undefined;
+    const shadowChildren: Array<{ style: Record<string, string>; className?: string; children?: unknown[]; appendChild: (c: unknown) => unknown }> = [];
+    const makeEl = (tag: string) => {
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        isConnected: true,
+        parentNode: null as unknown,
+        parentElement: null as unknown,
+        childNodes: [] as unknown[],
+        style: {} as Record<string, string>,
+        attrs: new Map<string, string>(),
+        setAttribute(k: string, v: string) { (this["attrs"] as Map<string, string>).set(k, v); },
+        getAttribute(k: string) { return (this["attrs"] as Map<string, string>).get(k) ?? null; },
+        hasAttribute(k: string) { return (this["attrs"] as Map<string, string>).has(k); },
+        removeAttribute(k: string) { (this["attrs"] as Map<string, string>).delete(k); },
+        appendChild(child: Record<string, unknown>) {
+          child["parentNode"] = this;
+          child["parentElement"] = this;
+          (this["childNodes"] as unknown[]).push(child);
+          if (this === docEl) docElChildren.push(child);
+          return child;
+        },
+        removeChild(child: Record<string, unknown>) {
+          child["parentNode"] = null;
+          child["isConnected"] = false;
+          const idx = docElChildren.indexOf(child);
+          if (idx >= 0) docElChildren.splice(idx, 1);
+        },
+        attachShadow(init: { mode: string }) {
+          attachedShadowMode = init.mode;
+          return {
+            appendChild(child: { style: Record<string, string>; className?: string; appendChild: (c: unknown) => unknown }) {
+              shadowChildren.push(child);
+              return child;
+            },
+          };
+        },
+        getBoundingClientRect() { return { left: 12, top: 24, right: 112, bottom: 48 }; },
+      };
+      return el;
+    };
+    class MockElement {}
+    class MockHTMLInputElement extends MockElement {}
+    class MockText {
+      nodeType = 3;
+      isConnected = true;
+      nodeValue: string;
+      parentNode: unknown = null;
+      constructor(v: string) { this.nodeValue = v; }
+    }
+    const docEl = makeEl("html");
+    const editor = Object.assign(new MockElement(), makeEl("div"));
+    (editor.setAttribute as (k: string, v: string) => void)("contenteditable", "true");
+    const secretNode = new MockText("sk-live-recording-canary-987654321");
+    secretNode.parentNode = editor;
+    const rafCallbacks: Array<() => void> = [];
+    class MockDocument {
+      documentElement = docEl;
+      adoptedStyleSheets: unknown[] = [];
+      createElement(tag: string) { return makeEl(tag); }
+      querySelectorAll() { return []; }
+      createTreeWalker() {
+        let done = false;
+        return { nextNode: () => (done ? null : ((done = true), secretNode)) };
+      }
+      addEventListener() {}
+      removeEventListener() {}
+    }
+    const sandbox: Record<string, unknown> = {
+      document: new MockDocument(),
+      window: { innerWidth: 800, innerHeight: 600, devicePixelRatio: 2, addEventListener() {}, removeEventListener() {} },
+      Document: MockDocument,
+      ShadowRoot: class {},
+      DocumentFragment: class {},
+      Element: MockElement,
+      HTMLElement: MockElement,
+      HTMLInputElement: MockHTMLInputElement,
+      HTMLTextAreaElement: class {},
+      HTMLSelectElement: class {},
+      Node: { TEXT_NODE: 3 },
+      NodeFilter: { SHOW_TEXT: 4 },
+      TextEncoder,
+      requestAnimationFrame: (cb: () => void) => { rafCallbacks.push(cb); return rafCallbacks.length; },
+      cancelAnimationFrame: () => {},
+      MutationObserver: class { observe() {} disconnect() {} },
+      getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", overflowX: "visible", overflowY: "visible", overflow: "visible" }),
+    };
+    sandbox["globalThis"] = sandbox;
+    const installer = NodeVm.runInNewContext(`(${captureRedactionPage.toString()})`, sandbox) as (
+      showAttr: string,
+      maskAttr: string,
+      key: string,
+      live: boolean,
+    ) => boolean;
+    assert.equal(installer("data-show", "data-mask", "liveKey", true), true);
+    assert.equal(attachedShadowMode, "closed", "live recording overlay MUST use closed ShadowRoot");
+    assert.equal(docElChildren.length, 1, "overlay host attaches to documentElement, never body");
+    const helper = sandbox["liveKey"] as {
+      collect: (budget: number) => CollectedFrame;
+      apply: (decision: { show: number[]; mask: number[]; maskAllText: boolean }) => boolean;
+      verify: () => FrameVerification;
+      cleanup: () => boolean;
+    };
+    const collected = helper.collect(64 * 1024);
+    assert.equal(collected.texts.length, 1);
+    helper.apply({ show: [], mask: [0], maskAllText: false });
+    const ver = helper.verify();
+    assert.equal(ver.ok, true);
+    assert.equal((editor.hasAttribute as (name: string) => boolean)("data-mask"), false);
+    assert.equal((editor.hasAttribute as (name: string) => boolean)("data-show"), false);
+    assert.equal(Object.keys(editor.style as Record<string, string>).length, 0);
+    helper.cleanup();
+    assert.equal(docElChildren.length, 0, "cleanup removes overlay host cleanly");
   });
 
   it("P0-3: refuses shown subframe on unknown detach reason, Page.frameNavigated-then-remove, and re-attached frameId", async () => {

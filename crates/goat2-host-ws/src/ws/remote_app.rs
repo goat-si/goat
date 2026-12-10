@@ -71,7 +71,8 @@ pub(crate) async fn serve(
     if args.get("host").is_some() || args.get("targetRef").is_some() {
         return refused(remote_app_codes::INVALID);
     }
-    if remote_app_carries_secret(&args)
+    if matches!(method, AppMethod::FillSecret | AppMethod::FillLogin)
+        || remote_app_carries_secret(&args)
         || command
             .target_ref
             .as_ref()
@@ -147,6 +148,7 @@ pub(crate) async fn serve(
             image_bytes: command.image_bytes.min(defaults.image_bytes),
         },
         binding_hints: Default::default(),
+        secret_requests: None,
         deadline,
     };
     // Subscribe first, then check: a lowering between the two is either seen by the check or

@@ -432,8 +432,8 @@ impl CellActions {
         use super::app_port::AppMethod::*;
         match method {
             LaunchApp => self.launch = true,
-            Click | RightClick | Hover | Drag | Scroll | TypeText | PressKey | SetValue
-            | SelectText | InvokeMenu => self.input = true,
+            Click | RightClick | Hover | Drag | Scroll | TypeText | FillSecret | FillLogin
+            | PressKey | SetValue | SelectText | InvokeMenu => self.input = true,
             ListApps | ListWindows | ListMenuBarExtras | BindApp | BringToFront | EndForeground
             | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot | WaitFor => {}
         }
@@ -455,6 +455,8 @@ impl CellActions {
             Drag => "drag",
             Scroll => "scroll",
             TypeText => "typeText",
+            FillSecret => "fillSecret",
+            FillLogin => "fillLogin",
             PressKey => "pressKey",
             SetValue => "setValue",
             SelectText => "selectText",
@@ -468,9 +470,8 @@ impl CellActions {
         use super::phone_port::PhoneMethod::*;
         match method {
             PhoneOpenApp => self.launch = true,
-            PhoneTap | PhoneType | PhoneSwipe | PhonePress | PhonePressKey | PhoneFillSecret => {
-                self.input = true
-            }
+            PhoneTap | PhoneType | PhoneSwipe | PhonePress | PhonePressKey | PhoneFillSecret
+            | PhoneFillLogin => self.input = true,
             PhoneBind | PhoneDescribe | PhoneObserve | PhoneClaimControl | PhoneReleaseControl
             | PhoneEmergencyStop | PhoneWaitFor | PhoneWaitGone | PhoneWaitStable
             | PhoneReleaseHid | PhoneWaitAuth => {}
@@ -485,6 +486,7 @@ impl CellActions {
             PhonePress => "phonePress",
             PhoneOpenApp => "phoneOpenApp",
             PhoneFillSecret => "phoneFillSecret",
+            PhoneFillLogin => "phoneFillLogin",
             PhoneClaimControl => "phoneClaimControl",
             PhoneReleaseControl => "phoneReleaseControl",
             PhoneEmergencyStop => "phoneEmergencyStop",

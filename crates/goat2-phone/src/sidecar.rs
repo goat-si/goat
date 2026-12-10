@@ -31,7 +31,10 @@ use crate::provision::{
     provision_sidecar,
 };
 
+mod secret_fill;
 mod uds;
+pub use secret_fill::PrepareFillSecretResult;
+pub(crate) use secret_fill::scrub_receipt_secret;
 
 #[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;

@@ -42,6 +42,10 @@ pub enum AppMethod {
     Drag,
     Scroll,
     TypeText,
+    #[serde(rename = "app_fill_secret")]
+    FillSecret,
+    #[serde(rename = "app_fill_login")]
+    FillLogin,
     PressKey,
     SetValue,
     SelectText,
@@ -52,7 +56,7 @@ pub enum AppMethod {
 }
 
 impl AppMethod {
-    pub const ALL: [AppMethod; 22] = [
+    pub const ALL: [AppMethod; 24] = [
         AppMethod::ListApps,
         AppMethod::ListWindows,
         AppMethod::ListMenuBarExtras,
@@ -70,6 +74,8 @@ impl AppMethod {
         AppMethod::Drag,
         AppMethod::Scroll,
         AppMethod::TypeText,
+        AppMethod::FillSecret,
+        AppMethod::FillLogin,
         AppMethod::PressKey,
         AppMethod::SetValue,
         AppMethod::SelectText,
@@ -96,6 +102,8 @@ impl AppMethod {
             AppMethod::Drag => "drag",
             AppMethod::Scroll => "scroll",
             AppMethod::TypeText => "type_text",
+            AppMethod::FillSecret => "app_fill_secret",
+            AppMethod::FillLogin => "app_fill_login",
             AppMethod::PressKey => "press_key",
             AppMethod::SetValue => "set_value",
             AppMethod::SelectText => "select_text",
@@ -121,6 +129,8 @@ impl AppMethod {
                 | AppMethod::Drag
                 | AppMethod::Scroll
                 | AppMethod::TypeText
+                | AppMethod::FillSecret
+                | AppMethod::FillLogin
                 | AppMethod::PressKey
                 | AppMethod::SetValue
                 | AppMethod::SelectText
@@ -212,6 +222,9 @@ pub struct AppCallCtx {
     /// Server-provided binding hints for the current turn (derived only from validated
     /// `ComposerContextRecord`s).
     pub binding_hints: super::ScreenBindingHints,
+    /// Host one-use secret request service (`SecretRequests`), present only for local calls when
+    /// vault policy permits it (never passed to remote hosts).
+    pub secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
     /// The engine must give up (and report the effect honestly) by this instant.
     pub deadline: tokio::time::Instant,
 }

@@ -14,6 +14,8 @@ mod guards;
 pub mod pin;
 mod protocol;
 pub mod provision;
+#[cfg(all(test, unix))]
+mod secret_fill_tests;
 pub mod sidecar;
 #[cfg(test)]
 mod sidecar_tests;
@@ -36,6 +38,7 @@ pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
     ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable, CurtainSnapshot,
+    DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES, DEFAULT_SENSITIVE_PHONE_BUNDLES, DenylistPolicyGuard,
     EmergencyStopDeviceError, EmergencyStopReport, InMemorySecretProvider, InMemoryVault,
     NeutralPolicyGuard, PixelGuard, PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold,
     ResumeToken, SecretScopePolicy, TaintState, TaintTracker, WaitAuthChallenge,

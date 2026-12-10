@@ -57,9 +57,10 @@ pub use passkeys::{
     validate_registration_response,
 };
 pub use requests::{
-    Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem, ReferenceReader,
-    SECRET_REF_TTL_MS, SecretRef, SecretRequestError, SecretRequestLedger, SecretRequests,
-    SecretValue, UseError, normalize_secret_origin, read_reference, system_clock,
+    AppLoginSecret, Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem,
+    ReferenceReader, SECRET_REF_TTL_MS, SecretRef, SecretRequestError, SecretRequestLedger,
+    SecretRequests, SecretValue, UseError, ZeroizingString, normalize_secret_origin,
+    read_reference, system_clock,
 };
 pub use store::{FileSecretStore, SecretStore, StoreError};
 pub use vault::{CreateManagedSecretInput, MAX_MANAGED_SECRETS, ManagedSecretsVault, VaultError};

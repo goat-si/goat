@@ -311,6 +311,8 @@ impl PhoneDriver for MockPhoneDriver {
             })),
             locked: Some(locked),
             secure_screen_detected: false,
+            has_password_field: false,
+            masked_regions: Vec::new(),
             elements,
         })
     }
@@ -1607,10 +1609,14 @@ impl CommandEngine {
             PhoneCommand::FillSecret { handle, .. } => Some(handle.clone()),
             _ => None,
         };
+        let policy_fg = match &command {
+            PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.clone()),
+            _ => last_obs.as_ref().and_then(|o| o.foreground_bundle.clone()),
+        };
         let policy_ctx = PolicyContext {
             device_id: device_id.to_owned(),
             platform,
-            foreground_bundle: last_obs.as_ref().and_then(|o| o.foreground_bundle.clone()),
+            foreground_bundle: policy_fg,
             allow_control: true,
             method: method.to_owned(),
             is_mutating: true,
@@ -1644,6 +1650,7 @@ impl CommandEngine {
                 handle,
                 mode,
                 snapshot_id,
+                ..
             } = command
             else {
                 unreachable!()

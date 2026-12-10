@@ -961,6 +961,7 @@ mod tests {
             target_ref: None,
             binding_hints: Default::default(),
             limits: AppLimits::default(),
+            secret_requests: None,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
         };
         let _ = cua
