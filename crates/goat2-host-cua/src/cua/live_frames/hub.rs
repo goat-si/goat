@@ -166,6 +166,9 @@ struct HubState {
     needs_retry: bool,
 }
 
+/// Maximum time allowed for a capture source to stop after its last viewer leaves.
+pub(crate) const CAPTURE_STOP_DEADLINE: Duration = Duration::from_secs(6);
+
 impl HubState {
     fn mono_ms(&self) -> u64 {
         self.started_at
@@ -196,6 +199,9 @@ pub struct LiveFramesHub {
     wake: Arc<Notify>,
     source_wake: Arc<Notify>,
     pending_source_cmd: Arc<Mutex<Option<SourceCommand>>>,
+    source_idle: tokio::sync::watch::Sender<bool>,
+    #[cfg(test)]
+    capture_idle_waiting: Notify,
     reconcile_lock: Arc<tokio::sync::Mutex<()>>,
     frame_tx: mpsc::UnboundedSender<HelperFrameMessage>,
     shutdown: Arc<AtomicBool>,
@@ -294,6 +300,7 @@ impl Drop for PreviewFrameSubscription {
             }
         }
         self.hub_wake.notify_one();
+        self.state_signal.bump();
     }
 }
 
