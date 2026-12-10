@@ -28,17 +28,21 @@ use crate::forge::{
 use crate::secrets::SecretValue;
 
 pub(super) mod admission;
+pub(super) mod backend;
 pub(super) mod checkout;
 pub(super) mod contents;
 pub(super) mod credential_guard;
 pub(super) mod diff;
 pub(super) mod diff_frame;
 pub(super) mod diff_paths;
+pub(super) mod list_answer;
 pub(super) mod list_cursor;
 pub(super) mod list_scope;
 pub(super) mod mapping;
 pub(super) mod timeline;
+pub(super) mod write_rules;
 pub(super) mod write_scope;
+pub(super) mod writes;
 
 /// The v1 provider kinds this bridge serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
