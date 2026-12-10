@@ -80,3 +80,13 @@ re-export). Lift: 1566 lifted, 230 bridges.
 
 NOT RUN: the full `apps/web` unit and browser suites, Playwright e2e, the desktop app (the change deletes unloaded code
 and swaps one resolver redirect for the equivalent generated re-export), any Cargo build (TypeScript-only lane).
+
+## Review (2026-12-11)
+
+Independent review, gpt-6.1-terra (high), one round on `9f75040ecc`: PASS, no P0/P1/P2/P3. No remaining non-test
+reference to the deleted modules; the palette import reaches the same seam export through the generated bridge and no
+other importer used the old redirect; no further confirmed-dead file in scope. GOAT 1 consumers (`916b5ccc1b2`
+`apps/web/src/components/chat/useChatTerminalActions.ts:219` reused idle terminals for project scripts,
+`apps/web/src/components/terminal/useThreadTerminalActions.ts:140` kept closing ids out of reuse) were already absent
+from GOAT 2 before this change, so no behavior is lost. The reviewer noted that the scratch import graph is regex-based
+evidence, not proof of exhaustive reachability; the production build module report above is the stronger check.
