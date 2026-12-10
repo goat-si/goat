@@ -338,6 +338,19 @@ def main(check):
                 problems.append(f"split: folder is not a folder under apps/web/src/v1/seam/: {folder}")
             elif split_digest(folder) != pin:
                 problems.append(f"split folder differs from its pinned SHA-256: {folder} (record {split_digest(folder)} in its split: line)")
+    # Forge-helper imports some package roots that no browser lift imports. Its pkg entries
+    # still need aliases because the helper consumes the generated web alias map.
+    helper_list = os.path.join(LIFT_D, "forge_helper.txt")
+    for line in open(helper_list):
+        spec = line.split("#", 1)[0].strip()
+        if not spec.startswith("pkg:"):
+            continue
+        spec = spec[4:].strip()
+        target = resolve_pkg(spec)
+        if target is None:
+            problems.append(f"unresolved forge-helper package export {spec}")
+        else:
+            aliases[spec] = repo_path(target) if target in lifted else ("apps/web/src/v1/seam/" + seam_rel(target))
     externals = {}
     def scan(f, text):
         """Classify the imports of lifted file (or split part) f into rows, aliases, bridges and externals."""

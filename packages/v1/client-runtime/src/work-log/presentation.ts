@@ -37,8 +37,44 @@ import {
 } from "@goat/client-runtime/goatToolSummary";
 
 import { computerUseDisplayInput } from "./computerUse.ts";
+import {
+  normalizeCompactToolLabel,
+  type CommandlessCommandEntry,
+  type ToolGroupAction,
+  type ToolGroupSummaryKind,
+  type WorkLogToolLifecycleStatus,
+} from "@goat2/client/work-log";
 
-export type WorkLogToolLifecycleStatus = RuntimeItemStatus | "stopped" | "idle";
+// Moved to @goat2/client (Cut 3A): the pure label helpers and the lifecycle and group types; v1 callers keep this path.
+export {
+  commandlessCommandLabel,
+  commandVerb,
+  liveActivityToolStatus,
+  liveThoughtLine,
+  normalizeCompactToolLabel,
+  type ToolGroupAction,
+  type ToolGroupSummaryKind,
+  type WorkLogToolLifecycleStatus,
+} from "@goat2/client/work-log";
+
+// Fail typecheck when v1's contract types and the client's structural copies drift apart.
+type Assert<T extends true> = T;
+type V1Lifecycle = RuntimeItemStatus | "stopped" | "idle";
+export type WorkLogLifecycleMatchesClient = Assert<
+  [V1Lifecycle] extends [WorkLogToolLifecycleStatus]
+    ? [WorkLogToolLifecycleStatus] extends [V1Lifecycle]
+      ? true
+      : false
+    : false
+>;
+export type CommandlessCommandEntryFitsClient = Assert<
+  Pick<
+    WorkLogPresentationEntry,
+    "itemType" | "command" | "toolTitle" | "label" | "structuredPayload"
+  > extends CommandlessCommandEntry
+    ? true
+    : false
+>;
 
 export function toolItemForDisplay(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
@@ -111,37 +147,6 @@ export interface WorkLogPresentationEntry {
   readonly toolSource?: ToolActivitySource;
   readonly toolSurface?: ToolActivitySurface;
   readonly toolIcon?: ToolActivityIcon;
-}
-
-export type ToolGroupAction =
-  | "link-pr"
-  | "unlink-pr"
-  | "list-prs"
-  | "watch-pr"
-  | "unwatch-pr"
-  | "read"
-  | "list"
-  | "edit"
-  | "command"
-  | "thread-create"
-  | "browser"
-  | "device"
-  | "code-search"
-  | "search"
-  | "other"
-  | "update";
-
-export type ToolGroupSummaryKind =
-  | "pull-request"
-  | ToolGroupAction
-  | "dynamic-tool"
-  | "reasoning"
-  | "agent-tool"
-  | "tone-tool"
-  | "mixed";
-
-export function normalizeCompactToolLabel(value: string): string {
-  return value.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
 }
 
 /** The read, list, and search steps of a command row that only inspects files. */
@@ -319,49 +324,6 @@ function resolveGoatMcpToolPresentation(
     icon: definition.icon,
     ...(actionKind === undefined ? {} : { action: actionKind }),
   };
-}
-
-export function liveActivityToolStatus(status: string | undefined, presentTense: boolean) {
-  if (status === "failed" || status === "declined" || status === "stopped" || status === "idle") {
-    return status;
-  }
-  if (presentTense || status === "inProgress") return "inProgress";
-  return "completed";
-}
-
-const COMMAND_VERBS: Partial<Record<ReturnType<typeof liveActivityToolStatus>, string>> = {
-  inProgress: "Running",
-  failed: "Failed",
-  declined: "Declined",
-  stopped: "Stopped",
-};
-
-/** The verb a command row leads with, like Codex's "Ran …" and "Running …". */
-export function commandVerb(status: ReturnType<typeof liveActivityToolStatus>): string {
-  return COMMAND_VERBS[status] ?? "Ran";
-}
-
-function genericCommandStatusLabel(status: ReturnType<typeof liveActivityToolStatus>): string {
-  return `${commandVerb(status)} command`;
-}
-
-const GENERIC_COMMAND_TITLES = new Set(["Ran command", "Run command", "Command"]);
-
-export function commandlessCommandLabel(
-  entry: Pick<
-    WorkLogPresentationEntry,
-    "itemType" | "command" | "toolTitle" | "label" | "structuredPayload"
-  >,
-  status: ReturnType<typeof liveActivityToolStatus>,
-): string | null {
-  if (entry.itemType !== "command_execution" || entry.command?.trim()) return null;
-  // The provider's own title, before a client substitutes its translated fallback.
-  const title = (
-    entry.structuredPayload ? entry.structuredPayload.title : entry.toolTitle || entry.label
-  )?.trim();
-  return !title || GENERIC_COMMAND_TITLES.has(normalizeCompactToolLabel(title))
-    ? genericCommandStatusLabel(status)
-    : null;
 }
 
 export function resolveWorkEntryToolPresentation(
@@ -980,16 +942,3 @@ export function toolGroupSummaryKind(
   return fallbackKinds.size === 1 ? fallbackKinds.values().next().value! : "mixed";
 }
 
-export function liveThoughtLine(markdown: string): string {
-  const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/.exec(markdown)?.[1];
-  const text = (heading ?? markdown)
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "")
-    .replace(/`+|\*\*|~~/g, "")
-    .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?![\w*])/g, "$1$2")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (heading !== undefined) return text;
-  const end = /[.?!]["'”’)]?(?=\s)/.exec(text);
-  return end ? text.slice(0, end.index + end[0].length) : text;
-}
