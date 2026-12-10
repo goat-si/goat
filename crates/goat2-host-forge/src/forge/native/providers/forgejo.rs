@@ -9,6 +9,7 @@ use std::sync::Arc;
 use super::super::{NativeContext, NativeForgeBackend};
 
 mod branch;
+mod driver;
 mod http;
 mod json;
 mod required_checks;
