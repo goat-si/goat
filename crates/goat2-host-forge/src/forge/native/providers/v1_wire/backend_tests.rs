@@ -583,6 +583,7 @@ impl WireProvider for Steps {
     }
     async fn call(&self, call: WireCall<'_>) -> Result<Value, ForgeError> {
         if let Some(delay) = self.delay {
+            // discipline-allow: test-fixed-sleep paused tokio clock; no child, the deadline under test is virtual.
             tokio::time::sleep(delay).await;
         }
         for (index, method) in self.steps.iter().enumerate() {

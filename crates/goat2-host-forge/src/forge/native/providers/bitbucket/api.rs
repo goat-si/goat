@@ -3,8 +3,10 @@
 //! URLs on the configured API origin only, a pause per credential after a 429, and bodies cut at a
 //! byte bound the way v1 cuts them (the text up to the bound, marked truncated).
 //!
-//! One difference: v1 followed up to three same-origin redirects (a renamed repository); the native
-//! client never follows a redirect (`ForgeHttpClient` rule 1), so such a read fails as untrusted.
+//! Like v1, a GET follows up to three redirects to the API origin (a renamed repository): the read
+//! asks `ForgeHttpClient` for the 3xx ([ForgeRequest::manual_redirects]) and sends each hop itself,
+//! fenced and with the credential derived again. One difference: v1 re-sent a write answered 307 or
+//! 308; the native client never sends a mutation twice, so such a write is an unknown outcome.
 
 use super::super::super::{ForgeAuth, ForgeMethod, ForgeRequest, http::now_ms};
 use super::super::v1_wire::{Admitted, HttpPool};
