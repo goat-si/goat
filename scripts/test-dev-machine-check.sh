@@ -206,6 +206,16 @@ check "root Cargo.toml [profile.dev] debug turned back on: refused" 1 "debug inf
 cp "$WORK/Cargo.toml.real" "$REPO/Cargo.toml"
 check "the real root Cargo.toml: ok" 0 "^dev-machine-check: ok"
 
+echo "==> Windows: no HOME (Git Bash, MSYS set only USERPROFILE), bash 3.1 without process substitution (MSYS 1.0)"
+newhome profile; printf '%s\n' "$WRAP" > "$H/.cargo/config.toml"
+check "HOME empty, USERPROFILE set: cargo config read from there: ok" 0 "^dev-machine-check: ok" HOME= USERPROFILE="$H"
+newhome profiledbg; printf '%s\n' "$WRAP" 'rustflags = ["-g"]' > "$H/.cargo/config.toml"
+check "HOME empty, USERPROFILE set: its rustflags are still read: refused" 1 "debug info .*build.rustflags in " \
+  HOME= USERPROFILE="$H"
+grep -nE '^[^#]*<\(' "$REPO/scripts/dev-machine-check.sh" >/dev/null \
+  && fail "dev-machine-check.sh uses <(...): MSYS 1.0 bash 3.1 has no process substitution and skips every config" \
+  || ok "no process substitution (MSYS 1.0 bash 3.1 has none)"
+
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-dev-machine-check: $FAILS failure(s)"; exit 1; fi
 echo "test-dev-machine-check: all passed"
