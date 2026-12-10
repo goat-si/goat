@@ -70,6 +70,45 @@ vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
 
 import { HtmlRenderWebView } from "./HtmlRenderWebView";
 
+// Run the injected preload script against a stand-in window, the way the WebView runs it.
+function runPreload(script: string): Record<string, unknown> {
+  const fakeWindow: Record<string, unknown> = {};
+  new Function("window", script)(fakeWindow);
+  return fakeWindow;
+}
+
+function takeSecret(fakeWindow: Record<string, unknown>): unknown {
+  const take = fakeWindow.__goatTakeBridgeSecret;
+  return typeof take === "function" ? take() : undefined;
+}
+
+it("keeps the bridge secret in a closure: no window property holds it and it is handed out once", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(document.createElement("div"));
+  await act(async () =>
+    root.render(<HtmlRenderWebView uri="https://assets.test/render.html" title="Secret" nested />),
+  );
+  const script = harness.injectedBefore ?? "";
+  expect(script).not.toContain("__GOAT_BRIDGE_SECRET__");
+
+  const fakeWindow = runPreload(script);
+  for (const name of Object.getOwnPropertyNames(fakeWindow)) {
+    expect(typeof fakeWindow[name]).not.toBe("string");
+  }
+  expect(Object.keys(fakeWindow)).toEqual([]);
+  // An author script cannot swap the hand-off for its own function.
+  expect(() => {
+    fakeWindow.__goatTakeBridgeSecret = () => "spoofed";
+  }).toThrow(TypeError);
+
+  const secret = takeSecret(fakeWindow);
+  expect(secret).toMatch(/^[0-9a-f]{32}$/);
+  // Taken once by the bootstrap; any later caller (author script) gets nothing.
+  expect(takeSecret(fakeWindow)).toBe("");
+
+  await act(async () => root.unmount());
+});
+
 it("opens a render's issue link only after native touch recency and hardens WebView navigation & secret injection", async () => {
   harness.openedLinks.length = 0;
   harness.onTouchEnd = null;
@@ -80,7 +119,7 @@ it("opens a render's issue link only after native touch recency and hardens WebV
   );
 
   // 1. Secret injected BEFORE content loads (not colliding post-load injectedJavaScript)
-  expect(harness.injectedBefore).toContain("__GOAT_BRIDGE_SECRET__");
+  expect(harness.injectedBefore).toContain("__goatTakeBridgeSecret");
   expect(harness.injectedAfter).toBeUndefined();
 
   // 2. Subframe external navigation is blocked (defense-in-depth with frame-src 'none')
@@ -101,10 +140,8 @@ it("opens a render's issue link only after native touch recency and hardens WebV
   expect(harness.openedLinks).toEqual([issueUrl]);
 
   // 4. Overflow bridge validates 128-bit bridgeSecret and rejects spoofed messages
-  const secretMatch = /__GOAT_BRIDGE_SECRET__\s*=\s*"([0-9a-f]{32})"/.exec(
-    harness.injectedBefore ?? "",
-  );
-  expect(secretMatch?.[1]).toHaveLength(32);
+  const bridgeSecret = takeSecret(runPreload(harness.injectedBefore ?? ""));
+  expect(bridgeSecret).toMatch(/^[0-9a-f]{32}$/);
   expect(harness.scrollEnabled).toBe(false);
   await act(async () =>
     harness.onMessage?.({
@@ -117,7 +154,7 @@ it("opens a render's issue link only after native touch recency and hardens WebV
   await act(async () =>
     harness.onMessage?.({
       nativeEvent: {
-        data: JSON.stringify({ secret: secretMatch![1], type: "goat/overflow", x: true, y: false }),
+        data: JSON.stringify({ secret: bridgeSecret, type: "goat/overflow", x: true, y: false }),
       },
     }),
   );

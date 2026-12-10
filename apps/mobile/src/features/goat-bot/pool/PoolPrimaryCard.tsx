@@ -59,6 +59,8 @@ export function PoolPrimaryCard({ brain, machines, onSet }: PoolPrimaryCardProps
   // Another client changed the primary after this one's answer: show what host_status says, not the old result.
   const phase: Phase =
     shown.kind === "done" && current !== shown.seen && current !== shown.target ? { kind: "idle" } : shown;
+  if (shown.kind === "done" && phase.kind === "idle") setPhase(phase);
+  else if (shown.kind === "done" && current === shown.target && current !== shown.seen) setPhase({ ...shown, seen: current });
   const availability = poolAvailability(brain);
   const name = (nodeId: string) => poolMachineName(machines, nodeId);
   const auto = gt("Auto");

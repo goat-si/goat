@@ -142,17 +142,15 @@ impl Providers {
                 continue;
             };
             let mut probe = sanitize_probe(probe.clone());
-            // Hydrate last-known models from the disk catalog cache for settled non-live rows
-            // (unauthenticated, disabled, not-installed, or cold-start) without touching transient
-            // CHECKING / CHECK_TIMED_OUT markers.
+            // Hydrate last-known models for settled non-live rows (unauthenticated, disabled,
+            // not-installed, or cold-start) without touching transient CHECKING / CHECK_TIMED_OUT
+            // markers, and never another account's models (see hydrate_cached_models).
             if probe.models.is_empty()
                 && !refresh::holds_no_result(&probe)
                 && let Some(cached) = state.catalog_cache.get(&instance.instance_id)
                 && !cached.models.is_empty()
             {
-                probe.models = cached.models.clone();
-                probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::Cached);
-                probe.catalog_fetched_at = Some(cached.fetched_at.clone());
+                hydrate_cached_models(&mut probe, cached);
             } else if !probe.models.is_empty() && probe.catalog_freshness.is_none() {
                 probe.catalog_freshness = Some(if probe.status == ServerProviderState::Ready {
                     goat2_contracts::CatalogFreshness::Live
@@ -372,5 +370,77 @@ impl Providers {
             .probes
             .get(instance_id)
             .and_then(|p| p.version.clone())
+    }
+}
+
+/// A row whose account is known only gets the cache written for that same account: after an
+/// account switch the old account's models are not shown as the new one's. A row with no account
+/// (signed out, disabled, cold start) keeps the last-known list, which is what the cache is for.
+fn hydrate_cached_models(
+    probe: &mut ProviderProbeResult,
+    cached: &catalog_cache::CachedProviderCatalog,
+) {
+    if let Some(current_account) = catalog_cache::account_digest(probe)
+        && cached.account_digest.as_deref() != Some(current_account.as_str())
+    {
+        return;
+    }
+    probe.models = cached.models.clone();
+    probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::Cached);
+    probe.catalog_fetched_at = Some(cached.fetched_at.clone());
+}
+
+#[cfg(test)]
+mod cache_account_tests {
+    use super::*;
+    use goat2_contracts::ServerProviderModel;
+
+    #[test]
+    fn cache_hydration_requires_same_known_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = catalog_cache::ProviderCatalogCache::open(dir.path());
+        let mut account_a = status_only(ServerProviderState::Ready, "");
+        account_a.auth.email = Some("a@example.com".into());
+        account_a.models.push(ServerProviderModel {
+            slug: "model".into(),
+            name: "model".into(),
+            short_name: None,
+            sub_provider: None,
+            aliases: None,
+            badge: None,
+            is_custom: false,
+            is_default: None,
+            is_legacy: None,
+            supports_text_generation: None,
+            capabilities: None,
+        });
+        cache
+            .record_probe("instance", &account_a, 1)
+            .unwrap()
+            .write()
+            .unwrap();
+        let reloaded = catalog_cache::ProviderCatalogCache::open(dir.path());
+        let cached = reloaded.get("instance").unwrap();
+        let mut same = account_a.clone();
+        same.models.clear();
+        hydrate_cached_models(&mut same, cached);
+        assert_eq!(same.models.len(), 1);
+        let mut other = account_a.clone();
+        other.models.clear();
+        other.auth.email = Some("b@example.com".into());
+        hydrate_cached_models(&mut other, cached);
+        assert!(
+            other.models.is_empty(),
+            "different account must not hydrate cached models"
+        );
+        let mut signed_out = account_a.clone();
+        signed_out.models.clear();
+        signed_out.auth.email = None;
+        hydrate_cached_models(&mut signed_out, cached);
+        assert_eq!(
+            signed_out.models.len(),
+            1,
+            "a signed-out row keeps the last-known models"
+        );
     }
 }
