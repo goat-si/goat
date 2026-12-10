@@ -49,7 +49,7 @@ impl Glab {
             Some(path) => vec![path.clone()],
             None => std::env::var_os("PATH")
                 .map(|p| {
-                    std::env::split_paths(&p)
+                    goat2_engine_api::path_env::split_paths(&p)
                         .filter(|p| !p.as_os_str().is_empty())
                         .map(|p| p.join(if cfg!(windows) { "glab.exe" } else { "glab" }))
                         .collect()
@@ -122,6 +122,7 @@ async fn run(
     cap: usize,
 ) -> Result<String, ForgeError> {
     let mut cmd = Command::new(path);
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
     cmd.args(args)
         .env_clear()
         .stdin(Stdio::null())
@@ -154,7 +155,8 @@ async fn run(
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
-    let mut child = cmd.spawn().map_err(|_| ForgeError::Unavailable)?;
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        .map_err(|_| ForgeError::Unavailable)?;
     let stdout = child.stdout.take().ok_or(ForgeError::Unavailable)?;
     let operation = async {
         let mut bytes = Vec::new();
