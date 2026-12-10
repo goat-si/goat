@@ -257,7 +257,10 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const activeProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
   const providerCwd = effectiveThreadCwd(bot.card);
-  const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
+  const workspaceCommands = useV1ProviderCommands(
+    activeProvider,
+    bot.card?.machine ? null : providerCwd,
+  );
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale)
     : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)

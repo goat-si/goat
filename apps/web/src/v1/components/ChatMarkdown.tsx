@@ -102,6 +102,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { recordVisitForThread } from "../browserHistoryStore";
 import {
+  isRemoteThreadKey,
   PreferredEditorEnvironmentRequiredError,
   useOpenInPreferredEditor,
   usePreferredEditor,
@@ -558,11 +559,23 @@ function useChatMarkdownState({
   const projects = useProjects();
   const [preferredEditor] = usePreferredEditor(availableEditors);
   const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor);
-  const openInPreferredEditor = useOpenInPreferredEditor(environmentId, availableEditors, cwd);
+  const openInPreferredEditor = useOpenInPreferredEditor(
+    environmentId,
+    availableEditors,
+    cwd,
+    threadRef?.threadId,
+  );
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
     reportFailure: false,
   });
   const revealFileInFileManager = (filePath: string) => {
+    if (isRemoteThreadKey(threadRef?.threadId)) {
+      return Promise.resolve(
+        AsyncResult.failure<void, Error>(
+          Cause.fail(new Error("Cannot reveal files from a remote machine in the local file manager.")),
+        ),
+      );
+    }
     if (environmentId === null) {
       return Promise.resolve(
         AsyncResult.failure<void, PreferredEditorEnvironmentRequiredError>(
@@ -697,6 +710,7 @@ function useChatMarkdownState({
       workspaceRelativePath,
       cwd,
       environmentId,
+      threadId: threadRef?.threadId,
       threadProjectId: threadRef ? readThreadShell(threadRef)?.projectId : undefined,
       projects,
       searchProjectEntries,

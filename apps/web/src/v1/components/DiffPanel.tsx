@@ -202,6 +202,7 @@ export default function DiffPanel({
     activeThread?.environmentId ?? null,
     serverConfig?.availableEditors ?? [],
     activeCwd,
+    activeThreadId,
   );
   const threadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
   const storedSelection = useDiffPanelStore((state) =>

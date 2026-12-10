@@ -94,3 +94,13 @@ it("a remote thread's owner skills are filtered by the owner's settings, not by 
     expect(names(items())).toContain("goat:deploy");
   } finally { done(); }
 });
+
+it("F-5: a new thread aimed at a remote machine loads that machine's global skills when remoteSkills is on", async () => {
+  targetNewThreadMachine({ nodeId: "mbp-hub", name: "jun's MacBook Pro" });
+  const owners: GlobalSkillEntry[] = [{ name: "goat:deploy", path: "/Users/jun/.goat/skills/deploy", scope: "goat", enabled: true, displayName: "Deploy", description: "Deploy from the MacBook" }];
+  const { items, done } = await skillMenu(null, [], { "mbp-hub": owners });
+  try {
+    expect(names(items())).toContain("goat:deploy");
+    expect(names(items())).not.toContain("goat:review");
+  } finally { done(); targetNewThreadMachine(null); }
+});
