@@ -86,7 +86,8 @@ Follow-up (goat2_muse_native_stop, the five commits after ec17e6b8, cherry-picke
   average 13-22 -> failures=0.
 
 ## Open Gaps
-- Live verification against a signed-in Muse CLI, then default the switch on and delete the helper's Muse engine
+- #5177 (Node Exit EH-1) turned the native driver on by default (`GOAT2_MUSE_NATIVE=0` falls back to the helper).
+  Still open: live verification against a signed-in Muse CLI, then delete the helper's Muse engine
   (`apps/engine-helper/src/engines/muse/`) and `packages/v1/provider-muse/` consumers.
 - P3: on Windows the attachment reader opens with FILE_FLAG_OPEN_REPARSE_POINT and checks the handle (no follow of the
   final component); the helper's extra realpath/identity comparison also caught a directory junction swapped in an
