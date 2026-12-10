@@ -18,7 +18,7 @@ import ProjectScriptsControl from "../../../components/ProjectScriptsControl";
 import type { ProjectScriptActionResult } from "../../../components/projectScriptEditor";
 import { ChatCanvas } from "../../../components/chat/ChatCanvas";
 import { ThreadDetailsCard } from "../../../components/chat/ThreadDetailsCard";
-import { remainingPercent } from "@goat/shared/usageLimits";
+import { remainingPercent } from "./remainingPercent.ts";
 import { resolveThreadDetailsLimits } from "../../../components/chat/ThreadDetailsUsage.logic";
 import { useNowMinute } from "../../../hooks/useNowMinute";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
