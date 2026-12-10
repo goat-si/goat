@@ -3755,6 +3755,75 @@
       ],
       "type": "object"
     },
+    "CompactMediaGenRef": {
+      "additionalProperties": true,
+      "description": "Compact media generation reference preserved inside `CompactToolOutput.media_gen`\n(bounded well within `COMPACT_TOOL_OUTPUT_MAX_BYTES = 8192`) so Web and Mobile timeline\ncards survive log replay without storing raw base64 payloads.",
+      "properties": {
+        "aspectRatio": {
+          "type": "string"
+        },
+        "attachmentId": {
+          "type": "string"
+        },
+        "durationMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "keyframeCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/MediaKind"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/MediaOperation"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "referenceCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "revisedPrompt": {
+          "type": "string"
+        },
+        "savedPath": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "CompactThreadEntry": {
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
@@ -3826,6 +3895,10 @@
         "linkedCount": {
           "format": "double",
           "type": "number"
+        },
+        "mediaGen": {
+          "$ref": "#/$defs/CompactMediaGenRef",
+          "description": "GOAT 2: compact metadata for generated images or videos (`media.*` or native tool capture)."
         },
         "messageId": {
           "type": "string"
@@ -12032,6 +12105,37 @@
             "failed",
             "cancelled",
             "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "image",
+            "video"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaOperation": {
+      "anyOf": [
+        {
+          "enum": [
+            "generate_image",
+            "edit_image",
+            "generate_video",
+            "edit_video",
+            "extend_video"
           ],
           "type": "string"
         },

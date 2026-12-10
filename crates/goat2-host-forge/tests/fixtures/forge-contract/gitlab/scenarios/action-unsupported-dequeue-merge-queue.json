@@ -1,0 +1,13 @@
+{
+  "name": "action-unsupported-dequeue-merge-queue",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "dequeue-merge-queue"
+    }
+  },
+  "exchanges": []
+}

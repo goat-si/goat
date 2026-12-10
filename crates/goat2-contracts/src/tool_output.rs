@@ -282,6 +282,52 @@ fn safe_integer(value: Option<&Value>) -> Option<Value> {
     (n.abs() <= 9_007_199_254_740_991.0).then(|| Value::from(n as i64))
 }
 
+fn bounded_text(value: Option<&Value>, max_chars: usize) -> Option<String> {
+    let raw = as_str(value)?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let truncated: String = raw.chars().take(max_chars).collect();
+    Some(truncated)
+}
+
+fn read_media_gen_ref(data: &Map<String, Value>) -> Option<Value> {
+    let obj = data.get("mediaGen").and_then(Value::as_object)?;
+    let kind = bounded_text(obj.get("kind"), 32)?;
+    let mut out = Map::new();
+    out.insert("kind".into(), Value::String(kind));
+    for (key, limit) in [
+        ("jobId", 128),
+        ("operation", 48),
+        ("provider", 64),
+        ("model", 128),
+        ("attachmentId", 128),
+        ("savedPath", 1024),
+        ("mimeType", 128),
+        ("sha256", 128),
+        ("prompt", 512),
+        ("revisedPrompt", 512),
+        ("aspectRatio", 32),
+        ("status", 48),
+    ] {
+        if let Some(v) = bounded_text(obj.get(key), limit) {
+            out.insert(key.into(), Value::String(v));
+        }
+    }
+    for key in [
+        "width",
+        "height",
+        "durationMs",
+        "referenceCount",
+        "keyframeCount",
+    ] {
+        if let Some(n) = safe_integer(obj.get(key)) {
+            out.insert(key.into(), n);
+        }
+    }
+    Some(Value::Object(out))
+}
+
 /// v1 compactDynamicToolOutput (toolOutput.ts:218-293): the compact metadata of a tool's output
 /// (the value v1 stored on the item), at most [MAX_METADATA_BYTES] as compact JSON; None when it
 /// has none or when it is still over the bound after v1's drops (a GOAT 2 difference).
@@ -379,6 +425,9 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
         }
         if let Some(artifact) = read_artifact_ref(&data) {
             output.insert("artifact".into(), artifact);
+        }
+        if let Some(media_gen) = read_media_gen_ref(&data) {
+            output.insert("mediaGen".into(), media_gen);
         }
     }
     let oversized = |output: &Map<String, Value>| {

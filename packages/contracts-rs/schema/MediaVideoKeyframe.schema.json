@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One timestamped interior keyframe anchor for video generation.",
+  "properties": {
+    "imagePath": {
+      "description": "Workspace-relative or thread-scoped image path.",
+      "type": "string"
+    },
+    "timestampSeconds": {
+      "description": "Timestamp offset in seconds strictly inside `(0, duration_seconds)`.",
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "timestampSeconds",
+    "imagePath"
+  ],
+  "title": "MediaVideoKeyframe",
+  "type": "object"
+}

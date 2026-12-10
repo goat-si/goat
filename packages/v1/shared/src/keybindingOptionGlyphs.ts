@@ -1,25 +1,2 @@
-// macOS US layout Option+letter glyphs (Option+P types "π"). Dead keys (E, I, N, U) are absent.
-export const US_MAC_OPTION_GLYPH_LETTERS: ReadonlyMap<string, string> = new Map([
-  ["å", "a"],
-  ["∫", "b"],
-  ["ç", "c"],
-  ["∂", "d"],
-  ["ƒ", "f"],
-  ["©", "g"],
-  ["˙", "h"],
-  ["∆", "j"],
-  ["˚", "k"],
-  ["¬", "l"],
-  ["µ", "m"],
-  ["ø", "o"],
-  ["π", "p"],
-  ["œ", "q"],
-  ["®", "r"],
-  ["ß", "s"],
-  ["†", "t"],
-  ["√", "v"],
-  ["∑", "w"],
-  ["≈", "x"],
-  ["¥", "y"],
-  ["Ω", "z"],
-]);
+// Moved to @goat2/client (Cut 3E): shared logic lives there; v1 callers keep this path.
+export * from "@goat2/client/keybinding-option-glyphs";

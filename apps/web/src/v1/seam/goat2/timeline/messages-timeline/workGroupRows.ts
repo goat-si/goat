@@ -1,3 +1,4 @@
+import { extractMediaGenCardData, isMediaGenToolName } from "@goat2/client";
 import { turnItemOutputImages } from "@goat/client-runtime/work-log/item-detail";
 import { workEntriesViewedImagePaths } from "@goat/client-runtime/work-log/presentation";
 import type { WorkLogEntry } from "../../../../session-logic";
@@ -24,6 +25,7 @@ export function expandedWorkGroupRow(
 function isGeneratedImageTool(toolName: string): boolean {
   const normalized = toolName.trim().toLowerCase();
   return (
+    isMediaGenToolName(normalized) ||
     normalized === "image_gen.imagegen" ||
     normalized === "imagegen" ||
     normalized === "generate_image" ||
@@ -51,19 +53,37 @@ export function workEntriesInlineToolImages(
   for (const entry of groupedEntries) {
     const projected = entry.projectedItem;
     const item = projected?.item;
-    if (!projected || !item || item.type !== "dynamic_tool" || item.status !== "completed") {
+    if (!projected || !item || item.type !== "dynamic_tool") {
       continue;
     }
     const toolName = item.toolName;
     if (!toolName) continue;
+    const mediaGen = extractMediaGenCardData({
+      toolName,
+      status: item.status,
+      toolSummary: item.title,
+      input: item.input,
+      output: item.output,
+      outputMeta: "outputMeta" in item ? item.outputMeta : undefined,
+    });
+    const isMediaGen = mediaGen !== null;
+    if (!isMediaGen && item.status !== "completed") {
+      continue;
+    }
     const matches = options.generatedOnly
-      ? isGeneratedImageTool(toolName)
-      : isInlinePromotedImageTool(toolName);
+      ? isMediaGen || isGeneratedImageTool(toolName)
+      : isMediaGen || isInlinePromotedImageTool(toolName);
     if (!matches) continue;
-    // Avoid duplicating an image already promoted via viewedImagePath.
-    if (entry.viewedImagePath && viewedPaths.has(entry.viewedImagePath)) continue;
-    const label = item.title?.trim() || (toolName.includes("view") ? "Viewed image" : "Generated image");
-    const inlineImages = turnItemOutputImages(item);
+    // Avoid duplicating a plain viewed image already promoted via viewedImagePath.
+    if (!isMediaGen && entry.viewedImagePath && viewedPaths.has(entry.viewedImagePath)) continue;
+    const label =
+      item.title?.trim() ||
+      (mediaGen?.kind === "video"
+        ? "Generated video"
+        : toolName.includes("view")
+          ? "Viewed image"
+          : "Generated image");
+    const inlineImages = item.status === "completed" ? turnItemOutputImages(item) : [];
     if (inlineImages.length > 0) {
       for (const img of inlineImages) {
         refs.push({
@@ -71,14 +91,16 @@ export function workEntriesInlineToolImages(
           itemId: projected.sourceItemId,
           index: img.index,
           label,
+          ...(mediaGen ? { mediaGen } : {}),
         });
       }
-    } else if (item.outputOmitted === true) {
+    } else if (isMediaGen || item.outputOmitted === true) {
       refs.push({
         threadId: projected.sourceThreadId,
         itemId: projected.sourceItemId,
         index: 0,
         label,
+        ...(mediaGen ? { mediaGen } : {}),
       });
     }
   }

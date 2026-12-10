@@ -1,0 +1,229 @@
+{
+  "name": "detail-stages-error",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.detail",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7
+    },
+    "result": {
+      "summary": {
+        "host": "{{host}}",
+        "repository": "team/repo",
+        "number": 7,
+        "url": "{{origin}}/team/repo/-/merge_requests/7",
+        "state": "open",
+        "title": "Improve tests",
+        "headBranch": "feature",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-07-02T00:00:00Z",
+        "syncedAt": "{{syncedAt}}",
+        "labels": [
+          {
+            "name": "tests",
+            "color": null
+          }
+        ],
+        "author": {
+          "login": "alice",
+          "name": "Alice",
+          "avatarUrl": null
+        },
+        "additions": 3,
+        "deletions": 1,
+        "changedFiles": 0,
+        "mergeability": "unknown"
+      },
+      "body": "Add coverage",
+      "headSha": "abc123",
+      "reviewers": [
+        {
+          "login": "reviewer",
+          "name": "Reviewer",
+          "avatarUrl": null
+        }
+      ],
+      "checks": [
+        {
+          "name": "Pipeline",
+          "status": "pending",
+          "description": null,
+          "url": "{{origin}}/team/repo/-/pipelines/11"
+        }
+      ],
+      "mergeCapabilities": {
+        "merge": true,
+        "squash": true,
+        "rebase": false
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7?include_diverged_commits_count=true"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "iid": 7,
+          "title": "Improve tests",
+          "web_url": "{{origin}}/team/repo/-/merge_requests/7",
+          "description": "Add coverage",
+          "author": {
+            "username": "alice",
+            "name": "Alice",
+            "avatar_url": null
+          },
+          "source_branch": "feature",
+          "target_branch": "main",
+          "state": "opened",
+          "draft": false,
+          "sha": "abc123",
+          "created_at": "2026-07-01T00:00:00Z",
+          "updated_at": "2026-07-02T00:00:00Z",
+          "reviewers": [
+            {
+              "id": 1,
+              "username": "reviewer",
+              "name": "Reviewer",
+              "avatar_url": null
+            }
+          ],
+          "labels": [
+            "tests"
+          ],
+          "head_pipeline": {
+            "id": 11,
+            "project_id": 123,
+            "status": "running",
+            "web_url": "{{origin}}/team/repo/-/pipelines/11"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iids: [String!]) {\n  project(fullPath: $fullPath) {\n    mergeRequests(iids: $iids, first: 100) {\n      nodes { iid diffStatsSummary { additions deletions } }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iids": [
+              "7"
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "project": {
+              "mergeRequests": {
+                "nodes": [
+                  {
+                    "iid": "7",
+                    "diffStatsSummary": {
+                      "additions": 3,
+                      "deletions": 1
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iid: String!) {\n  project(fullPath: $fullPath) {\n    mergeRequest(iid: $iid) {\n      userPermissions { adminMergeRequest }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iid": "7"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "project": {
+              "mergeRequest": {
+                "userPermissions": {
+                  "adminMergeRequest": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iid: String!) {\n  project(fullPath: $fullPath) {\n    mergeRequest(iid: $iid) {\n      headPipeline {\n        path\n        stages(first: 100) {\n          nodes {\n            name\n            status\n            detailedStatus { label detailsPath }\n            jobs(first: 100) {\n              nodes {\n                name status allowFailure retried webPath detailedStatus { label }\n                downstreamPipeline { status path }\n              }\n              pageInfo { hasNextPage }\n            }\n          }\n          pageInfo { hasNextPage }\n        }\n      }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iid": "7"
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "json": {
+          "message": "failure"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": 123,
+          "merge_method": "merge",
+          "squash_option": "always"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/123/pipelines/11/bridges?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo?license=false"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": 123,
+          "merge_method": "merge",
+          "squash_option": "always"
+        }
+      }
+    }
+  ]
+}

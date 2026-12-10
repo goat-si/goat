@@ -8,7 +8,7 @@ import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderGoal,
 } from "@goat/contracts";
-import { formatDuration } from "@goat/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
