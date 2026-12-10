@@ -36,6 +36,8 @@ struct Server {
     closed: Arc<AtomicUsize>,
     /// When set, the server holds each answer until [Server::answer] is notified.
     hold: Option<Arc<Notify>>,
+    /// Signalled whenever bytes arrive or a connection closes.
+    events: Arc<Notify>,
 }
 
 impl Server {
@@ -46,13 +48,15 @@ impl Server {
             bytes: Arc::default(),
             accepted: Arc::default(),
             closed: Arc::default(),
+            events: Arc::new(Notify::new()),
             hold: hold.then(|| Arc::new(Notify::new())),
         };
-        let (bytes, accepted, closed, gate) = (
+        let (bytes, accepted, closed, gate, events) = (
             server.bytes.clone(),
             server.accepted.clone(),
             server.closed.clone(),
             server.hold.clone(),
+            server.events.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -60,7 +64,8 @@ impl Server {
                     return;
                 };
                 accepted.fetch_add(1, Ordering::SeqCst);
-                let (bytes, closed, gate) = (bytes.clone(), closed.clone(), gate.clone());
+                let (bytes, closed, gate, events) =
+                    (bytes.clone(), closed.clone(), gate.clone(), events.clone());
                 tokio::spawn(async move {
                     let mut pending = Vec::new();
                     let mut buf = [0u8; 4096];
@@ -68,9 +73,11 @@ impl Server {
                         let n = socket.read(&mut buf).await.unwrap_or(0);
                         if n == 0 {
                             closed.fetch_add(1, Ordering::SeqCst);
+                            events.notify_waiters();
                             return;
                         }
                         bytes.lock().unwrap().extend_from_slice(&buf[..n]);
+                        events.notify_waiters();
                         pending.extend_from_slice(&buf[..n]);
                         // One request per head; the tests send bodies small enough to arrive with it.
                         while let Some(end) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -91,6 +98,7 @@ impl Server {
                             let answer = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}";
                             if socket.write_all(answer.as_bytes()).await.is_err() {
                                 closed.fetch_add(1, Ordering::SeqCst);
+                                events.notify_waiters();
                                 return;
                             }
                         }
@@ -107,13 +115,25 @@ impl Server {
 
     /// Wait (bounded) until every accepted connection was closed, so no byte can still arrive.
     async fn settled(&self) {
+        self.wait_until("connections never closed", || {
+            self.closed.load(Ordering::SeqCst) >= self.accepted.load(Ordering::SeqCst)
+        })
+        .await;
+    }
+
+    /// Wait for `done`, re-checked on every server event, for at most 10 seconds.
+    async fn wait_until(&self, what: &str, done: impl Fn() -> bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while self.closed.load(Ordering::SeqCst) < self.accepted.load(Ordering::SeqCst) {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "connections never closed"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        loop {
+            let event = self.events.notified();
+            tokio::pin!(event);
+            event.as_mut().enable();
+            if done() {
+                return;
+            }
+            tokio::time::timeout_at(deadline, event)
+                .await
+                .unwrap_or_else(|_| panic!("{what}"));
         }
     }
 
@@ -310,14 +330,9 @@ async fn a_read_answered_after_its_fence_failed_is_dropped() {
     let request = request.credential(snapshot().identity());
     let sender = client.clone();
     let sending = tokio::spawn(async move { sender.send(request).await.map(|_| ()) });
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while server.received() == 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "request never arrived"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    server
+        .wait_until("request never arrived", || server.received() > 0)
+        .await;
     invalidated.store(true, Ordering::SeqCst);
     server.hold.as_ref().unwrap().notify_one();
     let answer = tokio::time::timeout(Duration::from_secs(20), sending)
