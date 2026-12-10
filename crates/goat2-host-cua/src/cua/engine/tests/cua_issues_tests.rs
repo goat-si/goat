@@ -749,3 +749,155 @@ async fn background_menu_window_not_key_guidance_is_not_circular() {
     );
     assert_eq!(refusal["recoveryAction"], json!("use_different_tool"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn d017_bring_to_front_foreground_lease_promotes_modifier_click_and_clears_on_end_foreground()
+{
+    let dir = tempfile::Builder::new()
+        .prefix("cua-d017-fg-lease-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "bring_to_front":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            handled = True
+        elif name in ("click", "right_click"):
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","delivery_mode":args.get("delivery_mode")})})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "d017-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+
+    let mut ctx = bound_ctx();
+    // 1. Before bring_to_front, modifier click stays background.
+    ctx.call_id = 1;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"x": 20, "y": 20, "modifiers": ["cmd"]}),
+        )
+        .await
+        .expect("pre-lease modifier click");
+
+    // 2. bring_to_front acquires the foreground lease on (thread, run_id, window 7).
+    ctx.call_id = 2;
+    engine
+        .call(ctx.clone(), AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect("bringToFront");
+
+    // 3. Under active foreground lease, click and right_click with non-empty modifiers promote to
+    //    `delivery_mode: "foreground"`, while plain click without modifiers stays `"background"`.
+    ctx.call_id = 3;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"x": 20, "y": 20, "modifiers": ["cmd"]}),
+        )
+        .await
+        .expect("leased modifier click");
+    ctx.call_id = 4;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::RightClick,
+            json!({"x": 20, "y": 20, "modifiers": ["shift"]}),
+        )
+        .await
+        .expect("leased modifier right_click");
+    ctx.call_id = 5;
+    engine
+        .call(ctx.clone(), AppMethod::Click, json!({"x": 20, "y": 20}))
+        .await
+        .expect("plain click without modifiers");
+
+    // 4. end_foreground clears the lease; subsequent modifier click returns to `"background"`.
+    ctx.call_id = 6;
+    engine
+        .call(ctx.clone(), AppMethod::EndForeground, json!({}))
+        .await
+        .expect("endForeground");
+    ctx.call_id = 7;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"x": 20, "y": 20, "modifiers": ["cmd"]}),
+        )
+        .await
+        .expect("post-endForeground modifier click");
+
+    // 5. Re-entering bring_to_front in the same FullAccess turn re-acquires the lease.
+    ctx.call_id = 8;
+    engine
+        .call(ctx.clone(), AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect("re-enter bringToFront");
+    ctx.call_id = 9;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"x": 20, "y": 20, "modifiers": ["alt"]}),
+        )
+        .await
+        .expect("re-leased modifier click");
+
+    let logged: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            matches!(
+                entry.get("tool").and_then(Value::as_str),
+                Some("click" | "right_click")
+            )
+        })
+        .collect();
+    assert_eq!(logged.len(), 6, "expected 6 click/right_click calls: {logged:?}");
+    let modes: Vec<(&str, &str)> = logged
+        .iter()
+        .map(|entry| {
+            (
+                entry["tool"].as_str().unwrap(),
+                entry["args"]["delivery_mode"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        vec![
+            ("click", "background"),
+            ("click", "foreground"),
+            ("right_click", "foreground"),
+            ("click", "background"),
+            ("click", "background"),
+            ("click", "foreground"),
+        ],
+        "modifier clicks must promote to foreground strictly while the window foreground lease is held"
+    );
+}

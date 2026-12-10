@@ -138,13 +138,18 @@ pub fn on_screen_alternatives(
 /// during AppKit's ~500ms `orderOut:` fade animation.
 pub const GHOST_FADE_POLL_STEPS_MS: &[i64] = &[150, 200, 250];
 
+/// Bounded fade window (ms) after a completed input during which an unobserved freshly bound
+/// window returning `ax_window_unresolved` triggers the short ghost-fade poll (`v2.1 D11`).
+pub const GHOST_FADE_RECENT_INPUT_WINDOW_MS: i64 = 2_000;
+
 /// True when read-only `observe()` should briefly re-poll `list_windows` to wait for an
 /// authoritative closure signal (`!is_on_screen` or absent) during AppKit's ~500ms `orderOut:`
-/// fade window, while avoiding any sleep on lone non-AX canvas windows.
+/// fade window, while avoiding any sleep on untouched lone non-AX canvas windows.
 pub fn should_poll_fading_ghost(
     bound: &BoundWindow,
     state: &Map<String, Value>,
     windows: Option<&[WindowEntry]>,
+    now_ms: i64,
 ) -> bool {
     if !is_ax_window_unresolved(state) {
         return false;
@@ -164,9 +169,12 @@ pub fn should_poll_fading_ghost(
             .elements_by_token
             .as_ref()
             .is_some_and(|elems| !elems.is_empty());
+    let recently_mutated = bound.input_driven_at.is_some_and(|at| {
+        (0..=GHOST_FADE_RECENT_INPUT_WINDOW_MS).contains(&now_ms.saturating_sub(at))
+    });
     let is_transient_panel = current.panel_candidate || current.sheet || current.goto_sheet;
     let has_sibling = !live_replacement_candidates(bound.pid, bound.window_id, list).is_empty();
-    previously_had_ax || is_transient_panel || has_sibling
+    previously_had_ax || recently_mutated || is_transient_panel || has_sibling
 }
 
 /// Resolves whether a ghost/empty read state should stay as-is, safely rebind (read-only implicit
@@ -316,6 +324,7 @@ mod tests {
             &implicit_prior_ax,
             &unresolved,
             Some(&on_screen_windows),
+            10_000,
         ));
         assert!(matches!(
             resolve_ghost_window(
@@ -344,6 +353,7 @@ mod tests {
             &implicit_prior_ax,
             &unresolved,
             Some(&closed_windows),
+            10_000,
         ));
         assert!(matches!(
             resolve_ghost_window(&implicit_prior_ax, &unresolved, Some(&closed_windows), true),
@@ -359,6 +369,60 @@ mod tests {
             &sample_bound(false),
             &unresolved,
             Some(&single_canvas),
+            10_000,
+        ));
+    }
+
+    #[test]
+    fn should_poll_fading_ghost_true_for_unobserved_recently_mutated_sole_window() {
+        let unresolved = json!({
+            "degraded": true,
+            "degraded_reason": "ax_window_unresolved: orderOut fade",
+            "tree_markdown": "",
+            "elements": []
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let single_window = vec![win(7, "Untitled", true)];
+
+        // Untouched sole non-AX canvas stays false (0ms overhead).
+        assert!(!should_poll_fading_ghost(
+            &sample_bound(false),
+            &unresolved,
+            Some(&single_window),
+            10_000,
+        ));
+
+        // Unobserved freshly bound sole window mutated within the 2,000ms fade window polls.
+        let mut mutated = sample_bound(false);
+        mutated.input_driven_at = Some(8_500);
+        assert!(should_poll_fading_ghost(
+            &mutated,
+            &unresolved,
+            Some(&single_window),
+            10_000,
+        ));
+        assert!(should_poll_fading_ghost(
+            &mutated,
+            &unresolved,
+            Some(&single_window),
+            10_500,
+        ));
+
+        // Mutation older than 2,000ms does not poll (preserves 0ms overhead on live canvas).
+        assert!(!should_poll_fading_ghost(
+            &mutated,
+            &unresolved,
+            Some(&single_window),
+            10_501,
+        ));
+        // Clock skew where `input_driven_at > now_ms` fails closed to no poll.
+        assert!(!should_poll_fading_ghost(
+            &mutated,
+            &unresolved,
+            Some(&single_window),
+            8_499,
         ));
     }
 

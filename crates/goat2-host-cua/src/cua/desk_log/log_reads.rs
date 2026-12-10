@@ -128,8 +128,13 @@ pub struct ChildWakeRef {
     pub input_id: goat2_contracts::InputId,
     pub child_thread_id: ThreadId,
     /// Durably parsed child run id when `client_request_id` carries it (`child:<tid>:<run_id>`,
-    /// `local-complete:<corr>:<run_id>`, `local-preparation:<corr>:<run_id>`).
+    /// `local-complete:<corr>:<run_id>`, `local-preparation:<corr>:<run_id>`,
+    /// `local-report:<corr>:run:<run_id>:key:<k>` / `:seq:<n>`,
+    /// `local-question:<corr>:<run_id>:<sha256>`).
     pub durable_child_run_id: Option<RunId>,
+    /// SHA-256 hex digest of `RequestOpened.request_id` for legacy 3-part
+    /// `local-question:<corr>:<sha256>` wakes written before durable `run_id` embedding.
+    pub legacy_question_request_hash: Option<String>,
     /// True when this wake arrived as a mid-run steer rather than starting the run.
     pub is_steer: bool,
 }
@@ -155,7 +160,14 @@ enum TrustedInputKind {
         input_id: goat2_contracts::InputId,
         child_thread_id: ThreadId,
         durable_child_run_id: Option<RunId>,
+        legacy_question_request_hash: Option<String>,
     },
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn parse_child_wake_run_id(client_request_id: &str, child_thread_id: &ThreadId) -> Option<RunId> {
@@ -175,7 +187,46 @@ fn parse_child_wake_run_id(client_request_id: &str, child_thread_id: &ThreadId) 
     {
         return Some(RunId::new(run_id.to_owned()));
     }
+    if let Some(rest) = client_request_id.strip_prefix("local-report:")
+        && let Some((corr, after_run)) = rest.split_once(":run:")
+        && !corr.is_empty()
+    {
+        let key_pos = after_run.find(":key:").map(|idx| (idx, 5usize));
+        let seq_pos = after_run.find(":seq:").map(|idx| (idx, 5usize));
+        let split = match (key_pos, seq_pos) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        if let Some((idx, delim_len)) = split {
+            let run_id = &after_run[..idx];
+            let tail = &after_run[idx + delim_len..];
+            if !run_id.is_empty() && !run_id.contains(':') && !tail.is_empty() {
+                return Some(RunId::new(run_id.to_owned()));
+            }
+        }
+    }
+    if let Some(rest) = client_request_id.strip_prefix("local-question:")
+        && let Some((before_hash, hash)) = rest.rsplit_once(':')
+        && is_sha256_hex(hash)
+        && let Some((corr, run_id)) = before_hash.rsplit_once(':')
+        && !corr.is_empty()
+        && !run_id.is_empty()
+        && !run_id.contains(':')
+    {
+        return Some(RunId::new(run_id.to_owned()));
+    }
     None
+}
+
+fn parse_legacy_local_question_hash(client_request_id: &str) -> Option<String> {
+    let rest = client_request_id.strip_prefix("local-question:")?;
+    let (corr, hash) = rest.split_once(':')?;
+    if !corr.is_empty() && !hash.contains(':') && is_sha256_hex(hash) {
+        Some(hash.to_owned())
+    } else {
+        None
+    }
 }
 
 /// Inspects every input that started or steered into `run` (`RunStarted`, in-flight
@@ -216,15 +267,20 @@ pub fn inspect_run_inputs_in<'a>(
                     && i.kind.is_none()
                     && let InputSource::Child { thread_id } = &i.from
                 {
+                    let durable_child_run_id =
+                        parse_child_wake_run_id(&i.client_request_id, thread_id);
+                    let legacy_question_request_hash = if durable_child_run_id.is_none() {
+                        parse_legacy_local_question_hash(&i.client_request_id)
+                    } else {
+                        None
+                    };
                     trusted_inputs.insert(
                         i.input_id.clone(),
                         TrustedInputKind::ChildWake {
                             input_id: i.input_id.clone(),
                             child_thread_id: thread_id.clone(),
-                            durable_child_run_id: parse_child_wake_run_id(
-                                &i.client_request_id,
-                                thread_id,
-                            ),
+                            durable_child_run_id,
+                            legacy_question_request_hash,
                         },
                     );
                 }
@@ -270,11 +326,13 @@ pub fn inspect_run_inputs_in<'a>(
                 input_id,
                 child_thread_id,
                 durable_child_run_id,
+                legacy_question_request_hash,
             }) => {
                 child_wake_deps.push(ChildWakeRef {
                     input_id: input_id.clone(),
                     child_thread_id: child_thread_id.clone(),
                     durable_child_run_id: durable_child_run_id.clone(),
+                    legacy_question_request_hash: legacy_question_request_hash.clone(),
                     is_steer: !started_set.contains(id),
                 });
             }
@@ -536,4 +594,80 @@ pub enum RequestState {
     Closed,
     /// The latest attempt (n) closed without a decision (or was invalidated by a revoke).
     ClosedAt(u32),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_child_wake_run_id_supports_local_report_and_question_and_rejects_remote() {
+        let child = ThreadId::new("thr_child_1");
+        let hash = "a".repeat(64);
+        assert_eq!(
+            parse_child_wake_run_id("child:thr_child_1:run_1", &child),
+            Some(RunId::new("run_1"))
+        );
+        assert_eq!(
+            parse_child_wake_run_id("child:thr_child_1:restart", &child),
+            None
+        );
+        assert_eq!(
+            parse_child_wake_run_id("local-complete:corr_1:run_2", &child),
+            Some(RunId::new("run_2"))
+        );
+        assert_eq!(
+            parse_child_wake_run_id("local-preparation:corr_1:run_3", &child),
+            Some(RunId::new("run_3"))
+        );
+        assert_eq!(
+            parse_child_wake_run_id("local-report:corr_1:run:run_4:seq:1", &child),
+            Some(RunId::new("run_4"))
+        );
+        assert_eq!(
+            parse_child_wake_run_id("local-report:corr_1:run:run_5:key:seq:2", &child),
+            Some(RunId::new("run_5"))
+        );
+        assert_eq!(
+            parse_child_wake_run_id("local-report:corr_1:run:run_6:key:a:seq:9", &child),
+            Some(RunId::new("run_6"))
+        );
+        assert_eq!(
+            parse_child_wake_run_id(&format!("local-question:corr_1:run_7:{hash}"), &child),
+            Some(RunId::new("run_7"))
+        );
+        assert_eq!(
+            parse_child_wake_run_id(&format!("local-question:corr_1:{hash}"), &child),
+            None
+        );
+        assert_eq!(
+            parse_legacy_local_question_hash(&format!("local-question:corr_1:{hash}")),
+            Some(hash.clone())
+        );
+        // Remote and malformed keys must fail closed (None).
+        assert_eq!(
+            parse_child_wake_run_id("remote-report:corr_1:run:run_x:seq:1", &child),
+            None
+        );
+        assert_eq!(
+            parse_child_wake_run_id("remote-complete:corr_1:run_x", &child),
+            None
+        );
+        assert_eq!(
+            parse_child_wake_run_id("local-report:corr_1:seq:1", &child),
+            None
+        );
+        assert_eq!(
+            parse_child_wake_run_id("local-report:corr_1:run:bad:run:key:k", &child),
+            None
+        );
+        assert_eq!(
+            parse_child_wake_run_id("local-question:corr_1:run_7:not_a_sha256", &child),
+            None
+        );
+        assert_eq!(
+            parse_legacy_local_question_hash(&format!("local-question:corr_1:run_7:{hash}")),
+            None
+        );
+    }
 }

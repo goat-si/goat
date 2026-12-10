@@ -338,17 +338,48 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                 .as_deref()
                 // Keyed and unkeyed wakes never share a key (a clientRequestId `seq:2` is not
                 // sequence 2), as the remote spellings `key:`/`seq:` keep them apart (PR 3 review r2).
-                .map(|k| format!("local-report:{}:key:{k}", binding.correlation_id))
+                // Embedding `:run:{caller.run_id}` makes local child-wake provenance durable across
+                // restarts and `DispatchedInputRuns` eviction (#4917).
+                .map(|k| {
+                    format!(
+                        "local-report:{}:run:{}:key:{k}",
+                        binding.correlation_id, caller.run_id
+                    )
+                })
                 .unwrap_or_else(|| {
-                    format!("local-report:{}:seq:{sequence}", binding.correlation_id)
+                    format!(
+                        "local-report:{}:run:{}:seq:{sequence}",
+                        binding.correlation_id, caller.run_id
+                    )
                 });
-            // A reserved report's wake may already be in the launcher's log (its answer was lost).
+            // A reserved report's wake may already be in the launcher's log (its answer was lost),
+            // possibly written before upgrade (`local-report:{corr}:key:{k}`) or from an earlier run.
             let delivered = if reserved {
-                match host
-                    .input_with_key(&binding.launcher_thread_id, &req_key)
-                    .await
-                {
-                    Ok(found) => found.is_some(),
+                let run_prefix = format!("local-report:{}:run:", binding.correlation_id);
+                let legacy_key = args
+                    .client_request_id
+                    .as_deref()
+                    .map(|k| format!("local-report:{}:key:{k}", binding.correlation_id));
+                match host.whole_log(&binding.launcher_thread_id).await {
+                    Ok(lines) => lines.into_iter().any(|l| match l.event {
+                        LogEvent::InputAccepted(i) => {
+                            i.client_request_id == req_key
+                                || legacy_key
+                                    .as_deref()
+                                    .is_some_and(|legacy| i.client_request_id == legacy)
+                                || args.client_request_id.as_deref().is_some_and(|k| {
+                                    i.client_request_id
+                                        .strip_prefix(&run_prefix)
+                                        .and_then(|after| after.split_once(":key:"))
+                                        .is_some_and(|(run_part, key_part)| {
+                                            !run_part.is_empty()
+                                                && !run_part.contains(':')
+                                                && key_part == k
+                                        })
+                                })
+                        }
+                        _ => false,
+                    }),
                     Err(refusal) => return *refusal,
                 }
             } else {

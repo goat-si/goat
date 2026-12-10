@@ -1188,3 +1188,50 @@ async fn cua_n1_transient_ax_unresolved_on_still_live_window_never_rebinds_or_ev
     .expect("still-live explicit window must not be falsely evicted");
     assert_eq!(bound_explicit.window_id, 7);
 }
+
+#[tokio::test]
+async fn d11_freshly_bound_recently_mutated_sole_window_polls_fade_to_window_gone() {
+    let fading_sole = json!({
+        "windows": [
+            {"window_id": 7, "pid": 42, "title": "Untitled", "is_on_screen": true, "layer": 0, "bounds": {"x": 0, "y": 0, "width": 500, "height": 400}}
+        ]
+    });
+    let closed_none = json!({ "windows": [] });
+    // Freshly bound sole window (no prior observe / no AX / not a panel / no sibling) that was
+    // just mutated (`needs_settle_before_capture = true`, `input_driven_at = Some(now)`):
+    // `settle_capture_if_needed` must not erase recent-input evidence before the ghost-fade poll.
+    let fake_mutated = Fake::new(vec![cua_n1_ghost_state()])
+        .with_windows_seq(vec![fading_sole.clone(), closed_none.clone()]);
+    let (mut obs, mut bound) = (ScreenObservations::default(), cua_n1_bound(false));
+    bound.needs_settle_before_capture = true;
+    bound.input_driven_at = Some(fake_mutated.now_ms());
+    let err = observe(
+        &fake_mutated,
+        &mut obs,
+        &mut bound,
+        &mut 1,
+        false,
+        json!({"diff": false}),
+    )
+    .await
+    .expect_err("recently mutated sole fading window must poll to authoritative window_gone");
+    assert_eq!(err.error.detail.as_deref(), Some("window_gone"));
+    assert!(err.evict_target);
+
+    // Untouched sole non-AX canvas window (`input_driven_at == None`, no prior AX, no sibling)
+    // must NOT poll (0ms overhead, stays NotGhost on first list_windows sample).
+    let fake_canvas =
+        Fake::new(vec![cua_n1_ghost_state()]).with_windows_seq(vec![fading_sole, closed_none]);
+    let mut canvas_bound = cua_n1_bound(false);
+    observe(
+        &fake_canvas,
+        &mut obs,
+        &mut canvas_bound,
+        &mut 1,
+        false,
+        json!({"diff": false}),
+    )
+    .await
+    .expect("untouched sole non-AX canvas must not sleep-poll");
+    assert_eq!(canvas_bound.window_id, 7);
+}

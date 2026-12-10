@@ -531,21 +531,34 @@ pub fn requests_foreground_delivery(args: &Map<String, Value>) -> bool {
         || args.get("delivery_mode").and_then(Value::as_str) == Some("foreground")
 }
 
+/// Whether `method` is a pointer click carrying non-empty `modifiers` (e.g. Cmd+click /
+/// Shift+click) eligible for automatic foreground promotion under an active window foreground
+/// lease (`D017`).
+pub fn is_modifier_click(method: &str, args: &Map<String, Value>) -> bool {
+    matches!(method, "click" | "right_click")
+        && args
+            .get("modifiers")
+            .and_then(Value::as_array)
+            .is_some_and(|m| !m.is_empty())
+}
+
 /// Apply foreground delivery only after host authorization.
 pub fn apply_foreground_delivery(
     method: &str,
     forwarded: &mut Map<String, Value>,
     args: &Map<String, Value>,
     foreground_granted: bool,
+    active_foreground_lease: bool,
 ) {
     let set_value_supports_delivery = !cfg!(target_os = "macos");
+    let promote_modifier_click = active_foreground_lease && is_modifier_click(method, args);
     if foreground_granted
         && INPUT_METHODS.contains(&method)
         && method != "move_cursor"
         && (forwarded.contains_key("delivery_mode")
             || (method == "set_value" && set_value_supports_delivery))
         && args.get("send") != Some(&Value::Bool(true))
-        && requests_foreground_delivery(args)
+        && (requests_foreground_delivery(args) || promote_modifier_click)
     {
         forwarded.insert("delivery_mode".into(), json!("foreground"));
     }
@@ -1073,14 +1086,78 @@ mod settle_planning_tests {
         ] {
             assert!(!f.contains_key(key), "unexpected move_cursor key: {key}");
         }
-        apply_foreground_delivery("move_cursor", &mut f, args.as_object().unwrap(), true);
+        apply_foreground_delivery(
+            "move_cursor",
+            &mut f,
+            args.as_object().unwrap(),
+            true,
+            false,
+        );
         assert!(!f.contains_key("delivery_mode"));
         let mut f = build_forwarded_input("click", args.as_object().unwrap(), &bound, None, None);
         assert!(requests_foreground_delivery(args.as_object().unwrap()));
-        apply_foreground_delivery("click", &mut f, args.as_object().unwrap(), false);
+        apply_foreground_delivery("click", &mut f, args.as_object().unwrap(), false, false);
         assert_eq!(f["delivery_mode"], "background");
-        apply_foreground_delivery("click", &mut f, args.as_object().unwrap(), true);
+        apply_foreground_delivery("click", &mut f, args.as_object().unwrap(), true, false);
         assert_eq!(f["delivery_mode"], "foreground");
+    }
+
+    #[test]
+    fn input_plan_promotes_modifier_click_under_active_foreground_lease() {
+        let bound = BoundWindow::new(json!({}), 42, 7, "com.apple.finder".into());
+        let mod_click = json!({"x": 10, "y": 20, "modifiers": ["cmd"]});
+        let mod_obj = mod_click.as_object().unwrap();
+        assert!(is_modifier_click("click", mod_obj));
+        assert!(is_modifier_click("right_click", mod_obj));
+        assert!(!is_modifier_click("press_key", mod_obj));
+
+        // Without active foreground lease -> stays background.
+        let mut f = build_forwarded_input("click", mod_obj, &bound, None, None);
+        apply_foreground_delivery("click", &mut f, mod_obj, true, false);
+        assert_eq!(f["delivery_mode"], "background");
+
+        // With active lease but without foreground grant -> stays background.
+        apply_foreground_delivery("click", &mut f, mod_obj, false, true);
+        assert_eq!(f["delivery_mode"], "background");
+
+        // With active lease + foreground grant -> promoted to foreground for click & right_click.
+        apply_foreground_delivery("click", &mut f, mod_obj, true, true);
+        assert_eq!(f["delivery_mode"], "foreground");
+
+        let mut rc = build_forwarded_input("right_click", mod_obj, &bound, None, None);
+        apply_foreground_delivery("right_click", &mut rc, mod_obj, true, true);
+        assert_eq!(rc["delivery_mode"], "foreground");
+
+        // Plain click (no modifiers or empty modifiers) stays background even under active lease.
+        let plain = json!({"x": 10, "y": 20});
+        let mut pf = build_forwarded_input("click", plain.as_object().unwrap(), &bound, None, None);
+        apply_foreground_delivery("click", &mut pf, plain.as_object().unwrap(), true, true);
+        assert_eq!(pf["delivery_mode"], "background");
+
+        let empty_mods = json!({"x": 10, "y": 20, "modifiers": []});
+        let mut ef =
+            build_forwarded_input("click", empty_mods.as_object().unwrap(), &bound, None, None);
+        apply_foreground_delivery(
+            "click",
+            &mut ef,
+            empty_mods.as_object().unwrap(),
+            true,
+            true,
+        );
+        assert_eq!(ef["delivery_mode"], "background");
+
+        // `send: true` is never promoted to foreground.
+        let send_click = json!({"x": 10, "y": 20, "modifiers": ["cmd"], "send": true});
+        let mut sf =
+            build_forwarded_input("click", send_click.as_object().unwrap(), &bound, None, None);
+        apply_foreground_delivery(
+            "click",
+            &mut sf,
+            send_click.as_object().unwrap(),
+            true,
+            true,
+        );
+        assert_eq!(sf["delivery_mode"], "background");
     }
 
     #[test]
@@ -1118,7 +1195,13 @@ mod settle_planning_tests {
             Some("tok-1"),
             None,
         );
-        apply_foreground_delivery("set_value", &mut fg_sv, fg_args.as_object().unwrap(), true);
+        apply_foreground_delivery(
+            "set_value",
+            &mut fg_sv,
+            fg_args.as_object().unwrap(),
+            true,
+            false,
+        );
         if cfg!(target_os = "macos") {
             assert!(
                 !fg_sv.contains_key("delivery_mode"),

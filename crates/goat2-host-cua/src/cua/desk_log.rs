@@ -43,11 +43,17 @@ pub use provenance::{
 #[derive(Default)]
 pub struct DeskEvents;
 
-/// Keeps only what `DeskEvents` needs from a person's `InputAccepted`: `slim_input` plus
-/// deduplicated, non-excluded `@App` / `@Window` bundle ids on person-authored messages so
-/// thread-scoped mention admission (`mentioned_app_admitted_in`) survives log compaction (#4443).
+/// Keeps only what `DeskEvents` needs from an `InputAccepted`: `slim_input` plus
+/// - deduplicated, non-excluded `@App` / `@Window` bundle ids on person-authored messages so
+///   thread-scoped mention admission (`mentioned_app_admitted_in`) survives log compaction (#4443),
+/// - `client_request_id` on `InputSource::Child` wakes (dropping untrusted text/attachments/context)
+///   so `inspect_run_inputs_in` can durably parse child run provenance at `depth == 0` (#4917).
 fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::InputAccepted {
     let mut slim = crate::gate_log::slim_input(input);
+    if matches!(input.from, InputSource::Child { .. }) && input.kind.is_none() {
+        slim.client_request_id = input.client_request_id.clone();
+        return slim;
+    }
     if !is_person_authored_input(input) {
         return slim;
     }
@@ -80,7 +86,10 @@ impl crate::gate_log::Selector for DeskEvents {
     fn keep(&mut self, event: &LogEvent) -> Option<LogEvent> {
         match event {
             LogEvent::InputAccepted(input)
-                if input.from == InputSource::User || is_dispatched_agent_input(input) =>
+                if input.from == InputSource::User
+                    || is_dispatched_agent_input(input)
+                    || (matches!(input.from, InputSource::Child { .. })
+                        && input.kind.is_none()) =>
             {
                 Some(LogEvent::InputAccepted(slim_desk_input(input)))
             }

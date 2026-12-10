@@ -188,7 +188,6 @@ async fn settle_capture_if_needed(
             driver.sleep_ms(wait).await;
         }
         bound.needs_settle_before_capture = false;
-        bound.input_driven_at = None;
     }
 }
 
@@ -845,7 +844,7 @@ pub async fn run_observe(
         // for an authoritative `!is_on_screen` / absent closure signal; never rebind or evict
         // while `bound.window_id` remains live on-screen.
         for &step_ms in GHOST_FADE_POLL_STEPS_MS {
-            if !should_poll_fading_ghost(bound, &state, windows.as_deref()) {
+            if !should_poll_fading_ghost(bound, &state, windows.as_deref(), driver.now_ms()) {
                 break;
             }
             let remaining = call.deadline_ms.saturating_sub(driver.now_ms());

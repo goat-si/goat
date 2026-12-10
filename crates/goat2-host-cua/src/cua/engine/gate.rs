@@ -104,6 +104,9 @@ impl CuaAppEngine {
             }
             let holder = busy.holder.clone();
             inner.leases.release_thread(&holder);
+            inner
+                .foreground_window_leases
+                .retain(|(t, _, _)| t != &holder);
             released_stale_lease = true;
             self.pause().owner_ended(holder.as_str(), now_ms());
             self.hide_thread_cursors(&holder, CursorHideReason::Ended);

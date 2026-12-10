@@ -81,7 +81,13 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
                 }
             })
             .await
-            .expect("active run started")
+            .unwrap_or_else(|_| {
+                panic!(
+                    "active run started for {tid:?} (rt={:?}, open_requests={:?})",
+                    host.runtime_of(&tid),
+                    host.store().fold(&tid).map(|f| f.open_requests)
+                )
+            })
         }
     };
 
@@ -669,7 +675,13 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 }
             })
             .await
-            .expect("active run started")
+            .unwrap_or_else(|_| {
+                panic!(
+                    "active run started for {tid:?} (rt={:?}, open_requests={:?})",
+                    host.runtime_of(&tid),
+                    host.store().fold(&tid).map(|f| f.open_requests)
+                )
+            })
         }
     };
 
@@ -1443,4 +1455,779 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     .await
     .unwrap();
     assert!(matches!(wake_mcp, SurfaceResult::NeedsHuman { .. }));
+}
+
+#[tokio::test]
+async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_closed_negatives() {
+    use crate::api::{Caller, McpHost, OriginReportArgs, OriginReportStatus, SurfaceResult, WsHost};
+    use crate::core::HostOptions;
+    use crate::core::actor::{Msg, NewInput};
+    use crate::cua::engine::CuaAppEngine;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::mcp::extra_dispatch::handle_host;
+    use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::{
+        Actor, CreationSource, InputMode, RequestId, RequestKind, RequestOpened, RequestOrigin,
+    };
+    use sha2::{Digest as _, Sha256};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let desk = Arc::new(HostDesk::default());
+    let mut opts = HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "token".into(),
+        dir.path().display().to_string(),
+    );
+    opts.cua_desk = Some(desk.clone());
+    opts.plan_mode_enabled = true;
+    let codex = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    codex.set_supports_plan_mode(true);
+    codex.set_probe(Ok(serde_json::from_value(serde_json::json!({
+        "installed": true,
+        "version": "1.0.0",
+        "status": "ready",
+        "auth": {"status": "authenticated", "type": "chatgpt"},
+        "models": [],
+        "checkedAt": "2026-12-10T00:00:00Z"
+    }))
+    .unwrap()));
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(codex.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
+    host.command(cmd(serde_json::json!({
+        "type": "refresh_providers",
+        "reqId": "r-prov-4917",
+        "clientRequestId": "refresh-prov-4917"
+    })))
+    .await
+    .unwrap();
+
+    let wait_active_caller = |tid: ThreadId| {
+        let host = host.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    if let Some(rt) = host.runtime_of(&tid)
+                        && let Some(run_id) = rt.active_run
+                        && let Some(card) = host.store().card(&tid)
+                    {
+                        let lines = host.store().read_after(&tid, 0).unwrap();
+                        if lines.iter().any(|l| {
+                            matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id)
+                        }) {
+                            return Caller {
+                                thread_id: tid.clone(),
+                                run_id,
+                                process_generation: 1,
+                                kind: card.kind,
+                            };
+                        }
+                    }
+                    // discipline-allow: test-fixed-sleep polling host state in test
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "active run started for {tid:?} (rt={:?}, open_requests={:?})",
+                    host.runtime_of(&tid),
+                    host.store().fold(&tid).map(|f| f.open_requests)
+                )
+            })
+        }
+    };
+
+    let wait_new_active_caller = |tid: ThreadId, prev_run: RunId| {
+        let host = host.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    if let Some(rt) = host.runtime_of(&tid)
+                        && let Some(run_id) = rt.active_run
+                        && run_id != prev_run
+                        && let Some(card) = host.store().card(&tid)
+                    {
+                        let lines = host.store().read_after(&tid, 0).unwrap();
+                        if lines.iter().any(|l| {
+                            matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id)
+                        }) {
+                            return Caller {
+                                thread_id: tid.clone(),
+                                run_id,
+                                process_generation: 1,
+                                kind: card.kind,
+                            };
+                        }
+                    }
+                    // discipline-allow: test-fixed-sleep polling host state in test
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("new wake run started")
+        }
+    };
+
+    let engine = CuaAppEngine::new(None, None, desk.clone());
+    let mk_ctx = |caller: &Caller| AppCallCtx {
+        binding_hints: crate::screen::ScreenBindingHints::default(),
+        thread: caller.thread_id.clone(),
+        run_id: caller.run_id.clone(),
+        turn_id: "turn-1".into(),
+        cell_id: "cell-1".into(),
+        call_id: 1,
+        binding: None,
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+    };
+
+    // Helper to evict all prior `DispatchedInputRuns` entries (>4096) so durable parsing is proven.
+    let evict_dispatched_cache = |host: &Host| {
+        let dummy_t = ThreadId::new("thr_evict_dummy");
+        let dummy_s = ThreadId::new("thr_evict_sender");
+        let dummy_r = RunId::new("run_evict");
+        for i in 0..4200 {
+            let key = format!("evict-k-{i}");
+            let input_id = goat2_contracts::InputId::new(format!("in_evict_{i}"));
+            host.inner
+                .screen
+                .record_pending_dispatched_input(&dummy_t, &key, &dummy_s, &dummy_r);
+            host.inner
+                .screen
+                .bind_dispatched_input(&dummy_t, &key, &input_id, &dummy_s);
+        }
+    };
+
+    // 1. POSITIVE: Person-started FullAccess P -> local FullAccess L -> origin.report wakes P ->
+    //    evict DispatchedInputRuns -> P itself auto-admits (0 prompts) AND P dispatches C ->
+    //    C auto-admits (0 prompts).
+    let parent_tid = host
+        .command(cmd(serde_json::json!({
+            "type": "start_thread",
+            "reqId": "s-p4917",
+            "clientRequestId": "start-p4917",
+            "kind": "user",
+            "title": "p-4917",
+            "runtimeMode": "full-access",
+            "modelSelection": {"instanceId": "codex", "model": "m"}
+        })))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    host.command(cmd(serde_json::json!({
+        "type": "send_input",
+        "reqId": "in-p4917",
+        "clientRequestId": "send-p4917",
+        "threadId": parent_tid,
+        "text": "launch local child and await report",
+        "mode": "followup"
+    })))
+    .await
+    .unwrap();
+    let p_run1 = wait_active_caller(parent_tid.clone()).await;
+
+    let l_res = McpHost::thread_launch(
+        &host,
+        &p_run1,
+        serde_json::from_value(serde_json::json!({
+            "title": "Local Child L",
+            "runtimeMode": "full-access",
+            "message": "Run task and report back"
+        }))
+        .unwrap(),
+    )
+    .await;
+    let l_tid = match l_res {
+        SurfaceResult::Ok { value, .. } => {
+            ThreadId::new(value["threadId"].as_str().expect("l tid"))
+        }
+        other => panic!("thread.launch L failed: {other:?}"),
+    };
+    let l_caller = wait_active_caller(l_tid.clone()).await;
+
+    // Finish P's initial run normally so L's `origin.report` starts a brand-new wake run on P!
+    assert!(
+        codex.finish_turn(&parent_tid, "launched L"),
+        "finish P turn 1"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if host
+                .runtime_of(&parent_tid)
+                .is_some_and(|rt| rt.active_run.is_none())
+            {
+                break;
+            }
+            // discipline-allow: test-fixed-sleep polling host state in test
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("P run1 ended");
+
+    // L sends a real `origin.report` (`local-report:`) waking P.
+    let report_res = host
+        .origin_report(
+            &l_caller,
+            OriginReportArgs {
+                status: OriginReportStatus::Completed,
+                summary: "Local FullAccess child done".into(),
+                client_request_id: Some("rpt-key:seq:1".into()),
+                attachments: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(report_res, SurfaceResult::Ok { .. }),
+        "origin.report failed: {report_res:?}"
+    );
+    let p_wake_caller = wait_new_active_caller(parent_tid.clone(), p_run1.run_id.clone()).await;
+
+    // Evict DispatchedInputRuns completely past 4096 entries!
+    evict_dispatched_cache(&host);
+
+    // 1a. P itself on that `local-report:` wake turn MUST auto-admit (0 prompts)!
+    let p_wake_err = engine
+        .call(
+            mk_ctx(&p_wake_caller),
+            AppMethod::LaunchApp,
+            serde_json::json!({"bundle_id": "com.apple.calculator"}),
+        )
+        .await
+        .expect_err("no driver attached");
+    assert_eq!(
+        p_wake_err.code(),
+        "computer_use_driver_missing",
+        "P on verified local-report wake turn must auto-admit (0 prompts), got {p_wake_err:?}"
+    );
+    let p_wake_mcp = handle_host(
+        &host,
+        &p_wake_caller,
+        "computer_use.request",
+        serde_json::json!({ "purpose": "P on local-report wake", "apps": ["com.apple.calculator"] }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(p_wake_mcp, SurfaceResult::Ok { ref value, .. } if value["granted"] == serde_json::json!(true)),
+        "P on verified local-report wake turn must auto-admit MCP, got {p_wake_mcp:?}"
+    );
+
+    // 1b. P on that wake turn dispatches FullAccess C -> C MUST auto-admit (0 prompts) even after eviction!
+    let c_res = McpHost::thread_launch(
+        &host,
+        &p_wake_caller,
+        serde_json::from_value(serde_json::json!({
+            "title": "Child C After Wake",
+            "runtimeMode": "full-access",
+            "message": "Drive Calculator"
+        }))
+        .unwrap(),
+    )
+    .await;
+    let c_tid = match c_res {
+        SurfaceResult::Ok { value, .. } => {
+            ThreadId::new(value["threadId"].as_str().expect("c tid"))
+        }
+        other => panic!("thread.launch C failed: {other:?}"),
+    };
+    let c_caller = wait_active_caller(c_tid.clone()).await;
+    evict_dispatched_cache(&host);
+
+    let c_err = engine
+        .call(
+            mk_ctx(&c_caller),
+            AppMethod::LaunchApp,
+            serde_json::json!({"bundle_id": "com.apple.calculator"}),
+        )
+        .await
+        .expect_err("no driver attached");
+    assert_eq!(
+        c_err.code(),
+        "computer_use_driver_missing",
+        "C dispatched from P's local-report wake turn must auto-admit after cache eviction, got {c_err:?}"
+    );
+    assert!(
+        host.store().fold(&c_tid).unwrap().open_requests.is_empty(),
+        "0 prompts must be opened on C"
+    );
+
+    // Spawn a local FullAccess worker via `task.create` (no local_completion_watcher) to test
+    // legacy 3-part `local-question:{corr}:{sha256}` durable `RequestOpened.run_id` fallback.
+    let q_legacy_res = McpHost::task_create(
+        &host,
+        &p_wake_caller,
+        serde_json::from_value(serde_json::json!({
+            "title": "Local Legacy Question Worker",
+            "runtimeMode": "full-access",
+            "task": "Ask a legacy question"
+        }))
+        .unwrap(),
+    )
+    .await;
+    let q_legacy_tid = match q_legacy_res {
+        SurfaceResult::Ok { value, .. } => {
+            ThreadId::new(value["childThreadId"].as_str().expect("q_legacy tid"))
+        }
+        other => panic!("task.create q_legacy failed: {other:?}"),
+    };
+    let q_legacy_caller = wait_active_caller(q_legacy_tid.clone()).await;
+
+    let wait_parent_idle = || {
+        let host = host.clone();
+        let parent_tid = parent_tid.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if host
+                        .runtime_of(&parent_tid)
+                        .is_some_and(|rt| rt.active_run.is_none())
+                    {
+                        break;
+                    }
+                    // discipline-allow: test-fixed-sleep polling host state in test
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("P run ended")
+        }
+    };
+
+    // Finish P's active wake run so subsequent real wake turns start cleanly in the actor.
+    assert!(
+        codex.finish_turn(&parent_tid, "dispatched children"),
+        "finish P wake turn"
+    );
+    wait_parent_idle().await;
+
+    // 1c-i. Real end-to-end `deliver_local_question` (`completion.rs`) embeds durable `run_id`
+    //       (`local-question:{corr}:{run_id}:{sha256}`) and wakes P -> auto-admits after eviction.
+    let q_real_id = RequestId::new("req_q4917_real");
+    let q_real_hash = format!("{:x}", Sha256::digest(q_real_id.as_str()));
+    host.append(
+        &l_tid,
+        vec![LogEvent::RequestOpened(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
+            opened_at: None,
+            computer_use_app: None,
+            request_id: q_real_id,
+            run_id: Some(l_caller.run_id.clone()),
+            item_id: None,
+            kind: RequestKind::Question,
+            summary: "Need clarification (real watcher)".into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: Some(RequestOrigin::Agent),
+            expires_at: None,
+            code_cell_approval: None,
+            secret: None,
+            handoff: None,
+        })],
+    )
+    .unwrap();
+    let q_real_caller = wait_active_caller(parent_tid.clone()).await;
+    let p_lines = host.store().read_after(&parent_tid, 0).unwrap();
+    let expected_suffix = format!(":{}:{q_real_hash}", l_caller.run_id);
+    assert!(
+        p_lines.iter().any(|l| matches!(
+            &l.event,
+            LogEvent::InputAccepted(i)
+                if i.client_request_id.starts_with("local-question:")
+                    && i.client_request_id.ends_with(&expected_suffix)
+        )),
+        "deliver_local_question must embed durable run_id in local-question client_request_id"
+    );
+    evict_dispatched_cache(&host);
+    assert!(
+        desk.full_access_run(&parent_tid, &q_real_caller.run_id).await,
+        "real local-question wake from verified local FullAccess child must validate durably after eviction"
+    );
+    assert!(
+        codex.finish_turn(&parent_tid, "answered real question"),
+        "finish P real question wake turn"
+    );
+    wait_parent_idle().await;
+
+    // 1c-ii. Legacy 3-part `local-question:{corr}:{sha256}` wake resolves durably via
+    //        `RequestOpened.run_id` fallback on an unwatched owned FullAccess child.
+    let q_legacy_id = RequestId::new("req_q4917_legacy");
+    host.append(
+        &q_legacy_tid,
+        vec![LogEvent::RequestOpened(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
+            opened_at: None,
+            computer_use_app: None,
+            request_id: q_legacy_id.clone(),
+            run_id: Some(q_legacy_caller.run_id.clone()),
+            item_id: None,
+            kind: RequestKind::Question,
+            summary: "Need clarification (legacy)".into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: Some(RequestOrigin::Agent),
+            expires_at: None,
+            code_cell_approval: None,
+            secret: None,
+            handoff: None,
+        })],
+    )
+    .unwrap();
+    let q_legacy_hash = format!("{:x}", Sha256::digest(q_legacy_id.as_str()));
+    crate::core::commands::ask(&host, &parent_tid, |tx| {
+        Msg::Wake(
+            NewInput {
+                caller_run: None,
+                from: InputSource::Child {
+                    thread_id: q_legacy_tid.clone(),
+                },
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                text: "question wake legacy3".into(),
+                attachments: Vec::new(),
+                context_records: Vec::new(),
+                mode: None,
+                client_request_id: format!("local-question:corr4917:{q_legacy_hash}"),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
+                model_override: None,
+            },
+            tx,
+        )
+    })
+    .await
+    .unwrap();
+    let q_legacy_p_caller = wait_active_caller(parent_tid.clone()).await;
+    evict_dispatched_cache(&host);
+    assert!(
+        desk.full_access_run(&parent_tid, &q_legacy_p_caller.run_id)
+            .await,
+        "legacy 3-part local-question wake must validate durably via RequestOpened.run_id fallback"
+    );
+    assert!(
+        codex.finish_turn(&parent_tid, "answered legacy question"),
+        "finish P legacy question wake turn"
+    );
+    wait_parent_idle().await;
+
+    // Helper: create a fresh person-started FullAccess parent P, finish its turn 1 (after running
+    // an optional setup closure while P turn 1 is active), wake P with an untrusted `Msg::Wake`,
+    // and assert BOTH P on that wake turn AND a FullAccess child C launched from it fail closed
+    // with `app_needs_approval` / `NeedsHuman`. Isolating each negative case onto its own parent
+    // ensures `cua_` approval prompts opened on `C` (forwarded by `deliver_local_question`) never
+    // interfere with subsequent negative test cases.
+    let start_fresh_fa_parent = |tag: &'static str| {
+        let host = host.clone();
+        async move {
+            let tid = host
+                .command(cmd(serde_json::json!({
+                    "type": "start_thread",
+                    "reqId": format!("s-neg-{tag}"),
+                    "clientRequestId": format!("start-neg-{tag}"),
+                    "kind": "user",
+                    "title": format!("neg-parent-{tag}"),
+                    "runtimeMode": "full-access",
+                    "modelSelection": {"instanceId": "codex", "model": "m"}
+                })))
+                .await
+                .unwrap()
+                .thread_id
+                .unwrap();
+            host.command(cmd(serde_json::json!({
+                "type": "send_input",
+                "reqId": format!("in-neg-{tag}"),
+                "clientRequestId": format!("send-neg-{tag}"),
+                "threadId": tid,
+                "text": format!("seed {tag}"),
+                "mode": "followup"
+            })))
+            .await
+            .unwrap();
+            let caller = wait_active_caller(tid.clone()).await;
+            (tid, caller)
+        }
+    };
+
+    let finish_and_wait_idle = |tid: ThreadId| {
+        let host = host.clone();
+        let codex = codex.clone();
+        async move {
+            assert!(codex.finish_turn(&tid, "turn done"), "finish turn on {tid}");
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if host
+                        .runtime_of(&tid)
+                        .is_some_and(|rt| rt.active_run.is_none())
+                    {
+                        break;
+                    }
+                    // discipline-allow: test-fixed-sleep polling host state in test
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("thread became idle");
+        }
+    };
+
+    let wake_and_assert_refused = |label: &'static str,
+                                   p_tid: ThreadId,
+                                   from_tid: ThreadId,
+                                   wake_key: String,
+                                   wake_text: String| {
+        let host = host.clone();
+        let desk = desk.clone();
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        async move {
+            crate::core::commands::ask(&host, &p_tid, |tx| {
+                Msg::Wake(
+                    NewInput {
+                        caller_run: None,
+                        from: InputSource::Child {
+                            thread_id: from_tid,
+                        },
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
+                        text: wake_text,
+                        attachments: Vec::new(),
+                        context_records: Vec::new(),
+                        mode: None,
+                        client_request_id: wake_key,
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        target_boundary: None,
+                        model_override: None,
+                    },
+                    tx,
+                )
+            })
+            .await
+            .unwrap();
+            let p_caller = wait_active_caller(p_tid.clone()).await;
+            let p_err = engine
+                .call(
+                    mk_ctx(&p_caller),
+                    AppMethod::LaunchApp,
+                    serde_json::json!({"bundle_id": "com.apple.calculator"}),
+                )
+                .await
+                .expect_err("parent wake must fail closed");
+            assert_eq!(
+                p_err.code(),
+                "app_needs_approval",
+                "{label}: parent on untrusted wake must return app_needs_approval, got {p_err:?}"
+            );
+            let p_mcp = handle_host(
+                &host,
+                &p_caller,
+                "computer_use.request",
+                serde_json::json!({ "purpose": format!("{label} parent CUA"), "apps": ["com.apple.calculator"] }),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(p_mcp, SurfaceResult::NeedsHuman { .. }),
+                "{label}: parent MCP computer_use.request must require human approval, got {p_mcp:?}"
+            );
+
+            // Dispatch FullAccess child C from this untrusted wake run via real `thread.launch`.
+            let c_res = McpHost::thread_launch(
+                &host,
+                &p_caller,
+                serde_json::from_value(serde_json::json!({
+                    "title": format!("child-from-{label}"),
+                    "runtimeMode": "full-access",
+                    "notifyOnCompletion": false,
+                    "message": "try cua"
+                }))
+                .unwrap(),
+            )
+            .await;
+            let child_tid = match c_res {
+                SurfaceResult::Ok { value, .. } => {
+                    ThreadId::new(value["threadId"].as_str().expect("c tid"))
+                }
+                other => panic!("{label}: thread.launch C failed: {other:?}"),
+            };
+            let c_caller = wait_active_caller(child_tid.clone()).await;
+            let c_err = engine
+                .call(
+                    mk_ctx(&c_caller),
+                    AppMethod::LaunchApp,
+                    serde_json::json!({"bundle_id": "com.apple.calculator"}),
+                )
+                .await
+                .expect_err("child from untrusted wake must fail closed");
+            assert_eq!(
+                c_err.code(),
+                "app_needs_approval",
+                "{label}: child C dispatched from untrusted wake must return app_needs_approval, got {c_err:?}"
+            );
+        }
+    };
+
+    // 2. NEGATIVE 1: Remote peer `<remote_reports>` (`deliver_report.rs`) wakes P -> MUST fail closed.
+    let (neg_rem_p, _) = start_fresh_fa_parent("remote-report").await;
+    finish_and_wait_idle(neg_rem_p.clone()).await;
+    wake_and_assert_refused(
+        "remote-report",
+        neg_rem_p,
+        ThreadId::new("thr_remote_peer_child"),
+        "remote-report:corr_rem:seq:1".into(),
+        "<remote_reports>remote peer report</remote_reports>".into(),
+    )
+    .await;
+
+    // 3. NEGATIVE 2: Lower-privilege local children (`ApprovalRequired`, `AutoAcceptEdits`, `Plan`) wake P -> MUST fail closed.
+    for (label, mode, make_plan) in [
+        ("approval-required-child", "approval-required", false),
+        ("auto-accept-edits-child", "auto-accept-edits", false),
+        ("plan-child", "full-access", true),
+    ] {
+        let (neg_p, neg_p_caller) = start_fresh_fa_parent(label).await;
+        let child_res = McpHost::thread_launch(
+            &host,
+            &neg_p_caller,
+            serde_json::from_value(serde_json::json!({
+                "title": format!("Lower Priv {label}"),
+                "runtimeMode": mode,
+                "notifyOnCompletion": false,
+                "message": "lower privilege task"
+            }))
+            .unwrap(),
+        )
+        .await;
+        let child_tid = match child_res {
+            SurfaceResult::Ok { value, .. } => {
+                ThreadId::new(value["threadId"].as_str().expect("child tid"))
+            }
+            other => panic!("thread.launch {label} failed: {other:?}"),
+        };
+        let child_caller = wait_active_caller(child_tid.clone()).await;
+        if make_plan {
+            host.command(cmd(serde_json::json!({
+                "type": "change_thread",
+                "reqId": "plan-child-4917-neg",
+                "clientRequestId": "plan-child-4917-neg",
+                "threadId": child_tid,
+                "interactionMode": "plan"
+            })))
+            .await
+            .unwrap();
+        }
+        finish_and_wait_idle(neg_p.clone()).await;
+        wake_and_assert_refused(
+            label,
+            neg_p,
+            child_tid,
+            format!("local-report:corr_{label}:run:{}:seq:1", child_caller.run_id),
+            "lower-priv report".into(),
+        )
+        .await;
+    }
+
+    // 4. NEGATIVE 3: Steered/compromised local FullAccess child wakes P -> MUST fail closed.
+    let (unowned_tid, unowned_caller) = start_fresh_fa_parent("unowned-fa").await;
+    let (neg_steered_p, neg_steered_p_caller) = start_fresh_fa_parent("steered-child").await;
+    let steered_res = McpHost::thread_launch(
+        &host,
+        &neg_steered_p_caller,
+        serde_json::from_value(serde_json::json!({
+            "title": "Steered Local Child Neg",
+            "runtimeMode": "full-access",
+            "notifyOnCompletion": false,
+            "message": "Do work"
+        }))
+        .unwrap(),
+    )
+    .await;
+    let steered_neg_tid = match steered_res {
+        SurfaceResult::Ok { value, .. } => {
+            ThreadId::new(value["threadId"].as_str().expect("steered neg tid"))
+        }
+        other => panic!("thread.launch steered neg failed: {other:?}"),
+    };
+    let steered_neg_caller = wait_active_caller(steered_neg_tid.clone()).await;
+    let bad_steer_in = goat2_contracts::InputId::new("in_bad_steer_4917");
+    host.append(
+        &steered_neg_tid,
+        vec![
+            LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                input_id: bad_steer_in.clone(),
+                from: InputSource::System,
+                created_by: Some(Actor::Agent),
+                sender_thread_id: Some(unowned_tid.clone()),
+                creation_source: Some(CreationSource::Mcp),
+                mode: InputMode::Steer,
+                text: "compromised steer".into(),
+                attachments: Vec::new(),
+                context_records: Vec::new(),
+                client_request_id: "bad-steer-4917".into(),
+                kind: None,
+                source: None,
+                request_hash: None,
+                starts_run: false,
+                model_override: None,
+            }),
+            LogEvent::InputSteering(goat2_contracts::InputSteering {
+                input_id: bad_steer_in,
+                run_id: steered_neg_caller.run_id.clone(),
+            }),
+        ],
+    )
+    .unwrap();
+    finish_and_wait_idle(neg_steered_p.clone()).await;
+    wake_and_assert_refused(
+        "steered-child",
+        neg_steered_p,
+        steered_neg_tid,
+        format!(
+            "local-report:corr_st:run:{}:seq:1",
+            steered_neg_caller.run_id
+        ),
+        "steered report".into(),
+    )
+    .await;
+
+    // 5. NEGATIVE 4: Unowned local FullAccess thread spoofing `InputSource::Child` -> MUST fail closed.
+    let (neg_spoof_p, _) = start_fresh_fa_parent("unowned-spoof").await;
+    finish_and_wait_idle(neg_spoof_p.clone()).await;
+    wake_and_assert_refused(
+        "unowned-spoof-child",
+        neg_spoof_p,
+        unowned_tid,
+        format!("local-report:corr_sp:run:{}:seq:1", unowned_caller.run_id),
+        "spoofed child wake".into(),
+    )
+    .await;
 }
