@@ -35,6 +35,7 @@ async fn shutdown_closes_pending_request_interrupts_turn_and_exits() {
             _ => {}
         }
     };
+    #[cfg(unix)]
     let pgid = handle.session.process_group_id().unwrap();
     handle.session.shutdown().await;
     let mut closed = false;

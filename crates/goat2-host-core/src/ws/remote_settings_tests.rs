@@ -16,11 +16,16 @@ use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
 async fn open_test_host() -> (Host, FakeEngine, tempfile::TempDir) {
+    open_test_host_with(false).await
+}
+
+async fn open_test_host_with(plan_mode_enabled: bool) -> (Host, FakeEngine, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let opts = HostOptions {
         memory_sample: Duration::from_secs(3600),
         grant_wait: Duration::ZERO,
+        plan_mode_enabled,
         ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
     };
     let (store, _) = LaneAStore::open(&path).unwrap();
@@ -1133,4 +1138,103 @@ fn a_peer_settings_command_fits_a_small_thread_stack() {
         });
     });
     run.unwrap().join().expect("the peer settings command ran");
+}
+
+/// A probe error is copied into `planMode.reason`, and #5147 added the plan tier (which falls back
+/// to the auth label) and the catalog time: none of them may carry this host's secrets to a peer.
+#[tokio::test]
+async fn peer_providers_redact_plan_mode_reason_plan_tier_and_catalog_time() {
+    const SECRET: &str = "targetOnlyProbeCanary665544";
+    // Plan mode on: a failed probe's message becomes the Plan mode reason.
+    let (host, codex, _dir) = open_test_host_with(true).await;
+    let probe: ProviderProbeResult = serde_json::from_value(json!({
+        "installed": true,
+        "version": "1.0.0",
+        "status": "error",
+        "message": format!("probe failed with {SECRET}"),
+        "auth": {
+            "status": "authenticated",
+            "type": "chatgpt",
+            "label": format!("acct-{SECRET}"),
+            "planTier": format!("tier-{SECRET}")
+        },
+        "models": [],
+        "catalogFetchedAt": format!("2026-12-04T00:00:00Z {SECRET}"),
+        "checkedAt": "2026-12-04T00:00:00Z"
+    }))
+    .unwrap();
+    codex.set_probe(Ok(probe));
+    WsHost::command(
+        &host,
+        ClientFrame::SetProviderInstance {
+            req_id: "s1".into(),
+            client_request_id: "s1".into(),
+            machine: None,
+            instance_id: ProviderInstanceId::new("codex-sec"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Sec".into()),
+            config: Default::default(),
+            environment: vec![ProviderEnvironmentPatch {
+                name: "LONG_KEY".into(),
+                value: Some(SECRET.into()),
+                sensitive: Some(true),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    let refresh: ClientFrame = serde_json::from_value(
+        json!({"type": "refresh_providers", "reqId": "r1", "clientRequestId": "rp-sec"}),
+    )
+    .unwrap();
+    WsHost::command(&host, refresh).await.unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        let errored = host.inner.providers.current().is_some_and(|list| {
+            list.iter().any(|e| {
+                e.instance_id.as_str() == "codex-sec"
+                    && e.probe.status == goat2_contracts::ServerProviderState::Error
+            })
+        });
+        if errored {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "codex-sec never reported its probe error: {:?}",
+            host.inner.providers.current().map(|list| list
+                .iter()
+                .map(|e| (
+                    e.instance_id.to_string(),
+                    e.probe.status,
+                    e.probe.message.clone()
+                ))
+                .collect::<Vec<_>>())
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let raw = execute_peer_settings_frame(
+        &host,
+        Box::new(ClientFrame::SubscribeProviders {
+            sub_id: "raw-providers".into(),
+            machine: None,
+        }),
+        "node-a",
+    )
+    .await
+    .unwrap();
+    let text = raw.to_string();
+    assert!(!text.contains(SECRET), "peer providers leaked: {text}");
+    let row = raw["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["instanceId"] == "codex-sec")
+        .unwrap_or_else(|| panic!("no codex-sec row: {text}"));
+    assert_eq!(row["planMode"]["reason"], "probe failed with [REDACTED]");
+    assert_eq!(row["probe"]["auth"]["planTier"], "tier-[REDACTED]");
+    host.shutdown().await;
 }

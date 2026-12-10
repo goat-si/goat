@@ -295,6 +295,8 @@ impl<'a> PeerSecretFilter<'a> {
                 self.redact_opt(&mut setup.documentation_url);
             }
             self.redact_opt(&mut entry.capabilities.sessions.follow_up.reason);
+            // Holds the probe's own message when the probe failed (`plan_mode_support`).
+            self.redact_opt(&mut entry.plan_mode.reason);
             if let Some(auth_flow) = entry.auth_flow.as_mut() {
                 self.sanitize_auth_state(auth_flow);
             }
