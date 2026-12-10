@@ -236,6 +236,91 @@ mod tests {
     use crate::forge::native::providers::v1_bridge::Clock;
     use crate::forge::native::replay::{ContractFixture, Exchange, ReplayServer};
 
+    async fn recorded_read(text: &str) {
+        let fixture = ContractFixture::parse(text).unwrap();
+        let server = ReplayServer::start(fixture.exchanges, "test-token").await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let provider = GitCafeProvider::new(pool);
+        let call = Call {
+            cwd: "/repo".into(),
+            host: "git.cafe".into(),
+            repository: "acme/web".into(),
+            origin: "https://git.cafe".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let actual = match fixture.name.as_str() {
+            "pr-get-success" => {
+                let result = provider.summary(&call, 7).await.unwrap();
+                crate::forge::native::providers::v1_bridge::mapping::to_summary(
+                    &call.host,
+                    &call.repository,
+                    7,
+                    &result,
+                    "2026-01-01T00:00:00.000Z",
+                )
+                .unwrap()
+            }
+            "pr-detail-success" => {
+                let result = provider.change_request(&call, 7).await.unwrap();
+                crate::forge::native::providers::v1_bridge::mapping::to_detail(
+                    &call.host,
+                    &call.repository,
+                    7,
+                    &result,
+                    "2026-01-01T00:00:00.000Z",
+                )
+                .unwrap()
+            }
+            "pr-diff-empty" => provider
+                .diff(
+                    &call,
+                    &DiffInput {
+                        number: 7,
+                        ..DiffInput::default()
+                    },
+                )
+                .await
+                .unwrap(),
+            "pr-label-candidates-empty" => provider.label_candidates(&call, 7).await.unwrap(),
+            "pr-reviewer-candidates-empty" => {
+                provider.reviewer_candidates(&call, 7, None).await.unwrap()
+            }
+            "pr-timeline-empty" => provider.activity(&call, 7).await.unwrap(),
+            _ => unreachable!(),
+        };
+        server.finish().unwrap();
+        assert_eq!(Some(actual), fixture.rpc.result, "{}", fixture.name);
+    }
+
+    macro_rules! read_fixture_test {
+        ($name:ident, $fixture:literal) => {
+            #[tokio::test]
+            async fn $name() {
+                recorded_read(include_str!($fixture)).await;
+            }
+        };
+    }
+    read_fixture_test!(recorded_summary, "fixtures/pr-get-success.json");
+    read_fixture_test!(recorded_detail, "fixtures/pr-detail-success.json");
+    read_fixture_test!(recorded_diff, "fixtures/pr-diff-empty.json");
+    read_fixture_test!(
+        recorded_label_candidates,
+        "fixtures/pr-label-candidates-empty.json"
+    );
+    read_fixture_test!(
+        recorded_reviewer_candidates,
+        "fixtures/pr-reviewer-candidates-empty.json"
+    );
+    read_fixture_test!(recorded_timeline, "fixtures/pr-timeline-empty.json");
+
     async fn recorded_write(text: &str) {
         let fixture = ContractFixture::parse(text).unwrap();
         let server = ReplayServer::start(fixture.exchanges, "test-token").await;
