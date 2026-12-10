@@ -39,6 +39,11 @@ export function panelThreadFields(cards: Cards, threadId?: string, machine?: Mac
   return machine ? { machine } : {};
 }
 
+/** Machine-scoped map key for terminal bookkeeping so `t1` on local and remote hosts never collide. */
+export function terminalScopeKey(terminalId: string, machine?: MachineRef): string {
+  return `${machine?.nodeId ?? "local"}\u0000${terminalId}`;
+}
+
 /** Where a terminal lives: the explicit scope's machine, the machine recorded when it opened, or an open watch's scope. */
 export function resolveTerminalScope(
   cards: Cards,
@@ -48,9 +53,20 @@ export function resolveTerminalScope(
   watches: Iterable<TerminalWatch>,
 ): OptionalThreadScope {
   const fromExplicit = resolveOptionalThreadScope(cards, explicit);
-  if (fromExplicit?.machine) return fromExplicit;
-  const tracked = recorded.get(terminalId);
-  if (tracked?.machine) return tracked;
+  if (fromExplicit !== null) return fromExplicit.machine ? fromExplicit : {};
+  const directTracked = recorded.get(terminalId);
+  if (directTracked?.machine) return directTracked;
+  const suffix = `\u0000${terminalId}`;
+  let uniqueTracked: ThreadTarget | undefined;
+  for (const [key, target] of recorded) {
+    if (!key.endsWith(suffix) || !target.machine) continue;
+    if (uniqueTracked && uniqueTracked.machine?.nodeId !== target.machine.nodeId) {
+      uniqueTracked = undefined;
+      break;
+    }
+    uniqueTracked = target;
+  }
+  if (uniqueTracked?.machine) return uniqueTracked;
   for (const watch of watches) {
     if (watch.terminalId === terminalId && watch.scope) {
       const fromWatch = resolveOptionalThreadScope(cards, watch.scope);

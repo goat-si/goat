@@ -151,7 +151,11 @@ fn is_allowed_remote_live_view_value(
 }
 
 pub(super) enum StreamCommands {
-    Terminal(mpsc::Receiver<ClientFrame>),
+    Terminal {
+        queue: mpsc::Receiver<ClientFrame>,
+        pending_resize: Arc<Mutex<Option<ClientFrame>>>,
+        resize_notify: Arc<Notify>,
+    },
     Workspace(watch::Receiver<Option<ClientFrame>>),
     Preview {
         queue: mpsc::Receiver<ClientFrame>,
@@ -163,7 +167,27 @@ pub(super) enum StreamCommands {
 impl StreamCommands {
     pub(super) async fn recv(&mut self) -> Option<ClientFrame> {
         match self {
-            Self::Terminal(rx) => rx.recv().await,
+            Self::Terminal {
+                queue,
+                pending_resize,
+                resize_notify,
+            } => loop {
+                let notified = resize_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Some(frame) = pending_resize
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                {
+                    return Some(frame);
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut notified => continue,
+                    cmd = queue.recv() => return cmd,
+                }
+            },
             Self::Workspace(rx) => loop {
                 if rx.changed().await.is_err() {
                     return None;
