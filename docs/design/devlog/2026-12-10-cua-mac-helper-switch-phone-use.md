@@ -37,10 +37,13 @@ Baseline `c7c64a0787a` (origin/goat2, 2026-12-10).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_cua-mac-helper-ux-phone-decouple` | Lane CUA-Mac-Phone | host route, desktop bridge, checklists, entry-point parity | `3261bce5392` (2026-12-10) |
+| `goat2_cua-mac-helper-ux-phone-decouple` | Lane CUA-Mac-Phone | host route, desktop bridge, checklists, entry-point parity | `2e78c1b836a` + this entry (2026-12-10) |
 
 ## Verification Proofs
-On `3261bce5392` unless noted:
+On `3261bce5392` unless noted (review fixes in `2e78c1b836a`):
+- Independent review (Codex gpt-6.1-terra xhigh, read-only, exact `3261bce5392`): APPROVE, no P0/P1. Two P2s fixed in
+  `2e78c1b836a`: the dialog focus trap re-ran on each permissions poll (red-first test failed on the old shell), and a
+  stale Allow outcome outlived live reads (client tests). Web settings vitest 592 pass, typecheck exit 0, ratchets exit 0.
 - Red first: `cargo test -p goat2-host-ports --lib host_phone_access_policy_enforces` failed at
   `phone_policy_tests.rs:486` with the old copy, passes after. Dock test "ask the helper first" failed on the
   baseline `DockQueueChrome.tsx` (`['guide:accessibility']`, no prompt), passes after.
