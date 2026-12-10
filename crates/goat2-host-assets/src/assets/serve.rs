@@ -76,7 +76,10 @@ impl AssetService {
             AssetSource::NativeAppIcon { .. } | AssetSource::SurfaceIcon { .. }
         ) {
             let min_reuse_expiry = now.saturating_add((TOKEN_TTL.as_millis() as u64) / 2);
-            let claims = self.claims.lock().expect("asset claims");
+            let claims = self
+                .claims
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some((existing_token, existing_claim)) = claims
                 .iter()
                 .find(|(_, c)| c.source == source && c.expires_at_ms > min_reuse_expiry)
@@ -95,7 +98,10 @@ impl AssetService {
             .collect();
         let expires_at_ms = now + TOKEN_TTL.as_millis() as u64;
         {
-            let mut claims = self.claims.lock().expect("asset claims");
+            let mut claims = self
+                .claims
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             claims.retain(|_, c| c.expires_at_ms > now);
             if claims.len() >= MAX_CLAIMS
                 && let Some(oldest) = claims
@@ -177,7 +183,10 @@ impl AssetService {
         if_range: Option<&str>,
     ) -> Result<OpenedAsset, AssetError> {
         let source = {
-            let claims = self.claims.lock().expect("asset claims");
+            let claims = self
+                .claims
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let claim = claims.get(token).ok_or(AssetError::NotFound)?;
             if claim.expires_at_ms <= now_ms() {
                 return Err(AssetError::NotFound);
