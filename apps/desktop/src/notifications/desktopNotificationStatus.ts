@@ -65,7 +65,8 @@ export async function probeDesktopNotificationStatus(d: StatusDeps): Promise<Des
   if (d.platform === "win32") {
     if (!AUMID.test(d.appUserModelId)) return status("unknown", "os-unreadable", true);
     const result = await d.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", windowsToastSettingScript(d.appUserModelId)]);
-    const answer = result?.code === 0 ? WINDOWS_SETTING[result.stdout.trim()] : undefined;
+    const setting = result?.code === 0 ? result.stdout.trim() : "";
+    const answer = Object.hasOwn(WINDOWS_SETTING, setting) ? WINDOWS_SETTING[setting] : undefined;
     return answer ?? status("unknown", "os-unreadable", true);
   }
   const server = await d.run("gdbus", [

@@ -48,7 +48,7 @@ it("asks Windows for this app's toast setting and maps every answer", async () =
 
 it("reports Windows as unknown for anything but a known answer", async () => {
   const unknown = { state: "unknown", reason: "os-unreadable", canOpenSettings: true };
-  for (const reply of [null, { code: 1, stdout: "", stderr: "Element not found." }, ok(""), ok("Maybe")]) {
+  for (const reply of [null, { code: 1, stdout: "", stderr: "Element not found." }, ok(""), ok("Maybe"), ok("toString"), ok("constructor"), { code: 1, stdout: "Enabled" }]) {
     assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "win32", run: runner({ "powershell.exe": reply }).run }), unknown);
   }
   const odd = runner({ "powershell.exe": ok("Enabled") });
