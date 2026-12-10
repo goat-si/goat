@@ -40,9 +40,9 @@ pub(crate) fn as_int(value: &Value) -> Decoded<i64> {
         return Ok(value);
     }
     match value.as_f64() {
-        Some(float) if float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_991.0 =>
-        {
-            #[allow(clippy::cast_possible_truncation)] // -- integral and within 2^53, so the cast is exact
+        Some(float) if float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_991.0 => {
+            #[allow(clippy::cast_possible_truncation)]
+            // -- integral and within 2^53, so the cast is exact
             Ok(float as i64)
         }
         _ => Err(Invalid),

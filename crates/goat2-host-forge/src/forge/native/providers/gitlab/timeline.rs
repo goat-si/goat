@@ -47,25 +47,11 @@ async fn commits(call: &Call) -> Result<Vec<Value>, GlError> {
     Ok(decode::commits(value.as_array().ok_or(GlError::Decode)?))
 }
 
-const LABEL_QUERY: &str = "query($fullPath: ID!, $iid: String!) {\n  project(fullPath: $fullPath) {\n    mergeRequest(iid: $iid) {\n      userPermissions { adminMergeRequest }\n    }\n  }\n}";
-const MAINTAINER_QUERY: &str = "query($fullPath: ID!, $iid: String!) {\n  currentUser { username }\n  project(fullPath: $fullPath) {\n    visibility\n    mergeRequest(iid: $iid) {\n      author { username }\n      userPermissions { pushToSourceBranch }\n      sourceBranchProtected\n      sourceProject { visibility }\n    }\n  }\n}";
-async fn permission(call: &Call, query: &str) -> Result<(), GlError> {
-    let answer = call
-        .api
-        .graphql(
-            query,
-            json!({"fullPath":call.key.repository,"iid":call.key.number.to_string()}),
-        )
-        .await;
-    recover(answer.map(|_| ()), ())
-}
+/// The fresh detail read (`getMergeRequestDetail` without downstream checks), shared with pr.detail.
 async fn detail(call: &Call) -> Result<super::model::MergeRequest, GlError> {
-    let (read, _) =
-        futures_util::try_join!(reads::merge_request(call), permission(call, LABEL_QUERY))?;
-    if read.state == "open" && read.maintainer_can_modify.is_some() {
-        permission(call, MAINTAINER_QUERY).await?;
-    }
-    Ok(read)
+    super::detail::read_detail(call, false, true)
+        .await
+        .map(|(mr, _)| mr)
 }
 
 /// `getChangeRequestActivity`: five concurrent optional reads with rate-limit and fence propagation.
