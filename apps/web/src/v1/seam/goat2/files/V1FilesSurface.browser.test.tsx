@@ -14,8 +14,14 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { useRightPanelStore } from "../../../rightPanelStore";
+import { rightPanelThreadRef, V1ThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
 import { notifyWorkspaceMutation } from "./hostFiles";
 import { FILES_TREE_WIDTH, V1FilesSurface } from "./V1FilesSurface";
+// V1FilesSurface lazy-loads this panel on the first selection, and the file read starts inside it. Loaded with the
+// file (outside every test's timeout), so a test's read and render assertions measure the surface, not a cold module
+// graph under CPU load.
+import "../../../components/files/FilePreviewPanel";
 // v1's PDF fixture (apps/web/src/components/files/pdf/fixtures/mixed.pdf @916b5ccc1b2): three pages of text.
 import mixedPdfUrl from "./fixtures/mixed.pdf?url";
 
@@ -170,8 +176,6 @@ it("folds the tree below 480px while keeping it mounted+inert and keeps a manual
 });
 
 it("keeps each thread's Files tab apart: a fold choice in one thread does not reach another", async () => {
-  const { useRightPanelStore } = await import("../../../rightPanelStore");
-  const { rightPanelThreadRef, V1ThreadRightPanel } = await import("../rightPanel/V1ThreadRightPanel");
   const box = document.createElement("div");
   box.style.cssText = "display:flex;width:1100px;height:600px";
   document.body.append(box);

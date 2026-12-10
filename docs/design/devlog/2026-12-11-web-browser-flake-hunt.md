@@ -17,3 +17,23 @@ NOT RUN: 20 runs under all-core load; the lane host was already busy with other 
 Observed locally: `pnpm --filter @goat2/web test:browser src/v1/seam/goat2/files/V1FilesSurface.browser.test.tsx` passed 22/22 on the changed source. `pnpm --filter @goat2/web typecheck` exited 0. With the old click restored temporarily and the tree item explicitly visible, the two save cases still passed locally; this did not reproduce the CI failure. `git diff --check` passed.
 
 NOT RUN: touched-file lint; neither the web package nor the root declares a lint script or lint configuration.
+
+## Picked-file viewer test (found by the lead's loaded stress)
+
+- Observed: 20 sequential loaded runs of the whole file on `d309366490` passed 16/20; all 4 failures were
+  "opens a picked file in v1's viewer" at the read assertion (`expected [] to include 'README.md'`).
+- Observed (failure-only diagnostics, child lane): the tree row was `aria-selected=true`, the viewer
+  showed `Loading file`, the host had answered two listings and no read had started. The click was
+  not lost.
+- Root cause: `apps/web/src/v1/seam/goat2/files/V1FilesSurface.tsx` lazy-loads `FilePreviewPanel`
+  after the first selection, and the file query lives inside that component, so under CPU load the
+  read started after the assertion's default 1 s poll ended.
+- The next loaded round (whole-file duration 56-105 s while other lanes built) failed 10/20 in "keeps
+  each thread's Files tab apart" (15 s test timeout, 16-33 s taken): its first statements were
+  dynamic imports of the right-panel module graph, cold in every run, inside the test's budget.
+- Decision: the file statically imports `rightPanelStore`, `V1ThreadRightPanel` and (for its
+  side effect) `FilePreviewPanel`, the module `V1FilesSurface` lazy-loads with the identical
+  specifier from the same folder. Module loading happens at file collection, outside every test's
+  timeout; assertions and timeouts are unchanged.
+- Verification: `pnpm --filter @goat2/web typecheck` exit 0; the whole file 22/22 unloaded; loaded
+  rounds are in the lead entry.
