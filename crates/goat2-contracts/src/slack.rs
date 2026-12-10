@@ -185,6 +185,12 @@ pub struct SlackConnectionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub lease: Option<SlackLeaseState>,
+    /// Slack tools turned on beyond the connected defaults ([crate::SlackToolOptIns]).
+    #[serde(default)]
+    pub tool_opt_ins: crate::SlackToolOptIns,
+    /// A user token (`xoxp-`) for the search opt-in is saved (write-only, never returned).
+    #[serde(default)]
+    pub has_user_token: bool,
 }
 
 /// Lifecycle state of an outbound Slack message in the durable outbox ledger.
@@ -254,6 +260,13 @@ pub struct SlackCredentialsInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub signing_secret: Option<crate::secret::SecretPlaintext>,
+    /// User token (`xoxp-`) used only by the search opt-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_token: Option<crate::secret::SecretPlaintext>,
+    /// Removes only the user token (search stops working; the bot keeps running).
+    #[serde(default)]
+    pub clear_user_token: bool,
     #[serde(default)]
     pub clear_credentials: bool,
 }
@@ -282,6 +295,10 @@ pub enum SlackChannelOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         credentials: Option<SlackCredentialsInput>,
+        /// Absent: the saved opt-ins stay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tool_opt_ins: Option<crate::SlackToolOptIns>,
     },
     /// Verify the stored tokens with Slack and report readiness.
     TestPing { connection_id: String },

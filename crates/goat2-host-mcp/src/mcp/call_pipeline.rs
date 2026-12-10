@@ -75,6 +75,21 @@ impl Service {
                 false,
             );
         }
+        // A Slack tool the host's Slack gate holds back (not connected, opt-in off, no allowlisted
+        // channel or user token) is refused before anything else, also when called by name.
+        if let Some(refusal) = goat2_contracts::SlackToolTier::of_path(path)
+            .and_then(|tier| self.host.slack_tool_gate().refusal(tier))
+        {
+            if let Err(error) = self.host.caller(&grant).await {
+                return error.into();
+            }
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                refusal.code,
+                refusal.message,
+                false,
+            );
+        }
         // Decode before reserving: invalid calls must never hold a key.
         // MCP-D21: a path whose catalog schema has no `host` refuses one here. Some argument structs
         // accept unknown fields, so a dropped `host` would run the call on this machine while the

@@ -697,6 +697,9 @@ async fn run_handler(
             )
             .await
         }
+        _ if goat2_contracts::SlackToolTier::of_path(path).is_some() => {
+            host.slack_tool(caller, path, args).await
+        }
         _ if part5_ops::is_part5_path(path) => {
             part5_ops::dispatch(service, caller, path, args, e).await
         }

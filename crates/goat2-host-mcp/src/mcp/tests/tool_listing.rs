@@ -111,6 +111,7 @@ fn full_listing_leaves_out_what_the_caller_cannot_use() {
         kind,
     };
     let off = super::describe::Switches {
+        slack: Default::default(),
         proposals: false,
         artifacts: false,
     };

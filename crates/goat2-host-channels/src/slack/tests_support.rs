@@ -42,9 +42,12 @@ pub(super) fn configure_ready_connection(
 ) {
     mgr.configure_connection(
         SlackConfigureRequest {
+            tool_opt_ins: None,
             connection_id: connection_id.into(),
             enabled: true,
             credentials: Some(SlackCredentialsUpdate {
+                user_token: None,
+                clear_user_token: false,
                 app_token: Some(fake_token(
                     "xapp",
                     "1-A0123456789-9999999999999-abcdef1234567890",

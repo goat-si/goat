@@ -4,6 +4,7 @@ mod code_mode;
 mod host_parity;
 mod operation;
 mod registry_contract;
+mod slack_tiers;
 mod tool_listing;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
@@ -63,6 +64,10 @@ struct Fake {
     replies_read_response: std::sync::Mutex<Option<SurfaceResult>>,
     /// Senders created by `thread_replies_watch`, so tests can emit updates and verify drop cleanup.
     replies_watch_senders: std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<()>>>,
+    /// What the host's Slack connection turns on (default: not connected).
+    slack_gate: std::sync::Mutex<goat2_contracts::SlackToolGate>,
+    /// `slack.*` paths that reached the host.
+    slack_calls: std::sync::Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -79,6 +84,13 @@ impl Fake {
 
 #[async_trait]
 impl McpHost for Fake {
+    fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
+        *self.slack_gate.lock().unwrap()
+    }
+    async fn slack_tool(&self, _: &api::Caller, path: &str, _: Value) -> SurfaceResult {
+        self.slack_calls.lock().unwrap().push(path.to_owned());
+        SurfaceResult::ok(json!({"ran": path}))
+    }
     async fn surface_remote(
         &self,
         _: &api::Caller,

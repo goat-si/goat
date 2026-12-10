@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use goat2_contracts::{
     RuntimeMode, SlackAuthMode, SlackBotBinding, SlackChannelScope, SlackDeliveryError,
+    SlackToolOptIns,
 };
 use rusqlite::{Connection, Row, params};
 
@@ -26,6 +27,8 @@ pub struct PersistedSlackConnection {
     pub bot_bindings: Vec<SlackBotBinding>,
     pub last_error: Option<String>,
     pub last_delivery_error: Option<SlackDeliveryError>,
+    /// Slack tool opt-ins (`tool_opt_ins_json`, added later: a row without it reads all off).
+    pub tool_opt_ins: SlackToolOptIns,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -99,6 +102,7 @@ impl SlackConfigStore {
         let scope_json = serde_json::to_string(&record.channel_scope)?;
         let allowed_json = serde_json::to_string(&record.allowed_channel_ids)?;
         let bindings_json = serde_json::to_string(&record.bot_bindings)?;
+        let opt_ins_json = serde_json::to_string(&record.tool_opt_ins)?;
         let delivery_error_json = record
             .last_delivery_error
             .as_ref()
@@ -114,8 +118,8 @@ impl SlackConfigStore {
                 connection_id, enabled, team_id, bot_user_id, auth_mode,
                 unlinked_runtime_mode_ceiling, channel_scope,
                 allowed_channel_ids_json, bot_bindings_json,
-                last_error, last_delivery_error_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                last_error, last_delivery_error_json, tool_opt_ins_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 record.connection_id,
                 i64::from(record.enabled),
@@ -128,6 +132,7 @@ impl SlackConfigStore {
                 bindings_json,
                 record.last_error,
                 delivery_error_json,
+                opt_ins_json,
             ],
         )?;
         self.maybe_maintain_locked(&conn);
@@ -144,7 +149,7 @@ impl SlackConfigStore {
             "SELECT connection_id, enabled, team_id, bot_user_id, auth_mode,
                     unlinked_runtime_mode_ceiling, channel_scope,
                     allowed_channel_ids_json, bot_bindings_json,
-                    last_error, last_delivery_error_json
+                    last_error, last_delivery_error_json, tool_opt_ins_json
              FROM slack_connections
              ORDER BY connection_id ASC",
         )?;
@@ -172,7 +177,17 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             last_error TEXT,
             last_delivery_error_json TEXT
         );",
-    )
+    )?;
+    // Added with the Slack tool opt-ins; an older table gets the column, its rows read all off.
+    let has_opt_ins = conn
+        .prepare(
+            "SELECT 1 FROM pragma_table_info('slack_connections') WHERE name = 'tool_opt_ins_json'",
+        )?
+        .exists([])?;
+    if !has_opt_ins {
+        conn.execute_batch("ALTER TABLE slack_connections ADD COLUMN tool_opt_ins_json TEXT;")?;
+    }
+    Ok(())
 }
 
 fn row_to_record(row: &Row<'_>) -> Result<PersistedSlackConnection, SlackConfigStoreError> {
@@ -183,6 +198,7 @@ fn row_to_record(row: &Row<'_>) -> Result<PersistedSlackConnection, SlackConfigS
     let allowed_raw: String = row.get(7)?;
     let bindings_raw: String = row.get(8)?;
     let delivery_error_raw: Option<String> = row.get(10)?;
+    let opt_ins_raw: Option<String> = row.get(11)?;
 
     let auth_mode: SlackAuthMode = serde_json::from_str(&auth_mode_raw)?;
     let unlinked_runtime_mode_ceiling: RuntimeMode = serde_json::from_str(&ceiling_raw)?;
@@ -193,6 +209,11 @@ fn row_to_record(row: &Row<'_>) -> Result<PersistedSlackConnection, SlackConfigS
         .as_deref()
         .map(serde_json::from_str)
         .transpose()?;
+    let tool_opt_ins: SlackToolOptIns = opt_ins_raw
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
 
     Ok(PersistedSlackConnection {
         connection_id: row.get(0)?,
@@ -206,5 +227,6 @@ fn row_to_record(row: &Row<'_>) -> Result<PersistedSlackConnection, SlackConfigS
         bot_bindings,
         last_error: row.get(9)?,
         last_delivery_error,
+        tool_opt_ins,
     })
 }
