@@ -11,9 +11,14 @@ import { LogBox, Platform } from "react-native";
 import { featureFlags } from "react-native-screens";
 
 import App from "./src/App";
+import { initAndroidWindowFocusTracking } from "./src/components/ui/useSecretReveal";
 
 // Enables iOS FormSheet sizing for nested native stacks in non-fitToContents sheets.
 featureFlags.experiment.synchronousScreenUpdatesEnabled = true;
+
+if (Platform.OS === "android") {
+  initAndroidWindowFocusTracking();
+}
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
   LogBox.ignoreAllLogs();

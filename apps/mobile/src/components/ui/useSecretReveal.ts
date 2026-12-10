@@ -60,6 +60,17 @@ function getAndroidWindowFocusTracker(
   return tracker;
 }
 
+/**
+ * Registers the persistent Android AppState window blur/focus tracker at app startup so
+ * blurs occurring before the first protected secret surface mounts are never missed.
+ * Must only be called on Android (iOS RCTAppState throws on focus event subscriptions).
+ */
+export function initAndroidWindowFocusTracking(): void {
+  const appState = readAppState();
+  if (!appState) return;
+  getAndroidWindowFocusTracker(appState);
+}
+
 export interface SecretRevealMeta {
   readonly phase: ProtectedSecretPhase;
   readonly armed: boolean;

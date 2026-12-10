@@ -102,19 +102,64 @@ vi.mock("./AppText", () => ({
 
 import { PlainSecretTextInput } from "./PlainSecretTextInput";
 import { ProtectedSecretValue } from "./ProtectedSecretValue";
+import { initAndroidWindowFocusTracking } from "./useSecretReveal";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => {
   harness.appState.length = 0;
-  harness.blur.length = 0;
-  harness.focus.length = 0;
   harness.copied.length = 0;
   vi.useRealTimers();
   vi.clearAllMocks();
 });
 
 describe("Mobile 4-layer protected secret controls", () => {
+  it("keeps the very first mounted protected input unarmed when Android window blurred after boot before any secret mounted", async () => {
+    vi.useFakeTimers();
+    initAndroidWindowFocusTracking();
+    // Simulate Android notification shade / window blur arriving before any secret surface ever mounts.
+    harness.blur.forEach((listener) => listener());
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <PlainSecretTextInput
+            accessibilityLabel="Cold secret"
+            placeholder="Paste secret"
+            value="sk-cold-mount-blur"
+            editable
+            maskOnWindowBlur
+            onChangeText={() => {}}
+            onSubmitEditing={() => {}}
+          />,
+        );
+        vi.advanceTimersByTime(5_000);
+      });
+      const toggle = () =>
+        container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!;
+      expect(toggle().disabled).toBe(true);
+
+      // Focus returns -> fresh 500ms settle -> unarmed at 499ms, armed at 500ms.
+      await act(async () => {
+        harness.focus.forEach((listener) => listener());
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+      });
+      expect(toggle().disabled).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(toggle().disabled).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      // Restore focused state for subsequent tests sharing the mocked AppState singleton.
+      harness.focus.forEach((listener) => listener());
+    }
+  });
+
   it("enforces 500ms arming delay, 60s auto-hide, blur/background re-mask, and AX value masking on PlainSecretTextInput", async () => {
     vi.useFakeTimers();
     const container = document.createElement("div");
