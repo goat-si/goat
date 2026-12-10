@@ -1,17 +1,54 @@
-# Forge definitions extraction
+# Forge definitions extraction (Forge Step 6 pre-clearance)
 
-Base: `bba00f340e`.
+Base: `bba00f340e` (origin/goat2), merged with `e7efde8e56` once to resolve the generated `docs/v1-lift-inventory.md`.
 
-Plan: extract pure git and forge definitions into `@goat2/client`, retain v1 settings and brand compatibility through wrappers, switch browser runtime imports, regenerate lift metadata, and run package, parity, ratchet, and Hermes checks.
+## Problem
 
-The first step copies git remote normalization and a minimal WHATWG URL adapter. The initial client suite exposed a missing runtime URL binding; binding the platform constructor corrected it.
+Forge Step 6 deletes the 10 `packages/v1/source-control-*` packages together with `apps/forge-helper`. Browser code still
+reached those packages: `packages/v1/client-runtime/src/{sourceControlClients,changeRequestLinks,threadPullRequests,pullRequestLinkInput}.ts`
+imported `@goat/source-control-core` and `@goat/source-control-definitions`, and web (`apps/web/src/v1`) and mobile read
+every forge definition, icon, URL parser and autolinker through `@goat/client-runtime/source-control-clients`.
 
-The preflight reported 385 GB free.
+## Decisions
 
-The browser runtime and link dialog now use the pure registry. V1 providers retain their settings and branded kinds via compatibility wrappers. The v1 and GOAT 2 action unions differ: GOAT 2 has additional actions, so the v1 wrapper keeps its narrower action set type. The helper's loader needs a direct `@goat2/client` dependency and the lift generator retains its package aliases explicitly.
+- Pure forge definitions, icons, URL parsing, autolinks, remote recognition and the registry live in
+  `packages/goat2-client/src/forge-definitions/`, exported as `@goat2/client/forge-definitions`. They import only
+  relative files (ratchet `goat2-client-impure-imports` 0/0); `url.ts` binds the platform WHATWG `URL` behind a structural
+  type because the package builds without DOM types. `git.ts` holds pure copies of `canonicalRepositoryPath`,
+  `parseGitRemoteRepository`, `normalizeGitRemoteUrl` (`packages/v1/shared/src/git.ts`) and `userlessScpRemoteHost`
+  (`packages/v1/shared/src/sourceControl.ts`).
+- `SourceControlDefinition<Kind>` and `SourceControlDefinitionRegistry<D>` are generic over the kind, so v1 keeps its
+  type-only `SourceControlProviderKind` brand with no runtime change.
+- The Effect `settings` schemas (`hostCredentialSettingsFields`, GitHub, GitCafe, Bitbucket settings,
+  `readSourceControlHostSettings`) stay in the v1 packages, which become wrappers (pure definition + settings + v1 types)
+  so `apps/forge-helper` builds unchanged. The v1 registry reuses the pure order constants.
+- `makeThreadPullRequests` is browser-only and v1-typed, so it moved into `packages/v1/client-runtime/src/threadPullRequests.ts`.
+- `readHostCredentialSettings` and the `HostCredentialSettings`/`HostAccountChoice` re-exports left
+  `client-runtime`: no caller in the repository.
+- Lift: adapted records in `scripts/v1-lift.d/forge_definitions.txt`; `scripts/v1-lift.d/forge_helper.txt` keeps the
+  `pkg:` lines forge-helper still needs, and `scripts/v1-lift.py` emits their aliases into `apps/web/src/v1/aliases.json`
+  (forge-helper builds its alias map from it). Those entries go away with forge-helper in Step 6.
+- `@goat2/client` is a devDependency of `apps/forge-helper` (bundled into `dist/main.js`, never a runtime package).
 
-Checks: client tests passed 1,343; v1 core passed 84; v1 GitHub 482, GitLab 316, Bitbucket 114, Forgejo 100, GitCafe 126, Azure DevOps 187, Cursor Origin 9; client-runtime 5,213; Hermes safety 4; parity passed; ratchets passed with client impure imports 0/0; lift check passed with 0 problems. `pnpm --filter @goat2/forge-helper check:v1` passed. Initial full helper tests failed on the missing loader dependency and were interrupted; the rerun passed 238 and 325 tests with no failures or skips. Initial workspace typechecks found wrapper typing errors; the final `pnpm -r typecheck` rerun passed.
+## Review
 
-`node scripts/check-discipline.ts origin/goat2 HEAD` reported 0 findings before the final documentation update.
+One round, `gpt-6.1-terra` high, at `33f563ef0f`: PASS, no P0/P1. Fix-forward P2 (thin Cursor Origin test) done in
+`f7d8e37a2e`. The lead's own bundle smoke found `@goat2/client` declared as a forge-helper runtime dependency
+(`scripts/smoke-bundle.ts` assertion); moved to devDependencies.
 
-NOT RUN: simulator UI proof (no mobile production UI files changed).
+## Verification (fresh, on the final head)
+
+- `pnpm --filter @goat2/client test`: 132 files, 1343 tests passed (before the Cursor Origin additions; that file now 11/11).
+- `pnpm --filter @goat2/client typecheck` and `pnpm -r typecheck`: exit 0.
+- v1 suites: source-control-core 84, github 482, gitlab 316, bitbucket 114, forgejo 100, gitcafe 126, azure-devops 187,
+  cursor-origin 9, client-runtime 5213 tests, all passed (`core` includes `forgeDefinitionsParity.test.ts`, comparing the
+  pure git helpers and registry with v1).
+- `apps/mobile/src/hermesRuntimeSafety.test.ts`: 4 passed (the `gitHubMedia.ts URL.parse` allowance is gone; the pure
+  module parses with try/catch).
+- `@goat2/forge-helper`: typecheck exit 0, tests 238 + 325 passed, `build` ok, `smoke`: "bundle smoke: OK".
+- `pnpm check:ratchets` exit 0 (`goat2-client-impure-imports` 0 / 0); `pnpm check:parity` 0 findings;
+  `python3 scripts/v1-lift.py --check` 0 problems; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- `rg '@goat/source-control' apps/web/src apps/mobile packages/v1/client-runtime`: no source import left.
+
+NOT RUN: mobile simulator proof (no production file under `apps/mobile/` changed; only the Hermes guard test).
+NOT RUN: full CI suite (`scripts/ci-full.sh`), batch-only by policy.

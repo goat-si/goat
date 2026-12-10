@@ -528,9 +528,6 @@ importers:
       '@effect/platform-node':
         specifier: 4.1.2
         version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@goat2/client':
-        specifier: workspace:*
-        version: link:../../packages/goat2-client
       diff:
         specifier: 8.0.3
         version: 8.0.3
@@ -586,6 +583,9 @@ importers:
       '@goat/source-control-testing':
         specifier: workspace:*
         version: link:../../packages/v1/source-control-testing
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../packages/goat2-client
       '@goat2/contracts-rs':
         specifier: workspace:*
         version: link:../../packages/contracts-rs
