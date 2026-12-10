@@ -14,7 +14,7 @@ import { Button } from "../../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import type { HostClient } from "../../../../host/client.ts";
 import { useWebT } from "../../../../i18n/index.ts";
-import { remoteReportPreview } from "@goat/client-runtime/remote-reports";
+import { remoteReportPreview } from "@goat2/client/remote-reports";
 import {
   parseRemoteReports,
   REMOTE_REPORT_STATUS_TONE,

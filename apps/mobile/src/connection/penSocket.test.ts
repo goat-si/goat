@@ -7,7 +7,7 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
 import { readPhoneHello } from "@goat2/client/phone-hello";
-import { RECONNECT_HEALTHY_RESET_MS } from "@goat/client-runtime/connection";
+import { RECONNECT_HEALTHY_RESET_MS } from "@goat2/client";
 import { createMobileSocketGovernor } from "./mobile-socket-governor";
 import {
   PenSocket,
@@ -82,6 +82,25 @@ describe("PenSocket", () => {
     native.sendText.mockClear();
     expect(() => t.socket.send("during teardown")).not.toThrow();
     expect(native.sendText).not.toHaveBeenCalled();
+  });
+  it("delivers no message after close() started, as a browser WebSocket in CLOSING", async () => {
+    const t = setup(); await t.started; t.dial.resolve("socket"); await t.opened;
+    t.socket.close(1000, "bye");
+    // The native side can still flush a frame before its close event arrives (a race loser or an evicted slot).
+    t.messages[0]!({ socketId: "socket", text: "late" });
+    t.closes[0]!({ socketId: "socket", code: 1000, reason: "bye", clean: true });
+    expect(t.events).toEqual([{ type: "open" }, { type: "close", code: 1000, reason: "bye", wasClean: true }]);
+  });
+  it("delivers no message when an open listener closes the socket synchronously", async () => {
+    const t = setup();
+    t.socket.addEventListener("open", () => t.socket.close(1000, "not needed"));
+    await t.started; t.dial.resolve("socket"); await t.opened;
+    expect(t.socket.readyState).toBe(2);
+    expect(native.closeSocket).toHaveBeenCalledWith("socket", 1000, "not needed");
+    // Native flushes the frames it queued before listeners attached.
+    for (const deliver of t.messages) deliver({ socketId: "socket", text: "queued" });
+    for (const close of t.closes) close({ socketId: "socket", code: 1000, reason: "not needed", clean: true });
+    expect(t.events).toEqual([{ type: "open" }, { type: "close", code: 1000, reason: "not needed", wasClean: true }]);
   });
   it("reports unclean closes", async () => {
     const t = setup(); await t.started; t.dial.resolve("socket"); await t.opened;

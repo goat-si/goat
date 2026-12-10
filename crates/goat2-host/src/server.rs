@@ -162,7 +162,7 @@ pub struct Running {
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
     snapshots: Arc<HostJsonSnapshots>,
-    /// Keeps owned helper groups (phone daemon, speech helper) flowing into host.json (group_feed.rs).
+    /// Keeps owned helper groups (phone daemon, speech worker) flowing into host.json (group_feed.rs).
     _owned_groups: goat2_engine_api::owned_groups::Subscription,
     _drain_listener: DrainListenerGuard,
     /// Detach / stop requests from the app (`/lifecycle`).
@@ -404,11 +404,23 @@ async fn start_inner(
     // screen relay is attached. Real hosts auto-discover bundled or checkout helpers; fake-engine
     // test hosts only opt in when `GOAT2_BROWSER_HELPER_ENTRY` is explicitly set. Real hosts with no browser
     // download the pinned chrome-headless-shell once on the first openTab; fake-engine hosts never do.
-    let browser_helper_cfg =
-        crate::screen::browser_helper::BrowserHelperConfig::for_host(real_engine, &data_dir);
+    // GOAT2_HEADLESS_CDP_DIRECT=1 serves the same fallback from Rust over CDP (goat2_host_screen::direct_cdp)
+    // instead of the Node helper; the Node helper stays the default until the direct backend reaches parity.
+    let direct_cdp = goat2_host_screen::direct_cdp::direct_enabled(
+        std::env::var_os(goat2_host_screen::direct_cdp::ENV_HEADLESS_CDP_DIRECT).as_deref(),
+    );
+    let browser_helper_cfg = if direct_cdp {
+        crate::screen::browser_helper::BrowserHelperConfig::for_direct_cdp(&data_dir)
+    } else {
+        crate::screen::browser_helper::BrowserHelperConfig::for_host(real_engine, &data_dir)
+    };
     if let Some(browser_cfg) = browser_helper_cfg {
         let install = real_engine.then(|| browser_install::helper_installer(data_dir.clone()));
-        let helper = crate::screen::browser_helper::BrowserHelperClient::new(browser_cfg);
+        let helper = if direct_cdp {
+            crate::screen::browser_helper::BrowserHelperClient::new_direct(browser_cfg)
+        } else {
+            crate::screen::browser_helper::BrowserHelperClient::new(browser_cfg)
+        };
         opts.browser_helper = Some(Arc::new(helper.with_browser_installer(install)));
     }
     if real_engine {

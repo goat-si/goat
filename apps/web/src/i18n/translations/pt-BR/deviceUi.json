@@ -50,7 +50,7 @@
   "deviceUi.refreshDevices": "Atualizar dispositivos",
   "deviceUi.remoteAlsoRunning": "Também em execução em {machine}",
   "deviceUi.remoteDisabled": "O suporte a dispositivos está desligado em {machine}.",
-  "deviceUi.remoteIntro": "Esta conversa roda em {machine}. O vídeo ao vivo e o controle ficam lá; abra esta conversa em {machine} para ver ou controlar um dispositivo.",
+  "deviceUi.remoteIntro": "Esta conversa roda em {machine}. Os quadros ao vivo e os toques ou botões são retransmitidos diretamente para esse dispositivo.",
   "deviceUi.remoteKindAndroidDevice": "Dispositivo Android",
   "deviceUi.remoteKindAndroidEmulator": "Emulador Android",
   "deviceUi.remoteKindIosDevice": "Dispositivo iOS",

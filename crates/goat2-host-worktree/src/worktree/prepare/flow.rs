@@ -414,7 +414,10 @@ pub(super) async fn prepare_with_approval_inner(
                     })?;
                 #[cfg(any(test, feature = "test-support"))]
                 {
-                    let pause = test_hooks::AFTER_DELETE.lock().unwrap().remove(reference);
+                    let pause = test_hooks::AFTER_DELETE
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(reference);
                     if let Some(pause) = pause {
                         pause.ready.notify_one();
                         pause.release.notified().await;
@@ -471,7 +474,11 @@ pub(super) async fn cleanup_carried_snapshot(
     allow_missing: bool,
 ) -> Result<(), crate::worktree::git::GitCommandError> {
     #[cfg(any(test, feature = "test-support"))]
-    if test_hooks::FAIL_CLEANUP.lock().unwrap().remove(reference) {
+    if test_hooks::FAIL_CLEANUP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(reference)
+    {
         return Err(crate::worktree::git::GitCommandError::new(
             "fork snapshot cleanup",
             root,

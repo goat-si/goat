@@ -710,6 +710,150 @@
     }
   },
   {
+    "path": "thread.set_model",
+    "hostRoutable": true,
+    "name": "goat_thread_set_model",
+    "summary": "Switch a thread's model or reasoning options",
+    "description": "Switch an existing thread's model or reasoning options, keeping its conversation and worktree.",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "description": "Target thread id (defaults to your own thread locally; required with host or from an outside MCP client)."
+        },
+        "host": {
+          "type": "string",
+          "description": "Optional Pen 2 peer host name, nodeId, or deviceId."
+        },
+        "modelSelection": {
+          "type": "object",
+          "description": "Model and/or option updates. Omitted instanceId or model inherits the thread's current selection.",
+          "properties": {
+            "instanceId": {
+              "type": "string"
+            },
+            "providerInstanceId": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "options": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "value"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "value": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "modelSelection",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Lower reasoning effort on an interrupted or idle thread without losing context",
+        "args": {
+          "threadId": "<threadId>",
+          "modelSelection": {
+            "options": [
+              {
+                "id": "thought_level",
+                "value": "high"
+              }
+            ]
+          },
+          "clientRequestId": "set-model-1"
+        }
+      },
+      {
+        "title": "Switch model and effort on a remote Pen 2 peer thread",
+        "args": {
+          "host": "peer-b",
+          "threadId": "<threadId>",
+          "modelSelection": {
+            "instanceId": "antigravity",
+            "model": "gemini-4-neon",
+            "options": [
+              {
+                "id": "thought_level",
+                "value": "high"
+              }
+            ]
+          },
+          "clientRequestId": "set-model-2"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.status",
+    "guide": "Updates an existing thread's model and/or provider options (such as thought_level, reasoningEffort, or effort) while preserving its conversation history and worktree. Call provider.list to see valid models and option ids. The new selection applies on the thread's next turn (while idle or after thread.interrupt). Omitted instanceId or model keeps the thread's current provider/model. Reaches your own thread, your children/launches locally, or with host on a Pen 2 peer; archived threads, Plan-mode callers changing another thread, and runtime-mode escalations are refused.",
+    "annotations": {
+      "title": "Switch thread model or reasoning options",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "threadId": "Target thread id (optional for your own local thread; required with host or outside MCP clients).",
+      "host": "Linked Pen 2 peer host owning the thread.",
+      "modelSelection": "Object with optional instanceId (alias providerInstanceId), model, and options ([{id, value}] or {id: value}).",
+      "clientRequestId": "Required idempotency key."
+    }
+  },
+  {
     "path": "thread.send",
     "hostRoutable": true,
     "name": "goat_thread_send",

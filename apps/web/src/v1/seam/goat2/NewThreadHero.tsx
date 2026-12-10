@@ -4,7 +4,7 @@
 // for GOAT 2's one new-thread draft (newThreadDraft.ts). Thread mode reads the chosen project's folder for start_thread.
 // v1's "Add project" opens its command palette (commandPaletteBus); thread mode answers that request with GOAT 2's
 // Add project (seam goat2/addProject.ts, lane P5-U, gap G4).
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { useEffect } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { DraftHeroHeadline } from "../../components/chat/DraftHeroHeadline";

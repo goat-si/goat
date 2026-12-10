@@ -3,7 +3,7 @@
 // when 2+ spaces exist or another thread's space is active. On non-browser tabs (Terminal, Diff,
 // Files, etc.), never floats over content: docks in a 24px bottom status bar strictly when another
 // space needs attention, pairing the #0169CC dot with a localized count label.
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";

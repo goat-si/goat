@@ -19,7 +19,7 @@ const FilePreviewPanel = lazy(
 );
 import { PanelRightIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 
 import {

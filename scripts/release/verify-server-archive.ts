@@ -24,7 +24,7 @@ export async function checkServerPieces(params: {
   const { rootDir, cliName, platform, arch, problems, checks } = params;
   const already = new Set(["LICENSE", "NOTICE", "runtime-manifest.json", ...rt.GOAT2_CLI_BINARIES.flatMap((b) => [b, `${b}.exe`])]);
   const present = new Set<string>();
-  for (const rel of rt.requiredServerArchiveEntries(platform, arch)) {
+  for (const rel of [...rt.requiredServerArchiveEntries(platform, arch), ...rt.legacyUpdateCompatEntries(platform, arch)]) {
     if (already.has(rel)) continue;
     const wantDir = rel.endsWith("/");
     let info;

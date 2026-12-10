@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { videoMimeType } from "./composer/videoMime";
 import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENTS_PER_INPUT_MAX, ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX, type ChatAttachmentInput, type MachineRef } from "@goat2/contracts-rs";
 import type { DesktopSnapShotContext } from "../../../env.d.ts";

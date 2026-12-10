@@ -172,6 +172,9 @@ pub async fn release_worktree(git: &Git, cwd: &Path, created: &CreatedWorktree) 
         armed: true,
     };
     unlock_if_ours(git, cwd, &created.path, reason).await;
-    ACTIVE_LOCKS.lock().unwrap().remove(reason);
+    ACTIVE_LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(reason);
     guard.armed = false;
 }

@@ -16,13 +16,16 @@ static FAIL_DESTINATIONS: std::sync::LazyLock<
 pub fn fail_after_materialize(destination: &Path) {
     FAIL_DESTINATIONS
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(destination.to_owned());
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn take_materialize_failure(destination: &Path) -> bool {
-    FAIL_DESTINATIONS.lock().unwrap().remove(destination)
+    FAIL_DESTINATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(destination)
 }
 
 pub async fn carry_uncommitted(
@@ -41,7 +44,7 @@ pub async fn carry_uncommitted(
     {
         let pause = test_hooks::AFTER_MATERIALIZE
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(destination);
         if let Some(pause) = pause {
             pause.ready.notify_one();
@@ -49,7 +52,12 @@ pub async fn carry_uncommitted(
         }
     }
     #[cfg(any(test, feature = "test-support"))]
-    let result = if result.is_ok() && FAIL_DESTINATIONS.lock().unwrap().remove(destination) {
+    let result = if result.is_ok()
+        && FAIL_DESTINATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(destination)
+    {
         Err(GitCommandError::new(
             "carry snapshot",
             destination,

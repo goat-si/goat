@@ -250,6 +250,13 @@ pub fn decode_surface_call(
             (None, None)
         }
         "schedule.delete" => decode::<ScheduleDeleteArgs>(a()).map(|_| (None, None))?,
+        "thread.set_model" => {
+            let decoded = decode::<crate::api::ThreadSetModelArgs>(a())?;
+            if decoded.client_request_id.trim().is_empty() {
+                return Err("clientRequestId is required".into());
+            }
+            (decoded.thread_id, None)
+        }
         other => return Err(format!("{other} is not served to another machine")),
     };
     if project.is_some() {

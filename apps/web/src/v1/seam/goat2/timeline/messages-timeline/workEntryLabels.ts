@@ -14,7 +14,7 @@ import {
 } from "@goat/client-runtime/work-log/presentation";
 import type { RunId } from "@goat/contracts";
 import { resolveGoatMcpItemCall } from "@goat/shared/goatMcpToolPresentation";
-import { isHostPath } from "@goat/shared/path";
+import { isHostPath } from "@goat2/client/path";
 import {
   collectToolFilePaths,
   dynamicToolTitle,

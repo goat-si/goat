@@ -108,7 +108,10 @@ impl LiveViewControlQueue {
                                         let on_revoked = Arc::new(move |control| {
                                             send(
                                                 &revoke_tx,
-                                                HostFrame::LiveViewControlChanged { control },
+                                                HostFrame::LiveViewControlChanged {
+                                                    control,
+                                                    machine: None,
+                                                },
                                             );
                                         });
                                         match hub
@@ -150,7 +153,10 @@ impl LiveViewControlQueue {
                                         let on_revoked = Arc::new(move |control| {
                                             send(
                                                 &revoke_tx,
-                                                HostFrame::LiveViewControlChanged { control },
+                                                HostFrame::LiveViewControlChanged {
+                                                    control,
+                                                    machine: None,
+                                                },
                                             );
                                         });
                                         let taken = if local_person {

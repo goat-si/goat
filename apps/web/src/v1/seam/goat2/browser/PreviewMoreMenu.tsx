@@ -2,8 +2,10 @@
 // Exposes the controls supported by window.goat2Desktop.preview: Hard reload, Open DevTools, Device toolbar toggle,
 // Mute / Unmute tab, and Zoom In / Out / Reset.
 import type { MouseEvent } from "react";
+import type { KeybindingShortcut } from "@goat/contracts";
 import { useWebT } from "../../../../i18n/index";
 
+import { formatShortcutLabel } from "../../../keybindings";
 import {
   MinusIcon as Minus,
   MoreVerticalIcon as MoreVertical,
@@ -16,9 +18,20 @@ import {
   MenuItem,
   MenuPopup,
   MenuSeparator,
+  MenuShortcut,
   MenuTrigger,
 } from "../../../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+
+/** Cmd+Shift+R / Ctrl+Shift+R, which hard-reloads the page while the Browser panel has focus (browserReloadShortcut.ts). */
+const HARD_RELOAD_SHORTCUT: KeybindingShortcut = {
+  key: "r",
+  metaKey: false,
+  ctrlKey: false,
+  shiftKey: true,
+  altKey: false,
+  modKey: true,
+};
 
 export interface PreviewMoreMenuActions {
   readonly hardReload: () => void;
@@ -75,6 +88,7 @@ export function PreviewMoreMenu({
       <MenuPopup align="end" sideOffset={6}>
         <MenuItem onClick={actions.hardReload} disabled={disabled}>
           {t("browser.preview.hardReload")}
+          <MenuShortcut>{formatShortcutLabel(HARD_RELOAD_SHORTCUT)}</MenuShortcut>
         </MenuItem>
         <MenuItem onClick={actions.openDevTools} disabled={disabled}>
           {t("browser.preview.openDevTools")}

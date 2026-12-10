@@ -13,6 +13,7 @@ import {
 } from "@goat/contracts";
 import { useEffect } from "react";
 import { Pressable, Text, View } from "react-native";
+import { useSafeGT } from "../../i18n/safeGT";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -30,6 +31,7 @@ export function MobileBotComputer(props: {
   readonly workKey?: string;
 }) {
   const { environmentId, connected, botId } = props;
+  const gt = useSafeGT();
   const workKey = props.workKey ?? "";
   const botName = props.botName ?? "GOAT Bot";
   // With member bots the server lists every bot's work unless asked for one; older servers have
@@ -60,38 +62,44 @@ export function MobileBotComputer(props: {
   if (!connected)
     return (
       <Text className="text-foreground-muted">
-        Running work is unavailable while {botName} is offline.
+        {gt("Running work is unavailable while {botName} is offline.", { botName })}
       </Text>
     );
   if (!known)
     return (
       <Text className="text-foreground-muted">
-        Running work can't be listed from this server right now.
+        {gt("Running work can't be listed from this server right now.")}
       </Text>
     );
   if (accessDenied(tasks.cause))
-    return <Text className="text-foreground-muted">This device can't read {botName}'s work.</Text>;
+    return (
+      <Text className="text-foreground-muted">
+        {gt("This device can't read {botName}'s work.", { botName })}
+      </Text>
+    );
   if (tasks.cause !== null)
     return (
       <View className="gap-1">
-        <Text className="text-danger-foreground">Couldn't load {botName}'s running work.</Text>
+        <Text className="text-danger-foreground">
+          {gt("Couldn't load {botName}'s running work.", { botName })}
+        </Text>
         <Pressable
           accessibilityRole="button"
           onPress={refresh}
           className="min-h-[44px] min-w-[44px] justify-center px-2"
         >
-          <Text className="text-foreground">Try again</Text>
+          <Text className="text-foreground">{gt("Try again")}</Text>
         </Pressable>
       </View>
     );
   if (tasks.data === null)
-    return <Text className="text-foreground-muted">Loading running work…</Text>;
+    return <Text className="text-foreground-muted">{gt("Loading running work…")}</Text>;
   const groups = botComputers(tasks.data.tasks);
   if (groups.length === 0)
     return (
       <MobileBotPanelEmpty
-        title="Nothing running"
-        next={`Work ${botName} starts shows here with the computer it runs on.`}
+        title={gt("Nothing running")}
+        next={gt("Work {botName} starts shows here with the computer it runs on.", { botName })}
       />
     );
   return (
@@ -106,7 +114,7 @@ export function MobileBotComputer(props: {
               testID={`bot-active-computer-icon-${group.host ?? "home"}`}
             />
             <Text className="font-semibold text-foreground">
-              {group.host ?? `${botName}'s computer`}
+              {group.host ?? gt("{botName}'s computer", { botName })}
             </Text>
           </View>
           {group.tasks.map((task) => {
@@ -130,7 +138,9 @@ export function MobileBotComputer(props: {
         </View>
       ))}
       {tasks.data.nextCursor !== undefined ? (
-        <Text className="text-foreground-muted">More tasks are running than this list shows.</Text>
+        <Text className="text-foreground-muted">
+          {gt("More tasks are running than this list shows.")}
+        </Text>
       ) : null}
     </View>
   );

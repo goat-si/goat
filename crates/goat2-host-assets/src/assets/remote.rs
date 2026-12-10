@@ -88,7 +88,10 @@ impl AssetService {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let mut claims = self.remote_claims.lock().expect("remote asset claims");
+        let mut claims = self
+            .remote_claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         claims.retain(|_, c| c.expires_at_ms > now);
         if claims.len() >= MAX_REMOTE_CLAIMS
             && let Some(oldest) = claims
@@ -115,7 +118,10 @@ impl AssetService {
     }
 
     fn remote_claim(&self, token: &str) -> Option<RemoteClaim> {
-        let claims = self.remote_claims.lock().expect("remote asset claims");
+        let claims = self
+            .remote_claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         claims
             .get(token)
             .filter(|c| c.expires_at_ms > now_ms())
@@ -330,5 +336,33 @@ mod tests {
         ] {
             assert_eq!(split_asset_url(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn poisoned_remote_claims_can_mint_and_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let assets = AssetService::new(dir.path().join("threads"), Arc::new(store), None);
+        std::thread::scope(|scope| {
+            let claims = &assets.remote_claims;
+            assert!(
+                scope
+                    .spawn(move || {
+                        let _guard = claims.lock().unwrap();
+                        panic!("poison remote claims");
+                    })
+                    .join()
+                    .is_err()
+            );
+        });
+        let owner = AssetUrl {
+            relative_url: "/api/assets/owner/shot.png".into(),
+            expires_at: now_ms() + 60_000,
+            image_dimensions: None,
+            file_revision: None,
+        };
+        let minted = assets.mint_remote("peer", &owner).unwrap();
+        let token = minted.relative_url.split('/').nth(3).unwrap();
+        assert!(assets.remote_claim(token).is_some());
     }
 }

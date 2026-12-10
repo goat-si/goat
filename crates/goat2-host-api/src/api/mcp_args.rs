@@ -112,6 +112,19 @@ pub fn thread_start_target() -> ThreadStartMcpTarget {
     }
 }
 
+/// `thread.set_model`: change an existing thread's model and/or reasoning options (e.g.
+/// `thought_level`, `reasoningEffort`, `effort`) while keeping its conversation and worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadSetModelArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub model_selection: super::mcp_model_target::ThreadModelSelectionPatch,
+    pub client_request_id: String,
+}
+
 /// `thread.send`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -1,5 +1,5 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   canPreloadBrowsePath,
   filterFilesystemBrowseEntries,

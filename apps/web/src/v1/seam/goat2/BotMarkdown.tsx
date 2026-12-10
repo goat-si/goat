@@ -4,7 +4,7 @@
 // (e.g. WorkerPanel), workspace and thread-owned media assets resolve through the host and open in
 // ExpandedImageDialog.
 import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { shouldPreserveAssistantLineBreaks } from "@goat/shared/markdownPipeline";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";
@@ -23,7 +23,7 @@ export function V1BotMarkdown(props: {
   const cwd = props.cwd?.trim() || undefined;
   const threadRef = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : undefined;
   const markdown = (
-    <V1Boundary data-bot-markdown="" style={{ background: "transparent" }}>
+    <V1Boundary data-bot-markdown="" style={{ background: "transparent", minWidth: 0, width: "100%" }}>
       <ChatMarkdown
         text={props.text}
         renderInsights

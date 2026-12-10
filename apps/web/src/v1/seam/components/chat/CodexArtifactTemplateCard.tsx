@@ -9,7 +9,7 @@ import {
   codexArtifactTemplateUsePrompt,
   type CodexArtifactTemplate,
   type CodexArtifactTemplateKind,
-} from "@goat/shared/codexArtifactTemplates";
+} from "@goat2/client/codex-artifact-templates";
 import {
   CheckIcon,
   CopyIcon,

@@ -28,6 +28,8 @@ import {
 } from "../auth/cloudAccountManage.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { machineOnline } from "../fleet/machineState.ts";
+import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
+import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import type { FleetFeed } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { PhonesFeed } from "../host/phones.ts";
@@ -223,7 +225,10 @@ export function AccountSettingsMain({
 }: AccountSettingsPageProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const useLiveCloudAccount = cloudAuthEnabled && session === undefined;
+  const hostedOrigin = isHostedBrowserOrigin();
+  const useHostedAccount = hostedOrigin && session === undefined;
+  const useLiveCloudAccount = cloudAuthEnabled && session === undefined && !hostedOrigin;
+  const hostedAuth = useHostedAuthStore();
   const cloudAccount = useCloudAccountStore(useLiveCloudAccount);
   const manageState = useCloudAccountManageStore();
   const { state: machineIdentity } = useMachineIdentity();
@@ -262,13 +267,34 @@ export function AccountSettingsMain({
   }, [client, needPhonesFeed]);
 
   const liveCloudSession = useLiveCloudAccount ? toAccountSessionState(cloudAccount) : undefined;
+  const hostedSessionState: AccountSessionState | undefined = useHostedAccount
+    ? hostedAuth.status === "loading" || hostedAuth.status === "idle"
+      ? { status: "loading" }
+      : hostedAuth.status === "authenticated" && hostedAuth.session !== null
+        ? {
+            status: "signed_in",
+            profile: {
+              accountId: hostedAuth.session.account.accountId,
+              displayName: hostedAuth.session.account.name || hostedAuth.session.account.email,
+              email: hostedAuth.session.account.email || null,
+              plan: { name: hostedAuth.session.account.tier },
+            },
+          }
+        : { status: "signed_out", localOnly: false, error: hostedAuth.error }
+    : undefined;
   const resolvedEarlyAccess =
     earlyAccess !== undefined
       ? earlyAccess
       : useLiveCloudAccount
         ? toEarlyAccessSummary(cloudAccount.data?.earlyAccess ?? null)
         : undefined;
-  const resolvedMeshBound = meshBound ?? (useLiveCloudAccount ? cloudAccount.data?.meshBound === true : false);
+  const resolvedMeshBound =
+    meshBound ??
+    (useHostedAccount
+      ? hostedAuth.status === "authenticated" && (hostedAuth.session?.hosts.length ?? 0) > 0
+      : useLiveCloudAccount
+        ? cloudAccount.data?.meshBound === true
+        : false);
   const resolvedDeletionPending =
     deletionPending ?? (useLiveCloudAccount ? cloudAccount.data?.deletionPending === true : false);
   const resolvedPendingAccountId =
@@ -292,15 +318,26 @@ export function AccountSettingsMain({
         : null;
 
   const effectiveOnStartSignIn =
-    onStartSignIn ?? (useLiveCloudAccount ? () => beginCloudSignIn("google") : undefined);
+    onStartSignIn ??
+    (useHostedAccount
+      ? () => {
+          startHostedProviderSignIn("google");
+        }
+      : useLiveCloudAccount
+        ? () => beginCloudSignIn("google")
+        : undefined);
   const effectiveOnCancelSignIn = onCancelSignIn ?? (useLiveCloudAccount ? () => cancelCloudSignIn() : undefined);
   const effectiveOnSignOut =
     onSignOut ??
-    (useLiveCloudAccount
-      ? async () => {
-          await signOutCloudAccount();
+    (useHostedAccount && hostedAuth.status === "authenticated"
+      ? () => {
+          signOutHostedAuth();
         }
-      : undefined);
+      : useLiveCloudAccount
+        ? async () => {
+            await signOutCloudAccount();
+          }
+        : undefined);
   const effectiveOnUnbindMesh =
     onUnbindMesh ??
     (useLiveCloudAccount
@@ -325,15 +362,17 @@ export function AccountSettingsMain({
   const baseSession: EffectiveAccountState =
     session !== undefined
       ? session
-      : liveCloudSession !== undefined
-        ? liveCloudSession
-        : client !== null && connection === "connecting"
-          ? { status: "loading" }
-          : client !== null && connection === "closed"
-            ? { status: "disconnected" }
-            : cloudAuthEnabled
-              ? { status: "signed_out", localOnly: hasLocalOnlyControl && readLocalOnlyPreference() }
-              : { status: "planned" };
+      : hostedSessionState !== undefined
+        ? hostedSessionState
+        : liveCloudSession !== undefined
+          ? liveCloudSession
+          : client !== null && connection === "connecting"
+            ? { status: "loading" }
+            : client !== null && connection === "closed"
+              ? { status: "disconnected" }
+              : cloudAuthEnabled
+                ? { status: "signed_out", localOnly: hasLocalOnlyControl && readLocalOnlyPreference() }
+                : { status: "planned" };
 
   const baseScope =
     baseSession.status === "signing_in"
@@ -517,7 +556,7 @@ export function AccountSettingsMain({
   const showDisableLocalInCard3 = hasLocalOnlyControl && isLocalOnly;
   const showSwitchToSignInInCard3 = isLocalOnly && effectiveOnStartSignIn !== undefined;
   const accountSectionTitle =
-    session === undefined && liveCloudSession === undefined
+    session === undefined && liveCloudSession === undefined && hostedSessionState === undefined
       ? webT("settings.account.cloudSignInSection")
       : webT("settings.account.profileSection");
 

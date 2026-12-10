@@ -82,7 +82,7 @@ impl AttachmentUploads {
             CreateError::ThreadNotFound
         })?;
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock.lock().map_err(|_| CreateError::Storage)?;
         let mut record = Self::read_record(&thread_dir).map_err(|_| CreateError::Storage)?;
         if let Some((id, upload)) = record
             .uploads
@@ -206,7 +206,7 @@ impl AttachmentUploads {
         attachment_id: &str,
     ) -> Result<(), DiscardError> {
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock.lock().map_err(|_| DiscardError::Storage)?;
         let dir = self.thread_dir(thread_id).ok_or(DiscardError::NotFound)?;
         let mut record = Self::read_record(&dir).map_err(|_| DiscardError::Storage)?;
         let u = record
@@ -248,7 +248,11 @@ impl AttachmentUploads {
             .assets
             .index_path(thread_id)
             .map_err(|_| DiscardError::Storage)?;
-        let _index_guard = self.assets.index_lock.lock().expect("asset index");
+        let _index_guard = self
+            .assets
+            .index_lock
+            .lock()
+            .map_err(|_| DiscardError::Storage)?;
         let mut index = AssetService::read_index(&path).map_err(|_| DiscardError::Storage)?;
         if index
             .attachments
@@ -269,7 +273,7 @@ impl AttachmentUploads {
         let (thread_id, attachment_id, secret) = parse_token(token).ok_or(UploadError::NotFound)?;
         let thread_dir = self.thread_dir(&thread_id).ok_or(UploadError::NotFound)?;
         let lock = self.thread_lock(&thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock.lock().map_err(|_| UploadError::Storage)?;
         let record = Self::read_record(&thread_dir).map_err(|_| UploadError::Storage)?;
         let upload = record
             .uploads
@@ -363,7 +367,7 @@ impl AttachmentUploads {
         };
         self.active_parts
             .lock()
-            .expect("active parts")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(path.clone());
         let part = PartFile(path, self.active_parts.clone());
         let mut file = tokio::fs::File::from_std(file);
@@ -449,12 +453,12 @@ impl AttachmentUploads {
         let publishing = self
             .publish_locks
             .lock()
-            .expect("publish locks")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(key.clone())
             .or_default()
             .clone();
         let published = {
-            let _publishing = publishing.lock().expect("publish");
+            let _publishing = publishing.lock().map_err(|_| UploadError::Storage)?;
             if is_draft(thread_id) {
                 // Rechecked at publication: the draft area takes no write when the store refuses.
                 if self.assets.write_refusal().is_some() {
@@ -475,7 +479,10 @@ impl AttachmentUploads {
             }
         };
         // The map keeps no entry for a thread nothing publishes to (review r2 check P3).
-        let mut locks = self.publish_locks.lock().expect("publish locks");
+        let mut locks = self
+            .publish_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if Arc::strong_count(&publishing) == 2 {
             locks.remove(&key);
         }
@@ -544,11 +551,16 @@ impl AttachmentUploads {
                 })?;
         }
         #[cfg(test)]
-        if let Some(hold) = self.publish_hold.lock().expect("hold").clone() {
+        if let Some(hold) = self
+            .publish_hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
             hold.wait();
         }
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock.lock().map_err(|_| UploadError::Storage)?;
         let forget = |e: UploadError| {
             if created && indexed {
                 self.assets

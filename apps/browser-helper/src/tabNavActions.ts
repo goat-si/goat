@@ -100,7 +100,11 @@ export async function executeTabNavigationOp(input: TabNavigationOpInput): Promi
       if (expired()) return refused("expired");
       tab.setNavState("loading");
       try {
-        await runPageNavWithAbort(tab.page, () => tab.page.reload(remainingMs(deadline, monotonicNow), signal), signal);
+        await runPageNavWithAbort(
+          tab.page,
+          () => tab.page.reload(remainingMs(deadline, monotonicNow), signal, ignoreCache === true ? { ignoreCache: true } : undefined),
+          signal,
+        );
         if (cancelled()) {
           tab.setNavState("failed");
           return { kind: "unknown", reason: "lost_channel" };

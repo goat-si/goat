@@ -8,7 +8,7 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import { secondTick } from "../../packages/client-runtime/src/clock.ts";
 import { useAtomValue } from "@effect/atom-react";
 import * as DateTime from "effect/DateTime";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   resolveModelSwitchChange,
   type HandoffEndpoints,

@@ -1,7 +1,10 @@
 {
   "hosted.allOfflineSubtitle": "Ваши потоки, код и ключи остаются на ваших устройствах, пока хост снова не выйдет в сеть.",
   "hosted.allOfflineTitle": "Ваши хосты GOAT 2 не в сети",
+  "hosted.buildLabel": "Сборка",
   "hosted.cancel": "Отмена",
+  "hosted.checkForUpdatesAction": "Проверить обновления",
+  "hosted.checkingForUpdate": "Проверка новой размещённой сборки...",
   "hosted.connectionDetailsTitle": "Подключение рабочей среды",
   "hosted.continueLiteMobile": "Продолжить в Lite Mobile Web",
   "hosted.directPathSummary": "Прямое подключение к вашему хосту GOAT 2.",
@@ -53,6 +56,7 @@
   "hosted.pathRelayE2ee": "E2EE-релей",
   "hosted.pathTailnet": "Tailnet",
   "hosted.primaryOfflinePrompt": "{host} спит. Подключитесь к хосту в сети:",
+  "hosted.reloadToUpdateAction": "Перезагрузить для обновления",
   "hosted.selectHost": "Выбрать хост",
   "hosted.sessionRevokedBody": "Срок действия веб-сессии истек или она была отозвана. Войдите снова для подключения.",
   "hosted.sessionRevokedTitle": "Сессия завершена",
@@ -60,5 +64,9 @@
   "hosted.signOut": "Выйти",
   "hosted.switchHostMenuLabel": "Сменить активный хост",
   "hosted.tierGatedBody": "Hosted Browser Workspace входит в план GOAT 2 Ultra. Вы можете продолжать работу со своими устройствами в настольном приложении GOAT 2.",
-  "hosted.tierGatedTitle": "Для Web Workspace требуется GOAT 2 Ultra"
+  "hosted.tierGatedTitle": "Для Web Workspace требуется GOAT 2 Ultra",
+  "hosted.upToDateDescription": "Запущена последняя размещённая сборка ({channel} · {commit}).",
+  "hosted.updateAvailableDescription": "Доступна новая размещённая сборка ({commit}). Перезагрузите страницу для применения.",
+  "hosted.updateAvailableReload": "Доступно обновление · Перезагрузить",
+  "hosted.updateCheckFailed": "Не удалось проверить обновления размещённой версии."
 }

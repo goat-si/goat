@@ -568,3 +568,199 @@ async fn upload_dirs_records_parts_and_blobs_enforce_owner_only_unix_modes() {
     assert_eq!(mode_of(&parts_dir), 0o700);
     assert_eq!(mode_of(&stale_part), 0o600);
 }
+
+#[test]
+fn poisoned_active_parts_does_not_panic_on_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test-part");
+    let active = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::from([
+        path.clone(),
+    ])));
+    let poisoned = active.clone();
+    assert!(
+        std::thread::spawn(move || {
+            let _guard = poisoned.lock().unwrap();
+            panic!("poison active parts");
+        })
+        .join()
+        .is_err()
+    );
+    drop(super::PartFile(path.clone(), active.clone()));
+    assert!(
+        !active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&path)
+    );
+}
+
+#[test]
+fn poisoned_upload_record_returns_storage_error() {
+    let (_dir, service, thread, _) = fixture();
+    let lock = service.thread_lock(&thread);
+    assert!(
+        std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap();
+            panic!("poison upload record");
+        })
+        .join()
+        .is_err()
+    );
+    assert!(matches!(
+        service.create(Some(&thread), "id", request()),
+        Err(CreateError::Storage)
+    ));
+}
+
+#[test]
+fn poisoned_upload_lock_registry_keeps_existing_locks() {
+    let (_dir, service, thread, _) = fixture();
+    let existing = service.thread_lock(&thread);
+    std::thread::scope(|scope| {
+        let registry = &service.locks;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = registry.lock().unwrap();
+                    panic!("poison upload lock registry");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    assert!(Arc::ptr_eq(&existing, &service.thread_lock(&thread)));
+}
+
+#[tokio::test]
+async fn poisoned_publish_registry_keeps_existing_locks() {
+    let (_dir, service, thread, _) = fixture();
+    let url = service.create(Some(&thread), "id", request()).unwrap();
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    std::thread::scope(|scope| {
+        let registry = &service.publish_locks;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = registry.lock().unwrap();
+                    panic!("poison publish registry");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    assert!(
+        service
+            .put(token, Some(3), axum::body::Body::from("abc"))
+            .await
+            .is_ok()
+    );
+}
+
+#[test]
+fn poisoned_settle_hold_remains_usable() {
+    let hold = SettleHold::default();
+    std::thread::scope(|scope| {
+        let lock = &hold.0.0;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = lock.lock().unwrap();
+                    panic!("poison settle hold");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    hold.release();
+    assert_eq!(hold.waiting(), 0);
+    hold.wait();
+    hold.finished();
+    assert_eq!(hold.done(), 1);
+}
+
+#[test]
+fn poisoned_test_hook_slots_remain_usable() {
+    let (_dir, service, _, _) = fixture();
+    std::thread::scope(|scope| {
+        let slots = (
+            &service.after_mark,
+            &service.bind_failpoint,
+            &service.settle_hold,
+        );
+        assert!(
+            scope
+                .spawn(move || {
+                    let _a = slots.0.lock().unwrap();
+                    let _b = slots.1.lock().unwrap();
+                    let _c = slots.2.lock().unwrap();
+                    panic!("poison test hook slots");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    service.after_next_mark_for_tests(|| {});
+    service.run_after_mark_for_tests();
+    service.fail_binding_for_tests(None);
+    service.hold_settles_for_tests(false).release();
+}
+
+#[test]
+fn poisoned_copy_rendezvous_remains_usable() {
+    let (_dir, service, _, _) = fixture();
+    let meet = Arc::new((Mutex::new(1usize), std::sync::Condvar::new()));
+    std::thread::scope(|scope| {
+        let slot = &service.copy_rendezvous;
+        let count = &meet.0;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _slot = slot.lock().unwrap();
+                    let _count = count.lock().unwrap();
+                    panic!("poison copy rendezvous");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    *service
+        .copy_rendezvous
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(meet.clone());
+    service.copy_rendezvous();
+    assert_eq!(
+        *meet
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        2
+    );
+}
+
+#[tokio::test]
+async fn poisoned_in_flight_bind_returns_storage_error() {
+    let (_dir, service, thread, _) = fixture();
+    let url = service.create(None, "draft", request()).unwrap();
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    let attachment = service
+        .clone()
+        .put(token, Some(3), axum::body::Body::from("abc"))
+        .await
+        .unwrap();
+    std::thread::scope(|scope| {
+        let in_flight = &service.in_flight;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = in_flight.lock().unwrap();
+                    panic!("poison in flight");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    assert!(matches!(
+        service.resolve_for_send(Some(&thread), &[attachment], true, Some("send")),
+        Err(ResolveError::Storage)
+    ));
+}

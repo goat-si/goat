@@ -2540,6 +2540,125 @@ async fn antigravity_post_interrupt_restarts_process_and_resumes_next_turn() {
     resumed.session.shutdown().await;
 }
 
+/// Interrupting an Antigravity turn, switching `thought_level` on the existing thread, and
+/// resuming preserves the exact same `sessionId` and sends `session/set_config_option` with the
+/// updated effort on the resumed turn.
+#[tokio::test]
+async fn antigravity_post_interrupt_switches_thought_level_and_preserves_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let eng = AcpEngineFactory::new(Arc::new(Antigravity::default())).with_mcp_bridge(
+        goat2_engine_acp::McpBridgeCommand::new(TEST_BRIDGE, Vec::<String>::new()),
+    );
+    let high_sel = selection(
+        "gemini-test-high",
+        Some(vec![ProviderOptionSelection {
+            id: "thought_level".into(),
+            value: ProviderOptionSelectionValue::Text("high".into()),
+        }]),
+    );
+    let mut handle = eng
+        .start(spec(
+            &cwd,
+            &log,
+            RuntimeMode::FullAccess,
+            &high_sel,
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_ANTIGRAVITY_THOUGHT_LEVEL", "1"),
+                ("GOAT_ACP_HANG_PROMPT_FOREVER", "1"),
+            ],
+            None,
+        ))
+        .await
+        .expect("start initial session");
+    let session_id = handle.engine_ref.id.clone();
+
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(
+            input("first turn at high"),
+            &TurnSettings::new(high_sel.clone(), RuntimeMode::FullAccess),
+        )
+        .await
+    else {
+        panic!("expected initial turn accepted");
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                handle.events.recv().await.expect("event"),
+                EngineEvent::TextDelta { .. }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("child proved prompt started");
+
+    handle.session.interrupt(&turn_id).await.unwrap();
+
+    // Switch effort from `high` -> `low` and resume the exact same sessionId & worktree.
+    let low_sel = selection(
+        "gemini-test-high",
+        Some(vec![ProviderOptionSelection {
+            id: "thought_level".into(),
+            value: ProviderOptionSelectionValue::Text("low".into()),
+        }]),
+    );
+    let resume_log = dir.path().join("resume_switch_log.jsonl");
+    let mut resume_spec = spec(
+        &cwd,
+        &resume_log,
+        RuntimeMode::FullAccess,
+        &low_sel,
+        &[
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_ANTIGRAVITY_THOUGHT_LEVEL", "1"),
+        ],
+        None,
+    );
+    resume_spec.resume = Some(goat2_contracts::EngineRef {
+        driver: goat2_contracts::EngineDriver::Antigravity,
+        id: session_id.clone(),
+    });
+    let mut resumed = eng.start(resume_spec).await.expect("resumed start");
+    assert_eq!(resumed.engine_ref.id, session_id);
+    let TurnStartResult::Accepted { .. } = resumed
+        .session
+        .start_turn(
+            input("continue at low effort"),
+            &TurnSettings::new(low_sel, RuntimeMode::FullAccess),
+        )
+        .await
+    else {
+        panic!("expected resumed turn accepted");
+    };
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EngineEvent::TurnFinished { outcome, .. } =
+                resumed.events.recv().await.expect("event")
+            {
+                break outcome;
+            }
+        }
+    })
+    .await
+    .expect("resumed turn finished");
+    assert_eq!(outcome, TurnOutcome::Done);
+    let entries = read_log(&resume_log);
+    assert_eq!(logged(&entries, "session/resume").len(), 1);
+    assert!(
+        config_writes(&entries).contains(&("thought_level".to_owned(), json!("low"))),
+        "expected thought_level=low write on resumed session, got {:?}",
+        config_writes(&entries)
+    );
+    resumed.session.shutdown().await;
+}
+
 /// Antigravity session open recovers automatically from a transient startup/stale-process failure
 /// (bounded 1-retry budget) and from a stale resumed session id without trapping the thread.
 #[tokio::test]

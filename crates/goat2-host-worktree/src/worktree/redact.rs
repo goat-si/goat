@@ -152,7 +152,7 @@ fn mask_credential_fields(text: &str) -> String {
             let Some(c) = field.name.captures_at(&masked, pos) else {
                 break;
             };
-            let m = c.get(0).unwrap();
+            let m = c.get_match();
             if m.start() < shown || !IS_CREDENTIAL_KEY.is_match(&(field.decode)(&c[1])) {
                 pos = next_pos(&masked, m.end().max(m.start() + 1));
                 continue;
@@ -376,7 +376,7 @@ fn mask_assignments(text: &str) -> String {
         let Some(c) = ASSIGNMENT.captures_at(text, pos) else {
             break;
         };
-        let m = c.get(0).unwrap();
+        let m = c.get_match();
         let start = m.end();
         if m.start() < shown || start >= text.len() {
             pos = next_pos(text, m.end().max(m.start() + 1));
@@ -461,7 +461,7 @@ fn mask_private_keys(text: &str, open: &mut Vec<String>) -> String {
     let mut out = String::new();
     let mut shown: Option<usize> = open.is_empty().then_some(0);
     for c in PRIVATE_KEY_MARKER.captures_iter(text) {
-        let whole = c.get(0).unwrap();
+        let whole = c.get_match();
         let label = c[2].to_string();
         if &c[1] == "BEGIN" {
             if open.is_empty()

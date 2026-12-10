@@ -6,6 +6,7 @@ import {
 import type { EnvironmentId } from "@goat/contracts";
 import { useEffect, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useNowMinuteMs } from "../../lib/clock";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentQuery } from "../../state/query";
@@ -32,10 +33,6 @@ const FILTER_ICON: Readonly<Record<MobileLibraryFilter, MobileBotSvgIconName>> =
   files: "file-text",
 };
 
-/** The Library lists the computer's whole artifacts folder: every bot's workers save there. */
-export const MOBILE_LIBRARY_SCOPE_COPY =
-  "Files every bot saved on this computer. They aren't kept apart per bot.";
-
 /**
  * Files GOAT Bot's workers saved, searchable, by kind and by day. An image opens here; other files
  * go to the share sheet. A copy handed to another app stays for it and is swept from the cache
@@ -50,6 +47,7 @@ export function MobileBotLibrary(props: {
   readonly active?: boolean;
 }) {
   const { environmentId, connected, supported } = props;
+  const gt = useSafeGT();
   const botName = props.botName ?? "GOAT Bot";
   const readable = environmentId !== null && connected && supported && props.active !== false;
   const files = useEnvironmentQuery(
@@ -65,14 +63,16 @@ export function MobileBotLibrary(props: {
   const [filter, setFilter] = useState<MobileLibraryFilter>("all");
   const [limit, setLimit] = useState(MOBILE_LIBRARY_PAGE);
   const { open, opening, messages, viewer } = useBotFileOpener(environmentId, botName);
+  // The Library lists the computer's whole artifacts folder: every bot's workers save there.
+  const scopeCopy = gt("Files every bot saved on this computer. They aren't kept apart per bot.");
   if (!connected)
     return (
       <Text className="text-foreground-muted">
-        Files are unavailable while {botName} is offline.
+        {gt("Files are unavailable while {botName} is offline.", { botName })}
       </Text>
     );
   if (!supported)
-    return <Text className="text-foreground-muted">Files need a newer GOAT server.</Text>;
+    return <Text className="text-foreground-muted">{gt("Files need a newer GOAT server.")}</Text>;
   const failure = files.cause === null ? null : botArtifactsFailure(files.cause, botName);
   if (failure !== null)
     return (
@@ -84,21 +84,21 @@ export function MobileBotLibrary(props: {
             onPress={refresh}
             className="min-h-[44px] min-w-[44px] justify-center px-2"
           >
-            <Text className="text-foreground">Try again</Text>
+            <Text className="text-foreground">{gt("Try again")}</Text>
           </Pressable>
         ) : null}
       </View>
     );
-  if (files.data === null) return <Text className="text-foreground-muted">Loading files…</Text>;
+  if (files.data === null) return <Text className="text-foreground-muted">{gt("Loading files…")}</Text>;
   const listed = files.data.artifacts;
   if (listed.length === 0)
     return (
       <View className="py-1">
         <MobileBotPanelEmpty
-          title="No files yet"
-          next={`Files ${botName} saves will appear here.`}
+          title={gt("No files yet")}
+          next={gt("Files {botName} saves will appear here.", { botName })}
         />
-        <Text className="text-sm text-foreground-muted">{MOBILE_LIBRARY_SCOPE_COPY}</Text>
+        <Text className="text-sm text-foreground-muted">{scopeCopy}</Text>
       </View>
     );
   const matching = filterMobileLibraryFiles(listed, filter, query);
@@ -106,8 +106,8 @@ export function MobileBotLibrary(props: {
   return (
     <View className="gap-2 py-2">
       <TextInput
-        accessibilityLabel={`Search ${botName}'s files`}
-        placeholder="Search files"
+        accessibilityLabel={gt("Search {botName}'s files", { botName })}
+        placeholder={gt("Search files")}
         placeholderTextColorClassName="accent-placeholder"
         value={query}
         onChangeText={(text) => {
@@ -151,15 +151,17 @@ export function MobileBotLibrary(props: {
           );
         })}
       </View>
-      <Text className="text-sm text-foreground-muted">{MOBILE_LIBRARY_SCOPE_COPY}</Text>
+      <Text className="text-sm text-foreground-muted">{scopeCopy}</Text>
       {files.data.truncated ? (
         <Text className="text-sm text-foreground-muted">
-          Showing the newest {listed.length} files only. Older files aren't listed.
+          {gt("Showing the newest {count} files only. Older files aren't listed.", { count: listed.length })}
         </Text>
       ) : null}
       {matching.length === 0 ? (
         <Text className="py-2 text-foreground-muted">
-          {query.trim() === "" ? "No files of this kind yet." : `No files match “${query.trim()}”.`}
+          {query.trim() === ""
+            ? gt("No files of this kind yet.")
+            : gt("No files match “{query}”.", { query: query.trim() })}
         </Text>
       ) : null}
       {/* Headings and rows are siblings, so a row that moves to another heading at midnight
@@ -180,7 +182,7 @@ export function MobileBotLibrary(props: {
               <View key={file.relativePath} className="border-b border-border py-1.5">
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`Open ${name}`}
+                  accessibilityLabel={gt("Open {name}", { name })}
                   disabled={opening !== null}
                   onPress={() => void open(file)}
                   className="min-h-[44px] flex-row items-center gap-2.5"
@@ -196,7 +198,7 @@ export function MobileBotLibrary(props: {
                     <View className="flex-row flex-wrap items-center gap-1.5">
                       <Text className="text-xs text-foreground-muted">{metaLine}</Text>
                       {opening === file.relativePath ? (
-                        <MobileBotMetaChip label="Opening…" />
+                        <MobileBotMetaChip label={gt("Opening…")} />
                       ) : null}
                     </View>
                   </View>
@@ -211,7 +213,7 @@ export function MobileBotLibrary(props: {
       </View>
       {hidden > 0 ? (
         <MobileBotActionChip
-          label={`Show more (${hidden})`}
+          label={gt("Show more ({count})", { count: hidden })}
           onPress={() => setLimit((current) => current + MOBILE_LIBRARY_PAGE)}
         />
       ) : null}

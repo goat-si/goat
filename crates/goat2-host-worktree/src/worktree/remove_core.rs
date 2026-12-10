@@ -278,14 +278,18 @@ pub fn read_receipts(file: &Path) -> Result<Vec<Receipt>, String> {
 /// The receipt for `key`, if any. An unreadable file is an error, never "no receipt" (that would
 /// run a removal again).
 pub fn find_receipt(data_dir: &Path, key: &str) -> Result<Option<Receipt>, String> {
-    let _g = RECEIPTS.lock().unwrap();
+    let _g = RECEIPTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     Ok(read_receipts(&receipts_file(data_dir))?
         .into_iter()
         .find(|r| r.key == key))
 }
 
 pub fn record_receipt(data_dir: &Path, receipt: Receipt) -> Result<(), String> {
-    let _g = RECEIPTS.lock().unwrap();
+    let _g = RECEIPTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let file = receipts_file(data_dir);
     let mut receipts = read_receipts(&file)?;
     let cutoff = receipt.at_ms - RECEIPT_DAYS_MS;
@@ -320,7 +324,9 @@ pub fn write_receipts(data_dir: &Path, file: &Path, receipts: Vec<Receipt>) -> R
 /// logged), the pending receipt stays and a same-key retry answers unknown_outcome although nothing
 /// moved: the safe side; the person retries with a new key (cc-03 P3).
 pub fn forget_receipt(data_dir: &Path, key: &str) -> Result<(), String> {
-    let _g = RECEIPTS.lock().unwrap();
+    let _g = RECEIPTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let file = receipts_file(data_dir);
     let mut receipts = read_receipts(&file)?;
     let before = receipts.len();

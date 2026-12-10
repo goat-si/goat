@@ -8,12 +8,16 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { emptyState } from "../../../../host/store.ts";
 import {
   mintAssetResourceUrl,
+  mintNativeAppIconUrl,
+  mintSurfaceIconUrl,
   mintThreadAssetUrl,
   mintWorkspaceAssetUrl,
+  resolveAssetDisplayUrl,
   resolveSafeWorkspaceRelativePath,
   resolveSafeAbsoluteMediaPath,
   sanitizeMediaUrl,
 } from "./assetUrl.ts";
+import { setHostedHttpSource } from "../../../../hosted/hostedHttp.ts";
 import { clearAssetUrlCache, getAssetUrlCacheSize, useAssetUrls, useAssetUrlState, useAssetUrlRefresh, withLocalMinimumLife } from "../../assets/assetUrls.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { ChatMarkdownAssetImage, ChatMarkdownDirectMedia } from "../../components/chat/ChatMarkdownMedia.tsx";
@@ -617,5 +621,75 @@ describe("native-app-icon asset URL resolution", () => {
     }
     expect(host.querySelector('[data-thread="a"]')?.textContent).toContain("/api/assets/deadbeef/native-app-icon.png");
     expect(host.querySelector('[data-thread="b"]')?.textContent).toContain("/api/assets/deadbeef/native-app-icon.png");
+  });
+
+  it("tunnels host-relative /api/assets/* mints through hostedHttp into blob: URLs on hosted web", async () => {
+    let seq = 0;
+    const fetched: string[] = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:https://nightly.app.trygoat.ai/hosted-${++seq}`);
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const penFetch = vi.fn(async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      return new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      });
+    }) as unknown as typeof fetch;
+
+    setHostedHttpSource(() => penFetch);
+    try {
+      expect(resolveAssetDisplayUrl("/api/assets/tok/icon.png")).toBeNull();
+      expect(resolveAssetDisplayUrl("data:image/png;base64,iVBORw0KGgo=")).toBe("data:image/png;base64,iVBORw0KGgo=");
+
+      const fakeClient = {
+        command: vi.fn(async (cmd: { type: string }) => {
+          if (cmd.type === "create_asset_url") return { ok: true, value: { assetUrl: { relativeUrl: "/api/assets/t1/pic.png", expiresAt: Date.now() + 60_000 } } };
+          if (cmd.type === "native_app_icon_url") return { ok: true, value: { assetUrl: { relativeUrl: "/api/assets/t2/app.png", expiresAt: Date.now() + 60_000 } } };
+          if (cmd.type === "surface_icon_url") return { ok: true, value: { assetUrl: { relativeUrl: "/api/assets/t3/site.png", expiresAt: Date.now() + 60_000 } } };
+          return { ok: false };
+        }),
+        workspaceAssetUrl: vi.fn(async () => ({
+          ok: true,
+          value: { assetUrl: { relativeUrl: "/api/assets/t4/shot.png", expiresAt: Date.now() + 60_000 } },
+        })),
+      } as unknown as HostClient;
+
+      expect((await mintThreadAssetUrl(fakeClient, "thr-1", "att-1"))?.url).toBe("blob:https://nightly.app.trygoat.ai/hosted-1");
+      expect((await mintWorkspaceAssetUrl(fakeClient, "/repo", "shot.png"))?.url).toBe("blob:https://nightly.app.trygoat.ai/hosted-2");
+      expect((await mintNativeAppIconUrl(fakeClient, { _tag: "display-name", displayName: "Safari" }))?.url).toBe("blob:https://nightly.app.trygoat.ai/hosted-3");
+      expect((await mintSurfaceIconUrl(fakeClient, "a".repeat(64)))?.url).toBe("blob:https://nightly.app.trygoat.ai/hosted-4");
+      expect(fetched).toEqual([
+        "http://goat2.pen/api/assets/t1/pic.png",
+        "http://goat2.pen/api/assets/t4/shot.png",
+        "http://goat2.pen/api/assets/t2/app.png",
+        "http://goat2.pen/api/assets/t3/site.png",
+      ]);
+    } finally {
+      setHostedHttpSource(null);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("rejects active HTML/SVG MIME types fail-closed on hosted-web blob URLs", async () => {
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:https://nightly.app.trygoat.ai/never");
+    const penFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response("<svg onload=alert(1)/>", {
+      status: 200,
+      headers: { "Content-Type": "image/svg+xml; charset=utf-8" },
+    }));
+    setHostedHttpSource(() => penFetch);
+    try {
+      const client = {
+        workspaceAssetUrl: vi.fn(async () => ({
+          ok: true,
+          value: { assetUrl: { relativeUrl: "/api/assets/tok456/icon.svg", expiresAt: Date.now() + 60_000 } },
+        })),
+      } as unknown as HostClient;
+      const minted = await mintWorkspaceAssetUrl(client, "/repo", "icon.svg");
+      expect(minted).toBeNull();
+      expect(createObjectURL).not.toHaveBeenCalled();
+    } finally {
+      setHostedHttpSource(null);
+      vi.restoreAllMocks();
+    }
   });
 });

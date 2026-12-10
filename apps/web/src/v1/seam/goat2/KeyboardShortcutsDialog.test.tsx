@@ -140,6 +140,11 @@ describe("KeyboardShortcutsDialog", () => {
     // Built-in & Desktop section is rendered.
     expect(popup?.querySelector('[data-cheatsheet-builtin="builtin.stopTurn"]')).not.toBeNull();
     expect(popup?.querySelector('[data-cheatsheet-builtin="builtin.zoomIn"]')).not.toBeNull();
+    // Cmd+Shift+R hard-reloads the Browser panel's page while the panel has focus, and force-reloads the app elsewhere.
+    expect(popup?.querySelector('[data-cheatsheet-builtin="builtin.browserHardReload"]')?.textContent).toContain(
+      "Hard reload browser page",
+    );
+    expect(popup?.querySelector('[data-cheatsheet-builtin="builtin.forceReload"]')).not.toBeNull();
   });
 
   it("filters shortcuts without carrying data-keybinding-capture and opens Settings › Shortcuts from the footer CTA", async () => {

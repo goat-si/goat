@@ -9,13 +9,12 @@ import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
 import type { MachineOpenState } from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
-import { localStorageOutbox, memoryStorage } from "./outbox.ts";
+import { localStorageOutbox } from "./outbox.ts";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
-import { HostedPenTransport } from "../hosted/hostedPenTransport.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
-import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { createHostedSessionController, type HostedSessionController } from "../hosted/hostedSessionClient.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
@@ -31,7 +30,7 @@ export interface Goat2HostConfig {
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
 
 /** `transport` is the woken one (desktop sleep/wake); `rawTransport` is what HostClient talks to. */
-export interface HostContextValue { transport?: Transport & { wake(reason: DesktopWakeup): void }; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null }
+export interface HostContextValue { transport?: Transport & { wake(reason: DesktopWakeup): void }; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null; hostedSession?: HostedSessionController }
 const Ctx = createContext<HostContextValue | null>(null);
 
 let activeHostClient: HostClient | null = null;
@@ -86,12 +85,11 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   if (hostedOrigin && !injected && !hostParam) {
     // Hosted browser workspace (`nightly.app.trygoat.ai` / `app.trygoat.ai`): scrub `#web_auth=`
     // immediately and bridge authenticated sessions over Noise_IK E2EE Pen Relay without touching localStorage.
+    // A per-host controller isolates each host's HostClient, memory outbox, and asset blobs across host switches.
     void bootstrapHostedAuthIfNeeded({ hostedOrigin: true, loc });
-    const transport = new HostedPenTransport();
-    // ART-UX: artifact renders and their storage bridge go to the host over this session (hosted/hostedHttp.ts).
-    setHostedHttpSource(() => transport.httpFetch() as typeof fetch | null);
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    return { client, rawTransport: transport, now: () => new Date(), desktop: false, build: null };
+    const hostedSession = createHostedSessionController();
+    const initial = hostedSession.getSnapshot();
+    return { ...initial, hostedSession };
   }
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {
@@ -117,32 +115,41 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
 }
 
 export function HostProvider({ value, children }: { value: HostContextValue; children: ReactNode }) {
+  const hostedSession = value.hostedSession;
+  const liveHosted = useSyncExternalStore(
+    hostedSession ? hostedSession.subscribe : NOOP_SUBSCRIBE,
+    () => (hostedSession ? hostedSession.getSnapshot() : null),
+    () => (hostedSession ? hostedSession.getSnapshot() : null),
+  );
+  const resolvedValue: HostContextValue = liveHosted
+    ? { ...liveHosted, ...(hostedSession ? { hostedSession } : {}) }
+    : value;
   // Set synchronously so first-render readers and immediate event handlers see the mounted client.
   // A call (not an assignment) so React Compiler compiles the provider; it runs on every render as before.
-  publishActiveHostClient(value.client);
+  publishActiveHostClient(resolvedValue.client);
   useLayoutEffect(() => {
-    activeHostClient = value.client;
+    activeHostClient = resolvedValue.client;
     return () => {
-      if (activeHostClient === value.client) activeHostClient = null;
+      if (activeHostClient === resolvedValue.client) activeHostClient = null;
     };
-  }, [value.client]);
+  }, [resolvedValue.client]);
   useEffect(() => {
     const bridge = window.goat2Desktop;
-    const transport = value.transport;
+    const transport = resolvedValue.transport;
     if (!bridge?.onSystemWake || !transport) return;
     return desktopWakeups({ onSystemWake: bridge.onSystemWake.bind(bridge), window, document, nowMs: Date.now }, (reason) => transport.wake(reason));
-  }, [value.transport]);
+  }, [resolvedValue.transport]);
   // oxlint-disable-next-line goat/react-effect-budget -- syncs document visibility to HostClient machine-interest coordinator
   useEffect(() => {
     if (typeof document === "undefined") return;
     const syncVisibility = () => {
-      value.client.setDocumentHidden(document.visibilityState === "hidden");
+      resolvedValue.client.setDocumentHidden(document.visibilityState === "hidden");
     };
     syncVisibility();
     document.addEventListener("visibilitychange", syncVisibility);
     return () => document.removeEventListener("visibilitychange", syncVisibility);
-  }, [value.client]);
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  }, [resolvedValue.client]);
+  return <Ctx.Provider value={resolvedValue}>{children}</Ctx.Provider>;
 }
 
 /**

@@ -2,7 +2,8 @@
 // scripts/build-dev-app.sh (apps/desktop/scripts/set-electron-fuses.ts, then scripts/verify-electron-fuses.ts),
 // from the one source apps/desktop/scripts/electron-fuses-config.ts. Release builds never take the
 // GOAT2_DEV_INSPECT / GOAT2_ELECTRON_RUN_AS_NODE overrides: Node inspector off, RunAsNode on (Decision B1: the app
-// runs its engine, forge and browser helpers with its own exe under ELECTRON_RUN_AS_NODE).
+// still runs its forge and browser helpers with its own exe under ELECTRON_RUN_AS_NODE). A fuse-off build
+// passes only when every bundled Node helper starts on the Node shipped in resources/node (verifyHelperRuntimes).
 //
 // EnableEmbeddedAsarIntegrityValidation: on Windows Electron checks resources\app.asar against the exe's
 // Integrity/ElectronAsar resource, so fuseDesktopExecutable writes that resource first. Linux Electron has no ASAR
@@ -15,6 +16,7 @@ import { applyElectronFuses } from "../../apps/desktop/scripts/set-electron-fuse
 import {
   ELECTRON_FUSE_SENTINEL,
   expectedElectronFuseStates,
+  FuseV1Options,
   readElectronFuseWire,
   resolveElectronFusePolicy,
   type ResolvedElectronFusePolicy,
@@ -25,7 +27,7 @@ import {
   readWindowsAsarIntegrity,
   writeWindowsAsarIntegrity,
 } from "../../apps/desktop/scripts/windows-asar-integrity.ts";
-import { asarIntegrityFromInfoPlist, verifyAsarBundleIntegrity, verifyFuseWireStates } from "../verify-electron-fuses.ts";
+import { asarIntegrityFromInfoPlist, verifyAsarBundleIntegrity, verifyFuseWireStates, verifyHelperRuntimes } from "../verify-electron-fuses.ts";
 import type { CrossPlatform } from "./release-types.ts";
 
 export const RELEASE_ELECTRON_FUSE_POLICY: ResolvedElectronFusePolicy = resolveElectronFusePolicy({ allowDevInspect: false, runAsNode: true });
@@ -49,14 +51,16 @@ export async function fuseDesktopExecutable(platform: CrossPlatform, appDir: str
 }
 
 /** Reads the fuse wire at path (an exe, or a macOS .app whose wire is in its Electron Framework) against the release policy. */
-async function auditReleaseFuseWire(path: string, checks: string[], issues: string[]): Promise<void> {
+async function auditReleaseFuseWire(path: string, checks: string[], issues: string[]): Promise<Readonly<Record<number, number>> | undefined> {
   try {
     const wire = await readElectronFuseWire(path);
     const audit = verifyFuseWireStates(wire, { allowDevInspect: false, expectRunAsNode: "enabled" });
     issues.push(...audit.issues.map((issue) => `Electron fuse ${issue}`));
     if (audit.ok) checks.push(`Electron fuses: ${audit.checks.map((c) => `${c.name}=${c.actual}`).join(", ")}`);
+    return wire;
   } catch (error) {
     issues.push(`Electron fuse wire unreadable (sentinel ${ELECTRON_FUSE_SENTINEL}): ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
   }
 }
 
@@ -68,7 +72,12 @@ async function auditReleaseFuseWire(path: string, checks: string[], issues: stri
 export async function verifyDesktopFuses(platform: CrossPlatform, appDir: string, exePath: string): Promise<DesktopFuseReport> {
   const checks: string[] = [];
   const issues: string[] = [];
-  await auditReleaseFuseWire(exePath, checks, issues);
+  const wire = await auditReleaseFuseWire(exePath, checks, issues);
+  if (wire !== undefined) {
+    // RunAsNode off: every bundled Node helper must start on the Node shipped in resources/node.
+    const runtimes = verifyHelperRuntimes(join(appDir, "resources"), wire[FuseV1Options.RunAsNode], platform === "windows" ? "win32" : "linux");
+    issues.push(...runtimes.issues);
+  }
 
   const asarPath = appAsarPath(appDir);
   if (existsSync(join(appDir, "resources", "app"))) issues.push("unpacked resources/app folder ships beside OnlyLoadAppFromAsar");
@@ -127,7 +136,10 @@ export async function checkDesktopFuses(
 export async function verifyMacDesktopFuses(appPath: string, infoPlist: Readonly<Record<string, unknown>> | null): Promise<DesktopFuseReport> {
   const checks: string[] = [];
   const issues: string[] = [];
-  await auditReleaseFuseWire(appPath, checks, issues);
+  const wire = await auditReleaseFuseWire(appPath, checks, issues);
+  if (wire !== undefined) {
+    issues.push(...verifyHelperRuntimes(join(appPath, "Contents", "Resources"), wire[FuseV1Options.RunAsNode], "darwin").issues);
+  }
   const integrity = infoPlist === null ? { error: "Info.plist unreadable" } : asarIntegrityFromInfoPlist(infoPlist, "Resources/app.asar");
   const asar = verifyAsarBundleIntegrity(appPath, integrity);
   if (asar.ok) checks.push(`ASAR integrity: Resources/app.asar ${ASAR_INTEGRITY_ALGORITHM}=${asar.actualHeaderHash ?? "none"}`);

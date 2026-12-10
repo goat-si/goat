@@ -59,7 +59,12 @@ export function hostedFullScreenOverlayFor({ hostedTierGated, hostedAuthSnap, ho
   showHostedMobileLite: boolean;
 }): ReactNode {
   return hostedTierGated
-  ? <HostedTierGatedScreen activeNodeId={hostedAuthSnap.activeNodeId} />
+  ? (
+    <HostedTierGatedScreen
+      activeNodeId={hostedAuthSnap.activeNodeId}
+      {...(isHostedLive ? { onSignOut: () => signOutHostedAuth() } : {})}
+    />
+  )
   : !hostedSnap.active
     ? null
     : hostedSnap.gate === "session_revoked"
@@ -76,7 +81,12 @@ export function hostedFullScreenOverlayFor({ hostedTierGated, hostedAuthSnap, ho
         />
       )
       : hostedSnap.gate === "tier_gated"
-        ? <HostedTierGatedScreen activeNodeId={hostedSnap.activeNodeId} />
+        ? (
+          <HostedTierGatedScreen
+            activeNodeId={hostedSnap.activeNodeId}
+            {...(isHostedLive ? { onSignOut: () => signOutHostedAuth() } : {})}
+          />
+        )
         : hostedSnap.gate === "all_offline"
           ? (
             <AllHostsOfflineScreen

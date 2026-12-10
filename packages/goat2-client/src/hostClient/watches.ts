@@ -7,6 +7,7 @@ import { awaitHostAnswer, type PendingAnswerPort } from "../settingsCommands.ts"
 import { type CommandResult } from "../wire.ts";
 import type { ThreadId } from "@goat2/contracts-rs";
 import { newId } from "../clientSharedTypes.ts";
+import { threadKey } from "../threadIdentity.ts";
 import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
 import { HostClientFeeds } from "./feeds.ts";
 import type { NotificationDismissedFrame } from "./state.ts";
@@ -150,9 +151,18 @@ export abstract class HostClientWatches extends HostClientFeeds {
   /** Release interactive control of a live-view desktop or browser surface ("Give back"). */
   liveViewReleaseControl(input: LiveViewTargetInput): Promise<CommandResult> { return this.liveViewControl("live_view_release_control", input); }
   private async liveViewControl(type: "live_view_take_control" | "live_view_release_control", input: LiveViewTargetInput): Promise<CommandResult> {
-    const result = await this.command(liveViewControlBody(type, this.resolveThreadTarget(input.threadId, input.machine ?? undefined), input));
-    const control = liveViewControlOf(result);
-    if (control) this.notifyLiveViewControlListeners(control);
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    const result = await this.command(liveViewControlBody(type, target, input));
+    const rawControl = liveViewControlOf(result);
+    if (rawControl) {
+      const control = target.machine
+        ? { ...rawControl, threadId: threadKey(rawControl.threadId, target.machine) }
+        : rawControl;
+      this.notifyLiveViewControlListeners(control);
+      if (target.machine && result.ok && result.value) {
+        return { ...result, value: { ...result.value, liveViewControl: control } };
+      }
+    }
     return result;
   }
   /** Dispatch one interactive mouse/wheel/key/text/history/reload event while holding live-view control. */

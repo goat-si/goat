@@ -23,7 +23,7 @@ import { useAssetUrlState } from "../../assets/assetUrls.ts";
 import { buildNativeAppIconRef } from "../../assets/NativeAppLogo.tsx";
 import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat/contracts";
 import type { BrowserEngine, EngineChoice, MachineRef, PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -496,9 +496,10 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
           card.status !== "stopped" &&
           isBrowserCardTakenOver(card, explicitTakeovers);
         // This host's emergency stop pauses only its own desktop, never a card of another machine. A person's
-        // explicit Take over holds the app (SOFT_PAUSE) and reads the same: in your control, Resume hands back.
+        // explicit Take over holds the app (SOFT_PAUSE) on either a local or remote thread and reads the same:
+        // in your control, Resume hands back.
         const desktopStopped =
-          card.kind === "desktop" && !card.machine && (stopped || Boolean(card.threadId && desktopHolds[card.threadId]));
+          card.kind === "desktop" && ((!card.machine && stopped) || Boolean(card.threadId && desktopHolds[card.threadId]));
         const devicePaused = isDevice && card.status === "paused";
         const status = desktopStopped || browserTakenOver || devicePaused ? "paused" : card.status;
         const statusLabel = t(desktopStopped || browserTakenOver ? "previewSessions.inControl" : `previewSessions.${status}`);
@@ -800,7 +801,7 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       return;
     }
     // An explicit Take over keeps the run alive (SOFT_PAUSE): the person holds this app until Resume hands it back.
-    if (!card.machine && card.threadId && holdDesktopThread(card.threadId, client, reportTakeOverError)) return;
+    if (card.threadId && holdDesktopThread(card.threadId, client, reportTakeOverError)) return;
     stopDesktopComputerUse(client, "Taken over by you", reportTakeOverError, card.machine);
   };
   const stopCard = (card: PreviewCard) => {
@@ -865,10 +866,10 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       return;
     }
     const targetThreadId = card?.threadId ?? threadId;
-    if (card?.kind === "desktop" && !card.machine && targetThreadId && useDesktopHolds.getState().held[targetThreadId]) {
+    if (card?.kind === "desktop" && targetThreadId && useDesktopHolds.getState().held[targetThreadId]) {
       releaseDesktopThread(targetThreadId, client, reportResumeError);
-      // An emergency stop that came on top of the hold still needs its own resume below.
-      if (!stopped) return;
+      // A remote hold never resumes the local host; a local emergency stop on top of the hold still resumes below.
+      if (card.machine || !stopped) return;
     }
     if (targetThreadId) {
       for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
@@ -879,6 +880,14 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       }
     }
     if (!client) return;
+    if (card?.machine && typeof client.command === "function") {
+      void Promise.resolve(client.command({ type: "resume_computer_use", machine: card.machine } as never))
+        .then((res) => {
+          if (res && !res.ok) reportResumeError(new Error(res.error?.message ?? "Failed to resume Computer Use."));
+        })
+        .catch(reportResumeError);
+      return;
+    }
     void Promise.resolve(client.resumeComputerUse()).catch(reportResumeError);
   };
   const deviceCards = deviceSessionsToPreviewCards({

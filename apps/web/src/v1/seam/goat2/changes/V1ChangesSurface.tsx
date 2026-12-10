@@ -6,7 +6,7 @@
 // one-click checkpoint rollback + undo safety for ready turn checkpoints.
 import { ThreadId, type RunId } from "@goat/contracts";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { isTestChangedFile } from "./changedFileKind";
 import { isKnownTurnItem, type ThreadCard } from "@goat2/contracts-rs";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";

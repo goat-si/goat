@@ -7,6 +7,7 @@
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { clearHostedAssetBlobs, onClearHostedAssetBlobs } from "../../../hosted/hostedHttp.ts";
 import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
@@ -46,6 +47,7 @@ const inFlightMints = new Map<string, Promise<MintedAssetUrl | null>>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
+let lastObservedClient: unknown = null;
 // Hooks snapshot the epoch through this call: React Compiler treats a module `let` read in a compiled closure as one
 // value, so `const epoch = cacheEpoch` followed by `epoch !== cacheEpoch` would compile to an always-false check.
 function currentCacheEpoch(): number {
@@ -69,8 +71,7 @@ function getCacheVersion(): number {
   return cacheVersion;
 }
 
-/** Clears cached asset URLs and advances the cache epoch so stale in-flight mints cannot repopulate it. */
-export function clearAssetUrlCache(): void {
+function clearAssetUrlCacheEntries(): void {
   cacheEpoch += 1;
   inFlightMints.clear();
   const hadEntries = assetUrlCache.size > 0;
@@ -78,6 +79,16 @@ export function clearAssetUrlCache(): void {
   if (hadEntries) {
     emitCacheChange();
   }
+}
+
+onClearHostedAssetBlobs(() => {
+  clearAssetUrlCacheEntries();
+});
+
+/** Clears cached asset URLs and advances the cache epoch so stale in-flight mints cannot repopulate it. */
+export function clearAssetUrlCache(): void {
+  clearAssetUrlCacheEntries();
+  clearHostedAssetBlobs();
 }
 
 /** Test/diagnostic helper returning the number of cached entries currently stored. */
@@ -150,7 +161,9 @@ function readFreshCached(key: string): MintedAssetUrl | null {
 }
 
 function writeCachedEntry(key: string, entry: CacheEntry, expectedEpoch: number): boolean {
-  if (expectedEpoch !== cacheEpoch) return false;
+  if (expectedEpoch !== cacheEpoch) {
+    return false;
+  }
   assetUrlCache.delete(key);
   assetUrlCache.set(key, entry);
   if (assetUrlCache.size > MAX_CACHED) {
@@ -187,10 +200,13 @@ export function useAssetUrlState(
     () => client?.getSnapshot().connection === "open",
   );
 
-  // Clear cached URLs and advance epoch in an effect when a connected client closes (never during render).
+  // Clear cached URLs and advance epoch in an effect when a connected client closes or switches hosts (never during render).
   useEffect(() => {
-    if (client && !open) {
+    if (client && (!open || (lastObservedClient !== null && lastObservedClient !== client))) {
       clearAssetUrlCache();
+    }
+    if (client) {
+      lastObservedClient = client;
     }
   }, [client, open]);
 
@@ -228,7 +244,9 @@ export function useAssetUrlState(
         .catch(() => null)
         .then((minted) => {
           inFlightMints.delete(key);
-          if (epoch !== currentCacheEpoch()) return null;
+          if (epoch !== currentCacheEpoch()) {
+            return null;
+          }
           if (minted !== null) {
             writeCached(key, minted, epoch);
           } else {
@@ -270,8 +288,11 @@ export function useAssetUrls(
   const version = useSyncExternalStore(subscribeCache, getCacheVersion);
 
   useEffect(() => {
-    if (client && !open) {
+    if (client && (!open || (lastObservedClient !== null && lastObservedClient !== client))) {
       clearAssetUrlCache();
+    }
+    if (client) {
+      lastObservedClient = client;
     }
   }, [client, open]);
 
@@ -300,32 +321,38 @@ export function useAssetUrls(
       const hit = assetUrlCache.get(key);
       if (hit?.kind === "failed") return [];
       if (hit?.kind === "ok" && isFresh(hit.value)) return [];
+      if (inFlightMints.has(key)) return [];
       return [{ key, resource }];
     });
     if (missing.length === 0) return;
 
-    let cancelled = false;
     const epoch = currentCacheEpoch();
-    void Promise.all(
-      missing.map(async ({ key, resource }) => {
-        const minted = await mintAssetResourceUrl(client, resource, {
-          threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
-          cwd: resolveResourceCwd(resource, null, timelineCwd),
-        }).catch(() => null);
-        if (cancelled || epoch !== currentCacheEpoch()) return;
-        if (minted !== null) {
-          writeCached(key, minted, epoch);
-        } else {
-          writeFailed(key, epoch);
-        }
-      }),
-    );
-
-    return () => {
-      cancelled = true;
-    };
-    // Deps on purpose: keyed by the serialized resource signature and the cache version.
-  }, [signature, client, open, timelineThreadId, timelineCwd, version]);
+    for (const { key, resource } of missing) {
+      const promise: Promise<MintedAssetUrl | null> = mintAssetResourceUrl(client, resource, {
+        threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
+        cwd: resolveResourceCwd(resource, null, timelineCwd),
+      })
+        .catch(() => null)
+        .then((minted) => {
+          if (epoch !== currentCacheEpoch()) {
+            return null;
+          }
+          if (minted !== null) {
+            writeCached(key, minted, epoch);
+          } else {
+            writeFailed(key, epoch);
+          }
+          return minted;
+        })
+        .finally(() => {
+          if (inFlightMints.get(key) === promise) {
+            inFlightMints.delete(key);
+          }
+        });
+      inFlightMints.set(key, promise);
+    }
+    // Deps on purpose: keyed by the serialized resource signature and connection; inFlightMints deduplicates across sibling completions.
+  }, [signature, client, open, timelineThreadId, timelineCwd]);
 
   // Recomputed when the keys or the cache version change (the cache and the clock live outside React): React Compiler
   // caches this call on its arguments, the same inputs the hand-kept ref cache compared before.

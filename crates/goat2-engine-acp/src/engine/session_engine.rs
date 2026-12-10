@@ -170,6 +170,11 @@ impl EngineSession for AcpSession {
         } else {
             None
         };
+        if shared.conn().is_err() {
+            return SteerResult::Declined {
+                reason: "the agent connection is closed".into(),
+            };
+        }
         let steer_ids: Vec<InputId> = inputs.iter().map(|i| i.input_id.clone()).collect();
         let mut boundary_events = Vec::new();
         let (prompt_seq, prev_prompt_seq) = {

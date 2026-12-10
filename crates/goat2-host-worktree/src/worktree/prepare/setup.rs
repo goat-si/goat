@@ -210,10 +210,17 @@ pub(super) async fn run_setup_outcome(
     #[cfg(any(test, feature = "test-support"))]
     if let Some(contents) = test_hooks::REPLACE_SETUP_BEFORE_SPAWN
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&req.project_root)
     {
-        std::fs::write(worktree.join("goat.json"), contents).unwrap();
+        std::fs::write(worktree.join("goat.json"), contents).map_err(|error| {
+            fail(
+                log,
+                PreparationFailureReason::SetupScript,
+                true,
+                error.to_string(),
+            )
+        })?;
     }
     if script.is_async() {
         // Last point a stop prevents it: once handed off, an async script runs on its own.
@@ -318,11 +325,11 @@ pub(super) async fn run_setup_outcome(
     )
     .await
     {
-        Ok(done) if done.exit_code == Some(0) || (report_exit && done.exit_code.is_some()) => {
-            log.note(&format!(
-                "Setup script exited with {}.",
-                done.exit_code.unwrap()
-            ));
+        Ok(crate::worktree::setup_script::SetupCompletion {
+            exit_code: Some(exit_code),
+            ..
+        }) if exit_code == 0 || report_exit => {
+            log.note(&format!("Setup script exited with {}.", exit_code));
             let output_tail = output
                 .lock()
                 .unwrap()
@@ -334,7 +341,7 @@ pub(super) async fn run_setup_outcome(
                 .join("\n");
             Ok(SetupOutcome::Completed {
                 script_name: script.name,
-                exit_code: done.exit_code.unwrap(),
+                exit_code,
                 output_tail: clip(&output_tail, 6000),
             })
         }

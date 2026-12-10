@@ -71,6 +71,7 @@ pub(crate) fn circuit_key_for_call(
             | "thread.interrupt"
             | "thread.stop"
             | "thread.organize"
+            | "thread.set_model"
             | "thread.resend"
             | "task.create"
             | "task.read"

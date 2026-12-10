@@ -27,3 +27,365 @@ pub fn is_plan_mode_option_id(id: &str) -> bool {
         "interactionmode" | "mode" | "permissionmode" | "collaborationmode"
     )
 }
+
+pub const SUMMARY_MODEL_MAX_CHARS: usize = 80;
+pub const SUMMARY_BRANCH_MAX_CHARS: usize = 120;
+
+/// v1 `OrchestratorMcpThreadFoldState` (`"attention"` | `"working"` | `"finished"`).
+pub fn thread_fold_state(card: &goat2_contracts::ThreadCard, busy: bool) -> &'static str {
+    if card.fenced.is_some()
+        || card.needs_you.is_some()
+        || card.status == goat2_contracts::ThreadStatus::NeedsYou
+        || card.status == goat2_contracts::ThreadStatus::Failed
+        || card.children.needs_you > 0
+        || card.children.failed > 0
+    {
+        "attention"
+    } else if busy
+        || card.status == goat2_contracts::ThreadStatus::Running
+        || card.active_run_id.is_some()
+        || card.children.running > 0
+    {
+        "working"
+    } else {
+        "finished"
+    }
+}
+
+/// Compact high-signal summary for `thread.list` / `thread.search` (`detail: "summary"`).
+pub fn thread_summary_json(
+    card: &goat2_contracts::ThreadCard,
+    busy: bool,
+    compact_line: impl Fn(&str, usize) -> Option<String>,
+    summary_line_max_chars: usize,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "threadId": card.id,
+        "title": compact_line(&card.title, summary_line_max_chars).unwrap_or_default(),
+        "status": card.status,
+        "foldState": thread_fold_state(card, busy),
+        "updatedAt": card.updated_at,
+    });
+    if let Some(pid) = &card.project_id {
+        value["projectId"] = serde_json::json!(pid);
+    }
+    if !card.engine.model_selection.model.is_empty() {
+        let model = goat2_contracts::text::clamp_chars(
+            &card.engine.model_selection.model,
+            SUMMARY_MODEL_MAX_CHARS,
+        );
+        value["model"] = serde_json::json!(model);
+    }
+    if let Some(branch) = card
+        .workspace
+        .as_ref()
+        .and_then(|w| w.branch.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        value["branch"] = serde_json::json!(goat2_contracts::text::clamp_chars(
+            branch,
+            SUMMARY_BRANCH_MAX_CHARS
+        ));
+    }
+    if let Some(line) = compact_line(&card.latest_answer_excerpt, summary_line_max_chars) {
+        value["lastAnsweredLine"] = serde_json::json!(line);
+    }
+    if let Some(fenced) = &card.fenced {
+        value["fenced"] = serde_json::json!(fenced);
+    }
+    if let Some(wait) = &card.provider_wait {
+        value["providerWait"] = serde_json::json!(wait);
+    }
+    value
+}
+
+/// Full thread record for `thread.list` / `thread.search` (`detail: "full"`).
+pub fn thread_full_json(
+    card: &goat2_contracts::ThreadCard,
+    busy: bool,
+    compact_line: impl Fn(&str, usize) -> Option<String>,
+    summary_line_max_chars: usize,
+) -> serde_json::Value {
+    let mut value = card_json(card);
+    value["kind"] = serde_json::json!(card.kind);
+    value["foldState"] = serde_json::json!(thread_fold_state(card, busy));
+    if let Some(pid) = &card.project_id {
+        value["projectId"] = serde_json::json!(pid);
+    }
+    if !card.engine.model_selection.model.is_empty() {
+        value["model"] = serde_json::json!(card.engine.model_selection.model);
+    }
+    if !card.engine.provider_instance_id.as_str().is_empty() {
+        value["providerInstanceId"] = serde_json::json!(card.engine.provider_instance_id);
+    }
+    if let Some(branch) = card
+        .workspace
+        .as_ref()
+        .and_then(|w| w.branch.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        value["branch"] = serde_json::json!(branch);
+    }
+    if let Some(line) = compact_line(&card.latest_answer_excerpt, summary_line_max_chars) {
+        value["lastAnsweredLine"] = serde_json::json!(line);
+    }
+    if let Some(active) = &card.active_run_id {
+        value["activeRunId"] = serde_json::json!(active);
+    }
+    if let Some(outcome) = &card.latest_run_outcome {
+        value["latestRunOutcome"] = serde_json::json!(outcome);
+    }
+    if let Some(settled) = &card.settled_at {
+        value["settledAt"] = serde_json::json!(settled);
+    }
+    if let Some(snoozed) = &card.snoozed_until {
+        value["snoozedUntil"] = serde_json::json!(snoozed);
+    }
+    if let Some(archived) = &card.archived_at {
+        value["archivedAt"] = serde_json::json!(archived);
+    }
+    value
+}
+
+/// Compact summary for `project.list` (`detail: "summary"`).
+pub fn project_summary_json(project: &goat2_contracts::Project) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "id": project.id,
+        "title": project.title,
+        "workspaceRoot": project.workspace_root,
+        "scriptCount": project.scripts.len(),
+        "updatedAt": project.updated_at,
+    });
+    if let Some(model) = &project.default_model_selection {
+        let label = if model.instance_id.as_str().is_empty() {
+            model.model.clone()
+        } else {
+            format!("{}/{}", model.instance_id, model.model)
+        };
+        value["defaultModel"] = serde_json::json!(goat2_contracts::text::clamp_chars(
+            &label,
+            SUMMARY_MODEL_MAX_CHARS
+        ));
+    }
+    if let Some(pinned) = &project.pinned_at {
+        value["pinnedAt"] = serde_json::json!(pinned);
+    }
+    if let Some(archived) = &project.archived_at {
+        value["archivedAt"] = serde_json::json!(archived);
+    }
+    value
+}
+
+/// A child as its parent reads it.
+pub fn card_json(card: &goat2_contracts::ThreadCard) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "threadId": card.id,
+        "title": card.title,
+        "status": card.status,
+        "lastExcerpt": card.latest_answer_excerpt,
+        "needsYou": card.needs_you,
+        "updatedAt": card.updated_at,
+        "link": format!("[{}](goat-thread://v1/{})", card.title, card.id),
+    });
+    if let Some(fenced) = &card.fenced {
+        value["fenced"] = serde_json::json!(fenced);
+    }
+    if let Some(wait) = &card.provider_wait {
+        value["providerWait"] = serde_json::json!(wait);
+    }
+    value
+}
+
+pub fn schedule_error_to_surface(
+    error: crate::scheduled_tasks::ScheduleError,
+) -> crate::api::SurfaceResult {
+    use crate::api::{ErrorCode, SurfaceResult};
+    use crate::scheduled_tasks::ScheduleError;
+    let err = |code, reason: &str, msg| SurfaceResult::err(code, reason, msg, false);
+    match error {
+        ScheduleError::NotFound(msg) => err(ErrorCode::NotFound, "scheduled_task_not_found", msg),
+        ScheduleError::InvalidRequest(msg) => err(ErrorCode::InvalidRequest, "invalid_params", msg),
+        ScheduleError::PermissionDenied(msg) => {
+            err(ErrorCode::PermissionDenied, "not_allowed", msg)
+        }
+        ScheduleError::Conflict(msg) => err(ErrorCode::Conflict, "conflict", msg),
+        ScheduleError::Internal(msg) => err(ErrorCode::Internal, "internal", msg),
+    }
+}
+
+pub fn convert_notification_policy(
+    policy: crate::mcp::schedule::NotificationPolicy,
+) -> crate::scheduled_tasks::StoredNotificationPolicy {
+    use crate::mcp::schedule::NotificationPolicy;
+    use crate::scheduled_tasks::StoredNotificationPolicy;
+    match policy {
+        NotificationPolicy::AllRuns => StoredNotificationPolicy::AllRuns,
+        NotificationPolicy::FailedRunsOnly => StoredNotificationPolicy::FailedRunsOnly,
+        NotificationPolicy::ImportantUpdates => StoredNotificationPolicy::ImportantUpdates,
+    }
+}
+
+pub fn convert_schedule_trigger(
+    trigger: &crate::mcp::schedule::ScheduleTriggerInput,
+) -> (
+    crate::scheduled_tasks::StoredSchedule,
+    Option<String>,
+    Option<String>,
+) {
+    use crate::mcp::schedule::{ScheduleTriggerKind, WebhookFilterOp};
+    use crate::scheduled_tasks::{
+        StoredSchedule, StoredWebhookDedupe, StoredWebhookFilter, StoredWebhookFilterOp,
+        StoredWebhookSignature,
+    };
+    match trigger.kind {
+        ScheduleTriggerKind::Interval => (
+            StoredSchedule::Interval {
+                every_ms: trigger.every_ms.unwrap_or(60_000),
+            },
+            None,
+            None,
+        ),
+        ScheduleTriggerKind::FixedTime => (
+            StoredSchedule::FixedTime {
+                time_of_day: trigger.time_of_day.clone().unwrap_or_default(),
+                weekdays: trigger.weekdays.clone().flatten(),
+            },
+            None,
+            None,
+        ),
+        ScheduleTriggerKind::Webhook => {
+            let sig_input = trigger.signature.as_ref().and_then(|o| o.as_ref());
+            let secret = sig_input.and_then(|s| s.secret.clone());
+            let secret_ref = sig_input.and_then(|s| s.secret_ref.clone());
+            let signature = sig_input.map(|s| StoredWebhookSignature {
+                header: s.header.clone(),
+                prefix: s.prefix.clone(),
+                encoding: s.encoding.clone(),
+                required: s.required,
+                secret_set: s.secret_set.unwrap_or(false)
+                    || s.secret.as_deref().is_some_and(|v| !v.is_empty())
+                    || s.secret_ref
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty()),
+                secret_ref: s.secret_ref.clone(),
+            });
+            let dedupe =
+                trigger
+                    .dedupe
+                    .as_ref()
+                    .and_then(|o| o.as_ref())
+                    .map(|d| StoredWebhookDedupe {
+                        replay_key: d.replay_key.clone(),
+                        coalesce_key: d.coalesce_key.clone(),
+                        coalesce_window_seconds: d.coalesce_window_seconds,
+                    });
+            let filters = trigger
+                .filters
+                .as_ref()
+                .and_then(|o| o.as_ref())
+                .map(|list| {
+                    list.iter()
+                        .map(|f| StoredWebhookFilter {
+                            path: f.path.clone(),
+                            op: match f.op {
+                                WebhookFilterOp::Equals => StoredWebhookFilterOp::Equals,
+                                WebhookFilterOp::NotEquals => StoredWebhookFilterOp::NotEquals,
+                                WebhookFilterOp::StartsWith => StoredWebhookFilterOp::StartsWith,
+                                WebhookFilterOp::In => StoredWebhookFilterOp::In,
+                                WebhookFilterOp::Exists => StoredWebhookFilterOp::Exists,
+                            },
+                            value: f.value.clone(),
+                        })
+                        .collect()
+                });
+            (
+                StoredSchedule::Webhook {
+                    signature,
+                    max_delivery_age_minutes: trigger.max_delivery_age_minutes.flatten(),
+                    dedupe,
+                    filters,
+                    allow_checks_without_pull_request: trigger
+                        .allow_checks_without_pull_request
+                        .flatten(),
+                },
+                secret,
+                secret_ref,
+            )
+        }
+    }
+}
+
+pub fn runtime_mode_rank(mode: &goat2_contracts::RuntimeMode) -> u8 {
+    use goat2_contracts::RuntimeMode;
+    match mode {
+        RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => 0,
+        RuntimeMode::AutoAcceptEdits => 1,
+        RuntimeMode::Auto => 2,
+        RuntimeMode::FullAccess => 3,
+    }
+}
+
+pub fn normalize_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> goat2_contracts::RuntimeMode {
+    use goat2_contracts::RuntimeMode;
+    match mode {
+        RuntimeMode::Unknown(_) => RuntimeMode::ApprovalRequired,
+        other => other.clone(),
+    }
+}
+
+/// Validates and resolves a `thread.set_model` patch against `card`:
+/// - refuses permission/Plan-mode option smuggling in `patch.options`, and
+/// - preserves option-based Plan-mode flags across model switches when `interaction_mode` is unset.
+pub fn resolve_thread_set_model_selection(
+    card: &goat2_contracts::ThreadCard,
+    patch: crate::api::ThreadModelSelectionPatch,
+) -> Result<goat2_contracts::ModelSelection, String> {
+    if let Some(opts) = &patch.options {
+        let is_bad =
+            |id: &str| crate::core::is_plan_mode_option_id(id) || is_plan_mode_option_id(id);
+        let bad = match opts {
+            crate::api::ThreadStartMcpOptions::List(list) => list
+                .iter()
+                .find(|opt| is_bad(&opt.id))
+                .map(|opt| opt.id.as_str()),
+            crate::api::ThreadStartMcpOptions::Map(map) => {
+                map.keys().find(|id| is_bad(id)).map(String::as_str)
+            }
+        };
+        if let Some(bad) = bad {
+            return Err(format!(
+                "modelSelection.options cannot modify interaction or permission mode option '{bad}'"
+            ));
+        }
+    }
+    let mut selection = patch.resolve_against(&card.engine.model_selection)?;
+    if crate::core::is_plan_mode_card(card) && card.engine.interaction_mode.is_none() {
+        let preserved: Vec<_> = card
+            .engine
+            .model_selection
+            .options
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .filter(|opt| {
+                crate::core::option_selects_plan_mode(opt)
+                    || (is_plan_mode_option_id(&opt.id)
+                        && matches!(
+                            &opt.value,
+                            goat2_contracts::ProviderOptionSelectionValue::Text(v)
+                                if is_plan_mode_key(v)
+                        ))
+            })
+            .cloned()
+            .collect();
+        if !preserved.is_empty() {
+            let target = selection.options.get_or_insert_with(Vec::new);
+            for opt in preserved {
+                if !target.iter().any(|existing| existing.id == opt.id) {
+                    target.push(opt);
+                }
+            }
+        }
+    }
+    Ok(selection)
+}

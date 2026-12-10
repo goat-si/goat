@@ -388,6 +388,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_thread_search",
     "goat_thread_send",
     "goat_thread_send_attachments",
+    "goat_thread_set_model",
     "goat_thread_start",
     "goat_thread_status",
     "goat_thread_stop",

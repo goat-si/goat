@@ -11,7 +11,7 @@ import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat/contracts";
 import { formatThreadLink } from "@goat/shared/threadLinks";
 import type { TimestampFormat } from "@goat/contracts/settings";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { HostClient } from "../../../../host/client.ts";
 import { remoteActionDetail, remoteProjectSettingsDetail } from "../../../../host/remoteAction.ts";
@@ -328,10 +328,12 @@ export function runThreadMenuPick(
     return;
   }
   switch (picked) {
-    case "find":
-      openThreadFindForId(card.id);
-      window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: card.id }));
+    case "find": {
+      const key = threadKey(card.id, card.machine);
+      openThreadFindForId(key);
+      window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: key }));
       return;
+    }
     case "fork:current": return actions.fork?.("current");
     case "fork:worktree": return actions.fork?.("worktree");
     case "new-thread-on-branch": {

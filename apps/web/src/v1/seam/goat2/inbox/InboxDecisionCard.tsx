@@ -3,7 +3,7 @@
 // custom free-text textarea, Not now (defer) and Submit answer buttons.
 import { useEffect, useState } from "react";
 import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import ChatMarkdown from "../../../components/ChatMarkdown";
 import { Button } from "../../../components/ui/button";
 import { Kbd } from "../../../components/ui/kbd";

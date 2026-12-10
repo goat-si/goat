@@ -417,6 +417,9 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       case "refresh":
         handleRefresh();
         return;
+      case "hard-reload":
+        handleHardReload();
+        return;
       case "back":
         handleBack();
         return;
@@ -564,6 +567,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         onBack={handleBack}
         onForward={handleForward}
         onRefresh={handleRefresh}
+        onHardReload={handleHardReload}
         onStopLoading={canStopLoading ? handleStopLoading : undefined}
         onSubmit={(next) => void handleSubmitUrl(next)}
         onInvalidInput={(next) => void handleSubmitUrl(next)}

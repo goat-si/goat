@@ -81,6 +81,12 @@ describe("frame readers", () => {
     expect((scopeFrameThread(frame) as { threadId: string }).threadId).toBe(threadKey("t", machine));
     const local = { type: "thread_caught_up", subId: "s", threadId: "t" } as unknown as HostFrame;
     expect(scopeFrameThread(local)).toBe(local);
+    const control = {
+      type: "live_view_control_changed",
+      machine,
+      control: { threadId: "t", surface: "desktop", controller: "you", canOperate: true, generation: 1 },
+    } as unknown as HostFrame;
+    expect((scopeFrameThread(control) as { control: { threadId: string } }).control.threadId).toBe(threadKey("t", machine));
   });
 
   it("reads unscoped terminal notices and the input overflow", () => {

@@ -36,6 +36,7 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "thread.interrupt",
             "thread.stop",
             "thread.organize",
+            "thread.set_model",
             "thread.resend",
             "thread.fork",
             "thread.merge_back",

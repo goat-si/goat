@@ -1,13 +1,56 @@
 import { AboutSettingsScreen, V1Boundary } from "@v1/surfaces";
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
+import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
+import {
+  checkHostedWebUpdate,
+  reloadHostedWeb,
+  useHostedVersionStore,
+} from "../hosted/hostedVersion.ts";
+import { useWebT } from "../i18n/index.ts";
 import { SETTINGS_ABOUT_PATH } from "./SettingsMode.tsx";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_ABOUT_PATH };
 
 export function AboutSettingsMain() {
+  const tr = useWebT();
   const updates = useDesktopUpdates();
+  const hostedOrigin = isHostedBrowserOrigin();
+  const hostedVersion = useHostedVersionStore();
   useSettingsV1Location(SETTINGS_ABOUT_PATH);
+
+  if (hostedOrigin && hostedVersion.running !== null) {
+    const running = hostedVersion.running;
+    const description = hostedVersion.checking
+      ? tr("hosted.checkingForUpdate")
+      : hostedVersion.updateAvailable && hostedVersion.latest
+        ? tr("hosted.updateAvailableDescription", { commit: hostedVersion.latest.shortCommit })
+        : tr("hosted.upToDateDescription", { channel: running.channel, commit: running.shortCommit });
+    return (
+      <V1Boundary
+        data-settings-page="about"
+        style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, paddingBlock: 28 }}
+      >
+        <AboutSettingsScreen
+          updateStatus={{
+            description,
+            actionLabel: hostedVersion.updateAvailable
+              ? tr("hosted.reloadToUpdateAction")
+              : tr("hosted.checkForUpdatesAction"),
+            busy: hostedVersion.checking,
+            onAction: () => {
+              if (hostedVersion.updateAvailable) {
+                reloadHostedWeb();
+              } else {
+                void checkHostedWebUpdate();
+              }
+            },
+            ...(hostedVersion.error ? { failureNotice: tr("hosted.updateCheckFailed") } : {}),
+          }}
+        />
+      </V1Boundary>
+    );
+  }
 
   const onAction =
     updates.state?.status === "unlinked_bundle_restart_required"

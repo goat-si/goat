@@ -42,7 +42,11 @@ impl AttachmentUploads {
     /// [PARTIAL_UPLOAD_MAX_AGE_MS] (a body cut off by a crash). Not a thread folder: no gate.
     fn sweep_parts(&self) -> usize {
         let now = self.now();
-        let active = self.active_parts.lock().expect("active parts").clone();
+        let active = self
+            .active_parts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let Ok(entries) = std::fs::read_dir(&self.parts_dir) else {
             return 0;
         };
@@ -188,7 +192,11 @@ impl AttachmentUploads {
                 }
             }
         }
-        let active = self.active_parts.lock().expect("active parts").clone();
+        let active = self
+            .active_parts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let stale = |path: &Path| {
             let Ok(meta) = std::fs::symlink_metadata(path) else {
                 return false;

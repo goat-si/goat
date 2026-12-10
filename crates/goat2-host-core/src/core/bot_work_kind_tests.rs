@@ -172,8 +172,41 @@ async fn wait_for_active_caller(host: &Host, thread: &ThreadId, kind: ThreadKind
     }
 }
 
-/// A registered bot's own session thread, created the way the app creates bots.
+/// A registered bot's own session thread, created the way the app creates bots, with a synthetic
+/// run ([active]).
 async fn bot_caller(host: &Host, key: &str) -> Caller {
+    let thread = bot_thread(host, key).await;
+    active(host, &thread, ThreadKind::Bot)
+}
+
+/// [bot_caller] whose run is real, bound by the bot's actor: a synthetic run is gone once the
+/// actor handles any message (it syncs its runtime after each), such as a child's result while
+/// the bot still spawns.
+async fn running_bot_caller(host: &Host, key: &str) -> Caller {
+    let thread = bot_thread(host, key).await;
+    person_says(host, &thread, &format!("run-{key}"), "work").await;
+    wait_for_active_caller(host, &thread, ThreadKind::Bot).await
+}
+
+/// A person's follow-up `text` to `thread`, under client request id `key`.
+async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str) {
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: format!("req-{key}"),
+        client_request_id: format!("cid-{key}"),
+        thread_id: thread.clone(),
+        text: text.into(),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    })
+    .await
+    .expect("the person's message is accepted");
+}
+
+async fn bot_thread(host: &Host, key: &str) -> ThreadId {
     let reply = host
         .command(ClientFrame::CreateBot {
             runtime_mode: None,
@@ -195,7 +228,7 @@ async fn bot_caller(host: &Host, key: &str) -> Caller {
     let bot = host.bot(&reply.bot_id.expect("bot id")).expect("bot");
     let card = host.inner.store.card(&bot.session_thread_id).unwrap();
     assert!(is_bot_work_caller(host, &card));
-    active(host, &bot.session_thread_id, ThreadKind::Bot)
+    bot.session_thread_id
 }
 
 /// A person's thread; with `bot_id` as a person's `start_thread` may set it on a user thread.
@@ -259,7 +292,7 @@ fn refused_invalid(result: &SurfaceResult) {
 async fn requested_capabilities_are_captured_on_local_spawn_paths() {
     use goat2_contracts::bot::BotSessionCapabilities as Caps;
     let (host, dir) = make_host().await;
-    let bot = bot_caller(&host, "capability-ceiling").await;
+    let bot = running_bot_caller(&host, "capability-ceiling").await;
     // Six spawns below; the bot's default lane limit (4) would queue the later ones.
     let bot_id = crate::bot::registry::bot_of_thread(&host, &bot.thread_id)
         .unwrap()
@@ -297,6 +330,10 @@ async fn requested_capabilities_are_captured_on_local_spawn_paths() {
         profile.capabilities = Some(Caps::NO_PERSONAL_CAPABILITIES)
     })
     .unwrap();
+    // The bot's actor handles messages while the bot spawns: its children's results (this
+    // narrowing restarts the sessions of children still starting, P0-01.8) or, here at a fixed
+    // point, a person's message. The caller's run is the actor's own, so it outlives them.
+    person_says(&host, &bot.thread_id, "mid-spawns", "keep going").await;
     let mut wider = start("cannot widen parent", None);
     wider.capabilities = Some(Caps::PERSONAL_CAPABILITIES);
     let child = started_card(&host, &host.thread_start(&bot, wider).await);

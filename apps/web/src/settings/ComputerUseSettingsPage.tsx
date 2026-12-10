@@ -219,7 +219,7 @@ export function ComputerUseSettingsMain({
   }, [client, permissionsCapability, remoteBlocked, remoteTarget?.nodeId]);
 
   // The desktop bridge acts on this computer only: another machine's helper is never revealed or opened from here.
-  const desktopBridge = typeof window !== "undefined" && !remoteTarget ? window.goat2Desktop : undefined;
+  const desktopBridge = typeof window !== "undefined" && !isRemoteScope ? window.goat2Desktop : undefined;
   const localDesktopPlatform = resolveComputerUsePlatform(desktopBridge?.platform, undefined);
   const isLocalMacDesktop = desktopBridge?.platform === "darwin";
   const platform = resolveComputerUsePlatform(desktopBridge?.platform, permissions?.platform);

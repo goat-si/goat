@@ -20,6 +20,7 @@ import { GlobeIcon, LockIcon, MonitorIcon, MousePointerClickIcon, SmartphoneIcon
 import { toastManager } from "../../../components/ui/toast";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { browserReloadChord } from "../../../../ui-state/browserReloadShortcut.ts";
 import { useAssetUrls } from "../../assets/assetUrls.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
@@ -218,6 +219,7 @@ export function PreviewSessionPicture({
     ? {
         cardId: card.id,
         threadId: card.threadId,
+        ...(card.machine ? { machine: card.machine } : {}),
         ...(surface === "browser" ? { surface } : {}),
         ...(surface === "browser" && card.tabId ? { tabId: card.tabId } : {}),
         ...(card.bundleId ? { bundleId: card.bundleId } : {}),
@@ -247,6 +249,7 @@ export function PreviewSessionPicture({
     interactiveLiveView && surface !== null && card.threadId
       ? {
           threadId: card.threadId,
+          ...(card.machine ? { machine: card.machine } : {}),
           surface,
           ...(surface === "browser" && card.tabId ? { tabId: card.tabId } : {}),
         }
@@ -382,8 +385,8 @@ export function PreviewSessionPicture({
 
   const shownLive = liveNow ?? nextLastLive;
   if (shownLive) {
-    const viewportWidth = liveControl?.viewportWidth ?? liveFrame?.width ?? 1280;
-    const viewportHeight = liveControl?.viewportHeight ?? liveFrame?.height ?? 800;
+    const viewportWidth = liveControl?.viewportWidth ?? liveFrame?.viewportWidth ?? liveFrame?.width ?? 1280;
+    const viewportHeight = liveControl?.viewportHeight ?? liveFrame?.viewportHeight ?? liveFrame?.height ?? 800;
     const canToggleLiveControl = Boolean(
       interactiveLiveView &&
         !isStopped &&
@@ -430,11 +433,21 @@ export function PreviewSessionPicture({
 
     const sendLiveInput = (inputEvent: LiveViewInputEvent) => {
       if (!inLiveControl || !client || !liveControlTarget || typeof client.liveViewInput !== "function") return;
-      void Promise.resolve(client.liveViewInput({ ...liveControlTarget, event: inputEvent })).catch(() => undefined);
+      void Promise.resolve(client.liveViewInput({ ...liveControlTarget, event: inputEvent }))
+        .then((res) => {
+          if (res && !res.ok && res.error?.reason !== "overloaded") {
+            reportLiveControlError(
+              t("previewSessions.liveView.takeControl"),
+              res.error?.message ?? res.error?.reason ?? res.error?.code ?? "Live view input failed.",
+            );
+          }
+        }, () => undefined);
     };
 
     const dispatchPointer = (action: "down" | "move" | "up", pointerEvent: ReactPointerEvent<HTMLDivElement>) => {
       if (!inLiveControl) return;
+      // Desktop CUA ignores hover moves; skip them so hovering never saturates the 64-slot Pen 2 queue.
+      if (action === "move" && surface === "desktop" && (pointerEvent.buttons & 7) === 0) return;
       if (action === "down") {
         pointerEvent.currentTarget.focus();
       }
@@ -459,8 +472,28 @@ export function PreviewSessionPicture({
 
     const dispatchKey = (action: "down" | "up", keyEvent: ReactKeyboardEvent<HTMLDivElement>) => {
       if (!inLiveControl) return;
+      if (keyEvent.nativeEvent.isComposing || keyEvent.key === "Process" || keyEvent.keyCode === 229) return;
+      // Let native paste fire `onPaste` on desktop live views so pasted text/Unicode routes via `LiveViewInputEvent::Text`.
+      if (
+        surface === "desktop" &&
+        action === "down" &&
+        (keyEvent.metaKey || keyEvent.ctrlKey) &&
+        !keyEvent.altKey &&
+        keyEvent.key.toLowerCase() === "v"
+      ) {
+        return;
+      }
       keyEvent.preventDefault();
       keyEvent.stopPropagation();
+      // A page never gets the browser's reload chords as keys, so a browser session reloads through its reload input
+      // (hard reload bypasses the cache), once per press.
+      const reload = surface === "browser" ? browserReloadChord(keyEvent, navigator.platform) : null;
+      if (reload !== null) {
+        if (action === "down" && !keyEvent.repeat) {
+          sendLiveInput({ type: "reload", ...(reload === "hard-reload" ? { ignoreCache: true } : {}) });
+        }
+        return;
+      }
       sendLiveInput({
         type: "key",
         action,
@@ -505,6 +538,18 @@ export function PreviewSessionPicture({
             onPointerDown={inLiveControl ? (ev) => dispatchPointer("down", ev) : undefined}
             onPointerMove={inLiveControl ? (ev) => dispatchPointer("move", ev) : undefined}
             onPointerUp={inLiveControl ? (ev) => dispatchPointer("up", ev) : undefined}
+            onContextMenu={inLiveControl ? (ev) => ev.preventDefault() : undefined}
+            onPaste={
+              inLiveControl
+                ? (ev) => {
+                    const text = ev.clipboardData.getData("text/plain");
+                    if (!text) return;
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    sendLiveInput({ type: "text", text });
+                  }
+                : undefined
+            }
             onKeyDown={inLiveControl ? (ev) => dispatchKey("down", ev) : undefined}
             onKeyUp={inLiveControl ? (ev) => dispatchKey("up", ev) : undefined}
           >

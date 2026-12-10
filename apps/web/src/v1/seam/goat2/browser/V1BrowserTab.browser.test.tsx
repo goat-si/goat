@@ -219,6 +219,63 @@ it("shows the v1 address row with Ask last, turns a new tab into a real one on s
   expect(readGoat2ThreadBrowser(ref).tabs[tabId]).toBeUndefined();
 });
 
+it("reloads the page, never the app, on the browser reload keys pressed in the panel's address bar, and hard-reloads on Shift+Click", async () => {
+  useRightPanelStore.getState().openBrowser(ref, null);
+  await mount();
+  await expect.poll(addressInput).not.toBeNull();
+  await userEvent.fill(addressInput()!, "example.com");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(activeBrowserTabId).not.toBeNull();
+  const runtimeTabId = goat2RuntimeTabId(ref, activeBrowserTabId()!);
+  for (const listener of listeners)
+    listener(runtimeTabId, {
+      tabId: runtimeTabId,
+      webContentsId: 7,
+      navStatus: { kind: "Success", url: "https://example.com/", title: "Example Domain" },
+      canGoBack: false,
+      canGoForward: false,
+      zoomFactor: 1,
+      pictureInPicture: false,
+      colorScheme: "system",
+      audioMuted: false,
+      audible: false,
+      controller: "none",
+      capturing: false,
+      updatedAt: "now",
+    });
+  await expect.poll(() => document.querySelector('[role="tab"]')?.textContent).toContain("Example Domain");
+
+  // Real key events in Chromium: the app-root listener consumes them (so the desktop's View > Reload / Force Reload
+  // accelerators, which run only for unhandled keys, never fire) and reloads the panel's page instead.
+  const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
+  const prevented: boolean[] = [];
+  const watch = (event: KeyboardEvent) => {
+    if (event.code === "KeyR") prevented.push(event.defaultPrevented);
+  };
+  window.addEventListener("keydown", watch);
+  cleanups.push(() => window.removeEventListener("keydown", watch));
+  addressInput()!.focus();
+  calls.length = 0;
+  await userEvent.keyboard(`{${mod}>}{Shift>}R{/Shift}{/${mod}}`);
+  await expect.poll(() => calls.filter(([name]) => name === "hardReload" || name === "refresh")).toEqual([["hardReload", runtimeTabId]]);
+  await userEvent.keyboard(`{${mod}>}r{/${mod}}`);
+  await expect.poll(() => calls.filter(([name]) => name === "hardReload" || name === "refresh")).toEqual([
+    ["hardReload", runtimeTabId],
+    ["refresh", runtimeTabId],
+  ]);
+  expect(prevented).toEqual([true, true]);
+  expect(document.activeElement).toBe(addressInput());
+
+  calls.length = 0;
+  const refresh = document.querySelector<HTMLElement>('[data-surface-subheader] [aria-label="Refresh"]')!;
+  await userEvent.click(refresh, { modifiers: ["Shift"] });
+  await userEvent.click(refresh);
+  await expect.poll(() => calls.filter(([name]) => name === "hardReload" || name === "refresh")).toEqual([
+    ["hardReload", runtimeTabId],
+    ["refresh", runtimeTabId],
+  ]);
+});
+
 it("starts no guest for a kept tab until its Browser tab is shown, and hides Ask without a composer", async () => {
   // The Device tab stands in for "another tab shown"; it renders V1DeviceTab since 81e0650c (before: a Planned placeholder).
   openGoat2BrowserTab(ref, "kept-tab", "https://kept.test/");

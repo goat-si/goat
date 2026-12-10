@@ -619,23 +619,25 @@ impl EntryIndexes {
 /// prefilter :731-734): a literal is escaped; without `caseSensitive` it matches any case. An
 /// invalid regular expression is searched literally and its error reported (v1
 /// `regexFallbackError`, :757-762).
-fn content_pattern(input: &ProjectSearchContentsInput) -> (regex::Regex, Option<String>) {
+fn content_pattern(
+    input: &ProjectSearchContentsInput,
+) -> Result<(regex::Regex, Option<String>), SearchFailure> {
     let build = |source: &str| {
         regex::RegexBuilder::new(source)
             .case_insensitive(!input.case_sensitive)
             .size_limit(1 << 20)
             .build()
     };
-    let literal = || build(&regex::escape(&input.query)).expect("an escaped literal compiles");
+    let literal = || build(&regex::escape(&input.query)).map_err(|_| SearchFailure::SearchFailed);
     if !input.use_regex {
-        return (literal(), None);
+        return Ok((literal()?, None));
     }
     match build(&input.query) {
-        Ok(pattern) => (pattern, None),
-        Err(e) => (
-            literal(),
+        Ok(pattern) => Ok((pattern, None)),
+        Err(e) => Ok((
+            literal()?,
             Some(cap_utf16(&e.to_string(), REGEX_ERROR_MAX_UTF16)),
-        ),
+        )),
     }
 }
 
@@ -731,7 +733,7 @@ pub fn search_contents_excluding(
     {
         return Err(SearchFailure::RootStatFailed);
     }
-    let (pattern, regex_fallback_error) = content_pattern(input);
+    let (pattern, regex_fallback_error) = content_pattern(input)?;
     let deadline = Instant::now() + CONTENT_TIME_BUDGET;
     let limit = input.limit as usize;
     let mut matches = Vec::new();
@@ -877,4 +879,28 @@ fn read_text(
 #[cfg(not(unix))]
 fn same_file(_: &std::fs::Metadata, real: &Path) -> bool {
     std::fs::symlink_metadata(real).is_ok_and(|now| now.is_file())
+}
+
+#[cfg(test)]
+mod pattern_limit_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_literal_returns_search_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let mut input: ProjectSearchContentsInput = serde_json::from_value(serde_json::json!({
+            "cwd": root.path().to_str().unwrap(),
+            "query": "a",
+            "limit": 1,
+            "caseSensitive": false,
+            "wholeWord": false,
+            "useRegex": false
+        }))
+        .unwrap();
+        input.query = "a".repeat(1_100_000);
+        assert!(matches!(
+            search_contents(&IgnoreCache::default(), &input),
+            Err(SearchFailure::SearchFailed)
+        ));
+    }
 }

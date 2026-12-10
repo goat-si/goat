@@ -197,7 +197,7 @@ impl RemoteCards {
     /// A hub whose machine projections hold at most [`MAX_HOT_CARDS`] cards each, capped at
     /// [`MAX_REMOTE_MACHINES`] remote machines.
     pub fn with_default_cap() -> Arc<Self> {
-        Self::new(NonZeroUsize::new(MAX_HOT_CARDS).expect("MAX_HOT_CARDS is non-zero"))
+        Self::new(crate::cards::DEFAULT_HOT_CARDS)
     }
 
     /// A hub whose machine projections hold at most `cap` cards each, capped at

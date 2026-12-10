@@ -134,6 +134,53 @@ describe("offline cache", () => {
     expect(cache.readText("art_a", "artv_" + ARTIFACT_CACHE_MAX_TEXTS, "sha")?.value).toBe("t" + ARTIFACT_CACHE_MAX_TEXTS);
   });
 
+  it("drops the cached versions and texts of an artifact the machine no longer lists", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    const other = createArtifactCache(kv, "env-2");
+    const detailOf = (id: string): ArtifactDetail => ({ artifact: record(id, id, 1), versions: [version(1, true)] });
+    cache.writeList([record("art_a", "A", 1), record("art_b", "B", 1)], 100);
+    for (const id of ["art_a", "art_b"]) {
+      cache.writeDetail(detailOf(id), 100);
+      cache.writeText(id, "artv_1", "sha1", "text of " + id, 100);
+    }
+    other.writeList([record("art_a", "A", 1)], 100);
+    other.writeDetail(detailOf("art_a"), 100);
+
+    // art_a was deleted on the machine: the next live list leaves it out.
+    cache.writeList([record("art_b", "B", 1)], 200, { complete: true });
+    expect(cache.readDetail("art_a")).toBeNull();
+    expect(cache.readText("art_a", "artv_1", "sha1")).toBeNull();
+    expect(cache.readDetail("art_b")?.value).toEqual(detailOf("art_b"));
+    expect(cache.readText("art_b", "artv_1", "sha1")?.value).toBe("text of art_b");
+    expect(cache.pinnedIds([record("art_b", "B", 1)])).toEqual(new Set(["art_b"]));
+    // Another machine's copies are its own.
+    expect(other.readDetail("art_a")?.value).toEqual(detailOf("art_a"));
+    // The freed text slot is not counted against the cap any more.
+    for (let i = 2; i <= ARTIFACT_CACHE_MAX_TEXTS; i++) cache.writeText("art_b", "artv_" + i, "sha", "t" + i, 300 + i);
+    expect(cache.readText("art_b", "artv_1", "sha1")?.value).toBe("text of art_b");
+  });
+
+  it("keeps every cached copy when the list read stopped before the last page", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    const detailOf = (id: string): ArtifactDetail => ({ artifact: record(id, id, 1), versions: [version(1)] });
+    cache.writeList([record("art_a", "A", 1), record("art_b", "B", 1)], 100, { complete: true });
+    cache.writeDetail(detailOf("art_a"), 100);
+    cache.writeText("art_a", "artv_1", "sha1", "text of art_a", 100);
+    // A list cut at the page cap leaves out artifacts that still exist on the machine.
+    cache.writeList([record("art_b", "B", 1)], 200, { complete: false });
+    // They stay listed offline (after what the read returned), so their copies stay reachable and prunable.
+    expect(cache.readList()?.value).toEqual([record("art_b", "B", 1), record("art_a", "A", 1)]);
+    expect(cache.readDetail("art_a")?.value).toEqual(detailOf("art_a"));
+    expect(cache.readText("art_a", "artv_1", "sha1")?.value).toBe("text of art_a");
+    // A later complete read that still leaves art_a out removes its copies.
+    cache.writeList([record("art_b", "B", 1)], 300, { complete: true });
+    expect(cache.readList()?.value).toEqual([record("art_b", "B", 1)]);
+    expect(cache.readDetail("art_a")).toBeNull();
+    expect(cache.readText("art_a", "artv_1", "sha1")).toBeNull();
+  });
+
   it("survives a store that throws", () => {
     const broken = {
       getStringSync: () => {
@@ -162,23 +209,25 @@ describe("list paging", () => {
       c1: { artifacts: [record("b", "B", 1)], nextCursor: "c2" },
       c2: { artifacts: [record("c", "C", 1)] },
     };
-    const all = await Effect.runPromise(
+    const { records: all, complete } = await Effect.runPromise(
       readAllArtifactPages((cursor) => {
         asked.push(cursor);
         return Effect.succeed(pages[cursor ?? "first"]);
       }),
     );
     expect(all.map((r) => r.artifactId)).toEqual(["a", "b", "c"]);
+    expect(complete).toBe(true);
     expect(asked).toEqual([null, "c1", "c2"]);
     // A host that never ends the list is read at most the store's 2,000 artifacts deep.
     let calls = 0;
-    await Effect.runPromise(
+    const capped = await Effect.runPromise(
       readAllArtifactPages(() => {
         calls++;
         return Effect.succeed({ artifacts: [], nextCursor: "again" });
       }),
     );
     expect(calls).toBe(ARTIFACT_LIST_MAX_PAGES);
+    expect(capped.complete).toBe(false);
   });
 });
 
