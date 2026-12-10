@@ -369,7 +369,6 @@ export const BUNDLED_NODE_HELPERS: readonly { readonly dir: string; readonly onS
   { dir: "engine-helper", onShippedNode: true },
   { dir: "forge-helper", onShippedNode: false },
   { dir: "browser-helper", onShippedNode: false },
-  { dir: "speech-helper", onShippedNode: false },
 ];
 
 export interface HelperRuntimeAuditResult {

@@ -232,7 +232,9 @@ pub(crate) fn check_outside_client_policy(
     // 5. Explicitly allowed outside-client tools: enforce read-only cap and scope requirements.
     let required_scope = match path {
         "thread.send" | "thread.launch" | "thread.interrupt" | "thread.organize"
-        | "thread.resend" | "mailbox.register" | "mailbox.close" => SCOPE_ORCHESTRATION_OPERATE,
+        | "thread.set_model" | "thread.resend" | "mailbox.register" | "mailbox.close" => {
+            SCOPE_ORCHESTRATION_OPERATE
+        }
         "thread.list"
         | "thread.read"
         | "thread.status"

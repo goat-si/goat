@@ -46,7 +46,11 @@ import {
 } from "./ComposerSnapShotAction.tsx";
 import { ComposerStatusSheet } from "./composerStatusSheet.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
-import { addComposerFolders, notifyFileAttachmentsUnavailable } from "./folderDrop.ts";
+import {
+  addComposerFolders,
+  notifyFileAttachmentsUnavailable,
+  splitDroppedComposerFiles,
+} from "./folderDrop.ts";
 import {
   includeActiveRuntimeMode,
   resolveProviderSupportedRuntimeModes,
@@ -171,6 +175,8 @@ export function V1ThreadComposer(props: {
   readonly editorRef?: { readonly current: ComposerEditorHandle | null } | undefined;
   /** The thread runs on another machine: a dropped folder's local path means nothing there (GOAT 1 refuses too). */
   readonly folderDropRemote?: boolean | undefined;
+  /** Active thread workspace root for zero-copy local workspace file reference routing. */
+  readonly workspaceCwd?: string | null | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
   readonly dropTargetKey?: string | undefined;
   /** W5-S3: Called when one or more threads are dropped onto the composer surface. */
@@ -316,8 +322,19 @@ export function V1ThreadComposer(props: {
     ? makeWorkspaceFileDropHandlers({
         setDragActive: setIsDragOver,
         addFiles: (files) => {
+          const { workspaceChips, uploadFiles } = splitDroppedComposerFiles({
+            files,
+            workspaceCwd: props.workspaceCwd,
+            remote: props.folderDropRemote,
+          });
+          if (workspaceChips.length > 0 && props.editorRef?.current) {
+            props.editorRef.current.focusAtEnd();
+            props.editorRef.current.insertChips(workspaceChips);
+          }
+          const filesToUpload = props.editorRef?.current ? uploadFiles : files;
+          if (filesToUpload.length === 0) return;
           if (canAttach) {
-            uploads.add(files);
+            uploads.add(filesToUpload);
             focusEditor();
           } else if (uploads !== null) {
             notifyFileAttachmentsUnavailable();
@@ -485,15 +502,20 @@ export function V1ThreadComposer(props: {
                             focusComposer={focusEditor}
                           />
                         ) : null}
-                        {uploads && uploads.items.length > 0 ? (
-                          <ComposerAttachmentStrip
-                            items={uploads.items}
-                            onRemove={uploads.remove}
-                            onRetry={uploads.retry}
-                            videoInput={activeVideoInput}
-                            showVideoDeliveryHint={activeProviderEntry !== null}
-                          />
-                        ) : null}
+                        {(() => {
+                          const visibleAttachments = uploads
+                            ? uploads.items.filter((item) => item.pasteChipId === undefined)
+                            : [];
+                          return uploads && visibleAttachments.length > 0 ? (
+                            <ComposerAttachmentStrip
+                              items={visibleAttachments}
+                              onRemove={uploads.remove}
+                              onRetry={uploads.retry}
+                              videoInput={activeVideoInput}
+                              showVideoDeliveryHint={activeProviderEntry !== null}
+                            />
+                          ) : null;
+                        })()}
                         <div className="relative">{props.input}</div>
                       </div>
                       <div

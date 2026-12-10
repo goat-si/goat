@@ -23,10 +23,17 @@ export interface HoverPreviewIntentOptions {
   readonly dismissKey?: string | number | boolean | null;
   /** Optional mutual-exclusion group (e.g. "sidebar") so at most one card is pending/open at a time. */
   readonly group?: string | undefined;
+  /** Called when the card becomes pending or open; `close` closes it at once (the sidebar hands it to its
+   * one-hover-surface owner, components/sidebar/sidebarHoverSurface.ts). */
+  readonly onActivate?: ((close: () => void) => void) | undefined;
+  /** Called when the card is closed again with nothing pending. */
+  readonly onDeactivate?: (() => void) | undefined;
 }
 
 export interface HoverPreviewIntentController {
   readonly open: boolean;
+  /** True while the card is pending or open. */
+  readonly isActive: () => boolean;
   readonly openImmediately: () => void;
   readonly closeImmediately: () => void;
   readonly onTriggerEnter: () => void;
@@ -44,10 +51,13 @@ export function useHoverPreviewIntent(
     closeDelayMs = DEFAULT_HOVER_CLOSE_DELAY_MS,
     dismissKey,
     group,
+    onActivate,
+    onDeactivate,
   } = options;
   const [open, setOpen] = useState(false);
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeRef = useRef(false);
   const instanceIdRef = useRef<symbol | null>(null);
   if (instanceIdRef.current === null) {
     instanceIdRef.current = Symbol("hover-preview-intent");
@@ -66,6 +76,10 @@ export function useHoverPreviewIntent(
   };
 
   const releaseGroup = () => {
+    if (activeRef.current) {
+      activeRef.current = false;
+      onDeactivate?.();
+    }
     if (!group) return;
     if (activeHoverByGroup.get(group)?.id === instanceId) {
       activeHoverByGroup.delete(group);
@@ -79,12 +93,17 @@ export function useHoverPreviewIntent(
   };
 
   const claimGroup = () => {
-    if (!group) return;
-    const previous = activeHoverByGroup.get(group);
-    if (previous && previous.id !== instanceId) {
-      previous.close();
+    if (group) {
+      const previous = activeHoverByGroup.get(group);
+      if (previous && previous.id !== instanceId) {
+        previous.close();
+      }
+      activeHoverByGroup.set(group, { id: instanceId, close: closeImmediately });
     }
-    activeHoverByGroup.set(group, { id: instanceId, close: closeImmediately });
+    if (!activeRef.current) {
+      activeRef.current = true;
+      onActivate?.(closeImmediately);
+    }
   };
 
   const openImmediately = () => {
@@ -102,7 +121,8 @@ export function useHoverPreviewIntent(
       closeTimerRef.current = null;
     }
     if (open) return;
-    if (openTimerRef.current !== null) clearTimeout(openTimerRef.current);
+    // Already pending: hover intent runs from the first entry, moving across the trigger's children keeps it.
+    if (openTimerRef.current !== null) return;
     openTimerRef.current = setTimeout(() => {
       openTimerRef.current = null;
       setOpen(true);
@@ -166,6 +186,7 @@ export function useHoverPreviewIntent(
 
   return {
     open: enabled && open,
+    isActive: () => activeRef.current,
     openImmediately,
     closeImmediately,
     onTriggerEnter,

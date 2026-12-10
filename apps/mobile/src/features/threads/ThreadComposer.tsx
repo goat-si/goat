@@ -16,7 +16,10 @@ import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/st
 import { AsyncResult } from "effect/reactivity";
 import { useAtomValue } from "@effect/atom-react";
 import { clampFileAttachmentUploadBytes } from "@goat/client-runtime/state/attachments";
-import { pastedTextDisposition, replaceTextSelection } from "@goat/client-runtime/text-paste";
+import {
+  classifyComposerPaste,
+  replaceComposerTextSelection,
+} from "@goat2/client";
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -820,16 +823,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   }}
                   onPasteText={(paste) => {
                     if (isSubmissionLocked) return;
-                    const insertPaste = () => {
-                      const insertion = replaceTextSelection({
-                        value: paste.value,
-                        selection: paste.selection,
-                        text: paste.text,
-                      });
-                      const selection = { start: insertion.cursor, end: insertion.cursor };
-                      props.onChangeDraftMessage(insertion.value);
-                      composerMenu.onSelectionChange(selection);
-                    };
                     const capabilities = props.serverConfig?.environment.capabilities;
                     const advertisedMax =
                       capabilities?.attachmentUploads === true
@@ -844,20 +837,30 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         Math.max(0, paste.selection.end - paste.selection.start) +
                         paste.text.length >
                       PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
+                    const classification = classifyComposerPaste({
+                      text: paste.text,
+                      wouldExceedInputLimit,
+                      canAttach: true,
+                    });
+                    const sanitizedText = classification.sanitizedText;
+                    const insertPaste = () => {
+                      const insertion = replaceComposerTextSelection({
+                        value: paste.value,
+                        selection: paste.selection,
+                        text: sanitizedText,
+                      });
+                      const selection = { start: insertion.cursor, end: insertion.cursor };
+                      props.onChangeDraftMessage(insertion.value);
+                      composerMenu.onSelectionChange(selection);
+                    };
                     const canAttach =
                       maxBytes !== null &&
                       countComposerDraftAttachmentsAfterSelection(composerDraftKey, {
                         text: paste.value,
                         ...paste.selection,
                       }) < PROVIDER_SEND_TURN_MAX_ATTACHMENTS &&
-                      new TextEncoder().encode(paste.text).byteLength <= maxBytes;
-                    if (
-                      pastedTextDisposition({
-                        text: paste.text,
-                        wouldExceedInputLimit,
-                        canAttach: true,
-                      }) === "attachment"
-                    ) {
+                      classification.byteLength <= maxBytes;
+                    if (classification.disposition === "attachment") {
                       if (canAttach) {
                         pendingPastedTextAttachmentCountRef.current += 1;
                         setPendingPastedTextAttachmentCount(
@@ -873,7 +876,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                           );
                         };
                         void props
-                          .onNativePasteText(paste)
+                          .onNativePasteText({ ...paste, text: sanitizedText })
                           .then(finishAttachment, finishAttachment);
                       } else if (!wouldExceedInputLimit) {
                         insertPaste();

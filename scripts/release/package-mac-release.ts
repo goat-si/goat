@@ -8,12 +8,14 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, wri
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { copyLinkFreeHelperTree } from "./package-platform-release.ts";
+import { copyLinkFreeHelperTree, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARY,
   serverHelpersForTarget,
+  speechEngineEntries,
+  SPEECH_ENGINE_DIR,
   cliArchiveFileName,
   cliArchiveStem,
   defaultCommandRunner,
@@ -366,6 +368,19 @@ export async function buildCliArchive(
         `${helper}/node_modules`,
       );
     }
+
+    // The native speech engine the signed app carries beside its goat2-host (goat2-host --speech-worker).
+    for (const entry of speechEngineEntries("darwin", "arm64")) {
+      await assertRegularFile(join(resourcesDir, "bin", entry), entry);
+    }
+    await copyLinkFreeHelperTree(
+      join(resourcesDir, "bin", SPEECH_ENGINE_DIR),
+      join(stageDir, SPEECH_ENGINE_DIR),
+      join(resourcesDir, "bin"),
+      SPEECH_ENGINE_DIR,
+    );
+    // Hosts from before the speech worker accept this archive only with the retired helper's three entries.
+    await writeLegacySpeechHelperStandIns(stageDir);
 
     if (options.serverRuntimeDir === undefined) {
       throw new Error("macOS server archive requires --server-runtime-dir (for pinned darwin-arm64 Node).");

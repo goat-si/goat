@@ -177,7 +177,7 @@ export function WorkLogRow({
         trailing={trailing}
         wrapLabel={wrapLabel}
       />
-      {toggle ? <div id={detailsId}>{children}</div> : children}
+      {toggle ? <div id={detailsId} className="min-w-0">{children}</div> : children}
     </div>
   );
 }
@@ -210,7 +210,7 @@ export function WorkLogDetails({
         atLiveEdgeRef.current = scrollHeight - scrollTop - clientHeight <= LIVE_EDGE_PX;
       }}
       className={cn(
-        "cursor-auto",
+        "min-w-0 cursor-auto",
         kind === "text"
           ? "ms-7 flex max-h-96 flex-col gap-3 overflow-auto px-0.5 py-1 select-text"
           : kind === "panel"

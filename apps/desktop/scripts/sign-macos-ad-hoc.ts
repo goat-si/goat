@@ -208,9 +208,12 @@ export function resolveMacSigningOptions(
 export function signBundledHostBinaries(app: string, identity: string): void {
   const binDir = join(app.replace(/\/+$/, ""), "Contents", "Resources", "bin");
   if (!existsSync(binDir)) return;
-  const entries = readdirSync(binDir).sort();
-  for (const name of entries) {
-    const filePath = join(binDir, name);
+  const entries = readdirSync(binDir).map((name) => join(binDir, name));
+  const speechDir = join(binDir, "speech-engine");
+  if (existsSync(speechDir)) {
+    entries.push(...readdirSync(speechDir).filter((name) => name.endsWith(".dylib")).map((name) => join(speechDir, name)));
+  }
+  for (const filePath of entries.sort()) {
     const stat = lstatSync(filePath);
     if (!stat.isFile()) continue;
     const args =

@@ -1,4 +1,7 @@
-import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@goat/client-runtime/text-paste";
+import {
+  COMPOSER_PASTE_COLLAPSE_MIN_BYTES,
+  COMPOSER_PASTE_COLLAPSE_MIN_LINES,
+} from "@goat2/client";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@goat/contracts";
 import {
   collectComposerInlineTokens,
@@ -93,6 +96,7 @@ interface NativeComposerEditorProps extends ViewProps {
     event: NativePasteTextEvent & NativeSyntheticEvent<{ fragment: string; html: string }>,
   ) => void;
   readonly textPasteThresholdBytes: number;
+  readonly textPasteThresholdLines: number;
   readonly maxInputChars: number;
   readonly onComposerPasteText?: (event: NativePasteTextEvent) => void;
   readonly onComposerFocus?: () => void;
@@ -404,7 +408,8 @@ export function ComposerEditor({
       autoFocus={props.autoFocus ?? false}
       autoCorrect={props.autoCorrect ?? true}
       spellCheck={props.spellCheck ?? true}
-      textPasteThresholdBytes={onPasteText ? PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES : 0}
+      textPasteThresholdBytes={onPasteText ? COMPOSER_PASTE_COLLAPSE_MIN_BYTES : 0}
+      textPasteThresholdLines={onPasteText ? COMPOSER_PASTE_COLLAPSE_MIN_LINES : 0}
       maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
       style={style as StyleProp<ViewStyle>}
       onComposerChange={(event) => {

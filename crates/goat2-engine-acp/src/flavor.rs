@@ -654,13 +654,18 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// Called before each `session/prompt` of `session_id` is sent (v1 Antigravity resets its
     /// read repair, AntigravityAdapterV2.ts:197-198).
     fn prompt_sent(&self, _session_id: &str) {}
+    /// Optional `_meta` attached to GOAT's built-in `"goat"` MCP server entry.
+    fn builtin_mcp_meta(&self) -> Option<serde_json::Map<String, Value>> {
+        None
+    }
     /// v1 `buildPrompt`: the content blocks for the turn's attachments, after the text. None keeps
-    /// the shared handling (images when [Self::supports_image_prompts]). `config_options` is the
-    /// live session's (the current model decides what Antigravity sends).
+    /// the shared handling (images when [Self::supports_image_prompts]). `config_options` and
+    /// `models` reflect the live session's active model (deciding inline media support).
     fn prompt_attachment_blocks(
         &self,
         _init: &InitializeInfo,
         _config_options: &[Value],
+        _models: Option<&crate::wire::ModelState>,
         _attachments: &[PromptAttachment<'_>],
     ) -> Option<Result<Vec<Value>, String>> {
         None

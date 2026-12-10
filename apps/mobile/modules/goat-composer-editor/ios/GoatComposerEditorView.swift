@@ -96,6 +96,7 @@ private final class ComposerTextView: UITextView {
   var onSubmit: ((Bool) -> Void)?
   var isReadOnly = false
   var textPasteThresholdBytes = 0
+  var textPasteThresholdLines = 0
   var maxInputChars = Int.max
   var enterBehavior: ComposerEnterBehavior = .send
   /// JS supplies the actual send outcomes so the iPad Command-hold HUD names the configured actions.
@@ -152,7 +153,7 @@ private final class ComposerTextView: UITextView {
       submitAlternate.wantsPriorityOverSystemBehavior = true
       commands.append(submitAlternate)
     }
-    if textPasteThresholdBytes > 0 {
+    if textPasteThresholdBytes > 0 || textPasteThresholdLines > 0 {
       let pasteAsText = UIKeyCommand(
         input: "v",
         modifierFlags: [.command, .shift],
@@ -247,10 +248,31 @@ private final class ComposerTextView: UITextView {
     return true
   }
 
+  private func countNormalizedLines(_ text: String) -> Int {
+    guard !text.isEmpty else { return 0 }
+    let normalized = text
+      .replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
+    let trimmed = normalized.count > 1 && normalized.hasSuffix("\n")
+      ? String(normalized.dropLast())
+      : normalized
+    var lines = 1
+    for scalar in trimmed.unicodeScalars where scalar == "\n" {
+      lines += 1
+    }
+    return lines
+  }
+
   private func shouldInterceptTextPaste(_ text: String) -> Bool {
-    guard textPasteThresholdBytes > 0, !text.isEmpty else { return false }
+    guard (textPasteThresholdBytes > 0 || textPasteThresholdLines > 0), !text.isEmpty else {
+      return false
+    }
     let pastedLength = (text as NSString).length
-    if pastedLength >= textPasteThresholdBytes || text.utf8.count >= textPasteThresholdBytes {
+    if textPasteThresholdBytes > 0 &&
+      (pastedLength >= textPasteThresholdBytes || text.utf8.count >= textPasteThresholdBytes) {
+      return true
+    }
+    if textPasteThresholdLines > 0 && countNormalizedLines(text) >= textPasteThresholdLines {
       return true
     }
     // Chips occupy one display character but expand to their source in the
@@ -814,6 +836,10 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
 
   func setTextPasteThresholdBytes(_ threshold: Int) {
     textView.textPasteThresholdBytes = threshold
+  }
+
+  func setTextPasteThresholdLines(_ threshold: Int) {
+    textView.textPasteThresholdLines = threshold
   }
 
   func setMaxInputChars(_ maxInputChars: Int) {

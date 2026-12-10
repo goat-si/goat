@@ -189,6 +189,17 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 false,
             );
         }
+        // A reservation from before this check is reconciled as it was sent (the peer may hold it).
+        if !sent.as_ref().is_some_and(|sent| sent.pending(host))
+            && let Err(refusal) = require_remote_launch_folder(
+                args.project_id.as_ref(),
+                args.cwd.as_deref(),
+                args.scratch,
+                args.workspace_strategy.as_ref(),
+            )
+        {
+            return refusal;
+        }
         let forwarded_runtime_mode = if caller_is_plan {
             Some(effective_runtime_mode.clone())
         } else {

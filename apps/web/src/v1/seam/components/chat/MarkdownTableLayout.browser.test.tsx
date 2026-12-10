@@ -245,3 +245,38 @@ describe("Markdown in a 320px right panel", () => {
     expect(Number.parseFloat(getComputedStyle(prHeading).fontSize)).toBeLessThan(20);
   });
 });
+
+describe("Markdown comparison table inside a GOAT 2 thread timeline pane", () => {
+  const FOUR_COL_COMPARISON = [
+    "| 비교 항목 | **Platform A** | **Platform B** | **시사점** |",
+    "|---|---|---|---|",
+    "| **VM 기술 & 단가** | 베어메탈 + gVisor 기본 · 평균 `$0.37/월` (유휴 시 메모리 슬립 → 디스크만 유지) · 무료 `$0` (주 10h) | Firecracker microVM (`<1s` 기동 · 메모리 유지 `<1s` Pause/Resume) · 무료 `$0` (4vCPU/8GiB) · `$20/월+초당 과금` | 메모리 스냅샷 슬립으로 스타터 원가를 월 `$0.3~0.5` 수준까지 압축하고 `<1s` Wake-on-Use 달성 |",
+    "| **인증 & 프록시** | Pure BYOS: 영속 볼륨 내 디바이스 인증 · `setup-token` / API 키 env | VM 내 로그인 후 Snapshot 복제 · Org Secrets HTTPS 헤더 치환 프록시 (`GH_TOKEN` 포함) | 전용 VM + E2E Seal + 역방향 프록시로 서버 토큰 0저장 유지 |",
+  ].join("\n");
+
+  for (const width of [760, 900] as const) {
+    it(`wraps all four columns cleanly inside [data-goat2-timeline-root] at ${width}px without right-edge clipping`, async () => {
+      const box = await mount(
+        <V1Boundary style={{ width }}>
+          <div data-goat2-timeline-root="" style={{ width: "100%" }}>
+            <div className="messages-timeline-scroll overflow-x-hidden">
+              <div className="chat-content-lane">
+                <div data-timeline-row-kind="message" data-message-role="assistant">
+                  <div className="px-1">{markdown(FOUR_COL_COMPARISON)}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </V1Boundary>,
+      );
+      const table = box.querySelector("table")!;
+      const viewport = viewportOf(table);
+      const headers = [...table.querySelectorAll<HTMLElement>("thead th")];
+      expect(headers.length).toBe(4);
+      expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
+      expect(headers[3]!.getBoundingClientRect().right).toBeLessThanOrEqual(
+        viewport.getBoundingClientRect().right + 1,
+      );
+    });
+  }
+});

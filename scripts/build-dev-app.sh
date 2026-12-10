@@ -163,7 +163,7 @@ if [[ "$GOAT2_DEV_INSPECT" == "1" && "$CHANNEL" != "dev" ]]; then
   echo "GOAT2_DEV_INSPECT=1 is for Dev builds only: $APP_NAME ($CHANNEL) never accepts a Node inspector" >&2
   exit 2
 fi
-# Decision B1: the host starts the forge, browser and speech helpers (and the engine helper when the bundle has no
+# Decision B1: the host starts the forge and browser helpers (and the engine helper when the bundle has no
 # Resources/node runtime) with this app's own Electron binary under ELECTRON_RUN_AS_NODE, so the RunAsNode fuse
 # stays on until every bundled helper runs on a shipped Node (scripts/verify-electron-fuses.ts
 # BUNDLED_NODE_HELPERS refuses a fuse-off app that still carries one that does not). With it off the
@@ -859,11 +859,10 @@ FORGE_HELPER_DEPLOY="$REPO/build/forge-helper-deploy"
 echo "==> apps/browser-helper (tsc, pnpm deploy --prod, prune)"
 BROWSER_HELPER_DEPLOY="$REPO/build/browser-helper-deploy"
 "$REPO/scripts/stage-browser-helper.sh" "$BROWSER_HELPER_DEPLOY"
-# Lane P6 voice: the speech helper (apps/speech-helper, transcribe-cpp as in GOAT 1) ships as package.json + dist/ +
-# production node_modules with its native engine, staged and probed by scripts/stage-speech-helper.sh.
-echo "==> apps/speech-helper (tsc, pnpm deploy --prod, prune, probe)"
-SPEECH_HELPER_DEPLOY="$REPO/build/speech-helper-deploy"
-"$REPO/scripts/stage-speech-helper.sh" "$SPEECH_HELPER_DEPLOY"
+# Stage the native engine for the host's speech worker.
+echo "==> native speech engine"
+SPEECH_ENGINE_DEPLOY="$REPO/build/speech-engine-deploy"
+"$REPO/scripts/stage-speech-engine.sh" "$SPEECH_ENGINE_DEPLOY"
 
 # Lane P3-T terminal: herdr-core `hc`, run by goat2-host (terminal::paths looks beside goat2-host,
 # so Contents/Resources/bin/hc). The release tarball is fetched over HTTPS only and must match the
@@ -906,8 +905,9 @@ mkdir -p "$HC_STAGE"
 tar -xzf "$HC_TARBALL" -C "$HC_STAGE" herdr-core LICENSE THIRD-PARTY-NOTICES
 
 # Lane P3-U computer use: goat-cu's cua-driver, the release asset goat2-host pins (cua/pin.rs).
-# scripts/fetch-cua-driver.sh proves it (the release's SHA256SUMS, the pinned sha256, its SLSA build
-# attestation from goat-ci at the pinned commit, and its --version; needs gh) and prints its path.
+# scripts/fetch-cua-driver.sh downloads it from the public mirror goat-si/goat-cu-releases (no credentials) and
+# proves it (the release's SHA256SUMS, the pinned sha256, its SLSA build attestation from goat-ci at the pinned
+# commit, checked offline from the mirrored bundle, and its --version; needs gh) and prints its path.
 # Since G36 the driver ships only inside the computer use helper below (its Contents/Resources/cua-driver):
 # a packaged goat2-host runs computer use only through that helper and never an inherited GOAT2_CUA_DRIVER. MIT: LICENSE and THIRD_PARTY_NOTICES.md ship in the helper (Resources/notices). Cached
 # in fetch-cua-driver.sh's own folder (~/.cache/goat2/cua-driver/<version>/<platform>); it re-checks a cached
@@ -1093,10 +1093,7 @@ mkdir -p "$RES/browser-helper"
 cp "$BROWSER_HELPER_DEPLOY/package.json" "$RES/browser-helper/package.json"
 ditto "$BROWSER_HELPER_DEPLOY/dist" "$RES/browser-helper/dist"
 ditto "$BROWSER_HELPER_DEPLOY/node_modules" "$RES/browser-helper/node_modules"
-mkdir -p "$RES/speech-helper"
-cp "$SPEECH_HELPER_DEPLOY/package.json" "$RES/speech-helper/package.json"
-ditto "$SPEECH_HELPER_DEPLOY/dist" "$RES/speech-helper/dist"
-ditto "$SPEECH_HELPER_DEPLOY/node_modules" "$RES/speech-helper/node_modules"
+ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"
 
 echo "==> Electron fuses (6 security locks; Node inspector off unless a Dev build sets GOAT2_DEV_INSPECT=1; RunAsNode on, Decision B1)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"
@@ -1198,13 +1195,12 @@ FORGE_CHECK="$(printf '%s\n%s\n' \
   || { echo "the bundled forge helper failed to run: not installing $APP_NAME" >&2; exit 1; }
 [[ "$FORGE_CHECK" == *'"driver":"v1"'* ]] \
   || { echo "the bundled forge helper did not initialize with driver v1: not installing $APP_NAME" >&2; exit 1; }
-echo "==> checks: speech helper loads its native engine in the signed app"
+echo "==> checks: speech worker loads the signed native engine"
 SPEECH_CHECK="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
-  env -i PATH=/usr/bin:/bin HOME="$HOME" ELECTRON_RUN_AS_NODE=1 \
-    "$APP/Contents/MacOS/$APP_NAME" "$RES/speech-helper/dist/main.js")" \
-  || { echo "the bundled speech helper failed to run: not installing $APP_NAME" >&2; exit 1; }
-[[ "$SPEECH_CHECK" == *'"ok":true,"engine":"transcribe-cpp"'* ]] \
-  || { echo "the bundled speech helper did not load transcribe-cpp ($SPEECH_CHECK): not installing $APP_NAME" >&2; exit 1; }
+  env -i PATH=/usr/bin:/bin HOME="$HOME" "$RES/bin/goat2-host" --speech-worker "$RES/bin/speech-engine")" \
+  || { echo "the bundled speech worker failed to run: not installing $APP_NAME" >&2; exit 1; }
+[[ "$SPEECH_CHECK" == *'"engine":"transcribe-cpp"'* ]] \
+  || { echo "the bundled speech worker did not load transcribe-cpp ($SPEECH_CHECK): not installing $APP_NAME" >&2; exit 1; }
 echo "==> checks: browser helper initializes, probes, and shuts down in the signed app"
 BROWSER_CHECK="$(printf '%s\n%s\n%s\n' \
   '{"id":1,"method":"initialize","params":{"protocol":1}}' \

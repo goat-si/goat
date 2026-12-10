@@ -40,13 +40,14 @@ const SECURITY_WARNING_META_KEY: &str = "agy.security.warning";
 const WARNING_TEXT_LIMIT: usize = 512;
 const AUTO_REVIEW_FIELD_LIMIT: usize = 256;
 
-/// `agy 1.5.25+` `_meta.antigravity.autoReview` payload attached to `tool_call`,
+/// `_meta.antigravity.autoReview` payload attached to `tool_call`,
 /// `tool_call_update`, and `session/request_permission` messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AntigravityAutoReview {
     pub decision: String,
     pub mode: Option<String>,
     pub trigger: Option<String>,
+    pub trigger_detail: Option<String>,
 }
 
 impl AntigravityAutoReview {
@@ -57,14 +58,21 @@ impl AntigravityAutoReview {
             map.insert("mode".into(), Value::String(mode.clone()));
         }
         if let Some(trigger) = &self.trigger {
-            map.insert("trigger".into(), Value::String(trigger.clone()));
+            if let Some(detail) = &self.trigger_detail {
+                let mut trigger_map = Map::new();
+                trigger_map.insert("type".into(), Value::String(trigger.clone()));
+                trigger_map.insert("detail".into(), Value::String(detail.clone()));
+                map.insert("trigger".into(), Value::Object(trigger_map));
+            } else {
+                map.insert("trigger".into(), Value::String(trigger.clone()));
+            }
         }
         Value::Object(map)
     }
 }
 
-fn bounded_auto_review_field(value: &Value, key: &str) -> Option<String> {
-    let text = str_at(value, key)?.trim();
+fn bounded_auto_review_text(text: &str) -> Option<String> {
+    let text = text.trim();
     if text.is_empty() {
         return None;
     }
@@ -73,6 +81,10 @@ fn bounded_auto_review_field(value: &Value, key: &str) -> Option<String> {
     } else {
         text.to_owned()
     })
+}
+
+fn bounded_auto_review_field(value: &Value, key: &str) -> Option<String> {
+    bounded_auto_review_text(str_at(value, key)?)
 }
 
 /// Extract `_meta.antigravity.autoReview` from a `session/update` envelope, a `tool_call` /
@@ -86,11 +98,19 @@ pub fn parse_auto_review(value: &Value) -> Option<AntigravityAutoReview> {
         .or_else(|| value.pointer("/antigravity/autoReview"))?;
     let decision = bounded_auto_review_field(raw, "decision")?;
     let mode = bounded_auto_review_field(raw, "mode");
-    let trigger = bounded_auto_review_field(raw, "trigger");
+    let (trigger, trigger_detail) = match raw.get("trigger") {
+        Some(Value::String(s)) => (bounded_auto_review_text(s), None),
+        Some(Value::Object(_)) => (
+            bounded_auto_review_field(raw.get("trigger")?, "type"),
+            bounded_auto_review_field(raw.get("trigger")?, "detail"),
+        ),
+        _ => (None, None),
+    };
     Some(AntigravityAutoReview {
         decision,
         mode,
         trigger,
+        trigger_detail,
     })
 }
 
@@ -2368,6 +2388,7 @@ mod tests {
                 decision: "auto_approve".into(),
                 mode: Some("auto".into()),
                 trigger: None,
+                trigger_detail: None,
             }
         );
 
@@ -2394,6 +2415,7 @@ mod tests {
                 decision: "escalate".into(),
                 mode: Some("accept-edits".into()),
                 trigger: Some("needs_confirmation".into()),
+                trigger_detail: None,
             }
         );
 
@@ -2403,6 +2425,33 @@ mod tests {
                 "_meta": {"antigravity": {"autoReview": {"decision": "   ", "mode": "auto"}}}
             })),
             None
+        );
+
+        // Structured trigger object `{type, detail}` parses cleanly and preserves both fields.
+        let structured = parse_auto_review(&json!({
+            "_meta": {
+                "antigravity": {
+                    "autoReview": {
+                        "decision": "escalated",
+                        "mode": "auto",
+                        "trigger": {
+                            "type": "cross_project_isolation",
+                            "detail": "writes outside workspace root"
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("structured trigger autoReview");
+        assert_eq!(structured.decision, "escalated");
+        assert_eq!(structured.mode.as_deref(), Some("auto"));
+        assert_eq!(
+            structured.trigger.as_deref(),
+            Some("cross_project_isolation")
+        );
+        assert_eq!(
+            structured.trigger_detail.as_deref(),
+            Some("writes outside workspace root")
         );
     }
 

@@ -464,6 +464,10 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     editor.textPasteThresholdBytes = threshold
   }
 
+  fun setTextPasteThresholdLines(threshold: Int) {
+    editor.textPasteThresholdLines = threshold
+  }
+
   fun setMaxInputChars(maxInputChars: Int) {
     editor.maxInputChars = maxInputChars
   }
@@ -849,6 +853,7 @@ internal class SelectionAwareEditText(
   var pasteContextListener: ((Map<String, String>) -> Unit)? = null
   var pasteTextListener: ((String, Int, Int) -> Unit)? = null
   var textPasteThresholdBytes = 0
+  var textPasteThresholdLines = 0
   var maxInputChars = Int.MAX_VALUE
   var clipboardFragment = ""
 
@@ -1037,16 +1042,34 @@ internal class SelectionAwareEditText(
     }
   }
 
+  private fun countNormalizedLines(text: String): Int {
+    if (text.isEmpty()) return 0
+    val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+    val end = if (normalized.length > 1 && normalized[normalized.length - 1] == '\n') {
+      normalized.length - 1
+    } else {
+      normalized.length
+    }
+    var lines = 1
+    for (index in 0 until end) {
+      if (normalized[index] == '\n') lines += 1
+    }
+    return lines
+  }
+
   private fun pasteInterceptedText(clip: ClipData?, foldLargeText: Boolean = true): Boolean {
-    val text = if (textPasteThresholdBytes > 0) clip?.plainText() else null
+    val text = if (textPasteThresholdBytes > 0 || textPasteThresholdLines > 0) clip?.plainText() else null
     if (text.isNullOrEmpty()) return false
     val start = minOf(selectionStart, selectionEnd).coerceIn(0, length())
     val end = maxOf(selectionStart, selectionEnd).coerceIn(start, length())
     val exceedsInputLimit = length().toLong() - (end - start) + text.length > maxInputChars
-    val shouldFold = foldLargeText && (
+    val meetsByteThreshold = textPasteThresholdBytes > 0 && (
       text.length >= textPasteThresholdBytes ||
         text.toByteArray(Charsets.UTF_8).size >= textPasteThresholdBytes
       )
+    val meetsLineThreshold = textPasteThresholdLines > 0 &&
+      countNormalizedLines(text) >= textPasteThresholdLines
+    val shouldFold = foldLargeText && (meetsByteThreshold || meetsLineThreshold)
     val shouldIntercept = exceedsInputLimit || shouldFold
     if (shouldIntercept) {
       pasteTextListener?.invoke(text, start, end)

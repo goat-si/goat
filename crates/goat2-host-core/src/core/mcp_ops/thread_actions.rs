@@ -335,4 +335,160 @@ impl Host {
             Err(r) => refused(r),
         }
     }
+
+    /// The [McpHost::thread_set_model] effect: switch an existing thread's model and/or provider
+    /// options while preserving its conversation history and worktree.
+    pub(super) async fn mcp_thread_set_model(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadSetModelArgs,
+    ) -> SurfaceResult {
+        if args.client_request_id.trim().is_empty() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "clientRequestId is required",
+            );
+        }
+        let fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let outside = outside_client_for_caller(caller);
+        let (id, own, ceiling) = if let Some(ref client) = outside {
+            let Some(id) = args.thread_id.clone() else {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "target_required",
+                    "Pass threadId.",
+                );
+            };
+            let Some(ceiling) = client.runtime_mode_ceiling() else {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    "Read-only client cannot change thread model.",
+                );
+            };
+            let card = match self.readable_local_thread(&id) {
+                Ok(card) => card,
+                Err(e) => return *e,
+            };
+            (card.id, false, ceiling)
+        } else {
+            let id = args
+                .thread_id
+                .clone()
+                .unwrap_or_else(|| caller.thread_id.clone());
+            let own = id == caller.thread_id;
+            if !own {
+                if self.is_thread_in_plan_mode(&caller.thread_id) {
+                    return crate::core::plan_mode_read_only_error("thread.set_model");
+                }
+                if let Err(e) = self.own_child_or_launch(caller, &id) {
+                    return *e;
+                }
+            }
+            let Some(ceiling) = self
+                .inner
+                .store
+                .card(&caller.thread_id)
+                .map(|c| c.engine.runtime_mode)
+            else {
+                return err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "calling thread not found",
+                );
+            };
+            (id, own, ceiling)
+        };
+        let _fenced = if own {
+            drop(fenced);
+            None
+        } else {
+            Some(fenced)
+        };
+        let command_key = mcp_command_key(caller, "thread.set_model", &args.client_request_id);
+        self.apply_thread_set_model(&id, args.model_selection, command_key, ceiling, own)
+            .await
+    }
+
+    /// Shared local & remote-peer execution for `thread.set_model`, delegating to `ChangeThread`.
+    pub(crate) async fn apply_thread_set_model(
+        &self,
+        id: &ThreadId,
+        patch: crate::api::ThreadModelSelectionPatch,
+        client_request_id: String,
+        ceiling: goat2_contracts::RuntimeMode,
+        own_running_guard: bool,
+    ) -> SurfaceResult {
+        if client_request_id.trim().is_empty() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "clientRequestId is required",
+            );
+        }
+        let Some(card) = self.inner.store.card(id) else {
+            return err(ErrorCode::NotFound, "thread_not_found", "thread not found");
+        };
+        if card.archived_at.is_some() {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "thread_archived",
+                "Cannot change model on an archived thread.",
+            );
+        }
+        if crate::bot::registry::primary_bot_of_thread(self, id).is_some() {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Use bot.update to change a bot's primary default model.",
+            );
+        }
+        if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) {
+            return err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                "Target thread runtime mode exceeds caller ceiling.",
+            );
+        }
+        let selection =
+            match goat2_host_ports::core::mcp_ops::resolve_thread_set_model_selection(&card, patch)
+            {
+                Ok(sel) => sel,
+                Err(msg) => return err(ErrorCode::InvalidRequest, "invalid_params", msg),
+            };
+        if (own_running_guard || card.active_run_id.is_some())
+            && selection.instance_id != card.engine.provider_instance_id
+        {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "provider_switch_busy",
+                "Cannot switch providers while the thread has an active run; wait for idle or call thread.interrupt first.",
+            );
+        }
+        let frame = crate::api::Command::ChangeThread {
+            req_id: client_request_id.clone(),
+            client_request_id,
+            thread_id: id.clone(),
+            model_selection: Some(selection),
+            runtime_mode: None,
+            interaction_mode: None,
+            follow_up_mode: None,
+            machine: None,
+        };
+        match crate::core::commands::handle(self, frame).await {
+            Ok(_) => match self.inner.store.card(id) {
+                Some(updated) => SurfaceResult::ok(json!({
+                    "threadId": updated.id,
+                    "modelSelection": updated.engine.model_selection,
+                    "sequence": updated.applied_seq,
+                })),
+                None => err(ErrorCode::NotFound, "thread_not_found", "thread not found"),
+            },
+            Err(e) => SurfaceResult::err(e.code, e.reason, e.message, e.retryable),
+        }
+    }
 }

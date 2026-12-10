@@ -88,11 +88,12 @@ impl PeerTerminalInputGate {
     }
 
     pub(super) fn enqueue(&mut self, item: PeerTerminalInput) -> PeerEnqueueOutcome {
+        let is_resize = matches!(item, PeerTerminalInput::Resize { .. });
         let id = match &item {
             PeerTerminalInput::Write { terminal_id, .. }
             | PeerTerminalInput::Resize { terminal_id, .. } => terminal_id.clone(),
         };
-        if self.stopped.contains(&id) {
+        if !is_resize && self.stopped.contains(&id) {
             if !(self.resume.contains(&id) && self.drained()) {
                 return PeerEnqueueOutcome::Suppressed;
             }
@@ -102,8 +103,12 @@ impl PeerTerminalInputGate {
         match self.tx.try_send(item) {
             Ok(()) => PeerEnqueueOutcome::Enqueued,
             Err(mpsc::error::TrySendError::Full(_)) => {
-                self.stopped.insert(id);
-                PeerEnqueueOutcome::Overflowed
+                if is_resize {
+                    PeerEnqueueOutcome::Suppressed
+                } else {
+                    self.stopped.insert(id);
+                    PeerEnqueueOutcome::Overflowed
+                }
             }
             Err(mpsc::error::TrySendError::Closed(_)) => PeerEnqueueOutcome::Suppressed,
         }

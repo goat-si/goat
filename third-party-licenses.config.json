@@ -314,7 +314,7 @@
       "license": "MIT AND MPL-2.0",
       "name": "Cua Driver",
       "version": "0.62.0-goat.2",
-      "sourceUrl": "https://github.com/goat-si/goat-cu/tree/cua-driver-rs-v0.62.0-goat.2",
+      "sourceUrl": "https://github.com/goat-si/goat-cu-releases/tree/main/source/cua-driver-rs-v0.62.0-goat.2",
       "noticeFiles": [
         "apps/desktop/src/cua/notices/LICENSE.md",
         "apps/desktop/src/cua/notices/THIRD_PARTY_NOTICES.md",

@@ -95,6 +95,13 @@ fn server_archive_with(path: &Path, version: &str, omit: &[&str], edit: impl Fn(
         .unwrap()
         .join(format!("server-src-{}", uuid::Uuid::new_v4().simple()));
     let stem = parent.join("goat2-host-linux-x64");
+    // The Linux archive is staged on the machine running the test; a macOS host also requires its own speech
+    // engine library name (server_archive::required_entries), which the Linux list names libtranscribe.so.
+    if cfg!(target_os = "macos") && !omit.contains(&"speech-engine/libtranscribe.so") {
+        let library = stem.join("speech-engine/libtranscribe.dylib");
+        fs::create_dir_all(library.parent().unwrap()).unwrap();
+        fs::write(library, "#!/bin/sh\n").unwrap();
+    }
     for piece in installer_linux_pieces() {
         if omit.contains(&piece.as_str()) {
             continue;

@@ -18,6 +18,7 @@ layer = 2
 goat2-host-kit.workspace = true
 goat2-engine-api.workspace = true
 libc.workspace = true
+libloading.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true

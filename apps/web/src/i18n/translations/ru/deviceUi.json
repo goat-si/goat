@@ -50,7 +50,7 @@
   "deviceUi.refreshDevices": "Обновить устройства",
   "deviceUi.remoteAlsoRunning": "Также запущено на {machine}",
   "deviceUi.remoteDisabled": "Поддержка устройств на {machine} выключена.",
-  "deviceUi.remoteIntro": "Этот тред выполняется на {machine}. Живое видео и управление остаются там; откройте этот тред на {machine}, чтобы смотреть устройство или управлять им.",
+  "deviceUi.remoteIntro": "Этот тред выполняется на {machine}. Изображение экрана и ввод касаний или кнопок передаются напрямую на это устройство.",
   "deviceUi.remoteKindAndroidDevice": "Устройство Android",
   "deviceUi.remoteKindAndroidEmulator": "Эмулятор Android",
   "deviceUi.remoteKindIosDevice": "Устройство iOS",

@@ -165,7 +165,9 @@ function readFreshCached(key: string): MintedAssetUrl | null {
 }
 
 function writeCachedEntry(key: string, entry: CacheEntry, expectedEpoch: number): boolean {
-  if (expectedEpoch !== cacheEpoch) return false;
+  if (expectedEpoch !== cacheEpoch) {
+    return false;
+  }
   assetUrlCache.delete(key);
   assetUrlCache.set(key, entry);
   if (assetUrlCache.size > MAX_CACHED) {
@@ -246,7 +248,9 @@ export function useAssetUrlState(
         .catch(() => null)
         .then((minted) => {
           inFlightMints.delete(key);
-          if (epoch !== currentCacheEpoch()) return null;
+          if (epoch !== currentCacheEpoch()) {
+            return null;
+          }
           if (minted !== null) {
             writeCached(key, minted, epoch);
           } else if (!isWaitingForDesktopHostHttpBase()) {
@@ -321,32 +325,38 @@ export function useAssetUrls(
       const hit = assetUrlCache.get(key);
       if (hit?.kind === "failed") return [];
       if (hit?.kind === "ok" && isFresh(hit.value)) return [];
+      if (inFlightMints.has(key)) return [];
       return [{ key, resource }];
     });
     if (missing.length === 0) return;
 
-    let cancelled = false;
     const epoch = currentCacheEpoch();
-    void Promise.all(
-      missing.map(async ({ key, resource }) => {
-        const minted = await mintAssetResourceUrl(client, resource, {
-          threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
-          cwd: resolveResourceCwd(resource, null, timelineCwd),
-        }).catch(() => null);
-        if (cancelled || epoch !== currentCacheEpoch()) return;
-        if (minted !== null) {
-          writeCached(key, minted, epoch);
-        } else if (!isWaitingForDesktopHostHttpBase()) {
-          writeFailed(key, epoch);
-        }
-      }),
-    );
-
-    return () => {
-      cancelled = true;
-    };
-    // Deps on purpose: keyed by the serialized resource signature and the cache version.
-  }, [signature, client, open, timelineThreadId, timelineCwd, version]);
+    for (const { key, resource } of missing) {
+      const promise: Promise<MintedAssetUrl | null> = mintAssetResourceUrl(client, resource, {
+        threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
+        cwd: resolveResourceCwd(resource, null, timelineCwd),
+      })
+        .catch(() => null)
+        .then((minted) => {
+          if (epoch !== currentCacheEpoch()) {
+            return null;
+          }
+          if (minted !== null) {
+            writeCached(key, minted, epoch);
+          } else if (!isWaitingForDesktopHostHttpBase()) {
+            writeFailed(key, epoch);
+          }
+          return minted;
+        })
+        .finally(() => {
+          if (inFlightMints.get(key) === promise) {
+            inFlightMints.delete(key);
+          }
+        });
+      inFlightMints.set(key, promise);
+    }
+    // Deps on purpose: keyed by the serialized resource signature and connection; inFlightMints deduplicates across sibling completions.
+  }, [signature, client, open, timelineThreadId, timelineCwd]);
 
   // Recomputed when the keys or the cache version change (the cache and the clock live outside React): React Compiler
   // caches this call on its arguments, the same inputs the hand-kept ref cache compared before.
