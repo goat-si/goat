@@ -9,6 +9,9 @@ use goat2_engine_api::EngineError;
 
 use crate::seam::{Backend, ProbeParams, ProbeReport, Sink, StartParams, TextParams};
 
+mod config_content;
+mod model_ref;
+
 pub(crate) async fn start(
     params: StartParams,
     sink: Arc<dyn Sink>,
