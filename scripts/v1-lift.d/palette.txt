@@ -26,7 +26,9 @@ apps/web/src/components/useCommandPaletteSettingsItems.ts
 apps/web/src/components/ThreadCommandSubtitle.tsx
 apps/web/src/components/Sidebar.pointer.ts
 apps/web/src/components/chat/threadContextDrag.ts
-apps/web/src/components/chat/ThreadContextDragGhost.tsx
+# W5-S3: the seam ghost portals into v1PortalRoot() ([data-v1][data-v1-portal]) so v1 Tailwind classes apply and body
+# overflow never clips it; CommandPalette reaches it through the generated re-export.
+bridge:apps/web/src/components/chat/ThreadContextDragGhost.tsx
 apps/web/src/components/chat/threadContextDrop.logic.ts
 apps/web/src/lib/projectPaths.ts
 apps/web/src/lib/panelMenuActions.ts

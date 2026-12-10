@@ -3,8 +3,6 @@ apps/web/src/components/ProjectScriptsControl.tsx
 apps/web/src/components/projectScriptEditor.tsx
 adapted:apps/web/src/components/chat/ThreadDetailsControl.tsx bb630d9ac33ed34fac340b1172557a876434f6e7b285f38121206b1246fb9f4d  # SB-09: no permanent will-change layer on the details buttons (the press scale still animates)
 apps/web/src/components/chat/threadDetailsPanelStyles.ts
-apps/web/src/lib/projectScriptTerminal.ts
-apps/web/src/lib/projectScriptTerminal.test.ts
 apps/web/src/lib/projectScriptKeybindings.ts
 apps/web/src/lib/projectScriptKeybindings.test.ts
 apps/web/src/projectScripts.test.ts

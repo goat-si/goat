@@ -21,7 +21,6 @@
     "src/v1/lib/attachmentUploadQueue.ts",
     "src/v1/seam/components/ProviderAuthTerminal.browser.test.tsx",
     "src/v1/components/terminalDrawerLayout.ts",
-    "src/v1/components/terminal/closingTerminals.ts",
     "src/v1/components/terminal/terminalFontOptions.ts",
     "src/v1/components/terminal/terminalViewportUtils.ts",
     "src/v1/components/terminal/useTerminalLinkValidation.ts"
