@@ -14,7 +14,8 @@ mod http;
 mod json;
 mod required_checks;
 
-pub(crate) use http::MAX_BODY_BYTES;
+/// `requestFj`, `ForgejoCli.ts:423-428`: configure the client pool with this body limit.
+pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 /// No native backend yet: while this returns `None`, selecting the provider refuses its calls.
 pub(super) fn build(_context: &NativeContext) -> Option<Arc<dyn NativeForgeBackend>> {

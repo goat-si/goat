@@ -7,10 +7,6 @@ use super::super::super::super::{
 };
 use super::super::v1_bridge::{Call, ClientPool, Failure, FailureReason, V1Error, V1Result};
 
-/// `requestFj`, `ForgejoCli.ts:374-461`: bound the stream before buffering.
-/// The lead configures the provider's `ClientPool` with this limit.
-pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
-
 /// `requestFj` status-to-reason mapping. Redirects are deliberately not followed: the shared
 /// client refuses them to keep credentials on the admitted origin. Unfollowable redirects and
 /// oversized responses are v1 `failed`; mutation unknown outcomes remain failures as well.
