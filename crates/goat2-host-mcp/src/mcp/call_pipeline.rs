@@ -392,6 +392,12 @@ impl Service {
                 }
                 Ok(())
             }
+            _ if media_gen::handles(path) => {
+                if let Some(Err(message)) = media_gen::validate(path, &args) {
+                    return invalid_args(e, &args, message);
+                }
+                Ok(())
+            }
             _ if pending_request::handles(path) => {
                 if let Some(Err(message)) = pending_request::validate(path, &args) {
                     return invalid_args(e, &args, message);

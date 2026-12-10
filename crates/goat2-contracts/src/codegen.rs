@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 285] = [
+pub const ROOTS: [&str; 295] = [
     "IssueWriteInput",
     "IssueWriteResult",
     "PullRequestPermissionsResult",
@@ -314,6 +314,16 @@ pub const ROOTS: [&str; 285] = [
     "GitPullRequest",
     "GitPullResult",
     "ThreadCardPullRequest",
+    "MediaGenerateImageArgs",
+    "MediaEditImageArgs",
+    "MediaGenerateVideoArgs",
+    "MediaGenerationResult",
+    "MediaModelCapability",
+    "MediaCapabilitiesResponse",
+    "MediaSaveOutputArgs",
+    "MediaSaveOutputResult",
+    "MediaVideoKeyframe",
+    "CompactMediaGenRef",
 ];
 
 const HEADER: &str =
@@ -714,6 +724,16 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GitPullResult>(&cfg)?;
         export::<WidgetDisplayMode>(&cfg)?;
         export::<ThreadCardPullRequest>(&cfg)?;
+        export::<MediaGenerateImageArgs>(&cfg)?;
+        export::<MediaEditImageArgs>(&cfg)?;
+        export::<MediaGenerateVideoArgs>(&cfg)?;
+        export::<MediaGenerationResult>(&cfg)?;
+        export::<MediaModelCapability>(&cfg)?;
+        export::<MediaCapabilitiesResponse>(&cfg)?;
+        export::<MediaSaveOutputArgs>(&cfg)?;
+        export::<MediaSaveOutputResult>(&cfg)?;
+        export::<MediaVideoKeyframe>(&cfg)?;
+        export::<CompactMediaGenRef>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -1239,6 +1259,16 @@ pub fn render_json_schemas() -> Files {
     schema_file::<GitPullRequest>(&mut files, "GitPullRequest");
     schema_file::<GitPullResult>(&mut files, "GitPullResult");
     schema_file::<ThreadCardPullRequest>(&mut files, "ThreadCardPullRequest");
+    schema_file::<MediaGenerateImageArgs>(&mut files, "MediaGenerateImageArgs");
+    schema_file::<MediaEditImageArgs>(&mut files, "MediaEditImageArgs");
+    schema_file::<MediaGenerateVideoArgs>(&mut files, "MediaGenerateVideoArgs");
+    schema_file::<MediaGenerationResult>(&mut files, "MediaGenerationResult");
+    schema_file::<MediaModelCapability>(&mut files, "MediaModelCapability");
+    schema_file::<MediaCapabilitiesResponse>(&mut files, "MediaCapabilitiesResponse");
+    schema_file::<MediaSaveOutputArgs>(&mut files, "MediaSaveOutputArgs");
+    schema_file::<MediaSaveOutputResult>(&mut files, "MediaSaveOutputResult");
+    schema_file::<MediaVideoKeyframe>(&mut files, "MediaVideoKeyframe");
+    schema_file::<CompactMediaGenRef>(&mut files, "CompactMediaGenRef");
     files
 }
 

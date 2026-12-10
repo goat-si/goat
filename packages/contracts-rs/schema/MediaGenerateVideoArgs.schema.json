@@ -1,0 +1,142 @@
+{
+  "$defs": {
+    "MediaProviderChoice": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto",
+            "openai",
+            "google",
+            "xai",
+            "local_cli"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaVideoKeyframe": {
+      "description": "One timestamped interior keyframe anchor for video generation.",
+      "properties": {
+        "imagePath": {
+          "description": "Workspace-relative or thread-scoped image path.",
+          "type": "string"
+        },
+        "timestampSeconds": {
+          "description": "Timestamp offset in seconds strictly inside `(0, duration_seconds)`.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "timestampSeconds",
+        "imagePath"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Input arguments for `media.generate_video`.",
+  "properties": {
+    "aspectRatio": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "audio": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "clientRequestId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "durationSeconds": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "imagePath": {
+      "description": "Optional first-frame image path.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "keyframes": {
+      "description": "Optional interior timestamped keyframes.",
+      "items": {
+        "$ref": "#/$defs/MediaVideoKeyframe"
+      },
+      "type": "array"
+    },
+    "lastFramePath": {
+      "description": "Optional last-frame image path (equal to `image_path` for seamless loops).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "outputPath": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "prompt": {
+      "type": "string"
+    },
+    "provider": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MediaProviderChoice"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "referenceImages": {
+      "description": "Optional subject/style reference images.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "resolution": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sourceVideoPath": {
+      "description": "Optional source video path for edit/extend on supported models.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "prompt"
+  ],
+  "title": "MediaGenerateVideoArgs",
+  "type": "object"
+}

@@ -16,6 +16,7 @@ pub mod fx;
 pub mod fx_skills;
 pub mod grok;
 pub mod grok_auth;
+pub mod grok_media;
 pub mod grok_model;
 pub mod grok_notifications;
 pub mod grok_plan;

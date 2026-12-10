@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Input payload for saving a generated thread media blob to a workspace path.",
+  "properties": {
+    "attachmentId": {
+      "type": "string"
+    },
+    "outputPath": {
+      "type": "string"
+    },
+    "threadId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "threadId",
+    "attachmentId",
+    "outputPath"
+  ],
+  "title": "MediaSaveOutputArgs",
+  "type": "object"
+}

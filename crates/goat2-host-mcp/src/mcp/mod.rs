@@ -37,6 +37,7 @@ pub mod device_dispatch;
 // `host_status`) stay in goat2-host (PART_HOT Wave 2 W2-mcp).
 use goat2_host_ports::mcp::{docs, environment};
 pub mod extra_dispatch;
+pub mod media_gen;
 pub(crate) use goat2_host_ports::mcp::outbound;
 pub mod part5_ops;
 pub mod pending_request;

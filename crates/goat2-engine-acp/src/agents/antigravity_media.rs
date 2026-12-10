@@ -54,16 +54,13 @@ const MAX_NAME_BYTES: usize = 255;
 const MAX_LOCATION_BYTES: usize = MAX_PARTS * (MAX_NAME_BYTES + 1);
 const MAX_DEPTH: usize = 12;
 
-/// Image blocks for the media files this session's agent saved in its own brain folder and named
-/// in a finished tool's result (`sources`: the result's `rawOutput` and `content`).
-pub fn tool_result_images(
+/// Image blocks for the media files this session's agent (or a host-verified child session such as
+/// the `image-generator` subagent) saved in its brain folder and named in a finished tool's result.
+pub fn tool_result_images_for_sessions(
     profile: &Path,
-    session_id: &str,
+    session_ids: &[&str],
     sources: &[Option<&Value>],
 ) -> Vec<Value> {
-    let Some(brain) = BrainFolder::new(profile, session_id) else {
-        return Vec::new();
-    };
     let mut texts = Vec::new();
     let mut left = MAX_SCAN_BYTES;
     for source in sources.iter().flatten() {
@@ -71,22 +68,58 @@ pub fn tool_result_images(
     }
     let mut images = Vec::new();
     let mut total = 0u64;
-    for location in brain.locations(&texts) {
-        if images.len() >= MAX_IMAGES {
-            break;
-        }
-        // A file past the bytes left is not read at all.
-        let Some((mime, bytes)) = brain.read_image(&location, MAX_TOTAL_BYTES - total) else {
+    for session_id in session_ids {
+        let Some(brain) = BrainFolder::new(profile, session_id) else {
             continue;
         };
-        let len = bytes.len() as u64;
-        if total.saturating_add(len) > MAX_TOTAL_BYTES {
-            continue;
+        for location in brain.locations(&texts) {
+            if images.len() >= MAX_IMAGES {
+                return images;
+            }
+            let Some((mime, bytes)) = brain.read_image(&location, MAX_TOTAL_BYTES - total) else {
+                continue;
+            };
+            let len = bytes.len() as u64;
+            if total.saturating_add(len) > MAX_TOTAL_BYTES {
+                continue;
+            }
+            total += len;
+            images.push(tool_media::image_block(mime, &bytes));
         }
-        total += len;
-        images.push(tool_media::image_block(mime, &bytes));
     }
     images
+}
+
+/// Image blocks for the media files this session's agent saved in its own brain folder and named
+/// in a finished tool's result (`sources`: the result's `rawOutput` and `content`).
+pub fn tool_result_images(
+    profile: &Path,
+    session_id: &str,
+    sources: &[Option<&Value>],
+) -> Vec<Value> {
+    tool_result_images_for_sessions(profile, &[session_id], sources)
+}
+
+/// Returns the subagent role string if `tool` invokes Antigravity's built-in `image-generator`
+/// subagent, so the driver can resolve its verified child session folder via `subagents/*.json`.
+pub fn image_generator_subagent_role(tool: &crate::items::ToolState) -> Option<String> {
+    let input = tool.raw_input.as_ref().and_then(Value::as_object)?;
+    let type_name = input
+        .get("TypeName")
+        .or_else(|| input.get("typeName"))
+        .or_else(|| input.get("type_name"))
+        .and_then(Value::as_str)?;
+    if !type_name.trim().eq_ignore_ascii_case("image-generator") {
+        return None;
+    }
+    let role = input
+        .get("Role")
+        .or_else(|| input.get("role"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("image-generator");
+    Some(role.to_owned())
 }
 
 fn collect_strings<'a>(value: &'a Value, depth: usize, out: &mut Vec<&'a str>, left: &mut usize) {
@@ -652,5 +685,49 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert_eq!(images(&profile, &text).len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extracts_images_from_verified_image_generator_child_session_only() {
+        let child_id = "7bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+        let (dir, profile, _brain) = profile_with(&[]);
+        let child_brain = profile.join("antigravity-acp/brain").join(child_id);
+        std::fs::create_dir_all(&child_brain).unwrap();
+        std::fs::write(child_brain.join("render.png"), PNG).unwrap();
+        let text = format!("{}/render.png", child_brain.to_str().unwrap());
+        let src = json!({"content": [{"type": "text", "text": text}]});
+
+        // Without passing the verified child session id, cross-session reads stay blocked.
+        assert!(tool_result_images(&profile, SESSION, &[Some(&src)]).is_empty());
+        // With the host-verified child session id, the generated image is promoted.
+        let got = tool_result_images_for_sessions(&profile, &[SESSION, child_id], &[Some(&src)]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["mimeType"], "image/png");
+
+        let subagent_tool = crate::items::ToolState {
+            tool_call_id: "c1".into(),
+            name: None,
+            title: Some("invoke_subagent".into()),
+            kind: None,
+            status: Some("completed".into()),
+            raw_input: Some(json!({"TypeName": "image-generator", "Role": "Icon Illustrator"})),
+            raw_output: None,
+            content: None,
+            meta: None,
+            locations: None,
+            started_ms: 0,
+            changed_paths: None,
+            is_screen: false,
+            is_code_run: false,
+            is_unresolved_goat_call: false,
+            cell_title: None,
+            output_put: false,
+        };
+        assert_eq!(
+            image_generator_subagent_role(&subagent_tool).as_deref(),
+            Some("Icon Illustrator")
+        );
+        let _ = dir;
     }
 }

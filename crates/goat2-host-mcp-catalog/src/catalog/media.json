@@ -1,0 +1,319 @@
+[
+  {
+    "path": "media.generate_image",
+    "name": "goat_media_generate_image",
+    "summary": "Generate an image with an official BYOK media model",
+    "description": "Generate an image via an official BYOK vendor API (Google Nano Banana 3, OpenAI GPT Image 2.6, or xAI Grok Imagine), store it as a thread media blob, and optionally copy it to outputPath. Returns compact metadata and attachmentId.",
+    "guide": "Use only when the user explicitly asks for an image; never use for charts, diagrams, or tables (use html.render or mermaid). Do not duplicate the generated image in Markdown when GOAT already renders the card inline. Pass a unique clientRequestId so retries never double-bill. Supported providers: auto, google, openai, xai.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Calls an official BYOK media API using the owner's configured vault key and stores the output in this thread's blobs (plus an optional validated outputPath).",
+    "requires": "thread",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "annotations": {
+      "title": "Generate image",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "description": "Detailed visual description of the image to generate."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["auto", "openai", "google", "xai", "local_cli"],
+          "description": "Provider route. Defaults to auto (first configured official BYOK key)."
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional explicit model id (e.g. gemini-nano-banana-3, gpt-image-2.6-sunburst, grok-imagine-image-2.0)."
+        },
+        "referenceImages": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "maxItems": 16,
+          "description": "Optional workspace-relative or thread-blob reference image paths."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional aspect ratio (e.g. 1:1, 16:9, 9:16, 4:3, 3:4)."
+        },
+        "resolution": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional resolution tier or size (e.g. 1K, 2K, 4K, 1024x1024)."
+        },
+        "transparentBackground": {
+          "type": "boolean",
+          "description": "Request RGBA transparent PNG background (supported on gemini-nano-banana-3 and gpt-image-2.6-*)."
+        },
+        "outputFormat": {
+          "type": "string",
+          "enum": ["png", "webp", "jpeg", "svg"],
+          "description": "Optional output format (defaults to png)."
+        },
+        "outputPath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional workspace-relative (or full-access absolute) path to also save the generated file."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$",
+          "description": "Retry key preventing duplicate paid generation."
+        }
+      },
+      "required": ["prompt", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Generate a transparent app icon",
+        "args": {
+          "prompt": "Minimal monochrome geometric compass icon, crisp vector edges, centered",
+          "provider": "auto",
+          "aspectRatio": "1:1",
+          "transparentBackground": true,
+          "outputPath": "assets/compass-icon.png",
+          "clientRequestId": "img-icon-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "media.edit_image",
+    "name": "goat_media_edit_image",
+    "summary": "Edit an existing image with reference images or an alpha mask",
+    "description": "Edit one or more workspace or thread images via an official BYOK vendor API (with optional alpha mask inpainting on supported models), persist the result as a thread media blob, and optionally write to outputPath.",
+    "guide": "Pass at least one image in referenceImages (workspace-relative or thread blob path). Optional maskPath performs hard-mask inpainting on gemini-nano-banana-3 or soft-mask + deterministic outside-mask pixel preservation on gpt-image-2.6-*. Pass a unique clientRequestId.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Calls an official BYOK media API using the owner's configured vault key and persists the edited output in this thread's blobs (plus an optional validated outputPath).",
+    "requires": "thread",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "annotations": {
+      "title": "Edit image",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "description": "Instructions describing how to edit the input image(s)."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["auto", "openai", "google", "xai", "local_cli"],
+          "description": "Provider route. Defaults to auto."
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional explicit model id."
+        },
+        "referenceImages": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "minItems": 1,
+          "maxItems": 16,
+          "description": "Primary source image followed by optional style/subject reference image paths."
+        },
+        "maskPath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional PNG mask path for inpainting (supported on gemini-nano-banana-3 and gpt-image-2.6-*)."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional output aspect ratio."
+        },
+        "resolution": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional output resolution."
+        },
+        "transparentBackground": {
+          "type": "boolean",
+          "description": "Request RGBA transparent PNG background on supported models."
+        },
+        "outputFormat": {
+          "type": "string",
+          "enum": ["png", "webp", "jpeg", "svg"],
+          "description": "Optional output format (defaults to png)."
+        },
+        "outputPath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional workspace-relative (or full-access absolute) save path."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$",
+          "description": "Retry key preventing duplicate paid edits."
+        }
+      },
+      "required": ["prompt", "referenceImages", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Edit an image with a mask",
+        "args": {
+          "prompt": "Replace the background wall with brushed anodized aluminum",
+          "referenceImages": ["assets/product.png"],
+          "maskPath": "assets/product-mask.png",
+          "outputPath": "assets/product-edited.png",
+          "clientRequestId": "img-edit-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "media.generate_video",
+    "name": "goat_media_generate_video",
+    "summary": "Generate or edit a video with official BYOK video models",
+    "description": "Generate, edit, or extend a video clip via official live BYOK APIs (xAI grok-imagine-video-1.5 / 1.5-lite / grok-imagine-video, Google gemini-omni-1.2-flash, or Vertex AI veo-3.1-generate-001), persist the MP4 in thread blobs, and optionally copy it to outputPath.",
+    "guide": "Supports text-to-video, first frame (imagePath), last frame (lastFramePath), interior timestamped keyframes, referenceImages, durationSeconds, aspectRatio, resolution, native audio, and sourceVideoPath editing. OpenAI video API is permanently sunset and refused offline. Never use for UI motion graphics. Pass a unique clientRequestId.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Calls an official BYOK video API using the owner's configured vault key and persists the MP4 in this thread's blobs (plus an optional validated outputPath).",
+    "requires": "thread",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "annotations": {
+      "title": "Generate video",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "description": "Motion, scene, lighting, and camera prompt for the video."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["auto", "xai", "google", "openai", "local_cli"],
+          "description": "Provider route. Defaults to auto (xAI or Google)."
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional explicit model id (e.g. grok-imagine-video-1.5, gemini-omni-1.2-flash, veo-3.1-generate-001)."
+        },
+        "imagePath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional first-frame image path."
+        },
+        "lastFramePath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional last-frame image path (equal to imagePath for seamless loops)."
+        },
+        "keyframes": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "timestampSeconds": { "type": "number", "exclusiveMinimum": 0 },
+              "imagePath": { "type": "string", "minLength": 1, "maxLength": 1024 }
+            },
+            "required": ["timestampSeconds", "imagePath"],
+            "additionalProperties": false
+          },
+          "description": "Optional interior timestamped keyframes (spaced on 1/3s grid for xAI)."
+        },
+        "referenceImages": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "maxItems": 14,
+          "description": "Optional subject/style reference images (capped at 720p on xAI video)."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15,
+          "description": "Clip duration in seconds."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional aspect ratio (e.g. 16:9, 9:16, 1:1)."
+        },
+        "resolution": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional resolution (e.g. 480p, 720p, 1080p, 4k)."
+        },
+        "audio": {
+          "type": "boolean",
+          "description": "Enable or mute native generated audio."
+        },
+        "sourceVideoPath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional source MP4 path for video editing or extension on supported models."
+        },
+        "outputPath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional workspace-relative (or full-access absolute) save path."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$",
+          "description": "Retry key preventing duplicate paid video generation."
+        }
+      },
+      "required": ["prompt", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Generate a 6-second 720p video with first frame",
+        "args": {
+          "prompt": "Slow dolly push toward the lighthouse lantern as mist drifts across the rocks",
+          "provider": "xai",
+          "model": "grok-imagine-video-1.5",
+          "imagePath": "assets/lighthouse-start.png",
+          "durationSeconds": 6,
+          "resolution": "720p",
+          "audio": true,
+          "outputPath": "assets/lighthouse.mp4",
+          "clientRequestId": "vid-lighthouse-1"
+        }
+      }
+    ]
+  }
+]

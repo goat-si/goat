@@ -1,0 +1,239 @@
+{
+  "$defs": {
+    "CompactMediaGenRef": {
+      "additionalProperties": true,
+      "description": "Compact media generation reference preserved inside `CompactToolOutput.media_gen`\n(bounded well within `COMPACT_TOOL_OUTPUT_MAX_BYTES = 8192`) so Web and Mobile timeline\ncards survive log replay without storing raw base64 payloads.",
+      "properties": {
+        "aspectRatio": {
+          "type": "string"
+        },
+        "attachmentId": {
+          "type": "string"
+        },
+        "durationMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "keyframeCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/MediaKind"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/MediaOperation"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "referenceCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "revisedPrompt": {
+          "type": "string"
+        },
+        "savedPath": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "MediaKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "image",
+            "video"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaOperation": {
+      "anyOf": [
+        {
+          "enum": [
+            "generate_image",
+            "edit_image",
+            "generate_video",
+            "edit_video",
+            "extend_video"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Deterministic compact result envelope returned by `media.*` tools and HTTP endpoints.",
+  "properties": {
+    "aspectRatio": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "attachmentId": {
+      "description": "Thread-scoped attachment id registered in `AssetService`.",
+      "type": "string"
+    },
+    "blobPath": {
+      "description": "Relative blob path inside the thread folder (`blobs/...`).",
+      "type": "string"
+    },
+    "durationMs": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "hasAudio": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "height": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "jobId": {
+      "type": "string"
+    },
+    "keyframeCount": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "kind": {
+      "$ref": "#/$defs/MediaKind"
+    },
+    "mediaGen": {
+      "$ref": "#/$defs/CompactMediaGenRef",
+      "description": "Compact metadata payload mirrored for timeline card promotion."
+    },
+    "mimeType": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "operation": {
+      "$ref": "#/$defs/MediaOperation"
+    },
+    "prompt": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "referenceCount": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "revisedPrompt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "savedPath": {
+      "description": "Optional workspace or approved absolute path where the output was also saved.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sha256": {
+      "description": "Lowercase SHA-256 hex digest of the persisted media artifact.",
+      "type": "string"
+    },
+    "sizeBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "transparentBackground": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "width": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "jobId",
+    "kind",
+    "operation",
+    "provider",
+    "model",
+    "attachmentId",
+    "blobPath",
+    "mimeType",
+    "sizeBytes",
+    "sha256",
+    "prompt",
+    "referenceCount",
+    "keyframeCount",
+    "mediaGen"
+  ],
+  "title": "MediaGenerationResult",
+  "type": "object"
+}

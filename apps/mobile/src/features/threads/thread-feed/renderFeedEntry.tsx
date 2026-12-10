@@ -24,6 +24,7 @@ import {
   ThreadMarkdownImage,
   ThreadMarkdownImageView,
 } from "../ThreadMarkdownImage";
+import { MobileMediaGenCard } from "../../media-gen/MobileMediaGenCard";
 import { TURN_FOLD_HEIGHT, VIEWED_IMAGE_GAP } from "./constants";
 import { MessageAttachmentList } from "./MessageAttachments";
 import { renderMessageEntry } from "./renderMessageEntry";
@@ -167,24 +168,42 @@ export function renderFeedEntry(
             )}
           </View>
         ))}
-        {toolImages.map((img) => (
-          <View
-            key={`tool-image:${img.threadId}:${img.itemId}:${img.index}`}
-            style={{ width: thumbnailWidth }}
-          >
-            <ThreadMarkdownImage
-              environmentId={props.environmentId}
-              resource={{
-                _tag: "tool-output-image",
-                threadId: img.threadId,
-                itemId: img.itemId,
-                index: img.index,
-              }}
-              alt={img.label}
-              onPressPreview={props.onPressPreview}
-            />
-          </View>
-        ))}
+        {toolImages.map((img) =>
+          img.mediaGen ? (
+            <View
+              key={`tool-media-gen:${img.threadId}:${img.itemId}:${img.index}`}
+              style={{ width: props.contentWidth }}
+            >
+              <MobileMediaGenCard
+                environmentId={props.environmentId}
+                threadId={img.threadId}
+                itemId={img.itemId}
+                index={img.index}
+                label={img.label}
+                data={img.mediaGen}
+                onPressPreview={props.onPressPreview}
+                onPlaybackStart={props.onPlaybackStart}
+              />
+            </View>
+          ) : (
+            <View
+              key={`tool-image:${img.threadId}:${img.itemId}:${img.index}`}
+              style={{ width: thumbnailWidth }}
+            >
+              <ThreadMarkdownImage
+                environmentId={props.environmentId}
+                resource={{
+                  _tag: "tool-output-image",
+                  threadId: img.threadId,
+                  itemId: img.itemId,
+                  index: img.index,
+                }}
+                alt={img.label}
+                onPressPreview={props.onPressPreview}
+              />
+            </View>
+          ),
+        )}
       </View>
     );
   }

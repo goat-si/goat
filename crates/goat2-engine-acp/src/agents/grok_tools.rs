@@ -690,6 +690,7 @@ pub fn normalize_mcp_tool_call(tool: &mut ToolState) {
 /// report exit_code 0 before the monitor ends through `_x.ai/task_completed`.
 pub fn normalize_tool_call_state(tool: &mut ToolState) {
     normalize_mcp_tool_call(tool);
+    super::grok_media::normalize_grok_media_tool(tool);
     if let Some(title) = resolve_title(tool)
         && tool.title.as_deref() != Some(title.as_str())
     {

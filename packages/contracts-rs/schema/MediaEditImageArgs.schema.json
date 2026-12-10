@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "MediaProviderChoice": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto",
+            "openai",
+            "google",
+            "xai",
+            "local_cli"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Input arguments for `media.edit_image`.",
+  "properties": {
+    "aspectRatio": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "clientRequestId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "maskPath": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "outputFormat": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "outputPath": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "prompt": {
+      "type": "string"
+    },
+    "provider": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MediaProviderChoice"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "referenceImages": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "resolution": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "transparentBackground": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "prompt"
+  ],
+  "title": "MediaEditImageArgs",
+  "type": "object"
+}

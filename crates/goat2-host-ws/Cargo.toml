@@ -29,6 +29,7 @@ goat2-host-cua.workspace = true
 goat2-host-diagnostics.workspace = true
 goat2-host-engines.workspace = true
 goat2-host-kit.workspace = true
+goat2-host-media-gen.workspace = true
 goat2-host-memory.workspace = true
 goat2-host-mesh.workspace = true
 goat2-host-peer.workspace = true

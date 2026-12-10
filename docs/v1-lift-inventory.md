@@ -8495,6 +8495,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | ./types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | ./workEntryLabels | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/workEntryLabels.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/client-runtime/state/cloud-task | LIFT | packages/client-runtime/src/state/cloudTask.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat2/client | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat2/client/line-counts | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -8524,6 +8525,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | ../../../../filePathDisplay | LIFT | apps/web/src/filePathDisplay.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | ../../../../types | LIFT | apps/web/src/types.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workGroupRows.ts | @goat2/client | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workGroupRows.ts | @goat/client-runtime/work-log/item-detail | LIFT | packages/client-runtime/src/work-log/itemDetail.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workGroupRows.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workGroupRows.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |

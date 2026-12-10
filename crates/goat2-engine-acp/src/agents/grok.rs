@@ -564,6 +564,14 @@ impl AcpFlavor for Grok {
         grok_tools::normalize_tool_call_state(&mut tool);
         tool
     }
+    fn tool_result_images_in_workspace(
+        &self,
+        _session_id: &str,
+        workspace: Option<(&std::path::Path, &goat2_engine_api::tool_media::PinnedRoot)>,
+        tool: &ToolState,
+    ) -> Vec<Value> {
+        super::grok_media::grok_tool_result_images(tool, workspace)
+    }
     /// v1 `extractSubagentUpdate: extractXAiAcpSubagentUpdate` (adapter.ts:448).
     fn extract_subagent(&self, tool: &ToolState) -> Option<SubagentUpdate> {
         grok_tools::subagent_update(tool)

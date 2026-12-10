@@ -334,6 +334,12 @@ impl McpHost for Host {
     fn artifacts_enabled(&self) -> bool {
         self.artifact_store().is_some()
     }
+    fn asset_service(&self) -> Option<std::sync::Arc<crate::assets::AssetService>> {
+        Some(self.inner.files.assets().clone())
+    }
+    async fn media_caller_context(&self, c: &Caller) -> Option<crate::api::MediaCallerContext> {
+        crate::api::WsHost::thread_media_context(self, &c.thread_id).await
+    }
     async fn provider_list(
         &self,
         caller: &Caller,

@@ -13,6 +13,7 @@ export function ComposerAttachmentButton(props: {
   readonly onPickMedia: () => Promise<void>;
   readonly onPickFiles: () => Promise<void>;
   readonly onTakePhoto: () => Promise<void>;
+  readonly onOpenMediaStudio?: (() => void) | undefined;
 }) {
   const gt = useSafeGT();
   const { scale } = useAndroidControlSizing();
@@ -21,6 +22,9 @@ export function ComposerAttachmentButton(props: {
     { id: "camera", title: gt("Take Photo"), image: "camera" },
     ...(props.supportsFiles
       ? [{ id: "files", title: gt("Choose Files"), image: "folder" } satisfies MenuAction]
+      : []),
+    ...(props.onOpenMediaStudio
+      ? [{ id: "media-studio", title: gt("Media Studio"), image: "photo.on.rectangle" } satisfies MenuAction]
       : []),
   ];
   const button = (
@@ -58,6 +62,8 @@ export function ComposerAttachmentButton(props: {
           void props.onTakePhoto();
         } else if (nativeEvent.event === "files") {
           void props.onPickFiles();
+        } else if (nativeEvent.event === "media-studio") {
+          props.onOpenMediaStudio?.();
         }
       }}
     >

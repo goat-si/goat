@@ -29,6 +29,7 @@ goat2-host-engines.workspace = true
 goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-mcp-catalog.workspace = true
+goat2-host-media-gen.workspace = true
 # Pen node id for the Remote MCP Connect bridge (remote_mcp_tunnel::query_pen_node_id).
 goat2-host-peer.workspace = true
 goat2-host-ports.workspace = true

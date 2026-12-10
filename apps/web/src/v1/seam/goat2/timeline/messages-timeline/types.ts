@@ -1,4 +1,5 @@
 import type { CloudRunCard } from "@goat/client-runtime/state/cloud-task";
+import type { MediaGenCardData } from "@goat2/client";
 import type { WorkLogLineCounts } from "@goat2/client/line-counts";
 import type {
   contextCompactionTokenCounts,
@@ -230,6 +231,7 @@ export interface InlineToolOutputImageRef {
   readonly itemId: TurnItemId;
   readonly index: number;
   readonly label: string;
+  readonly mediaGen?: MediaGenCardData;
 }
 
 export type TurnFoldStatus = "worked" | "stopped" | "continued";

@@ -8,9 +8,11 @@
 //! returned from any vault method, NEVER logged, and NEVER echoed in error strings or `Debug`
 //! representations.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use goat2_contracts::{
     MAX_MANAGED_SECRET_DESCRIPTION_UTF16, MAX_MANAGED_SECRET_DOMAIN_CHARS,
@@ -107,11 +109,25 @@ impl VaultError {
     }
 }
 
+/// Process-wide per-canonical-dir vault locks so separate `ManagedSecretsVault::open` handles
+/// targeting the same secrets folder serialize cleanly across list/create/rotate/revoke/read.
+static VAULT_DIR_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn vault_dir_lock(dir: &Path) -> Arc<Mutex<()>> {
+    let key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut map = VAULT_DIR_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
+    map.entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 /// Owner-only host-managed secrets vault separating metadata from raw values.
 pub struct ManagedSecretsVault {
     dir: PathBuf,
     index_path: PathBuf,
     store: FileSecretStore,
+    dir_lock: Arc<Mutex<()>>,
     clock: Clock,
 }
 
@@ -136,10 +152,12 @@ impl ManagedSecretsVault {
         })?;
         let index_path = dir.join(INDEX_FILENAME);
         tighten_if_present(&index_path);
+        let dir_lock = vault_dir_lock(&dir);
         Ok(Self {
             dir,
             index_path,
             store,
+            dir_lock,
             clock,
         })
     }
@@ -147,11 +165,59 @@ impl ManagedSecretsVault {
     /// Lists metadata-only entries sorted deterministically by name, then id.
     /// Never reads raw `.bin` secret value files.
     pub fn list(&self) -> Result<Vec<ManagedSecretEntry>, VaultError> {
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let lock = self.store.consume_lock();
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut entries = self.read_index()?.entries;
         sort_entries(&mut entries);
         Ok(entries)
+    }
+
+    /// Host-internal lookup of a secret's plaintext value by exact case-insensitive name.
+    ///
+    /// Security invariant: callers MUST pass only hardcoded allowlisted secret names (never
+    /// untrusted user/agent input) and MUST keep the returned [SecretPlaintext] strictly in-memory
+    /// (never logged, serialized, or returned in tool/API responses).
+    pub fn read_secret_value_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<SecretPlaintext>, VaultError> {
+        let name = validate_name(name)?;
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let index = self.read_index()?;
+        let Some(entry) = index
+            .entries
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(&name))
+        else {
+            return Ok(None);
+        };
+        let key = value_key(&entry.id);
+        let Some(bytes) = self.store.get(&key).map_err(map_store_err)? else {
+            return Ok(None);
+        };
+        let value = String::from_utf8(bytes).map_err(|_| VaultError::Storage)?;
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(SecretPlaintext::new(trimmed.to_owned())))
+    }
+
+    /// Returns true if a secret with the given case-insensitive name is present in the vault
+    /// without reading raw value files.
+    pub fn has_secret_by_name(&self, name: &str) -> Result<bool, VaultError> {
+        let name = validate_name(name)?;
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let index = self.read_index()?;
+        Ok(index
+            .entries
+            .iter()
+            .any(|e| e.name.eq_ignore_ascii_case(&name)))
     }
 
     /// Creates a new secret, persisting raw bytes in an owner-only `.bin` file and recording only
@@ -165,6 +231,7 @@ impl ManagedSecretsVault {
         let description = validate_description(input.description.as_deref())?;
         validate_plaintext(&input.value)?;
 
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let lock = self.store.consume_lock();
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut index = self.read_index()?;
@@ -217,6 +284,7 @@ impl ManagedSecretsVault {
         let id = validate_id(id)?;
         validate_plaintext(&value)?;
 
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let lock = self.store.consume_lock();
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut index = self.read_index()?;
@@ -249,6 +317,7 @@ impl ManagedSecretsVault {
     pub fn revoke(&self, id: &str) -> Result<String, VaultError> {
         let id = validate_id(id)?;
 
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let lock = self.store.consume_lock();
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut index = self.read_index()?;
