@@ -8,7 +8,7 @@
 // Cases (each one a fresh copy of Electron.app):
 //   release-app            release policy, intact app.asar: the app starts from app.asar.
 //   release-helper         release policy, ELECTRON_RUN_AS_NODE=1 <exe> helper.js: runs as Node. This is how the host
-//                          starts the engine, forge, browser and speech helpers (Decision B1).
+//                          starts the engine, forge and browser helpers (Decision B1).
 //   run-as-node-off        RunAsNode=false, same helper launch: the binary ignores ELECTRON_RUN_AS_NODE and starts the
 //                          app instead, so every helper would be gone. This is the B1 blocker.
 //   tampered-header        release policy, app.asar replaced after Info.plist was stamped: refused at start.

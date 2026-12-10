@@ -1,4 +1,4 @@
-//! Per-session supervisor for the packaged speech helper.
+//! Per-session supervisor for the speech worker (`goat2-host --speech-worker <engine dir>`, [super::worker]).
 use super::{
     ActiveAccelerator, SpeechAcceleration, SpeechBackend, SpeechBackendError, SpeechService,
     SpeechSessionConfig,
@@ -8,6 +8,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    ffi::OsString,
     path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex, Weak},
@@ -28,9 +29,8 @@ type Slot = Arc<AsyncMutex<Option<Session>>>;
 
 pub struct HelperSpeechBackend {
     service: Weak<SpeechService>,
-    node: PathBuf,
-    entry: PathBuf,
-    run_as_node: bool,
+    program: PathBuf,
+    args: Vec<OsString>,
     request_timeout: Duration,
     sessions: Mutex<HashMap<String, Slot>>,
     procs: Arc<HelperProcs>,
@@ -126,17 +126,12 @@ fn failed(message: &str) -> SpeechBackendError {
 }
 
 impl HelperSpeechBackend {
-    pub fn new(
-        service: &Arc<SpeechService>,
-        node: PathBuf,
-        entry: PathBuf,
-        run_as_node: bool,
-    ) -> Self {
+    /// A backend that starts `program args...` per session (the worker command plus its engine folder).
+    pub fn new(service: &Arc<SpeechService>, program: PathBuf, args: Vec<OsString>) -> Self {
         Self {
             service: Arc::downgrade(service),
-            node,
-            entry,
-            run_as_node,
+            program,
+            args,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             sessions: Mutex::new(HashMap::new()),
             procs: Arc::default(),
@@ -216,17 +211,14 @@ impl HelperSpeechBackend {
         path: &std::path::Path,
         acceleration: &str,
     ) -> Result<(Session, bool), SpeechBackendError> {
-        let mut command = std::process::Command::new(&self.node);
+        let mut command = std::process::Command::new(&self.program);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
-            .arg(&self.entry)
+            .args(&self.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         goat2_engine_api::process::scrub_host_runtime_env(&mut command);
-        if self.run_as_node {
-            command.env("ELECTRON_RUN_AS_NODE", "1");
-        }
         let mut command = tokio::process::Command::from(command);
         // Its own process group (Unix) or job (Windows): ending the engine ends the native
         // transcriber processes it starts too.
