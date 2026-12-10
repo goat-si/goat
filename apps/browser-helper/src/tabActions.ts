@@ -11,6 +11,8 @@ import { resolveInlinePdfReadPage } from "./inlinePdf.ts";
 import { originOfUrl, readDocIdentity, type TabGuardStore } from "./tabGuards.ts";
 import { executeTabSecretFill } from "./tabSecretFill.ts";
 import { executeTabNavigationOp } from "./tabNavActions.ts";
+import { executeWaitFor } from "./tabWait.ts";
+import { withActionWitness } from "./tabWitness.ts";
 import { stageUploadFiles, trackTabUploadStaging } from "./uploadSecurity.ts";
 
 export { isAllowedNavigationUrl };
@@ -311,7 +313,7 @@ export async function executeTabOp(input: {
     if (blocked !== null && blocked !== undefined) return refused(blocked);
   }
 
-  const outcome = await dispatchTabOpCore(input, expired, cancelled);
+  const outcome = await withActionWitness(tab, op, () => dispatchTabOpCore(input, expired, cancelled));
   if (
     isMutating &&
     op !== "claim" &&
@@ -808,45 +810,15 @@ async function dispatchTabOpCore(
     case "wait_for": {
       const condition = parseCondition(request["condition"]);
       const timeoutMs = request["timeoutMs"];
-      if (
-        !condition ||
-        (timeoutMs !== undefined && (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 0))
-      ) {
+      if (!condition || (timeoutMs !== undefined && (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 0))) {
         return refused("params_not_allowed");
       }
       if (expired()) return refused("expired");
-      const waitBudget = Math.min(timeoutMs ?? 5000, remainingMs(deadline, monotonicNow));
-      const until = monotonicNow() + waitBudget;
-      const maxPolls = Math.ceil(waitBudget / 100) + 2;
-      let polls = 0;
-      let last: { readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: TabNavPhase } = {
-        met: false,
-        url: redactUrl(tab.page.url()),
-        title: redactText(await tab.page.title().catch(() => "")),
-        navPhase: tab.navPhase,
-      };
-      while (true) {
-        if (expired()) return refused("expired");
-        const checked = await checkTabCondition(tab, condition);
-        if (expired()) return refused("expired");
-        last = checked;
-        if (checked.met) {
-          return {
-            kind: "ok",
-            value: { status: "met", met: true, url: checked.url, title: checked.title, navPhase: checked.navPhase },
-          };
-        }
-        polls += 1;
-        const left = Math.min(until, deadline) - monotonicNow();
-        if (left <= 0 || polls >= maxPolls) {
-          return {
-            kind: "ok",
-            value: { status: "timeout", met: false, url: last.url, title: last.title, navPhase: last.navPhase },
-          };
-        }
-        const slept = await sleepWithAbort(Math.min(100, left), signal);
-        if (!slept || expired()) return refused("expired");
-      }
+      return executeWaitFor({
+        tab, condition, timeoutMs, deadline, monotonicNow, ...(signal ? { signal } : {}), expired,
+        checkFull: () => checkTabCondition(tab, condition),
+        isSecretFenced: () => isTabSecretFenced(tab),
+      });
     }
 
     case "evaluate": {

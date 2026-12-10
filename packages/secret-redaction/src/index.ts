@@ -326,3 +326,4 @@ export function redactDiagnosticText(text: string): string {
 export const REDACTION_REPLACEMENT = REPLACEMENT;
 
 export { checkBlockedEvaluateExpression, type EvaluateGuardVerdict } from "./evaluateGuard.ts";
+export * from "./pageWitness.ts";

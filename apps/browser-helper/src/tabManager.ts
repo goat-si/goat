@@ -563,7 +563,7 @@ export class TabManager {
         if (op === "close") {
           if (isHumanTakeoverActive(resolved.page)) return { outcome: refused("user_in_control") };
           await this.closeTabInternal(resolved);
-          return { outcome: dispatchedOk(requestId) };
+          return { outcome: dispatchedOk(requestId, { _verification: { verdict: "confirmed", evidence: ["observed:tab_closed"] } }) };
         }
         const handle = this.toLiveTabHandle(resolved);
         const outcome = await executeTabOp({
@@ -859,6 +859,7 @@ export class TabManager {
           value: {
             url: redactUrl(finalUrl),
             title: redactText(title),
+            _verification: { verdict: "confirmed", evidence: ["observed:tab_opened"] },
           },
           receipt: { kind: "dispatched", requestId },
         },

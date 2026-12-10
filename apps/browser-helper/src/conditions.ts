@@ -73,19 +73,18 @@ export function parseTarget(raw: unknown): ScreenTabTarget | null {
   return null;
 }
 
+// Page load states the Desktop browser takes too: load, domContentLoaded and networkIdle all mean the nav phase "loaded".
+const LOAD_STATES: ReadonlySet<string> = new Set(["idle", "loading", "loaded", "failed", "load", "domContentLoaded", "networkIdle"]);
+
+export function loadStateMet(navPhase: TabNavPhase, expected: NonNullable<ScreenTabCondition["loadState"]>): boolean {
+  return expected === "load" || expected === "domContentLoaded" || expected === "networkIdle" ? navPhase === "loaded" : navPhase === expected;
+}
+
 export function parseCondition(raw: unknown): ScreenTabCondition | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const loadState = obj["loadState"];
-  if (
-    loadState !== undefined &&
-    loadState !== "idle" &&
-    loadState !== "loading" &&
-    loadState !== "loaded" &&
-    loadState !== "failed"
-  ) {
-    return null;
-  }
+  if (loadState !== undefined && !LOAD_STATES.has(loadState as string)) return null;
   let target: ScreenTabTarget | undefined;
   if (obj["target"] !== undefined) {
     const parsed = parseTarget(obj["target"]);
@@ -103,7 +102,7 @@ export function parseCondition(raw: unknown): ScreenTabCondition | null {
     ...(typeof obj["text"] === "string" ? { text: obj["text"] } : {}),
     ...(typeof obj["urlIncludes"] === "string" ? { urlIncludes: obj["urlIncludes"] } : {}),
     ...(typeof obj["urlGlob"] === "string" ? { urlGlob: obj["urlGlob"] } : {}),
-    ...(loadState !== undefined ? { loadState } : {}),
+    ...(loadState !== undefined ? { loadState: loadState as NonNullable<ScreenTabCondition["loadState"]> } : {}),
     ...(target !== undefined ? { target } : {}),
     ...(typeof obj["enabled"] === "boolean" ? { enabled: obj["enabled"] } : {}),
     ...(typeof obj["checked"] === "boolean" ? { checked: obj["checked"] } : {}),
@@ -148,7 +147,7 @@ export function evaluateCondition(input: {
 }): { readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: TabNavPhase } {
   const { status, condition, observation, resolvedSelectorNodeId } = input;
   let met = true;
-  if (condition.loadState !== undefined && status.navPhase !== condition.loadState) met = false;
+  if (condition.loadState !== undefined && !loadStateMet(status.navPhase, condition.loadState)) met = false;
   if (met && condition.urlIncludes !== undefined && !status.url.includes(condition.urlIncludes)) met = false;
   if (met && condition.urlGlob !== undefined && !globMatches(condition.urlGlob, status.url)) met = false;
 

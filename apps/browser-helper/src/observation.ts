@@ -66,7 +66,7 @@ export interface ScreenTabCondition {
   readonly text?: string;
   readonly urlIncludes?: string;
   readonly urlGlob?: string;
-  readonly loadState?: TabNavPhase;
+  readonly loadState?: TabNavPhase | "load" | "domContentLoaded" | "networkIdle";
   readonly target?: ScreenTabTarget;
   readonly enabled?: boolean;
   readonly checked?: boolean;

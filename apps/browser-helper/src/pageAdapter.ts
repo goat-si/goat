@@ -26,6 +26,8 @@ import { createChildFrameTracker, type RawObserveResult } from "./pageFrames.ts"
 import { buildShadowScrollAtPointExpression, buildShadowScrollOffsetsExpression, parseShadowScrollOffsets } from "./shadowScroll.ts";
 import { EDITABLE_AT_POINT_SCRIPT } from "./liveControl.ts";
 import { prepareScreenshotRedaction, runWithSubframeSettleRetry } from "./screenshotRedaction.ts";
+import { createPageWitnessMethods } from "./pageWitness.ts";
+import type { PageActionWitness, PageWaitArgs, PageWaitResult, PageWitnessArgs } from "@goat2/secret-redaction";
 
 export type ModifierKey = "alt" | "ctrl" | "meta" | "shift";
 
@@ -122,6 +124,9 @@ export interface PageLike {
     options: { readonly maxWidth: number; readonly quality: number; readonly maxBytes: number },
   ): Promise<{ readonly jpeg: Buffer; readonly width: number; readonly height: number }>;
   sendCdp?(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown>;
+  /** In-page DOM wait and action witness (isolated world); null when the run failed or the document went away. */
+  waitConditionInPage?(args: PageWaitArgs): Promise<PageWaitResult | null>;
+  actionWitness?(args: PageWitnessArgs): Promise<PageActionWitness | null>;
   probeEditableAtPoint?(x: number, y: number): Promise<boolean>;
   collectCookies?(): Promise<ReadonlyArray<DynamicCookieEntry>>;
   collectDynamicSecrets?(): Promise<DynamicSecretsSnapshot>;
@@ -249,6 +254,7 @@ function wrapPlaywrightPage(
   async function runInIsolatedWorld(
     expression: string,
     returnByValue: boolean,
+    awaitPromise = false,
   ): Promise<{ readonly session: CDPSession; readonly value?: unknown; readonly objectId?: string }> {
     const session = await ensureCdpSession();
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -258,6 +264,7 @@ function wrapPlaywrightPage(
           expression,
           contextId,
           returnByValue,
+          ...(awaitPromise ? { awaitPromise: true } : {}),
         });
         if (evaluated.exceptionDetails) {
           const text = evaluated.exceptionDetails.exception?.description ?? evaluated.exceptionDetails.text;
@@ -319,6 +326,7 @@ function wrapPlaywrightPage(
   }
 
   return {
+    ...createPageWitnessMethods(async (expression) => (await runInIsolatedWorld(expression, true, true)).value),
     url: () => page.url(),
     title: () => page.title(),
     async goto(url, timeoutMs, signal) {
