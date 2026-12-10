@@ -25,6 +25,7 @@ import {
   renderSlackManifestYaml,
 } from "./manifest.ts";
 import { SlackStreamRegistry, type SlackStreamMode } from "./streams.ts";
+import { SLACK_TOOL_METHODS, dispatchSlackTool } from "./toolsApi.ts";
 import {
   createSlackLeaseFence,
   defaultSlackClock,
@@ -434,6 +435,7 @@ export class SlackIpc {
       case "slack/manifest":
         return this.manifest(params);
       default:
+        if (SLACK_TOOL_METHODS.has(method)) return dispatchSlackTool(method, params, (p, run) => this.withLease(p, run));
         throw new SlackIpcError("bad_request", `unknown Slack method ${method}`);
     }
   }

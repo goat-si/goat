@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 285] = [
+pub const ROOTS: [&str; 286] = [
     "IssueWriteInput",
     "IssueWriteResult",
     "PullRequestPermissionsResult",
@@ -289,6 +289,7 @@ pub const ROOTS: [&str; 285] = [
     "SlackLeaseState",
     "SlackOutboxEntry",
     "SlackOutboxStatus",
+    "SlackToolOptIns",
     "GuestShareRecord",
     "GuestShareCreateInput",
     "GuestShareSnapshotView",
@@ -664,6 +665,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SlackLeaseState>(&cfg)?;
         export::<SlackOutboxEntry>(&cfg)?;
         export::<SlackOutboxStatus>(&cfg)?;
+        export::<SlackToolOptIns>(&cfg)?;
         export::<OwnerProfile>(&cfg)?;
         export::<AccountState>(&cfg)?;
         export::<EntitlementSnapshot>(&cfg)?;
@@ -1206,6 +1208,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SlackLeaseState>(&mut files, "SlackLeaseState");
     schema_file::<SlackOutboxEntry>(&mut files, "SlackOutboxEntry");
     schema_file::<SlackOutboxStatus>(&mut files, "SlackOutboxStatus");
+    schema_file::<SlackToolOptIns>(&mut files, "SlackToolOptIns");
     schema_file::<OwnerProfile>(&mut files, "OwnerProfile");
     schema_file::<AccountState>(&mut files, "AccountState");
     schema_file::<EntitlementSnapshot>(&mut files, "EntitlementSnapshot");
@@ -1532,6 +1535,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "slack_lease_state",
         "slack_outbox_entry",
         "slack_outbox_status",
+        "slack_tool_opt_ins",
         "owner_profile",
         "account_state",
         "entitlement_snapshot",

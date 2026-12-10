@@ -20,34 +20,10 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
     }
     let result = match request {
         SlackChannelOp::GetSettings => settings(&rt, DEFAULT_CONNECTION_ID).await?,
-        SlackChannelOp::Configure {
-            connection_id,
-            enabled,
-            auth_mode,
-            unlinked_runtime_mode_ceiling,
-            channel_scope,
-            allowed_channel_ids,
-            bot_bindings,
-            credentials,
-        } => {
-            let connection_id = connection_id.unwrap_or_else(|| DEFAULT_CONNECTION_ID.to_owned());
-            let request = SlackConfigureRequest {
-                connection_id: connection_id.clone(),
-                enabled,
-                credentials: credentials.map(|c| SlackCredentialsUpdate {
-                    app_token: c.app_token.map(|s| s.as_str().to_owned()),
-                    bot_token: c.bot_token.map(|s| s.as_str().to_owned()),
-                    signing_secret: c.signing_secret.map(|s| s.as_str().to_owned()),
-                    clear_credentials: c.clear_credentials,
-                }),
-                team_id: None,
-                bot_user_id: None,
-                auth_mode: Some(auth_mode),
-                unlinked_runtime_mode_ceiling: Some(unlinked_runtime_mode_ceiling),
-                channel_scope: Some(channel_scope),
-                allowed_channel_ids: Some(allowed_channel_ids),
-                bot_bindings: Some(bot_bindings),
-            };
+        op @ SlackChannelOp::Configure { .. } => {
+            let request =
+                SlackConfigureRequest::from_op(op, DEFAULT_CONNECTION_ID).expect("a configure op");
+            let (connection_id, enabled) = (request.connection_id.clone(), request.enabled);
             {
                 // No bridge start (a scheduled restart) between stopping and saving.
                 let _ops = rt.bridge_ops.lock().await;
@@ -68,6 +44,16 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
             }
             settings(&rt, &connection_id).await?
         }
+        SlackChannelOp::SetToolOptIns {
+            connection_id,
+            tool_opt_ins,
+        } => {
+            let id = connection_id.unwrap_or_else(|| DEFAULT_CONNECTION_ID.to_owned());
+            let (manager, cid) = (rt.manager.clone(), id.clone());
+            blocking(move || manager.save_tool_opt_ins(&cid, tool_opt_ins, now_ms()))
+                .await
+                .map_err(|err| manager_error(&rt, &id, err))?
+        }
         SlackChannelOp::TestPing { connection_id } => ping(&rt, &connection_id).await?,
         SlackChannelOp::Reconnect { connection_id } => {
             start_bridge(host, &rt, &connection_id, true)
@@ -85,15 +71,7 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
                 manager.configure_connection(
                     SlackConfigureRequest {
                         connection_id: id.clone(),
-                        enabled: false,
-                        credentials: None,
-                        team_id: None,
-                        bot_user_id: None,
-                        auth_mode: None,
-                        unlinked_runtime_mode_ceiling: None,
-                        channel_scope: None,
-                        allowed_channel_ids: None,
-                        bot_bindings: None,
+                        ..SlackConfigureRequest::default()
                     },
                     now_ms(),
                 )?;
@@ -205,33 +183,9 @@ pub(super) async fn ping(
     let id = connection_id.to_owned();
     let report = blocking(move || manager.test_ping(&id, now_ms())).await;
     let mut result = settings(rt, connection_id).await?;
-    let config = result.config.clone();
-    result.ping = Some(match report {
-        Ok(report) => SlackPingView {
-            ok: report.ready,
-            ready: report.ready,
-            status: report.status,
-            message: report.message,
-            team_id: config.as_ref().and_then(|c| c.team_id.clone()),
-            team_name: None,
-            bot_user_id: config.as_ref().and_then(|c| c.bot_user_id.clone()),
-            lease_seq: report.lease_seq,
-            latency_ms: Some(started.elapsed().as_millis() as u64),
-        },
-        Err(err) => SlackPingView {
-            ok: false,
-            ready: false,
-            status: config
-                .as_ref()
-                .map_or(SlackConnectionStatus::Error, |c| c.status),
-            message: rt.manager.redact_error(connection_id, &err.to_string()),
-            team_id: None,
-            team_name: None,
-            bot_user_id: None,
-            lease_seq: None,
-            latency_ms: None,
-        },
-    });
+    let latency = started.elapsed().as_millis() as u64;
+    let config = result.config.as_ref();
+    result.ping = Some(rt.manager.ping_view(connection_id, report, config, latency));
     Ok(result)
 }
 
@@ -239,33 +193,10 @@ pub(super) async fn settings(
     rt: &Arc<SlackRuntime>,
     connection_id: &str,
 ) -> Result<SlackChannelResult, CommandError> {
-    let manager = rt.manager.clone();
-    let id = connection_id.to_owned();
-    let (config, linked) = blocking(move || {
-        let config = manager.get_connection(&id, now_ms())?;
-        let linked = match &config {
-            Some(_) => manager.list_linked_users(&id)?,
-            None => Vec::new(),
-        };
-        Ok((config, linked))
-    })
-    .await
-    .map_err(|err| manager_error(rt, connection_id, err))?;
-    Ok(SlackChannelResult {
-        config,
-        linked_users: linked
-            .into_iter()
-            .map(|u| SlackLinkedUserView {
-                slack_user_id: u.slack_user_id,
-                team_id: u.team_id,
-                goat_account_id: u.goat_account_id,
-                linked_at: rfc3339(u.linked_at_ms),
-            })
-            .collect(),
-        ping: None,
-        link_code: None,
-        channels: None,
-    })
+    let (manager, id) = (rt.manager.clone(), connection_id.to_owned());
+    blocking(move || manager.settings_result(&id, now_ms()))
+        .await
+        .map_err(|err| manager_error(rt, connection_id, err))
 }
 
 pub(super) fn manager_error(
@@ -275,11 +206,7 @@ pub(super) fn manager_error(
 ) -> CommandError {
     let message = rt.manager.redact_error(connection_id, &err.to_string());
     let reason = match &err {
-        SlackManagerError::InvalidConnectionId(_)
-        | SlackManagerError::MissingCredentials { .. }
-        | SlackManagerError::InvalidToken(_)
-        | SlackManagerError::WorkspaceMismatch { .. }
-        | SlackManagerError::BotBinding(_) => Reason::InvalidRequest,
+        _ if err.is_invalid_request() => Reason::InvalidRequest,
         SlackManagerError::ConnectionNotFound(_) | SlackManagerError::ConnectionDisabled(_) => {
             Reason::NotAvailable
         }

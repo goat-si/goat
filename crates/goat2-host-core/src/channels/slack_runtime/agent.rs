@@ -74,6 +74,7 @@ pub(crate) fn run_changed(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, 
     if busy {
         ensure_watcher(host, rt, thread_id);
     }
+    rt.follow_progress(thread_id, progress::ProgressEdge::Run(busy));
     respin_status(rt, thread_id);
 }
 

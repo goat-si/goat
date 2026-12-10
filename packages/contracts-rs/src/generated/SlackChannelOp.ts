@@ -4,6 +4,7 @@ import type { SlackAuthMode } from "./SlackAuthMode.ts";
 import type { SlackBotBinding } from "./SlackBotBinding.ts";
 import type { SlackChannelScope } from "./SlackChannelScope.ts";
 import type { SlackCredentialsInput } from "./SlackCredentialsInput.ts";
+import type { SlackToolOptIns } from "./SlackToolOptIns.ts";
 
 /**
  * One Slack settings operation, carried by the `slack_channel` command (Settings > Channels >
@@ -13,7 +14,15 @@ export type SlackChannelOp = { "op": "get_settings" } | { "op": "configure",
 /**
  * Absent: this host's one Slack connection.
  */
-connectionId?: string, enabled: boolean, authMode: SlackAuthMode, unlinkedRuntimeModeCeiling: RuntimeMode, channelScope: SlackChannelScope, allowedChannelIds: Array<string>, botBindings: Array<SlackBotBinding>, credentials?: SlackCredentialsInput, } | { "op": "test_ping", connectionId: string, } | { "op": "reconnect", connectionId: string, } | { "op": "disconnect", connectionId: string, } | { "op": "issue_link_code", connectionId: string, } | { "op": "unlink_user", connectionId: string, slackUserId: string, } | { "op": "list_channels",
+connectionId?: string, enabled: boolean, authMode: SlackAuthMode, unlinkedRuntimeModeCeiling: RuntimeMode, channelScope: SlackChannelScope, allowedChannelIds: Array<string>, botBindings: Array<SlackBotBinding>, credentials?: SlackCredentialsInput,
+/**
+ * Absent: the saved opt-ins stay.
+ */
+toolOptIns?: SlackToolOptIns, } | { "op": "set_tool_opt_ins",
+/**
+ * Absent: this host's one Slack connection.
+ */
+connectionId?: string, toolOptIns: SlackToolOptIns, } | { "op": "test_ping", connectionId: string, } | { "op": "reconnect", connectionId: string, } | { "op": "disconnect", connectionId: string, } | { "op": "issue_link_code", connectionId: string, } | { "op": "unlink_user", connectionId: string, slackUserId: string, } | { "op": "list_channels",
 /**
  * Absent: this host's one Slack connection.
  */

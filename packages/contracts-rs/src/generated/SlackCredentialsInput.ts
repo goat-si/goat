@@ -5,4 +5,12 @@ import type { SecretPlaintext } from "./SecretPlaintext.ts";
  * Write-only Slack credentials on a `configure` op. Omitted values keep the stored secret;
  * `clearCredentials` removes all three first. Never returned on any host frame.
  */
-export type SlackCredentialsInput = { appToken?: SecretPlaintext, botToken?: SecretPlaintext, signingSecret?: SecretPlaintext, clearCredentials: boolean, };
+export type SlackCredentialsInput = { appToken?: SecretPlaintext, botToken?: SecretPlaintext, signingSecret?: SecretPlaintext,
+/**
+ * User token (`xoxp-`) used only by the search opt-in.
+ */
+userToken?: SecretPlaintext,
+/**
+ * Removes only the user token (search stops working; the bot keeps running).
+ */
+clearUserToken?: boolean, clearCredentials: boolean, };
