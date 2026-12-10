@@ -33,6 +33,7 @@ import {
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
 import { V1ThreadPrRows } from "./V1ThreadPrRows.tsx";
+import { cardWatchesPullRequest, V1ThreadPrWatchButton } from "./V1ThreadPrWatchButton.tsx";
 import { pullRequestCardClickProps, systemBrowserClickModifier } from "./pullRequestExternalClick.ts";
 
 const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
@@ -601,6 +602,12 @@ export function V1ThreadPrChip({
                   </a>
                 ) : null}
                 <div className="flex items-center gap-1.5">
+                  <V1ThreadPrWatchButton
+                    client={client}
+                    threadId={threadId}
+                    summary={activeSummary}
+                    watching={cardWatchesPullRequest(card?.pullRequests, activeSummary)}
+                  />
                   <Button
                     size="xs"
                     variant="ghost"

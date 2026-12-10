@@ -194,7 +194,7 @@
     "exclude": [
       "apps/web/src/host/fake-host/"
     ],
-    "trackedBaselineMax": 31,
+    "trackedBaselineMax": 28,
     "operations": {
       "client:account_join_answer": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
@@ -414,9 +414,6 @@
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:watch_thread_pull_request": {
-        "desktop": "tracked:baseline",
-        "web": "tracked:baseline",
-        "hosted": "tracked:baseline",
         "mobile": "tracked:baseline"
       },
       "client:work_stall_stop": {
