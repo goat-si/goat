@@ -15,7 +15,7 @@ afterEach(() => { vi.useRealTimers(); state.active = true; });
 
 it("clears its minute clock while the app is inactive", async () => {
   vi.useFakeTimers();
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   function View() { useOfflineSnapshotAge("env" as EnvironmentId, false); return null; }
   const root = createRoot(document.createElement("div"));
   const render = () => root.render(<View />);
