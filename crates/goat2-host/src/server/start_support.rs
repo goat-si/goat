@@ -1,4 +1,5 @@
 use super::*;
+use goat2_engine_sdk::HelperLaunch;
 /// Authenticated endpoint serving ephemeral, line-preserving redacted code cell scripts
 /// referenced by `RequestOpened.code_cell_approval.script_blob_id` (`D-2026-12-01-R` §9.5 #3).
 /// Returns 401 without valid UI bearer token, 200 `{ "script": "..." }` while the approval is
@@ -106,16 +107,9 @@ pub(super) fn built_in_factories(
             ) {
                 factories.insert(driver, Arc::new(factory));
             }
-            // SDK engines (lane P2-S): Pi and OmO always; Muse and OpenCode on their native Rust
-            // drivers by default (Node Exit EH-1); Cursor on the engine helper by default when the
-            // host has one (its native driver is not at parity yet), natively with
-            // GOAT2_CURSOR_NATIVE=1 or without a helper. The helper (GOAT2_ENGINE_HELPER_ENTRY, or the
-            // one shipped beside the host) is resolved only when an engine may run on it
-            // (engine::sdk::host_selection).
-            let (_, sdk) = crate::engine::sdk::host_sdk_factories(
-                data_dir,
-                goat2_engine_sdk::HelperLaunch::from_env,
-            );
+            // SDK engines (lane P2-S): Pi, OmO, and Cursor, Muse, OpenCode native or on the engine
+            // helper as engine::sdk::host_selection picks (Node Exit EH-1).
+            let (_, sdk) = crate::engine::sdk::host_sdk_factories(data_dir, HelperLaunch::from_env);
             factories.extend(sdk);
         }
         EngineChoice::Fake => {
