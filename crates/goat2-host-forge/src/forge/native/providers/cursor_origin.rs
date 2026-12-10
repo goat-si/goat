@@ -9,10 +9,13 @@ use std::sync::Arc;
 use super::super::{NativeContext, NativeForgeBackend};
 
 mod driver;
+mod diff;
 mod model;
 mod paths;
+mod reads;
 mod response;
 mod transport;
+mod writes;
 
 /// No native backend yet: while this returns `None`, selecting the provider refuses its calls.
 pub(super) fn build(_context: &NativeContext) -> Option<Arc<dyn NativeForgeBackend>> {
