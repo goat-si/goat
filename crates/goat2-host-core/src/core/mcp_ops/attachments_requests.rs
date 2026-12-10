@@ -71,7 +71,7 @@ impl Host {
         // RENDERS_AT_ONCE pages are prepared at once (each can hold ~80 MiB while inlining),
         // and a call gives up after RENDER_DEADLINE (a read on a hung mount); the permit stays
         // with the blocking work until it really ends, so hung reads cannot pile up.
-        let data_dir = self.inner.opts.data_dir.clone();
+        let data_dir = self.options().data_dir.clone();
         let prepared = tokio::time::timeout(crate::html_render::RENDER_DEADLINE, async move {
             let permit = render_permits()
                 .clone()
@@ -128,7 +128,7 @@ impl Host {
                 return *e;
             }
         };
-        let assets = self.inner.files.assets().clone();
+        let assets = self.files_state().assets().clone();
         let thread = caller.thread_id.clone();
         let mode = args.mode.unwrap_or_default();
         let published = tokio::task::spawn_blocking(move || {
@@ -143,7 +143,7 @@ impl Host {
             Ok(Ok(reference)) => {
                 // Kept for an engine that replaces the result with a summary (Antigravity): its
                 // row takes the page back by title and optional height (html_render/recover.rs).
-                self.inner.files.html_renders().record(
+                self.files_state().html_renders().record(
                     &caller.thread_id,
                     &caller.run_id,
                     reference.clone(),
@@ -330,7 +330,7 @@ impl Host {
             Err(error) => return (*error).into(),
         };
         let key = mcp_command_key(caller, "attachment.prepare_upload", &args.client_request_id);
-        let uploads = self.inner.files.uploads().clone();
+        let uploads = self.files_state().uploads().clone();
         let made = tokio::task::spawn_blocking(move || {
             uploads.create_for_caller(&thread, &thread, &key, args.upload)
         })
@@ -375,7 +375,7 @@ impl Host {
             Ok(thread) => thread,
             Err(error) => return (*error).into(),
         };
-        let uploads = self.inner.files.uploads().clone();
+        let uploads = self.files_state().uploads().clone();
         let id = args.attachment_id;
         let discarded =
             tokio::task::spawn_blocking(move || uploads.discard(&thread, &thread, &id)).await;

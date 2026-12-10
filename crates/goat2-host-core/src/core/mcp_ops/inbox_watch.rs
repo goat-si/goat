@@ -74,7 +74,7 @@ impl Host {
                         ThreadReplyOutcome::Idle => break Some(deleted()),
                         _ => break None,
                     },
-                    Err(_) if host.inner.store.card(&thread_for_task).is_none() => {
+                    Err(_) if host.store().card(&thread_for_task).is_none() => {
                         break Some(deleted());
                     }
                     Err(e) => {
@@ -104,7 +104,7 @@ impl Host {
                 }
             };
             let now = host.inbox_now();
-            host.inner.mcp.with_reply_inbox(|inbox| match filed {
+            host.mcp_state().with_reply_inbox(|inbox| match filed {
                 Some((outcome, run_id, reply_seq, text)) => {
                     let summary: String = text
                         .chars()
@@ -153,7 +153,7 @@ impl Host {
         if self.is_shutting_down() {
             return;
         }
-        let watcher_guard = match self.inner.mcp.external_mailboxes().acquire_watcher(
+        let watcher_guard = match self.mcp_state().external_mailboxes().acquire_watcher(
             peer_id.clone(),
             "local",
             thread.as_str(),
@@ -224,7 +224,7 @@ impl Host {
                         }
                         _ => break None,
                     },
-                    Err(_) if host.inner.store.card(&thread).is_none() => {
+                    Err(_) if host.store().card(&thread).is_none() => {
                         break Some((
                             crate::api::MailboxMessageKind::Error,
                             "The thread was deleted before the run that took this message ended."

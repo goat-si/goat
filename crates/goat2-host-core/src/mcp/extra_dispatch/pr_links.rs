@@ -368,7 +368,7 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
     {
         // Both link writes happen under pr_watch_lock: a watch start writes the same two stores
         // and takes its writes back when it fails, so no link write may land between them.
-        let _watch_lock = host.inner.forge.lock_pr_watch().await;
+        let _watch_lock = host.forge_state().lock_pr_watch().await;
         if let Err(err) =
             host.forge()
                 .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())

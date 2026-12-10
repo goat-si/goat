@@ -2109,10 +2109,11 @@ impl WsHost for Host {
         &self,
         body: Value,
     ) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        let tools = self.mcp_tools_http()?;
         self.inner
             .mcp
             .remote_mcp()
-            .update_settings(Arc::new(self.clone()), body)
+            .update_settings(tools, body)
             .await
     }
     async fn remote_mcp_create_grant(

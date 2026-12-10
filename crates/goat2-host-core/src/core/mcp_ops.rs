@@ -67,27 +67,6 @@ use self::screen_run::*;
 use self::summaries::*;
 use self::workspace::*;
 
-#[cfg(test)]
-type PromotionRaceHook = (ThreadId, Box<dyn FnOnce() + Send>);
-#[cfg(test)]
-static PROMOTION_RACE_HOOK: std::sync::Mutex<Option<PromotionRaceHook>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(test)]
-fn run_promotion_race_hook(child: &ThreadId) {
-    let hook = {
-        let mut slot = PROMOTION_RACE_HOOK.lock().unwrap();
-        if slot.as_ref().is_some_and(|(id, _)| id == child) {
-            slot.take()
-        } else {
-            None
-        }
-    };
-    if let Some((_, hook)) = hook {
-        hook();
-    }
-}
-
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(
@@ -129,7 +108,7 @@ impl Drop for CloseSecretOnDrop<'_> {
 pub(crate) use goat2_host_ports::core::mcp_ops::outside_client_for_caller;
 
 fn caller_bot_memory_scope(host: &Host, caller: &Caller) -> crate::memory::access::BotMemoryScope {
-    let Some(card) = host.inner.store.card(&caller.thread_id) else {
+    let Some(card) = host.store().card(&caller.thread_id) else {
         // Fail closed if a Bot/Worker caller's card cannot be loaded.
         return crate::memory::access::BotMemoryScope {
             bot_id: None,
@@ -197,17 +176,6 @@ fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
     }
 }
 
-/// Whether a thread's fold has nothing in flight for a reply wait: no run, and no input queued,
-/// held for a resend, steering, steered, or starting a run.
-fn fold_is_idle(fold: &goat2_contracts::Fold) -> bool {
-    fold.active_run_id.is_none()
-        && fold.queued_inputs.is_empty()
-        && fold.held_inputs.is_empty()
-        && fold.pending_steers.is_empty()
-        && fold.steered_inputs.is_empty()
-        && fold.starting_input_ids.is_empty()
-}
-
 fn authorize_project_creator(caller: &Caller) -> Result<(), Box<SurfaceError>> {
     if caller.kind == ThreadKind::Bot {
         Ok(())
@@ -242,16 +210,6 @@ fn refusal(result: Box<SurfaceResult>) -> SurfaceError {
     }
 }
 
-fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
-    json!({
-        "childThreadId": o.child_thread_id,
-        "childRunId": o.child_run_id,
-        "status": o.status,
-        "summary": o.summary,
-        "cursor": o.cursor,
-    })
-}
-
 /// The thread an attachment call acts on: always the caller's own (an absent `threadId` or the
 /// caller's). Any other thread, a child included, is not_available: moving an upload between
 /// threads would take two thread locks, which the upload lock order forbids (lane E).
@@ -263,7 +221,7 @@ fn attachment_target(
     if thread.is_some_and(|t| t != &caller.thread_id) {
         return Err(Box::new(Unshipped::CrossThreadAttachment.surface_error()));
     }
-    if host.inner.store.card(&caller.thread_id).is_none() {
+    if host.store().card(&caller.thread_id).is_none() {
         return Err(Box::new(SurfaceError::new(
             ErrorCode::NotFound,
             "thread_not_found",
@@ -278,10 +236,23 @@ fn attachment_target(
 /// before it files a `failed` delivery saying the reply could not be followed.
 const INBOX_WATCH_ATTEMPTS: u32 = 5;
 
+/// The MCP tool surface while the MCP effects still live in host-core: [Host] itself.
+struct InPlaceTools;
+
+impl super::peer_tools::PeerToolSurface for InPlaceTools {
+    fn tools(&self, host: &Host) -> std::sync::Arc<dyn McpHost> {
+        std::sync::Arc::new(host.clone())
+    }
+}
+
+pub(crate) fn in_place_tools() -> std::sync::Arc<dyn super::peer_tools::PeerToolSurface> {
+    std::sync::Arc::new(InPlaceTools)
+}
+
 #[async_trait]
 impl McpHost for Host {
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
-        Some(Box::new(self.inner.stall.busy()))
+        Some(Box::new(self.stall_recorder().busy()))
     }
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
@@ -539,7 +510,7 @@ impl McpHost for Host {
             Ok(None) => {}
             Err(refused) => return refused,
         }
-        let projects = match self.inner.forge.projects() {
+        let projects = match self.forge_state().projects() {
             Ok(projects) => projects,
             Err(reason) => {
                 return err(
@@ -566,7 +537,7 @@ impl McpHost for Host {
         self.mcp_handoff_read(thread, handoff_id).await
     }
     fn data_dir(&self) -> Option<std::path::PathBuf> {
-        Some(self.inner.opts.data_dir.clone())
+        Some(self.options().data_dir.clone())
     }
 
     fn keys(&self) -> Option<crate::mcp::keys::KeysHandle> {
@@ -574,11 +545,11 @@ impl McpHost for Host {
     }
 
     fn grant(&self, token: &str) -> Option<McpGrant> {
-        let matched = self.inner.mcp.grant(token);
+        let matched = self.mcp_state().grant(token);
         if matched.is_some() {
             return matched;
         }
-        if let Some(client_grant) = self.inner.secrets.client_tokens().verify(token) {
+        if let Some(client_grant) = self.secrets_state().client_tokens().verify(token) {
             self.inner
                 .secrets
                 .client_tokens()
@@ -945,7 +916,7 @@ impl McpHost for Host {
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_search_with_scope(
-            self.inner.secrets.memory(),
+            self.secrets_state().memory(),
             caller,
             args,
             &bot_scope,
@@ -963,7 +934,7 @@ impl McpHost for Host {
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_read_with_scope(
-            self.inner.secrets.memory(),
+            self.secrets_state().memory(),
             caller,
             args,
             &bot_scope,
@@ -981,7 +952,7 @@ impl McpHost for Host {
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_edit_with_scope(
-            self.inner.secrets.memory(),
+            self.secrets_state().memory(),
             caller,
             args,
             &bot_scope,
@@ -997,7 +968,7 @@ impl McpHost for Host {
         if let Some(denied) = isolated_memory_denial(self, caller) {
             return denied;
         }
-        let card = self.inner.store.card(&caller.thread_id);
+        let card = self.store().card(&caller.thread_id);
         let default_project = Some(crate::memory::mcp::derive_project_key(
             card.as_ref()
                 .and_then(|c| c.project_id.as_ref().map(|p| p.as_str())),
@@ -1006,7 +977,7 @@ impl McpHost for Host {
         ));
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_remember_with_scope(
-            self.inner.secrets.memory(),
+            self.secrets_state().memory(),
             caller,
             args,
             default_project,
@@ -1025,7 +996,7 @@ impl McpHost for Host {
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_forget_with_scope(
-            self.inner.secrets.memory(),
+            self.secrets_state().memory(),
             caller,
             args,
             &bot_scope,
@@ -1043,7 +1014,7 @@ impl McpHost for Host {
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_source_with_scope(
-            self.inner.secrets.memory(),
+            self.secrets_state().memory(),
             caller,
             args,
             &bot_scope,
@@ -1061,7 +1032,7 @@ impl McpHost for Host {
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_status_with_scope(
-            self.inner.secrets.memory(),
+            self.secrets_state().memory(),
             caller,
             &bot_scope,
         )
@@ -1102,7 +1073,7 @@ impl McpHost for Host {
         if let Err(msg) = crate::mcp::schedule::validate_list(&args) {
             return err(ErrorCode::InvalidRequest, "invalid_params", msg);
         }
-        let card = self.inner.store.card(&caller.thread_id);
+        let card = self.store().card(&caller.thread_id);
         let caller_project_id = card
             .as_ref()
             .and_then(|c| c.project_id.as_ref())
@@ -1344,7 +1315,7 @@ impl McpHost for Host {
                 "limit must be between 1 and 100.",
             );
         }
-        let assets = self.inner.files.assets().clone();
+        let assets = self.files_state().assets().clone();
         let thread = caller.thread_id.clone();
         match tokio::task::spawn_blocking(move || {
             assets.list_html(&thread, args.cursor.as_deref(), args.limit.unwrap_or(20))
@@ -1502,7 +1473,7 @@ impl McpHost for Host {
         caller: &Caller,
         _: crate::api::AttachmentPendingListArgs,
     ) -> SurfaceResult {
-        let uploads = self.inner.files.uploads().clone();
+        let uploads = self.files_state().uploads().clone();
         let thread = caller.thread_id.clone();
         let pending =
             match tokio::task::spawn_blocking(move || uploads.pending(&thread, &thread)).await {
@@ -1786,10 +1757,10 @@ impl McpHost for Host {
         if grant.client.is_some() {
             return false;
         }
-        let gate_reason = self.inner.screen.sandbox_probe().gate_reason();
+        let gate_reason = self.screen_state().sandbox_probe().gate_reason();
         // A process that starts with the code-mode skill off gets goat_run frozen out of tools/list.
         let mut grant = grant.clone();
-        let disabled = self.inner.settings.get().disabled_built_in_skills;
+        let disabled = self.settings_store().get().disabled_built_in_skills;
         grant.code_mode_setting = effective_code_mode(grant.code_mode_setting, &disabled);
         self.inner
             .mcp
@@ -1803,20 +1774,20 @@ impl McpHost for Host {
     }
 
     fn sandbox_gate_reason(&self) -> Option<String> {
-        self.inner.screen.sandbox_probe().gate_reason()
+        self.screen_state().sandbox_probe().gate_reason()
     }
 
     fn is_code_mode_disabled_live(&self, grant: &McpGrant) -> bool {
         // The code-mode built-in skill turned off in Settings refuses code.run in running
         // sessions too (tools/list stays frozen for prompt-cache stability).
-        let disabled = self.inner.settings.get().disabled_built_in_skills;
+        let disabled = self.settings_store().get().disabled_built_in_skills;
         if code_mode_off(grant.code_mode_setting, &disabled) {
             return true;
         }
         grant
             .provider_instance_id
             .as_deref()
-            .and_then(|id| self.inner.providers.instance(id))
+            .and_then(|id| self.provider_registry().instance(id))
             .is_some_and(|inst| {
                 crate::providers::settings::code_mode_of(&inst.config)
                     == goat2_contracts::ProviderCodeMode::Off
@@ -1827,7 +1798,7 @@ impl McpHost for Host {
         grant
             .provider_instance_id
             .as_deref()
-            .and_then(|id| self.inner.providers.probe_version(id))
+            .and_then(|id| self.provider_registry().probe_version(id))
     }
 
     fn record_mcp_initialize(
@@ -1839,7 +1810,7 @@ impl McpHost for Host {
         if grant.client.is_some() {
             return;
         }
-        self.inner.mcp.code_mode_probes().record_mcp_initialize(
+        self.mcp_state().code_mode_probes().record_mcp_initialize(
             &grant.thread_id,
             grant.process_generation,
             client_name,
@@ -1848,28 +1819,28 @@ impl McpHost for Host {
     }
 
     fn screen_supervisor(&self) -> Option<std::sync::Arc<crate::screen::supervisor::Supervisor>> {
-        Some(self.inner.screen.supervisor().clone())
+        Some(self.screen_state().supervisor().clone())
     }
 
     fn cell_journals(&self) -> Option<std::sync::Arc<crate::screen::journal::CellJournalStore>> {
-        Some(self.inner.screen.cell_journals().clone())
+        Some(self.screen_state().cell_journals().clone())
     }
 
     fn ephemeral_scripts(
         &self,
     ) -> Option<std::sync::Arc<crate::screen::journal::EphemeralScriptStore>> {
-        Some(self.inner.screen.ephemeral_scripts().clone())
+        Some(self.screen_state().ephemeral_scripts().clone())
     }
 
     fn turn_code_task_count(
         &self,
         caller: &Caller,
     ) -> std::sync::Arc<std::sync::atomic::AtomicU32> {
-        self.inner.mcp.turn_code_task_count(&caller.thread_id)
+        self.mcp_state().turn_code_task_count(&caller.thread_id)
     }
 
     fn redact_text(&self, text: &str) -> String {
-        let without_live = self.inner.secrets.approval_values().redact(text);
+        let without_live = self.secrets_state().approval_values().redact(text);
         let without_secrets = crate::secrets::redact::redact_text(&without_live);
         crate::auth::redact_client_tokens(&without_secrets)
     }
@@ -1904,7 +1875,7 @@ impl McpHost for Host {
             inner_calls_total: total,
             tool_summary,
         };
-        self.inner.mcp.cell_recovery().set_active_code(
+        self.mcp_state().cell_recovery().set_active_code(
             &caller.thread_id,
             &caller.run_id,
             snapshot.clone(),
@@ -1933,7 +1904,7 @@ impl McpHost for Host {
             .mcp
             .cell_recovery()
             .clear_active_code(&caller.thread_id, &caller.run_id);
-        self.inner.mcp.cell_recovery().record_completed_code(
+        self.mcp_state().cell_recovery().record_completed_code(
             &caller.thread_id,
             &caller.run_id,
             snapshot.clone(),

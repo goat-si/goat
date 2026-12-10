@@ -85,7 +85,7 @@ pub(super) fn child_selection(
         .unwrap_or_else(|| own.clone());
     if !explicit
         && let Some(model) = &requested_model
-        && let Some(other) = host.inner.providers.model_elsewhere(&own, model)
+        && let Some(other) = host.provider_registry().model_elsewhere(&own, model)
     {
         let (own, theirs) = crate::core::commands::provider_names(host, &own, &other);
         return Err(Box::new(err(
@@ -96,13 +96,13 @@ pub(super) fn child_selection(
             ),
         )));
     }
-    let entry = host.inner.providers.current().and_then(|list| {
+    let entry = host.provider_registry().current().and_then(|list| {
         list.into_iter()
             .find(|e| e.instance_id.to_string() == wanted)
     });
     // v1 checks the instance's constraints whether named or inherited (:842-869). An inherited
     // instance without a saved record is a built-in one, so only a named one must exist.
-    let instance = host.inner.providers.instance(&wanted);
+    let instance = host.provider_registry().instance(&wanted);
     if explicit && instance.is_none() {
         return Err(unavailable(
             "provider_unavailable",
@@ -340,7 +340,7 @@ pub(super) fn settled_not_started(
     parent_log: &[goat2_contracts::LogLine],
     child: &ThreadId,
 ) -> Option<ChildOutcome> {
-    let store = &host.inner.store;
+    let store = &host.store();
     let card = store.card(child)?;
     let cursor = goat2_contracts::ThreadCursor {
         epoch: card.epoch.clone(),
@@ -395,7 +395,7 @@ pub(super) fn record_child_not_started(
         ),
         child_cursor: goat2_contracts::ThreadCursor {
             epoch: child.epoch.clone(),
-            seq: host.inner.store.last_seq(&child.id).unwrap_or(0),
+            seq: host.store().last_seq(&child.id).unwrap_or(0),
         },
     };
     if let Err(error) = host.append(parent, vec![LogEvent::ChildReported(reported)]) {

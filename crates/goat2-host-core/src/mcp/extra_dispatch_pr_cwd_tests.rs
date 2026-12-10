@@ -675,7 +675,7 @@ async fn pull_request_link_writes_its_link_file_under_the_watch_lock() {
         .await
         .unwrap()
         .expect("the link reached its file write");
-    let held = host.inner.forge.try_lock_pr_watch().is_err();
+    let held = host.forge_state().try_lock_pr_watch().is_err();
     gate.release.send(false).unwrap();
     let res = link.await.unwrap();
     assert!(res.is_ok(), "{res:?}");

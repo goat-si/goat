@@ -10,12 +10,332 @@ use goat2_contracts::{LogEvent, ThreadCard, ThreadId};
 use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult, ThreadWaitArgs};
+use crate::core::ChildOutcome;
 use crate::core::Host;
 use crate::core::actor::Msg;
 use crate::core::commands::ask;
 use goat2_host_ports::core::mcp_ops::{card_json, outside_client_for_caller};
 
 impl Host {
+    pub(crate) async fn wait_child(
+        &self,
+        caller: &Caller,
+        child: &ThreadId,
+        timeout_ms: Option<u64>,
+    ) -> SurfaceResult {
+        let max = self.options().max_wait;
+        let timeout = timeout_ms.map_or(max, |ms| Duration::from_millis(ms).min(max));
+        let deadline = tokio::time::Instant::now() + timeout;
+        let is_child = self
+            .inner
+            .store
+            .card(child)
+            .and_then(|card| card.parent)
+            .is_some_and(|parent| parent.thread_id == caller.thread_id);
+        let covered = self.completion_wake_covered(&caller.thread_id, child, None);
+        // Register first, then check: a child finishing in between cannot be missed.
+        let (_guard, promotion) = self.register_inflight_wait(
+            &caller.thread_id,
+            &caller.run_id,
+            crate::core::wait_promotion::InflightWaitKind::Child,
+            Some(child),
+        );
+        let mut rx = self.add_waiter_with_detached(
+            child,
+            &caller.thread_id,
+            caller.run_id.clone(),
+            _guard.detached_flag(),
+            !covered,
+        );
+        if !self.runtime_of(child).is_some_and(|rt| rt.busy) {
+            drop(rx);
+            self.prune_waiters(child);
+            let card = self.store().card(child);
+            return SurfaceResult::ok(
+                json!({ "released": "idle", "card": card.as_ref().map(card_json) }),
+            );
+        }
+        let parked = self.park_caller(caller);
+        let mut promotion_signal = None;
+        let waited = tokio::select! {
+            biased;
+            signal = promotion => {
+                match signal {
+                    Ok(signal) => {
+                        if covered {
+                            // Reject a sender already removed from the waiter map before checking
+                            // for a result it may have sent. A failed send preserves the wake.
+                            rx.close();
+                            match rx.try_recv() {
+                                Ok(outcome) => Some(Ok(Ok(outcome))),
+                                Err(_) => {
+                                    #[cfg(test)]
+                                    run_promotion_race_hook(child);
+                                    drop(rx);
+                                    self.prune_waiters(child);
+                                    self.detach_wait_mode_child(&caller.thread_id, &caller.run_id, child);
+                                    promotion_signal = Some(signal);
+                                    None
+                                }
+                            }
+                        } else {
+                            match rx.try_recv() {
+                                Ok(outcome) => Some(Ok(Ok(outcome))),
+                                Err(_) => {
+                                    let host = self.clone();
+                                    let caller_id = caller.thread_id.clone();
+                                    let target_id = child.clone();
+                                    self.spawn_background_wait(async move {
+                                        if let Ok(Ok(outcome)) = tokio::time::timeout_at(deadline, rx).await
+                                            && matches!(outcome.status, goat2_contracts::ChildResultStatus::Completed | goat2_contracts::ChildResultStatus::Failed)
+                                        {
+                                            let result = json!({"released":"completed", "result":outcome_json(&outcome)});
+                                            host.wake_wait_completion(&caller_id, &target_id, result).await;
+                                        }
+                                        host.prune_waiters(&target_id);
+                                    });
+                                    promotion_signal = Some(signal);
+                                    None
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => Some(tokio::time::timeout(timeout, rx).await),
+                }
+            },
+            outcome = tokio::time::timeout(timeout, &mut rx) => {
+                drop(rx);
+                if outcome.is_err() { self.prune_waiters(child); }
+                Some(outcome)
+            },
+        };
+        if let Some(parked) = parked {
+            parked.resume().await;
+        }
+        if let Some(signal) = promotion_signal {
+            let crate::core::wait_promotion::PromotionReason::QueuedFollowUp = signal.reason;
+            let mut value = json!({
+                "released": "promoted_to_background",
+                "backgroundReason": "queued_follow_up",
+                "triggerInputId": signal.trigger_input_id,
+                "childThreadId": child,
+                "childStillRunning": self.runtime_of(child).is_some_and(|rt| rt.busy),
+                "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
+            });
+            value["wakesOnCompletion"] = json!(true);
+            if !is_child {
+                value
+                    .as_object_mut()
+                    .expect("promotion object")
+                    .remove("childThreadId");
+                value["threadId"] = json!(child);
+            }
+            if !covered {
+                value["backgroundDeadlineMs"] = json!(
+                    deadline
+                        .saturating_duration_since(tokio::time::Instant::now())
+                        .as_millis() as u64
+                );
+                value["next"] = json!(
+                    "Answer the person's new message now; this thread will be woken with the result if it arrives within the original wait window."
+                );
+            } else {
+                value["next"] = json!(
+                    "Answer the person's new message now; its result will wake this thread when it finishes."
+                );
+            }
+            return SurfaceResult::ok(value);
+        }
+        let waited = waited.expect("promotion returned above");
+        if waited.is_err() {
+            self.prune_waiters(child);
+        }
+        match waited {
+            Ok(Ok(outcome)) => SurfaceResult::ok(
+                json!({ "released": "completed", "result": outcome_json(&outcome) }),
+            ),
+            Ok(Err(_)) => {
+                SurfaceResult::ok(json!({ "released": "cancelled", "childThreadId": child }))
+            }
+            Err(_) => SurfaceResult::ok(json!({
+                "released": "timeout",
+                "waitTimedOut": true,
+                "childThreadId": child,
+                "next": "Do not poll: the child's result wakes this thread when it finishes.",
+            })),
+        }
+    }
+
+    /// Reply mode of `thread.wait` (docs/lanes/goat2_mcp_reply_delivery.md S1): follows `target`'s
+    /// log until the run that answers `after_seq` / `input` ends, a request it waits on is open,
+    /// the thread is idle or `timeout` passes. It only watches: a parent keeps its child's wake.
+    pub(crate) async fn wait_reply(
+        &self,
+        target: &ThreadId,
+        after_seq: u64,
+        input: Option<goat2_contracts::InputId>,
+        return_reply: bool,
+        timeout: Duration,
+    ) -> Result<goat2_contracts::ThreadReplyWait, Box<SurfaceResult>> {
+        self.wait_reply_until(target, after_seq, input, return_reply, timeout, false)
+            .await
+    }
+
+    /// [Self::wait_reply]; with `settle_only` it ends only on the run end or dropped input (or the
+    /// thread's deletion) and the timeout, never on an open request or an idle thread: the reply
+    /// inbox's watch (S3) waits through a question someone answers later.
+    pub(crate) async fn wait_reply_until(
+        &self,
+        target: &ThreadId,
+        after_seq: u64,
+        input: Option<goat2_contracts::InputId>,
+        return_reply: bool,
+        timeout: Duration,
+        settle_only: bool,
+    ) -> Result<goat2_contracts::ThreadReplyWait, Box<SurfaceResult>> {
+        use crate::api::{ReplyWaitState, ThreadLive};
+        use tokio::sync::broadcast::error::RecvError;
+        // Subscribe first: a line written after the log read is in `live`, an earlier one in the log.
+        let (mut live, _) = self.watch(target);
+        let mut watch = crate::api::ReplyWatch::new(after_seq, input);
+        let busy = || self.runtime_of(target).is_some_and(|rt| rt.busy);
+        let waited = tokio::time::timeout(timeout, async {
+            let mut check_log = true;
+            let mut closed = false;
+            loop {
+                let quiet = closed || (!busy() && live.is_empty());
+                if std::mem::take(&mut check_log) || quiet {
+                    for line in self.log_after(target, watch.last_seq()).await? {
+                        if let Some(end) = watch.feed(&line) {
+                            return Ok(ReplyWaitState::End(end));
+                        }
+                    }
+                    if !settle_only && watch.needs_human().is_some() {
+                        return Ok(ReplyWaitState::NeedsHuman);
+                    }
+                    if closed {
+                        return Ok(ReplyWaitState::Idle);
+                    }
+                    // Idle only from one snapshot of the thread taken after the read: no line
+                    // landed since (else read it first), no run, and nothing queued, held (a
+                    // queue held by Stop or a resend is not busy), steering or starting.
+                    if quiet && !settle_only {
+                        match self.store().card_and_fold(target) {
+                            Some((card, _)) if card.applied_seq > watch.last_seq() => {
+                                check_log = true;
+                                continue;
+                            }
+                            Some((_, fold)) if !fold_is_idle(&fold) || busy() => {}
+                            _ => return Ok(ReplyWaitState::Idle),
+                        }
+                    }
+                }
+                match live.recv().await {
+                    // A gap (a line published before this one was missed): read the log instead.
+                    Ok(ThreadLive::Line(line)) if line.seq > watch.last_seq() + 1 => {
+                        check_log = true
+                    }
+                    Ok(ThreadLive::Line(line)) => {
+                        if let Some(end) = watch.feed(&line) {
+                            return Ok(ReplyWaitState::End(end));
+                        }
+                        if !settle_only && watch.needs_human().is_some() {
+                            return Ok(ReplyWaitState::NeedsHuman);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => check_log = true,
+                    Err(RecvError::Closed) => closed = true,
+                }
+            }
+        })
+        .await;
+        let state = match waited {
+            Ok(Ok(state)) => state,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => ReplyWaitState::TimedOut,
+        };
+        Ok(watch.result(target, state, return_reply))
+    }
+
+    /// Shared local & remote-peer execution for `thread.set_model`, delegating to `ChangeThread`.
+    pub(crate) async fn apply_thread_set_model(
+        &self,
+        id: &ThreadId,
+        patch: crate::api::ThreadModelSelectionPatch,
+        client_request_id: String,
+        ceiling: goat2_contracts::RuntimeMode,
+        own_running_guard: bool,
+    ) -> SurfaceResult {
+        if client_request_id.trim().is_empty() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "clientRequestId is required",
+            );
+        }
+        let Some(card) = self.store().card(id) else {
+            return err(ErrorCode::NotFound, "thread_not_found", "thread not found");
+        };
+        if card.archived_at.is_some() {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "thread_archived",
+                "Cannot change model on an archived thread.",
+            );
+        }
+        if crate::bot::registry::primary_bot_of_thread(self, id).is_some() {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Use bot.update to change a bot's primary default model.",
+            );
+        }
+        if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) {
+            return err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                "Target thread runtime mode exceeds caller ceiling.",
+            );
+        }
+        let selection =
+            match goat2_host_ports::core::mcp_ops::resolve_thread_set_model_selection(&card, patch)
+            {
+                Ok(sel) => sel,
+                Err(msg) => return err(ErrorCode::InvalidRequest, "invalid_params", msg),
+            };
+        if (own_running_guard || card.active_run_id.is_some())
+            && selection.instance_id != card.engine.provider_instance_id
+        {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "provider_switch_busy",
+                "Cannot switch providers while the thread has an active run; wait for idle or call thread.interrupt first.",
+            );
+        }
+        let frame = crate::api::Command::ChangeThread {
+            req_id: client_request_id.clone(),
+            client_request_id,
+            thread_id: id.clone(),
+            model_selection: Some(selection),
+            runtime_mode: None,
+            interaction_mode: None,
+            follow_up_mode: None,
+            machine: None,
+        };
+        match crate::core::commands::handle(self, frame).await {
+            Ok(_) => match self.store().card(id) {
+                Some(updated) => SurfaceResult::ok(json!({
+                    "threadId": updated.id,
+                    "modelSelection": updated.engine.model_selection,
+                    "sequence": updated.applied_seq,
+                })),
+                None => err(ErrorCode::NotFound, "thread_not_found", "thread not found"),
+            },
+            Err(e) => SurfaceResult::err(e.code, e.reason, e.message, e.retryable),
+        }
+    }
+
     /// Waits for a run of `target` (`run`, else the active or next one) to end. Owned targets use
     /// [Self::wait_child]; any other is only watched, so its parent keeps the wake (MCP-T3 S1).
     pub(crate) async fn wait_run_end(
@@ -1084,4 +1404,47 @@ pub(crate) fn task_with_role_prefix(
         Some(Role::Test) => "test",
     };
     format!("Act as the {role_str} sub-agent for this task.\n\n{task}")
+}
+
+#[cfg(test)]
+pub(crate) type PromotionRaceHook = (ThreadId, Box<dyn FnOnce() + Send>);
+
+#[cfg(test)]
+pub(crate) static PROMOTION_RACE_HOOK: std::sync::Mutex<Option<PromotionRaceHook>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn run_promotion_race_hook(child: &ThreadId) {
+    let hook = {
+        let mut slot = PROMOTION_RACE_HOOK.lock().unwrap();
+        if slot.as_ref().is_some_and(|(id, _)| id == child) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, hook)) = hook {
+        hook();
+    }
+}
+
+/// Whether a thread's fold has nothing in flight for a reply wait: no run, and no input queued,
+/// held for a resend, steering, steered, or starting a run.
+pub(crate) fn fold_is_idle(fold: &goat2_contracts::Fold) -> bool {
+    fold.active_run_id.is_none()
+        && fold.queued_inputs.is_empty()
+        && fold.held_inputs.is_empty()
+        && fold.pending_steers.is_empty()
+        && fold.steered_inputs.is_empty()
+        && fold.starting_input_ids.is_empty()
+}
+
+pub(crate) fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
+    json!({
+        "childThreadId": o.child_thread_id,
+        "childRunId": o.child_run_id,
+        "status": o.status,
+        "summary": o.summary,
+        "cursor": o.cursor,
+    })
 }

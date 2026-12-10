@@ -7,7 +7,7 @@ use super::*;
 /// (`tokens`, `turn_code_task_counts`, `reply_inbox`, `keys`, `keys_refusal`) are private to
 /// this module: only the grant, turn counter and reply inbox methods below and [Host::keys] take
 /// them. The rest of the crate goes through the accessors.
-pub(crate) struct McpState {
+pub struct McpState {
     mcp_url: OnceLock<String>,
     tokens: Mutex<HashMap<String, McpGrant>>,
     /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.

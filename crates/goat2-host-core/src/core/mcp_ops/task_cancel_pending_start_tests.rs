@@ -300,7 +300,7 @@ async fn task_cancel_answers_while_engine_start_turn_is_held_and_the_turn_never_
         opts.after_start_dispatch_arm_hook = Some(gate_hook(armed_tx, None));
     })
     .await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let hold = fx.fake.hold_all_turn_starts();
     send_input(&fx.host, &fx.child).await;
     let run = tokio::time::timeout(HANG_GUARD, armed_rx.recv())
@@ -370,7 +370,7 @@ async fn task_cancel_answers_during_pre_dispatch_and_start_turn_is_never_called(
         opts.before_start_dispatch_hook = Some(gate_hook(entered_tx, Some(release_rx)));
     })
     .await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     send_input(&fx.host, &fx.child).await;
     let run = tokio::time::timeout(HANG_GUARD, entered_rx.recv())
         .await
@@ -410,7 +410,7 @@ async fn thread_stop_answers_while_engine_start_turn_is_held_and_the_turn_never_
         opts.after_start_dispatch_arm_hook = Some(gate_hook(armed_tx, None));
     })
     .await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let hold = fx.fake.hold_all_turn_starts();
     send_input(&fx.host, &fx.child).await;
     let run = tokio::time::timeout(HANG_GUARD, armed_rx.recv())

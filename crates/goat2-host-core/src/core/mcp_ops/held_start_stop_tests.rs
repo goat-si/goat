@@ -105,7 +105,7 @@ fn passed_deadline() -> BrainDeadline {
 #[tokio::test(start_paused = true)]
 async fn task_cancel_answers_while_both_the_start_and_the_engine_interrupt_are_held() {
     let (fx, mut armed) = armed_fixture().await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let start_hold = fx.fake.hold_all_turn_starts();
     let interrupt_hold = fx.fake.hold_interrupt_calls();
     let run = held_start(&fx, &mut armed).await;
@@ -138,7 +138,7 @@ async fn task_cancel_answers_while_both_the_start_and_the_engine_interrupt_are_h
 #[tokio::test(start_paused = true)]
 async fn stop_thread_answers_while_both_the_start_and_the_engine_interrupt_are_held() {
     let (fx, mut armed) = armed_fixture().await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let start_hold = fx.fake.hold_all_turn_starts();
     let interrupt_hold = fx.fake.hold_interrupt_calls();
     let run = held_start(&fx, &mut armed).await;
@@ -172,7 +172,7 @@ async fn stop_thread_answers_while_both_the_start_and_the_engine_interrupt_are_h
 #[tokio::test(start_paused = true)]
 async fn a_cancel_past_its_brain_deadline_leaves_a_held_start_alone() {
     let (fx, mut armed) = armed_fixture().await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let start_hold = fx.fake.hold_all_turn_starts();
     let run = held_start(&fx, &mut armed).await;
 
@@ -206,7 +206,7 @@ async fn a_cancel_past_its_brain_deadline_leaves_a_held_start_alone() {
 #[tokio::test(start_paused = true)]
 async fn a_deferred_capability_stop_taken_after_its_brain_deadline_is_dropped() {
     let (fx, mut armed) = armed_fixture().await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let start_hold = fx.fake.hold_all_turn_starts();
     let run = held_start(&fx, &mut armed).await;
 
@@ -247,7 +247,7 @@ async fn a_deferred_capability_stop_taken_after_its_brain_deadline_is_dropped() 
 #[tokio::test(start_paused = true)]
 async fn a_stop_without_hold_leaves_the_queue_open_once_the_start_was_accepted() {
     let (fx, mut armed) = armed_fixture().await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let start_hold = fx.fake.hold_all_turn_starts();
     let run = held_start(&fx, &mut armed).await;
 
@@ -290,7 +290,7 @@ async fn a_stop_without_hold_keeps_an_unaccepted_start_held() {
         opts.before_start_dispatch_hook = Some(gate_hook(entered_tx, Some(release_rx)));
     })
     .await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     send_input(&fx.host, &fx.child).await;
     let run = tokio::time::timeout(HANG_GUARD, entered_rx.recv())
         .await

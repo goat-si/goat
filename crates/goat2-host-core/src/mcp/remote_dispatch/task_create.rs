@@ -298,7 +298,10 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         bot_work_kind: args.bot_work_kind,
         attachments: args.attachments,
     };
-    let result = crate::api::McpHost::thread_start(host, caller, input).await;
+    let result = match host.mcp_tools() {
+        Ok(tools) => tools.thread_start(caller, input).await,
+        Err(refused) => refused,
+    };
     let mut result = local_task_result(result, role);
     if let SurfaceResult::Ok {
         value: Value::Object(ref mut out),

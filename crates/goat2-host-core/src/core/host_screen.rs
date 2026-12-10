@@ -7,7 +7,7 @@ use super::*;
 /// A3). The fields and their two locks (`computer_use_control_lock`, `computer_use_stop_clock`) are
 /// private to this module: only the emergency stop and resume below and the app engine's control
 /// state observer take them. The rest of the crate goes through the accessors.
-pub(crate) struct ScreenState {
+pub struct ScreenState {
     /// The screen-cell supervisor (`goat_screen_run`, `screen.*`).
     screen: Arc<crate::screen::supervisor::Supervisor>,
     /// Host-authoritative cell replay journals for Universal Code Mode (`goat_run`).

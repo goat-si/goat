@@ -7,7 +7,7 @@ use super::*;
 /// (`bots`, `reconcile_lock`, `slack`) are private to this module; the rest of the crate goes
 /// through the accessors. The lock accessors hand back the guard (or the poisoned result) exactly
 /// as `.lock()` did, so every caller keeps its guard scope and its poison handling.
-pub(crate) struct BotState {
+pub struct BotState {
     bots: Mutex<Vec<BotProfile>>,
     /// The bots' runtime state: waits, guards, routes, attention, alerts, the work ledger and the
     /// Pool brain ([crate::bot::BotState]).

@@ -30,7 +30,7 @@ fn register_bot_fixture(host: &Host, thread: &ThreadId) {
         "defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}
     }))
     .unwrap();
-    host.inner.bot.lock_bots().unwrap().push(bot);
+    host.bot_state().lock_bots().unwrap().push(bot);
 }
 
 #[tokio::test]
@@ -48,7 +48,7 @@ async fn host_completion_wake_is_not_fenced_by_the_wait_call_deadline() {
             host.wake_wait_completion(&parent, &target, json!({"outcome":"replied"})),
         )
         .await;
-    let lines = host.inner.store.read_after(&parent, 0).unwrap();
+    let lines = host.store().read_after(&parent, 0).unwrap();
     assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains(target.as_str()))).count(), 1);
     host.shutdown().await;
 }
@@ -109,7 +109,7 @@ async fn promoted_child_result_wakes_once_before_wait_is_polled() {
     })
     .await
     .unwrap();
-    let lines = host.inner.store.read_after(&parent, 0).unwrap();
+    let lines = host.store().read_after(&parent, 0).unwrap();
     assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildReported(report) if report.child_thread_id == child)).count(), 1);
     assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(&input.from, goat2_contracts::InputSource::Child { thread_id } if thread_id == &child))).count(), 1);
     let SurfaceResult::Ok { value, .. } = wait.await else {
@@ -199,7 +199,7 @@ async fn promoted_foreign_wait_wakes(reply: bool, completes: bool) {
         })
         .await
         .unwrap();
-        let count = host.inner.store.read_after(&parent, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains(target.as_str()))).count();
+        let count = host.store().read_after(&parent, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains(target.as_str()))).count();
         assert_eq!(count, 1);
     } else {
         assert!(wake.is_err(), "timeout must not wake caller");
@@ -337,7 +337,7 @@ async fn promoted_nonchild_outcome_wait_wakes_on_completion() {
     })
     .await
     .unwrap();
-    let count = host.inner.store.read_after(&parent, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains(target.as_str()))).count();
+    let count = host.store().read_after(&parent, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains(target.as_str()))).count();
     assert_eq!(count, 1);
     host.shutdown().await;
 }
@@ -372,7 +372,7 @@ async fn promotion_closes_outcome_receiver_before_late_delivery() {
     };
     let rejected = Arc::new(AtomicBool::new(false));
     let observed = rejected.clone();
-    *super::PROMOTION_RACE_HOOK.lock().unwrap() = Some((
+    *crate::core::peer_exec::PROMOTION_RACE_HOOK.lock().unwrap() = Some((
         child.clone(),
         Box::new(move || {
             observed.store(sender.send(outcome).is_err(), Ordering::SeqCst);
@@ -441,7 +441,7 @@ async fn promotion_closes_outcome_receiver_before_late_delivery() {
     };
     let rejected = Arc::new(AtomicBool::new(false));
     let observed = rejected.clone();
-    *super::PROMOTION_RACE_HOOK.lock().unwrap() = Some((
+    *crate::core::peer_exec::PROMOTION_RACE_HOOK.lock().unwrap() = Some((
         child.clone(),
         Box::new(move || {
             observed.store(sender.send(outcome).is_err(), Ordering::SeqCst);
@@ -966,7 +966,7 @@ async fn promoted_wait_child_survives_parent_run_finish() {
     assert!(fake.finish_turn(&bot, "done"));
     tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if host.inner.store.read_after(&bot, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::RunFinished(finished) if finished.run_id == caller.run_id)) { break; }
+                if host.store().read_after(&bot, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::RunFinished(finished) if finished.run_id == caller.run_id)) { break; }
                 tokio::task::yield_now().await;
             }
         }).await.expect("parent finished");
@@ -1089,7 +1089,7 @@ async fn wait_child_promotes_to_background_on_human_followup_and_delivers_child_
     ));
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                let lines = host.inner.store.read_after(&parent, 0).unwrap();
+                let lines = host.store().read_after(&parent, 0).unwrap();
                 if lines.iter().any(|line| matches!(&line.event, LogEvent::ChildReported(report) if report.child_thread_id == child))
                     && lines.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(&input.from, goat2_contracts::InputSource::Child { thread_id } if thread_id == &child))) {
                     break;
@@ -1614,7 +1614,7 @@ async fn thread_send_accepts_message_alias_and_returns_message_id_and_run_id() {
     };
     assert_eq!(retry["inputId"], value["inputId"]);
     assert_eq!(retry["deduplicated"], true);
-    let lines = host.inner.store.read_after(&parent_id, 0).unwrap();
+    let lines = host.store().read_after(&parent_id, 0).unwrap();
     let starts: Vec<_> = lines
         .iter()
         .filter_map(|line| match &line.event {
@@ -1692,7 +1692,7 @@ async fn escalation_fixture() -> (tempfile::TempDir, Host, ThreadId, ThreadId, C
         Some(approval.approval_digest.as_str()),
         handoff.handoff_id.strip_prefix("escalation_")
     );
-    let fold = host.inner.store.fold(&sender).unwrap();
+    let fold = host.store().fold(&sender).unwrap();
     assert!(fold.open_requests.iter().any(|request| {
         request.request_id.as_str() == handoff.handoff_id
             && request.kind == goat2_contracts::RequestKind::Approval
@@ -1714,13 +1714,13 @@ async fn resolve_escalation(
 }
 
 fn delivered(host: &Host, recipient: &ThreadId) -> usize {
-    host.inner.store.read_after(recipient, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "approval message")).count()
+    host.store().read_after(recipient, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "approval message")).count()
 }
 
 #[tokio::test]
 async fn sota7a_approval_request_never_persists_message_text() {
     let (_dir, host, sender, _recipient, _caller, request) = escalation_fixture().await;
-    let log = host.inner.store.read_after(&sender, 0).unwrap();
+    let log = host.store().read_after(&sender, 0).unwrap();
     let opened = log
         .iter()
         .find_map(|line| match &line.event {
@@ -1746,7 +1746,7 @@ async fn sota7a_approval_request_never_persists_message_text() {
     resolve_escalation(&host, &sender, &request, "decline", "privacy-decline")
         .await
         .unwrap();
-    let declined_log = host.inner.store.read_after(&sender, 0).unwrap();
+    let declined_log = host.store().read_after(&sender, 0).unwrap();
     assert!(
         !serde_json::to_string(&declined_log)
             .unwrap()
@@ -2549,8 +2549,8 @@ async fn recipient_rechecks_capabilities_after_precheck() {
         goat2_contracts::BotRole::Main,
     )
     .unwrap();
-    let sender_card = host.inner.store.card(&sender.session_thread_id).unwrap();
-    let recipient_card = host.inner.store.card(&recipient.session_thread_id).unwrap();
+    let sender_card = host.store().card(&sender.session_thread_id).unwrap();
+    let recipient_card = host.store().card(&recipient.session_thread_id).unwrap();
     let run = RunId::new("race-run");
     assert_eq!(
         evaluate_message_escalation(
@@ -2699,7 +2699,7 @@ async fn thread_send_refuses_capability_change_before_admission() {
         result.error().map(|e| e.reason.as_str()),
         Some("no_active_run")
     );
-    assert!(host.inner.store.read_after(&recipient.session_thread_id, 0).unwrap().iter().all(|line| !matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "race message")));
+    assert!(host.store().read_after(&recipient.session_thread_id, 0).unwrap().iter().all(|line| !matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "race message")));
     host.shutdown().await;
 }
 
@@ -2736,7 +2736,7 @@ async fn vault_access_serializes_with_capability_revocation() {
     assert!(
         tokio::time::timeout(
             Duration::from_millis(100),
-            host.inner.secrets.memory().send_fence_pause()
+            host.secrets_state().memory().send_fence_pause()
         )
         .await
         .is_err(),
@@ -2908,7 +2908,7 @@ async fn explicit_and_legacy_memory_isolation_have_the_same_scope() {
     let legacy_scope = super::caller_bot_memory_scope(&host, &caller);
     assert!(legacy_scope.exclude_shared_memory);
     let own = format!("bots/{}/MEMORY.md", bot.bot_id);
-    let own_path = host.inner.secrets.memory().memory_root().join(&own);
+    let own_path = host.secrets_state().memory().memory_root().join(&own);
     std::fs::create_dir_all(own_path.parent().unwrap()).unwrap();
     std::fs::write(&own_path, "- BOT_LOCAL_SCOPE_TEST\n").unwrap();
     assert!(
@@ -3000,8 +3000,8 @@ async fn escalation_digest_binds_run_recipient_and_message() {
     use goat2_contracts::bot::{BotSessionCapabilities as Caps, BotToolAllowlist, BotTools};
     let (dir, host, parent, caller) = make_host();
     let child = make_child(&host, &dir, &parent, "child", None);
-    let sender = host.inner.store.card(&parent).unwrap();
-    let mut recipient = host.inner.store.card(&child).unwrap();
+    let sender = host.store().card(&parent).unwrap();
+    let mut recipient = host.store().card(&child).unwrap();
     recipient.engine.runtime_mode = RuntimeMode::FullAccess;
     let tools = BotTools {
         mcp_servers: BotToolAllowlist::Only(vec![]),
@@ -3339,7 +3339,7 @@ async fn decision_request_creates_durable_decision_with_valid_profile_and_clean_
         .await;
     assert!(read_res.is_ok(), "decision.read failed: {read_res:?}");
 
-    let fold = host.inner.store.fold(&parent_id).unwrap();
+    let fold = host.store().fold(&parent_id).unwrap();
     let open = fold
         .open_requests
         .iter()
@@ -3621,7 +3621,7 @@ async fn report_result_validates_and_preserves_metadata_and_run_id() {
     assert!(stored.1.contains("Commits: deadbeef"));
     assert!(stored.1.contains("https://github.com/acme/repo/pull/99"));
     assert!(stored.1.contains("cargo test -p goat2-host"));
-    let lines = host.inner.store.read_after(&child_id, 0).unwrap();
+    let lines = host.store().read_after(&child_id, 0).unwrap();
     let report = lines
         .iter()
         .find_map(|line| match &line.event {
@@ -4861,14 +4861,14 @@ async fn outside_client_send_organize_and_interrupt_serialize_with_target_mode_r
     }
 
     // Verify zero InputAccepted or pin/settle events landed in the target thread log.
-    let lines = host.inner.store.read_after(&target.id, 0).unwrap();
+    let lines = host.store().read_after(&target.id, 0).unwrap();
     assert!(
         !lines
             .iter()
             .any(|l| matches!(l.event, LogEvent::InputAccepted(_))),
         "no input may be admitted after runtime mode raise"
     );
-    let final_card = host.inner.store.card(&target.id).unwrap();
+    let final_card = host.store().card(&target.id).unwrap();
     assert_eq!(
         final_card.engine.runtime_mode,
         goat2_contracts::RuntimeMode::FullAccess
@@ -5717,7 +5717,7 @@ async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_pee
             let t = tok_for_close.clone();
             async move {
                 if c.fetch_add(1, Ordering::SeqCst) == 0 {
-                    let _ = h.inner.mcp.external_mailboxes().close(
+                    let _ = h.mcp_state().external_mailboxes().close(
                         "tok_remote_w",
                         &p,
                         &t,
@@ -5833,7 +5833,7 @@ async fn p1_5b_watch_for_external_mailbox_dedups_and_releases_on_shutdown() {
     host.watch_for_external_mailbox(reg.peer_id.clone(), thread.id.clone(), input.clone(), 0);
     assert_eq!(host.tracked_tasks(), tasks_before + 1);
     assert_eq!(
-        host.inner.mcp.external_mailboxes().active_watcher_count(),
+        host.mcp_state().external_mailboxes().active_watcher_count(),
         1
     );
 
@@ -5841,21 +5841,21 @@ async fn p1_5b_watch_for_external_mailbox_dedups_and_releases_on_shutdown() {
     host.watch_for_external_mailbox(reg.peer_id.clone(), thread.id.clone(), input.clone(), 0);
     assert_eq!(host.tracked_tasks(), tasks_before + 1);
     assert_eq!(
-        host.inner.mcp.external_mailboxes().active_watcher_count(),
+        host.mcp_state().external_mailboxes().active_watcher_count(),
         1
     );
 
     host.shutdown().await;
     // Wait briefly for aborted task to unwind and drop MailboxWatcherGuard.
     for _ in 0..40 {
-        if host.inner.mcp.external_mailboxes().active_watcher_count() == 0 {
+        if host.mcp_state().external_mailboxes().active_watcher_count() == 0 {
             break;
         }
         // discipline-allow: test-fixed-sleep moved unchanged from core/mcp_ops.rs
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(
-        host.inner.mcp.external_mailboxes().active_watcher_count(),
+        host.mcp_state().external_mailboxes().active_watcher_count(),
         0
     );
 }

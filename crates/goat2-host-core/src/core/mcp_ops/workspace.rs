@@ -20,7 +20,7 @@ impl Host {
         if outside_client_for_caller(caller).is_some() {
             return Ok(ctx);
         }
-        let cards = self.inner.store.cards();
+        let cards = self.store().cards();
         let mut own: Vec<goat2_contracts::ProjectId> = Vec::new();
         for card in &cards {
             let mine = card.id == caller.thread_id
@@ -31,7 +31,7 @@ impl Host {
                 own.push(project.clone());
             }
         }
-        let roots: Vec<PathBuf> = match self.inner.forge.projects() {
+        let roots: Vec<PathBuf> = match self.forge_state().projects() {
             Ok(projects) => own
                 .iter()
                 .filter_map(|id| projects.get(id, false))
@@ -115,7 +115,7 @@ impl Host {
             )
             .await;
             let root = if let Some(project) = project {
-                let projects = self.inner.forge.projects().as_ref().map_err(|_| {
+                let projects = self.forge_state().projects().as_ref().map_err(|_| {
                     Box::new(err(
                         ErrorCode::Unavailable,
                         "projects_unavailable",
@@ -148,7 +148,7 @@ impl Host {
             };
             return Ok(order_known_roots(root, known));
         }
-        let caller_card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
+        let caller_card = self.store().card(&caller.thread_id).ok_or_else(|| {
             Box::new(err(
                 ErrorCode::NotFound,
                 "thread_not_found",
@@ -176,7 +176,7 @@ impl Host {
                     "a thread may only access its own project",
                 )));
             }
-            let projects = self.inner.forge.projects().as_ref().map_err(|_| {
+            let projects = self.forge_state().projects().as_ref().map_err(|_| {
                 Box::new(err(
                     ErrorCode::Unavailable,
                     "projects_unavailable",
@@ -209,7 +209,7 @@ impl Host {
         let root = self
             .workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref())
             .await?;
-        let card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
+        let card = self.store().card(&caller.thread_id).ok_or_else(|| {
             Box::new(err(
                 ErrorCode::NotFound,
                 "thread_not_found",

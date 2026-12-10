@@ -3,155 +3,6 @@
 use super::*;
 
 impl Host {
-    pub(crate) async fn wait_child(
-        &self,
-        caller: &Caller,
-        child: &ThreadId,
-        timeout_ms: Option<u64>,
-    ) -> SurfaceResult {
-        let max = self.inner.opts.max_wait;
-        let timeout = timeout_ms.map_or(max, |ms| Duration::from_millis(ms).min(max));
-        let deadline = tokio::time::Instant::now() + timeout;
-        let is_child = self
-            .inner
-            .store
-            .card(child)
-            .and_then(|card| card.parent)
-            .is_some_and(|parent| parent.thread_id == caller.thread_id);
-        let covered = self.completion_wake_covered(&caller.thread_id, child, None);
-        // Register first, then check: a child finishing in between cannot be missed.
-        let (_guard, promotion) = self.register_inflight_wait(
-            &caller.thread_id,
-            &caller.run_id,
-            crate::core::wait_promotion::InflightWaitKind::Child,
-            Some(child),
-        );
-        let mut rx = self.add_waiter_with_detached(
-            child,
-            &caller.thread_id,
-            caller.run_id.clone(),
-            _guard.detached_flag(),
-            !covered,
-        );
-        if !self.runtime_of(child).is_some_and(|rt| rt.busy) {
-            drop(rx);
-            self.prune_waiters(child);
-            let card = self.inner.store.card(child);
-            return SurfaceResult::ok(
-                json!({ "released": "idle", "card": card.as_ref().map(card_json) }),
-            );
-        }
-        let parked = self.park_caller(caller);
-        let mut promotion_signal = None;
-        let waited = tokio::select! {
-            biased;
-            signal = promotion => {
-                match signal {
-                    Ok(signal) => {
-                        if covered {
-                            // Reject a sender already removed from the waiter map before checking
-                            // for a result it may have sent. A failed send preserves the wake.
-                            rx.close();
-                            match rx.try_recv() {
-                                Ok(outcome) => Some(Ok(Ok(outcome))),
-                                Err(_) => {
-                                    #[cfg(test)]
-                                    run_promotion_race_hook(child);
-                                    drop(rx);
-                                    self.prune_waiters(child);
-                                    self.detach_wait_mode_child(&caller.thread_id, &caller.run_id, child);
-                                    promotion_signal = Some(signal);
-                                    None
-                                }
-                            }
-                        } else {
-                            match rx.try_recv() {
-                                Ok(outcome) => Some(Ok(Ok(outcome))),
-                                Err(_) => {
-                                    let host = self.clone();
-                                    let caller_id = caller.thread_id.clone();
-                                    let target_id = child.clone();
-                                    self.spawn_background_wait(async move {
-                                        if let Ok(Ok(outcome)) = tokio::time::timeout_at(deadline, rx).await
-                                            && matches!(outcome.status, goat2_contracts::ChildResultStatus::Completed | goat2_contracts::ChildResultStatus::Failed)
-                                        {
-                                            let result = json!({"released":"completed", "result":outcome_json(&outcome)});
-                                            host.wake_wait_completion(&caller_id, &target_id, result).await;
-                                        }
-                                        host.prune_waiters(&target_id);
-                                    });
-                                    promotion_signal = Some(signal);
-                                    None
-                                }
-                            }
-                        }
-                    }
-                    Err(_) => Some(tokio::time::timeout(timeout, rx).await),
-                }
-            },
-            outcome = tokio::time::timeout(timeout, &mut rx) => {
-                drop(rx);
-                if outcome.is_err() { self.prune_waiters(child); }
-                Some(outcome)
-            },
-        };
-        if let Some(parked) = parked {
-            parked.resume().await;
-        }
-        if let Some(signal) = promotion_signal {
-            let crate::core::wait_promotion::PromotionReason::QueuedFollowUp = signal.reason;
-            let mut value = json!({
-                "released": "promoted_to_background",
-                "backgroundReason": "queued_follow_up",
-                "triggerInputId": signal.trigger_input_id,
-                "childThreadId": child,
-                "childStillRunning": self.runtime_of(child).is_some_and(|rt| rt.busy),
-                "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
-            });
-            value["wakesOnCompletion"] = json!(true);
-            if !is_child {
-                value
-                    .as_object_mut()
-                    .expect("promotion object")
-                    .remove("childThreadId");
-                value["threadId"] = json!(child);
-            }
-            if !covered {
-                value["backgroundDeadlineMs"] = json!(
-                    deadline
-                        .saturating_duration_since(tokio::time::Instant::now())
-                        .as_millis() as u64
-                );
-                value["next"] = json!(
-                    "Answer the person's new message now; this thread will be woken with the result if it arrives within the original wait window."
-                );
-            } else {
-                value["next"] = json!(
-                    "Answer the person's new message now; its result will wake this thread when it finishes."
-                );
-            }
-            return SurfaceResult::ok(value);
-        }
-        let waited = waited.expect("promotion returned above");
-        if waited.is_err() {
-            self.prune_waiters(child);
-        }
-        match waited {
-            Ok(Ok(outcome)) => SurfaceResult::ok(
-                json!({ "released": "completed", "result": outcome_json(&outcome) }),
-            ),
-            Ok(Err(_)) => {
-                SurfaceResult::ok(json!({ "released": "cancelled", "childThreadId": child }))
-            }
-            Err(_) => SurfaceResult::ok(json!({
-                "released": "timeout",
-                "waitTimedOut": true,
-                "childThreadId": child,
-                "next": "Do not poll: the child's result wakes this thread when it finishes.",
-            })),
-        }
-    }
-
     pub(super) async fn wait_started_child(
         &self,
         caller: &Caller,
@@ -417,7 +268,7 @@ impl Host {
             .child_registrations
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let child_fold = self.inner.store.fold(&child.id);
+        let child_fold = self.store().fold(&child.id);
         let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
         if child_fold.is_some_and(|fold| fold.report.is_some())
             && let Err(e) = self.append(
@@ -534,7 +385,7 @@ impl Host {
                 "this bot is archived; restore it before sending messages",
             );
         }
-        self.inner.screen.record_pending_dispatched_input(
+        self.screen_state().record_pending_dispatched_input(
             &child.id,
             &input.client_request_id,
             &caller.thread_id,
@@ -560,7 +411,7 @@ impl Host {
                 "next": "The child's result wakes this thread when it finishes; do not poll.",
             }));
         };
-        let max = self.inner.opts.max_wait;
+        let max = self.options().max_wait;
         let timeout = args
             .timeout_ms
             .map_or(max, |ms| Duration::from_millis(ms.min(60_000)).min(max));

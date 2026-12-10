@@ -129,4 +129,50 @@ impl Host {
     pub fn appearance_store(&self) -> &Arc<crate::appearance::AppearanceStore> {
         &self.inner.appearance
     }
+
+    /// MCP grants, Code Mode probes, reply inboxes and mailboxes, cell recovery, MCP servers,
+    /// telemetry and keyed records ([host_mcp]).
+    pub fn mcp_state(&self) -> &host_mcp::McpState {
+        &self.inner.mcp
+    }
+
+    /// Bot profiles and runtime state, the inbox feed, the Slack runtime and scheduled tasks ([host_bot]).
+    pub fn bot_state(&self) -> &host_bot::BotState {
+        &self.inner.bot
+    }
+
+    /// Screen cells, browser tabs, devices, the agent cursor and the computer-use stop ([host_screen]).
+    pub fn screen_state(&self) -> &host_screen::ScreenState {
+        &self.inner.screen
+    }
+
+    /// Repository keys, worktree and workspace state, checkpoints, pull requests and projects ([host_forge]).
+    pub fn forge_state(&self) -> &host_forge::ForgeState {
+        &self.inner.forge
+    }
+
+    /// Secrets, client tokens, approval values and memory ([host_secrets]).
+    pub fn secrets_state(&self) -> &host_secrets::SecretsState {
+        &self.inner.secrets
+    }
+
+    /// Pen links, remote card links, remote dispatch, the control plane and the other mesh state ([host_mesh]).
+    pub fn mesh_state(&self) -> &host_mesh::MeshState {
+        &self.inner.mesh
+    }
+
+    /// Artifacts, terminals, thread files, attachment uploads and html.render pages ([host_files]).
+    pub fn files_state(&self) -> &host_files::FilesState {
+        &self.inner.files
+    }
+
+    /// The host-managed global skills directory.
+    pub fn global_skills(&self) -> &crate::skills::GlobalSkills {
+        &self.inner.skills
+    }
+
+    /// The stall recorder.
+    pub fn stall_recorder(&self) -> &StallRecorder {
+        &self.inner.stall
+    }
 }

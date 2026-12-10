@@ -684,7 +684,7 @@ async fn dropped_screen_request_keeps_started_call_row_before_run_end() {
         .unwrap();
     task.abort();
     let _ = task.await;
-    host.inner.screen.supervisor().cancel(thread.as_str());
+    host.screen_state().supervisor().cancel(thread.as_str());
     app.release.notify_one();
     let guard = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -758,7 +758,7 @@ async fn cancelled_in_flight_call_reports_unknown_outcome() {
     tokio::time::timeout(std::time::Duration::from_secs(10), app.0.notified())
         .await
         .unwrap();
-    host.inner.screen.supervisor().cancel(thread.as_str());
+    host.screen_state().supervisor().cancel(thread.as_str());
     let result = tokio::time::timeout(std::time::Duration::from_secs(10), task)
         .await
         .unwrap()
@@ -830,7 +830,7 @@ async fn tabs_are_ready_only_while_a_desktop_is_attached() {
     assert!(!host.host_status().unwrap().screen_relay_ready);
     let mut status = host.watch_host_status().unwrap();
     status.borrow_and_update();
-    let relay = host.inner.screen.screen_relay().clone();
+    let relay = host.screen_state().screen_relay().clone();
     relay.serve_for_tests();
     relay.set_environment("env".into());
     let desktop = crate::screen::relay::fake::FakeDesktop::attach(&relay, |_| None);
@@ -1197,7 +1197,7 @@ async fn screen_cell_does_not_follow_finished_run() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             if matches!(
-                host.inner.screen.supervisor().admit(thread.as_str()),
+                host.screen_state().supervisor().admit(thread.as_str()),
                 Err(crate::screen::supervisor::SupervisorError::PendingLimit)
             ) {
                 break;
@@ -1208,7 +1208,7 @@ async fn screen_cell_does_not_follow_finished_run() {
     .await
     .unwrap();
     let guard = host.fence_lock(&thread).lock_owned().await;
-    host.inner.screen.supervisor().cancel(thread.as_str());
+    host.screen_state().supervisor().cancel(thread.as_str());
     host.runtime_update(&thread, |rt| rt.active_run = None);
     host.append(
         &thread,
@@ -1276,7 +1276,7 @@ async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
     };
 
     // Thread fold holds the open value-free secret request with normalized origin.
-    let fold = host.inner.store.fold(&thread_id).unwrap();
+    let fold = host.store().fold(&thread_id).unwrap();
     assert_eq!(fold.open_requests.len(), 1);
     let opened = &fold.open_requests[0];
     assert_eq!(opened.request_id.as_str(), handoff_id);
@@ -1365,7 +1365,7 @@ async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
                     options: None,
                 },
                 runtime_mode: RuntimeMode::ApprovalRequired,
-                cwd: host.inner.opts.default_cwd.clone(),
+                cwd: host.options().default_cwd.clone(),
             },
             bot_work_kind: None,
         },
@@ -1505,7 +1505,7 @@ async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
     }
 
     // Verify the persisted log has RequestOpened(Secret) and RequestResolved(Withdrawn).
-    let lines = host.inner.store.read_after(&thread_id, 0).unwrap();
+    let lines = host.store().read_after(&thread_id, 0).unwrap();
     assert!(lines.iter().any(|l| matches!(
         &l.event,
         LogEvent::RequestResolved(r)
@@ -1681,7 +1681,7 @@ async fn emergency_stop_cancels_inflight_browser_screen_cell_blocks_new_cells_an
     crate::screen::test_support::ensure_helper();
     let (_dir, host, thread_id, caller) = test_host();
 
-    let relay = host.inner.screen.screen_relay().clone();
+    let relay = host.screen_state().screen_relay().clone();
     relay.serve_for_tests();
     relay.set_environment("env".into());
 
@@ -1905,7 +1905,7 @@ async fn physical_esc_control_state_observer_cancels_inflight_browser_screen_cel
     let app = Arc::new(ObservableEscApp::new());
     let (_dir, host, _thread_id, caller) = test_host_with_app(Some(app.clone()));
 
-    let relay = host.inner.screen.screen_relay().clone();
+    let relay = host.screen_state().screen_relay().clone();
     relay.serve_for_tests();
     relay.set_environment("env".into());
 

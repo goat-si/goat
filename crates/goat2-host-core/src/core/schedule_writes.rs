@@ -151,7 +151,7 @@ impl Host {
     /// and a full peer's ([Host::peer_schedule_write]) build the same request.
     pub(crate) fn schedule_create_as(
         &self,
-        args: crate::mcp::schedule::ScheduleCreateArgs,
+        args: goat2_host_ports::mcp::schedule::ScheduleCreateArgs,
         project_id: String,
         bound_thread_id: Option<String>,
         creator: ScheduleCreator,
@@ -196,7 +196,7 @@ impl Host {
     /// `project` and its thread to bind) or a full peer's (any project, nothing to bind).
     pub(crate) fn schedule_update_as(
         &self,
-        args: crate::mcp::schedule::ScheduleUpdateArgs,
+        args: goat2_host_ports::mcp::schedule::ScheduleUpdateArgs,
         project: Option<String>,
         caller_mode: goat2_contracts::RuntimeMode,
         bind_to: Option<&ThreadId>,
@@ -309,7 +309,7 @@ impl Host {
                 let (sched, secret, secret_ref) = convert_schedule_trigger(trigger);
                 let is_wh = matches!(
                     trigger.kind,
-                    crate::mcp::schedule::ScheduleTriggerKind::Webhook
+                    goat2_host_ports::mcp::schedule::ScheduleTriggerKind::Webhook
                 );
                 let preserve_filters = is_wh && trigger.filters.is_none();
                 let preserve_dedupe = is_wh && trigger.dedupe.is_none();
@@ -391,23 +391,23 @@ pub(crate) type ScheduleCreator = (
 
 /// What `schedule.create` refuses before any gate, here and from another machine.
 pub(crate) fn schedule_create_refusal(
-    args: &crate::mcp::schedule::ScheduleCreateArgs,
+    args: &goat2_host_ports::mcp::schedule::ScheduleCreateArgs,
 ) -> Option<SurfaceResult> {
-    if let Err(msg) = crate::mcp::schedule::validate_create(args) {
+    if let Err(msg) = goat2_host_ports::mcp::schedule::validate_create(args) {
         return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
     }
     if args.fresh_session == Some(true) {
         return Some(Unshipped::FreshSession.surface());
     }
-    (args.schedule.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
+    (args.schedule.kind == goat2_host_ports::mcp::schedule::ScheduleTriggerKind::Webhook)
         .then(webhook_unavailable)
 }
 
 /// What `schedule.update` refuses before any gate, here and from another machine.
 pub(crate) fn schedule_update_refusal(
-    args: &crate::mcp::schedule::ScheduleUpdateArgs,
+    args: &goat2_host_ports::mcp::schedule::ScheduleUpdateArgs,
 ) -> Option<SurfaceResult> {
-    if let Err(msg) = crate::mcp::schedule::validate_update(args) {
+    if let Err(msg) = goat2_host_ports::mcp::schedule::validate_update(args) {
         return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
     }
     if args.fresh_session == Some(true) {
@@ -415,7 +415,7 @@ pub(crate) fn schedule_update_refusal(
     }
     args.schedule
         .as_ref()
-        .is_some_and(|s| s.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
+        .is_some_and(|s| s.kind == goat2_host_ports::mcp::schedule::ScheduleTriggerKind::Webhook)
         .then(webhook_unavailable)
 }
 

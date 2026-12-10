@@ -157,7 +157,7 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
             return build_response(entries, args.placement.as_ref());
         }
 
-        let links = host.inner.mesh.pen_links_expect();
+        let links = host.mesh_state().pen_links_expect();
         let Some(links) = links else {
             return SurfaceResult::err(
                 ErrorCode::Unavailable,
@@ -268,7 +268,7 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
     // Fan-out to bound Pen 2 mesh members unless `local: true`, with strict concurrency,
     // response-size cap, and overall wall-clock budget.
     let pen_links = if args.local != Some(true) {
-        host.inner.mesh.pen_links_expect()
+        host.mesh_state().pen_links_expect()
     } else {
         None
     };

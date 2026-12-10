@@ -102,7 +102,7 @@ impl Host {
         let after_position = args.after_position;
         let run_limit = args.run_limit.map(|n| n.clamp(1, 50) as usize);
         let max_chars_per_item = args.max_chars_per_item.map(|n| n.clamp(1, 20_000) as usize);
-        let store = self.inner.store.clone();
+        let store = self.store().clone();
         let id = card.id.clone();
         let page = tokio::task::spawn_blocking(move || store.read_page(&id, before, limit)).await;
         match page {

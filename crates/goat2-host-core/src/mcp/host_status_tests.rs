@@ -82,7 +82,7 @@ async fn local_heavy_slots_count_runs_parked_runs_and_preparations() {
         .await
         .expect("run slot");
     let parked = waiting_on_child.slot().park();
-    let preparing = host.inner.sched.preparation_activity();
+    let preparing = host.scheduler().preparation_activity();
     // One running run; the parked run and the preparation still hold heavy slots.
     assert_eq!(heavy(build_local_status(&host).await), (1, 3));
 

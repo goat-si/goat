@@ -346,7 +346,7 @@ pub(super) fn check_plan_mode(
 
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
 pub(super) fn check_cua_available(host: &Host) -> Result<(), SurfaceResult> {
-    if !host.inner.settings.get().computer_use_enabled {
+    if !host.settings_store().get().computer_use_enabled {
         return Err(SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "computer_use_disabled",

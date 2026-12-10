@@ -64,7 +64,7 @@ pub(super) fn validate_host_model_selection(
         return Err(invalid_params(msg));
     }
     let instance_id = selection.instance_id.as_str();
-    match host.inner.providers.instance(instance_id) {
+    match host.provider_registry().instance(instance_id) {
         None => {
             return Err(SurfaceResult::err(
                 ErrorCode::InvalidRequest,

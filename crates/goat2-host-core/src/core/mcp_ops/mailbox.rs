@@ -89,7 +89,7 @@ impl Host {
             );
         }
         let now = self.inbox_now();
-        let read = self.inner.mcp.with_reply_inbox(|inbox| {
+        let read = self.mcp_state().with_reply_inbox(|inbox| {
             inbox.read(
                 caller.thread_id.as_str(),
                 args.after_delivery_id.as_deref(),
@@ -165,7 +165,7 @@ impl Host {
             );
         }
         let mut grant_candidates = vec![caller.thread_id.as_str().to_owned()];
-        if let Some(card) = self.inner.store.card(&caller.thread_id)
+        if let Some(card) = self.store().card(&caller.thread_id)
             && let Some(parent) = card.parent
         {
             grant_candidates.push(parent.thread_id.as_str().to_owned());

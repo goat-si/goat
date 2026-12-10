@@ -25,7 +25,7 @@ impl Host {
             Ok(None) => {}
             Err(refused) => return refused,
         }
-        let projects = match self.inner.forge.projects() {
+        let projects = match self.forge_state().projects() {
             Ok(projects) => projects.list(false),
             Err(reason) => {
                 return err(
@@ -94,7 +94,7 @@ impl Host {
         if let Err(error) = authorize_project_creator(caller) {
             return (*error).into();
         }
-        let projects = match self.inner.forge.projects() {
+        let projects = match self.forge_state().projects() {
             Ok(projects) => projects.clone(),
             Err(reason) => {
                 return err(
@@ -177,7 +177,7 @@ impl Host {
         if let Err(error) = authorize_project_updater(caller) {
             return (*error).into();
         }
-        let projects = match self.inner.forge.projects() {
+        let projects = match self.forge_state().projects() {
             Ok(projects) => projects.clone(),
             Err(reason) => {
                 return err(
@@ -250,7 +250,7 @@ impl Host {
         thread: &ThreadId,
         handoff_id: &str,
     ) -> Result<HandoffObservation, SurfaceError> {
-        let store = self.inner.store.clone();
+        let store = self.store().clone();
         let thread = thread.clone();
         let request_id = RequestId::new(handoff_id.to_owned());
         tokio::task::spawn_blocking(move || -> Result<_, Box<SurfaceError>> {
@@ -334,7 +334,7 @@ impl Host {
         }
         if let Some(remote) = crate::auth::active_remote_mcp() {
             let expected_id = format!("remote:{}", remote.grant_id);
-            if !self.inner.mcp.remote_mcp().config().enabled
+            if !self.mcp_state().remote_mcp().config().enabled
                 || grant
                     .client
                     .as_ref()
@@ -375,7 +375,7 @@ impl Host {
                 kind: ThreadKind::User,
             });
         }
-        if grant.host_generation != self.inner.opts.host_generation {
+        if grant.host_generation != self.options().host_generation {
             return Err(SurfaceError::new(
                 ErrorCode::Unauthenticated,
                 "stale_host_generation",

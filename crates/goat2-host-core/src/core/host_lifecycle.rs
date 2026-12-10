@@ -98,10 +98,12 @@ impl Host {
         self.spawn_repository_keys();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.secrets.memory().start_background();
-        self.inner
-            .mcp
-            .remote_mcp()
-            .start_if_enabled(Arc::new(self.clone()));
+        match self.mcp_tools() {
+            Ok(tools) => self.inner.mcp.remote_mcp().start_if_enabled(tools),
+            Err(_) => {
+                tracing::warn!("remote MCP tunnel not started: no MCP tool surface installed")
+            }
+        }
         self.start_memory_v2_subsystems();
         self.inner.usage_ledger.start_background();
         self.inner.bot.scheduled_tasks().start_background(self);

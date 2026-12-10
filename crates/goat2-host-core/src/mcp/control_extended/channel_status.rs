@@ -5,7 +5,7 @@ use super::*;
 // ------------------------------------------------------------------ 6. channel.*
 
 pub(super) fn build_channels(host: &Host) -> Vec<Value> {
-    let settings = host.inner.settings.get();
+    let settings = host.settings_store().get();
 
     // 1. bot_alerts
     let alerts_mode = settings.goat_bot_alerts;
@@ -20,7 +20,7 @@ pub(super) fn build_channels(host: &Host) -> Vec<Value> {
         .watch()
         .and_then(|rx| rx.borrow().as_ref().ok().map(|list| list.items.len()))
         .unwrap_or(0);
-    let latest_alert_seq = *host.inner.bot.state().alerts_seq.borrow();
+    let latest_alert_seq = *host.bot_state().state().alerts_seq.borrow();
     let bot_alerts = json!({
         "channelId": "bot_alerts",
         "kind": "bot_alerts",
@@ -38,8 +38,8 @@ pub(super) fn build_channels(host: &Host) -> Vec<Value> {
     });
 
     // 2. mesh
-    let pen_links = host.inner.mesh.pen_links_expect();
-    let identity_alerts = host.inner.mesh.identity_alerts().list().len();
+    let pen_links = host.mesh_state().pen_links_expect();
+    let identity_alerts = host.mesh_state().identity_alerts().list().len();
     let (mesh_configured, mesh_connected, mesh_status, bound_members, connected_members) =
         match pen_links {
             Some(links) => {
@@ -89,7 +89,7 @@ pub(super) fn build_channels(host: &Host) -> Vec<Value> {
         paired_count,
         connected_phones,
         pending_pairings,
-    ) = match host.inner.mesh.phones().get() {
+    ) = match host.mesh_state().phones().get() {
         Some(phones) => {
             let rows = phones.rows();
             let paired = rows.len();
@@ -129,9 +129,9 @@ pub(super) fn build_channels(host: &Host) -> Vec<Value> {
     });
 
     // 4. browser_relay (never exposes relay credential)
-    let relay_serves = host.inner.screen.screen_relay().serves();
-    let relay_attached = host.inner.screen.screen_relay().is_attached();
-    let headless_ready = host.inner.screen.tab_port().helper_ready();
+    let relay_serves = host.screen_state().screen_relay().serves();
+    let relay_attached = host.screen_state().screen_relay().is_attached();
+    let headless_ready = host.screen_state().tab_port().helper_ready();
     let browser_relay = json!({
         "channelId": "browser_relay",
         "kind": "browser_relay",

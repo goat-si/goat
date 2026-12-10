@@ -211,7 +211,7 @@ pub(crate) async fn authorize_host(
             require_bot_caller(caller, "bots_only", "Only bots can clone projects.")
                 .map_err(|e| *e)?;
             require_full_access(host, caller, "Project cloning").map_err(|e| *e)?;
-            let projects = host.inner.forge.projects().as_ref().map_err(|reason| {
+            let projects = host.forge_state().projects().as_ref().map_err(|reason| {
                 SurfaceError::new(
                     ErrorCode::Unavailable,
                     "projects_unavailable",
@@ -253,7 +253,7 @@ pub(crate) async fn authorize_host(
                     false,
                 ));
             }
-            let projects = host.inner.forge.projects().as_ref().map_err(|reason| {
+            let projects = host.forge_state().projects().as_ref().map_err(|reason| {
                 SurfaceError::new(
                     ErrorCode::Unavailable,
                     "projects_unavailable",
@@ -1079,7 +1079,7 @@ async fn handle_project_clone(host: &Host, caller: &Caller, args: Value) -> Surf
         Ok(n) => n,
         Err(msg) => return invalid_params(msg),
     };
-    let projects = match host.inner.forge.projects() {
+    let projects = match host.forge_state().projects() {
         Ok(p) => p.clone(),
         Err(reason) => {
             return SurfaceResult::err(
@@ -1817,7 +1817,7 @@ async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> Sur
         return (*err).into();
     }
 
-    let projects = match host.inner.forge.projects() {
+    let projects = match host.forge_state().projects() {
         Ok(p) => p.clone(),
         Err(reason) => {
             return SurfaceResult::err(
@@ -2726,7 +2726,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
 
-        let projects = host.inner.forge.projects().as_ref().unwrap().clone();
+        let projects = host.forge_state().projects().as_ref().unwrap().clone();
         let projects_root = projects.named_projects_root();
         let dest = projects_root.join("cloned-ok");
 

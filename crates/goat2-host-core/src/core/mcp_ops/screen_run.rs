@@ -181,7 +181,7 @@ impl Host {
                 .collect(),
             None => Vec::new(),
         };
-        let engine_mark = self.inner.screen.engine_router().choice_mark();
+        let engine_mark = self.screen_state().engine_router().choice_mark();
         let outcome = self
             .inner
             .screen
@@ -287,7 +287,7 @@ impl Host {
             fill,
         );
         let thumbnails = keep_screen_thumbnails(
-            self.inner.files.assets(),
+            self.files_state().assets(),
             &caller.thread_id,
             &cell_id,
             &images,
@@ -351,8 +351,8 @@ impl Host {
             });
         crate::cua::desktop_apps::enrich_screen_target_app_icons(
             &mut scrubbed_targets,
-            self.inner.files.assets(),
-            self.inner.opts.skills_home_dir.as_deref(),
+            self.files_state().assets(),
+            self.options().skills_home_dir.as_deref(),
         );
         let calls =
             crate::screen::supervisor::scrub_screen_calls(calls, |s| McpHost::redact_text(self, s));
@@ -371,7 +371,7 @@ impl Host {
                 extra: std::collections::BTreeMap::new(),
             });
         if let Some(ref meta) = screen_run_meta {
-            self.inner.mcp.cell_recovery().record_completed_screen(
+            self.mcp_state().cell_recovery().record_completed_screen(
                 &caller.thread_id,
                 &caller.run_id,
                 meta.clone(),
@@ -429,7 +429,7 @@ impl Host {
         }
         // Tabs are ready when a desktop adapter is attached to the relay OR the headless
         // `@goat2/browser-helper` fallback is ready (S2-16).
-        let settings = self.inner.settings.get();
+        let settings = self.settings_store().get();
         let off = disabled_screen_surfaces(&settings);
         let tab_availability = if self.is_computer_use_emergency_stopped() {
             json!({
@@ -445,12 +445,12 @@ impl Host {
             json!({"kind": "tab", "available": false, "reason": "no_host", "code": "browser_disabled",
                 "nextStep": "A person turns Agent browser access back on in this computer's Settings."})
         } else {
-            self.inner.screen.tab_port().availability_json()
+            self.screen_state().tab_port().availability_json()
         };
         let mut availability = vec![tab_availability];
-        if self.inner.opts.app_engine.is_some() && off.app {
+        if self.options().app_engine.is_some() && off.app {
             availability.push(skill_disabled_availability("app", "computer-use"));
-        } else if self.inner.opts.app_engine.is_some() {
+        } else if self.options().app_engine.is_some() {
             let app_diag = self.screen_app_diagnostic(&caller.thread_id).await;
             let mut app_availability = json!({"kind": "app", "available": app_diag.available});
             if !app_diag.available {
@@ -476,9 +476,9 @@ impl Host {
             }
             availability.push(app_availability);
         }
-        if self.inner.opts.phone_engine.is_some() && off.phone {
+        if self.options().phone_engine.is_some() && off.phone {
             availability.push(skill_disabled_availability("phone", "phone-use"));
-        } else if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
+        } else if let Some(phone_engine) = self.options().phone_engine.as_ref() {
             let phone_availability = match phone_engine.readiness(&caller.thread_id).await {
                 crate::screen::phone_port::PhoneReadiness::Ready => {
                     json!({"kind": "phone", "available": true})

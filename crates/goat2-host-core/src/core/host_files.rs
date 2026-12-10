@@ -6,7 +6,7 @@ use super::*;
 /// Files state, held once as `Inner.files` (PART_HOT W4 A5). The fields and their one lock
 /// (`artifact_write_order`) are private to this module: only [Self::with_artifact_write_order]
 /// takes it. The rest of the crate goes through the accessors.
-pub(crate) struct FilesState {
+pub struct FilesState {
     /// The private local artifact store when `artifacts_store_enabled` is on and it opened
     /// ([crate::artifacts]).
     artifacts: Option<goat2_host_store::artifacts::ArtifactStore>,

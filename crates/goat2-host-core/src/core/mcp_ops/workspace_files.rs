@@ -32,7 +32,7 @@ impl Host {
         if let Err(refusal) = workspace_root_answers(&root).await {
             return refusal;
         }
-        let data_dir = self.inner.opts.data_dir.clone();
+        let data_dir = self.options().data_dir.clone();
         match tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
                 return err(
@@ -193,7 +193,7 @@ impl Host {
         if let Err(refusal) = workspace_root_answers(&root).await {
             return refusal;
         }
-        let internal_dir = self.inner.opts.data_dir.clone();
+        let internal_dir = self.options().data_dir.clone();
         // Captured here: the blocking thread below does not see this task's call deadline.
         let brain_deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
         match tokio::task::spawn_blocking(move || {
@@ -377,7 +377,7 @@ impl Host {
         if let Err(refusal) = workspace_root_answers(&root).await {
             return refusal;
         }
-        let internal_dir = self.inner.opts.data_dir.clone();
+        let internal_dir = self.options().data_dir.clone();
         let result = tokio::task::spawn_blocking(move || {
             if !file_io::known_workspace(&root, &known) {
                 return err(
@@ -491,7 +491,7 @@ impl Host {
         if let Err(refusal) = workspace_root_answers(&root).await {
             return refusal;
         }
-        let data_dir = self.inner.opts.data_dir.clone();
+        let data_dir = self.options().data_dir.clone();
         let result = tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
                 return err(

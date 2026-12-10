@@ -12,7 +12,7 @@ pub(crate) type PenLinksSlot = Arc<std::sync::Mutex<Option<Arc<crate::pen_links:
 /// (`fleet_work`, `live_heads`, `pen_links`, `ssh_transport`) are private to this module; the
 /// rest of the crate goes through the accessors. The `pen_links` slot itself is shared with the
 /// Pen service that fills it ([Self::pen_links_slot]).
-pub(crate) struct MeshState {
+pub struct MeshState {
     /// This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): kept from card changes,
     /// one thread at a time. None until seeded from the stored cards (the feed then sends no counts).
     fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,

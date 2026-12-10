@@ -50,8 +50,8 @@ async fn active_parent_caller(fx: &super::task_cancel_pending_start_tests::Fixtu
 async fn interrupt_switch_effort_and_resume_preserves_conversation_and_worktree() {
     let fx = fixture(|_| {}).await;
     let caller = active_parent_caller(&fx).await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
-    let original_cwd = fx.host.inner.store.card(&fx.child).unwrap().engine.cwd;
+    let mut cards = fx.host.subscribe_card_updates();
+    let original_cwd = fx.host.store().card(&fx.child).unwrap().engine.cwd;
 
     // Seed an initial effort (`xhigh`) on the child thread, then start a running turn.
     let seed = fx
@@ -143,7 +143,7 @@ async fn interrupt_switch_effort_and_resume_preserves_conversation_and_worktree(
     assert_eq!(value["threadId"], json!(fx.child));
     assert_eq!(value["modelSelection"]["model"], json!("gpt-6.1-terra"));
 
-    let card_after = fx.host.inner.store.card(&fx.child).unwrap();
+    let card_after = fx.host.store().card(&fx.child).unwrap();
     assert_eq!(
         card_after.engine.cwd, original_cwd,
         "worktree cwd must be preserved"
@@ -403,7 +403,7 @@ async fn thread_set_model_blocks_plan_option_smuggling_preserves_plan_mode_and_i
         )
         .await;
     assert!(matches!(switched, SurfaceResult::Ok { .. }), "{switched:?}");
-    let after = fx.host.inner.store.card(&fx.child).unwrap();
+    let after = fx.host.store().card(&fx.child).unwrap();
     assert!(
         crate::core::is_plan_mode_card(&after),
         "option-based Plan mode must survive a model switch: {:?}",

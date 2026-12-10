@@ -29,7 +29,7 @@ impl Host {
                 Ok(remote) => remote,
                 Err(e) => return e,
             };
-        let caller_card = self.inner.store.card(&caller.thread_id);
+        let caller_card = self.store().card(&caller.thread_id);
         let who = SearchCaller {
             thread_id: caller.thread_id.clone(),
             project_id: caller_card.as_ref().and_then(|c| c.project_id.clone()),
@@ -38,7 +38,7 @@ impl Host {
                     .as_ref()
                     .is_some_and(|c| c.kind == ThreadKind::Bot),
         };
-        let store = &self.inner.store;
+        let store = &self.store();
         let plan = match plan_search(&args, &who, remote.as_deref(), &|| store.cards()) {
             Ok(plan) => plan,
             Err(e) => return e,

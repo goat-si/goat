@@ -10,7 +10,7 @@ use super::*;
 /// guard (or the poisoned result) exactly as `.lock()` did, so every caller keeps its guard scope,
 /// its lock order and its poison handling. The fields keep the relative order they had in `Inner`,
 /// so they drop in that order.
-pub(crate) struct ForgeState {
+pub struct ForgeState {
     /// The repository key of each card folder, served on every card ([repository_keys]).
     repository_keys: repository_keys::RepositoryKeys,
     /// The latest storage cleanup report (P5-W, C5-37; worktree/storage.rs).

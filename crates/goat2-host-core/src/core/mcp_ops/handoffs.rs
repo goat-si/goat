@@ -114,7 +114,7 @@ impl Host {
         let mut owns_card = false;
         let mut opened_card: Option<RequestOpened> = None;
         if args.client_request_id.is_some() {
-            if let Some(open) = self.inner.store.fold(&caller.thread_id).and_then(|f| {
+            if let Some(open) = self.store().fold(&caller.thread_id).and_then(|f| {
                 f.open_requests
                     .into_iter()
                     .find(|r| r.request_id == request_id)
@@ -408,7 +408,7 @@ impl Host {
             })
         };
 
-        if let Some(open) = self.inner.store.fold(&caller.thread_id).and_then(|f| {
+        if let Some(open) = self.store().fold(&caller.thread_id).and_then(|f| {
             f.open_requests
                 .into_iter()
                 .find(|r| r.request_id == request_id)

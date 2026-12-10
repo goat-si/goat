@@ -5,7 +5,7 @@ use super::*;
 /// Secrets, client tokens, approval values and the memory service, held once as `Inner.secrets`
 /// (PART_HOT W4 A2). The fields and their two locks (`memory_warned`, `secret_answers_in_flight`)
 /// are private to this module; the rest of the crate goes through the accessors and methods below.
-pub(crate) struct SecretsState {
+pub struct SecretsState {
     client_tokens: crate::auth::ClientTokenStore,
     approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
     /// P0-01.8: live sessions whose memory withdrawal is pending or failed ([memory_withdraw]).

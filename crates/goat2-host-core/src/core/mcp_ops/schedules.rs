@@ -223,7 +223,7 @@ impl Host {
             Ok(guard) => guard,
             Err(res) => return res,
         };
-        let card = self.inner.store.card(&caller.thread_id);
+        let card = self.store().card(&caller.thread_id);
         let caller_project_id = card
             .as_ref()
             .and_then(|c| c.project_id.as_ref())
@@ -238,7 +238,7 @@ impl Host {
 
         if let Some(explicit_pid) = args.project_id.as_deref().map(str::trim)
             && explicit_pid != caller_project_id
-            && let Ok(projects) = self.inner.forge.projects()
+            && let Ok(projects) = self.forge_state().projects()
         {
             let listed = projects.list(false);
             if !listed.is_empty() && !listed.iter().any(|p| p.id.as_str() == explicit_pid) {
@@ -313,7 +313,7 @@ impl Host {
             Ok(guard) => guard,
             Err(res) => return res,
         };
-        let Some(card) = self.inner.store.card(&caller.thread_id) else {
+        let Some(card) = self.store().card(&caller.thread_id) else {
             return err(
                 ErrorCode::NotFound,
                 "thread_not_found",
@@ -363,7 +363,7 @@ impl Host {
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
 
-        let deleted = (self.inner.bot.scheduled_tasks())
+        let deleted = (self.bot_state().scheduled_tasks())
             .delete_task_with_wakes(&args.scheduled_task_id, Some(&caller_project_id));
         // The fence goes first: a purge asks the bound thread's actor, which may be this caller.
         drop(fenced);
@@ -395,7 +395,7 @@ impl Host {
             Ok(guard) => guard,
             Err(res) => return res,
         };
-        let Some(card) = self.inner.store.card(&caller.thread_id) else {
+        let Some(card) = self.store().card(&caller.thread_id) else {
             return err(
                 ErrorCode::NotFound,
                 "thread_not_found",

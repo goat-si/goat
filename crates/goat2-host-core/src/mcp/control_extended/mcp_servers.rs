@@ -119,7 +119,7 @@ pub(super) fn mcp_server_entry_json(host: &Host, name: &str, config: &McpServerC
 /// Lists stored secret filenames via `SecretStore::names()` ONLY.
 /// NEVER calls `SecretStore::get()` and NEVER returns raw filenames to callers.
 pub(super) async fn list_secret_store_names(host: &Host) -> Result<HashSet<String>, String> {
-    let store = match host.inner.mcp.mcp_servers() {
+    let store = match host.mcp_state().mcp_servers() {
         Ok(store) => Arc::clone(store),
         Err(err) => return Err(err.clone()),
     };
@@ -140,7 +140,7 @@ pub(super) fn handle_mcp_server_list(host: &Host, args: Value) -> SurfaceResult 
         Err(err) => return invalid_params(err.to_string()),
     };
     let enabled_only = args.enabled_only.unwrap_or(false);
-    let settings = host.inner.settings.get();
+    let settings = host.settings_store().get();
 
     let servers: Vec<Value> = settings
         .mcp_servers
@@ -196,9 +196,9 @@ pub(super) fn mcp_server_status_json(
     }
 
     // W4-5: an HTTP server's OAuth state; a refused session asks the person to sign in again.
-    let oauth = match (config, host.inner.mcp.oauth()) {
+    let oauth = match (config, host.mcp_state().oauth()) {
         (McpServerConfig::Http { .. }, Some(broker)) => {
-            Some(broker.connection(&host.inner.settings.get(), name))
+            Some(broker.connection(&host.settings_store().get(), name))
         }
         _ => None,
     };
@@ -236,7 +236,7 @@ pub(super) async fn handle_mcp_server_status(host: &Host, args: Value) -> Surfac
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    let settings = host.inner.settings.get();
+    let settings = host.settings_store().get();
     let secret_names = list_secret_store_names(host).await.ok();
     let secret_store_ready = secret_names.is_some();
 

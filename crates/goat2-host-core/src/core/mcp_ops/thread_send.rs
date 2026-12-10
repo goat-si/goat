@@ -115,7 +115,7 @@ impl Host {
             None
         };
         if outside_client.is_none() {
-            let Some(sender) = self.inner.store.card(&caller.thread_id) else {
+            let Some(sender) = self.store().card(&caller.thread_id) else {
                 return err(
                     ErrorCode::NotFound,
                     "thread_not_found",
@@ -228,7 +228,7 @@ impl Host {
                         Ok(guard) => guard,
                         Err(error) => return *error,
                     };
-                    let _policy_fence = self.inner.secrets.memory().send_fence_read().await;
+                    let _policy_fence = self.secrets_state().memory().send_fence_read().await;
                     if !crate::bot::capabilities::effective_thread_capabilities(self, &sender.id)
                         .chats
                     {
@@ -423,7 +423,7 @@ impl Host {
         let caller_ceiling = if outside_client.is_some() {
             None
         } else {
-            let Some(mine) = self.inner.store.card(&caller.thread_id) else {
+            let Some(mine) = self.store().card(&caller.thread_id) else {
                 return err(
                     ErrorCode::NotFound,
                     "thread_not_found",
@@ -512,10 +512,10 @@ impl Host {
                 .child_registrations
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if let Some(parent_fold) = self.inner.store.fold(&parent.thread_id)
+            if let Some(parent_fold) = self.store().fold(&parent.thread_id)
                 && !parent_fold.running_child_ids.contains(&child.id)
             {
-                let child_fold = self.inner.store.fold(&child.id);
+                let child_fold = self.store().fold(&child.id);
                 let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
                 if child_fold.is_some_and(|fold| fold.report.is_some())
                     && let Err(e) = self.append(
@@ -633,7 +633,7 @@ impl Host {
             .card(&child.id)
             .map_or(0, |c| c.applied_seq);
         if outside_client.is_none() {
-            self.inner.screen.record_pending_dispatched_input(
+            self.screen_state().record_pending_dispatched_input(
                 &child.id,
                 &input.client_request_id,
                 &caller.thread_id,

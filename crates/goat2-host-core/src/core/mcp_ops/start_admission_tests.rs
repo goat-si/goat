@@ -61,7 +61,7 @@ async fn entering_fixture() -> (
 #[tokio::test(start_paused = true)]
 async fn task_cancel_while_a_start_enters_begin_run_stops_it_before_the_engine() {
     let (fx, mut entered, release) = entering_fixture().await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     // A start that reaches the engine waits here for good: the cancel must keep it away.
     let engine_hold = fx.fake.hold_all_turn_starts();
     send_input(&fx.host, &fx.child).await;
@@ -112,7 +112,7 @@ async fn task_cancel_while_a_start_enters_begin_run_stops_it_before_the_engine()
 #[tokio::test(start_paused = true)]
 async fn stop_thread_while_a_start_enters_begin_run_stops_it_before_the_engine() {
     let (fx, mut entered, release) = entering_fixture().await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let engine_hold = fx.fake.hold_all_turn_starts();
     send_input(&fx.host, &fx.child).await;
     let run = tokio::time::timeout(HANG_GUARD, entered.recv())
@@ -165,7 +165,7 @@ async fn a_late_out_of_band_interrupt_never_lands_on_a_newer_start() {
     .await;
     // As Codex: an interrupt that names no turn cancels whatever start the session holds then.
     fx.fake.empty_interrupts_cancel_held_starts(true);
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let first_hold = fx.fake.hold_all_turn_starts();
     let interrupt_hold = fx.fake.hold_interrupt_calls();
     send_input(&fx.host, &fx.child).await;
@@ -294,7 +294,7 @@ async fn stale_interrupt_fixture_with(
             .unwrap();
     }
     fx.fake.empty_interrupts_cancel_held_starts(true);
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     let first_hold = fx.fake.hold_all_turn_starts();
     let interrupt_hold = fx.fake.hold_interrupt_calls();
     send_input(&fx.host, &fx.child).await;
@@ -395,7 +395,7 @@ async fn another_callers_stop_does_not_retire_my_stop_request() {
         }));
     })
     .await;
-    let mut cards = fx.host.inner.cards_tx.subscribe();
+    let mut cards = fx.host.subscribe_card_updates();
     // A start that reaches the engine waits here for good.
     let engine_hold = fx.fake.hold_all_turn_starts();
 
@@ -560,7 +560,7 @@ async fn a_stale_interrupt_never_retires_a_session_that_holds_an_open_runless_re
     .expect("the actor answers")
     .expect("nothing to cancel");
     // The stop grace passes while the interrupt is still unanswered.
-    tokio::time::advance(fx.host.inner.opts.stop_unresponsive_after * 2).await;
+    tokio::time::advance(fx.host.options().stop_unresponsive_after * 2).await;
     // Then the engine answers it at last: the turn goes on, on the same session.
     drop(never);
     let second = loop {

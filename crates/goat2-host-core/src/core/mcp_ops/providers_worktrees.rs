@@ -29,7 +29,7 @@ impl Host {
                 Ok(target) => target,
                 Err(res) => return res,
             };
-        let Some(card) = self.inner.store.card(&caller.thread_id) else {
+        let Some(card) = self.store().card(&caller.thread_id) else {
             return err(
                 ErrorCode::NotFound,
                 "thread_not_found",
@@ -165,14 +165,14 @@ impl Host {
             }).collect();
             let mut constraints = Vec::new();
             if remote_machine.is_none()
-                && self.inner.providers.check_listed(provider.instance_id.as_str()).is_err()
+                && self.provider_registry().check_listed(provider.instance_id.as_str()).is_err()
             {
                 constraints.push("Provider instance is not available.");
             }
             if !provider.enabled { constraints.push("Provider instance is disabled."); }
             else {
                 if remote_machine.is_none()
-                    && self.inner.providers.factory_for_start(provider.instance_id.as_str()).is_err()
+                    && self.provider_registry().factory_for_start(provider.instance_id.as_str()).is_err()
                 {
                     constraints.push("Provider driver is unavailable.");
                 }
@@ -249,7 +249,7 @@ impl Host {
                     "Pass threadId: this MCP client is not running inside a GOAT thread.",
                 );
             };
-            match self.inner.store.card(id) {
+            match self.store().card(id) {
                 Some(card) => card,
                 None => {
                     return err(ErrorCode::NotFound, "thread_not_found", "Thread not found");
@@ -261,7 +261,7 @@ impl Host {
                     Ok(card) => card,
                     Err(refusal) => return *refusal,
                 },
-                _ => match self.inner.store.card(&caller.thread_id) {
+                _ => match self.store().card(&caller.thread_id) {
                     Some(card) => card,
                     None => {
                         return err(ErrorCode::NotFound, "thread_not_found", "Thread not found");
@@ -276,7 +276,7 @@ impl Host {
                 "Project not found",
             );
         };
-        let projects = match self.inner.forge.projects() {
+        let projects = match self.forge_state().projects() {
             Ok(projects) => projects,
             Err(_) => {
                 return err(

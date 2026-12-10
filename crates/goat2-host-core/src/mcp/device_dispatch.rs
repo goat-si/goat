@@ -101,7 +101,7 @@ pub(crate) fn resolve_caller_project(host: &Host, caller: &Caller) -> CallerProj
         )
     });
     CallerProject::classify(card_view, |id| {
-        let projects = host.inner.forge.projects().as_ref().map_err(|_| ())?;
+        let projects = host.forge_state().projects().as_ref().map_err(|_| ())?;
         Ok(projects
             .get(&goat2_contracts::ProjectId::new(id), false)
             .is_some())

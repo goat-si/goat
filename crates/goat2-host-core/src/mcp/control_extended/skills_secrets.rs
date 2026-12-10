@@ -27,7 +27,7 @@ pub(super) async fn handle_skill_list(host: &Host, caller: &Caller, args: Value)
     let include_built_in = args.include_built_in.unwrap_or(true);
     let enabled_only = args.enabled_only.unwrap_or(false);
 
-    let settings = host.inner.settings.get();
+    let settings = host.settings_store().get();
     let disabled_global_skills = settings.disabled_global_skills.clone();
     let disabled_built_in_skills = settings.disabled_built_in_skills.clone();
 
@@ -39,8 +39,8 @@ pub(super) async fn handle_skill_list(host: &Host, caller: &Caller, args: Value)
             .map(PathBuf::from),
         None => None,
     };
-    let skills = host.inner.skills.clone();
-    let home_dir = host.inner.opts.skills_home_dir.clone();
+    let skills = host.global_skills().clone();
+    let home_dir = host.options().skills_home_dir.clone();
     let global_skills_dir = skills.dir().to_string_lossy().into_owned();
 
     let global_skills = if matches!(scope, "all" | "global") {
@@ -192,7 +192,7 @@ pub(super) async fn handle_skill_set_enabled(
     let enabled = args.enabled;
     let is_built_in = resolved_scope == "built_in";
     let updated = match tokio::task::spawn_blocking(move || {
-        host_for_update.inner.settings.update(|s| {
+        host_for_update.settings_store().update(|s| {
             if is_built_in {
                 let mut next = dedup_strings(&s.disabled_built_in_skills);
                 if enabled {
@@ -268,7 +268,7 @@ pub(super) async fn handle_secret_list(host: &Host, args: Value) -> SurfaceResul
     let mut secrets: Vec<Value> = Vec::new();
 
     if matches!(scope, "all" | "mcp_server") {
-        let settings = host.inner.settings.get();
+        let settings = host.settings_store().get();
         for (server_name, config) in &settings.mcp_servers {
             let (kind, kind_str, slots) = match config {
                 McpServerConfig::Stdio { env, .. } => (McpSecretKind::Env, "env", env),
@@ -296,9 +296,12 @@ pub(super) async fn handle_secret_list(host: &Host, args: Value) -> SurfaceResul
     }
 
     if matches!(scope, "all" | "provider") {
-        let providers = host.inner.providers.current().unwrap_or_default();
+        let providers = host.provider_registry().current().unwrap_or_default();
         for entry in providers {
-            let Some(instance) = host.inner.providers.instance(entry.instance_id.as_str()) else {
+            let Some(instance) = host
+                .provider_registry()
+                .instance(entry.instance_id.as_str())
+            else {
                 continue;
             };
             for key in &instance.secret_config {

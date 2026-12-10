@@ -3,98 +3,6 @@
 use super::*;
 
 impl Host {
-    /// Reply mode of `thread.wait` (docs/lanes/goat2_mcp_reply_delivery.md S1): follows `target`'s
-    /// log until the run that answers `after_seq` / `input` ends, a request it waits on is open,
-    /// the thread is idle or `timeout` passes. It only watches: a parent keeps its child's wake.
-    pub(crate) async fn wait_reply(
-        &self,
-        target: &ThreadId,
-        after_seq: u64,
-        input: Option<goat2_contracts::InputId>,
-        return_reply: bool,
-        timeout: Duration,
-    ) -> Result<goat2_contracts::ThreadReplyWait, Box<SurfaceResult>> {
-        self.wait_reply_until(target, after_seq, input, return_reply, timeout, false)
-            .await
-    }
-
-    /// [Self::wait_reply]; with `settle_only` it ends only on the run end or dropped input (or the
-    /// thread's deletion) and the timeout, never on an open request or an idle thread: the reply
-    /// inbox's watch (S3) waits through a question someone answers later.
-    pub(crate) async fn wait_reply_until(
-        &self,
-        target: &ThreadId,
-        after_seq: u64,
-        input: Option<goat2_contracts::InputId>,
-        return_reply: bool,
-        timeout: Duration,
-        settle_only: bool,
-    ) -> Result<goat2_contracts::ThreadReplyWait, Box<SurfaceResult>> {
-        use crate::api::{ReplyWaitState, ThreadLive};
-        use tokio::sync::broadcast::error::RecvError;
-        // Subscribe first: a line written after the log read is in `live`, an earlier one in the log.
-        let (mut live, _) = self.watch(target);
-        let mut watch = crate::api::ReplyWatch::new(after_seq, input);
-        let busy = || self.runtime_of(target).is_some_and(|rt| rt.busy);
-        let waited = tokio::time::timeout(timeout, async {
-            let mut check_log = true;
-            let mut closed = false;
-            loop {
-                let quiet = closed || (!busy() && live.is_empty());
-                if std::mem::take(&mut check_log) || quiet {
-                    for line in self.log_after(target, watch.last_seq()).await? {
-                        if let Some(end) = watch.feed(&line) {
-                            return Ok(ReplyWaitState::End(end));
-                        }
-                    }
-                    if !settle_only && watch.needs_human().is_some() {
-                        return Ok(ReplyWaitState::NeedsHuman);
-                    }
-                    if closed {
-                        return Ok(ReplyWaitState::Idle);
-                    }
-                    // Idle only from one snapshot of the thread taken after the read: no line
-                    // landed since (else read it first), no run, and nothing queued, held (a
-                    // queue held by Stop or a resend is not busy), steering or starting.
-                    if quiet && !settle_only {
-                        match self.inner.store.card_and_fold(target) {
-                            Some((card, _)) if card.applied_seq > watch.last_seq() => {
-                                check_log = true;
-                                continue;
-                            }
-                            Some((_, fold)) if !fold_is_idle(&fold) || busy() => {}
-                            _ => return Ok(ReplyWaitState::Idle),
-                        }
-                    }
-                }
-                match live.recv().await {
-                    // A gap (a line published before this one was missed): read the log instead.
-                    Ok(ThreadLive::Line(line)) if line.seq > watch.last_seq() + 1 => {
-                        check_log = true
-                    }
-                    Ok(ThreadLive::Line(line)) => {
-                        if let Some(end) = watch.feed(&line) {
-                            return Ok(ReplyWaitState::End(end));
-                        }
-                        if !settle_only && watch.needs_human().is_some() {
-                            return Ok(ReplyWaitState::NeedsHuman);
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(RecvError::Lagged(_)) => check_log = true,
-                    Err(RecvError::Closed) => closed = true,
-                }
-            }
-        })
-        .await;
-        let state = match waited {
-            Ok(Ok(state)) => state,
-            Ok(Err(e)) => return Err(e),
-            Err(_) => ReplyWaitState::TimedOut,
-        };
-        Ok(watch.result(target, state, return_reply))
-    }
-
     /// `thread.wait` in reply mode: local, or on the peer that holds the thread.
     pub(super) async fn thread_wait_reply(
         &self,
@@ -139,8 +47,8 @@ impl Host {
             wait_mode_child.then_some(&card.id),
         );
         let parked = self.park_caller(caller);
-        let timeout = args.timeout_ms.map_or(self.inner.opts.max_wait, |ms| {
-            Duration::from_millis(ms).min(self.inner.opts.max_wait)
+        let timeout = args.timeout_ms.map_or(self.options().max_wait, |ms| {
+            Duration::from_millis(ms).min(self.options().max_wait)
         });
         let deadline = tokio::time::Instant::now() + timeout;
         let watch_host = self.clone();
@@ -209,6 +117,6 @@ impl Host {
 
     /// The reply inbox's clock: milliseconds since this host started.
     pub(super) fn inbox_now(&self) -> u64 {
-        self.inner.mcp.reply_inbox_clock().elapsed().as_millis() as u64
+        self.mcp_state().reply_inbox_clock().elapsed().as_millis() as u64
     }
 }

@@ -10,7 +10,7 @@ impl Host {
         args: ThreadStartMcpInput,
     ) -> SurfaceResult {
         if args.interaction_mode == Some(goat2_contracts::ChildInteractionMode::Plan)
-            && !self.inner.opts.plan_mode_enabled
+            && !self.options().plan_mode_enabled
         {
             return err(
                 ErrorCode::PermissionDenied,
@@ -77,7 +77,7 @@ impl Host {
         }
         // S1b: refuse a kind from a caller that is not a bot's thread before anything starts.
         // A continued round keeps the kind its child recorded when it was created.
-        let caller_card = self.inner.store.card(&caller.thread_id);
+        let caller_card = self.store().card(&caller.thread_id);
         let bot_work_kind = match crate::core::commands::bot_work_kind_for(
             caller_card
                 .as_ref()
@@ -139,7 +139,7 @@ impl Host {
             .await,
         );
         // Probe outside the run fence; resolve and validate the selection again inside it.
-        if let Some(parent) = self.inner.store.card(&caller.thread_id)
+        if let Some(parent) = self.store().card(&caller.thread_id)
             && let Ok(mode) = crate::core::child_interaction_mode(
                 self.is_thread_in_plan_mode(&parent.id),
                 args.interaction_mode,
@@ -160,7 +160,7 @@ impl Host {
                 crate::util::stable_id(&[caller.thread_id.as_str(), "thread.start", key])
             ))
         });
-        if let Some(existing) = child_id.as_ref().and_then(|id| self.inner.store.card(id)) {
+        if let Some(existing) = child_id.as_ref().and_then(|id| self.store().card(id)) {
             if let Some(requested) = args.capabilities {
                 let saved = crate::bot::capabilities::stored_spawn_ceiling(self, &existing.id)
                     .unwrap_or(goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES);
@@ -172,7 +172,7 @@ impl Host {
                     );
                 }
             }
-            let Some(parent) = self.inner.store.card(&caller.thread_id) else {
+            let Some(parent) = self.store().card(&caller.thread_id) else {
                 return internal("caller thread missing");
             };
             let parent_is_plan = self.is_thread_in_plan_mode(&parent.id);
@@ -271,7 +271,7 @@ impl Host {
             if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree)
                 && existing.workspace.is_none()
             {
-                let parent_card = self.inner.store.card(&caller.thread_id);
+                let parent_card = self.store().card(&caller.thread_id);
                 let strategy = child_worktree_strategy(parent_card.as_ref());
                 if let Err(e) = crate::worktree::wiring::record_workspace(self, &existing, strategy)
                 {
@@ -344,7 +344,7 @@ impl Host {
                             return refusal;
                         }
                     };
-                self.inner.screen.record_pending_dispatched_input(
+                self.screen_state().record_pending_dispatched_input(
                     &existing.id,
                     &first.client_request_id,
                     &caller.thread_id,
@@ -415,7 +415,7 @@ impl Host {
             };
         }
         // Held until the child's first input made it busy, so parallel starts cannot pass the cap.
-        let Some(parent_card) = self.inner.store.card(&caller.thread_id) else {
+        let Some(parent_card) = self.store().card(&caller.thread_id) else {
             return internal("caller thread missing");
         };
         let parent_is_plan = self.is_thread_in_plan_mode(&parent_card.id);
@@ -483,12 +483,12 @@ impl Host {
                 "child_budget",
                 format!(
                     "this thread already runs {} children; wait for one to finish",
-                    self.inner.opts.max_children
+                    self.options().max_children
                 ),
                 true,
             );
         };
-        let Some(parent) = self.inner.store.card(&caller.thread_id) else {
+        let Some(parent) = self.store().card(&caller.thread_id) else {
             return internal("caller thread missing");
         };
         let by_item_id = ItemId::new(format!(
@@ -518,7 +518,7 @@ impl Host {
         let child_strategy = (args.isolation
             == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree))
         .then(|| (child_root.as_path(), child_worktree_strategy(Some(&parent))));
-        let capability_fence = self.inner.secrets.memory().send_fence_read().await;
+        let capability_fence = self.secrets_state().memory().send_fence_read().await;
         let child = match crate::core::commands::create_thread_with_workspace_and_capabilities(
             self,
             child_id,
@@ -655,7 +655,7 @@ impl Host {
                 return refusal;
             }
         };
-        self.inner.screen.record_pending_dispatched_input(
+        self.screen_state().record_pending_dispatched_input(
             &child.id,
             &input.client_request_id,
             &caller.thread_id,
@@ -705,7 +705,7 @@ impl Host {
                 "next": "The child's result wakes this thread when it finishes; do not poll.",
             }));
         };
-        let max = self.inner.opts.max_wait;
+        let max = self.options().max_wait;
         // C5-41: a wait above 60000 ms is clamped, never refused.
         let timeout = args
             .timeout_ms

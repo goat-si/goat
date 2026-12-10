@@ -145,7 +145,7 @@ impl Host {
                 && existing.expires_at == expires_at
         };
         if args.client_request_id.is_some() {
-            if let Some(existing) = self.inner.store.fold(&caller.thread_id).and_then(|f| {
+            if let Some(existing) = self.store().fold(&caller.thread_id).and_then(|f| {
                 f.open_requests
                     .into_iter()
                     .find(|r| r.request_id == request_id)
@@ -258,7 +258,7 @@ impl Host {
             Ok(c) => c,
             Err(e) => return *e,
         };
-        let store = self.inner.store.clone();
+        let store = self.store().clone();
         let id = card.id.clone();
         let lines =
             match tokio::task::spawn_blocking(move || store.read_page(&id, u64::MAX, 20)).await {
