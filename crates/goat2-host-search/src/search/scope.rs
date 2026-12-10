@@ -61,6 +61,38 @@ pub fn subtree_thread_ids(cards: &[ThreadCard], root: &ThreadId) -> Subtree {
     }
 }
 
+/// The thread a `thread` or `subtree` search of another machine starts at. The asking machine does
+/// not know the peer's lineage, so it sends the root and the peer walks its own cards
+/// ([resolve_scope_root]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeRoot {
+    pub thread_id: ThreadId,
+    /// `subtree`: the root and every thread under it; else the root alone.
+    pub subtree: bool,
+}
+
+/// Turn `req.scope_root` into the thread ids of this machine's `cards`. Ok(true) when the subtree
+/// passed [SUBTREE_MAX_THREADS] and its deepest threads were left out; Err when this machine has no
+/// such thread. A request without a root is left as it is.
+pub fn resolve_scope_root(
+    req: &mut crate::SearchRequest,
+    cards: &[ThreadCard],
+) -> Result<bool, &'static str> {
+    let Some(root) = req.scope_root.take() else {
+        return Ok(false);
+    };
+    if !cards.iter().any(|c| c.id == root.thread_id) {
+        return Err("no such thread on this machine");
+    }
+    if !root.subtree {
+        req.thread_ids = Some(vec![root.thread_id]);
+        return Ok(false);
+    }
+    let subtree = subtree_thread_ids(cards, &root.thread_id);
+    req.thread_ids = Some(subtree.thread_ids);
+    Ok(subtree.truncated)
+}
+
 /// A `since` / `until` bound as RFC 3339 (UTC), from RFC 3339 or a bare `YYYY-MM-DD` date (UTC). `since`
 /// is inclusive and `until` exclusive; a bare date as `until` covers that whole day. None when `raw` is
 /// neither form.

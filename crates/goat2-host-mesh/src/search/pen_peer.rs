@@ -19,7 +19,16 @@ use super::federated::{
 };
 use super::{SearchRequest, SearchResults};
 use crate::remote_links::{HelloCheck, HelloError, read_hello, ws_config};
-use crate::ws::peer::{MESH_CAP_SEARCH_THREADS, PEER_SEARCH_PATH};
+use crate::ws::peer::{MESH_CAP_SEARCH_THREADS, MESH_CAP_SEARCH_THREADS_SCOPED, PEER_SEARCH_PATH};
+
+/// Whether a peer that advertised `capabilities` may be sent `req`: a plain search needs
+/// `search_threads/1`; a scoped one ([SearchRequest::needs_scoped_peer]) also needs
+/// `search_threads.scoped/1`, since an older peer would drop its fields and search wider.
+fn peer_can_answer(req: &SearchRequest, capabilities: &[String]) -> bool {
+    let has = |cap: &str| capabilities.iter().any(|c| c == cap);
+    has(MESH_CAP_SEARCH_THREADS)
+        && (!req.needs_scoped_peer() || has(MESH_CAP_SEARCH_THREADS_SCOPED))
+}
 
 /// Pins a resolved Pen peer strictly to the selected `PeerDescriptor` so a departing peer can
 /// never fall back through `PenLinks::resolve_peer`'s display-name matching to a different machine.
@@ -158,13 +167,17 @@ impl PeerSearchClient for PenPeerSearchClient {
             }
         };
 
-        if !hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|cap| cap == MESH_CAP_SEARCH_THREADS)
-        {
-            self.mark_unsupported(&peer.peer_id);
+        if !peer_can_answer(&req, &hello.hello.capabilities) {
+            // A peer without search at all is skipped for a while; one that only lacks the scoped
+            // fields still answers plain searches.
+            if !hello
+                .hello
+                .capabilities
+                .iter()
+                .any(|cap| cap == MESH_CAP_SEARCH_THREADS)
+            {
+                self.mark_unsupported(&peer.peer_id);
+            }
             let _ = socket.close(None).await;
             return Err(PeerSearchError::Unsupported);
         }
@@ -248,6 +261,32 @@ impl PeerSearchClient for PenPeerSearchClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scoped_search_goes_only_to_a_peer_with_the_scoped_capability() {
+        let plain = SearchRequest {
+            query: "petrel".into(),
+            limit: 10,
+            ..SearchRequest::default()
+        };
+        let scoped = SearchRequest {
+            context: 1,
+            ..plain.clone()
+        };
+        let older = vec![MESH_CAP_SEARCH_THREADS.to_owned()];
+        let newer = vec![
+            MESH_CAP_SEARCH_THREADS.to_owned(),
+            MESH_CAP_SEARCH_THREADS_SCOPED.to_owned(),
+        ];
+        assert!(peer_can_answer(&plain, &older));
+        assert!(!peer_can_answer(&scoped, &older));
+        assert!(peer_can_answer(&scoped, &newer));
+        assert!(!peer_can_answer(&plain, &[]));
+        assert!(!peer_can_answer(
+            &scoped,
+            &[MESH_CAP_SEARCH_THREADS_SCOPED.to_owned()]
+        ));
+    }
 
     #[test]
     fn resolved_peer_pin_rejects_mismatched_node_or_device() {

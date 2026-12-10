@@ -19,11 +19,14 @@ use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;
 use goat2_contracts::{
     MachineRef, ProjectId, THREAD_SEARCH_HOSTS_MAX, THREAD_SEARCH_KINDS_MAX,
     THREAD_SEARCH_PROJECT_IDS_MAX, THREAD_SEARCH_QUERY_MAX_CHARS, ThreadId, ThreadKind,
-    ThreadSearchSource, ThreadStatus, UnavailableSearchHost, UnavailableSearchHostReason,
+    ThreadSearchRole, ThreadSearchScope, ThreadSearchSource, ThreadStatus, UnavailableSearchHost,
+    UnavailableSearchHostReason,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
+use super::peer_scope;
+pub use super::peer_scope::{PeerSearchContext, PeerSearchContextLine};
 use super::rules::MATCH_SCAN_LIMIT;
 use super::{
     Progress, SearchIndex, SearchMatch, SearchRequest, SearchResult, SearchResults, parse_us,
@@ -55,8 +58,16 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+fn at_most_one(n: &usize) -> bool {
+    *n <= 1
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 /// Wire request sent over `/mesh/search` after `mesh_hello`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerSearchRequest {
     pub query: String,
@@ -79,11 +90,30 @@ pub struct PeerSearchRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<ThreadId>,
     pub limit: usize,
+    /// `search_threads.scoped/1` (W4-1): `thread` or `subtree`, rooted at `threadId` on the peer.
+    /// These fields are sent only to a peer that advertises the capability (an older peer would
+    /// ignore them and answer a wider search), and a plain search sends none of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ThreadSearchScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// RFC 3339 bounds on the message's own time: `>= messageAfter`, `< messageBefore`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<ThreadSearchRole>>,
+    #[serde(default, skip_serializing_if = "at_most_one")]
+    pub hits_per_thread: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub context: usize,
 }
 
 impl PeerSearchRequest {
     /// Builds a bounded wire request from an internal [`SearchRequest`].
     pub fn from_search_request(req: &SearchRequest, fetch_limit: usize) -> Self {
+        let (scope, thread_id) = peer_scope::wire_scope(req);
         Self {
             query: req
                 .query
@@ -113,11 +143,22 @@ impl PeerSearchRequest {
                 .cloned()
                 .collect(),
             limit: fetch_limit.clamp(1, MATCH_SCAN_LIMIT),
+            scope,
+            thread_id,
+            message_after: req.message_after.clone(),
+            message_before: req.message_before.clone(),
+            roles: req
+                .roles
+                .as_ref()
+                .map(|roles| roles.iter().copied().map(peer_scope::wire_role).collect()),
+            hits_per_thread: req.hits_per_thread,
+            context: req.context,
         }
     }
 
     /// Validates incoming wire bounds and converts into a local-only [`SearchRequest`] with
-    /// `offset = 0`.
+    /// `offset = 0`. A scope root stays a root: the caller resolves it against this machine's cards
+    /// ([super::scope::resolve_scope_root]) before searching.
     pub fn into_local_request(self) -> Result<SearchRequest, &'static str> {
         let trimmed = self.query.trim();
         let chars = trimmed.chars().count();
@@ -140,6 +181,7 @@ impl PeerSearchRequest {
         if self.limit == 0 {
             return Err("limit must be at least 1");
         }
+        let scoped = peer_scope::check(&self)?;
         Ok(SearchRequest {
             query: trimmed.to_owned(),
             project_ids: self.project_ids,
@@ -154,6 +196,12 @@ impl PeerSearchRequest {
             hosts: None,
             limit: self.limit.min(MATCH_SCAN_LIMIT),
             offset: 0,
+            scope_root: scoped.scope_root,
+            message_after: scoped.message_after,
+            message_before: scoped.message_before,
+            roles: scoped.roles,
+            hits_per_thread: scoped.hits_per_thread,
+            context: scoped.context,
             ..SearchRequest::default()
         })
     }
@@ -182,6 +230,9 @@ pub struct PeerSearchHit {
     pub kind: Option<ThreadKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat: Option<bool>,
+    /// The hit's neighbouring messages, when a scoped request asked for `context`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<PeerSearchContext>,
 }
 
 impl From<SearchMatch> for PeerSearchHit {
@@ -200,6 +251,7 @@ impl From<SearchMatch> for PeerSearchHit {
             run_id: m.run_id,
             kind: m.kind,
             side_chat: m.side_chat,
+            context: m.context.map(PeerSearchContext::from),
         }
     }
 }
@@ -222,7 +274,7 @@ impl From<PeerSearchHit> for SearchMatch {
             side_chat: h.side_chat,
             host: None,
             host_name: None,
-            context: None,
+            context: h.context.map(super::MatchContext::from),
         }
     }
 }

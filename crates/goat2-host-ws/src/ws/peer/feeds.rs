@@ -384,8 +384,13 @@ pub(super) async fn search_connection(
         };
 
         let response = match serde_json::from_str::<PeerSearchRequest>(&req_text) {
-            Ok(wire_req) => match wire_req.into_local_request() {
-                Ok(local_req) => {
+            // A `thread` / `subtree` root names a thread of this machine: walk this machine's
+            // cards for it (an unknown root is refused) before searching.
+            Ok(wire_req) => match wire_req.into_local_request().and_then(|mut local_req| {
+                crate::search::scope::resolve_scope_root(&mut local_req, &app.host.store().cards())
+                    .map(|subtree_cut| (local_req, subtree_cut))
+            }) {
+                Ok((local_req, subtree_cut)) => {
                     // Anti-loop invariant: peer search ALWAYS queries the local index only,
                     // never fanning out to other peers, and is bounded by the shared search
                     // concurrency gate (`SEARCHES_IN_FLIGHT`) so peers cannot flood blocking threads.
@@ -393,7 +398,11 @@ pub(super) async fn search_connection(
                         Some(admitted) => match admitted.slot().await {
                             Some(_permit) => {
                                 match crate::search::run_search(index, local_req).await {
-                                    Ok(results) => PeerSearchResponse::ok(machine.clone(), results),
+                                    // A subtree cut at its thread cap may miss older matches.
+                                    Ok(mut results) => {
+                                        results.truncated |= subtree_cut;
+                                        PeerSearchResponse::ok(machine.clone(), results)
+                                    }
                                     Err(err) => {
                                         tracing::warn!(target: "goat2_host_ws::ws::peer",
                                             node = %peer.node_id,
