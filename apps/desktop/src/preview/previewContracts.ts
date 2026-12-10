@@ -248,6 +248,8 @@ export interface DesktopPreviewClearDataInput {
   readonly environmentId?: string | undefined;
   readonly profileId?: string | undefined;
   readonly incognito?: boolean | undefined;
+  /** Incognito only: the tab whose own in-memory partition is meant. */
+  readonly tabNonce?: string | undefined;
 }
 
 /** Apply zoom and color scheme at creation to avoid flashing browser defaults. */
@@ -360,7 +362,7 @@ export interface DesktopPreviewBridge {
   getPreviewConfig: (
     environmentId: string,
     profileId?: string,
-    options?: { readonly incognito?: boolean | undefined },
+    options?: { readonly incognito?: boolean | undefined; readonly tabNonce?: string | undefined },
   ) => Promise<DesktopPreviewWebviewConfig>;
   clearCookies: (input?: DesktopPreviewClearDataInput) => Promise<void>;
   clearCache: (input?: DesktopPreviewClearDataInput) => Promise<void>;

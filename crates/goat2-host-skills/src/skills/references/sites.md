@@ -25,12 +25,12 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - A `confirmed` `tab.type` on an `interactiveOnly` ref has been seen to leave the field empty (a government form where only the full observation's ref worked). Never take `confirmed` alone as proof the value landed: if the screenshot or the next step shows no change, take a full `await tab.observe({ diff: false })` and use its ref.
 - **Tab diff mode**: after the first observation, `await tab.observe()` **defaults to `diff: true`** (`mode: "diff"`, `baseObservationId`), emitting `+` added, `~` changed, and `-` removed rows (and falling back to a full snapshot with `resetReason` when an unsafe diff occurs). Pass `await tab.observe({ diff: false })` whenever you want a fresh full snapshot. After any action that changes the page, call `await tab.observe(...)` again and act on the fresh numbers rather than reusing stale refs.
 - Always inspect `truncated`, `omitted`, and any warnings: a tab receipt is `confirmed` even when the observation is truncated.
-- Use `await tab.observe({ screenshot: true })` first (ahead of standalone `await tab.screenshot()`) when text cannot answer, including confirming typed input values visually; standalone `await tab.screenshot()` clears prior element numbers until the next `tab.observe()`, and non-click tab inputs retire screenshot points.
+- Use `await tab.observe({ screenshot: true })` first (ahead of standalone `await tab.screenshot()`) when text cannot answer, including confirming typed input values visually; standalone `await tab.screenshot()` clears prior element numbers until the next `tab.observe()`, and non-click tab inputs retire screenshot points (reads keep them).
 
 ## SPA hydration and async loading
 
 - Modern SPAs frequently render shells before client-side hydration finishes or re-render controls after route changes.
-- Wait with `await tab.waitFor({ load, text, url, role, name, target, enabled, value, checked, selected, state }, { timeoutMs })` instead of fixed sleeps, then re-observe once hydrated so refs point at the live mounted elements. The timeout is the second argument; tabs refuse `waitFor({ download })` as `unsupported`. Cells have no `setTimeout`; use `await sleep(ms)` only when nothing observable can be waited on.
+- Wait with `await tab.waitFor({ load, text, url, role, name, target, enabled, value, checked, selected, state }, { timeoutMs })` instead of fixed sleeps, then re-observe once hydrated so refs point at the live mounted elements. The timeout is the second argument; tabs refuse `waitFor({ download })` as `unsupported`. Use `await sleep(ms)` (or a bounded `setTimeout(fn, ms)`) only when nothing observable can be waited on.
 - An action receipt (`confirmed`) only confirms dispatch; observe the post-action state before claiming the UI update succeeded.
 
 ## Authentication, SSO, OAuth, and secrets
@@ -102,6 +102,12 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   emulates a device, theme (`light`, `dark`, `no-preference`), `reducedMotion` (`reduce`, `no-preference`), `offline`
   or `latencyMs`. Options left out keep their current value; `{ reset: true }` clears everything. Emulation lasts
   until the cell ends (GOAT clears it then) or until a person takes the tab, so emulate, act and screenshot in one cell.
+  `await tab.setViewport(390, 844, { isMobile: true, hasTouch: true })` is the viewport-only shorthand. The headless
+  browser emulates the same way and returns to its 1440x900 viewport and default media on reset.
+- `await tab.clearStorage()` clears cookies, localStorage, sessionStorage, IndexedDB, Cache Storage and service
+  workers of the tab's current origin only (never another site); `{ storages: ["cookies", "local_storage"] }`
+  narrows it (`cookies`, `local_storage`, `session_storage`, `indexed_db`, `cache_storage`, `service_workers`). It is
+  refused while a person controls the tab, on a blocked host and on a non-web page.
 - `await tab.network({ failedOnly: true })` lists recorded HTTP requests (method, scrubbed url, status, resource
   type, mime type, timing, sizes, safe headers). Filters: `url` (substring of the scrubbed url), `method`, `status`,
   `resourceType`, `failedOnly`, `limit` (1..200). URLs never carry query values, credentials or fragments; only
@@ -129,8 +135,10 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - `await tab.waitFor({ download: { filename: ".csv" } }, { timeoutMs: 60000 })` after the click that starts a download
   answers that download (`filename`, `path`, `bytes`, `mimeType`, `state`); each download answers one wait.
 - `await screen.openTab({ url, profileId: "work" })` opens the tab in a browser profile the person already set up;
-  `{ url, incognito: true }` uses the in-memory profile. The desktop confirms the profile before the page loads and
-  closes the tab otherwise; an unknown profile is refused.
+  `{ url, incognito: true }` opens a throwaway in-memory profile of that tab alone: two incognito tabs share no cookie
+  or storage, and its data is wiped when it closes. The desktop confirms the profile before the page loads and closes
+  the tab otherwise; an unknown profile is refused. The headless browser supports incognito tabs the same way and
+  refuses a named profile as `unsupported_op`.
 - `await tab.annotatedScreenshot()` returns the screenshot with numbered boxes: mark `n` is element `[n]` of that
   observation, so `tab.click(n)` acts on it.
 - `await tab.pdf({ paper: "a4" })` saves a PDF (at most 4 MiB, no header or footer) on the host and answers its `path`.

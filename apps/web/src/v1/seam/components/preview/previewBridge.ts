@@ -86,7 +86,10 @@ export type Goat2PreviewBridge = Pick<
   DesktopPreviewFindBridge & {
     /** Desktop preview webview configuration; preloadUrl is enforced by main in will-attach-webview. */
     readonly getPreviewConfig: (
-      ...args: Parameters<DesktopPreviewBridge["getPreviewConfig"]>
+      ...args: [
+        ...Parameters<DesktopPreviewBridge["getPreviewConfig"]>,
+        options?: { readonly incognito?: boolean; readonly tabNonce?: string },
+      ]
     ) => Promise<Omit<DesktopPreviewWebviewConfig, "preloadUrl"> & { readonly preloadUrl?: string | null }>;
     readonly captureScreenshot: (
       tabId: string,

@@ -29,10 +29,21 @@ export class PreviewWebviewConfigLoadError extends Error {
   }
 }
 
-// Keep profile last so delimiter-containing ids round-trip (v1 :63-66).
+// Keep profile last so delimiter-containing ids round-trip (v1 :63-66). An incognito tab passes its own id as the tab
+// nonce, so every incognito tab gets its own in-memory partition (two incognito tabs share no cookie or storage).
 const CONFIG_KEY_DELIMITER = "\u0000";
-const configKey = (environmentId: EnvironmentId, profileId: string | undefined): string =>
-  `${environmentId}${CONFIG_KEY_DELIMITER}${profileId ?? ""}`;
+const configKey = (environmentId: EnvironmentId, profileId: string | undefined, tabNonce?: string): string =>
+  `${environmentId}${CONFIG_KEY_DELIMITER}${tabNonce ?? ""}${CONFIG_KEY_DELIMITER}${profileId ?? ""}`;
+// Per-tab configurations are kept for the most recent tabs only, so closed incognito tabs do not accumulate.
+const MAX_TAB_CONFIGS = 64;
+const tabKeys: string[] = [];
+const rememberTabKey = (key: string): void => {
+  tabKeys.push(key);
+  while (tabKeys.length > MAX_TAB_CONFIGS) {
+    const oldest = tabKeys.shift();
+    if (oldest !== undefined) loaded.delete(oldest);
+  }
+};
 
 const loaded = new Map<string, DesktopPreviewWebviewConfig>();
 const pending = new Map<string, Promise<DesktopPreviewWebviewConfig>>();
@@ -40,15 +51,16 @@ const pending = new Map<string, Promise<DesktopPreviewWebviewConfig>>();
 export function loadPreviewWebviewConfig(
   environmentId: EnvironmentId,
   profileId?: string,
+  tabNonce?: string,
 ): Promise<DesktopPreviewWebviewConfig> {
-  const key = configKey(environmentId, profileId);
+  const key = configKey(environmentId, profileId, tabNonce);
   const done = loaded.get(key);
   if (done) return Promise.resolve(done);
   const bridge = previewBridge;
   if (bridge === null) return Promise.reject(new PreviewWebviewBridgeUnavailableError(environmentId));
   let request = pending.get(key);
   if (!request) {
-    request = bridge.getPreviewConfig(environmentId, profileId).then(
+    request = bridge.getPreviewConfig(environmentId, profileId, ...(tabNonce !== undefined ? [{ tabNonce }] : [])).then(
       (config) => {
         const value: DesktopPreviewWebviewConfig = {
           partition: config.partition,
@@ -56,6 +68,7 @@ export function loadPreviewWebviewConfig(
           preloadUrl: config.preloadUrl ?? null,
         };
         loaded.set(key, value);
+        if (tabNonce !== undefined) rememberTabKey(key);
         pending.delete(key);
         return value;
       },
@@ -72,8 +85,9 @@ export function loadPreviewWebviewConfig(
 export function usePreviewWebviewConfig(
   environmentId: EnvironmentId,
   profileId?: string,
+  tabNonce?: string,
 ): DesktopPreviewWebviewConfig | null {
-  const key = configKey(environmentId, profileId);
+  const key = configKey(environmentId, profileId, tabNonce);
   const [result, setResult] = useState<{ key: string; config: DesktopPreviewWebviewConfig } | null>(() => {
     const done = loaded.get(key);
     return done ? { key, config: done } : null;
@@ -85,7 +99,7 @@ export function usePreviewWebviewConfig(
       return;
     }
     let cancelled = false;
-    loadPreviewWebviewConfig(environmentId, profileId).then(
+    loadPreviewWebviewConfig(environmentId, profileId, tabNonce).then(
       (config) => {
         if (!cancelled) setResult({ key, config });
       },
@@ -94,6 +108,6 @@ export function usePreviewWebviewConfig(
     return () => {
       cancelled = true;
     };
-  }, [environmentId, key, profileId]);
+  }, [environmentId, key, profileId, tabNonce]);
   return result?.key === key ? result.config : null;
 }

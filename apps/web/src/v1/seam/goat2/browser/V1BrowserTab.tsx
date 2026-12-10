@@ -280,6 +280,8 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     environmentId: threadRef.environmentId,
     ...(tab?.profileId !== undefined ? { profileId: tab.profileId } : {}),
     ...(tab?.profileId === INCOGNITO_BROWSER_PROFILE_ID ? { incognito: true } : {}),
+    // An incognito tab clears its own in-memory partition (HostedBrowserWebview keys it by the tab id).
+    ...(tab?.profileId === INCOGNITO_BROWSER_PROFILE_ID && runtimeTabId !== null ? { tabNonce: runtimeTabId } : {}),
   };
   const handleClearCookies = previewBridge?.clearCookies
     ? () => {
