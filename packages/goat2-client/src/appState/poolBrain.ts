@@ -9,6 +9,8 @@ import type { CommandValue, FleetSnapshot, PoolBrainStatus, PoolFailoverNotice }
 import { createOwnedFlags } from "../capability.ts";
 import { fleetMachineState } from "../fleetMachineState.ts";
 
+export type { PoolBrainStatus, PoolFailoverNotice } from "@goat2/contracts-rs";
+
 /** A desktop of the fleet as the Pool views read it. */
 export interface PoolMachine {
   readonly nodeId: string;

@@ -95,10 +95,6 @@ function readStoredDismissed(): readonly string[] {
   return ids;
 }
 
-export function failoverDismissed(id: string): boolean {
-  return readDismissed().includes(id);
-}
-
 /** Hides the failover notice with this id here (and in the tray) until a new failover. */
 export function dismissFailover(id: string): void {
   const current = readDismissed();

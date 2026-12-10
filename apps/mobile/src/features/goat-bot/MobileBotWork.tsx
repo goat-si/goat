@@ -14,7 +14,7 @@ import {
 import { botRoutineRows } from "@goat/client-runtime/scheduledTasks";
 import type { BotProfile, EnvironmentId, ThreadId } from "@goat/contracts";
 import { BotId, CHANNEL_LIST_CHILD_WORK_MAX_TASKS, ChannelTaskId } from "@goat/contracts";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import {
@@ -32,6 +32,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { mobileBotHomeListShown, pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { MobileBotStatusCard } from "./MobileBotStatusCard";
+import { useMobilePoolBrain } from "./pool/mobilePoolState";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 import { mobileBotChannelItems } from "./mobileBotChannelItems";
 import { mobileBotComputerItems } from "./mobileBotComputerItems";
@@ -79,6 +80,9 @@ import {
   type MobileCheckInDraft,
   type MobileCheckInDraftUpdate,
 } from "./mobileCheckInDraft";
+
+// The Pool card loads only on a host that sends host_status.poolBrain (the Pool on); with the Pool off Home never pulls it in.
+const HostPoolPrimaryCard = lazy(() => import("./pool/PoolPrimaryCard").then((m) => ({ default: m.HostPoolPrimaryCard })));
 
 const tabs = ["Home", "Library"] as const;
 
@@ -168,6 +172,7 @@ export function MobileBotWork(props: {
     ? presentationById.get(environmentId)?.serverConfig?.environment.capabilities
     : undefined;
   const member = props.member ?? null;
+  const poolBrain = useMobilePoolBrain(member === null ? environmentId : null);
   const enabled = mobileBotHomeListShown({
     connected: selected?.connected === true,
     capabilities,
@@ -527,6 +532,17 @@ export function MobileBotWork(props: {
         />
       ),
     });
+    // The Pool's primary computer (host_status.poolBrain), on the main bot's Home only, as on the desktop Bot home.
+    if (poolBrain !== null) {
+      homeItems.push({ key: "pool-primary", render: () => (
+          <View className="mt-5">
+            <Suspense fallback={null}>
+              <HostPoolPrimaryCard environmentId={environmentId} />
+            </Suspense>
+          </View>
+        ),
+      });
+    }
     homeItems.push({
       key: "suggested",
       render: () => (
