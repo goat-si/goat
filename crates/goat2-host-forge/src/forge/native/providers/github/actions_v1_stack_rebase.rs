@@ -2,10 +2,15 @@
 use super::super::super::super::{
     api,
     git_process::CredentialedGit,
-    transport::{Ctx, Graphql, Rest},
+    transport::{Ctx, GhError, Graphql, Rest},
 };
 use crate::forge::ForgeError;
 use serde_json::{Map, Value, json};
+
+/// v1 answers every stack failure as a transport error; a changed credential keeps its own error.
+fn failure(error: GhError) -> ForgeError {
+    error.fence().unwrap_or(ForgeError::Transport)
+}
 
 #[cfg(test)]
 #[path = "actions_v1_stack_rebase_tests.rs"]
@@ -90,7 +95,7 @@ pub(super) async fn run(
             format!("{route}/stacks?pull_request={number}"),
         ))
         .await
-        .map_err(|_| ForgeError::Transport)?;
+        .map_err(failure)?;
     let body = response.json().ok_or(ForgeError::Transport)?;
     let stacks = body.as_array().ok_or(ForgeError::Transport)?;
     // Decode every element before selecting the first, just as Schema.Array does.
@@ -192,7 +197,7 @@ pub(super) async fn run(
     );
     query.document = doc.into();
     query.allow_reserve = true;
-    let access = cx.graphql(query).await.map_err(|_| ForgeError::Transport)?;
+    let access = cx.graphql(query).await.map_err(failure)?;
     for index in 0..open.len() {
         let pr = access
             .get(format!("_{index}_repository"))
@@ -248,15 +253,13 @@ async fn cascade(
     layers: &[&Layer<'_>],
     merged: Option<&str>,
 ) -> Result<(), ForgeError> {
-    let git = cx
-        .credentialed_git(remote)
-        .map_err(|_| ForgeError::Transport)?;
+    let git = cx.credentialed_git(remote).map_err(failure)?;
     let run = |args: Vec<String>, allow| {
         let git = &git;
         async move {
             git.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), allow)
                 .await
-                .map_err(|_| ForgeError::Transport)
+                .map_err(failure)
         }
     };
     run(vec!["init".into(), "--quiet".into()], false).await?;

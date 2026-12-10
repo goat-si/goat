@@ -8,17 +8,29 @@
 //! (`apps/forge-helper/src/host/process.ts` `processEnvironment`): no repository selectors, no
 //! prompts or askpass, `LANGUAGE=C`, `GIT_OPTIONAL_LOCKS=0`, and `safe.bareRepository=explicit`,
 //! `maintenance.auto=false`, `gc.auto=0` appended after the caller's config entries.
+//!
+//! Every child carries the token, so every spawn runs under the call's [DispatchFence] (as each
+//! HTTP send does): once the credential rotates or is invalidated no further fetch, push or local
+//! step starts. Each child leads its own process tree (Unix process group, Windows job), and a
+//! step that times out, fails to read or is dropped with its RPC kills the whole tree, so no remote
+//! helper keeps the token alive past the call (the helper's detached group,
+//! `apps/forge-helper/src/host/process.ts`).
 
 use std::process::Stdio;
 use std::time::Duration;
 
 use base64::Engine as _;
-use goat2_engine_api::spawn_guard::NoConsoleWindow;
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
 use tokio::io::AsyncReadExt;
 use zeroize::Zeroizing;
 
 use super::transport::{Ctx, GhError};
+use crate::forge::DispatchFence;
 use crate::forge::helper::ALLOWED_ENV_VARS;
+
+#[cfg(test)]
+#[path = "git_process_tests.rs"]
+mod tests;
 
 /// v1 `timeoutMs: 120_000` per git step.
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -37,6 +49,7 @@ pub(crate) struct CredentialedGit {
     directory: tempfile::TempDir,
     remote: String,
     config: Vec<(String, Zeroizing<String>)>,
+    fence: Option<DispatchFence>,
 }
 
 impl std::fmt::Debug for CredentialedGit {
@@ -62,8 +75,76 @@ impl CredentialedGit {
     }
 
     /// Run `git <args>` in the scratch repository. A non-zero exit fails unless `allow_nonzero`;
-    /// spawn failures and timeouts fail. Stderr is discarded: it is never shown or logged.
+    /// spawn failures and timeouts fail, and a changed credential answers the fence's error without
+    /// starting the child. Stderr is discarded: it is never shown or logged.
     pub async fn run(&self, args: &[&str], allow_nonzero: bool) -> Result<GitOutput, GhError> {
+        let mut command = self.command(args);
+        let mut running = self.spawn(&mut command)?;
+        let mut stdout = running.child.stdout.take().ok_or(GhError::Request)?;
+        let child = &mut running.child;
+        let work = async move {
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let read = stdout
+                    .read(&mut chunk)
+                    .await
+                    .map_err(|_| GhError::Request)?;
+                if read == 0 {
+                    break;
+                }
+                if buffer.len() + read > MAX_STDOUT {
+                    return Err(GhError::Request);
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            let status = child.wait().await.map_err(|_| GhError::Request)?;
+            Ok((status, buffer))
+        };
+        let (status, buffer) = match tokio::time::timeout(STEP_TIMEOUT, work).await {
+            Ok(Ok(done)) => {
+                running.reaped = true;
+                done
+            }
+            Ok(Err(error)) => {
+                running.end().await;
+                return Err(error);
+            }
+            Err(_) => {
+                running.end().await;
+                return Err(GhError::Request);
+            }
+        };
+        let exit_code = status.code().unwrap_or(-1);
+        if exit_code != 0 && !allow_nonzero {
+            return Err(GhError::Request);
+        }
+        Ok(GitOutput {
+            exit_code,
+            stdout: String::from_utf8_lossy(&buffer).into_owned(),
+        })
+    }
+
+    /// Start `command` as the leader of its own tree, under the fence when the call has one.
+    fn spawn(&self, command: &mut tokio::process::Command) -> Result<Running, GhError> {
+        #[cfg(unix)]
+        command.process_group(0);
+        let start = |command: &mut tokio::process::Command| {
+            ProcessTree::spawn(command, |command| spawn_locked(|| command.spawn()))
+        };
+        let spawned = match &self.fence {
+            Some(fence) => fence.run(|| start(command)).map_err(GhError::Fence)?,
+            None => start(command),
+        };
+        let (child, tree) = spawned.map_err(|_| GhError::Request)?;
+        Ok(Running {
+            child,
+            tree,
+            reaped: false,
+        })
+    }
+
+    fn command(&self, args: &[&str]) -> tokio::process::Command {
         let mut command = tokio::process::Command::new("git");
         command
             .args(args)
@@ -72,7 +153,6 @@ impl CredentialedGit {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
             .no_console_window();
         for name in ALLOWED_ENV_VARS {
             if let Some(value) = std::env::var_os(name) {
@@ -108,39 +188,73 @@ impl CredentialedGit {
             "GIT_CONFIG_COUNT",
             (self.config.len() + safe.len()).to_string(),
         );
-        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
-            .map_err(|_| GhError::Request)?;
-        let mut stdout = child.stdout.take().ok_or(GhError::Request)?;
-        let work = async {
-            let mut buffer = Vec::new();
-            let mut chunk = [0u8; 8192];
-            loop {
-                let read = stdout
-                    .read(&mut chunk)
-                    .await
-                    .map_err(|_| GhError::Request)?;
-                if read == 0 {
-                    break;
-                }
-                if buffer.len() + read > MAX_STDOUT {
-                    return Err(GhError::Request);
-                }
-                buffer.extend_from_slice(&chunk[..read]);
+        command
+    }
+}
+
+/// One git child and its process tree (`ProcessTree::spawn` sets `kill_on_drop`; on Windows it
+/// holds the kill-on-close job). Until the child is reaped, ending or dropping this kills every
+/// process of the tree: on Unix the child leads its own process group, signalled only while the
+/// unreaped leader still pins the group's ID.
+struct Running {
+    child: tokio::process::Child,
+    tree: ProcessTree,
+    reaped: bool,
+}
+
+impl Running {
+    fn kill_tree(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id()
+            && leader_unreaped(pid)
+        {
+            // SAFETY: plain syscall. The child was started with process_group(0) and is not
+            // reaped, so -pid names only its own group.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
             }
-            let status = child.wait().await.map_err(|_| GhError::Request)?;
-            Ok((status, buffer))
-        };
-        let (status, buffer) = tokio::time::timeout(STEP_TIMEOUT, work)
-            .await
-            .map_err(|_| GhError::Request)??;
-        let exit_code = status.code().unwrap_or(-1);
-        if exit_code != 0 && !allow_nonzero {
-            return Err(GhError::Request);
         }
-        Ok(GitOutput {
-            exit_code,
-            stdout: String::from_utf8_lossy(&buffer).into_owned(),
-        })
+        self.tree.kill(&mut self.child);
+    }
+
+    /// Kill the tree and reap the leader.
+    async fn end(&mut self) {
+        self.kill_tree();
+        let _ = self.child.wait().await;
+        self.reaped = true;
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.reaped {
+            self.kill_tree();
+        }
+    }
+}
+
+/// Whether `pid` is still our unreaped child (running, or exited and waiting to be reaped). WNOWAIT
+/// leaves it waitable, so its ID cannot be reused while this answers true.
+#[cfg(unix)]
+fn leader_unreaped(pid: u32) -> bool {
+    // SAFETY: zero is a valid initial value for siginfo_t; waitid only writes into it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    loop {
+        // SAFETY: info is valid writable storage; WNOHANG | WNOWAIT neither blocks nor reaps.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
     }
 }
 
@@ -169,6 +283,7 @@ impl Ctx {
                     Zeroizing::new("noreply@goat.invalid".to_owned()),
                 ),
             ],
+            fence: self.dispatch_fence().cloned(),
         })
     }
 }

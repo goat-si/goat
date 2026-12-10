@@ -4,7 +4,8 @@
 //! with `apps/forge-helper/test/github-contract/record.ts`: the helper RPC, its answer and every
 //! upstream exchange. [replay] runs the same RPC on [GitHubBackend] against those exchanges.
 
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 use futures_util::FutureExt;
 use serde_json::Value;
@@ -13,6 +14,7 @@ use super::backend::GitHubBackend;
 use crate::forge::credentials::{CredentialIdentity, CredentialMetadata, CredentialSnapshot};
 use crate::forge::native::ForgeHttpConfig;
 use crate::forge::native::replay::{ContractFixture, ReceivedRequest, run_contract};
+use crate::forge::{DispatchFence, State};
 use crate::secrets::SecretValue;
 
 /// The recorder's clock (`FIXED_NOW` in record.ts): 2026-12-11T00:00:00.000Z.
@@ -66,6 +68,28 @@ pub(crate) fn identity(host: &str, account: &str) -> CredentialIdentity {
     )
     .map(|snapshot| snapshot.identity().clone())
     .unwrap_or_else(|error| panic!("test identity: {error:?}"))
+}
+
+/// A write fence over the recorder's github.com credential, current until the returned switch is
+/// set (then every fenced attempt answers `Invalidated`).
+pub(crate) fn fence() -> (DispatchFence, Arc<AtomicBool>) {
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://github.com".into(),
+            account: Some("octocat".into()),
+            secret_kind: None,
+        },
+        SecretValue::new(TOKEN),
+    )
+    .unwrap_or_else(|error| panic!("test snapshot: {error:?}"));
+    let invalidated = Arc::new(AtomicBool::new(false));
+    let fence = DispatchFence {
+        snapshot,
+        state: Arc::new(Mutex::new(State::default())),
+        invalidated: invalidated.clone(),
+    };
+    (fence, invalidated)
 }
 
 /// Replay one recorded helper RPC; the native answer must equal the helper's.

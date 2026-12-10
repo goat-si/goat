@@ -585,6 +585,19 @@ impl Ctx {
         }
     }
 
+    /// The write fence, for credentialed work that leaves outside [Ctx::rest] and [Ctx::graphql]
+    /// (the stack cascade's git children): each such attempt runs under [DispatchFence::run].
+    pub(super) fn dispatch_fence(&self) -> Option<&DispatchFence> {
+        self.fence.as_ref()
+    }
+
+    /// Tests: this context under `fence`.
+    #[cfg(test)]
+    pub(crate) fn with_fence(mut self, fence: DispatchFence) -> Self {
+        self.fence = Some(fence);
+        self
+    }
+
     async fn send(
         &self,
         api: Api,

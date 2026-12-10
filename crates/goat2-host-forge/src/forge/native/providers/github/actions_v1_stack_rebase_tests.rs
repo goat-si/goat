@@ -41,6 +41,102 @@ fn commit(dir: &Path, file: &str, contents: &str, msg: &str) -> String {
     git(dir, &["rev-parse", "HEAD"])
 }
 
+/// The credential rotates after the first layer's push: the cascade starts no further git child
+/// (no fetch, checkout or push under the old token), answers `Invalidated` and leaves the later
+/// branches untouched. A blocking post-receive hook in the remote holds the first push until the
+/// fence is invalidated, so the order is deterministic.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_invalidated_credential_stops_the_cascade_after_the_push_in_flight() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering;
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path();
+    let remote = root.join("remote.git");
+    let work = root.join("work");
+    std::fs::create_dir(&work).expect("mkdir");
+    git(
+        root,
+        &["init", "--bare", "--quiet", remote.to_str().expect("path")],
+    );
+    git(&work, &["init", "--quiet", "-b", "main"]);
+    git(
+        &work,
+        &["remote", "add", "origin", remote.to_str().expect("path")],
+    );
+    commit(&work, "base", "base", "base");
+    git(&work, &["checkout", "-qb", "one"]);
+    let one = commit(&work, "one", "one", "one");
+    git(&work, &["checkout", "-qb", "two"]);
+    let two = commit(&work, "two", "two", "two");
+    git(&work, &["checkout", "-q", "main"]);
+    commit(&work, "new", "new", "new base");
+    git(&work, &["push", "-q", "origin", "main", "one", "two"]);
+    let pushed = root.join("pushed");
+    let release = root.join("release");
+    let hook = remote.join("hooks/post-receive");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\n",
+            pushed.display(),
+            release.display()
+        ),
+    )
+    .expect("hook");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let (fence, invalidated) = testkit::fence();
+    let cx = testkit::backend("http://127.0.0.1:1", Some(testkit::GH_VERSION))
+        .test_context(
+            &testkit::identity("github.com", "octocat"),
+            &SecretValue::new(testkit::TOKEN),
+            "github.com",
+        )
+        .expect("context")
+        .with_fence(fence);
+    let layers = [
+        Layer {
+            number: 1,
+            branch: "one",
+            sha: Some(&one),
+            state: "open",
+        },
+        Layer {
+            number: 2,
+            branch: "two",
+            sha: Some(&two),
+            state: "open",
+        },
+    ];
+    let refs: Vec<_> = layers.iter().collect();
+    let rotate = async {
+        for _ in 0..1000 {
+            if pushed.exists() {
+                invalidated.store(true, Ordering::SeqCst);
+                std::fs::write(&release, "").expect("release");
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the first layer was never pushed");
+    };
+    let (answer, ()) = tokio::join!(
+        cascade(&cx, remote.to_str().expect("path"), "main", &refs, None),
+        rotate
+    );
+    assert!(matches!(answer, Err(ForgeError::Invalidated)), "{answer:?}");
+    assert_ne!(
+        git(&remote, &["rev-parse", "refs/heads/one"]),
+        one,
+        "first push landed"
+    );
+    assert_eq!(
+        git(&remote, &["rev-parse", "refs/heads/two"]),
+        two,
+        "nothing after the rotation"
+    );
+}
+
 #[tokio::test]
 async fn cascade_excludes_squash_merged_parent() {
     let temp = tempfile::tempdir().expect("temp");
