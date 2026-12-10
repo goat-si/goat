@@ -106,7 +106,10 @@ impl SurfaceIconStore {
         let filename = format!("{hash}.png");
         let dest = self.cache_dir.join(&filename);
 
-        let _guard = self.write_lock.lock().expect("surface icon write lock");
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Ok(meta) = fs::symlink_metadata(&dest)
             && meta.file_type().is_file()
             && meta.len() == png_bytes.len() as u64
