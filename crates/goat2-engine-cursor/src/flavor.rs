@@ -80,6 +80,15 @@ impl AcpFlavor for Cursor {
     fn session_mode_for(&self, _: RuntimeMode, modes: Option<&ModeState>) -> Option<String> {
         modes.filter(|m| m.has("agent")).map(|_| "agent".to_owned())
     }
+    fn plan_session_mode(&self, choices: &[(String, String)]) -> Option<String> {
+        goat2_engine_acp::registry::modes::plan_mode(choices)
+            .or_else(|| {
+                choices
+                    .iter()
+                    .find_map(|(id, _)| (id == "ask").then_some(id.as_str()))
+            })
+            .map(str::to_owned)
+    }
     fn is_prompt_auth_error(&self, error: &PromptError) -> Option<String> {
         let message = error.message.to_ascii_lowercase();
         (error.code == 401
