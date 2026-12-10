@@ -171,10 +171,13 @@ export async function finalizeAgentTabOpen(input: {
     }
   }
   const ref = input.refOf();
-  if (settled.closed) {
+  const abortUnready = (): Extract<AutomationReceipt, { kind: "unknown" }> => {
+    const wasClosed = settled.closed;
+    if (!wasClosed) input.closeUnready();
     input.settleOpen(ref, false);
-    return { kind: "unknown", requestId, ref, at: input.now(), reason: "not_in_ledger" };
-  }
+    return { kind: "unknown", requestId, ref, at: input.now(), reason: wasClosed ? "not_in_ledger" : "lost_channel" };
+  };
+  if (settled.closed || input.isCancelled()) return abortUnready();
   const landed = input.profile
     ? await landAgentTabInProfile({
         tabs: input.tabs,
@@ -190,10 +193,7 @@ export async function finalizeAgentTabOpen(input: {
     input.settleOpen(landed);
     return landed;
   }
-  if (settled.closed) {
-    input.settleOpen(ref, false);
-    return { kind: "unknown", requestId, ref, at: input.now(), reason: "not_in_ledger" };
-  }
+  if (settled.closed || input.isCancelled()) return abortUnready();
   const domReady = await waitForDomDocumentReady({
     tabs: input.tabs,
     runtimeTabId,
@@ -201,14 +201,9 @@ export async function finalizeAgentTabOpen(input: {
     ...(deadlineAt !== undefined ? { deadlineAt } : {}),
     isCancelled: () => settled.closed || input.isCancelled(),
   });
-  if (domReady === "not_ready") {
-    const wasClosed = settled.closed;
-    if (!wasClosed) input.closeUnready();
-    input.settleOpen(ref, false);
-    return { kind: "unknown", requestId, ref, at: input.now(), reason: wasClosed ? "not_in_ledger" : "lost_channel" };
-  }
-  input.settleOpen(ref, !settled.closed);
-  return settled.closed ? { kind: "unknown", requestId, ref, at: input.now(), reason: "not_in_ledger" } : ref;
+  if (domReady === "not_ready" || settled.closed || input.isCancelled()) return abortUnready();
+  input.settleOpen(ref, true);
+  return ref;
 }
 
 /** Tracks per-tab active CDP leases and stepsInFlight transitions for 60 Hz renderingActive + throttling holds. */

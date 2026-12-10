@@ -849,4 +849,78 @@ test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and 
   assert.ok("kind" in replayOpen && replayOpen.kind === "unknown", "replay after readiness failure must not falsely succeed with blank/unready tab");
   assert.equal(openCalls, 1, "replay must not open a duplicate tab");
   profilePorts.destroy();
+
+  // Case F: disposing/destroying the port while a profile open waits on initial commit must abort BEFORE
+  // landAgentTabInProfile — ZERO external tabs.navigate calls may fire after cancellation.
+  const cancelStates = new Map<string, DesktopPreviewTabState>();
+  const cancelSubs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  let cancelNavCalls = 0;
+  let cancelCloseCalls = 0;
+  const cancelPorts = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "t-cancel-prof",
+    openWaitMs: 500,
+    openCommitWaitMs: 500,
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => {
+          const st: DesktopPreviewTabState = {
+            tabId: runtimeTabId,
+            webContentsId: 960,
+            // Stay Loading so finalizeAgentTabOpen pauses on pendingInitialCommits.
+            navStatus: { kind: "Loading", url, title: "" },
+            canGoBack: false,
+            canGoForward: false,
+            zoomFactor: 1,
+            pictureInPicture: false,
+            colorScheme: "system",
+            audioMuted: false,
+            audible: false,
+            controller: "none",
+            capturing: false,
+            updatedAt: "2026-12-10T00:00:00.000Z",
+          };
+          cancelStates.set(runtimeTabId, st);
+          for (const l of cancelSubs) l(runtimeTabId, st);
+        });
+        return true;
+      },
+      close: () => {
+        cancelCloseCalls += 1;
+        return true;
+      },
+    },
+    tabs: {
+      state: (id) => cancelStates.get(id) ?? null,
+      subscribe: (l) => (cancelSubs.add(l), () => cancelSubs.delete(l)),
+      navigate: async () => {
+        cancelNavCalls += 1;
+      },
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      guestPartition: () => GOAT2_BROWSER_PARTITION,
+      hasPartition: () => true,
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
+      }),
+    },
+  });
+  const cancelPort = cancelPorts.portFor(THREAD);
+  const openingCancel = cancelPort.openAgentTab({
+    requestId: `${EPOCH}.b029:96`,
+    url: "https://example.com/must-not-navigate",
+    profile: { profileId: "default" },
+  });
+  await flush();
+  cancelPort.dispose();
+  const cancelledRes = await openingCancel;
+  assert.ok("kind" in cancelledRes && cancelledRes.kind === "unknown" && cancelledRes.reason === "lost_channel");
+  assert.equal(cancelNavCalls, 0, "disposed profile open must NEVER dispatch tabs.navigate");
+  assert.equal(cancelCloseCalls, 1, "disposed profile open must close the unready about:blank tab");
+  cancelPorts.destroy();
 });
