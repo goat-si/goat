@@ -57,7 +57,8 @@ the helper. Porting unreachable code would leave built-but-unwired paths, so it 
   mutation method is `result_unknown` (`Transport`) except `write_precondition`.
 - Checkout binding (`checkout.rs`), as `gitlab.ts` `call`: a call from the host's credential context
   folder is folder-free (reads only; writes and capability checks `unavailable`); any other folder
-  must be a checkout whose every fetch remote is the requested project on the requested host.
+  must be a checkout whose every fetch remote is the requested project on the requested host. Like
+  the helper, which re-read the remotes before each glab child, it is re-proved before every request.
 - Credential fence: checked when the call starts and again right before every HTTP request (reads
   are not retried, as glab never retried them), including the status `GET user`. The fence API takes
   a synchronous callback while HTTP is asynchronous, so the last check precedes the request with no
@@ -85,7 +86,8 @@ See the PR description for the command receipts. Mutation (red) checks, each res
 removing the per-request fence fails `invalidation_between_requests_stops_the_next_one`; removing the
 checkout binding fails `the_checkout_binding_refuses_before_any_request`; disarming the revert guard
 fails `a_cancelled_revert_removes_its_branch`; dropping the `..` refusal fails
-`a_mutation_path_with_dot_dot_is_refused_before_sending`.
+`a_mutation_path_with_dot_dot_is_refused_before_sending`; checking the binding only at the start
+fails `a_remote_changed_mid_call_stops_the_next_request`.
 
 ## Review (Codex gpt-6.1-terra, high)
 
@@ -93,3 +95,8 @@ Plan/core audit: FAIL with one P1 (fence only at admission) and P2s; fixed (per-
 path refusal, rate-limit text, key screening, optional exchanges, 401 as recorded). Final review round 1:
 FAIL with two P1s (fence on every attempt; the helper's checkout and folder-free write refusals) and
 P2s; P1s and the revert/`..` P2s fixed with red-checked tests.
+Final review round 2: the round-1 P1s fixed; one new P1 (the checkout binding was proved once per
+operation, the helper re-proved it per glab child), fixed with a red-checked test. The reviewer did not
+treat the remaining gap between the synchronous fence check and the asynchronous send as a P1 (the
+helper's fence also covered only its frame write). Open P2s: provider-list merge at the router, replay
+order-independence. Per the two-round rule there is no third round.
