@@ -99,10 +99,13 @@ pub(crate) fn project_item(
             ));
         }
         "compaction" => {
-            return Some(make(
-                "compaction",
-                json!({"driver":"muse","summary":if content.is_empty(){native.get("reason").cloned().unwrap_or(Value::Null)}else{json!(content)}}),
-            ));
+            let mut body = json!({"driver":"muse"});
+            if !content.is_empty() {
+                body["summary"] = json!(content);
+            } else if let Some(reason) = native.get("reason") {
+                body["summary"] = reason.clone();
+            }
+            return Some(make("compaction", body));
         }
         _ => {}
     }
@@ -281,6 +284,47 @@ pub(crate) fn retry_error_item(
     )
 }
 
+/// Completion classification from `engines/muse/index.ts:400-410`.
+/// Returns outcome, optional error item, and optional auth-required event.
+pub(crate) fn turn_failure(
+    payload: &Value,
+    turn_id: &str,
+    interrupted: bool,
+    now: &str,
+) -> (Value, Option<Value>, Option<Value>) {
+    match payload["terminal"].as_str() {
+        Some("completed") => return (json!({"type":"done"}), None, None),
+        Some("cancelled") if interrupted => return (json!({"type":"interrupted"}), None, None),
+        _ => {}
+    }
+    let detail = payload["error"]["message"]
+        .as_str()
+        .or_else(|| payload["reason"].as_str())
+        .unwrap_or("");
+    let classified = super::failure::turn_category(&payload["error"], detail)
+        .map(|category| super::failure::safe_failure("Muse", category));
+    let message = classified
+        .as_ref()
+        .map_or("Muse turn failed", |f| f.message.as_str());
+    let kind = classified.as_ref().map_or("provider_error", |f| f.kind);
+    let failure = item(
+        turn_id,
+        &format!("{turn_id}:failure"),
+        None,
+        now,
+        "failed",
+        Value::Null,
+        "error",
+        json!({"failure":{"class":kind,"message":message,"code":null,"retryable":null}}),
+    );
+    let auth = classified.as_ref().filter(|f| f.auth).map(|_| json!({"type":"auth_required","turnId":turn_id,"url":null,"message":"Muse requires sign-in"}));
+    (
+        json!({"type":"failed","reason":message}),
+        Some(failure),
+        auth,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,6 +373,143 @@ mod tests {
             Some("/tmp")
         );
     }
+    // Translator::item fills these four fields before deserializing TurnItem.
+    #[test]
+    fn projected_rows_deserialize_via_translator_contract() {
+        let samples = [
+            json!({"kind":"agentMessage","text":"hello"}),
+            json!({"kind":"reasoning","text":"thinking"}),
+            json!({"kind":"toolCall","tool":"shell","args":"{\"command\":\"ls\"}"}),
+            json!({"kind":"toolCall","tool":"edit","args":"{\"path\":\"a.txt\"}"}),
+            json!({"kind":"toolCall","tool":"web_search","args":"{\"query\":\"topic\"}"}),
+            json!({"kind":"toolCall","tool":"other"}),
+            json!({"kind":"subagent","subagentId":"child","objective":"research"}),
+            json!({"kind":"compaction","text":"summary"}),
+        ];
+        for mut native in samples {
+            native["itemId"] = json!("native");
+            native["status"] = json!("completed");
+            let Some(mut projected) =
+                project_item(&native, "t", "i", "2026-01-01T00:00:00Z", "muse")
+            else {
+                panic!("missing projection")
+            };
+            projected["threadId"] = json!("thread");
+            projected["runId"] = Value::Null;
+            projected["ordinal"] = json!(1);
+            projected["providerThreadId"] = json!("engine");
+            let result = serde_json::from_value::<goat2_contracts::TurnItem>(projected);
+            assert!(result.is_ok(), "{native}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn request_todo_and_error_rows_deserialize_as_turn_items() {
+        use super::super::approvals::{
+            approval_request_item, format_approval, question_request_item,
+        };
+        let now = "2026-01-01T00:00:00Z";
+        let formatted = format_approval(&json!({"subject":{"command":"git status"}}), "native");
+        let (question, _) = question_request_item(
+            "t",
+            "question:q",
+            "native",
+            now,
+            &json!([{"id":"native-q","question":"Choose","options":[{"label":"Yes"}]}]),
+            false,
+            &mut || "handle".to_string(),
+        );
+        let todo = todo_list_item("t", &json!([{"text":"Do it","status":"inProgress"}]), now);
+        let error = retry_error_item(
+            "t",
+            "retry",
+            &json!({"attempt":1,"maxAttempts":null,"retryDelayMs":null}),
+            true,
+            now,
+        );
+        for mut projected in [
+            Some(approval_request_item(
+                "t",
+                "approval:q",
+                "native",
+                now,
+                &formatted,
+                "command",
+                false,
+            )),
+            Some(question),
+            todo,
+            Some(error),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            projected["threadId"] = json!("thread");
+            projected["runId"] = Value::Null;
+            projected["ordinal"] = json!(1);
+            projected["providerThreadId"] = json!("engine");
+            let result = serde_json::from_value::<goat2_contracts::TurnItem>(projected.clone());
+            assert!(result.is_ok(), "{projected}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn failure_is_safe_and_classified() {
+        for (detail, expected, auth) in [
+            (
+                "Your API key has expired (sk-SECRET123)",
+                "Muse sign-in required: the provider rejected the credentials.",
+                true,
+            ),
+            (
+                "HTTP 402 Payment Required: insufficient credits for sk-SECRET123",
+                "Muse stopped: the provider account needs billing or credits.",
+                false,
+            ),
+            (
+                "The model SECRET123-model does not exist",
+                "Muse stopped: the selected model was not found.",
+                false,
+            ),
+        ] {
+            let (outcome, item, auth_event) = turn_failure(
+                &json!({"terminal":"failed","error":{"message":detail}}),
+                "t",
+                false,
+                "now",
+            );
+            assert_eq!(outcome["reason"], expected);
+            assert_eq!(
+                item.as_ref().map(|v| &v["failure"]["message"]),
+                Some(&json!(expected))
+            );
+            assert_eq!(auth_event.is_some(), auth);
+            assert!(!format!("{outcome}{item:?}{auth_event:?}").contains("SECRET123"));
+        }
+        assert_eq!(
+            turn_failure(&json!({"terminal":"cancelled"}), "t", true, "now").0,
+            json!({"type":"interrupted"})
+        );
+    }
+
+    #[test]
+    fn bounded_delta_routes_fields_and_caps_utf16_safely() {
+        let mut native = json!({});
+        let mut bounded = BoundedDelta::default();
+        assert!(bounded.apply("i", &mut native, "summary.99", "thought"));
+        assert_eq!(native["summary"][99], "thought");
+        assert!(!bounded.apply("i", &mut native, "summary.100", "bad"));
+        assert!(!bounded.apply("i", &mut native, "summary.01", "bad"));
+        let limit = goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES;
+        let start = "x".repeat(limit);
+        let mut native = json!({"text":start});
+        assert!(bounded.apply("large", &mut native, "text", "😀"));
+        assert_eq!(native["text"].as_str().map(str::len), Some(limit));
+        assert!(bounded.apply("large", &mut native, "text", "a"));
+        // The discarded surrogate pair is still accounted for in the UTF-8 byte budget.
+        assert_eq!(native["text"].as_str().map(str::len), Some(limit));
+    }
+
     #[test]
     fn todo_filtering_uses_filtered_indices() {
         let todo = todo_list_item(
