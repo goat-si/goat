@@ -186,12 +186,22 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   })();
   // A chat tab (#4246) keeps its own draft; the session thread keeps the bot's draft key from before tabs.
   const botDraftKey = bot.tabThreadId ? `bot:${bot.botId}:${bot.tabThreadId}` : `bot:${bot.botId}`;
+  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: botDraftKey });
   const composer = useV1ThreadComposerState({
     threadId: bot.threadId,
     draftKey: botDraftKey,
     timelinePrompts,
     editorRef: inputRef,
     suspended: editing !== null,
+    onPasteUpload: (chip) => {
+      uploads.addPastedText?.({
+        pasteChipId: chip.id,
+        fileName: chip.fileName,
+        text: chip.text,
+        contentHash: chip.contentHash,
+      });
+    },
+    onReleasePasteUpload: uploads.removeByPasteChipId,
   });
   const draft = composer.draft;
   const setDraft = composer.setDraft;
@@ -205,7 +215,6 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       ),
     [snap.outbox, bot.botId, bot.threadId, bot.tabThreadId, thread.acceptedClientRequestIds],
   );
-  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: botDraftKey });
   const draftSignature = () => JSON.stringify([inputRef.current?.getValue() ?? draft, uploads.attachments.map((a) => a.id), composer.contextRecords, composer.largePastes]);
   const latestDraftSignature = useStableCallback(draftSignature);
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
@@ -257,7 +266,10 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const activeProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
   const providerCwd = effectiveThreadCwd(bot.card);
-  const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
+  const workspaceCommands = useV1ProviderCommands(
+    activeProvider,
+    bot.card?.machine ? null : providerCwd,
+  );
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale)
     : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
@@ -432,8 +444,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (uploads.pending || uploads.hasFailed) return;
-    const expanded = trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
     const sentAttachments = uploads.attachments;
+    const uploadedPasteChipIds = uploads.readyPasteChipIdsFor?.(sentAttachments);
+    const expanded = trimComposerMessage(composer.buildSubmitPayload(snapshot.text, uploadedPasteChipIds));
     if (isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && !hasCompactableConversation(view, bot.card ?? null)) {
       setError(webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale));
       return;
@@ -861,11 +874,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
               onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
               {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: bot.card?.machine !== undefined }) } : {})}
-              {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})}
+              {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, pasteUploadItems: uploads.items, onRetryPasteUpload: uploads.retry } : {})}
             />
           }
           dropTargetKey={`bot:${bot.botId}`}
-          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined}
+          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><BotModelPicker welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}

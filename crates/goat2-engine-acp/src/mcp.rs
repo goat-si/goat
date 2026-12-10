@@ -199,13 +199,15 @@ pub fn mcp_servers_for(
     enforce_private_inference_mcp(private, &direct)?;
     let mut servers = Vec::new();
     if !spec.mcp.url.is_empty() {
+        let builtin_meta = flavor.builtin_mcp_meta();
         let builtin = if init.mcp_http && flavor.prefers_http_mcp() {
             McpServer::Http(
                 McpServerHttp::new(SERVER_NAME, spec.mcp.url.clone())
-                    .headers(vec![HttpHeader::new("Authorization", authorization(spec))]),
+                    .headers(vec![HttpHeader::new("Authorization", authorization(spec))])
+                    .meta(builtin_meta),
             )
         } else if init.mcp_acp {
-            McpServer::Acp(McpServerAcp::new(SERVER_NAME, SERVER_NAME))
+            McpServer::Acp(McpServerAcp::new(SERVER_NAME, SERVER_NAME).meta(builtin_meta))
         } else {
             let Some(bridge) = bridge else {
                 return Err(EngineError::StartFailed(format!(
@@ -219,7 +221,8 @@ pub fn mcp_servers_for(
                     .env(vec![
                         EnvVariable::new(BRIDGE_ENDPOINT_ENV, spec.mcp.url.clone()),
                         EnvVariable::new(BRIDGE_AUTHORIZATION_ENV, authorization(spec)),
-                    ]),
+                    ])
+                    .meta(builtin_meta),
             )
         };
         servers.push(builtin);

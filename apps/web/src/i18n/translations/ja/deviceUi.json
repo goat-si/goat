@@ -50,7 +50,7 @@
   "deviceUi.refreshDevices": "デバイスを更新",
   "deviceUi.remoteAlsoRunning": "{machine} で実行中のほかのデバイス",
   "deviceUi.remoteDisabled": "{machine} ではデバイスのサポートがオフです。",
-  "deviceUi.remoteIntro": "このスレッドは {machine} で実行されています。ライブ映像と操作はそちらに残ります。デバイスを見る・操作するには {machine} でこのスレッドを開いてください。",
+  "deviceUi.remoteIntro": "このスレッドは {machine} で実行されています。ライブ画面とタッチ・ボタン操作はそのデバイスへ直接リレーされます。",
   "deviceUi.remoteKindAndroidDevice": "Android デバイス",
   "deviceUi.remoteKindAndroidEmulator": "Android エミュレーター",
   "deviceUi.remoteKindIosDevice": "iOS デバイス",

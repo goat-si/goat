@@ -1374,6 +1374,13 @@ pub enum ScreenTabRequest {
         tab_ref: ScreenTabRef,
         event: crate::LiveViewInputEvent,
     },
+    /// Host-only paired-person browser navigation dispatched from an interactive live view
+    /// without releasing human takeover to the agent or tripping agent collab guards. Never
+    /// exposed to MCP or `screen_run`.
+    HumanNavigate {
+        tab_ref: ScreenTabRef,
+        url: ScreenRelayUrl,
+    },
     /// Emulate a viewport, color scheme, reduced motion or network conditions on the tab, or
     /// clear them (reset). The desktop also clears them when the agent's hold on the tab ends.
     Emulate {

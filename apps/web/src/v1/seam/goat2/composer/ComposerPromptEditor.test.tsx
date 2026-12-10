@@ -16,10 +16,8 @@ import {
 } from "./composerDraftStore.ts";
 import { __resetPromptHistoryForTests } from "./composerPromptHistory.ts";
 import { __resetPromptStashForTests, usePromptStashStore } from "./promptStashStore.ts";
-import {
-  DESKTOP_PASTE_AS_TEXT_EVENT,
-  LARGE_PASTE_THRESHOLD_BYTES,
-} from "./largePaste.ts";
+import { COMPOSER_PASTE_COLLAPSE_MIN_BYTES } from "@goat2/client";
+import { DESKTOP_PASTE_AS_TEXT_EVENT } from "./largePaste.ts";
 import { createMainComposerHandle } from "../../composerHandleContext.ts";
 import { draftWithInsert } from "../../../../threads/mainComposer.ts";
 import { readDomShortcutContext, resolveDailyShortcut } from "../../../../ui-state/shortcuts.ts";
@@ -424,8 +422,8 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
     expect(host.querySelector('[data-prompt-stash-badge="true"]')).toBeNull();
 
     // 5. Large paste (>= 32KB) auto-collapses into pill, expands on send, restores on failed send!
-    const huge1 = "A".repeat(LARGE_PASTE_THRESHOLD_BYTES + 100);
-    const huge2 = "B".repeat(LARGE_PASTE_THRESHOLD_BYTES + 200);
+    const huge1 = "A".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES + 100);
+    const huge2 = "B".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES + 200);
     act(() => currentHandle!.setValue("Check logs:"));
     act(() => {
       textbox().dispatchEvent(createClipboardEvent({ plain: huge1 }));

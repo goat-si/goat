@@ -120,6 +120,14 @@
       "types": "./src/shared/markdownLinks.ts",
       "import": "./src/shared/markdownLinks.ts"
     },
+    "./composer-paste": {
+      "types": "./src/composerPaste.ts",
+      "import": "./src/composerPaste.ts"
+    },
+    "./composer-attachment-policy": {
+      "types": "./src/composerAttachmentPolicy.ts",
+      "import": "./src/composerAttachmentPolicy.ts"
+    },
     "./composer-trigger": {
       "types": "./src/shared/composerTrigger.ts",
       "import": "./src/shared/composerTrigger.ts"

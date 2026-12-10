@@ -225,8 +225,8 @@ impl Browser {
         self.conn.is_closed()
     }
 
-    /// The browser process id (process group on Unix), for tests.
-    #[cfg(test)]
+    /// The browser process id (process group on Unix), for the Linux zero-orphan tests.
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn pid(&self) -> Option<u32> {
         self.process
             .lock()

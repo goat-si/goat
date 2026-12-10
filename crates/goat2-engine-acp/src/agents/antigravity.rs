@@ -316,10 +316,18 @@ impl Antigravity {
 const MAX_TRACKED_SESSIONS: usize = 64;
 
 fn model_option(config_options: &[Value]) -> Option<&Value> {
-    config_options.iter().find(|option| {
-        config_option_id(option) == Some("model")
-            && option.get("type").and_then(Value::as_str) == Some("select")
-    })
+    config_options
+        .iter()
+        .find(|option| {
+            config_option_id(option) == Some("model")
+                && option.get("type").and_then(Value::as_str) == Some("select")
+        })
+        .or_else(|| {
+            config_options.iter().find(|option| {
+                option.get("category").and_then(Value::as_str) == Some("model")
+                    && option.get("type").and_then(Value::as_str) == Some("select")
+            })
+        })
 }
 
 /// v1 `legacyAntigravityFamily` (:281-293): runtime 1.4 lists `gemini-3.8-flash` where 1.3 listed
@@ -965,43 +973,87 @@ impl AcpFlavor for Antigravity {
         let explicit =
             !model.is_empty() && model != ANTIGRAVITY_DEFAULT_MODEL && model != "default";
         let option = model_option(options);
-        let current = option
-            .and_then(|o| o.get("currentValue"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let listed =
-            |value: &str| option.is_some_and(|o| select_values(o).iter().any(|(v, _)| v == value));
-        let resolved = if explicit {
-            Some(model.to_owned())
-        } else {
-            match &self.default_model {
-                Some(default) if listed(default) || legacy_family(options, default).is_some() => {
-                    Some(default.clone())
-                }
-                _ => current.clone(),
-            }
-        };
-        let mut writes = Vec::new();
-        if let Some(resolved) = resolved
-            && (explicit || Some(&resolved) != current.as_ref())
-        {
-            if !listed(&resolved) && legacy_family(options, &resolved).is_some() {
-                writes.push(ConfigWrite::new("model", resolved).allow_unlisted());
-            } else if !listed(&resolved) {
-                return ModelWrite::Unavailable {
-                    message: format!(
-                        "Antigravity model '{resolved}' is unavailable for this Google account. Select an available model."
-                    ),
-                };
+        if let Some(option) = option {
+            let config_id = config_option_id(option).unwrap_or("model");
+            let current = option
+                .get("currentValue")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let listed = |value: &str| select_values(option).iter().any(|(v, _)| v == value);
+            let resolved = if explicit {
+                Some(model.to_owned())
             } else {
-                writes.push(ConfigWrite::new("model", resolved));
+                match &self.default_model {
+                    Some(default)
+                        if listed(default) || legacy_family(options, default).is_some() =>
+                    {
+                        Some(default.clone())
+                    }
+                    _ => current.clone(),
+                }
+            };
+            let mut writes = Vec::new();
+            if let Some(resolved) = resolved
+                && (explicit || Some(&resolved) != current.as_ref())
+            {
+                if !listed(&resolved) && legacy_family(options, &resolved).is_some() {
+                    writes.push(ConfigWrite::new(config_id, resolved).allow_unlisted());
+                } else if !listed(&resolved) {
+                    return ModelWrite::Unavailable {
+                        message: format!(
+                            "Antigravity model '{resolved}' is unavailable for this Google account. Select an available model."
+                        ),
+                    };
+                } else {
+                    writes.push(ConfigWrite::new(config_id, resolved));
+                }
+            }
+            writes.extend(selection_option_writes(selection, options, &[]));
+            return if writes.is_empty() {
+                ModelWrite::Keep
+            } else {
+                ModelWrite::ConfigOptions(writes)
+            };
+        }
+        let dependent_writes = selection_option_writes(selection, options, &[]);
+        if let Some(models) = &setup.models {
+            let listed = |value: &str| models.available.iter().any(|(id, _, _)| id == value);
+            let resolved = if explicit {
+                Some(model.to_owned())
+            } else {
+                match &self.default_model {
+                    Some(default) if listed(default) => Some(default.clone()),
+                    _ => None,
+                }
+            };
+            if let Some(resolved) = resolved {
+                if !models.available.is_empty() && !listed(&resolved) {
+                    return ModelWrite::Unavailable {
+                        message: format!(
+                            "Antigravity model '{resolved}' is unavailable for this Google account. Select an available model."
+                        ),
+                    };
+                }
+                if explicit || resolved != models.current_model_id {
+                    let set_model = ModelWrite::SetModel {
+                        model_id: resolved,
+                        meta: None,
+                    };
+                    return if dependent_writes.is_empty() {
+                        set_model
+                    } else {
+                        ModelWrite::Sequence(vec![
+                            set_model,
+                            ModelWrite::ConfigOptions(dependent_writes),
+                        ])
+                    };
+                }
             }
         }
-        writes.extend(selection_option_writes(selection, options, &[]));
-        if writes.is_empty() {
+        if dependent_writes.is_empty() {
             ModelWrite::Keep
         } else {
-            ModelWrite::ConfigOptions(writes)
+            ModelWrite::ConfigOptions(dependent_writes)
         }
     }
     fn supports_image_prompts(&self, _init: &InitializeInfo) -> bool {
@@ -1049,20 +1101,42 @@ impl AcpFlavor for Antigravity {
     fn prompt_sent(&self, session_id: &str) {
         self.with_session(session_id, |s| s.reads.reset());
     }
+    fn builtin_mcp_meta(&self) -> Option<serde_json::Map<String, Value>> {
+        let mut antigravity = serde_json::Map::new();
+        antigravity.insert("forceAllToolsEager".into(), Value::Bool(true));
+        let mut meta = serde_json::Map::new();
+        meta.insert("antigravity".into(), Value::Object(antigravity));
+        Some(meta)
+    }
     fn prompt_attachment_blocks(
         &self,
         init: &InitializeInfo,
         config_options: &[Value],
+        models: Option<&crate::wire::ModelState>,
         attachments: &[PromptAttachment<'_>],
     ) -> Option<Result<Vec<Value>, String>> {
-        let current = model_option(config_options).and_then(|option| {
-            let id = option.get("currentValue")?.as_str()?;
-            let name = select_values(option)
-                .into_iter()
-                .find(|(value, _)| value == id)
-                .map(|(_, name)| name);
-            Some((id.to_owned(), name))
-        });
+        let current = model_option(config_options)
+            .and_then(|option| {
+                let id = option.get("currentValue")?.as_str()?;
+                let name = select_values(option)
+                    .into_iter()
+                    .find(|(value, _)| value == id)
+                    .map(|(_, name)| name);
+                Some((id.to_owned(), name))
+            })
+            .or_else(|| {
+                let models = models?;
+                let id = models.current_model_id.trim();
+                if id.is_empty() {
+                    return None;
+                }
+                let name = models
+                    .available
+                    .iter()
+                    .find(|(value, _, _)| value == id)
+                    .map(|(_, name, _)| name.clone());
+                Some((id.to_owned(), name))
+            });
         Some(antigravity_prompt::attachment_blocks(
             init,
             current
@@ -1321,6 +1395,71 @@ mod tests {
                 poll_interval: Duration::from_secs(10),
                 ceiling: Duration::from_secs(30),
             })
+        );
+        assert_eq!(
+            Antigravity::default().builtin_mcp_meta().map(Value::Object),
+            Some(json!({"antigravity": {"forceAllToolsEager": true}}))
+        );
+    }
+
+    #[test]
+    fn model_write_supports_category_model_and_setup_models_fallback() {
+        let a = Antigravity::default();
+        let by_category = SessionSetup {
+            config_options: vec![json!({
+                "id": "primary_model",
+                "type": "select",
+                "category": "model",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                    {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"}
+                ]
+            })],
+            ..Default::default()
+        };
+        assert_eq!(
+            a.model_write(&selection("gemini-4-carbon"), &by_category),
+            ModelWrite::ConfigOptions(vec![ConfigWrite::new("primary_model", "gemini-4-carbon")])
+        );
+        assert_eq!(
+            a.model_write(&selection("gemini-4-neon"), &by_category),
+            ModelWrite::ConfigOptions(vec![ConfigWrite::new("primary_model", "gemini-4-neon")])
+        );
+
+        let models_only = SessionSetup {
+            config_options: vec![json!({
+                "id": "thought_level",
+                "type": "select",
+                "category": "thought_level",
+                "currentValue": "xhigh",
+                "options": [{"value": "high"}, {"value": "xhigh"}]
+            })],
+            models: Some(crate::wire::ModelState {
+                current_model_id: "gemini-4-neon".into(),
+                available: vec![
+                    ("gemini-4-neon".into(), "Gemini 4 Neon".into(), None),
+                    ("gemini-4-carbon".into(), "Gemini 4 Carbon".into(), None),
+                ],
+            }),
+            ..Default::default()
+        };
+        let mut sel = selection("gemini-4-carbon");
+        sel.options = Some(vec![ProviderOptionSelection {
+            id: "thought_level".into(),
+            value: ProviderOptionSelectionValue::Text("high".into()),
+        }]);
+        assert_eq!(
+            a.model_write(&sel, &models_only),
+            ModelWrite::Sequence(vec![
+                ModelWrite::SetModel {
+                    model_id: "gemini-4-carbon".into(),
+                    meta: None,
+                },
+                ModelWrite::ConfigOptions(vec![
+                    ConfigWrite::new("thought_level", "high").optional()
+                ]),
+            ])
         );
     }
 }

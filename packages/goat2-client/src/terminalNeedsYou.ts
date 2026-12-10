@@ -9,6 +9,8 @@
 // 6. Burst breaker: more than 5 qualifying signals within 2s mute the terminal for 60s.
 // OSC 9;4 progress never reaches here (the scanner reports it apart).
 
+import { assertNever } from "./exhaustive.ts";
+
 export type NeedsYouSignal =
   | { readonly kind: "osc_notify"; readonly source: "osc9" | "osc777" | "osc99"; readonly title: string; readonly body: string }
   | { readonly kind: "command_done"; readonly durationMs: number; readonly exitCode: number | null }
@@ -65,6 +67,7 @@ export function isWaitingForInputLine(line: string): boolean {
 }
 
 function qualify(signal: NeedsYouSignal): { readonly reason: NeedsYouReason; readonly text: string } | NeedsYouDrop {
+  // parity:exhaustive NeedsYouSignal
   switch (signal.kind) {
     case "osc_notify": {
       const text = [signal.title.trim(), signal.body.trim()].filter(Boolean).join(": ");
@@ -78,6 +81,8 @@ function qualify(signal: NeedsYouSignal): { readonly reason: NeedsYouReason; rea
     case "quiet_prompt":
       if (signal.quietMs < NEEDS_YOU_QUIET_MS || !isWaitingForInputLine(signal.lastLine)) return "not_prompt";
       return { reason: "waiting_input", text: signal.lastLine.trim() };
+    default:
+      return assertNever(signal, "needs-you signal");
   }
 }
 

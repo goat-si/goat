@@ -28,6 +28,10 @@ use super::relay::TabSend;
 
 const CONTROL_OP_DEADLINE: Duration = Duration::from_secs(3);
 
+mod navigate;
+pub(crate) use self::navigate::LiveNavigateTabRequest;
+pub use self::navigate::validate_live_navigation_url;
+
 /// Callback fired when an active takeover lease is revoked externally (e.g., tab closed or
 /// indeterminate desktop ownership).
 pub type ControlRevokedCallback = Arc<dyn Fn(LiveViewControlState) + Send + Sync>;

@@ -8,6 +8,7 @@ import type { ComputerUseApp, MachineRef, ThreadCard, ThreadId } from "@goat2/co
 import type { CommandBody } from "../host/wire.ts";
 import { readComputerUseApps, revokeComputerUseApp } from "../host/computerUseApps.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT, webT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 
@@ -15,6 +16,7 @@ const SCAN_BATCH_CONCURRENCY = 8;
 
 interface ThreadAppsEntry {
   readonly threadId: ThreadId;
+  readonly openKey: string;
   readonly title: string;
   readonly apps: ReadonlyArray<ComputerUseApp>;
 }
@@ -126,7 +128,11 @@ export function ComputerUseAllowedAppsCard({
     setLoading(true);
     setLoadError(null);
 
-    const snapshotTargets = targetCards.map((card) => ({ id: card.id, title: threadLabel(card) }));
+    const snapshotTargets = targetCards.map((card) => ({
+      id: card.id,
+      openKey: card.machine ? threadKey(card.id, card.machine) : card.id,
+      title: threadLabel(card),
+    }));
     const scanAll = async () => {
       type ScanOutcome =
         | { readonly ok: true; readonly entry: ThreadAppsEntry | null }
@@ -143,7 +149,7 @@ export function ComputerUseAllowedAppsCard({
             results[idx] =
               result === null || result.apps.length === 0
                 ? { ok: true, entry: null }
-                : { ok: true, entry: { threadId: target.id, title: target.title, apps: result.apps } };
+                : { ok: true, entry: { threadId: target.id, openKey: target.openKey, title: target.title, apps: result.apps } };
           } catch (err: unknown) {
             results[idx] = {
               ok: false,
@@ -272,7 +278,7 @@ export function ComputerUseAllowedAppsCard({
           ) : entries.length > 0 ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {entries.map((entry) => {
-                const liveCard = cards[entry.threadId];
+                const liveCard = cards[entry.openKey];
                 const displayTitle = liveCard ? threadLabel(liveCard) : entry.title;
                 return (
                 <div
@@ -292,7 +298,7 @@ export function ComputerUseAllowedAppsCard({
                     {onOpenThread ? (
                       <button
                         type="button"
-                        onClick={() => onOpenThread(entry.threadId)}
+                        onClick={() => onOpenThread(entry.openKey)}
                         style={{
                           all: "unset",
                           cursor: "pointer",

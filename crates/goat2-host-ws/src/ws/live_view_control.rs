@@ -22,6 +22,7 @@ pub(super) fn live_view_control_err(
 }
 
 pub(super) const LIVE_VIEW_CONTROL_QUEUE_CAP: usize = 64;
+pub(super) const MAX_IN_FLIGHT_NAVIGATES: usize = 2;
 
 pub(super) enum LiveViewControlOp {
     Take {
@@ -62,12 +63,23 @@ pub(super) struct LiveViewControlQueue {
     pub(super) conn_id: u64,
     pub(super) op_tx: mpsc::Sender<LiveViewControlOp>,
     pub(super) thread_alive: Arc<std::sync::Mutex<LiveViewThreadAliveMap>>,
+    pub(super) navigate_sem: Arc<tokio::sync::Semaphore>,
 }
 
 impl Drop for LiveViewControlQueue {
     fn drop(&mut self) {
         self.revoke_all_thread_tokens();
     }
+}
+
+pub(crate) struct SpawnNavigateRequest {
+    pub(crate) req_id: String,
+    pub(crate) ticket: Option<goat2_host_kit::live_access::LiveAccessTicket>,
+    pub(crate) conn_alive: Arc<AtomicBool>,
+    pub(crate) thread_id: ThreadId,
+    pub(crate) tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    pub(crate) url: goat2_contracts::screen_relay::ScreenRelayUrl,
+    pub(crate) open_new_tab: bool,
 }
 
 impl LiveViewControlQueue {
@@ -108,7 +120,10 @@ impl LiveViewControlQueue {
                                         let on_revoked = Arc::new(move |control| {
                                             send(
                                                 &revoke_tx,
-                                                HostFrame::LiveViewControlChanged { control },
+                                                HostFrame::LiveViewControlChanged {
+                                                    control,
+                                                    machine: None,
+                                                },
                                             );
                                         });
                                         match hub
@@ -150,7 +165,10 @@ impl LiveViewControlQueue {
                                         let on_revoked = Arc::new(move |control| {
                                             send(
                                                 &revoke_tx,
-                                                HostFrame::LiveViewControlChanged { control },
+                                                HostFrame::LiveViewControlChanged {
+                                                    control,
+                                                    machine: None,
+                                                },
                                             );
                                         });
                                         let taken = if local_person {
@@ -355,6 +373,7 @@ impl LiveViewControlQueue {
             conn_id,
             op_tx,
             thread_alive: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            navigate_sem: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_NAVIGATES)),
         }
     }
 
@@ -578,6 +597,107 @@ impl LiveViewControlQueue {
                 HostFrame::command_err(req_id, live_view_control_err("overloaded", msg)),
             );
         }
+    }
+
+    /// Runs a browser live-view open/navigate off the shared FIFO input queue behind a bounded
+    /// per-connection semaphore so slow page loads never head-of-line block `"Give back"`
+    /// (`enqueue_release`) across Desktop CUA or other browser tabs.
+    pub(crate) fn spawn_navigate(&self, req: SpawnNavigateRequest) {
+        let SpawnNavigateRequest {
+            req_id,
+            ticket,
+            conn_alive,
+            thread_id,
+            tab_id,
+            url,
+            open_new_tab,
+        } = req;
+        let Ok(permit) = Arc::clone(&self.navigate_sem).try_acquire_owned() else {
+            send(
+                &self.tx,
+                HostFrame::command_err(
+                    req_id,
+                    live_view_control_err(
+                        "overloaded",
+                        "Too many remote browser navigations in flight; wait a moment.",
+                    ),
+                ),
+            );
+            return;
+        };
+        let alive = goat2_host_screen::screen::live_control::ControlAlive::with_thread(
+            conn_alive,
+            self.thread_token(&thread_id, goat2_contracts::PreviewFrameSurface::Browser),
+        );
+        let host = self.host.clone();
+        let tx = self.tx.clone();
+        let conn_id = self.conn_id;
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {
+                send(
+                    &tx,
+                    HostFrame::command_err(req_id, super::live_access::denied_error(denied)),
+                );
+                return;
+            }
+            let Some(hub) = host.browser_preview_frames() else {
+                send(
+                    &tx,
+                    HostFrame::command_err(
+                        req_id,
+                        live_view_control_err(
+                            "not_available",
+                            "Browser live view is not available on this host.",
+                        ),
+                    ),
+                );
+                return;
+            };
+            let result = hub
+                .navigate_tab(
+                    conn_id,
+                    alive.clone(),
+                    &thread_id,
+                    tab_id.as_ref().map(|t| t.as_str()),
+                    url,
+                    open_new_tab,
+                )
+                .await;
+            if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {
+                send(
+                    &tx,
+                    HostFrame::command_err(req_id, super::live_access::denied_error(denied)),
+                );
+                return;
+            }
+            if !alive.is_alive() {
+                send(
+                    &tx,
+                    HostFrame::command_err(
+                        req_id,
+                        live_view_control_err(
+                            "not_in_control",
+                            "Live-view session ended before navigation finished.",
+                        ),
+                    ),
+                );
+                return;
+            }
+            let reply = match result {
+                Ok(control) => HostFrame::command_ok(
+                    req_id,
+                    goat2_contracts::CommandValue {
+                        live_view_control: Some(Box::new(control)),
+                        ..goat2_contracts::CommandValue::default()
+                    },
+                ),
+                Err(err) => {
+                    HostFrame::command_err(req_id, live_view_control_err(err.code, err.message))
+                }
+            };
+            send(&tx, reply);
+        });
     }
 }
 

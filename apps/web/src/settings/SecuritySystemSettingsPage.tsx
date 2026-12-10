@@ -5,7 +5,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { ScopedClientProvider, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { machineScopedClient } from "../host/machineScopedClient.ts";
-import { useSettingsMachineScope } from "./settingsScope.tsx";
+import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { Button, MUTED, text } from "../providers/ui.tsx";
 import { AboutSettingsMain } from "./AboutSettingsPage.tsx";
@@ -108,12 +108,16 @@ export function SecuritySystemSettingsMain({
       <div
         style={{
           boxSizing: "border-box",
+          display: "flex",
+          flexDirection: "column",
+          gap: 12,
           marginInline: "auto",
           maxWidth: SETTINGS_SINGLE_COLUMN_MAX_WIDTH,
           padding: "20px 28px 0",
           width: "100%",
         }}
       >
+        <SettingsScopeSentence compact />
         <SettingsSegmentTabs
           dataGroup="security-system"
           ariaLabel={webT("settings.section.securitySystem")}

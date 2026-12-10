@@ -40,9 +40,10 @@ describe("terminalUxState", () => {
     expect(terminalUxState({ ...base, hostReach: "offline" })).toBe("host_offline");
   });
 
-  it("keeps an exit final while the host is unreachable", () => {
+  it("keeps an exit final while the host is unreachable, but shows host_offline on stream error while offline", () => {
     expect(terminalUxState({ ...base, status: "exited", exitCode: 0, hostReach: "offline" })).toBe("exited_ok");
     expect(terminalUxState({ ...base, status: "exited", exitCode: 3, hostReach: "reconnecting" })).toBe("exited_error");
+    expect(terminalUxState({ ...base, status: "error", hostReach: "offline" })).toBe("host_offline");
   });
 });
 

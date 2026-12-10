@@ -137,10 +137,11 @@ export function rescanGlobalSkillsBody(options: RescanGlobalSkillsOptions): Body
 }
 /** The composer skill catalog read: a thread on another machine reads that machine's skills (no cwd from here). */
 export function composerSkillsBody(
-  input: { readonly threadId?: string | null; readonly cwd?: string | null },
+  input: { readonly threadId?: string | null; readonly cwd?: string | null; readonly machine?: MachineRef | null },
   target: { readonly threadId: string; readonly machine?: MachineRef } | null,
 ): BodyOf<"rescan_global_skills"> {
   if (target?.machine) return { type: "rescan_global_skills", threadId: target.threadId, machine: target.machine, includeBuiltIn: true };
+  if (input.machine) return { type: "rescan_global_skills", machine: input.machine, includeBuiltIn: true };
   return {
     type: "rescan_global_skills",
     ...(input.threadId ? { threadId: input.threadId } : {}),

@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteMemory";
+export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteMemory" | "remoteProjects";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -109,12 +109,13 @@ export const REMOTE_THREAD_OPS = {
   // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs
   // remote_secret_answer, ui_thread_control.secret_answers/1).
   answer_secret_request: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
-  mcp_app_request: no("Using app views of"),
+  mcp_app_request: { remote: "owner", since: "remoteProjects", what: "Using app views of" },
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: { remote: "owner", since: "remoteMergeAndReceipts", what: "Reading memory receipts of" },
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
   live_view_take_control: { remote: "owner", since: "remotePreview", what: "Taking control of the live view of" },
   live_view_release_control: { remote: "owner", since: "remotePreview", what: "Releasing control of the live view of" },
   live_view_input: { remote: "owner", since: "remotePreview", what: "Controlling the live view of" },
+  live_view_navigate: { remote: "owner", since: "remotePreview", what: "Navigating the live browser view of" },
   // workspace and worktree
   get_thread_workspace_status: { remote: "owner", since: "remoteThreadWorkspace", what: "Reading the workspace status of" },
   restore_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Restoring the workspace of" },
@@ -139,10 +140,7 @@ export const REMOTE_THREAD_OPS = {
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 
 /** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
-export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [
-  // #4631 relays the frame with its machine over Pen 2; the shell keeps refusing it remotely until P3-R lands.
-  "mcp_app_request",
-];
+export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [];
 
 /**
  * The remote behaviour of a frame type on a host with these capabilities (host status flags), or null when the type

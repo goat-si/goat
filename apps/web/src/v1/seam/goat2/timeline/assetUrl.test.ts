@@ -669,4 +669,27 @@ describe("native-app-icon asset URL resolution", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("rejects active HTML/SVG MIME types fail-closed on hosted-web blob URLs", async () => {
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:https://nightly.app.trygoat.ai/never");
+    const penFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response("<svg onload=alert(1)/>", {
+      status: 200,
+      headers: { "Content-Type": "image/svg+xml; charset=utf-8" },
+    }));
+    setHostedHttpSource(() => penFetch);
+    try {
+      const client = {
+        workspaceAssetUrl: vi.fn(async () => ({
+          ok: true,
+          value: { assetUrl: { relativeUrl: "/api/assets/tok456/icon.svg", expiresAt: Date.now() + 60_000 } },
+        })),
+      } as unknown as HostClient;
+      const minted = await mintWorkspaceAssetUrl(client, "/repo", "icon.svg");
+      expect(minted).toBeNull();
+      expect(createObjectURL).not.toHaveBeenCalled();
+    } finally {
+      setHostedHttpSource(null);
+      vi.restoreAllMocks();
+    }
+  });
 });

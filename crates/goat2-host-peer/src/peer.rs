@@ -75,6 +75,9 @@ pub const MESH_CAP_REMOTE_PULL_REQUESTS: &str = "remote_dispatch.pull_requests/1
 /// (`schedule.*`, `scheduler.status`) to a full peer, writes under the caller's runtime mode
 /// ([crate::remote_surface]).
 pub const MESH_CAP_REMOTE_SCHEDULES: &str = "remote_dispatch.schedules/1";
+/// Peer serves `PeerRpcBody::SurfaceWrite` for `thread.set_model` with `host`
+/// ([crate::remote_surface]): the thread's launcher or a full peer, under `callerRuntimeMode`.
+pub const MESH_CAP_REMOTE_SET_MODEL: &str = "remote_dispatch.set_model/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -135,6 +138,11 @@ pub const MESH_CAP_UI_REMOTE_BROWSER_PREVIEW: &str = "ui_remote_panels.browser_p
 /// `live_view_input` over an active `/mesh/panel_stream` live-view subscription, with RAII
 /// disconnect/revocation release.
 pub const MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL: &str = "ui_remote_panels.live_view_control/1";
+/// Peer serves paired-person `live_view_navigate` (open or navigate a remote browser tab) over
+/// an active `/mesh/panel_stream` browser live-view subscription. Older peers advertising only
+/// [MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL] decode `ClientFrame` closed and would reject the new
+/// variant, so a host sends `live_view_navigate` only to peers advertising this capability.
+pub const MESH_CAP_UI_REMOTE_BROWSER_NAVIGATE: &str = "ui_remote_panels.browser_navigate/1";
 /// Peer takes a person's Add project from another machine's UI (lane RP, owner P0 2026-12-07):
 /// `browse_directory`, `open_project_folder` and `create_project` as `PeerRpcBody::UiProjects` on
 /// `/mesh/rpc`, run on this machine's own folders and projects. Needs [PeerCapability::ControlThreads].
@@ -370,6 +378,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_WORKSPACES,
     MESH_CAP_REMOTE_PULL_REQUESTS,
     MESH_CAP_REMOTE_SCHEDULES,
+    MESH_CAP_REMOTE_SET_MODEL,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
@@ -396,6 +405,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_PREVIEW,
     MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
     MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
+    MESH_CAP_UI_REMOTE_BROWSER_NAVIGATE,
     MESH_CAP_UI_REMOTE_ADD_PROJECT,
     MESH_CAP_UI_REMOTE_PROJECTS,
     MESH_CAP_UI_MCP_APPS,

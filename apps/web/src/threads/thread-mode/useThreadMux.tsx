@@ -255,7 +255,7 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
       onFocusThread={showThread}
       onShowSingle={showSingle}
       insertIntoComposer={(key, text) => {
-        const composer = getMainComposer(threadKeyParts(key)?.threadId ?? key);
+        const composer = getMainComposer(key);
         if (!composer) return false;
         composer.insert(text);
         return true;

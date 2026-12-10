@@ -4,7 +4,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_SERVER_HELPERS, requiredServerArchiveEntries,
+  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_SERVER_HELPERS, legacyUpdateCompatEntries, requiredServerArchiveEntries,
   type CrossArch, type ReleasePlatform,
 } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
@@ -36,6 +36,13 @@ export async function seedCrossPlatformRepo(
     await mkdir(join(repoRoot, "build", `${helper}-deploy`, "node_modules"), { recursive: true });
     await writeFile(join(repoRoot, "build", `${helper}-deploy`, "package.json"), "{}");
     await writeFile(join(repoRoot, "build", `${helper}-deploy`, "dist", "main.js"), "// helper\n");
+  }
+  // The native speech engine scripts/stage-speech-engine.sh stages (every library name, so any platform finds its own).
+  await mkdir(join(repoRoot, "build", "speech-engine-deploy", "licenses"), { recursive: true });
+  await writeFile(join(repoRoot, "build", "speech-engine-deploy", "contract.json"), "{}");
+  await writeFile(join(repoRoot, "build", "speech-engine-deploy", "licenses", "LICENSE"), "MIT\n");
+  for (const lib of ["libtranscribe.so", "transcribe.dll"]) {
+    await writeFile(join(repoRoot, "build", "speech-engine-deploy", lib), "lib\n");
   }
   await mkdir(binDir, { recursive: true });
   await mkdir(join(electronDist, "resources"), { recursive: true });
@@ -105,7 +112,7 @@ export async function seedServerPieces(
   omit: readonly string[] = [],
 ): Promise<void> {
   const seeded = new Set(["LICENSE", "NOTICE", "runtime-manifest.json", ...GOAT2_CLI_BINARIES.flatMap((b) => [b, `${b}.exe`])]);
-  for (const rel of requiredServerArchiveEntries(platform, arch)) {
+  for (const rel of [...requiredServerArchiveEntries(platform, arch), ...legacyUpdateCompatEntries(platform, arch)]) {
     if (seeded.has(rel) || omit.includes(rel)) continue;
     if (rel.endsWith("/")) {
       await mkdir(join(rootDir, rel), { recursive: true });

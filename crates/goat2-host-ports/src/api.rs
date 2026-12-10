@@ -971,6 +971,12 @@ pub trait McpHost: Send + Sync + 'static {
     fn artifacts_enabled(&self) -> bool {
         false
     }
+    /// The Slack tool tiers (`slack.*`, [goat2_contracts::SlackToolTier]) this host's Slack
+    /// connection turns on for agents. The default, all off, keeps every Slack tool out of
+    /// `tools/list`, goat_describe and calls.
+    fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
+        goat2_contracts::SlackToolGate::default()
+    }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
@@ -1298,6 +1304,17 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: goat2_contracts::ThreadOrganizeInput,
     ) -> SurfaceResult;
+    /// Change an existing thread's model and/or reasoning options while keeping its conversation
+    /// and worktree (`thread.set_model`).
+    async fn thread_set_model(&self, caller: &Caller, args: ThreadSetModelArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "not_available",
+            "thread.set_model is not available on this host",
+            false,
+        )
+    }
     async fn authorize_thread_fork(
         &self,
         caller: &Caller,
@@ -2223,6 +2240,21 @@ pub trait McpHost: Send + Sync + 'static {
     ) -> Option<SurfaceResult> {
         let _ = (caller, path, args);
         None
+    }
+    /// Runs one `slack.*` tool for `caller`, after the router checked [McpHost::slack_tool_gate].
+    async fn slack_tool(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: serde_json::Value,
+    ) -> SurfaceResult {
+        let _ = (caller, path, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "slack_not_connected",
+            "Slack is not connected on this host.",
+            false,
+        )
     }
     /// Pre-key authorization for `device.open` so revoked access cannot replay cached credentials.
     async fn authorize_device_open(&self, _caller: &Caller) -> Result<(), SurfaceResult> {
