@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import { ProviderInstanceId, RunId, ThreadId, TurnItemId, type Handoff } from "@goat/contracts";
+import { PHONE_HANDOFF_PATH } from "../../components/chat/HandoffCard.tsx";
 import type { SecretRequestTurnItem } from "../../components/chat/SecretRequestCard.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2DockHandoffEntry, Goat2DockSecretEntry } from "./requests.ts";
@@ -57,7 +58,8 @@ export function toDockHandoff(
 ): Handoff {
   const { request, handoff } = entry;
   const isDesktop = handoff.target.kind === "desktop";
-  const path = isDesktop ? "computer_use.grant" : "handoff.browser";
+  const isPhone = handoff.target.kind === "phone";
+  const path = isDesktop ? "computer_use.grant" : isPhone ? PHONE_HANDOFF_PATH : "handoff.browser";
   const title = handoff.title.trim() || request.summary.trim() || fallbackTitle;
   const summary = request.summary.trim();
   const reason = request.context?.trim() || (summary && summary !== title ? summary : "");
@@ -71,7 +73,7 @@ export function toDockHandoff(
   }
   return {
     handoffId: TurnItemId.make(request.requestId),
-    kind: isDesktop ? "approval" : "oauth",
+    kind: isDesktop ? "approval" : isPhone ? "mfa" : "oauth",
     title,
     reason,
     requestedBy: {

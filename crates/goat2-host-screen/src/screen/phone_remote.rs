@@ -318,6 +318,10 @@ impl PhoneEngine for RoutingPhoneEngine {
         }
     }
 
+    fn wait_auths(&self) -> Option<tokio::sync::watch::Receiver<Vec<super::ActivePhoneWaitAuth>>> {
+        self.local.as_ref().and_then(|local| local.wait_auths())
+    }
+
     fn note_human_input(
         &self,
         device_id: &str,

@@ -23,11 +23,14 @@ mod engine;
 mod observe_image;
 #[path = "phone_remote.rs"]
 mod remote;
+#[path = "phone_wait_auths.rs"]
+mod wait_auths;
 pub use engine::Goat2PhoneEngine;
 pub use remote::{
     RemotePhoneCaller, RemotePhoneOwner, RemotePhoneTransport, RemotePhoneTransportError,
     RoutingPhoneEngine, remote_method, serve_remote_phone_call,
 };
+pub use wait_auths::{ActivePhoneWaitAuth, PhoneWaitAuthBoard, WaitAuthSlot};
 
 /// Bytes the screen cell adds around a phone reply value before it checks the cell's
 /// `return_bytes` limit: a successful reply goes out as `{"result":{"v":<value>}}`
@@ -417,6 +420,12 @@ pub trait PhoneEngine: Send + Sync {
         _kind: crate::screen::collab::HumanInputKind,
     ) -> bool {
         false
+    }
+
+    /// The `phone.waitAuth` handoffs open on this host's phones, for the host's thread requests.
+    /// None for engines that hold no handoffs (stubs, tests).
+    fn wait_auths(&self) -> Option<tokio::sync::watch::Receiver<Vec<ActivePhoneWaitAuth>>> {
+        None
     }
 }
 

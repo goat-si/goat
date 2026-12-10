@@ -183,7 +183,22 @@ pub(super) async fn execute_4(
                 answers,
                 answered_by: None,
             };
+            // A phone authentication wait answered here acts on the phone as the Device panel does.
+            let phone = store.fold(&thread_id).and_then(|fold| {
+                fold.open_requests
+                    .iter()
+                    .find(|r| r.request_id == request_id)
+                    .and_then(crate::core::phone_wait_auth::phone_device)
+                    .map(str::to_owned)
+            });
+            let answered = resolution.outcome.clone();
             ask(host, &thread_id, |tx| Msg::Resolve(resolution, tx)).await?;
+            if let Some(device_id) = phone {
+                crate::core::phone_wait_auth::after_person_resolved(
+                    host, &thread_id, &device_id, &answered,
+                )
+                .await;
+            }
             Ok(CommandValue {
                 request_id: Some(request_id),
                 ..thread_value(&thread_id)

@@ -158,6 +158,9 @@ async fn a_phone_still_locked_at_the_deadline_times_out_and_the_handoff_closes()
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_call_withdraws_its_handoff() {
     let (engine, adapter, _driver, epoch) = setup(true).await;
+    let board = engine
+        .wait_auths()
+        .expect("the production engine publishes its handoffs");
     let call = {
         let engine = Arc::clone(&engine);
         tokio::spawn(async move {
@@ -173,12 +176,74 @@ async fn a_cancelled_call_withdraws_its_handoff() {
     // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_some());
+    assert_eq!(board.borrow().len(), 1, "the open handoff is published");
     call.abort();
     let _ = call.await;
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
     assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_none());
+    assert!(
+        board.borrow().is_empty(),
+        "a cancelled call leaves no published handoff"
+    );
+}
+
+/// The host turns published handoffs into thread requests: one entry per open handoff, carrying
+/// the thread, run, device and reason (never the resume token), gone once the unlock is proven
+/// or the wait times out.
+#[tokio::test(start_paused = true)]
+async fn an_open_handoff_is_published_until_it_ends() {
+    let (engine, _adapter, driver, epoch) = setup(true).await;
+    let board = engine
+        .wait_auths()
+        .expect("the production engine publishes its handoffs");
+    assert!(board.borrow().is_empty());
+    let call = {
+        let engine = Arc::clone(&engine);
+        tokio::spawn(async move {
+            engine
+                .call(
+                    ctx(epoch, Duration::from_secs(60)),
+                    PhoneMethod::PhoneWaitAuth,
+                    json!({ "reason": "Unlock with Face ID", "timeoutMs": 30_000 }),
+                )
+                .await
+        })
+    };
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let open = board.borrow().clone();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].thread_id.as_str(), "t-auth");
+    assert_eq!(open[0].run_id.as_str(), "run-auth");
+    assert_eq!(open[0].device_id, DEVICE);
+    assert_eq!(open[0].reason, "Unlock with Face ID");
+    assert!(
+        !format!("{open:?}").contains("wrt_"),
+        "no resume token is published"
+    );
+    driver.set_locked(false);
+    call.await.unwrap().expect("resumes once unlocked");
+    assert!(
+        board.borrow().is_empty(),
+        "a proven unlock leaves no published handoff"
+    );
+
+    driver.set_locked(true);
+    let err = engine
+        .call(
+            ctx(epoch, Duration::from_secs(60)),
+            PhoneMethod::PhoneWaitAuth,
+            json!({ "reason": "Unlock", "timeoutMs": 3_000 }),
+        )
+        .await
+        .expect_err("still locked at the deadline");
+    assert_eq!(err.code(), "wait_auth_timeout");
+    assert!(
+        board.borrow().is_empty(),
+        "a timed-out wait leaves no published handoff"
+    );
 }
 
 #[tokio::test(start_paused = true)]
