@@ -3,7 +3,7 @@ apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
 apps/web/src/navigationHistory.ts
 adapted:apps/web/src/components/threadSidebarWidth.ts 46aaabf11d1fc39859336c145f6e2c5ab209277f367495beafc5d1af3de067dc  # GOAT 2 desktop redesign adaptation
 # docs/structure/72 thread sidebar (owner 2026-11-29: v1 two-line rows, launch fold, priority ranks, settled shelf, motion)
-adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 6100a829ed0568f60872ee2bc6eb5e1e85049fd7a247d727b8863d01ad97cca4  # GOAT 2 UX audit: neutral approval and composer primary controls; R5 status word collapses to its icon in a narrow row; PERF-P0-04 a receding working card row dims by parts (docs/parity/sidebar-row-recede.md)
+adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 4b92b2e1ff3516b434cb92974b836adaf7487905635272bf7559c3aa6f4b1b5b  # GOAT 2 UX audit: neutral approval and composer primary controls; R5 status word collapses to its icon in a narrow row; PERF-P0-04 a receding working card row dims by parts (docs/parity/sidebar-row-recede.md) and its spinner turns in steps without a compositor animation (docs/parity/sidebar-spinner-steps.md)
 apps/web/src/components/sidebar/settledLaunchShelf.ts
 apps/web/src/components/Sidebar.motion.ts
 apps/web/src/components/Sidebar.pointer.ts  # P5-T: v1's pointer sensor for the pinned drag (owner audit at 7c22c93)
@@ -16,7 +16,7 @@ apps/web/src/components/ThreadSearchMatch.tsx
 apps/web/src/components/ThreadStatusIndicators.tsx
 apps/web/src/components/chat/workspaceFileDrop.ts
 apps/web/src/components/sidebar/SidebarJumpHintBadge.tsx
-apps/web/src/components/sidebar/sidebarSpinner.ts
+adapted:apps/web/src/components/sidebar/sidebarSpinner.ts eac44c0555b5757eff3511f7c84e4fcb298f37427c8cc4f7fc80b025815acf05  # GOAT 2 PERF-P0-04: one 10 Hz timer turns visible spinners in v1's 16 steps through inline rotate, no compositor layer (docs/parity/sidebar-spinner-steps.md)
 apps/web/src/components/sidebar/sidebarWorkingLabel.ts
 apps/web/src/hooks/useDeadline.ts
 apps/web/src/threadSelectionStore.ts
