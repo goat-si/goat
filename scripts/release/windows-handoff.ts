@@ -1,129 +1,739 @@
-import { createHash } from 'node:crypto';
-import { appendFile, lstat, readFile, readdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import * as rt from './release-types.ts';
-import { signingResult } from './windows-signing.ts';
+#!/usr/bin/env node
+// The hand-over between the two GOAT 2 release runs while SignPath signs the Windows files
+// (docs/operations/windows-signpath.md). SignPath Foundation signs only for a workflow run whose every job ran on a
+// GitHub-hosted runner, so goat2-release.yml (job windows_signpath) dispatches .github/workflows/goat2-windows-release.yml
+// for the release commit, and each Windows leg there hands its files back with a SHA-256 manifest.
+//
+// Every refusal prints one "::error::" line and exits 1; count prints its verdict and exits 0 (the workflow fails on
+// blocking=true in a step of its own). Values written to GITHUB_OUTPUT pass a strict pattern first, so no input can
+// forge an output line. Subcommands (env names in capitals):
+//   dispatch-ref   EVENT_NAME, REF_TYPE, REF_NAME, TAG, SHA, GOAT2_TIP_SHA -> ref=<tag | goat2>. A tag push dispatches
+//                  on its tag; a workflow_dispatch run dispatches on goat2 only while goat2 is at the release commit.
+//   check-request  EVENT_NAME, INPUT_SHA, INPUT_TAG, INPUT_VERSION, INPUT_CHANNEL, INPUT_DRY_RUN, INPUT_PARENT_RUN_ID,
+//                  INPUT_REQUEST_ID, GITHUB_SHA, GITHUB_REF -> sha, short_sha, version, channel, tag, dry_run,
+//                  parent_run_id, request_id, parent_run_attempt (the Windows run's prepare job).
+//   check-parent   --run-json <GET actions/runs/<id>>; SHA, PARENT_RUN_ID, PARENT_RUN_ATTEMPT, GITHUB_REPOSITORY: the
+//                  requesting run is an in-progress goat2-release.yml run of this repository, commit and attempt.
+//   find-child     --runs-json <GET .../goat2-windows-release.yml/runs>; REQUEST_ID, SHA -> run_id=<id> (the one run
+//                  whose run-name ends with " [<request id>]").
+//   check-child    --run-json <GET actions/runs/<id>>; SHA, REQUEST_ID, DISPATCH_REF, WINDOWS_RUN_ID, GITHUB_REPOSITORY:
+//                  the finished run is the dispatched goat2-windows-release.yml run and it succeeded.
+//   write          --assets-dir, --reports-dir, --out; MATRIX_KEY, SHA, TAG, VERSION, CHANNEL, DRY_RUN, PARENT_RUN_ID,
+//                  REQUEST_ID, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, SIGNPATH_MODE, SIGNPATH_POLICY, SIGNPATH_TRUST and the
+//                  env of windows-signing.ts result: the leg's handoff manifest.
+//   verify         --handoff, --assets-dir, --reports-dir, --key; SHA, TAG, VERSION, CHANNEL, DRY_RUN, PARENT_RUN_ID,
+//                  REQUEST_ID, WINDOWS_RUN_ID: the downloaded files are exactly the manifest's, byte for byte.
+//   count          --handoff <win-x64> --handoff <win-arm64>; GOAT2_SIGNPATH_ENABLED, GOAT2_SIGNPATH_REQUIRED, DRY_RUN ->
+//                  signpath_signed_count=N/6, signed_count, signed_total, blocking.
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { appendFile, lstat, readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import * as rt from "./release-types.ts";
+import { isSigningEnforced, signingResult } from "./windows-signing.ts";
 
-export const HANDOFF_SCHEMA = 'goat2-windows-handoff-v1';
-export const WINDOWS_WORKFLOW_PATH = '.github/workflows/goat2-windows-release.yml';
-export const RELEASE_WORKFLOW_PATH = '.github/workflows/goat2-release.yml';
-export const WINDOWS_KEYS = ['win-x64', 'win-arm64'] as const;
-const shaRe = /^[0-9a-f]{40}$/;
-const runRe = /^[1-9][0-9]{0,19}$/;
-const requestRe = /^([1-9][0-9]{0,19})-([1-9][0-9]{0,3})$/;
-const stableRe = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
-const nightlyRe = /^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$/;
-const nameRe = /^[A-Za-z0-9][A-Za-z0-9._()+ -]*$/;
+export const HANDOFF_SCHEMA = "goat2-windows-handoff-v1";
+export const WINDOWS_WORKFLOW_PATH = ".github/workflows/goat2-windows-release.yml";
+export const RELEASE_WORKFLOW_PATH = ".github/workflows/goat2-release.yml";
+export const WINDOWS_KEYS = ["win-x64", "win-arm64"] as const;
+export const SIGNED_PARTS_PER_LEG = 3;
+/** A manifest is a few KB; anything this large is not one. */
+export const MAX_HANDOFF_BYTES = 1024 * 1024;
+
+export type WindowsKey = (typeof WINDOWS_KEYS)[number];
+export type Channel = "nightly" | "stable";
+
+const SHA40 = /^[0-9a-f]{40}$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
+const RUN_ID = /^[1-9][0-9]{0,19}$/u;
+const ATTEMPT = /^[1-9][0-9]{0,3}$/u;
+const REQUEST_ID = /^([1-9][0-9]{0,19})-([1-9][0-9]{0,3})$/u;
+const STABLE_VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u;
+const NIGHTLY_VERSION = /^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$/u;
+const RELEASE_TAG = /^goat2-(dryrun-)?v(.+)$/u;
+const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._()+ -]*$/u;
+const SLUG_OR_EMPTY = /^[a-z0-9-]*$/u;
+const OUTPUT_VALUE = /^[A-Za-z0-9._/-]+$/u;
+
+/** The release a Windows build belongs to; every field is validated before it reaches an output or a manifest. */
+export interface ReleaseBinding {
+  readonly sha: string;
+  readonly tag: string;
+  readonly version: string;
+  readonly channel: Channel;
+  readonly dryRun: boolean;
+  readonly parentRunId: string;
+  readonly requestId: string;
+}
+
+export interface RawBinding {
+  readonly sha: string;
+  readonly tag: string;
+  readonly version: string;
+  readonly channel: string;
+  readonly dryRun: string;
+  readonly parentRunId: string;
+  readonly requestId: string;
+}
+
+export interface HandoffFile {
+  readonly name: string;
+  readonly sha256: string;
+  readonly size: number;
+}
+
+export interface SigningSummary {
+  readonly mode: string;
+  readonly policy: string;
+  readonly trust: string;
+  readonly binaries: boolean;
+  readonly desktopExe: boolean;
+  readonly installer: boolean;
+  readonly signedCount: number;
+  readonly total: number;
+}
+
+export interface HandoffManifest extends ReleaseBinding {
+  readonly schema: string;
+  readonly key: WindowsKey;
+  readonly windowsRunId: string;
+  readonly windowsRunAttempt: string;
+  readonly signing: SigningSummary;
+  readonly files: readonly HandoffFile[];
+  readonly reports: readonly HandoffFile[];
+}
+
+/** The fields of a GitHub workflow run (GET /repos/{owner}/{repo}/actions/runs/{id}) these checks read. */
+export interface RunJson {
+  readonly id?: unknown;
+  readonly path?: unknown;
+  readonly event?: unknown;
+  readonly status?: unknown;
+  readonly conclusion?: unknown;
+  readonly head_sha?: unknown;
+  readonly head_branch?: unknown;
+  readonly display_title?: unknown;
+  readonly run_attempt?: unknown;
+  readonly repository?: { readonly full_name?: unknown } | null;
+  readonly head_repository?: { readonly full_name?: unknown } | null;
+}
+
+export class HandoffError extends Error {}
+
+/** A value for a message: itself when it has the expected form, "<invalid>" otherwise (never raw input). */
+function shown(value: unknown, pattern: RegExp): string {
+  return typeof value === "string" && pattern.test(value) ? value : "<invalid>";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isWindowsKey(value: unknown): value is WindowsKey {
+  return typeof value === "string" && (WINDOWS_KEYS as readonly string[]).includes(value);
+}
+
+function archOf(key: WindowsKey): "x64" | "arm64" {
+  return key === "win-x64" ? "x64" : "arm64";
+}
+
+function versionMatchesChannel(version: string, channel: string): boolean {
+  if (channel === "stable") return STABLE_VERSION.test(version);
+  if (channel === "nightly") return NIGHTLY_VERSION.test(version);
+  return false;
+}
+
+/** Validates the release binding; the tag's dryrun- prefix must match dry_run and the request id must carry the parent. */
+export function parseBinding(raw: RawBinding): { binding?: ReleaseBinding & { readonly parentRunAttempt: string }; problems: string[] } {
+  const problems: string[] = [];
+  if (!SHA40.test(raw.sha)) problems.push("sha is not a 40-character lowercase hex commit: " + shown(raw.sha, SHA40));
+  if (raw.channel !== "nightly" && raw.channel !== "stable") problems.push("channel is not nightly or stable: " + shown(raw.channel, /^[a-z]{1,16}$/u));
+  else if (!versionMatchesChannel(raw.version, raw.channel)) problems.push("version is not a " + raw.channel + " version: " + shown(raw.version, /^[0-9a-z.-]{1,64}$/u));
+  if (raw.dryRun !== "true" && raw.dryRun !== "false") problems.push("dry_run is not true or false: " + shown(raw.dryRun, /^[a-z]{1,8}$/u));
+  const expectedTag = (raw.dryRun === "true" ? "goat2-dryrun-v" : "goat2-v") + raw.version;
+  if (raw.tag !== expectedTag) problems.push("tag " + shown(raw.tag, /^goat2-[0-9a-z.-]{1,80}$/u) + " is not " + shown(expectedTag, /^goat2-[0-9a-z.-]{1,80}$/u) + " (the dryrun- prefix must match dry_run)");
+  if (!RUN_ID.test(raw.parentRunId)) problems.push("parent run id is not a run id: " + shown(raw.parentRunId, RUN_ID));
+  const request = REQUEST_ID.exec(raw.requestId);
+  if (!request) problems.push("request id is not <run id>-<attempt>: " + shown(raw.requestId, REQUEST_ID));
+  else if (request[1] !== raw.parentRunId) problems.push("request id " + raw.requestId + " does not belong to parent run " + shown(raw.parentRunId, RUN_ID));
+  if (problems.length > 0 || !request) return { problems };
+  return {
+    binding: {
+      sha: raw.sha,
+      tag: raw.tag,
+      version: raw.version,
+      channel: raw.channel as Channel,
+      dryRun: raw.dryRun === "true",
+      parentRunId: raw.parentRunId,
+      requestId: raw.requestId,
+      parentRunAttempt: request[2] as string,
+    },
+    problems,
+  };
+}
+
+export interface DispatchRefInput {
+  readonly eventName: string;
+  readonly refType: string;
+  readonly refName: string;
+  readonly tag: string;
+  readonly sha: string;
+  readonly goat2TipSha: string;
+}
+
+/**
+ * The ref the Windows run starts on. It must be the release commit itself, so SignPath's origin data (the run's ref and
+ * commit) names the commit the run builds: the pushed tag, or goat2 while goat2 is at that commit.
+ */
+export function chooseDispatchRef(input: DispatchRefInput): { ref?: string; problem?: string } {
+  const tag = RELEASE_TAG.exec(input.tag);
+  if (!tag || !(STABLE_VERSION.test(tag[2] ?? "") || NIGHTLY_VERSION.test(tag[2] ?? ""))) {
+    return { problem: "release tag is not goat2-(dryrun-)v<version>: " + shown(input.tag, /^goat2-[0-9a-z.-]{1,80}$/u) };
+  }
+  if (input.eventName === "push") {
+    if (input.refType !== "tag" || input.refName !== input.tag) {
+      return { problem: "a release push must be the push of tag " + input.tag + " (got " + shown(input.refType, /^[a-z]{1,8}$/u) + " " + shown(input.refName, /^[A-Za-z0-9._/-]{1,100}$/u) + ")" };
+    }
+    return { ref: input.tag };
+  }
+  if (input.eventName === "workflow_dispatch") {
+    if (!SHA40.test(input.sha) || !SHA40.test(input.goat2TipSha)) return { problem: "release sha or goat2 tip is not a 40-character commit" };
+    if (input.goat2TipSha !== input.sha) {
+      return {
+        problem:
+          "a SignPath-signed Windows build runs on the release commit itself; goat2 is at " + input.goat2TipSha.slice(0, 12) +
+          ", not " + input.sha.slice(0, 12) + ": push the tag goat2-dryrun-v<version> (or goat2-v<version>) at " +
+          input.sha.slice(0, 12) + ", or turn GOAT2_SIGNPATH_ENABLED off",
+      };
+    }
+    return { ref: "goat2" };
+  }
+  return { problem: "unsupported release event: " + shown(input.eventName, /^[a-z_]{1,32}$/u) };
+}
+
+export interface RequestInput {
+  readonly eventName: string;
+  readonly githubSha: string;
+  readonly githubRef: string;
+  readonly raw: RawBinding;
+}
+
+/** The Windows run's own check of its dispatch inputs, before anything is built. */
+export function checkRequest(input: RequestInput): { request?: ReleaseBinding & { readonly parentRunAttempt: string }; problems: string[] } {
+  const parsed = parseBinding(input.raw);
+  const problems = [...parsed.problems];
+  if (input.eventName !== "workflow_dispatch") problems.push("event is not workflow_dispatch: " + shown(input.eventName, /^[a-z_]{1,32}$/u));
+  if (input.githubSha !== input.raw.sha) problems.push("this run's commit " + shown(input.githubSha, SHA40) + " is not the release commit " + shown(input.raw.sha, SHA40));
+  const allowedRefs = ["refs/tags/" + input.raw.tag, "refs/heads/goat2"];
+  if (!allowedRefs.includes(input.githubRef)) {
+    problems.push("this run's ref " + shown(input.githubRef, /^refs\/[A-Za-z0-9._/-]{1,100}$/u) + " is neither the release tag nor refs/heads/goat2");
+  }
+  return problems.length > 0 ? { problems } : { request: parsed.binding, problems };
+}
+
+function nameOf(repo: RunJson["repository"]): unknown {
+  return isRecord(repo) ? repo["full_name"] : undefined;
+}
+
+function mismatch(field: string, actual: unknown, expected: string, pattern: RegExp): string {
+  return field + " is " + shown(actual, pattern) + ", expected " + expected;
+}
+
+export interface ParentExpectation {
+  readonly sha: string;
+  readonly parentRunId: string;
+  readonly parentRunAttempt: string;
+  readonly repository: string;
+}
+
+/** Only an in-progress goat2-release.yml run of this repository, commit and attempt may request a signed build. */
+export function checkParentRun(run: unknown, expected: ParentExpectation): string[] {
+  if (!isRecord(run)) return ["the requesting run is not a JSON object"];
+  const r = run as RunJson;
+  const problems: string[] = [];
+  if (String(r.id) !== expected.parentRunId) problems.push(mismatch("run id", String(r.id), expected.parentRunId, RUN_ID));
+  if (r.path !== RELEASE_WORKFLOW_PATH) problems.push(mismatch("workflow", r.path, RELEASE_WORKFLOW_PATH, /^\.github\/workflows\/[a-z0-9._-]{1,64}$/u));
+  if (nameOf(r.repository) !== expected.repository) problems.push(mismatch("repository", nameOf(r.repository), expected.repository, /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/u));
+  if (r.head_sha !== expected.sha) problems.push(mismatch("commit", r.head_sha, expected.sha, SHA40));
+  if (typeof r.status !== "string" || r.status === "completed") problems.push("the requesting run is " + shown(r.status, /^[a-z_]{1,20}$/u) + ", expected still running");
+  if (String(r.run_attempt) !== expected.parentRunAttempt) problems.push(mismatch("run attempt", String(r.run_attempt), expected.parentRunAttempt, ATTEMPT));
+  return problems;
+}
+
+export interface ChildExpectation {
+  readonly sha: string;
+  readonly requestId: string;
+  readonly dispatchRef: string;
+  readonly windowsRunId: string;
+  readonly repository: string;
+}
+
+/** The finished run is the goat2-windows-release.yml run this release dispatched, from this repository, and it succeeded. */
+export function checkChildRun(run: unknown, expected: ChildExpectation): string[] {
+  if (!isRecord(run)) return ["the Windows run is not a JSON object"];
+  const r = run as RunJson;
+  const repo = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/u;
+  const problems: string[] = [];
+  if (String(r.id) !== expected.windowsRunId) problems.push(mismatch("run id", String(r.id), expected.windowsRunId, RUN_ID));
+  if (r.path !== WINDOWS_WORKFLOW_PATH) problems.push(mismatch("workflow", r.path, WINDOWS_WORKFLOW_PATH, /^\.github\/workflows\/[a-z0-9._-]{1,64}$/u));
+  if (r.event !== "workflow_dispatch") problems.push(mismatch("event", r.event, "workflow_dispatch", /^[a-z_]{1,32}$/u));
+  if (nameOf(r.repository) !== expected.repository) problems.push(mismatch("repository", nameOf(r.repository), expected.repository, repo));
+  if (nameOf(r.head_repository) !== expected.repository) problems.push(mismatch("head repository", nameOf(r.head_repository), expected.repository, repo));
+  if (r.head_sha !== expected.sha) problems.push(mismatch("commit", r.head_sha, expected.sha, SHA40));
+  if (r.head_branch !== expected.dispatchRef) problems.push(mismatch("ref", r.head_branch, expected.dispatchRef, /^[A-Za-z0-9._/-]{1,100}$/u));
+  if (typeof r.display_title !== "string" || !r.display_title.endsWith(" [" + expected.requestId + "]")) {
+    problems.push("run-name does not end with [" + expected.requestId + "]");
+  }
+  if (r.status !== "completed") problems.push(mismatch("status", r.status, "completed", /^[a-z_]{1,20}$/u));
+  else if (r.conclusion !== "success") problems.push("the Windows run ended as " + shown(r.conclusion, /^[a-z_]{1,20}$/u) + ", expected success (its job summaries say why)");
+  return problems;
+}
+
+/** The single dispatched run among a workflow's runs: run-name ending " [<request id>]" on the release commit. */
+export function findChildRun(list: unknown, input: { readonly requestId: string; readonly sha: string }): { runId?: string; problem?: string } {
+  if (!REQUEST_ID.test(input.requestId) || !SHA40.test(input.sha)) return { problem: "request id or sha is malformed" };
+  const runs = isRecord(list) ? list["workflow_runs"] : undefined;
+  if (!Array.isArray(runs)) return { problem: "the run list has no workflow_runs array" };
+  const matches = runs.filter(
+    (run): run is RunJson =>
+      isRecord(run) && typeof run["display_title"] === "string" && run["display_title"].endsWith(" [" + input.requestId + "]") && run["head_sha"] === input.sha,
+  );
+  if (matches.length !== 1) return { problem: "expected exactly one run for request " + input.requestId + ", found " + matches.length };
+  const runId = String(matches[0]?.id);
+  if (!RUN_ID.test(runId)) return { problem: "the matching run has no valid id" };
+  return { runId };
+}
+
+async function sha256File(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
+
+/** Every top-level entry of dir, sorted by name; refuses an empty dir, a subdirectory, a link and an unsafe name. */
+export async function listHandoffFiles(dir: string): Promise<HandoffFile[]> {
+  const names = (await readdir(dir)).sort();
+  if (names.length === 0) throw new HandoffError(dir + " is empty");
+  const files: HandoffFile[] = [];
+  for (const name of names) {
+    if (!FILE_NAME.test(name)) throw new HandoffError("unsafe file name in " + dir + ": <invalid>");
+    const path = join(dir, name);
+    const info = await lstat(path);
+    if (info.isSymbolicLink()) throw new HandoffError(name + " is a link, expected a regular file");
+    if (!info.isFile()) throw new HandoffError(name + " is not a regular file");
+    files.push({ name, sha256: await sha256File(path), size: info.size });
+  }
+  return files;
+}
+
+export interface BuildHandoffInput {
+  readonly key: string;
+  readonly binding: RawBinding;
+  readonly windowsRunId: string;
+  readonly windowsRunAttempt: string;
+  readonly signing: SigningSummary;
+  readonly files: readonly HandoffFile[];
+  readonly reports: readonly HandoffFile[];
+}
+
+export function buildHandoff(input: BuildHandoffInput): { manifest?: HandoffManifest; problems: string[] } {
+  const parsed = parseBinding(input.binding);
+  const problems = [...parsed.problems];
+  if (!isWindowsKey(input.key)) problems.push("key is not win-x64 or win-arm64: " + shown(input.key, /^[a-z0-9-]{1,16}$/u));
+  if (!RUN_ID.test(input.windowsRunId)) problems.push("Windows run id is not a run id: " + shown(input.windowsRunId, RUN_ID));
+  if (!ATTEMPT.test(input.windowsRunAttempt)) problems.push("Windows run attempt is not an attempt: " + shown(input.windowsRunAttempt, ATTEMPT));
+  problems.push(...signingProblems(input.signing));
+  if (problems.length > 0 || !parsed.binding || !isWindowsKey(input.key)) return { problems };
+  const { parentRunAttempt: _attempt, ...binding } = parsed.binding;
+  const manifest: HandoffManifest = {
+    schema: HANDOFF_SCHEMA,
+    key: input.key,
+    ...binding,
+    windowsRunId: input.windowsRunId,
+    windowsRunAttempt: input.windowsRunAttempt,
+    signing: input.signing,
+    files: input.files,
+    reports: input.reports,
+  };
+  problems.push(...manifestProblems(manifest));
+  return problems.length > 0 ? { problems } : { manifest, problems };
+}
+
+function signingProblems(signing: unknown): string[] {
+  if (!isRecord(signing)) return ["signing is not an object"];
+  const problems: string[] = [];
+  if (!["sign", "skip", ""].includes(String(signing["mode"]))) problems.push("signing mode is not sign or skip");
+  if (typeof signing["policy"] !== "string" || !SLUG_OR_EMPTY.test(signing["policy"])) problems.push("signing policy is not a slug");
+  if (!["release", "test", ""].includes(String(signing["trust"]))) problems.push("signing trust is not release or test");
+  const parts = [signing["binaries"], signing["desktopExe"], signing["installer"]];
+  if (!parts.every((part) => typeof part === "boolean")) return [...problems, "signing parts are not booleans"];
+  if (signing["total"] !== SIGNED_PARTS_PER_LEG) problems.push("signing total is not " + SIGNED_PARTS_PER_LEG);
+  if (signing["signedCount"] !== parts.filter(Boolean).length) problems.push("signing signedCount does not match its parts");
+  return problems;
+}
+
+function entryProblems(field: string, entries: unknown): string[] {
+  if (!Array.isArray(entries)) return [field + " is not a list"];
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry["name"] !== "string" || !FILE_NAME.test(entry["name"])) {
+      problems.push(field + " has an entry without a safe name");
+      continue;
+    }
+    if (seen.has(entry["name"])) problems.push(field + " lists " + entry["name"] + " twice");
+    seen.add(entry["name"]);
+    if (typeof entry["sha256"] !== "string" || !SHA256.test(entry["sha256"])) problems.push(field + " entry " + entry["name"] + " has no SHA-256");
+    if (typeof entry["size"] !== "number" || !Number.isSafeInteger(entry["size"]) || entry["size"] < 0) problems.push(field + " entry " + entry["name"] + " has no size");
+  }
+  if (entries.length === 0) problems.push(field + " is empty");
+  return problems;
+}
+
+/** Shape and internal consistency of a manifest (bindings validated, parts count, entries well formed). */
+export function manifestProblems(raw: unknown): string[] {
+  if (!isRecord(raw)) return ["the handoff manifest is not a JSON object"];
+  const problems: string[] = [];
+  if (raw["schema"] !== HANDOFF_SCHEMA) problems.push("schema is " + shown(raw["schema"], /^[a-z0-9-]{1,40}$/u) + ", expected " + HANDOFF_SCHEMA);
+  if (!isWindowsKey(raw["key"])) problems.push("key is not win-x64 or win-arm64");
+  if (typeof raw["dryRun"] !== "boolean") problems.push("dryRun is not a boolean");
+  const binding = parseBinding({
+    sha: String(raw["sha"] ?? ""),
+    tag: String(raw["tag"] ?? ""),
+    version: String(raw["version"] ?? ""),
+    channel: String(raw["channel"] ?? ""),
+    dryRun: String(raw["dryRun"] ?? ""),
+    parentRunId: String(raw["parentRunId"] ?? ""),
+    requestId: String(raw["requestId"] ?? ""),
+  });
+  problems.push(...binding.problems);
+  if (typeof raw["windowsRunId"] !== "string" || !RUN_ID.test(raw["windowsRunId"])) problems.push("windowsRunId is not a run id");
+  if (typeof raw["windowsRunAttempt"] !== "string" || !ATTEMPT.test(raw["windowsRunAttempt"])) problems.push("windowsRunAttempt is not an attempt");
+  problems.push(...signingProblems(raw["signing"]));
+  problems.push(...entryProblems("files", raw["files"]));
+  problems.push(...entryProblems("reports", raw["reports"]));
+  return problems;
+}
+
+function compareEntries(field: string, listed: readonly HandoffFile[], actual: readonly HandoffFile[]): string[] {
+  const problems: string[] = [];
+  const onDisk = new Map(actual.map((file) => [file.name, file]));
+  const inManifest = new Map(listed.map((file) => [file.name, file]));
+  for (const file of listed) {
+    const found = onDisk.get(file.name);
+    if (!found) {
+      problems.push(field + ": " + file.name + " is in the manifest but was not downloaded");
+      continue;
+    }
+    if (found.size !== file.size) problems.push(field + ": " + file.name + " is " + found.size + " bytes, the manifest says " + file.size);
+    if (found.sha256 !== file.sha256) problems.push(field + ": " + file.name + " has SHA-256 " + found.sha256 + ", the manifest says " + file.sha256);
+  }
+  for (const file of actual) {
+    if (!inManifest.has(file.name)) problems.push(field + ": " + file.name + " was downloaded but is not in the manifest");
+  }
+  return problems;
+}
+
+export interface VerifyExpectation {
+  readonly key: string;
+  readonly binding: RawBinding;
+  readonly windowsRunId: string;
+}
+
+/** The downloaded files are exactly the manifest's, and the manifest belongs to this release, request and Windows run. */
+export function verifyHandoff(
+  raw: unknown,
+  actual: { readonly files: readonly HandoffFile[]; readonly reports: readonly HandoffFile[] },
+  expected: VerifyExpectation,
+): string[] {
+  const shape = manifestProblems(raw);
+  if (shape.length > 0) return shape;
+  const manifest = raw as HandoffManifest;
+  const parsed = parseBinding(expected.binding);
+  if (!parsed.binding) return parsed.problems.map((problem) => "expected " + problem);
+  if (!isWindowsKey(expected.key)) return ["expected key is not win-x64 or win-arm64"];
+  if (!RUN_ID.test(expected.windowsRunId)) return ["expected Windows run id is not a run id"];
+  const problems: string[] = [];
+  const want: Record<string, string | boolean> = {
+    key: expected.key,
+    sha: parsed.binding.sha,
+    tag: parsed.binding.tag,
+    version: parsed.binding.version,
+    channel: parsed.binding.channel,
+    dryRun: parsed.binding.dryRun,
+    parentRunId: parsed.binding.parentRunId,
+    requestId: parsed.binding.requestId,
+    windowsRunId: expected.windowsRunId,
+  };
+  for (const [field, value] of Object.entries(want)) {
+    const got = (manifest as unknown as Record<string, unknown>)[field];
+    if (got !== value) problems.push("manifest " + field + " is " + String(got) + ", expected " + String(value));
+  }
+  problems.push(...compareEntries("files", manifest.files, actual.files));
+  problems.push(...compareEntries("reports", manifest.reports, actual.reports));
+  const arch = archOf(expected.key);
+  const required = [
+    "GOAT-2-" + parsed.binding.channel + "-" + parsed.binding.version + "-" + parsed.binding.sha.slice(0, 12) + "-win-" + arch + "-setup.exe",
+    "goat2-host-windows-" + arch + ".zip",
+  ];
+  for (const name of required) {
+    if (!manifest.files.some((file) => file.name === name)) problems.push("files: " + name + " is missing");
+  }
+  return problems;
+}
+
+export interface CountPolicy {
+  readonly enabled: string;
+  readonly required: string;
+  readonly dryRun: string;
+}
+
+export interface SignatureCount {
+  readonly signedCount: number;
+  readonly total: number;
+  readonly enforced: boolean;
+  readonly blocking: boolean;
+  readonly lines: readonly string[];
+}
+
+/** signpath_signed_count over both legs; blocking when enforced (dry run, or GOAT2_SIGNPATH_REQUIRED on) and short. */
+export function countSignatures(manifests: readonly unknown[], policy: CountPolicy): { count?: SignatureCount; problems: string[] } {
+  const problems: string[] = [];
+  if (manifests.length !== WINDOWS_KEYS.length) problems.push("expected " + WINDOWS_KEYS.length + " handoff manifests, got " + manifests.length);
+  for (const manifest of manifests) problems.push(...manifestProblems(manifest));
+  if (problems.length > 0) return { problems };
+  const legs = manifests as readonly HandoffManifest[];
+  const keys = legs.map((leg) => leg.key).sort();
+  if (keys.join(",") !== [...WINDOWS_KEYS].sort().join(",")) return { problems: ["expected one manifest each for " + WINDOWS_KEYS.join(" and ") + ", got " + keys.join(", ")] };
+  const signedCount = legs.reduce((sum, leg) => sum + leg.signing.signedCount, 0);
+  const total = legs.reduce((sum, leg) => sum + leg.signing.total, 0);
+  const enforced = isSigningEnforced(policy);
+  const lines = [
+    "signpath_signed_count=" + signedCount + "/" + total,
+    ...legs.map((leg) => {
+      const unsigned = (["binaries", "desktopExe", "installer"] as const).filter((part) => !leg.signing[part]);
+      return leg.key + ": " + leg.signing.signedCount + "/" + leg.signing.total + " signed" + (unsigned.length > 0 ? "; unsigned: " + unsigned.join(", ") : "");
+    }),
+  ];
+  return { count: { signedCount, total, enforced, blocking: enforced && signedCount < total, lines }, problems };
+}
+
 type Env = Readonly<Record<string, string | undefined>>;
-type Io = {env: Env; write: (text: string) => void};
-function need(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message); }
-function val(e: Env, key: string): string { return e[key] ?? ''; }
-function bindings(e: Env, prefix = '') {
-  const get = (k: string) => val(e, prefix + k);
-  const sha = get('SHA'), tag = get('TAG'), version = get('VERSION'), channel = get('CHANNEL'), dry = get('DRY_RUN');
-  const parentRunId = get('PARENT_RUN_ID'), requestId = get('REQUEST_ID');
-  need(shaRe.test(sha), 'invalid sha');
-  need(channel === 'stable' ? stableRe.test(version) : channel === 'nightly' && nightlyRe.test(version), 'invalid channel or version');
-  need(dry === 'true' || dry === 'false', 'invalid dry run');
-  need(tag === `${dry === 'true' ? 'goat2-dryrun-v' : 'goat2-v'}${version}`, 'invalid tag');
-  const match = requestRe.exec(requestId);
-  need(runRe.test(parentRunId) && match?.[1] === parentRunId, 'invalid parent or request id');
-  return {sha, tag, version, channel, dryRun: dry === 'true', parentRunId, requestId, parentRunAttempt: match[2]};
-}
-function checkKey(key: string) { need(WINDOWS_KEYS.includes(key as typeof WINDOWS_KEYS[number]), 'invalid key'); }
-function runId(id: string) { need(runRe.test(id), 'invalid run id'); }
-function object(x: unknown): Record<string, any> { need(typeof x === 'object' && x !== null && !Array.isArray(x), 'invalid JSON object'); return x as Record<string, any>; }
-export function findChildRun(data: unknown, input: {requestId: string; sha: string}) {
-  need(requestRe.test(input.requestId) && shaRe.test(input.sha), 'invalid search binding');
-  const runs = object(data).workflow_runs;
-  need(Array.isArray(runs), 'invalid runs');
-  const found = runs.filter((r: any) => typeof r.display_title === 'string' && r.display_title.endsWith(` [${input.requestId}]`) && r.head_sha === input.sha);
-  need(found.length === 1, 'expected exactly one child run');
-  const id = String(found[0].id); runId(id); return found[0];
-}
-async function entries(dir: string) {
-  const names = (await readdir(dir)).sort(); need(names.length, 'empty directory');
-  return Promise.all(names.map(async name => {
-    need(nameRe.test(name), 'invalid filename'); const path = join(dir, name); const info = await lstat(path);
-    need(info.isFile() && !info.isSymbolicLink(), 'not a regular file');
-    const bytes = await readFile(path); return {name, sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length};
-  }));
-}
-async function json(path: string, limited = false) { const info = await lstat(path); need(info.isFile() && !info.isSymbolicLink() && (!limited || info.size <= 1048576), 'invalid JSON file'); return JSON.parse(await readFile(path, 'utf8')); }
-function validSigning(s: any) {
-  object(s); need(['binaries','desktopExe','installer'].every(k => typeof s[k] === 'boolean'), 'invalid signing parts');
-  need(s.total === 3 && s.signedCount === [s.binaries,s.desktopExe,s.installer].filter(Boolean).length, 'invalid signing count');
-  need(['mode','policy','trust'].every(k => typeof s[k] === 'string' && /^[a-z0-9-]*$/.test(s[k])), 'invalid signing metadata');
-}
-function validateManifest(m: any) { object(m); need(m.schema === HANDOFF_SCHEMA, 'invalid schema'); checkKey(m.key); validSigning(m.signing); }
-interface HandoffFile {
-  name: string;
-  sha256: string;
-  size: number;
+
+export interface HandoffCliIo {
+  readonly env: Env;
+  readonly write: (text: string) => void;
 }
 
-function compareFiles(label: string, actual: HandoffFile[], value: unknown): void {
-  need(Array.isArray(value), `invalid ${label}`);
-  const expected = new Map<string, HandoffFile>();
-  for (const entry of value) {
-    need(typeof entry === "object" && entry !== null && !Array.isArray(entry), `invalid ${label} entry`);
-    const file = entry as Record<string, unknown>;
-    need(typeof file.name === "string" && nameRe.test(file.name), `invalid ${label} name`);
-    need(typeof file.sha256 === "string" && /^[0-9a-f]{64}$/.test(file.sha256), `invalid ${label} sha256`);
-    need(typeof file.size === "number" && Number.isSafeInteger(file.size) && file.size >= 0, `invalid ${label} size`);
-    need(!expected.has(file.name), `duplicate ${label} name`);
-    expected.set(file.name, { name: file.name, sha256: file.sha256, size: file.size });
+function envOf(env: Env, name: string): string {
+  return env[name] ?? "";
+}
+
+function bindingFromEnv(env: Env, prefix = ""): RawBinding {
+  return {
+    sha: envOf(env, prefix + "SHA"),
+    tag: envOf(env, prefix + "TAG"),
+    version: envOf(env, prefix + "VERSION"),
+    channel: envOf(env, prefix + "CHANNEL"),
+    dryRun: envOf(env, prefix + "DRY_RUN"),
+    parentRunId: envOf(env, prefix + "PARENT_RUN_ID"),
+    requestId: envOf(env, prefix + "REQUEST_ID"),
+  };
+}
+
+function parseFlags(argv: readonly string[], single: readonly string[], repeated: readonly string[] = []): Map<string, string[]> {
+  const flags = new Map<string, string[]>();
+  for (let i = 0; i < argv.length; i += 2) {
+    const flag = argv[i] ?? "";
+    const value = argv[i + 1];
+    if (!single.includes(flag) && !repeated.includes(flag)) throw new HandoffError("unknown option " + shown(flag, /^--[a-z-]{1,24}$/u));
+    if (value === undefined || value.startsWith("--")) throw new HandoffError(flag + " needs a value");
+    flags.set(flag, [...(flags.get(flag) ?? []), value]);
   }
-  const found = new Map(actual.map((file) => [file.name, file]));
-  for (const [name, file] of expected) {
-    const observed = found.get(name);
-    need(observed, `missing ${label} file: ${name}`);
-    need(observed.sha256 === file.sha256, `mismatched ${label} sha256: ${name}`);
-    need(observed.size === file.size, `mismatched ${label} size: ${name}`);
+  for (const flag of single) {
+    if ((flags.get(flag) ?? []).length !== 1) throw new HandoffError("expected " + flag + " once");
   }
-  for (const name of found.keys()) {
-    need(expected.has(name), `extra ${label} file: ${name}`);
+  return flags;
+}
+
+function flag(flags: Map<string, string[]>, name: string): string {
+  return flags.get(name)?.[0] ?? "";
+}
+
+async function readRunJson(path: string): Promise<unknown> {
+  return JSON.parse(await readFile(path, "utf8"));
+}
+
+async function readManifest(path: string): Promise<unknown> {
+  const info = await lstat(path);
+  if (!info.isFile()) throw new HandoffError(path + " is not a regular file");
+  if (info.size > MAX_HANDOFF_BYTES) throw new HandoffError("handoff manifest " + path + " is larger than " + MAX_HANDOFF_BYTES + " bytes");
+  return JSON.parse(await readFile(path, "utf8"));
+}
+
+async function writeOutputs(io: HandoffCliIo, outputs: Readonly<Record<string, string>>): Promise<void> {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    if (!OUTPUT_VALUE.test(value)) throw new HandoffError("refusing to write output " + name + ": unexpected characters");
+    text += name + "=" + value + "\n";
+  }
+  const out = io.env["GITHUB_OUTPUT"];
+  if (out) await appendFile(out, text);
+}
+
+async function writeSummary(io: HandoffCliIo, lines: readonly string[]): Promise<void> {
+  const summary = io.env["GITHUB_STEP_SUMMARY"];
+  if (summary) await appendFile(summary, lines.map((line) => "- " + line + "\n").join(""));
+}
+
+function refuse(problems: readonly string[]): never {
+  throw new HandoffError(problems.join("; "));
+}
+
+export async function runCli(argv: readonly string[], io: HandoffCliIo): Promise<number> {
+  const [command, ...rest] = argv;
+  const env = io.env;
+  try {
+    if (command === "dispatch-ref") {
+      parseFlags(rest, []);
+      const choice = chooseDispatchRef({
+        eventName: envOf(env, "EVENT_NAME"),
+        refType: envOf(env, "REF_TYPE"),
+        refName: envOf(env, "REF_NAME"),
+        tag: envOf(env, "TAG"),
+        sha: envOf(env, "SHA"),
+        goat2TipSha: envOf(env, "GOAT2_TIP_SHA"),
+      });
+      if (!choice.ref) refuse([choice.problem ?? "no dispatch ref"]);
+      await writeOutputs(io, { ref: choice.ref });
+      io.write("Windows run ref: " + choice.ref + "\n");
+      return 0;
+    }
+    if (command === "check-request") {
+      parseFlags(rest, []);
+      const result = checkRequest({
+        eventName: envOf(env, "EVENT_NAME"),
+        githubSha: envOf(env, "GITHUB_SHA"),
+        githubRef: envOf(env, "GITHUB_REF"),
+        raw: bindingFromEnv(env, "INPUT_"),
+      });
+      if (!result.request) refuse(result.problems);
+      const r = result.request;
+      await writeOutputs(io, {
+        sha: r.sha,
+        short_sha: r.sha.slice(0, 12),
+        version: r.version,
+        channel: r.channel,
+        tag: r.tag,
+        dry_run: String(r.dryRun),
+        parent_run_id: r.parentRunId,
+        request_id: r.requestId,
+        parent_run_attempt: r.parentRunAttempt,
+      });
+      io.write("Windows release request " + r.requestId + ": " + r.tag + " at " + r.sha + "\n");
+      return 0;
+    }
+    if (command === "check-parent") {
+      const flags = parseFlags(rest, ["--run-json"]);
+      const problems = checkParentRun(await readRunJson(flag(flags, "--run-json")), {
+        sha: envOf(env, "SHA"),
+        parentRunId: envOf(env, "PARENT_RUN_ID"),
+        parentRunAttempt: envOf(env, "PARENT_RUN_ATTEMPT"),
+        repository: envOf(env, "GITHUB_REPOSITORY"),
+      });
+      if (problems.length > 0) refuse(problems);
+      io.write("requesting run " + envOf(env, "PARENT_RUN_ID") + " checked\n");
+      return 0;
+    }
+    if (command === "find-child") {
+      const flags = parseFlags(rest, ["--runs-json"]);
+      const found = findChildRun(await readRunJson(flag(flags, "--runs-json")), { requestId: envOf(env, "REQUEST_ID"), sha: envOf(env, "SHA") });
+      if (!found.runId) refuse([found.problem ?? "no run"]);
+      await writeOutputs(io, { run_id: found.runId });
+      return 0;
+    }
+    if (command === "check-child") {
+      const flags = parseFlags(rest, ["--run-json"]);
+      const problems = checkChildRun(await readRunJson(flag(flags, "--run-json")), {
+        sha: envOf(env, "SHA"),
+        requestId: envOf(env, "REQUEST_ID"),
+        dispatchRef: envOf(env, "DISPATCH_REF"),
+        windowsRunId: envOf(env, "WINDOWS_RUN_ID"),
+        repository: envOf(env, "GITHUB_REPOSITORY"),
+      });
+      if (problems.length > 0) refuse(problems);
+      io.write("Windows run " + envOf(env, "WINDOWS_RUN_ID") + " checked\n");
+      return 0;
+    }
+    if (command === "write") {
+      const flags = parseFlags(rest, ["--assets-dir", "--reports-dir", "--out"]);
+      const result = signingResult(env);
+      const built = buildHandoff({
+        key: envOf(env, "MATRIX_KEY"),
+        binding: bindingFromEnv(env),
+        windowsRunId: envOf(env, "GITHUB_RUN_ID"),
+        windowsRunAttempt: envOf(env, "GITHUB_RUN_ATTEMPT"),
+        signing: {
+          mode: envOf(env, "SIGNPATH_MODE"),
+          policy: envOf(env, "SIGNPATH_POLICY"),
+          trust: envOf(env, "SIGNPATH_TRUST"),
+          binaries: result.binaries,
+          desktopExe: result.desktopExe,
+          installer: result.installer,
+          signedCount: result.signedCount,
+          total: result.total,
+        },
+        files: await listHandoffFiles(flag(flags, "--assets-dir")),
+        reports: await listHandoffFiles(flag(flags, "--reports-dir")),
+      });
+      if (!built.manifest) refuse(built.problems);
+      await writeFile(flag(flags, "--out"), JSON.stringify(built.manifest, null, 2) + "\n");
+      io.write("handoff manifest for " + built.manifest.key + ": " + built.manifest.files.length + " files, " + built.manifest.reports.length + " reports\n");
+      return 0;
+    }
+    if (command === "verify") {
+      const flags = parseFlags(rest, ["--handoff", "--assets-dir", "--reports-dir", "--key"]);
+      const problems = verifyHandoff(
+        await readManifest(flag(flags, "--handoff")),
+        { files: await listHandoffFiles(flag(flags, "--assets-dir")), reports: await listHandoffFiles(flag(flags, "--reports-dir")) },
+        { key: flag(flags, "--key"), binding: bindingFromEnv(env), windowsRunId: envOf(env, "WINDOWS_RUN_ID") },
+      );
+      if (problems.length > 0) refuse(problems);
+      io.write("handoff " + flag(flags, "--key") + " verified\n");
+      return 0;
+    }
+    if (command === "count") {
+      const flags = parseFlags(rest, [], ["--handoff"]);
+      const manifests = await Promise.all((flags.get("--handoff") ?? []).map((path) => readManifest(path)));
+      const result = countSignatures(manifests, {
+        enabled: envOf(env, "GOAT2_SIGNPATH_ENABLED"),
+        required: envOf(env, "GOAT2_SIGNPATH_REQUIRED"),
+        dryRun: envOf(env, "DRY_RUN"),
+      });
+      if (!result.count) refuse(result.problems);
+      const c = result.count;
+      await writeOutputs(io, {
+        signpath_signed_count: c.signedCount + "/" + c.total,
+        signed_count: String(c.signedCount),
+        signed_total: String(c.total),
+        blocking: String(c.blocking),
+      });
+      await writeSummary(io, c.lines);
+      const headline = c.lines[0] ?? "";
+      if (c.blocking) io.write("::error::" + headline + " (enforced: a dry run, or GOAT2_SIGNPATH_REQUIRED on)\n");
+      else if (c.signedCount < c.total) io.write("::warning::" + headline + " (not enforced for this release)\n");
+      else io.write(headline + "\n");
+      for (const line of c.lines.slice(1)) io.write(line + "\n");
+      return 0;
+    }
+    throw new HandoffError("expected subcommand dispatch-ref, check-request, check-parent, find-child, check-child, write, verify or count");
+  } catch (error) {
+    const message = error instanceof HandoffError ? error.message : error instanceof Error ? error.message : String(error);
+    io.write("::error::windows-handoff " + shown(command, /^[a-z-]{1,20}$/u) + ": " + message.replace(/[\r\n]+/gu, " ") + "\n");
+    return 1;
   }
 }
-function options(args: readonly string[]) { const result: Record<string,string[]> = {}; for (let i=0;i<args.length;i+=2) { const k=args[i], v=args[i+1]; need(k?.startsWith('--') && v && !v.startsWith('--'), 'invalid arguments'); (result[k] ??= []).push(v); } return result; }
-function one(args: Record<string,string[]>, key: string) { need(args[key]?.length === 1, `expected ${key}`); return args[key][0]; }
-async function output(io: Io, text: string) { need(/^(?:[a-z_]+=[A-Za-z0-9.\/-]+\n)+$/.test(text), 'invalid output'); if (io.env.GITHUB_OUTPUT) await appendFile(io.env.GITHUB_OUTPUT, text); }
-async function summary(io: Io, text: string) { if (io.env.GITHUB_STEP_SUMMARY) await appendFile(io.env.GITHUB_STEP_SUMMARY, text + '\n'); }
-export async function runCli(argv: readonly string[], io: Io): Promise<number> {
- try {
-  const [cmd,...rest]=argv; const a=options(rest), e=io.env;
-  if (cmd === 'dispatch-ref') {
-    const tag=val(e,'TAG'), sha=val(e,'SHA'), tip=val(e,'GOAT2_TIP_SHA');
-    need(/^goat2-(?:dryrun-)?v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-nightly\.(?:[0-9]{8}\.)?(?:0|[1-9][0-9]*))?$/.test(tag), 'invalid tag');
-    let ref: string;
-    if (e.EVENT_NAME === 'push') { need(e.REF_TYPE === 'tag' && e.REF_NAME === tag, 'push must match tag'); ref=tag; }
-    else { need(e.EVENT_NAME === 'workflow_dispatch' && shaRe.test(sha) && shaRe.test(tip), 'invalid dispatch'); need(tip === sha, `a SignPath-signed Windows build runs on the release commit itself; goat2 is at ${tip.slice(0,12)}, not ${sha.slice(0,12)}: push the tag goat2-dryrun-v<version> (or goat2-v...) at ${sha.slice(0,12)}, or turn GOAT2_SIGNPATH_ENABLED off`); ref='goat2'; }
-    await output(io, `ref=${ref}\n`);
-  } else if (cmd === 'check-request') {
-    const b=bindings(e,'INPUT_'); need(e.EVENT_NAME === 'workflow_dispatch' && e.GITHUB_SHA === b.sha, 'invalid event or sha'); need(e.GITHUB_REF === `refs/tags/${b.tag}` || e.GITHUB_REF === 'refs/heads/goat2', 'invalid ref');
-    await output(io, `sha=${b.sha}\nshort_sha=${b.sha.slice(0,12)}\nversion=${b.version}\nchannel=${b.channel}\ntag=${b.tag}\ndry_run=${b.dryRun}\nparent_run_id=${b.parentRunId}\nrequest_id=${b.requestId}\nparent_run_attempt=${b.parentRunAttempt}\n`);
-  } else if (cmd === 'check-parent' || cmd === 'check-child') {
-    const r=object(await json(one(a,'--run-json'))); const sha=val(e,'SHA'); need(shaRe.test(sha), 'invalid sha');
-    if (cmd === 'check-parent') { const id=val(e,'PARENT_RUN_ID'), attempt=val(e,'PARENT_RUN_ATTEMPT'); runId(id); need(/^[1-9][0-9]{0,3}$/.test(attempt), 'invalid attempt'); need(String(r.id)===id && r.path===RELEASE_WORKFLOW_PATH && r.repository?.full_name===e.GITHUB_REPOSITORY && r.head_sha===sha && typeof r.status==='string' && r.status!=='completed' && String(r.run_attempt)===attempt, 'parent mismatch'); }
-    else { const id=val(e,'WINDOWS_RUN_ID'), request=val(e,'REQUEST_ID'), ref=val(e,'DISPATCH_REF'); runId(id); need(requestRe.test(request) && (ref === 'goat2' || /^goat2-(?:dryrun-)?v[0-9A-Za-z.\-]+$/.test(ref)), 'invalid child binding'); need(String(r.id)===id && r.path===WINDOWS_WORKFLOW_PATH && r.event==='workflow_dispatch' && r.repository?.full_name===e.GITHUB_REPOSITORY && r.head_repository?.full_name===e.GITHUB_REPOSITORY && r.head_sha===sha && r.head_branch===ref && typeof r.display_title==='string' && r.display_title.endsWith(` [${request}]`) && r.status==='completed' && r.conclusion==='success', 'child mismatch'); }
-  } else if (cmd === 'find-child') {
-    const r=findChildRun(await json(one(a,'--runs-json')), {requestId:val(e,'REQUEST_ID'),sha:val(e,'SHA')}); await output(io,`run_id=${r.id}\n`);
-  } else if (cmd === 'write') {
-    const b=bindings(e), key=val(e,'MATRIX_KEY'), windowsRunId=val(e,'GITHUB_RUN_ID'), windowsRunAttempt=val(e,'GITHUB_RUN_ATTEMPT'); checkKey(key); runId(windowsRunId); need(/^[1-9][0-9]{0,3}$/.test(windowsRunAttempt),'invalid attempt');
-    const result=signingResult(e); const signing={mode:val(e,'SIGNPATH_MODE'),policy:val(e,'SIGNPATH_POLICY'),trust:val(e,'SIGNPATH_TRUST'),binaries:result.binaries,desktopExe:result.desktopExe,installer:result.installer,signedCount:result.signedCount,total:3}; validSigning(signing);
-    const {parentRunAttempt: _attempt,...binding}=b; const manifest={schema:HANDOFF_SCHEMA,key,...binding,windowsRunId,windowsRunAttempt,signing,files:await entries(one(a,'--assets-dir')),reports:await entries(one(a,'--reports-dir'))}; await writeFile(one(a,'--out'),JSON.stringify(manifest,null,2)+'\n');
-  } else if (cmd === 'verify') {
-    const m=await json(one(a,'--handoff'),true); validateManifest(m); const b=bindings(e), key=one(a,'--key'); checkKey(key); const id=val(e,'WINDOWS_RUN_ID'); runId(id);
-    for (const [k,v] of Object.entries({key,sha:b.sha,tag:b.tag,version:b.version,channel:b.channel,dryRun:b.dryRun,parentRunId:b.parentRunId,requestId:b.requestId,windowsRunId:id})) need(m[k]===v, `mismatched ${k}`);
-    need(/^[1-9][0-9]{0,3}$/.test(m.windowsRunAttempt),'invalid attempt');
-    const files=await entries(one(a,'--assets-dir')), reports=await entries(one(a,'--reports-dir')); compareFiles('files', files, m.files); compareFiles('reports', reports, m.reports);
-    const arch=key.slice(4); for (const name of [`GOAT-2-${b.channel}-${b.version}-${b.sha.slice(0,12)}-win-${arch}-setup.exe`,`goat2-host-windows-${arch}.zip`]) need(files.some(f=>f.name===name), 'missing required asset');
-  } else if (cmd === 'count') {
-    const paths=a['--handoff'] ?? []; need(paths.length===2,'expected two handoffs'); const manifests=await Promise.all(paths.map(p=>json(p,true))); manifests.forEach(validateManifest); need(new Set(manifests.map(m=>m.key)).size===2,'duplicate keys');
-    const n=manifests.reduce((sum,m)=>sum+m.signing.signedCount,0), d=6; const enforced=e.GOAT2_SIGNPATH_ENABLED?.trim()==='on' && (e.DRY_RUN!=='false' || e.GOAT2_SIGNPATH_REQUIRED?.trim()==='on'); const blocking=Boolean(enforced && n<d);
-    await output(io,`signpath_signed_count=${n}/${d}\nsigned_count=${n}\nsigned_total=${d}\nblocking=${blocking}\n`); const lines=[`signpath_signed_count=${n}/${d}`,...manifests.map(m=>`${m.key}: unsigned: ${['binaries','desktopExe','installer'].filter(k=>!m.signing[k]).join(', ') || 'none'}`)]; await summary(io,lines.join('\n')); if (n<d) io.write(`::${blocking?'error':'warning'}::${lines[0]}\n`);
-  } else throw new Error('unknown command');
-  return 0;
- } catch (error) { io.write(`::error::${error instanceof Error ? error.message.replace(/[\r\n]/g,' ') : 'handoff failed'}\n`); return 1; }
+
+if (rt.isMainModule(import.meta.url)) {
+  process.exitCode = await runCli(process.argv.slice(2), { env: process.env, write: (text) => process.stdout.write(text) });
 }
-if (rt.isMainModule(import.meta.url)) process.exitCode = await runCli(process.argv.slice(2), {env:process.env,write:s=>process.stdout.write(s)});
