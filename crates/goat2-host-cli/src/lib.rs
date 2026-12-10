@@ -5,6 +5,7 @@
 //!
 //! The module layout is goat2-host's, so moved files are git renames and their test names stay
 //! `cli::...` and `connect::...`.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod cli;
 pub mod connect;

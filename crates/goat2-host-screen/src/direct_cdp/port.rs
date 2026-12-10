@@ -232,6 +232,8 @@ impl DirectCdpTabPort {
             sandbox: self.inner.config.sandbox,
             allow_loopback: self.inner.config.allow_loopback,
             policy,
+            max_tabs_per_thread: self.inner.config.max_tabs_per_thread,
+            max_tabs_total: self.inner.config.max_tabs_total,
         };
         let launch_by = deadline.min(Instant::now() + self.inner.config.launch_timeout);
         match Browser::launch(&options, self.inner.epoch[..8].to_owned(), launch_by).await {
@@ -373,12 +375,8 @@ impl DirectCdpTabPort {
         }
         {
             let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            let per_thread = state
-                .tabs
-                .values()
-                .filter(|t| t.thread_key == thread)
-                .count();
-            if state.tabs.len() >= self.inner.config.max_tabs_total
+            let (per_thread, total) = state.tab_counts(thread);
+            if total >= self.inner.config.max_tabs_total
                 || per_thread >= self.inner.config.max_tabs_per_thread
             {
                 return refused("tab_limit");
@@ -454,11 +452,21 @@ impl DirectCdpTabPort {
         let Ok(_guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
             return refused("expired");
         };
-        let Some((controller, unknown_effect, needs_fresh)) = browser.with_tab(tab_id, |t| {
-            (t.controller, t.unknown_effect, t.needs_fresh_observe)
+        let Some((controller, unknown_effect, needs_fresh, held)) = browser.with_tab(tab_id, |t| {
+            (
+                t.controller,
+                t.unknown_effect,
+                t.needs_fresh_observe,
+                t.live.active,
+            )
         }) else {
             return refused("tab_closed");
         };
+        // While a paired person holds the tab, every agent op waits, the close included
+        // (tabActions.ts takeover gate, tabManager.ts close).
+        if held && !super::ops_live::allowed_during_takeover(op, request) {
+            return refused("user_in_control");
+        }
         if op == "close" {
             if controller == Controller::Human {
                 return refused("user_in_control");

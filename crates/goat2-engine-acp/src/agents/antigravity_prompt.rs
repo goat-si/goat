@@ -318,7 +318,9 @@ pub fn attachment_blocks(
         let image = attachment.kind == ChatAttachmentType::Image
             && IMAGE_MIME_TYPES.contains(&mime.as_str());
         let audio = is_file && AUDIO_MIME_TYPES.contains(&mime.as_str());
-        let pdf = is_file && mime == "application/pdf";
+        let pdf = is_file
+            && (matches!(mime.as_str(), "application/pdf" | "application/x-pdf")
+                || GENERIC_BINARY_MIME_TYPES.contains(&mime.as_str()) && extension(name) == ".pdf");
         let text_file = is_file
             && !audio
             && !pdf
@@ -421,6 +423,20 @@ pub fn attachment_blocks(
         if is_file && (size > limit || total + size > MAX_TOTAL_ATTACHMENT_BYTES) {
             continue;
         }
+        if pdf {
+            let mut header = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(1024).read_to_end(&mut header))
+                .map_err(|_| unreadable())?;
+            if !header.windows(5).any(|window| window == b"%PDF-") {
+                continue;
+            }
+            let canonical = std::fs::canonicalize(path).map_err(|_| unreadable())?;
+            let uri = url::Url::from_file_path(canonical).map_err(|_| unreadable())?;
+            total += size;
+            blocks.push(json!({"type": "resource_link", "uri": uri.as_str(), "name": name, "mimeType": "application/pdf", "size": size}));
+            continue;
+        }
         total += size;
         if size > limit || total > MAX_TOTAL_ATTACHMENT_BYTES {
             return Err(format!(
@@ -430,7 +446,7 @@ pub fn attachment_blocks(
         let uri = url::Url::from_file_path(path)
             .map_err(|_| format!("Invalid attachment '{name}'."))?
             .to_string();
-        if pdf || legacy_video_link {
+        if legacy_video_link {
             blocks.push(json!({"type": "resource_link", "uri": uri, "name": name, "mimeType": mime, "size": size}));
             continue;
         }
@@ -477,6 +493,116 @@ mod tests {
         }
     }
 
+    fn pdf_blocks(name: &str, mime: &str, path: &Path) -> Result<Vec<Value>, String> {
+        let init = InitializeInfo {
+            prompt_embedded_context: true,
+            ..Default::default()
+        };
+        let item = attachment(ChatAttachmentType::File, name, mime);
+        attachment_blocks(
+            &init,
+            None,
+            &[PromptAttachment {
+                attachment: &item,
+                path: Some(path),
+            }],
+            false,
+        )
+    }
+
+    #[test]
+    fn pdf_generic_binary_mime_is_linked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Report.PDF");
+        std::fs::write(&path, b"prefix%PDF-1.7\n").unwrap();
+        for mime in [
+            "",
+            "application/octet-stream",
+            "binary/octet-stream",
+            "application/unknown",
+        ] {
+            let blocks = pdf_blocks("Report.PDF", mime, &path).unwrap();
+            assert_eq!(blocks.len(), 1, "mime: {mime}");
+            assert_eq!(blocks[0]["type"], "resource_link");
+            assert_eq!(blocks[0]["mimeType"], "application/pdf");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pdf_link_uri_is_canonical() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let path = link.join("doc.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n").unwrap();
+        let blocks = pdf_blocks("doc.pdf", "application/pdf", &path).unwrap();
+        let uri = blocks[0]["uri"].as_str().unwrap();
+        assert!(uri.starts_with("file://"));
+        assert_eq!(
+            uri,
+            url::Url::from_file_path(std::fs::canonicalize(&path).unwrap())
+                .unwrap()
+                .as_str()
+        );
+    }
+
+    #[test]
+    fn pdf_invalid_signature_is_path_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.pdf");
+        std::fs::write(&path, b"not a pdf").unwrap();
+        assert!(
+            pdf_blocks("x.pdf", "application/pdf", &path)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn pdf_signature_must_fit_in_first_1024_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.pdf");
+        let mut bytes = vec![b'x'; 1019];
+        bytes.extend_from_slice(b"%PDF-");
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            pdf_blocks("doc.pdf", "application/pdf", &path)
+                .unwrap()
+                .len(),
+            1
+        );
+        bytes.insert(0, b'x');
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(
+            pdf_blocks("doc.pdf", "application/pdf", &path)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn pdf_missing_file_fails_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.pdf");
+        assert_eq!(
+            pdf_blocks("doc.pdf", "application/pdf", &path).unwrap_err(),
+            "Could not read attachment 'doc.pdf'."
+        );
+    }
+
+    #[test]
+    fn pdf_x_pdf_mime_is_linked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n").unwrap();
+        let blocks = pdf_blocks("doc.pdf", " Application/X-PDF; charset=binary", &path).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["mimeType"], "application/pdf");
+    }
+
     #[test]
     fn inline_what_the_agent_takes_and_link_pdfs() {
         let dir = tempfile::tempdir().unwrap();
@@ -485,7 +611,7 @@ mod tests {
         let notes = dir.path().join("notes.md");
         std::fs::write(&notes, "# hi").unwrap();
         let pdf = dir.path().join("doc.pdf");
-        std::fs::write(&pdf, b"%PDF").unwrap();
+        std::fs::write(&pdf, b"%PDF-1.7\n").unwrap();
         let gif = dir.path().join("a.gif");
         std::fs::write(&gif, b"GIF").unwrap();
         let bin = dir.path().join("blob.txt");

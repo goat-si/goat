@@ -50,6 +50,9 @@ pub trait NativeForgeBackend: ScopedForgeBackend {
 #[derive(Clone, Debug, Default)]
 pub struct NativeContext {
     pub http: ForgeHttpConfig,
+    /// The host's credential context folder (its data folder): a call from exactly this folder
+    /// names its pull request by URL and needs no checkout (the helper's `credentialContext`).
+    pub credential_context: Option<PathBuf>,
 }
 
 /// Where one provider's calls go.

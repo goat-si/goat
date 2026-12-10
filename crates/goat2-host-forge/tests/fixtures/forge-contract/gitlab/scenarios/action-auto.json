@@ -1,0 +1,44 @@
+{
+  "name": "action-auto",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "enable-auto-merge"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "diff_refs": {
+            "base_sha": "base",
+            "head_sha": "head",
+            "start_sha": "start"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PUT",
+        "path": "projects/team%2Frepo/merge_requests/7/merge",
+        "json": {
+          "sha": "head",
+          "auto_merge": true
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}

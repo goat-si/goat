@@ -1,10 +1,12 @@
 import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
-import type { WorkLogLineCounts } from "@goat/client-runtime/work-log/line-counts";
 import type {
   ToolGroupSummaryKind,
+  WorkLogLineCounts,
+  WorkLogToolLifecycleStatus,
+} from "@goat2/client/work-log";
+import type {
   ViewedImage,
   WorkLogPresentationEntry,
-  WorkLogToolLifecycleStatus,
 } from "@goat/client-runtime/work-log/presentation";
 import type {
   ChatAttachment,
@@ -25,6 +27,7 @@ import type { GoatMcpToolLogo } from "@goat/shared/goatMcpToolPresentation";
 import type { HtmlRenderReference } from "@goat/shared/htmlRender";
 import type { McpAppReference } from "@goat/shared/mcpApp";
 
+import type { MediaGenCardData } from "@goat2/client";
 import type { ThreadActivityIcon } from "./threadActivityIcons";
 import type { ThinkingRow } from "./threadThinkingRow";
 
@@ -33,6 +36,7 @@ export interface InlineToolOutputImageRef {
   readonly itemId: TurnItemId;
   readonly index: number;
   readonly label: string;
+  readonly mediaGen?: MediaGenCardData;
 }
 
 export interface ThreadFeedActivity {

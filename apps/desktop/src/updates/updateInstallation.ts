@@ -10,6 +10,11 @@ export type DesktopUpdateInstallationReason =
   | "linux-nix"
   | "linux-read-only";
 
+/** Matches macOS Gatekeeper AppTranslocation mount paths (case-insensitive for APFS/HFS+). */
+export function isMacAppTranslocatedPath(filePath: string | null | undefined): boolean {
+  return typeof filePath === "string" && /(?:^|\/)AppTranslocation\//iu.test(filePath);
+}
+
 export function classifyDesktopUpdateInstallation(input: {
   readonly platform: string;
   readonly appBundlePath: string;
@@ -32,7 +37,7 @@ export function classifyDesktopUpdateInstallation(input: {
     return null;
   }
   if (input.platform !== "darwin") return null;
-  if (input.appBundlePath.includes("/AppTranslocation/")) return "translocated";
+  if (isMacAppTranslocatedPath(input.appBundlePath)) return "translocated";
   if (input.readOnlyVolume) return "read-only-volume";
   if (!input.bundleWritable || !input.parentWritable) return "needs-admin";
   return null;

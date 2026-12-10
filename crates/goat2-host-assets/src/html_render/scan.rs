@@ -332,10 +332,30 @@ fn first_open_tag(scan: &str, name: &[u8]) -> Option<usize> {
     None
 }
 
+/// Prepends the mandatory zero-exfil runtime egress lockdown script right after any leading
+/// `<!doctype ...>` (preserving standards mode) so author scripts appearing before `<head>` or
+/// `<html>` in non-canonical documents can never execute before lockdown.
+fn prepend_egress_lockdown(html: &str) -> String {
+    let lockdown = crate::artifact_render::egress_lockdown_bootstrap();
+    let lead = skip_spaces(html, 0);
+    let b = html.as_bytes();
+    let at = if starts_ci(b, lead, b"<!doctype") {
+        find_byte(b, lead + 9, b'>').map_or(0, |close| close + 1)
+    } else {
+        0
+    };
+    let mut out = String::with_capacity(html.len() + lockdown.len());
+    out.push_str(&html[..at]);
+    out.push_str(lockdown);
+    out.push_str(&html[at..]);
+    out
+}
+
 /// Clean-slate bootstrap injector & fragment wrapper:
 /// - Full HTML documents (`<!doctype>`, `<html>`, or `<head>`) receive `<meta charset>`,
 ///   `<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">`,
-///   and `bootstrap` inside `<head>`.
+///   and `bootstrap` inside `<head>`, plus mandatory egress lockdown strictly before any author
+///   markup (immediately after a leading `<!doctype ...>` if present).
 /// - Raw HTML fragments are auto-wrapped into a canonical `<!doctype html><html><head>...`
 ///   document with `<div id="goat-viz-root">{fragment}</div>`.
 pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
@@ -352,10 +372,12 @@ pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
     markup.push_str(r#"<meta http-equiv="x-dns-prefetch-control" content="off">"#);
     markup.push_str(bootstrap);
     if let Some(at) = first_open_tag(&scan, b"head") {
-        return format!("{}{markup}{}", &html[..at], &html[at..]);
+        let doc = format!("{}{markup}{}", &html[..at], &html[at..]);
+        return prepend_egress_lockdown(&doc);
     }
     if let Some(at) = first_open_tag(&scan, b"html") {
-        return format!("{}<head>{markup}</head>{}", &html[..at], &html[at..]);
+        let doc = format!("{}<head>{markup}</head>{}", &html[..at], &html[at..]);
+        return prepend_egress_lockdown(&doc);
     }
     let lead = skip_spaces(html, 0);
     let b = html.as_bytes();
@@ -363,10 +385,12 @@ pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
         && let Some(close) = find_byte(b, lead + 9, b'>')
     {
         let at = close + 1;
-        return format!("{}<head>{markup}</head>{}", &html[..at], &html[at..]);
+        let doc = format!("{}<head>{markup}</head>{}", &html[..at], &html[at..]);
+        return prepend_egress_lockdown(&doc);
     }
+    let lockdown = crate::artifact_render::egress_lockdown_bootstrap();
     format!(
-        "<!doctype html><html><head>{markup}</head><body><div id=\"goat-viz-root\">{html}</div></body></html>"
+        "<!doctype html><html><head>{lockdown}{markup}</head><body><div id=\"goat-viz-root\">{html}</div></body></html>"
     )
 }
 
@@ -894,23 +918,31 @@ mod tests {
     #[test]
     fn bootstrap_goes_after_head_or_wraps_raw_fragment() {
         let b = "<B>";
+        let lock = crate::artifact_render::egress_lockdown_bootstrap();
         assert_eq!(
             inject_bootstrap(
                 r#"<!doctype html><html><!-- <head> --><head lang="en"><meta charset=utf-8><meta name="viewport" content="x"></head>"#,
                 b
             ),
-            r#"<!doctype html><html><!-- <head> --><head lang="en"><meta http-equiv="x-dns-prefetch-control" content="off"><B><meta charset=utf-8><meta name="viewport" content="x"></head>"#
+            format!(
+                r#"<!doctype html>{lock}<html><!-- <head> --><head lang="en"><meta http-equiv="x-dns-prefetch-control" content="off"><B><meta charset=utf-8><meta name="viewport" content="x"></head>"#
+            )
         );
         assert_eq!(
             inject_bootstrap("<html><body>x</body></html>", b),
-            r#"<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="x-dns-prefetch-control" content="off"><B></head><body>x</body></html>"#
+            format!(
+                r#"{lock}<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="x-dns-prefetch-control" content="off"><B></head><body>x</body></html>"#
+            )
         );
         assert!(
-            inject_bootstrap("<!DOCTYPE html><p>x", b).starts_with("<!DOCTYPE html><head><meta")
+            inject_bootstrap("<!DOCTYPE html><p>x", b)
+                .starts_with(&format!("<!DOCTYPE html>{lock}<head><meta"))
         );
         assert_eq!(
             inject_bootstrap("<p>x</p>", b),
-            r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="x-dns-prefetch-control" content="off"><B></head><body><div id="goat-viz-root"><p>x</p></div></body></html>"#
+            format!(
+                r#"<!doctype html><html><head>{lock}<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="x-dns-prefetch-control" content="off"><B></head><body><div id="goat-viz-root"><p>x</p></div></body></html>"#
+            )
         );
         assert!(
             inject_bootstrap("<template><head></template><header>", b)

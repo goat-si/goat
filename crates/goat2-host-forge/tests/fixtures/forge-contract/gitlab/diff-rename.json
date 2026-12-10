@@ -1,0 +1,36 @@
+{
+  "name": "diff-rename",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7
+    },
+    "result": {
+      "patch": "diff --git a/src/old name b/src/new name\nsimilarity index 0%\nrename from src/old name\nrename to src/new name\n--- a/src/old name\n+++ b/src/new name\n@@ -1 +1 @@\n-old\n+new\n",
+      "truncated": false,
+      "nextCursor": null
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "old_path": "src/old name",
+            "new_path": "src/new name",
+            "renamed_file": true,
+            "diff": "@@ -1 +1 @@\n-old\n+new"
+          }
+        ]
+      }
+    }
+  ]
+}

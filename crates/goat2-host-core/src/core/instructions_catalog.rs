@@ -1,18 +1,12 @@
-//! The parity-verified index of every MCP path GOAT 2 serves (checked against goat2-host-mcp-catalog
-//! in instructions_tests.rs) and the resident "Direct cells" rule built from it, split out of
-//! instructions.rs. The rule's text is measured by the prompt-budget ratchet
-//! (scripts/lib/ratchets-prompt-budget.ts); the index is never sent to agents.
+//! Parity-verified index of MCP catalog paths and the resident "Direct cells" rule.
 
+#[cfg(test)]
 pub(super) struct CatalogGroup {
-    #[allow(dead_code)]
     pub(super) label: &'static str,
     pub(super) paths: &'static [&'static str],
 }
 
-/// Complete grouped index of GOAT 2's implemented MCP catalog paths. Every entry is filtered at
-/// runtime through `listed` (plus session capability gates for `screen.run` and `code.run`) so
-/// unserved paths are never advertised. Verified by unit test against goat2-host-mcp-catalog's
-/// `src/registry.json` and `src/catalog/*.json`.
+#[cfg(test)]
 pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
     CatalogGroup {
         label: "Core & cells",
@@ -259,6 +253,9 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "artifact.list",
             "artifact.delete",
             "artifact.promote",
+            "media.generate_image",
+            "media.edit_image",
+            "media.generate_video",
         ],
     },
     CatalogGroup {
@@ -272,32 +269,17 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
     },
 ];
 
-/// The direct cell tools rule for a session: `- Direct cells: ...` naming the cell tools the
-/// session serves, appended to the orchestration section (whose header already points at
-/// `goat_describe` / `goat_call`; R1-L2 dropped the separate `## GOAT MCP catalog` section that
-/// repeated it). `None` when no catalog path or no cell tool is served.
+/// Direct cell tools rule (`- Direct cells: ...`), or `None` when none are served.
 pub fn mcp_catalog(listed: impl Fn(&str) -> bool) -> Option<String> {
     mcp_catalog_with_options(listed, true, true)
 }
 
-/// Like [mcp_catalog], gating the session-scoped cell tools (`screen.run`, `code.run`) on the
-/// session's capabilities. `MCP_CATALOG_GROUPS` stays the parity-verified index of every served
-/// path; agents read paths and schemas through `goat_describe`.
+/// Like [mcp_catalog], gating `screen.run` and `code.run` on session capabilities.
 pub fn mcp_catalog_with_options(
     listed: impl Fn(&str) -> bool,
     include_screen: bool,
     include_code_mode: bool,
 ) -> Option<String> {
-    let has_any = MCP_CATALOG_GROUPS.iter().any(|group| {
-        group.paths.iter().copied().any(|path| match path {
-            "screen.run" => include_screen && listed(path),
-            "code.run" => include_code_mode && listed(path),
-            _ => listed(path),
-        })
-    });
-    if !has_any {
-        return None;
-    }
     let mut cell_tools: Vec<&str> = Vec::new();
     if include_code_mode && listed("code.run") {
         cell_tools.push("`code.run` (`goat_run`)");
@@ -305,8 +287,5 @@ pub fn mcp_catalog_with_options(
     if include_screen && listed("screen.run") {
         cell_tools.push("`screen.run` (`goat_screen_run`)");
     }
-    if cell_tools.is_empty() {
-        return None;
-    }
-    Some(format!("- Direct cells: {}.", cell_tools.join(", ")))
+    (!cell_tools.is_empty()).then(|| format!("- Direct cells: {}.", cell_tools.join(", ")))
 }

@@ -1,0 +1,18 @@
+{
+  "name": "refused-watch-fingerprints",
+  "rpc": {
+    "method": "pr.watch_fingerprints",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "items": [
+        {
+          "repository": "team/repo",
+          "number": 7
+        }
+      ]
+    }
+  },
+  "exchanges": []
+}

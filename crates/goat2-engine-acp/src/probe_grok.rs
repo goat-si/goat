@@ -475,6 +475,8 @@ impl Snapshot {
             },
             auth,
             models: models.unwrap_or_else(|| self.models.clone()),
+            catalog_freshness: None,
+            catalog_fetched_at: None,
             checked_at: self.checked_at.clone(),
             message,
         }

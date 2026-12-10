@@ -52,6 +52,10 @@
       "types": "./src/appState/remoteLiveAccess.ts",
       "import": "./src/appState/remoteLiveAccess.ts"
     },
+    "./pool-brain": {
+      "types": "./src/appState/poolBrain.ts",
+      "import": "./src/appState/poolBrain.ts"
+    },
     "./memory": {
       "types": "./src/appState/memoryMethods.ts",
       "import": "./src/appState/memoryMethods.ts"
@@ -168,6 +172,10 @@
       "types": "./src/motion/index.ts",
       "import": "./src/motion/index.ts"
     },
+    "./work-log": {
+      "types": "./src/work-log/index.ts",
+      "import": "./src/work-log/index.ts"
+    },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
       "import": "./src/testing/embeddedScriptTokensScenario.ts"
@@ -176,9 +184,93 @@
       "types": "./src/testing/coreParityScenario.ts",
       "import": "./src/testing/coreParityScenario.ts"
     },
+    "./forge-definitions": {
+      "types": "./src/forge-definitions/index.ts",
+      "import": "./src/forge-definitions/index.ts"
+    },
     "./provider-meta": {
       "types": "./src/provider-meta/index.ts",
       "import": "./src/provider-meta/index.ts"
+    },
+    "./goat-bot-preview-text": {
+      "types": "./src/shared/goatBotPreviewText.ts",
+      "import": "./src/shared/goatBotPreviewText.ts"
+    },
+    "./semver": {
+      "types": "./src/shared/semver.ts",
+      "import": "./src/shared/semver.ts"
+    },
+    "./source-control": {
+      "types": "./src/shared/sourceControl.ts",
+      "import": "./src/shared/sourceControl.ts"
+    },
+    "./release-resource": {
+      "types": "./src/shared/releaseResource.ts",
+      "import": "./src/shared/releaseResource.ts"
+    },
+    "./array": {
+      "types": "./src/shared/Array.ts",
+      "import": "./src/shared/Array.ts"
+    },
+    "./keybinding-option-glyphs": {
+      "types": "./src/shared/keybindingOptionGlyphs.ts",
+      "import": "./src/shared/keybindingOptionGlyphs.ts"
+    },
+    "./goat-mcp-tool-label": {
+      "types": "./src/shared/goatMcpToolLabel.ts",
+      "import": "./src/shared/goatMcpToolLabel.ts"
+    },
+    "./theme-css-errors": {
+      "types": "./src/shared/themeCssErrors.ts",
+      "import": "./src/shared/themeCssErrors.ts"
+    },
+    "./changed-file-kind": {
+      "types": "./src/shared/changedFileKind.ts",
+      "import": "./src/shared/changedFileKind.ts"
+    },
+    "./terminal-labels": {
+      "types": "./src/shared/terminalLabels.ts",
+      "import": "./src/shared/terminalLabels.ts"
+    },
+    "./inline-skills": {
+      "types": "./src/shared/inlineSkills.ts",
+      "import": "./src/shared/inlineSkills.ts"
+    },
+    "./opencodex-compat": {
+      "types": "./src/shared/opencodexCompat.ts",
+      "import": "./src/shared/opencodexCompat.ts"
+    },
+    "./thread-pull-requests": {
+      "types": "./src/shared/threadPullRequests.ts",
+      "import": "./src/shared/threadPullRequests.ts"
+    },
+    "./goat-bot-templates": {
+      "types": "./src/shared/goatBotTemplates.ts",
+      "import": "./src/shared/goatBotTemplates.ts"
+    },
+    "./goat-bot-names": {
+      "types": "./src/shared/goatBotNames.ts",
+      "import": "./src/shared/goatBotNames.ts"
+    },
+    "./composer-pull-request-matches": {
+      "types": "./src/shared/composerPullRequestMatches.ts",
+      "import": "./src/shared/composerPullRequestMatches.ts"
+    },
+    "./pull-request-composer-trigger": {
+      "types": "./src/shared/pullRequestComposerTrigger.ts",
+      "import": "./src/shared/pullRequestComposerTrigger.ts"
+    },
+    "./orchestration-timing": {
+      "types": "./src/shared/orchestrationTiming.ts",
+      "import": "./src/shared/orchestrationTiming.ts"
+    },
+    "./preview-viewport": {
+      "types": "./src/shared/previewViewport.ts",
+      "import": "./src/shared/previewViewport.ts"
+    },
+    "./pairing-code": {
+      "types": "./src/shared/pairingCode.ts",
+      "import": "./src/shared/pairingCode.ts"
     }
   },
   "scripts": {

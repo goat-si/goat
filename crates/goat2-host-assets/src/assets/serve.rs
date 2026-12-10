@@ -177,7 +177,7 @@ impl AssetService {
     }
 
     /// Open the kept thread blob file symlink-safely without reading its payload into RAM.
-    fn open_thread_blob_file(
+    pub(super) fn open_thread_blob_file(
         &self,
         thread_id: &ThreadId,
         attachment_id: &str,

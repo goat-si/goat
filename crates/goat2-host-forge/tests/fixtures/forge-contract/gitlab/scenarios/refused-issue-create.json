@@ -1,0 +1,16 @@
+{
+  "name": "refused-issue-create",
+  "rpc": {
+    "method": "issue.create",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "title": "t",
+      "body": "b",
+      "labels": [],
+      "assignees": []
+    }
+  },
+  "exchanges": []
+}

@@ -6,7 +6,7 @@
 //! into non-overlapping [`TokenCounts`](super::types::TokenCounts).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::antigravity_proto::scan_antigravity_sqlite_db;
 use super::archive::{
@@ -25,9 +25,10 @@ mod discover;
 mod parse;
 mod read;
 
+pub(crate) use discover::DirScanCache;
 use discover::{
-    discover_antigravity_files, discover_cursor_files, discover_gemini_files, discover_jsonl_files,
-    discover_opencode_files,
+    discover_antigravity_files, discover_cursor_files, discover_gemini_files, discover_grok_files,
+    discover_jsonl_files, discover_muse_files, discover_opencode_files,
 };
 pub use parse::{extract_cost_usd, non_empty_str, parse_timestamp, read_optional_u64_field};
 pub(super) use read::extract_file_identity;
@@ -42,6 +43,7 @@ const CODEX_FORK_BURST_WINDOW_MS: i64 = 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileFormat {
     Jsonl,
+    MuseJsonl,
     GeminiJson,
     OpenCodeJson,
     OpenCodeSqlite,
@@ -93,35 +95,54 @@ pub(crate) fn scan_all_with_hooks(
     pricing: Option<&PricingCatalog>,
     hooks: &mut dyn ScanHooks,
 ) -> (ScanStats, bool) {
+    scan_all_with_hooks_and_dir_cache(config, store, pricing, hooks, None)
+}
+
+/// [`scan_all_with_hooks`] with an optional directory mtime cache for skipping unchanged
+/// historical `YYYY/MM/DD` directories during incremental scans.
+pub(crate) fn scan_all_with_hooks_and_dir_cache(
+    config: &UsageLedgerConfig,
+    store: &mut CursorStore,
+    pricing: Option<&PricingCatalog>,
+    hooks: &mut dyn ScanHooks,
+    mut dir_cache: Option<&mut DirScanCache<'_>>,
+) -> (ScanStats, bool) {
     let mut stats = ScanStats::default();
     let mut store_dirty = false;
     let mut discovered = Vec::new();
     let mut seen_keys = HashSet::new();
 
-    let codex_ok = discover_jsonl_files(
-        &config.effective_codex_dir(),
-        UsageProvider::Codex,
-        config.max_dir_depth,
-        &mut seen_keys,
-        &mut discovered,
-    );
-    let claude_ok = discover_jsonl_files(
-        &config.effective_claude_dir(),
-        UsageProvider::Claude,
-        config.max_dir_depth,
-        &mut seen_keys,
-        &mut discovered,
-    );
+    let mut codex_ok = true;
+    for codex_dir in config.effective_codex_dirs() {
+        codex_ok &= discover_jsonl_files(
+            &codex_dir,
+            UsageProvider::Codex,
+            config.max_dir_depth,
+            &mut seen_keys,
+            &mut discovered,
+            dir_cache.as_deref_mut(),
+        );
+    }
+    let mut claude_ok = true;
+    for claude_dir in config.effective_claude_dirs() {
+        claude_ok &= discover_jsonl_files(
+            &claude_dir,
+            UsageProvider::Claude,
+            config.max_dir_depth,
+            &mut seen_keys,
+            &mut discovered,
+            dir_cache.as_deref_mut(),
+        );
+    }
     let antigravity_ok = discover_antigravity_files(config, &mut seen_keys, &mut discovered);
     let gemini_ok = discover_gemini_files(config, &mut seen_keys, &mut discovered);
     let opencode_ok = discover_opencode_files(config, &mut seen_keys, &mut discovered);
     let cursor_ok = discover_cursor_files(config, &mut seen_keys, &mut discovered);
-    let grok_ok = discover_jsonl_files(
-        &config.effective_grok_dir(),
-        UsageProvider::Grok,
-        config.max_dir_depth,
+    let grok_ok = discover_grok_files(
+        config,
         &mut seen_keys,
         &mut discovered,
+        dir_cache.as_deref_mut(),
     );
     let pi_ok = discover_jsonl_files(
         &config.effective_pi_dir(),
@@ -129,6 +150,7 @@ pub(crate) fn scan_all_with_hooks(
         config.max_dir_depth,
         &mut seen_keys,
         &mut discovered,
+        dir_cache.as_deref_mut(),
     );
     let omo_ok = discover_jsonl_files(
         &config.effective_omo_dir(),
@@ -136,17 +158,89 @@ pub(crate) fn scan_all_with_hooks(
         config.max_dir_depth,
         &mut seen_keys,
         &mut discovered,
+        dir_cache.as_deref_mut(),
+    );
+    let muse_ok = discover_muse_files(
+        config,
+        &mut seen_keys,
+        &mut discovered,
+        dir_cache.as_deref_mut(),
     );
 
     discovered.sort_by(|a, b| a.key.cmp(&b.key));
     stats.files_discovered = discovered.len();
 
+    let skipped_prefixes: &[PathBuf] = dir_cache
+        .as_deref()
+        .map_or(&[], |cache| cache.skipped_prefixes.as_slice());
+
     // Separate missing cursors whose provider root was cleanly scanned (or absent).
     // A transient permission or mount error keeps existing active cursors intact.
+    // For cursors inside historical directories whose directory enumeration was skipped via
+    // `dir_cache`, stat the known file directly (zero `read_dir`/`open`): unchanged files skip
+    // immediately, while in-place appends to resumed old sessions are still queued for scanning.
     let mut missing_keys = Vec::new();
+    let mut revived_from_skipped: Vec<DiscoveredFile> = Vec::new();
     for (key, cursor) in &store.files {
         if seen_keys.contains(key) {
             continue;
+        }
+        if !skipped_prefixes.is_empty()
+            && skipped_prefixes
+                .iter()
+                .any(|prefix| Path::new(key).starts_with(prefix))
+        {
+            match std::fs::symlink_metadata(key) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    // Never follow a symlink that replaced a previously regular historical file:
+                    // fall through to prune/archive so the ledger cannot read outside the root.
+                }
+                Ok(meta) if meta.is_file() => {
+                    let (mod_secs, mod_nanos) = meta
+                        .modified()
+                        .ok()
+                        .map(|t| {
+                            let dt: chrono::DateTime<chrono::Utc> = t.into();
+                            (Some(dt.timestamp()), Some(dt.timestamp_subsec_nanos()))
+                        })
+                        .unwrap_or((None, None));
+                    let (ino, dev) = extract_file_identity(&meta);
+                    let unchanged = meta.len() == cursor.offset
+                        && cursor.modified_secs.is_some()
+                        && cursor.modified_secs == mod_secs
+                        && cursor.modified_nanos == mod_nanos
+                        && cursor.inode == ino
+                        && cursor.dev == dev;
+                    if unchanged {
+                        stats.files_discovered += 1;
+                        stats.files_skipped_unchanged += 1;
+                    } else if let Some(provider) = cursor.provider {
+                        let format = if provider == UsageProvider::Other {
+                            FileFormat::MuseJsonl
+                        } else {
+                            FileFormat::Jsonl
+                        };
+                        revived_from_skipped.push(DiscoveredFile {
+                            key: key.clone(),
+                            path: PathBuf::from(key),
+                            provider,
+                            format,
+                        });
+                    }
+                    continue;
+                }
+                Ok(_) => {
+                    // Replaced by a directory or special file: fall through to prune/archive.
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    // File was deleted inside the skipped dir: fall through to prune/archive.
+                }
+                Err(_) => {
+                    stats.files_discovered += 1;
+                    stats.files_skipped_unchanged += 1;
+                    continue;
+                }
+            }
         }
         let root_ok = match cursor.provider {
             Some(UsageProvider::Codex) => codex_ok,
@@ -158,11 +252,17 @@ pub(crate) fn scan_all_with_hooks(
             Some(UsageProvider::Grok) => grok_ok,
             Some(UsageProvider::Pi) => pi_ok,
             Some(UsageProvider::Omo) => omo_ok,
+            Some(UsageProvider::Other) => muse_ok,
             _ => true,
         };
         if root_ok {
             missing_keys.push(key.clone());
         }
+    }
+    if !revived_from_skipped.is_empty() {
+        stats.files_discovered += revived_from_skipped.len();
+        discovered.extend(revived_from_skipped);
+        discovered.sort_by(|a, b| a.key.cmp(&b.key));
     }
 
     let mut missing_cursors: Vec<FileCursor> = Vec::with_capacity(missing_keys.len());
@@ -215,7 +315,7 @@ pub(crate) fn scan_all_with_hooks(
 
     for item in &discovered {
         match item.format {
-            FileFormat::Jsonl => scan_file(
+            FileFormat::Jsonl | FileFormat::MuseJsonl => scan_file(
                 &item.key,
                 &item.path,
                 item.provider,

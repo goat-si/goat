@@ -1,0 +1,371 @@
+//! The Cursor CLI probe, from its human-readable `--version`, `status` and `--list-models` output.
+
+use std::io;
+use std::time::Duration;
+
+use goat2_contracts::{
+    ProviderAuthSource, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
+    ServerProviderModel, ServerProviderState,
+};
+use goat2_engine_api::ProviderTarget;
+use goat2_engine_sdk::process::{ChildProcess, Launch};
+use tokio::io::AsyncReadExt;
+
+use crate::args::instance_command;
+
+/// Extract a version token from output such as `cursor-agent 1.2.3`.
+pub fn parse_version(output: &str) -> Option<String> {
+    output.split_whitespace().find_map(|token| {
+        let token = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+        let version = token.strip_prefix('v').unwrap_or(token);
+        let mut parts = version.split('.');
+        let major = parts.next()?;
+        let minor = parts.next()?;
+        if !major.is_empty()
+            && !minor.is_empty()
+            && major.bytes().all(|b| b.is_ascii_digit())
+            && minor.bytes().all(|b| b.is_ascii_digit())
+        {
+            Some(version.to_owned())
+        } else {
+            None
+        }
+    })
+}
+
+/// Return the recognized status and optional account email. Unknown text is never treated as
+/// proof of authentication.
+pub fn parse_status(output: &str) -> (ServerProviderAuthStatus, Option<String>) {
+    for line in output.lines().map(str::trim) {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("not logged in")
+            || lower.contains("not signed in")
+            || lower.contains("logged out")
+        {
+            return (ServerProviderAuthStatus::Unauthenticated, None);
+        }
+        // "Logged in as a@b" with or without a leading check mark; ASCII lowering keeps byte offsets.
+        for marker in ["logged in as ", "signed in as "] {
+            if let Some(at) = lower.find(marker) {
+                let account = line[at + marker.len()..].trim();
+                let email = (!account.is_empty()).then(|| account.to_owned());
+                return (ServerProviderAuthStatus::Authenticated, email);
+            }
+        }
+    }
+    (ServerProviderAuthStatus::Unknown, None)
+}
+
+/// Parse `<id> - <label>` rows, ignoring headings and preserving default markers.
+pub fn parse_models(output: &str) -> Vec<ServerProviderModel> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (slug, label) = line.trim().split_once(" - ")?;
+            let slug = slug.trim();
+            let mut label = label.trim().to_owned();
+            if slug.is_empty() || slug.chars().any(char::is_whitespace) || label.is_empty() {
+                return None;
+            }
+            let mut default = false;
+            loop {
+                let lower = label.to_ascii_lowercase();
+                if lower.ends_with("(default)") {
+                    default = true;
+                    label.truncate(label.len() - "(default)".len());
+                } else if lower.ends_with("(current)") {
+                    label.truncate(label.len() - "(current)".len());
+                } else {
+                    break;
+                }
+                label = label.trim_end().to_owned();
+            }
+            if label.is_empty() {
+                return None;
+            }
+            Some(ServerProviderModel {
+                slug: slug.to_owned(),
+                name: label,
+                short_name: None,
+                sub_provider: None,
+                aliases: None,
+                badge: None,
+                is_custom: false,
+                is_default: default.then_some(true),
+                is_legacy: None,
+                supports_text_generation: None,
+                capabilities: None,
+            })
+        })
+        .collect()
+}
+
+/// The longest stdout a probe command may print.
+const MAX_OUTPUT: u64 = 1024 * 1024;
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
+const SIGN_IN_MESSAGE: &str = "Sign in with Cursor or add CURSOR_API_KEY in provider settings.";
+/// What the probe says when the configured program is the unified Grok Build binary.
+pub const GROK_MESSAGE: &str =
+    "This program is Grok Build, not the Cursor CLI. Point the Cursor provider at cursor-agent.";
+
+/// Run a short CLI command to its end: whether it exited 0, and its stdout (bounded). The process
+/// group is ended when it runs over `timeout`; a spawn error comes back as it is (NotFound means
+/// not installed).
+pub(crate) async fn run(launch: &Launch, timeout: Duration) -> io::Result<(bool, String)> {
+    let mut child = ChildProcess::spawn(launch)?;
+    drop(child.take_stdin());
+    let Some(stdout) = child.take_stdout() else {
+        child.terminate_group().await;
+        return Err(io::Error::other("stdout unavailable"));
+    };
+    let read = async {
+        let mut bytes = Vec::new();
+        stdout
+            .take(MAX_OUTPUT)
+            .read_to_end(&mut bytes)
+            .await
+            .map(|_| bytes)
+    };
+    match tokio::time::timeout(timeout, read).await {
+        Ok(Ok(bytes)) => {
+            let summary = child.shutdown().await;
+            let ok = summary.status.is_some_and(|status| status.success());
+            Ok((ok, String::from_utf8_lossy(&bytes).into_owned()))
+        }
+        Ok(Err(error)) => {
+            child.terminate_group().await;
+            Err(error)
+        }
+        Err(_) => {
+            child.terminate_group().await;
+            Err(io::Error::new(io::ErrorKind::TimedOut, "command timed out"))
+        }
+    }
+}
+
+fn auth(status: ServerProviderAuthStatus) -> ServerProviderAuth {
+    ServerProviderAuth {
+        status,
+        login_state: None,
+        source: None,
+        plan_tier: None,
+        plan_required: None,
+        expired: None,
+        auth_type: None,
+        label: None,
+        email: None,
+        action: None,
+        can_logout: None,
+        subscription_sharing: None,
+        profile_id: None,
+        workspace_id: None,
+        endpoint: None,
+    }
+}
+
+struct Outcome {
+    installed: bool,
+    version: Option<String>,
+    status: ServerProviderState,
+    auth: ServerProviderAuth,
+    models: Vec<ServerProviderModel>,
+    message: Option<&'static str>,
+}
+
+impl Outcome {
+    fn failed(installed: bool, version: Option<String>, message: &'static str) -> Self {
+        Self {
+            installed,
+            version,
+            status: ServerProviderState::Error,
+            auth: auth(ServerProviderAuthStatus::Unknown),
+            models: Vec::new(),
+            message: Some(message),
+        }
+    }
+
+    fn into_result(self, checked_at: String) -> ProviderProbeResult {
+        ProviderProbeResult {
+            installed: self.installed,
+            version: self.version,
+            installed_version: None,
+            cli: None,
+            binary_path: None,
+            status: self.status,
+            auth: self.auth,
+            models: self.models,
+            catalog_freshness: None,
+            catalog_fetched_at: None,
+            slash_commands: None,
+            skills: None,
+            checked_at,
+            message: self.message.map(str::to_owned),
+        }
+    }
+}
+
+/// Whether the instance runs with an API key: its launch environment's, else the host's (the child
+/// inherits it).
+pub(crate) fn uses_api_key(target: &ProviderTarget) -> bool {
+    let set = |value: &str| !value.trim().is_empty();
+    match target
+        .launch
+        .as_ref()
+        .and_then(|launch| launch.env.get("CURSOR_API_KEY"))
+    {
+        Some(value) => set(value),
+        None => std::env::var("CURSOR_API_KEY").is_ok_and(|value| set(&value)),
+    }
+}
+
+/// Install, version, sign-in state and models of one instance, from the CLI's own commands
+/// (`--version`, `status`, `--list-models`). The shared ACP probe is not used for Cursor: it serves
+/// Grok, fx, Antigravity and registry agents and has no `cursor` driver.
+pub async fn probe(target: &ProviderTarget) -> ProviderProbeResult {
+    let checked_at = goat2_engine_api::now_rfc3339();
+    probe_outcome(target).await.into_result(checked_at)
+}
+
+async fn probe_outcome(target: &ProviderTarget) -> Outcome {
+    let command = |name: &str| instance_command(target, name);
+    let (version_launch, status_launch, models_launch) = match (
+        command("--version"),
+        command("status"),
+        command("--list-models"),
+    ) {
+        (Ok(version), Ok(status), Ok(models)) => (version, status, models),
+        _ => {
+            return Outcome::failed(
+                false,
+                None,
+                "Cursor's private config folder for this instance could not be prepared.",
+            );
+        }
+    };
+    let version_text = match run(&version_launch, VERSION_TIMEOUT).await {
+        Ok((_, text)) => text,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Outcome::failed(false, None, "Cursor CLI (cursor-agent) is not installed.");
+        }
+        Err(_) => {
+            return Outcome::failed(
+                false,
+                None,
+                "Cursor CLI (cursor-agent) could not be started.",
+            );
+        }
+    };
+    let version = parse_version(&version_text);
+    if version_text.to_ascii_lowercase().contains("grok") {
+        return Outcome::failed(true, version, GROK_MESSAGE);
+    }
+    let (mut status, email) = match run(&status_launch, STATUS_TIMEOUT).await {
+        Ok((_, text)) => parse_status(&text),
+        Err(_) => (ServerProviderAuthStatus::Unknown, None),
+    };
+    let api_key = uses_api_key(target);
+    if api_key {
+        status = ServerProviderAuthStatus::Authenticated;
+    }
+    let mut account = auth(status);
+    if status == ServerProviderAuthStatus::Unauthenticated {
+        account.can_logout = Some(false);
+        return Outcome {
+            auth: account,
+            ..Outcome::failed(true, version, SIGN_IN_MESSAGE)
+        };
+    }
+    if status == ServerProviderAuthStatus::Authenticated {
+        account.auth_type = Some(if api_key { "api-key" } else { "browser" }.into());
+        account.source = Some(if api_key {
+            ProviderAuthSource::ByokApiKey
+        } else {
+            ProviderAuthSource::SubscriptionOauth
+        });
+        account.label = Some(
+            if api_key {
+                "Cursor API key"
+            } else {
+                "Cursor account"
+            }
+            .into(),
+        );
+        account.email = email;
+        account.can_logout = Some(!api_key);
+    }
+    let models = match run(&models_launch, MODELS_TIMEOUT).await {
+        Ok((true, text)) => parse_models(&text),
+        _ => Vec::new(),
+    };
+    let (status, message) = if models.is_empty() {
+        (
+            ServerProviderState::Warning,
+            Some("Cursor model discovery returned no models."),
+        )
+    } else if status != ServerProviderAuthStatus::Authenticated {
+        (
+            ServerProviderState::Warning,
+            Some("Cursor sign-in state is unknown."),
+        )
+    } else {
+        (ServerProviderState::Ready, None)
+    };
+    Outcome {
+        installed: true,
+        version,
+        status,
+        auth: account,
+        models,
+        message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cli_variants_without_guessing_authentication() {
+        assert_eq!(parse_version("cursor-agent v1.2.3\n"), Some("1.2.3".into()));
+        assert_eq!(parse_version("cursor-agent unknown"), None);
+        assert_eq!(
+            parse_status("Logged in as a@example.test"),
+            (
+                ServerProviderAuthStatus::Authenticated,
+                Some("a@example.test".into())
+            )
+        );
+        assert_eq!(
+            parse_status(
+                "✓ Logged in as b@example.test
+"
+            ),
+            (
+                ServerProviderAuthStatus::Authenticated,
+                Some("b@example.test".into())
+            )
+        );
+        assert_eq!(
+            parse_status("Not logged in"),
+            (ServerProviderAuthStatus::Unauthenticated, None)
+        );
+        assert_eq!(
+            parse_status("connection failed"),
+            (ServerProviderAuthStatus::Unknown, None)
+        );
+        let models = parse_models(
+            "Available models:\nclaude-4 - Claude 4 (current) (default)\ngpt-5 - GPT 5\n",
+        );
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].name, "Claude 4");
+        assert_eq!(models[0].is_default, Some(true));
+        assert_eq!(models[1].slug, "gpt-5");
+    }
+}

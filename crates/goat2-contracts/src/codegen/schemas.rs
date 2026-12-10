@@ -356,5 +356,15 @@ pub fn render_json_schemas() -> Files {
     schema_file::<GitPullRequest>(&mut files, "GitPullRequest");
     schema_file::<GitPullResult>(&mut files, "GitPullResult");
     schema_file::<ThreadCardPullRequest>(&mut files, "ThreadCardPullRequest");
+    schema_file::<MediaVideoKeyframe>(&mut files, "MediaVideoKeyframe");
+    schema_file::<MediaGenerateImageArgs>(&mut files, "MediaGenerateImageArgs");
+    schema_file::<MediaEditImageArgs>(&mut files, "MediaEditImageArgs");
+    schema_file::<MediaGenerateVideoArgs>(&mut files, "MediaGenerateVideoArgs");
+    schema_file::<MediaSaveOutputArgs>(&mut files, "MediaSaveOutputArgs");
+    schema_file::<MediaSaveOutputResult>(&mut files, "MediaSaveOutputResult");
+    schema_file::<CompactMediaGenRef>(&mut files, "CompactMediaGenRef");
+    schema_file::<MediaGenerationResult>(&mut files, "MediaGenerationResult");
+    schema_file::<MediaModelCapability>(&mut files, "MediaModelCapability");
+    schema_file::<MediaCapabilitiesResponse>(&mut files, "MediaCapabilitiesResponse");
     files
 }

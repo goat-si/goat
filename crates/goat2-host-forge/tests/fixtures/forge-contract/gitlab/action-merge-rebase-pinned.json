@@ -1,0 +1,17 @@
+{
+  "name": "action-merge-rebase-pinned",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "merge",
+      "mergeMethod": "rebase",
+      "headSha": "abc123"
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": []
+}

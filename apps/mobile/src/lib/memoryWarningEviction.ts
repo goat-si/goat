@@ -1,7 +1,9 @@
 import { trimDefaultGoat2ThreadCursorStore } from "@goat/client-runtime/connection";
 import { Image } from "expo-image";
 
+import { plainCache } from "../features/conversation-find/conversationFindMatches";
 import { evictWidgetWebViewsOnMemoryWarning } from "../features/threads/widgetWebViewLru";
+import { readableChipAccents } from "./composerChipPresentation";
 import { clearCachedVideoThumbnails } from "./videoThumbnails";
 
 export interface MemoryWarningEviction {
@@ -20,6 +22,8 @@ export interface MemoryWarningEviction {
  * list and queued sends stay.
  */
 export function evictOnMemoryWarning(): MemoryWarningEviction {
+  plainCache.clear();
+  readableChipAccents.clear();
   const threadHistories = trimDefaultGoat2ThreadCursorStore();
   const videoThumbnails = clearCachedVideoThumbnails();
   const webViews = evictWidgetWebViewsOnMemoryWarning();

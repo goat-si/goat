@@ -1,0 +1,95 @@
+{
+  "name": "review-range-diff-error",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "verdict": "comment",
+      "body": "",
+      "comments": [
+        {
+          "path": "a.rs",
+          "startPosition": {
+            "kind": "added",
+            "newLine": 5
+          },
+          "position": {
+            "kind": "added",
+            "newLine": 6
+          },
+          "body": "range"
+        }
+      ]
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "diff_refs": {
+            "base_sha": "base",
+            "head_sha": "head",
+            "start_sha": "start"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=1"
+      },
+      "response": {
+        "status": 500,
+        "json": {
+          "message": "failed"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/discussions",
+        "json": {
+          "body": "range",
+          "position": {
+            "base_sha": "base",
+            "head_sha": "head",
+            "start_sha": "start",
+            "position_type": "text",
+            "old_path": "a.rs",
+            "new_path": "a.rs",
+            "new_line": 6,
+            "line_range": {
+              "start": {
+                "line_code": "0973b0b779533bb9fb584987e16ebcddbfe706f1_0_5",
+                "type": "new",
+                "new_line": 5
+              },
+              "end": {
+                "line_code": "0973b0b779533bb9fb584987e16ebcddbfe706f1_0_6",
+                "type": "new",
+                "new_line": 6
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": "disc"
+        }
+      }
+    }
+  ]
+}

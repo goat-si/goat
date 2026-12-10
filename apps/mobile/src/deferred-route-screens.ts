@@ -1,0 +1,444 @@
+// Route screens that load on first navigation. Each loader calls require() with a literal path so
+// Metro still bundles the module; its code and imports run when the route first renders instead of at
+// app start. Stack.tsx keeps the initial Home screen as a static import.
+import { deferredScreen } from "./features/layout/deferredRouteScreen";
+
+const loadNotesRouteScreen = () =>
+  require("./features/notes/NotesRouteScreen") as typeof import("./features/notes/NotesRouteScreen");
+export const NotesRouteScreen = deferredScreen(() => loadNotesRouteScreen().NotesRouteScreen);
+
+const loadNoteRouteScreen = () =>
+  require("./features/notes/NoteRouteScreen") as typeof import("./features/notes/NoteRouteScreen");
+export const NoteRouteScreen = deferredScreen(() => loadNoteRouteScreen().NoteRouteScreen);
+
+const loadNoteConflictRouteScreen = () =>
+  require("./features/notes/NoteConflictRouteScreen") as typeof import("./features/notes/NoteConflictRouteScreen");
+export const NoteConflictRouteScreen = deferredScreen(
+  () => loadNoteConflictRouteScreen().NoteConflictRouteScreen,
+);
+
+const loadNoteStartWorkRouteScreen = () =>
+  require("./features/notes/NoteStartWorkRouteScreen") as typeof import("./features/notes/NoteStartWorkRouteScreen");
+export const NoteStartWorkRouteScreen = deferredScreen(
+  () => loadNoteStartWorkRouteScreen().NoteStartWorkRouteScreen,
+);
+
+// Stack.tsx registers this route only in development. Release builds fold __DEV__ to false, so
+// Metro drops the require below and the catalog never ships.
+export const ComponentCatalogScreen = deferredScreen(() => {
+  if (__DEV__) {
+    return (
+      require("./features/development/ComponentCatalogScreen") as typeof import("./features/development/ComponentCatalogScreen")
+    ).ComponentCatalogScreen;
+  }
+  throw new Error("The component catalog exists only in development builds.");
+});
+
+const loadPullRequestGuideScreen = () =>
+  require("./features/pull-requests/guide/PullRequestGuideScreen") as typeof import("./features/pull-requests/guide/PullRequestGuideScreen");
+export const PullRequestGuideStopScreen = deferredScreen(
+  () => loadPullRequestGuideScreen().PullRequestGuideStopScreen,
+);
+
+const loadPullRequestInlineCommentScreen = () =>
+  require("./features/pull-requests/PullRequestInlineCommentScreen") as typeof import("./features/pull-requests/PullRequestInlineCommentScreen");
+export const PullRequestInlineCommentScreen = deferredScreen(
+  () => loadPullRequestInlineCommentScreen().PullRequestInlineCommentScreen,
+);
+
+const loadPullRequestDiscussionScreen = () =>
+  require("./features/pull-requests/PullRequestDiscussionScreen") as typeof import("./features/pull-requests/PullRequestDiscussionScreen");
+export const PullRequestDiscussionScreen = deferredScreen(
+  () => loadPullRequestDiscussionScreen().PullRequestDiscussionScreen,
+);
+
+const loadPullRequestsRouteScreen = () =>
+  require("./features/pull-requests/PullRequestsRouteScreen") as typeof import("./features/pull-requests/PullRequestsRouteScreen");
+export const PullRequestsRouteScreen = deferredScreen(
+  () => loadPullRequestsRouteScreen().PullRequestsRouteScreen,
+);
+
+const loadPullRequestRouteScreen = () =>
+  require("./features/pull-requests/PullRequestRouteScreen") as typeof import("./features/pull-requests/PullRequestRouteScreen");
+export const PullRequestRouteScreen = deferredScreen(
+  () => loadPullRequestRouteScreen().PullRequestRouteScreen,
+);
+export const PullRequestFileRouteScreen = deferredScreen(
+  () => loadPullRequestRouteScreen().PullRequestFileRouteScreen,
+);
+
+const loadPullRequestFiles = () =>
+  require("./features/pull-requests/PullRequestFiles") as typeof import("./features/pull-requests/PullRequestFiles");
+export const PullRequestFilesSheet = deferredScreen(
+  () => loadPullRequestFiles().PullRequestFilesSheet,
+);
+
+const loadPullRequestReviewSheet = () =>
+  require("./features/pull-requests/PullRequestReviewSheet") as typeof import("./features/pull-requests/PullRequestReviewSheet");
+export const PullRequestReviewSheet = deferredScreen(
+  () => loadPullRequestReviewSheet().PullRequestReviewSheet,
+);
+
+const loadPullRequestReviewersScreen = () =>
+  require("./features/pull-requests/PullRequestReviewersScreen") as typeof import("./features/pull-requests/PullRequestReviewersScreen");
+export const PullRequestReviewersScreen = deferredScreen(
+  () => loadPullRequestReviewersScreen().PullRequestReviewersScreen,
+);
+
+const loadPullRequestLabelsScreen = () =>
+  require("./features/pull-requests/PullRequestLabelsScreen") as typeof import("./features/pull-requests/PullRequestLabelsScreen");
+export const PullRequestLabelsScreen = deferredScreen(
+  () => loadPullRequestLabelsScreen().PullRequestLabelsScreen,
+);
+
+const loadPullRequestEditScreen = () =>
+  require("./features/pull-requests/PullRequestEditScreen") as typeof import("./features/pull-requests/PullRequestEditScreen");
+export const PullRequestEditScreen = deferredScreen(
+  () => loadPullRequestEditScreen().PullRequestEditScreen,
+);
+
+const loadPullRequestFilterSearchScreen = () =>
+  require("./features/pull-requests/PullRequestFilterSearchScreen") as typeof import("./features/pull-requests/PullRequestFilterSearchScreen");
+export const PullRequestFilterSearchScreen = deferredScreen(
+  () => loadPullRequestFilterSearchScreen().PullRequestFilterSearchScreen,
+);
+
+const loadArchivedThreadsRouteScreen = () =>
+  require("./features/archive/ArchivedThreadsRouteScreen") as typeof import("./features/archive/ArchivedThreadsRouteScreen");
+export const ArchivedThreadsRouteScreen = deferredScreen(
+  () => loadArchivedThreadsRouteScreen().ArchivedThreadsRouteScreen,
+);
+
+const loadDecisionsRouteScreen = () =>
+  require("./features/decisions/DecisionsRouteScreen") as typeof import("./features/decisions/DecisionsRouteScreen");
+export const DecisionsRouteScreen = deferredScreen(
+  () => loadDecisionsRouteScreen().DecisionsRouteScreen,
+);
+
+const loadAttachmentFileScreen = () =>
+  require("./features/files/AttachmentFileScreen") as typeof import("./features/files/AttachmentFileScreen");
+export const AttachmentFileScreen = deferredScreen(
+  () => loadAttachmentFileScreen().AttachmentFileScreen,
+);
+
+const loadThreadFilesRouteScreen = () =>
+  require("./features/files/ThreadFilesRouteScreen") as typeof import("./features/files/ThreadFilesRouteScreen");
+export const ThreadFilesTreeScreen = deferredScreen(
+  () => loadThreadFilesRouteScreen().ThreadFilesTreeScreen,
+);
+export const ThreadFileScreen = deferredScreen(() => loadThreadFilesRouteScreen().ThreadFileScreen);
+
+const loadReviewCommentComposerSheet = () =>
+  require("./features/review/ReviewCommentComposerSheet") as typeof import("./features/review/ReviewCommentComposerSheet");
+export const ReviewCommentComposerSheet = deferredScreen(
+  () => loadReviewCommentComposerSheet().ReviewCommentComposerSheet,
+);
+
+const loadReviewSheet = () =>
+  require("./features/review/ReviewSheet") as typeof import("./features/review/ReviewSheet");
+export const ReviewSheet = deferredScreen(() => loadReviewSheet().ReviewSheet);
+
+const loadThreadTerminalRouteScreen = () =>
+  require("./features/terminal/ThreadTerminalRouteScreen") as typeof import("./features/terminal/ThreadTerminalRouteScreen");
+export const ThreadTerminalRouteScreen = deferredScreen(
+  () => loadThreadTerminalRouteScreen().ThreadTerminalRouteScreen,
+);
+
+const loadDevicePreviewRouteScreen = () =>
+  require("./features/devices/DevicePreviewRouteScreen") as typeof import("./features/devices/DevicePreviewRouteScreen");
+export const DevicePreviewRouteScreen = deferredScreen(
+  () => loadDevicePreviewRouteScreen().DevicePreviewRouteScreen,
+);
+
+const loadBrowserPreviewRouteScreen = () =>
+  require("./features/browser/BrowserPreviewRouteScreen") as typeof import("./features/browser/BrowserPreviewRouteScreen");
+export const BrowserPreviewRouteScreen = deferredScreen(
+  () => loadBrowserPreviewRouteScreen().BrowserPreviewRouteScreen,
+);
+
+const loadGitBranchesSheet = () =>
+  require("./features/threads/git/GitBranchesSheet") as typeof import("./features/threads/git/GitBranchesSheet");
+export const GitBranchesSheet = deferredScreen(() => loadGitBranchesSheet().GitBranchesSheet);
+
+const loadGitCommitSheet = () =>
+  require("./features/threads/git/GitCommitSheet") as typeof import("./features/threads/git/GitCommitSheet");
+export const GitCommitSheet = deferredScreen(() => loadGitCommitSheet().GitCommitSheet);
+
+const loadGitConfirmSheet = () =>
+  require("./features/threads/git/GitConfirmSheet") as typeof import("./features/threads/git/GitConfirmSheet");
+export const GitConfirmSheet = deferredScreen(() => loadGitConfirmSheet().GitConfirmSheet);
+
+const loadGitOverviewSheet = () =>
+  require("./features/threads/git/GitOverviewSheet") as typeof import("./features/threads/git/GitOverviewSheet");
+export const GitOverviewSheet = deferredScreen(() => loadGitOverviewSheet().GitOverviewSheet);
+
+const loadThreadPullRequestsSheet = () =>
+  require("./features/threads/ThreadPullRequestsSheet") as typeof import("./features/threads/ThreadPullRequestsSheet");
+export const ThreadPullRequestsSheet = deferredScreen(
+  () => loadThreadPullRequestsSheet().ThreadPullRequestsSheet,
+);
+
+const loadThreadAgentsSheet = () =>
+  require("./features/threads/ThreadAgentsSheet") as typeof import("./features/threads/ThreadAgentsSheet");
+export const ThreadAgentsSheet = deferredScreen(() => loadThreadAgentsSheet().ThreadAgentsSheet);
+
+const loadThreadBackgroundWorkSheet = () =>
+  require("./features/threads/ThreadBackgroundWorkSheet") as typeof import("./features/threads/ThreadBackgroundWorkSheet");
+export const ThreadBackgroundWorkSheet = deferredScreen(
+  () => loadThreadBackgroundWorkSheet().ThreadBackgroundWorkSheet,
+);
+
+const loadThreadQueueControl = () =>
+  require("./features/threads/ThreadQueueControl") as typeof import("./features/threads/ThreadQueueControl");
+export const ThreadQueueSheet = deferredScreen(() => loadThreadQueueControl().ThreadQueueSheet);
+
+const loadFullscreenThreadRouteScreen = () =>
+  require("./features/threads/FullscreenThreadRouteScreen") as typeof import("./features/threads/FullscreenThreadRouteScreen");
+export const FullscreenThreadRouteScreen = deferredScreen(
+  () => loadFullscreenThreadRouteScreen().FullscreenThreadRouteScreen,
+);
+
+const loadThreadRouteScreen = () =>
+  require("./features/threads/ThreadRouteScreen") as typeof import("./features/threads/ThreadRouteScreen");
+export const ThreadRouteScreen = deferredScreen(() => loadThreadRouteScreen().ThreadRouteScreen);
+
+const loadMcpAppFullscreenScreen = () =>
+  require("./features/threads/McpAppFullscreenScreen") as typeof import("./features/threads/McpAppFullscreenScreen");
+export const McpAppFullscreenScreen = deferredScreen(
+  () => loadMcpAppFullscreenScreen().McpAppFullscreenScreen,
+);
+
+const loadConnectionsRouteScreen = () =>
+  require("./features/connection/ConnectionsRouteScreen") as typeof import("./features/connection/ConnectionsRouteScreen");
+export const ConnectionsRouteScreen = deferredScreen(
+  () => loadConnectionsRouteScreen().ConnectionsRouteScreen,
+);
+
+const loadConnectionsNewRouteScreen = () =>
+  require("./features/connection/ConnectionsNewRouteScreen") as typeof import("./features/connection/ConnectionsNewRouteScreen");
+export const ConnectionsNewRouteScreen = deferredScreen(
+  () => loadConnectionsNewRouteScreen().ConnectionsNewRouteScreen,
+);
+
+const loadAddProjectDestinationRoute = () =>
+  require("./features/projects/AddProjectDestinationRoute") as typeof import("./features/projects/AddProjectDestinationRoute");
+export const AddProjectDestinationRoute = deferredScreen(
+  () => loadAddProjectDestinationRoute().AddProjectDestinationRoute,
+);
+
+const loadAddProjectLocalRoute = () =>
+  require("./features/projects/AddProjectLocalRoute") as typeof import("./features/projects/AddProjectLocalRoute");
+export const AddProjectLocalRoute = deferredScreen(
+  () => loadAddProjectLocalRoute().AddProjectLocalRoute,
+);
+
+const loadAddProjectNewRoute = () =>
+  require("./features/projects/AddProjectNewRoute") as typeof import("./features/projects/AddProjectNewRoute");
+export const AddProjectNewRoute = deferredScreen(() => loadAddProjectNewRoute().AddProjectNewRoute);
+
+const loadAddProjectRepositoryRoute = () =>
+  require("./features/projects/AddProjectRepositoryRoute") as typeof import("./features/projects/AddProjectRepositoryRoute");
+export const AddProjectRepositoryRoute = deferredScreen(
+  () => loadAddProjectRepositoryRoute().AddProjectRepositoryRoute,
+);
+
+const loadAddProjectSourceRoute = () =>
+  require("./features/projects/AddProjectSourceRoute") as typeof import("./features/projects/AddProjectSourceRoute");
+export const AddProjectSourceRoute = deferredScreen(
+  () => loadAddProjectSourceRoute().AddProjectSourceRoute,
+);
+
+const loadNewTaskContextPickerScreens = () =>
+  require("./features/threads/NewTaskContextPickerScreens") as typeof import("./features/threads/NewTaskContextPickerScreens");
+export const NewTaskBranchPickerRouteScreen = deferredScreen(
+  () => loadNewTaskContextPickerScreens().NewTaskBranchPickerRouteScreen,
+);
+export const NewTaskEnvironmentPickerRouteScreen = deferredScreen(
+  () => loadNewTaskContextPickerScreens().NewTaskEnvironmentPickerRouteScreen,
+);
+
+const loadThreadSettingsSheet = () =>
+  require("./features/threads/ThreadSettingsSheet") as typeof import("./features/threads/ThreadSettingsSheet");
+export const ExistingThreadModelPickerRouteScreen = deferredScreen(
+  () => loadThreadSettingsSheet().ExistingThreadModelPickerRouteScreen,
+);
+export const ExistingThreadSettingsRouteScreen = deferredScreen(
+  () => loadThreadSettingsSheet().ExistingThreadSettingsRouteScreen,
+);
+export const NewTaskModelPickerRouteScreen = deferredScreen(
+  () => loadThreadSettingsSheet().NewTaskModelPickerRouteScreen,
+);
+export const NewTaskThreadSettingsRouteScreen = deferredScreen(
+  () => loadThreadSettingsSheet().NewTaskThreadSettingsRouteScreen,
+);
+
+const loadNewTaskRouteScreen = () =>
+  require("./features/threads/NewTaskRouteScreen") as typeof import("./features/threads/NewTaskRouteScreen");
+export const NewTaskRouteScreen = deferredScreen(() => loadNewTaskRouteScreen().NewTaskRouteScreen);
+
+const loadSettingsNavigationRouteScreen = () =>
+  require("./features/settings/SettingsNavigationRouteScreen") as typeof import("./features/settings/SettingsNavigationRouteScreen");
+export const SettingsNavigationRouteScreen = deferredScreen(
+  () => loadSettingsNavigationRouteScreen().SettingsNavigationRouteScreen,
+);
+
+const loadSettingsAppearanceRouteScreen = () =>
+  require("./features/settings/SettingsAppearanceRouteScreen") as typeof import("./features/settings/SettingsAppearanceRouteScreen");
+export const SettingsAppearanceRouteScreen = deferredScreen(
+  () => loadSettingsAppearanceRouteScreen().SettingsAppearanceRouteScreen,
+);
+
+const loadSettingsClientStorageRouteScreen = () =>
+  require("./features/settings/SettingsClientStorageRouteScreen") as typeof import("./features/settings/SettingsClientStorageRouteScreen");
+export const SettingsClientStorageRouteScreen = deferredScreen(
+  () => loadSettingsClientStorageRouteScreen().SettingsClientStorageRouteScreen,
+);
+
+const loadSettingsDiagnosticsRouteScreen = () =>
+  require("./features/diagnostics/SettingsDiagnosticsRouteScreen") as typeof import("./features/diagnostics/SettingsDiagnosticsRouteScreen");
+export const SettingsDiagnosticsRouteScreen = deferredScreen(
+  () => loadSettingsDiagnosticsRouteScreen().SettingsDiagnosticsRouteScreen,
+);
+
+const loadSettingsProviderAccountsRouteScreen = () =>
+  require("./features/settings/SettingsProviderAccountsRouteScreen") as typeof import("./features/settings/SettingsProviderAccountsRouteScreen");
+export const SettingsProviderAccountsRouteScreen = deferredScreen(
+  () => loadSettingsProviderAccountsRouteScreen().SettingsProviderAccountsRouteScreen,
+);
+
+const loadSettingsEnvironmentDetailRouteScreen = () =>
+  require("./features/settings/SettingsEnvironmentDetailRouteScreen") as typeof import("./features/settings/SettingsEnvironmentDetailRouteScreen");
+export const SettingsEnvironmentDetailRouteScreen = deferredScreen(
+  () => loadSettingsEnvironmentDetailRouteScreen().SettingsEnvironmentDetailRouteScreen,
+);
+
+const loadSettingsEnvironmentsRouteScreen = () =>
+  require("./features/settings/SettingsEnvironmentsRouteScreen") as typeof import("./features/settings/SettingsEnvironmentsRouteScreen");
+export const SettingsEnvironmentsRouteScreen = deferredScreen(
+  () => loadSettingsEnvironmentsRouteScreen().SettingsEnvironmentsRouteScreen,
+);
+
+const loadSettingsFollowUpRouteScreen = () =>
+  require("./features/settings/SettingsFollowUpRouteScreen") as typeof import("./features/settings/SettingsFollowUpRouteScreen");
+export const SettingsFollowUpRouteScreen = deferredScreen(
+  () => loadSettingsFollowUpRouteScreen().SettingsFollowUpRouteScreen,
+);
+
+const loadSettingsLanguageRouteScreen = () =>
+  require("./features/settings/SettingsLanguageRouteScreen") as typeof import("./features/settings/SettingsLanguageRouteScreen");
+export const SettingsLanguageRouteScreen = deferredScreen(
+  () => loadSettingsLanguageRouteScreen().SettingsLanguageRouteScreen,
+);
+
+const loadSettingsServerControlsRouteScreen = () =>
+  require("./features/settings/SettingsServerControlsRouteScreen") as typeof import("./features/settings/SettingsServerControlsRouteScreen");
+export const SettingsEnvironmentAgentBehaviorRouteScreen = deferredScreen(
+  () => loadSettingsServerControlsRouteScreen().SettingsEnvironmentAgentBehaviorRouteScreen,
+);
+export const SettingsEnvironmentMaintenanceRouteScreen = deferredScreen(
+  () => loadSettingsServerControlsRouteScreen().SettingsEnvironmentMaintenanceRouteScreen,
+);
+export const SettingsEnvironmentNewThreadsRouteScreen = deferredScreen(
+  () => loadSettingsServerControlsRouteScreen().SettingsEnvironmentNewThreadsRouteScreen,
+);
+export const SettingsEnvironmentSourceControlRouteScreen = deferredScreen(
+  () => loadSettingsServerControlsRouteScreen().SettingsEnvironmentSourceControlRouteScreen,
+);
+
+const loadSettingsScheduledTasksRouteScreen = () =>
+  require("./features/settings/SettingsScheduledTasksRouteScreen") as typeof import("./features/settings/SettingsScheduledTasksRouteScreen");
+export const SettingsScheduledTasksRouteScreen = deferredScreen(
+  () => loadSettingsScheduledTasksRouteScreen().SettingsScheduledTasksRouteScreen,
+);
+export const SettingsScheduledTaskNewRouteScreen = deferredScreen(
+  () => loadSettingsScheduledTasksRouteScreen().SettingsScheduledTaskNewRouteScreen,
+);
+export const SettingsScheduledTaskEditRouteScreen = deferredScreen(
+  () => loadSettingsScheduledTasksRouteScreen().SettingsScheduledTaskEditRouteScreen,
+);
+
+const loadScheduledTaskPickerScreens = () =>
+  require("./features/settings/ScheduledTaskPickerScreens") as typeof import("./features/settings/ScheduledTaskPickerScreens");
+export const ScheduledTaskModelPickerRouteScreen = deferredScreen(
+  () => loadScheduledTaskPickerScreens().ScheduledTaskModelPickerRouteScreen,
+);
+export const ScheduledTaskBranchPickerRouteScreen = deferredScreen(
+  () => loadScheduledTaskPickerScreens().ScheduledTaskBranchPickerRouteScreen,
+);
+
+const loadSettingsKeyboardRouteScreen = () =>
+  require("./features/settings/SettingsKeyboardRouteScreen") as typeof import("./features/settings/SettingsKeyboardRouteScreen");
+export const SettingsKeyboardRouteScreen = deferredScreen(
+  () => loadSettingsKeyboardRouteScreen().SettingsKeyboardRouteScreen,
+);
+
+const loadSettingsLegalRouteScreen = () =>
+  require("./features/settings/SettingsLegalRouteScreen") as typeof import("./features/settings/SettingsLegalRouteScreen");
+export const SettingsLegalRouteScreen = deferredScreen(
+  () => loadSettingsLegalRouteScreen().SettingsLegalRouteScreen,
+);
+
+const loadSettingsMicrophoneRouteScreen = () =>
+  require("./features/settings/SettingsMicrophoneRouteScreen") as typeof import("./features/settings/SettingsMicrophoneRouteScreen");
+export const SettingsMicrophoneRouteScreen = deferredScreen(
+  () => loadSettingsMicrophoneRouteScreen().SettingsMicrophoneRouteScreen,
+);
+
+const loadSettingsOpenSourceLicensesRouteScreen = () =>
+  require("./features/settings/SettingsOpenSourceLicensesRouteScreen") as typeof import("./features/settings/SettingsOpenSourceLicensesRouteScreen");
+export const SettingsOpenSourceLicenseRouteScreen = deferredScreen(
+  () => loadSettingsOpenSourceLicensesRouteScreen().SettingsOpenSourceLicenseRouteScreen,
+);
+export const SettingsOpenSourceLicensesRouteScreen = deferredScreen(
+  () => loadSettingsOpenSourceLicensesRouteScreen().SettingsOpenSourceLicensesRouteScreen,
+);
+
+const loadSettingsProjectGroupingRouteScreen = () =>
+  require("./features/settings/SettingsProjectGroupingRouteScreen") as typeof import("./features/settings/SettingsProjectGroupingRouteScreen");
+export const SettingsProjectGroupingRouteScreen = deferredScreen(
+  () => loadSettingsProjectGroupingRouteScreen().SettingsProjectGroupingRouteScreen,
+);
+
+const loadSettingsProjectOverviewRouteScreen = () =>
+  require("./features/settings/SettingsProjectOverviewRouteScreen") as typeof import("./features/settings/SettingsProjectOverviewRouteScreen");
+export const SettingsProjectOverviewRouteScreen = deferredScreen(
+  () => loadSettingsProjectOverviewRouteScreen().SettingsProjectOverviewRouteScreen,
+);
+
+const loadUsageLimitsPooled = () =>
+  require("./features/usage/UsageLimitsPooled") as typeof import("./features/usage/UsageLimitsPooled");
+export const UsageLimitAccountScreen = deferredScreen(
+  () => loadUsageLimitsPooled().UsageLimitAccountScreen,
+);
+
+const loadUsageRouteScreen = () =>
+  require("./features/usage/UsageRouteScreen") as typeof import("./features/usage/UsageRouteScreen");
+export const UsageRouteScreen = deferredScreen(() => loadUsageRouteScreen().UsageRouteScreen);
+
+const loadSettingsAboutRouteScreen = () =>
+  require("./features/settings/SettingsAboutRouteScreen") as typeof import("./features/settings/SettingsAboutRouteScreen");
+export const SettingsAboutRouteScreen = deferredScreen(
+  () => loadSettingsAboutRouteScreen().SettingsAboutRouteScreen,
+);
+
+const loadSettingsNotificationsRouteScreen = () =>
+  require("./features/settings/SettingsNotificationsRouteScreen") as typeof import("./features/settings/SettingsNotificationsRouteScreen");
+export const SettingsNotificationsRouteScreen = deferredScreen(
+  () => loadSettingsNotificationsRouteScreen().SettingsNotificationsRouteScreen,
+);
+
+const loadGoatBotRouteScreen = () =>
+  require("./features/goat-bot/GoatBotRouteScreen") as typeof import("./features/goat-bot/GoatBotRouteScreen");
+export const GoatBotRouteScreen = deferredScreen(() => loadGoatBotRouteScreen().GoatBotRouteScreen);
+
+const loadSettingsRouteScreen = () =>
+  require("./features/settings/SettingsRouteScreen") as typeof import("./features/settings/SettingsRouteScreen");
+export const SettingsRouteScreen = deferredScreen(
+  () => loadSettingsRouteScreen().SettingsRouteScreen,
+);
+
+const loadSettingsThreadsRouteScreen = () =>
+  require("./features/settings/SettingsThreadsRouteScreen") as typeof import("./features/settings/SettingsThreadsRouteScreen");
+export const SettingsThreadsRouteScreen = deferredScreen(
+  () => loadSettingsThreadsRouteScreen().SettingsThreadsRouteScreen,
+);

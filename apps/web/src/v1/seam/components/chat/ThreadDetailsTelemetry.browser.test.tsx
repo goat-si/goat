@@ -144,6 +144,18 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
   expect(strip().scrollWidth).toBeLessThanOrEqual(strip().clientWidth);
   expect(card.querySelector("[data-machine-load='local']")?.textContent).toContain("96%");
 
+  // Under long composite labels ("Claude and GPT models · Weekly" vs "· 5-hour"), both window suffixes stay unclipped.
+  await render(true, [
+    { id: "wk-long", label: "Claude and GPT models · Weekly", shortLabel: "7d", remaining: 100, resetsAt: "2026-12-09T16:00:00Z" },
+    { id: "5h-long", label: "Claude and GPT models · 5-hour", shortLabel: "5h", remaining: 100, resetsAt: "2026-12-06T14:18:00Z" },
+  ]);
+  await hoverOpenLatency(card.querySelector<HTMLElement>("[data-telemetry-quota]")!, "[data-telemetry-quota-popover]");
+  const suffixes = [...document.querySelectorAll<HTMLElement>("[data-telemetry-quota-window-suffix]")];
+  expect(suffixes.map((el) => el.textContent)).toEqual(["Weekly", "5-hour"]);
+  for (const suffix of suffixes) {
+    expect(suffix.scrollWidth).toBeLessThanOrEqual(suffix.clientWidth + 1);
+  }
+
   // Single-capsule modes (Quota-only, Host-only) stay compact inside 280px.
   await render(false, windows);
   expect(card.querySelector("[data-telemetry-quota]")).not.toBeNull();

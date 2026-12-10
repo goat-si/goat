@@ -1,5 +1,7 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
+vi.mock("../../lib/protectedData", () => ({ whenProtectedDataAvailable: async () => {} }));
 // S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
 // The box's $ / @ / / suggestions read live machine state; this screen test does not need them.
 vi.mock("./useGoatBotTriggerSources", () => ({ useGoatBotTriggerSources: () => null }));
