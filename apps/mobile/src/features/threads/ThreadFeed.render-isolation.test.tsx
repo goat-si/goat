@@ -13,7 +13,12 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
 } from "../../lib/threadActivity";
-import { assistantMessage, command, projected, userMessage } from "../../lib/threadActivity.testkit";
+import {
+  assistantMessage,
+  command,
+  projected,
+  userMessage,
+} from "../../lib/threadActivity.testkit";
 
 vi.mock("react-native-reanimated", () => {
   const transition: { duration: () => typeof transition; reduceMotion: () => typeof transition } = {
@@ -211,24 +216,37 @@ vi.mock("./worktree-setup-sheet", () => ({
 
 const counts = vi.hoisted(() => ({ rows: new Map<string, number>(), list: 0, lookups: 0 }));
 vi.mock("@legendapp/list/keyboard", () => ({
-  KeyboardAwareLegendList: ({ data, renderItem }: {
+  KeyboardAwareLegendList: ({
+    data,
+    renderItem,
+  }: {
     data: Array<{ id: string }>;
     renderItem: (info: { item: { id: string }; index: number }) => ReactNode;
-  }) => <div>{data.map((item, index) => <div key={item.id}>{renderItem({ item, index })}</div>)}</div>,
+  }) => (
+    <div>
+      {data.map((item, index) => (
+        <div key={item.id}>{renderItem({ item, index })}</div>
+      ))}
+    </div>
+  ),
 }));
 vi.mock("./thread-feed/useThreadFeedListData", async (load) => {
   const actual = await load<typeof import("./thread-feed/useThreadFeedListData")>();
-  return { useThreadFeedListData: (...args: Parameters<typeof actual.useThreadFeedListData>) => {
-    counts.list++;
-    return actual.useThreadFeedListData(...args);
-  } };
+  return {
+    useThreadFeedListData: (...args: Parameters<typeof actual.useThreadFeedListData>) => {
+      counts.list++;
+      return actual.useThreadFeedListData(...args);
+    },
+  };
 });
 vi.mock("./thread-feed/useThreadFeedRowLookups", async (load) => {
   const actual = await load<typeof import("./thread-feed/useThreadFeedRowLookups")>();
-  return { useThreadFeedRowLookups: (...args: Parameters<typeof actual.useThreadFeedRowLookups>) => {
-    counts.lookups++;
-    return actual.useThreadFeedRowLookups(...args);
-  } };
+  return {
+    useThreadFeedRowLookups: (...args: Parameters<typeof actual.useThreadFeedRowLookups>) => {
+      counts.lookups++;
+      return actual.useThreadFeedRowLookups(...args);
+    },
+  };
 });
 vi.mock("./thread-feed/renderFeedEntry", () => ({
   renderFeedEntry: ({ item }: { item: { id: string } }) => {
@@ -242,40 +260,128 @@ import { ThreadFeed, type ThreadFeedProps } from "./ThreadFeed";
 it.each(["text", "tool"] as const)("isolates 30 history rows during %s updates", async (kind) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const harness = createNativeMemoryHarness();
-  counts.rows.clear(); counts.list = 0; counts.lookups = 0;
-  const history = Array.from({ length: 30 }, (_, i) => projected({
-    ...userMessage(), id: TurnItemId.make(`item-${i}`), messageId: MessageId.make(`message-${i}`),
-    runId: RunId.make(`run-${i}`), text: `History ${i}`,
-  }, i));
+  counts.rows.clear();
+  counts.list = 0;
+  counts.lookups = 0;
+  const history = Array.from({ length: 30 }, (_, i) =>
+    projected(
+      {
+        ...userMessage(),
+        id: TurnItemId.make(`item-${i}`),
+        messageId: MessageId.make(`message-${i}`),
+        runId: RunId.make(`run-${i}`),
+        text: `History ${i}`,
+      },
+      i,
+    ),
+  );
   const cache = createThreadFeedCache();
-  const makeFeed = (n: number) => buildThreadFeed([...history.map((row) => ({ ...row, item: { ...row.item } })), projected(
-    kind === "text"
-      ? { ...assistantMessage(), runId: RunId.make("active"), text: `Answer ${n}`, streaming: true, status: "running" }
-      : { ...command(), runId: RunId.make("active"), output: `Output ${n}`, status: "running" }, 30,
-  )], { cache });
+  const makeFeed = (n: number, edited = false) =>
+    buildThreadFeed(
+      [
+        ...history.map((row, index) => ({
+          ...row,
+          item: { ...row.item, ...(edited && index === 0 ? { text: "Edited history" } : {}) },
+        })),
+        projected(
+          kind === "text"
+            ? {
+                ...assistantMessage(),
+                runId: RunId.make("active"),
+                text: `Answer ${n}`,
+                streaming: true,
+                status: "running",
+              }
+            : {
+                ...command(),
+                runId: RunId.make("active"),
+                output: `Output ${n}`,
+                status: n === 2 ? "failed" : "running",
+              },
+          30,
+        ),
+      ],
+      { cache },
+    );
   const props: ThreadFeedProps = {
-    environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread"), threadTitle: "Thread",
-    detailRef: null, feed: makeFeed(0), queuedMessages: [], dispatchingMessageId: null,
-    onEditPendingMessage: null, contentPresentation: { kind: "ready" }, agentLabel: "Agent",
-    latestRun: null, activeWorkStartedAt: null, listRef: createRef(),
-    freeze: { value: false } as ThreadFeedProps["freeze"], anchorMessageId: null,
-    contentInsetEndAdjustment: { value: 0 } as ThreadFeedProps["contentInsetEndAdjustment"], keyboardOffset: 0,
+    environmentId: EnvironmentId.make("env"),
+    threadId: ThreadId.make("thread"),
+    threadTitle: "Thread",
+    detailRef: null,
+    feed: makeFeed(0),
+    queuedMessages: [],
+    dispatchingMessageId: null,
+    onEditPendingMessage: null,
+    contentPresentation: { kind: "ready" },
+    agentLabel: "Agent",
+    latestRun: null,
+    activeWorkStartedAt: null,
+    listRef: createRef(),
+    freeze: { value: false } as ThreadFeedProps["freeze"],
+    anchorMessageId: null,
+    contentInsetEndAdjustment: { value: 0 } as ThreadFeedProps["contentInsetEndAdjustment"],
+    keyboardOffset: 0,
   };
   let feedCommits = 0;
   const root = createRoot(document.createElement("div"));
-  const show = (feed: ThreadFeedProps["feed"]) => act(() => root.render(
-    <Profiler id="feed" onRender={() => { feedCommits++; }}><ThreadFeed {...props} feed={feed} /></Profiler>,
-  ));
+  const show = (feed: ThreadFeedProps["feed"]) =>
+    act(() =>
+      root.render(
+        <Profiler
+          id="feed"
+          onRender={() => {
+            feedCommits++;
+          }}
+        >
+          <ThreadFeed {...props} feed={feed} />
+        </Profiler>,
+      ),
+    );
   try {
     await show(props.feed);
     const before = new Map(counts.rows);
-    const oldList = counts.list, oldLookups = counts.lookups, oldFeed = feedCommits;
+    const oldList = counts.list,
+      oldLookups = counts.lookups,
+      oldFeed = feedCommits;
     await show(makeFeed(1));
-    expect([...counts.rows].filter(([key, value]) => value !== (before.get(key) ?? 0))).toEqual([[kind === "text" ? "message-assistant" : "run-fold:active", 2]]);
+    expect([...counts.rows].filter(([key, value]) => value !== (before.get(key) ?? 0))).toEqual([
+      [kind === "text" ? "message-assistant" : "run-fold:active", 2],
+    ]);
     expect(history.every((_, i) => before.get(`message-${i}`) === 1)).toBe(true);
-    const deltas = history.map((_, i) => (counts.rows.get(`message-${i}`) ?? 0) - (before.get(`message-${i}`) ?? 0));
-    expect({ history: deltas, list: counts.list - oldList, lookups: counts.lookups - oldLookups, feed: feedCommits - oldFeed }).toEqual({
-      history: Array(30).fill(0), list: 1, lookups: 1, feed: 1,
+    const deltas = history.map(
+      (_, i) => (counts.rows.get(`message-${i}`) ?? 0) - (before.get(`message-${i}`) ?? 0),
+    );
+    expect({
+      history: deltas,
+      list: counts.list - oldList,
+      lookups: counts.lookups - oldLookups,
+      feed: feedCommits - oldFeed,
+    }).toEqual({
+      history: Array(30).fill(0),
+      list: 1,
+      lookups: 1,
+      feed: 1,
     });
-  } finally { await act(() => root.unmount()); harness.dispose(); vi.unstubAllGlobals(); }
+    const secondBefore = new Map(counts.rows);
+    await show(makeFeed(2));
+    expect(
+      [...counts.rows].filter(([key, value]) => value !== (secondBefore.get(key) ?? 0)),
+    ).toEqual([[kind === "text" ? "message-assistant" : "run-fold:active", 3]]);
+    expect({
+      list: counts.list - oldList,
+      lookups: counts.lookups - oldLookups,
+      feed: feedCommits - oldFeed,
+    }).toEqual({ list: 2, lookups: 2, feed: 2 });
+    if (kind === "text") {
+      const editBefore = new Map(counts.rows);
+      await show(makeFeed(2, true));
+      expect(
+        [...counts.rows].filter(([key, value]) => value !== (editBefore.get(key) ?? 0)),
+      ).toEqual([["message-0", 2]]);
+    }
+  } finally {
+    await act(() => root.unmount());
+    harness.dispose();
+    vi.unstubAllGlobals();
+  }
 });
