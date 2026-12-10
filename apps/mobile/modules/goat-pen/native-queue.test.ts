@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 // Expo runs an AsyncFunction that has no queue of its own on "expo.modules.AsyncFunctionQueue": one serial queue on iOS
 // (expo-modules-core AsyncFunctionDefinition.swift) and one thread on Android (AppContext.kt), shared by EVERY Expo

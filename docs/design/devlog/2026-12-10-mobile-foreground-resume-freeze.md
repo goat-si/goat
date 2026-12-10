@@ -63,7 +63,13 @@ Baseline `origin/goat2` at `079b1487826` (2026-12-10).
   `TestServiceDialEndsWhenTheDaemonStopsUnderBackpressure` ("the writer never got going"), which fails the same way on
   this build machine with the baseline `tunnel.go` restored (3/3), so it predates this change; the daemon does not use
   phone tunnels.
-- Mobile suite, typecheck and repository checks: see the PR description for the final-head run.
+- `pnpm --filter @goat/mobile test` -> 880 files passed, 8368 tests passed, 1 skipped; `pnpm --filter @goat/mobile
+  typecheck` -> exit 0; `pnpm check:i18n`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`,
+  `node scripts/check-discipline.ts origin/goat2 HEAD` -> exit 0 (final-head numbers in the PR description).
+- Review: Codex gpt-6.1-terra xhigh, round 1 APPROVE, no P0/P1. Its P2 on Android `subscribeAccountRoom` calling
+  `room.stop()` under the module lock is fixed in the same branch; the two other P2s (the guard sees a dispatch
+  anywhere in a body, not its position; un-awaited account-room calls may reorder on the concurrent queue, while
+  the lifecycle path stays serialized in `platform.ts`) are recorded below.
 - `xcrun swiftc -parse GoatPenModule.swift` -> exit 0 (syntax only).
 - NOT RUN: Swift type-check / iOS build (the build machine has Command Line Tools, no Xcode).
 - NOT RUN: Kotlin compile / Android build (no Kotlin or Android toolchain on the build machine).
@@ -73,3 +79,5 @@ Baseline `origin/goat2` at `079b1487826` (2026-12-10).
 1. Verify on a device build carrying the new `GoatPen.xcframework` / AAR: background 30 s+ with several paired
    machines offline, return, and check that cached threads open and scroll at once.
 2. `internal/daemon` backpressure test failure on this build machine: separate from this lane, needs its own look.
+3. Review P2 (fix forward): the guard test accepts a dispatch anywhere in a function body, so a Go call added before
+   the dispatch would pass; the Android destroy path still closes sockets on Expo's queue.

@@ -504,12 +504,14 @@ class GoatPenModule : Module() {
           }
         }
         val room = Penbridge.subscribeAccountRoom(identity, accountId, roomKey, relayUrl, entitlement, listener)
-        synchronized(lock) {
-          if (destroyed) {
-            room.stop()
-            error("module destroyed")
-          }
-          accountRooms[roomId] = room
+        val dead = synchronized(lock) {
+          if (!destroyed) accountRooms[roomId] = room
+          destroyed
+        }
+        // stop() waits for the room's goroutines: never under the module lock (openSocket takes it on Expo's queue).
+        if (dead) {
+          room.stop()
+          error("module destroyed")
         }
         roomId
       }
