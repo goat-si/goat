@@ -2,7 +2,6 @@ interface HostStatusMetrics {
   cpuUtilization: number | null;
   availableMemoryBytes: number;
   totalMemoryBytes: number;
-  disk: { availableBytes: number; totalBytes: number } | null;
   loadAvg: { oneMinute: number } | null;
   cpuCount: number;
 }
@@ -28,12 +27,6 @@ export function memoryPercent(
   metrics: Pick<HostStatusMetrics, "availableMemoryBytes" | "totalMemoryBytes">,
 ): number | null {
   return usedPercent(metrics.availableMemoryBytes, metrics.totalMemoryBytes);
-}
-
-export function diskPercent(metrics: Pick<HostStatusMetrics, "disk">): number | null {
-  return metrics.disk === null
-    ? null
-    : usedPercent(metrics.disk.availableBytes, metrics.disk.totalBytes);
 }
 
 /** One-minute load per core; above 1 means work is queueing for a CPU. Null where the OS has no load average. */

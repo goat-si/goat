@@ -144,26 +144,6 @@ export function hubNodeClassView(
   };
 }
 
-const disposableRefusal = (label: string) =>
-  `${label} is a disposable machine: GOAT reaches it only through its own Pen route, so no other route may name it. Detach it in Settings → Hub on web or desktop first.`;
-
-/**
- * Why a person may not add another route to a saved environment: the hub reaches it as a disposable
- * machine, only through its own Pen route (design section 6). Undefined for a kept machine.
- */
-export function disposableRouteRefusal(
-  nodes: ReadonlyArray<{
-    readonly environmentId: string | null;
-    readonly label: string;
-    readonly machineClass?: HubNodeMachineClass | undefined;
-  }>,
-  environmentId: string,
-): string | undefined {
-  const node = nodes.find(
-    (entry) => entry.environmentId === environmentId && entry.machineClass !== undefined,
-  );
-  return node === undefined ? undefined : disposableRefusal(node.label);
-}
 export function hubNodeRouteLabel(route: HubNodeRoute): string {
   switch (route.target.kind) {
     case "ssh":
