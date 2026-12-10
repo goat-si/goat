@@ -5,7 +5,8 @@ import { lstat, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promi
 import { resolve } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
 import { PARTIAL_DOWNLOAD_KEEP_MS, pruneUpdateCache, renameWithTransientRetry } from "./updateCache.ts";
-import { assertManifestSerialMonotonic, type AdmitFeedSerialParams } from "./feedSerial.ts";
+import { admitAdapterFeedSerial, type AdmitFeedSerialParams } from "./feedSerial.ts";
+import { detectCurrentOsVersion, isOsVersionCompatible, resolveOfferMinOs } from "./minOs.ts";
 import {
   DEFAULT_MAX_IN_MEMORY_ED25519_BYTES, assertManifestArtifactVersionConsistency, assertManifestChannelConsistency,
   assertSignedFeedFields, captureBundleSnapshot, createCanonicalManifestPayload, digestHexEqual, hashFileOnDisk,
@@ -31,12 +32,16 @@ export interface UpdateFeedArtifact {
   readonly signatureAlgorithm?: string;
   readonly size?: number;
   readonly fileName?: string;
+  readonly minOs?: string;
+  readonly minimumSystemVersion?: string;
 }
 
 export interface UpdateFeedManifest {
   readonly version: string;
   readonly channel?: string;
   readonly serial?: number;
+  readonly minOs?: string;
+  readonly minimumSystemVersion?: string;
   readonly expiresAt?: string;
   readonly manifestSignature?: string;
   readonly manifestSignatureAlgorithm?: string;
@@ -60,6 +65,7 @@ export interface ElectronUpdaterAdapterOptions {
   readonly isPackaged?: boolean;
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
+  readonly osVersion?: string | null;
   readonly fetch?: typeof globalThis.fetch;
   readonly requestTimeoutMs?: number;
   readonly downloadTimeoutMs?: number;
@@ -116,6 +122,7 @@ interface PendingOffer {
   readonly signatureAlgorithm: string | null;
   readonly expectedSize: number;
   readonly targetFileName: string;
+  readonly minOs: string | null;
   readonly info: UpdateInfo;
 }
 
@@ -234,6 +241,7 @@ function parseOfferFromManifest(
   });
   assertManifestArtifactVersionConsistency(version, targetFileName, resolvedArtifactUrl);
 
+  const minOs = resolveOfferMinOs(rawManifest, artifact);
   const info: UpdateInfo = {
     version,
     ...(rawManifest["releaseNotes"] !== undefined ? { releaseNotes: rawManifest["releaseNotes"] } : {}),
@@ -255,6 +263,7 @@ function parseOfferFromManifest(
     signatureAlgorithm,
     expectedSize,
     targetFileName,
+    minOs,
     info,
   };
 }
@@ -501,24 +510,23 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       const parsedOffer = parseSemver(offer.version);
       if (parsedOffer === null) throw new UpdateDiagnostic("updateDiagnostic24");
       // Atomically validate serial >= persisted floor and advance only when the offer is installable.
-      const channelKey = normalizeUpdateChannelName(this.channel);
-      const canAdvanceSerial = !(this.options.requireSignature === true && offer.signature === null) && offer.expectedSize <= this.maxDownloadBytes;
-      const requiredSerial = this.options.requireFeedSerial === true;
-      const memSerial = this.lastSeenFeedSerial.get(channelKey) ?? null;
-      assertManifestSerialMonotonic({ serial: manifestJson["serial"], lastSeenSerial: memSerial, required: requiredSerial });
-      let admittedSerial: number | null;
-      if (this.options.admitFeedSerial !== undefined) {
-        admittedSerial = await this.options.admitFeedSerial({ channel: channelKey, serial: manifestJson["serial"], required: requiredSerial, allowAdvance: canAdvanceSerial });
-      } else {
-        const storedSerial = (await this.options.readFeedSerial?.(channelKey)) ?? null;
-        const lastSeenSerial = storedSerial !== null && memSerial !== null ? Math.max(storedSerial, memSerial) : (storedSerial ?? memSerial);
-        admittedSerial = assertManifestSerialMonotonic({ serial: manifestJson["serial"], lastSeenSerial, required: requiredSerial });
-        if (canAdvanceSerial && admittedSerial !== null && (lastSeenSerial === null || admittedSerial > lastSeenSerial)) {
-          await this.options.writeFeedSerial?.(channelKey, admittedSerial);
+      await admitAdapterFeedSerial({
+        channelKey: normalizeUpdateChannelName(this.channel),
+        rawSerial: manifestJson["serial"],
+        required: this.options.requireFeedSerial === true,
+        canAdvance: !(this.options.requireSignature === true && offer.signature === null) && offer.expectedSize <= this.maxDownloadBytes,
+        memMap: this.lastSeenFeedSerial,
+        ...(this.options.admitFeedSerial !== undefined ? { admitFeedSerial: this.options.admitFeedSerial } : {}),
+        ...(this.options.readFeedSerial !== undefined ? { readFeedSerial: this.options.readFeedSerial } : {}),
+        ...(this.options.writeFeedSerial !== undefined ? { writeFeedSerial: this.options.writeFeedSerial } : {}),
+      });
+      if (offer.minOs !== null) {
+        const currentOs = this.options.osVersion !== undefined ? this.options.osVersion : detectCurrentOsVersion(this.platform);
+        if (!isOsVersionCompatible(currentOs, offer.minOs)) {
+          this.pendingOffer = null;
+          this.emit("update-not-available", offer.info);
+          return { updateInfo: offer.info };
         }
-      }
-      if (canAdvanceSerial && admittedSerial !== null && (memSerial === null || admittedSerial > memSerial)) {
-        this.lastSeenFeedSerial.set(channelKey, admittedSerial);
       }
       if (!this.allowPrerelease && parsedOffer.prerelease.length > 0) {
         this.pendingOffer = null;

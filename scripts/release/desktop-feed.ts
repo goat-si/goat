@@ -19,6 +19,16 @@ export function desktopFeedExpiresAt(builtAt: string): string {
   return new Date(builtMs + DESKTOP_FEED_LIFETIME_DAYS * 24 * 60 * 60 * 1000).toISOString();
 }
 
+const DESKTOP_FEED_MIN_OS_RE = /^\d+(?:\.\d+){1,3}$/u;
+
+/** Validates an optional dotted numeric minimum OS version (e.g. "13.5" or "13.5.0"). */
+export function validateDesktopFeedMinOs(raw: unknown): string {
+  if (typeof raw !== "string" || !DESKTOP_FEED_MIN_OS_RE.test(raw.trim())) {
+    throw new Error(`Invalid minOs version for the desktop feed: ${String(raw)}`);
+  }
+  return raw.trim();
+}
+
 /** Monotonic positive integer feed serial derived from the release build timestamp (epoch seconds). */
 export function desktopFeedSerial(builtAt: string): number {
   const builtMs = Date.parse(builtAt);
@@ -55,6 +65,12 @@ export function canonicalDesktopFeedPayload(feed: Readonly<Record<string, unknow
 
 /** Signs `feed` with the release key and checks the signature against every public key the release ships. */
 export function signDesktopFeed(feed: UpdateFeedManifest, privateKeyPem: string, publicKeysPem: readonly string[]): UpdateFeedManifest {
+  if (feed.minOs !== undefined) validateDesktopFeedMinOs(feed.minOs);
+  if (feed.minimumSystemVersion !== undefined) validateDesktopFeedMinOs(feed.minimumSystemVersion);
+  for (const artifact of Object.values(feed.platforms)) {
+    if (artifact.minOs !== undefined) validateDesktopFeedMinOs(artifact.minOs);
+    if (artifact.minimumSystemVersion !== undefined) validateDesktopFeedMinOs(artifact.minimumSystemVersion);
+  }
   const canonical = canonicalDesktopFeedPayload(feed as unknown as Record<string, unknown>);
   const manifestSignature = signEd25519Base64(canonical, privateKeyPem);
   for (const publicKey of publicKeysPem) {

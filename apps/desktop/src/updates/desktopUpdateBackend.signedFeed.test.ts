@@ -75,12 +75,31 @@ describe("packaged builds require a signed feed (issue #4762)", () => {
       manifestSignature: sign(null, createCanonicalManifestPayload(fieldsWithoutSerial), privateKey).toString("base64"),
       manifestSignatureAlgorithm: "ed25519",
     };
-    const noSerial = make(signedWithoutSerial, "no-serial");
+    // Transitional rollout compatibility: packaged clients accept a validly signed pre-serial feed
+    // when no serial floor has been observed yet (lastSeenSerial === null) so live feeds are not locked out.
+    const noSerial = make(signedWithoutSerial, "rollout-transition");
     try {
-      await assert.rejects(() => noSerial.adapter.checkForUpdates(), /serial/i);
+      let availableCount = 0;
+      noSerial.adapter.on("update-available", () => { availableCount += 1; });
+      await noSerial.adapter.checkForUpdates();
+      assert.equal(availableCount, 1);
     } finally {
       noSerial.dispose();
     }
+    // Malformed serials still fail closed even before any floor is established.
+    const malformedSerialFields: Record<string, unknown> = { ...fieldsWithoutSerial, serial: 0 };
+    const signedMalformedSerial = {
+      ...malformedSerialFields,
+      manifestSignature: sign(null, createCanonicalManifestPayload(malformedSerialFields), privateKey).toString("base64"),
+      manifestSignatureAlgorithm: "ed25519",
+    };
+    const badSerial = make(signedMalformedSerial, "bad-serial");
+    try {
+      await assert.rejects(() => badSerial.adapter.checkForUpdates(), /serial/i);
+    } finally {
+      badSerial.dispose();
+    }
+    // Once a serial-bearing feed has been verified on a channel, stripping `serial` is strictly refused.
     const fields: Record<string, unknown> = {
       ...fieldsWithoutSerial,
       serial: Math.floor(Date.now() / 1000),
@@ -90,11 +109,17 @@ describe("packaged builds require a signed feed (issue #4762)", () => {
       manifestSignature: sign(null, createCanonicalManifestPayload(fields), privateKey).toString("base64"),
       manifestSignatureAlgorithm: "ed25519",
     };
-    const signed = make(signedFeed, "signed");
+    const signed = make(signedFeed, "rollout-transition");
     try {
       await signed.adapter.checkForUpdates();
     } finally {
       signed.dispose();
+    }
+    const strippedAfterFloor = make(signedWithoutSerial, "rollout-transition");
+    try {
+      await assert.rejects(() => strippedAfterFloor.adapter.checkForUpdates(), /rollback|older|serial/i);
+    } finally {
+      strippedAfterFloor.dispose();
     }
   });
 });

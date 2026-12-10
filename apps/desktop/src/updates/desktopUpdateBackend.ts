@@ -651,7 +651,6 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(bundlePath !== undefined ? { bundlePath } : {}),
     requireSignature: true,
     requireSignedManifest: options.isPackaged,
-    requireFeedSerial: options.isPackaged,
     admitFeedSerial: (params) => feedSerialStore.admitFeedSerial(params),
     trustedPublicKeysPem: releaseKeyResolution.ok ? releaseKeyResolution.keysPem : [],
     ...(releaseKeyResolution.ok ? {} : { trustedPublicKeysError: () => releasePublicKeyError(releaseKeyResolution) }),

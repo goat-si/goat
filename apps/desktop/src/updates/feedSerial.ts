@@ -259,6 +259,41 @@ async function withSqliteTransaction<T>(
   }
 }
 
+/** Coordinates in-memory + persistent serial floor admission for ElectronUpdaterAdapter. */
+export async function admitAdapterFeedSerial(params: {
+  readonly channelKey: string;
+  readonly rawSerial: unknown;
+  readonly required: boolean;
+  readonly canAdvance: boolean;
+  readonly memMap: Map<string, number>;
+  readonly admitFeedSerial?: (p: AdmitFeedSerialParams) => Promise<number | null>;
+  readonly readFeedSerial?: (channel: string) => Promise<number | null>;
+  readonly writeFeedSerial?: (channel: string, serial: number) => Promise<void>;
+}): Promise<number | null> {
+  const memSerial = params.memMap.get(params.channelKey) ?? null;
+  assertManifestSerialMonotonic({ serial: params.rawSerial, lastSeenSerial: memSerial, required: params.required });
+  let admitted: number | null;
+  if (params.admitFeedSerial !== undefined) {
+    admitted = await params.admitFeedSerial({
+      channel: params.channelKey,
+      serial: params.rawSerial,
+      required: params.required,
+      allowAdvance: params.canAdvance,
+    });
+  } else {
+    const stored = (await params.readFeedSerial?.(params.channelKey)) ?? null;
+    const lastSeen = stored !== null && memSerial !== null ? Math.max(stored, memSerial) : (stored ?? memSerial);
+    admitted = assertManifestSerialMonotonic({ serial: params.rawSerial, lastSeenSerial: lastSeen, required: params.required });
+    if (params.canAdvance && admitted !== null && (lastSeen === null || admitted > lastSeen)) {
+      await params.writeFeedSerial?.(params.channelKey, admitted);
+    }
+  }
+  if (params.canAdvance && admitted !== null && (memSerial === null || admitted > memSerial)) {
+    params.memMap.set(params.channelKey, admitted);
+  }
+  return admitted;
+}
+
 export function createFileFeedSerialStore(
   directory: string,
   options: FileFeedSerialStoreOptions = {},
