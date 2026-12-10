@@ -130,11 +130,16 @@ pub(crate) fn request(value: Value) -> ScreenTabRequest {
 }
 
 pub(crate) fn port_or_skip() -> Option<DirectCdpTabPort> {
-    if process::resolve_browser(None, None).is_none() {
+    // GOAT2_DIRECT_CDP_TEST_BROWSER runs the suite against one explicit browser (for example a
+    // chrome-headless-shell next to an installed Chrome).
+    let explicit = std::env::var_os("GOAT2_DIRECT_CDP_TEST_BROWSER").map(std::path::PathBuf::from);
+    if process::resolve_browser(explicit.as_deref(), None).is_none() {
         eprintln!("NOT RUN: no Chromium on this machine");
         return None;
     }
-    Some(DirectCdpTabPort::new(DirectCdpConfig::for_host(None, None)))
+    Some(DirectCdpTabPort::new(DirectCdpConfig::for_host(
+        explicit, None,
+    )))
 }
 
 pub(crate) async fn send(port: &DirectCdpTabPort, value: Value) -> ScreenTabOutcome {

@@ -98,9 +98,13 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
         Err(OpError::Expired) => return refused("expired"),
         Err(OpError::Closed) => return refused("tab_closed"),
     };
-    let Some(values) = super::ops::known_secrets(handle).await else {
+    let Some(mut values) = super::ops::known_secrets(handle).await else {
         return refused("redaction_refused");
     };
+    let Some(seen) = super::ops::seen_secrets(handle) else {
+        return refused("redaction_refused");
+    };
+    values.extend(seen);
     let redactor = DynamicSecretRedactor::new(&DynamicSecrets {
         cookies: Vec::new(),
         sensitive_values: values,

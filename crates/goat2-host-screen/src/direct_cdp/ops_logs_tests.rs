@@ -19,6 +19,57 @@ fn entries(logs: &Value) -> Vec<Value> {
     logs["entries"].as_array().cloned().unwrap_or_default()
 }
 
+const CLEARED_PAGE: &str = r#"<html><body>
+<input type="password" id="pw" value="hunter2secret">
+<button id="b" style="position:absolute;left:10px;top:60px;width:100px;height:30px">go</button>
+<script>
+console.log("ready");
+document.getElementById("b").onclick = function () {
+  var pw = document.getElementById("pw");
+  console.log("late:" + pw.value);
+  pw.value = "";
+};
+</script></body></html>"#;
+
+#[tokio::test]
+async fn a_secret_cleared_after_it_was_logged_stays_masked() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(CLEARED_PAGE)).await;
+    let tab = open(&port, &server.url("/")).await;
+    assert!(read_until(&port, &tab, "go").await);
+    ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
+    ok_parts(
+        send(
+            &port,
+            json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#b"}}),
+        )
+        .await,
+    );
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+    let mut logs = Value::Null;
+    for _ in 0..200 {
+        tick.tick().await;
+        let (_, read) = ok_parts(send(&port, json!({"op": "logs", "tabRef": tab})).await);
+        logs = read.unwrap();
+        if entries(&logs)
+            .iter()
+            .any(|e| e["text"].as_str().is_some_and(|t| t.starts_with("late:")))
+        {
+            break;
+        }
+    }
+    let late = entries(&logs)
+        .into_iter()
+        .find(|e| e["text"].as_str().is_some_and(|t| t.starts_with("late:")))
+        .unwrap_or_else(|| panic!("{logs}"));
+    // The field is empty now, but the value the page held when it logged it is still masked.
+    assert!(
+        !late["text"].as_str().unwrap().contains("hunter2secret"),
+        "{late}"
+    );
+    port.shutdown().await;
+}
+
 #[test]
 fn log_text_is_scrubbed_like_the_helper() {
     use super::ops_logs::{scrub_log_url, scrub_text};

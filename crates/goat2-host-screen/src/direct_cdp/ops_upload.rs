@@ -14,13 +14,14 @@ use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
 const MAX_UPLOAD_FILES: usize = 16;
-/// Staging folders kept per tab; the oldest is removed past this (MAX_STAGED_DIRS_PER_TAB).
+/// Upload calls whose staging is kept per tab; the oldest call's files go past this
+/// (uploadSecurity.ts MAX_STAGED_DIRS_PER_TAB counts calls).
 pub(crate) const MAX_STAGED_DIRS_PER_TAB: usize = 64;
 /// Checks the target is an enabled file input that takes this many files and answers the element.
 const FILE_INPUT_BY_ID_FN: &str = include_str!("js/file_input_by_id.js");
 
-/// The staging folders of a tab's uploads, removed when the tab closes.
-pub(crate) type TabUploads = std::collections::VecDeque<StagedUploadDir>;
+/// The staging folders of a tab's upload calls, removed when the tab closes.
+pub(crate) type TabUploads = std::collections::VecDeque<Vec<StagedUploadDir>>;
 
 async fn stage(files: Vec<String>, roots: Vec<PathBuf>) -> Option<Vec<StagedUpload>> {
     tokio::task::spawn_blocking(move || {
@@ -116,9 +117,8 @@ pub(crate) async fn run(
     }
     // The browser reads the copies when the page asks for the files: keep them while the tab lives.
     handle.with_tab(|t| {
-        for upload in staged {
-            t.uploads.push_back(upload.dir);
-        }
+        t.uploads
+            .push_back(staged.into_iter().map(|upload| upload.dir).collect());
         while t.uploads.len() > MAX_STAGED_DIRS_PER_TAB {
             t.uploads.pop_front();
         }

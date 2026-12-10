@@ -232,6 +232,8 @@ impl DirectCdpTabPort {
             sandbox: self.inner.config.sandbox,
             allow_loopback: self.inner.config.allow_loopback,
             policy,
+            max_tabs_per_thread: self.inner.config.max_tabs_per_thread,
+            max_tabs_total: self.inner.config.max_tabs_total,
         };
         let launch_by = deadline.min(Instant::now() + self.inner.config.launch_timeout);
         match Browser::launch(&options, self.inner.epoch[..8].to_owned(), launch_by).await {

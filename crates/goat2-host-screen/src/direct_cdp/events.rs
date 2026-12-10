@@ -165,6 +165,12 @@ fn handle(browser: &Arc<Browser>, event: CdpEvent) {
         method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
             if let Some(tab) = tab_of_session(browser, session) {
                 browser.with_tab(&tab, |t| t.logs.record(method, params));
+                if matches!(
+                    method,
+                    "Runtime.consoleAPICalled" | "Runtime.exceptionThrown"
+                ) {
+                    super::ops_logs::sweep_after_log(browser, &tab);
+                }
             }
         }
         _ => {}
@@ -285,19 +291,20 @@ fn on_attached(browser: &Arc<Browser>, parent: Option<&str>, params: &Value) {
             browser.attached.notify_waiters();
             return;
         }
-        // A popup or a page outside our contexts: never resumed, closed at once.
+        if ours {
+            // A page an agent tab opened: adopted as its popup tab before it runs (popup.rs).
+            let opener = str_at(params, "/targetInfo/openerId").map(str::to_owned);
+            let context_id = context_id.unwrap_or_default();
+            tokio::spawn(
+                browser
+                    .clone()
+                    .adopt_popup(target_id, child, context_id, opener),
+            );
+            return;
+        }
+        // A page outside our contexts: it runs with every request failed, then it is closed.
         let browser = browser.clone();
-        tokio::spawn(async move {
-            let _ = browser
-                .conn
-                .call(
-                    None,
-                    "Target.closeTarget",
-                    json!({"targetId": target_id}),
-                    deadline,
-                )
-                .await;
-        });
+        tokio::spawn(async move { browser.discard_popup(&child, &target_id).await });
         return;
     }
     let tab = {

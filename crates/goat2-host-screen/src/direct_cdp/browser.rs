@@ -3,7 +3,7 @@
 //! Every new target starts paused (browser-level and per-session auto-attach with
 //! `waitForDebuggerOnStart`) and only runs after `Fetch` interception is on for it, so no page,
 //! popup, frame or worker makes a request the guard did not see. Pages opened by a page (popups)
-//! are closed: Phase 2A serves only the tabs the agent opened.
+//! become managed `<root>:popup:<n>` tabs in their opener's context ([super::popup]).
 
 use super::egress::{AgentPolicy, EgressOptions};
 use super::guard::LoopbackGrants;
@@ -35,6 +35,9 @@ pub(crate) struct BrowserOptions {
     pub(crate) sandbox: bool,
     pub(crate) allow_loopback: bool,
     pub(crate) policy: PolicyFn,
+    /// Open tabs allowed per thread and in total (popups count too).
+    pub(crate) max_tabs_per_thread: usize,
+    pub(crate) max_tabs_total: usize,
 }
 
 /// What a session is attached to.
@@ -64,6 +67,8 @@ pub(crate) struct State {
     hop_order: VecDeque<String>,
     /// Pages auto-attached before their opener claimed them: target id -> session id.
     pub(crate) pending_pages: HashMap<String, String>,
+    /// The last popup number given out under each root opener tab (never reused).
+    pub(crate) popup_seq: HashMap<String, u64>,
     closed: HashMap<String, String>,
     closed_order: VecDeque<String>,
 }
@@ -122,8 +127,10 @@ pub(crate) struct Browser {
     pub(crate) policy: PolicyFn,
     pub(crate) attached: Notify,
     event_task: Mutex<Option<JoinHandle<()>>>,
-    tab_prefix: String,
-    next_tab: AtomicU64,
+    pub(crate) tab_prefix: String,
+    pub(crate) next_tab: AtomicU64,
+    /// (per thread, total) open tab limits.
+    pub(crate) tab_limits: (usize, usize),
 }
 
 impl std::fmt::Debug for Browser {
@@ -205,6 +212,7 @@ impl Browser {
             event_task: Mutex::new(None),
             tab_prefix,
             next_tab: AtomicU64::new(1),
+            tab_limits: (options.max_tabs_per_thread, options.max_tabs_total),
         });
         let task = tokio::spawn(super::events::run(Arc::downgrade(&browser), events));
         *browser.event_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
@@ -448,6 +456,31 @@ impl Browser {
         deadline: Instant,
     ) -> Result<String, OpenError> {
         let session = self.claim_page(target_id, deadline).await?;
+        let tab_id = format!(
+            "tab-{}-{}",
+            self.tab_prefix,
+            self.next_tab.fetch_add(1, Ordering::Relaxed)
+        );
+        self.setup_session(
+            thread_key, context, target_id, &session, tab_id, None, deadline,
+        )
+        .await
+    }
+
+    /// Turns a paused page session into the agent tab `tab_id`: interception first, then the
+    /// page domains, viewport and media, then registration, and only then the page runs.
+    #[allow(clippy::too_many_arguments)] // reason: one tab's identity, passed through once
+    pub(crate) async fn setup_session(
+        &self,
+        thread_key: &str,
+        context: &Arc<Context>,
+        target_id: &str,
+        session: &str,
+        tab_id: String,
+        popup: Option<super::tab::PopupOf>,
+        deadline: Instant,
+    ) -> Result<String, OpenError> {
+        let session = session.to_owned();
         let call = |method: &'static str, params: Value| {
             let session = session.clone();
             async move {
@@ -489,11 +522,6 @@ impl Browser {
             .and_then(Value::as_str)
             .ok_or(OpenError::Unavailable)?
             .to_owned();
-        let tab_id = format!(
-            "tab-{}-{}",
-            self.tab_prefix,
-            self.next_tab.fetch_add(1, Ordering::Relaxed)
-        );
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.frames.navigated(&main_frame_id, "about:blank", None);
@@ -520,6 +548,10 @@ impl Browser {
                     live: Default::default(),
                     logs: Default::default(),
                     uploads: Default::default(),
+                    popup,
+                    seen_secrets: Vec::new(),
+                    seen_overflow: false,
+                    sweep: (false, false),
                     needs_fresh_observe: false,
                     unknown_effect: false,
                     kept: None,

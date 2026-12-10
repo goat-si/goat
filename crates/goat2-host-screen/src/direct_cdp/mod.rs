@@ -35,6 +35,8 @@ pub(crate) mod ops_logs;
 #[cfg(test)]
 mod ops_logs_tests;
 pub(crate) mod ops_nav;
+#[cfg(test)]
+mod ops_popup_tests;
 pub(crate) mod ops_upload;
 #[cfg(test)]
 mod ops_upload_tests;
@@ -42,6 +44,7 @@ pub(crate) mod ops_wait;
 pub(crate) mod outcome;
 pub(crate) mod pierce;
 pub(crate) mod png_mask;
+pub(crate) mod popup;
 pub(crate) mod port;
 pub use port::{DirectCdpConfig, DirectCdpTabPort};
 pub(crate) mod process;

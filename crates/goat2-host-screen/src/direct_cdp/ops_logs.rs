@@ -27,6 +27,23 @@ const HTTP_METHODS: &[&str] = &[
 ];
 /// The largest integer JavaScript represents exactly (`since` is a safe integer).
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+/// Bytes of one entry's text kept (the answer shows at most 2048 UTF-16 units of it), so a page
+/// logging huge strings cannot grow host memory past about 600 x 16 KiB per tab.
+const MAX_STORED_TEXT_BYTES: usize = 16 * 1024;
+const MAX_STORED_URL_BYTES: usize = 8 * 1024;
+/// How long one background secret sweep may take.
+const SWEEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn capped(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut cut = max;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    text
+}
 
 #[derive(Clone)]
 struct NetworkInfo {
@@ -56,6 +73,11 @@ pub(crate) struct LogBuffer {
 impl LogBuffer {
     fn push(&mut self, kind: &'static str, text: String, network: Option<NetworkInfo>) {
         self.last_seq += 1;
+        let text = capped(text, MAX_STORED_TEXT_BYTES);
+        let network = network.map(|mut n| {
+            n.url = capped(n.url, MAX_STORED_URL_BYTES);
+            n
+        });
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
@@ -191,6 +213,52 @@ fn exception_message(details: &Value) -> String {
     details["text"].as_str().unwrap_or("").to_owned()
 }
 
+/// Sweeps the tab's sensitive field values in the background after the page logged something, so
+/// a value it logs and clears afterwards is still masked when logs are read (ops.rs field_secrets
+/// remembers what it sees). Sweeps on one tab coalesce.
+pub(crate) fn sweep_after_log(browser: &std::sync::Arc<super::browser::Browser>, tab_id: &str) {
+    let start = browser
+        .with_tab(tab_id, |t| {
+            if t.sweep.0 {
+                t.sweep.1 = true;
+                None
+            } else {
+                t.sweep = (true, false);
+                Some(t.session_id.clone())
+            }
+        })
+        .flatten();
+    let Some(session_id) = start else {
+        return;
+    };
+    let browser = browser.clone();
+    let tab_id = tab_id.to_owned();
+    tokio::spawn(async move {
+        loop {
+            let handle = TabHandle {
+                browser: browser.clone(),
+                tab_id: tab_id.clone(),
+                session_id: session_id.clone(),
+                request_id: String::new(),
+                deadline: tokio::time::Instant::now() + SWEEP_BUDGET,
+            };
+            let _ = super::ops::field_secrets(&handle).await;
+            let again = browser.with_tab(&tab_id, |t| {
+                if t.sweep.1 {
+                    t.sweep.1 = false;
+                    true
+                } else {
+                    t.sweep.0 = false;
+                    false
+                }
+            });
+            if again != Some(true) {
+                break;
+            }
+        }
+    });
+}
+
 /// Serves logs.
 pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let since = match request.get("since") {
@@ -200,9 +268,14 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             None => return refused("params_not_allowed"),
         },
     };
-    let Some(values) = super::ops::known_secrets(handle).await else {
+    let Some(mut values) = super::ops::known_secrets(handle).await else {
         return refused("redaction_refused");
     };
+    // Values the page held earlier (and may have cleared since) stay masked in what it logged then.
+    let Some(seen) = super::ops::seen_secrets(handle) else {
+        return refused("redaction_refused");
+    };
+    values.extend(seen);
     let redactor = DynamicSecretRedactor::new(&DynamicSecrets {
         cookies: Vec::new(),
         sensitive_values: values,

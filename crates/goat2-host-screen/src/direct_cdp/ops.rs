@@ -182,6 +182,30 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
 /// hidden by layout, in open shadow roots), so redaction never depends on what is in view.
 const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
 
+/// Distinct sensitive values remembered per tab.
+const MAX_SEEN_SECRETS: usize = 1024;
+
+/// Adds `values` to the tab's seen secrets.
+fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]) {
+    for value in values {
+        if value.is_empty() || tab.seen_secrets.contains(value) {
+            continue;
+        }
+        if tab.seen_secrets.len() >= MAX_SEEN_SECRETS {
+            tab.seen_overflow = true;
+            return;
+        }
+        tab.seen_secrets.push(value.clone());
+    }
+}
+
+/// Every sensitive value seen on the tab while it lived; None when more were seen than are kept.
+pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+    handle
+        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.clone()))
+        .flatten()
+}
+
 /// The cookie values of the tab's browser context (read from the browser, so a dialog that blocks
 /// the page's scripts does not stop it).
 pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
@@ -214,11 +238,12 @@ pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bo
         return None;
     }
     let swept = handle.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
-    let values = swept["values"]
+    let values: Vec<String> = swept["values"]
         .as_array()?
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
+    handle.with_tab(|t| remember_secrets(t, &values));
     Some((values, swept["complete"].as_bool()?))
 }
 
