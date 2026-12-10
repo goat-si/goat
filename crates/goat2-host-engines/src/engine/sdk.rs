@@ -1,7 +1,9 @@
 //! SDK and RPC engines (lane P2-S, `goat2-engine-sdk`): Cursor, OpenCode and Muse run behind one
 //! `apps/engine-helper` Node process per thread; Pi and OmO are driven from Rust over
-//! `--mode rpc`. The host supplies what the drivers cannot see: where an attachment's saved file
-//! is (the same rule as Codex) and where the Pi extension file lives under the data dir.
+//! `--mode rpc`. With [MUSE_NATIVE_ENV] set to `1`, Muse runs on the native Rust driver instead
+//! (`goat2_engine_sdk::MuseFactory`, MSP over `muse serve`), with or without the helper. The host
+//! supplies what the drivers cannot see: where an attachment's saved file is (the same rule as Codex)
+//! and where the Pi extension file lives under the data dir.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,7 +11,7 @@ use std::sync::Arc;
 
 use goat2_contracts::{ChatAttachment, EngineDriver, ThreadId};
 use goat2_engine_sdk::helper::AttachmentResolver;
-use goat2_engine_sdk::{HelperFactory, HelperLaunch, PiFactory};
+use goat2_engine_sdk::{HelperFactory, HelperLaunch, MuseFactory, PiFactory};
 
 use crate::engine::EngineFactory;
 
@@ -21,6 +23,25 @@ use crate::engine::EngineFactory;
 pub fn sdk_factories(
     data_dir: &Path,
     helper: Option<HelperLaunch>,
+) -> BTreeMap<String, Arc<dyn EngineFactory>> {
+    let muse_native = muse_native_selected(std::env::var_os(MUSE_NATIVE_ENV).as_deref());
+    sdk_factories_with(data_dir, helper, muse_native)
+}
+
+/// Opt-in switch for the native Rust Muse driver. Exactly `1` selects it; anything else (or unset)
+/// keeps Muse on the engine helper until the native driver is verified against a live `muse serve`.
+pub const MUSE_NATIVE_ENV: &str = "GOAT2_MUSE_NATIVE";
+
+/// Whether [MUSE_NATIVE_ENV]'s value selects the native Muse driver.
+pub fn muse_native_selected(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
+/// [sdk_factories] with the Muse choice made by the caller.
+pub fn sdk_factories_with(
+    data_dir: &Path,
+    helper: Option<HelperLaunch>,
+    muse_native: bool,
 ) -> BTreeMap<String, Arc<dyn EngineFactory>> {
     let threads = data_dir.join("threads");
     let resolver: AttachmentResolver =
@@ -37,6 +58,12 @@ pub fn sdk_factories(
             factories.insert(kind, Arc::new(factory));
         }
     }
+    if muse_native {
+        factories.insert(
+            EngineDriver::Muse.driver_kind().to_owned(),
+            Arc::new(MuseFactory::new().with_attachment_resolver(resolver.clone())),
+        );
+    }
     match helper {
         Some(launch) => {
             for driver in [
@@ -44,6 +71,9 @@ pub fn sdk_factories(
                 EngineDriver::Opencode,
                 EngineDriver::Muse,
             ] {
+                if muse_native && driver == EngineDriver::Muse {
+                    continue;
+                }
                 let kind = driver.driver_kind().to_owned();
                 if let Some(factory) = HelperFactory::new(driver, launch.clone()) {
                     factories.insert(
@@ -58,7 +88,8 @@ pub fn sdk_factories(
             }
         }
         None => tracing::info!(
-            "engine helper not configured (GOAT2_ENGINE_HELPER_ENTRY unset): Cursor, OpenCode and Muse are not registered"
+            muse_native,
+            "engine helper not configured (GOAT2_ENGINE_HELPER_ENTRY unset): Cursor and OpenCode are not registered, nor Muse unless native"
         ),
     }
     factories
@@ -129,6 +160,51 @@ mod tests {
             super::super::codex::attachment_path(&threads, &t1, &at("../../secret.txt")),
             None
         );
+    }
+
+    #[test]
+    fn the_native_muse_switch_is_exactly_one() {
+        use std::ffi::OsStr;
+        assert!(muse_native_selected(Some(OsStr::new("1"))));
+        for value in ["0", "true", "yes", " 1", ""] {
+            assert!(!muse_native_selected(Some(OsStr::new(value))), "{value:?}");
+        }
+        assert!(!muse_native_selected(None));
+    }
+
+    #[test]
+    fn native_muse_registers_with_or_without_the_helper_and_matches_the_helper_factory() {
+        let dir = tempfile::tempdir().unwrap();
+        let without: Vec<String> = sdk_factories_with(dir.path(), None, true)
+            .into_keys()
+            .collect();
+        assert_eq!(without, ["muse", "omo", "pi"]);
+        let helper = sdk_factories_with(
+            dir.path(),
+            Some(HelperLaunch::new("node", "/x/main.js")),
+            false,
+        );
+        let native = sdk_factories_with(
+            dir.path(),
+            Some(HelperLaunch::new("node", "/x/main.js")),
+            true,
+        );
+        assert_eq!(
+            native.keys().collect::<Vec<_>>(),
+            helper.keys().collect::<Vec<_>>()
+        );
+        for (name, factories) in [("helper", &helper), ("native", &native)] {
+            let muse = &factories["muse"];
+            assert_eq!(
+                muse.capabilities(),
+                goat2_engine_sdk::capabilities::for_driver(&EngineDriver::Muse).unwrap(),
+                "{name}"
+            );
+            assert!(muse.send_gate_support(), "{name}");
+            assert!(muse.screen_approval_identity(), "{name}");
+        }
+        assert_eq!(native["muse"].setup(), helper["muse"].setup());
+        assert_eq!(native["cursor"].setup(), helper["cursor"].setup());
     }
 
     #[test]
