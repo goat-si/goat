@@ -44,6 +44,11 @@ interface GoatBotMarkdownProps {
   readonly visualScopeId?: string | undefined;
   /** A live-html visual's follow-up button (goat-viz `followUp`): sends its prompt to the bot as a message. */
   readonly onVisualFollowUp?: ((prompt: string) => void) | undefined;
+  /**
+   * Native text selection under a long press; off where the bubble's long press opens the message
+   * menu instead. Defaults to on.
+   */
+  readonly selectable?: boolean | undefined;
 }
 
 /**
@@ -168,6 +173,7 @@ function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
     <SelectableMarkdownText
       markdown={text}
       preserveSoftBreaks
+      selectable={props.selectable ?? true}
       textStyle={textStyle}
       onLinkPress={openLink}
       linkCustomization={linkCustomization}

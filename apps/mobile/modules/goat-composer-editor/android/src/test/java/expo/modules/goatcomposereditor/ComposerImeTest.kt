@@ -39,6 +39,25 @@ class ComposerImeTest {
   }
 
   @Test
+  fun appliesASendClearBehindUnrenderedNativeEvents() {
+    // Send clears the box while a caret or keyboard event is still on its way to JS.
+    assertTrue(shouldApplyControlledDocument(true, 4, 5, false, false))
+    assertTrue(shouldApplyControlledDocument(true, 4, 5, true, false))
+    // Without a replacement a lagging render stays rejected, as does a mismatched echo.
+    assertFalse(shouldApplyControlledDocument(false, 4, 5, false, false))
+    assertFalse(shouldApplyControlledDocument(false, 5, 5, true, false))
+    assertTrue(shouldApplyControlledDocument(false, 5, 5, true, true))
+    assertTrue(shouldApplyControlledDocument(false, 5, 5, false, false))
+  }
+
+  @Test
+  fun keepsOnlyTypingAppendedAfterTheTextJsSent() {
+    assertEquals(" 다음", typingAfterReplaceBase("보냈다", "보냈다 다음"))
+    assertNull(typingAfterReplaceBase("보냈다", "보냈다"))
+    assertNull(typingAfterReplaceBase("보냈다", "X보냈다"))
+  }
+
+  @Test
   fun deferredImeSelectionYieldsToNewerUserCursorMoveAndAppliesOnComposingFinish() {
     // User cursor move after composition ends supersedes a stale deferred selection.
     assertNull(

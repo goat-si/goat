@@ -28,6 +28,26 @@ private extension GoatComposerEditorView {
     let data = try! JSONSerialization.data(withJSONObject: payload)
     setControlledDocumentJson(String(decoding: data, as: UTF8.self))
   }
+
+  /// A payload as JS renders it, with an explicit revision stamp and replacement revision.
+  func apply(_ value: String, mostRecentEventCount: Int, replaceRevision: Int, replaceBase: String? = nil, echo: Bool = false) {
+    var payload: [String: Any] = [
+      "value": value,
+      "selection": NSNull(),
+      "tokensJson": "[]",
+      "mostRecentEventCount": mostRecentEventCount,
+      "isNativeEcho": echo,
+      "replaceRevision": replaceRevision,
+    ]
+    if let replaceBase { payload["replaceBase"] = replaceBase }
+    let data = try! JSONSerialization.data(withJSONObject: payload)
+    setControlledDocumentJson(String(decoding: data, as: UTF8.self))
+  }
+
+  var latestEventCount: Int {
+    let counts = (onComposerChange.payloads + onComposerSelectionChange.payloads).compactMap { $0["eventCount"] as? Int }
+    return counts.max() ?? 0
+  }
 }
 
 func mention(_ label: String, at start: Int, source: String = "@README.md") -> String {
@@ -155,6 +175,65 @@ do {
   check(view.editor.markedTextRange == nil, "The cleared box kept the IME composition")
   check(view.editor.selectedRange == NSRange(location: 0, length: 0), "The cleared box kept a stale caret")
   print("Controlled clear during an IME composition passed")
+}
+
+do {
+  // Send clears the box while a caret or Korean keyboard event is still on its way to JS: the clear
+  // is stamped behind the native revision, and a replacement must still win.
+  let view = makeEditor("")
+  view.editor.insertText("됐다 너한태 내가 뭘바라겠냐")
+  let acknowledged = view.latestEventCount
+  view.editor.selectedRange = NSRange(location: 3, length: 0)
+  view.editor.delegate?.textViewDidChangeSelection?(view.editor)
+  check(view.latestEventCount > acknowledged, "Harness could not emit an unrendered native event")
+  view.apply("", mostRecentEventCount: acknowledged, replaceRevision: 1)
+  check(view.text == "", "A Send clear behind an unrendered native event left the sent text in the box: \(view.text)")
+  check(view.editor.selectedRange == NSRange(location: 0, length: 0), "The cleared box kept a stale caret")
+  // Later renders of the same replacement stay behind the revision and change nothing.
+  view.apply("됐다 너한태 내가 뭘바라겠냐", mostRecentEventCount: acknowledged, replaceRevision: 1)
+  check(view.text == "", "A stale render of the sent text came back after the clear")
+  // Events after the clear carry the applied replacement, so JS can drop the ones raised before it.
+  view.editor.insertText("네")
+  check(view.onComposerChange.payloads.last?["replaceRevision"] as? Int == 1, "Events after a replacement do not report it")
+  print("Controlled clear behind an unrendered native event passed")
+}
+
+do {
+  // The same race while the keyboard is still composing the last syllable.
+  let view = makeEditor("")
+  view.editor.insertText("뭘바라겠")
+  let acknowledged = view.latestEventCount
+  view.editor.setMarkedText("냐", selectedRange: NSRange(location: 1, length: 0))
+  check(view.editor.markedTextRange != nil, "Harness could not start a Korean composition")
+  check(view.latestEventCount > acknowledged, "The composition did not emit a native event")
+  view.apply("", mostRecentEventCount: acknowledged, replaceRevision: 3)
+  check(view.text == "", "A Send clear behind a composing syllable left text in the box: \(view.text)")
+  check(view.editor.markedTextRange == nil, "The cleared box kept the composition")
+  print("Controlled clear behind a composing syllable passed")
+}
+
+do {
+  // A word typed after Send, before the clear reached native: JS never saw it, so the clear keeps it.
+  let view = makeEditor("")
+  view.editor.insertText("보냈다")
+  let acknowledged = view.latestEventCount
+  view.editor.selectedRange = NSRange(location: view.editor.textStorage.length, length: 0)
+  view.editor.insertText(" 다음")
+  view.apply("", mostRecentEventCount: acknowledged, replaceRevision: 1, replaceBase: "보냈다")
+  check(view.text == " 다음", "A word typed after Send was lost or kept the sent text: \(view.text)")
+  check(view.editor.selectedRange == NSRange(location: 3, length: 0), "The kept word lost the caret at its end")
+  let reported = view.onComposerChange.payloads.last
+  check(reported?["value"] as? String == " 다음", "The kept word was not reported to JS")
+  check(reported?["replaceRevision"] as? Int == 1, "The kept word was reported before the replacement")
+  // Text that no longer starts with what JS sent is not an append: the clear wins.
+  let edited = makeEditor("")
+  edited.editor.insertText("보냈다")
+  let seen = edited.latestEventCount
+  edited.editor.selectedRange = NSRange(location: 0, length: 0)
+  edited.editor.insertText("X")
+  edited.apply("", mostRecentEventCount: seen, replaceRevision: 1, replaceBase: "보냈다")
+  check(edited.text == "", "A clear over a mid-text edit kept the sent text: \(edited.text)")
+  print("Typing after Send kept over the clear passed")
 }
 
 do {

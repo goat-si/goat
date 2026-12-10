@@ -343,7 +343,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
             linkRecognition={linkRecognition}
             containerStyle={{ flexShrink: 1, minWidth: 0 }}
             flavor="github"
-            selectable
+            selectable={props.selectable ?? true}
             selectionClipboard={selectionClipboard}
             selectionMenuConfig={selectionMenuConfig}
             selectionColor={props.textStyle.selectionColor}

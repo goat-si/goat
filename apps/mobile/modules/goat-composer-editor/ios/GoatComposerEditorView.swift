@@ -33,6 +33,11 @@ private struct ComposerControlledDocumentPayload: Decodable {
   let tokensJson: String
   let mostRecentEventCount: Int
   let isNativeEcho: Bool
+  /// Bumped by JS each time its owner replaces the text itself (Send clears the box); 0 when none.
+  let replaceRevision: Int?
+  /// With a replacement: the text JS last saw in the box. Typing native appended after it, which JS
+  /// never saw, is kept after the replaced value.
+  let replaceBase: String?
 }
 
 private struct ComposerThemePayload: Decodable {
@@ -469,6 +474,8 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
   private var isReadOnly = false
   private var isApplyingControlledValue = false
   private var nativeEventCount = 0
+  /// The owner's last replacement this view applied; every edit event reports it.
+  private var lastAppliedReplaceRevision = 0
   private var lastContentSize = CGSize.zero
   private var iconImages: [String: UIImage] = [:]
   private var pendingIconUris = Set<String>()
@@ -664,27 +671,55 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
   }
 
   func setControlledDocumentJson(_ documentJson: String) {
-    guard let document = decode(ComposerControlledDocumentPayload.self, from: documentJson),
-          document.mostRecentEventCount >= nativeEventCount else {
+    guard let document = decode(ComposerControlledDocumentPayload.self, from: documentJson) else {
       return
     }
-    if document.isNativeEcho && textView.serializedText() != document.value {
-      return
+    // A replacement (Send clearing the box) wins over native events JS has not seen yet: a caret
+    // move or a Korean keyboard callback raised while the clear crossed the bridge must not keep the
+    // sent text. Events from before it are dropped in JS by the revision they report.
+    let replaceRevision = document.replaceRevision ?? lastAppliedReplaceRevision
+    let isReplacement = replaceRevision != lastAppliedReplaceRevision
+    if !isReplacement {
+      guard document.mostRecentEventCount >= nativeEventCount else {
+        return
+      }
+      if document.isNativeEcho && textView.serializedText() != document.value {
+        return
+      }
     }
+    lastAppliedReplaceRevision = replaceRevision
+    let keptTyping = isReplacement ? typingAfter(document.replaceBase) : nil
     if tokensJson != document.tokensJson {
       tokensJson = document.tokensJson
       tokens = decode([ComposerTokenPayload].self, from: document.tokensJson) ?? []
     }
     let previousSelection = sourceSelection()
-    value = document.value
+    value = document.value + (keptTyping ?? "")
     // Echoes carry no selection; a caret request still waiting on an IME composition survives them.
-    if let selection = document.selection {
+    if keptTyping != nil {
+      let end = (value as NSString).length
+      requestedSelection = ComposerSelectionPayload(start: end, end: end)
+      requestedSelectionValue = value
+    } else if let selection = document.selection {
       requestedSelection = selection
       requestedSelectionValue = document.value
     }
-    applyControlledDocument()
+    applyControlledDocument(replacing: isReplacement)
     applyRequestedSelection()
     cancelFocusingTapRestoreIfSelectionMoved(from: previousSelection)
+    if keptTyping != nil {
+      // JS dropped the events that carried this typing (they predate the replacement); report it again.
+      onComposerChange(nativeEditPayload(value: textView.serializedText()))
+    }
+  }
+
+  /// What was typed after `base` (the text JS last saw) when the box still starts with it.
+  private func typingAfter(_ base: String?) -> String? {
+    guard let base else { return nil }
+    let current = textView.serializedText() as NSString
+    let baseLength = (base as NSString).length
+    guard current.length > baseLength, current.hasPrefix(base) else { return nil }
+    return current.substring(from: baseLength)
   }
 
   func setThemeJson(_ themeJson: String) {
@@ -888,7 +923,20 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     onComposerBlur()
   }
 
-  private func applyControlledDocument(force: Bool = false) {
+  private func applyControlledDocument(force: Bool = false, replacing: Bool = false) {
+    if replacing && textView.serializedText() != value {
+      // The keyboard keeps its own state for the text it typed: a Korean syllable composed without
+      // marked text, autocorrect and predictions. Tell it the document changed under it and end any
+      // composition, so the next keystroke starts fresh instead of joining the sent text.
+      isApplyingControlledValue = true
+      textView.inputDelegate?.textWillChange(textView)
+      textView.unmarkText()
+      if value.isEmpty {
+        textView.text = ""
+      }
+      textView.inputDelegate?.textDidChange(textView)
+      isApplyingControlledValue = false
+    }
     // Rebuilding the attributed string tears down an active IME composition.
     // Same-text redraws (chips, typography) wait while marked text exists;
     // committing the composition sends a new value from JS, and that update
@@ -905,7 +953,8 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
       textView.unmarkText()
       isApplyingControlledValue = false
     }
-    let shouldForce = force || hasDeferredForcedRebuild
+    // A replacement always rebuilds: clearing `text` above resets the typing attributes.
+    let shouldForce = force || hasDeferredForcedRebuild || replacing
     let currentSource = textView.serializedText()
     guard shouldForce || currentSource != value || !documentMatchesExpectedTokens() else {
       updatePlaceholderVisibility()
@@ -1188,6 +1237,7 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
       "selection": ["start": selection.start, "end": selection.end],
       "eventCount": nativeEventCount,
       "trailingInlineSource": NSNull(),
+      "replaceRevision": lastAppliedReplaceRevision,
     ]
     let storage = textView.textStorage
     if storage.length > 0,

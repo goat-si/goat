@@ -90,6 +90,8 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   private var autoCorrect = true
   private var spellCheck = true
   private var nativeEventCount = 0
+  /** The owner's last replacement this view applied; every edit event reports it. */
+  private var lastAppliedReplaceRevision = 0
 
   init {
     editor.setBackgroundColor(Color.TRANSPARENT)
@@ -142,6 +144,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         payload + mapOf(
           "value" to editor.text.toString(),
           "eventCount" to nativeEventCount,
+          "replaceRevision" to lastAppliedReplaceRevision,
           "selection" to currentSelectionPayload(),
         )
       )
@@ -186,6 +189,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         mapOf(
           "value" to editor.text.toString(),
           "eventCount" to nativeEventCount,
+          "replaceRevision" to lastAppliedReplaceRevision,
           "text" to text,
           "selection" to currentSelectionPayload(start, end),
         ),
@@ -225,6 +229,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
               "value" to nextValue,
               "selection" to selection,
               "eventCount" to nativeEventCount,
+              "replaceRevision" to lastAppliedReplaceRevision,
             ),
           )
           scheduleContentSizeEmit()
@@ -254,16 +259,39 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     } catch (_: Exception) {
       return
     }
-    val mostRecentEventCount = document.optInt("mostRecentEventCount", -1)
-    if (mostRecentEventCount < nativeEventCount) return
-
-    val value = document.optString("value")
     val currentText = editor.text.toString()
-    if (document.optBoolean("isNativeEcho") && currentText != value) return
+    val documentValue = document.optString("value")
+    val replaceRevision = document.optInt("replaceRevision", lastAppliedReplaceRevision)
+    val replacing = replaceRevision != lastAppliedReplaceRevision
+    if (
+      !shouldApplyControlledDocument(
+        replacing = replacing,
+        mostRecentEventCount = document.optInt("mostRecentEventCount", -1),
+        nativeEventCount = nativeEventCount,
+        isNativeEcho = document.optBoolean("isNativeEcho"),
+        echoMatchesText = currentText == documentValue,
+      )
+    ) {
+      return
+    }
+    lastAppliedReplaceRevision = replaceRevision
+    // Typing appended after the text JS last saw (it never saw these keystrokes) survives a Send clear.
+    val keptTyping =
+      if (replacing && document.has("replaceBase") && !document.isNull("replaceBase")) {
+        typingAfterReplaceBase(document.optString("replaceBase"), currentText)
+      } else {
+        null
+      }
+    val value = documentValue + (keptTyping ?: "")
 
     val nextTokensJson = document.optString("tokensJson", "[]")
     val nextTokens = if (nextTokensJson == tokensJson) tokens else parseTokens(nextTokensJson)
-    val requestedSelection = document.optJSONObject("selection")
+    val requestedSelection =
+      if (keptTyping != null) {
+        JSONObject(mapOf("start" to value.length, "end" to value.length))
+      } else {
+        document.optJSONObject("selection")
+      }
     val previousSelectionStart = editor.selectionStart.coerceAtLeast(0)
     val previousSelectionEnd = editor.selectionEnd.coerceAtLeast(0)
     val valueChanged = currentText != value
@@ -280,7 +308,9 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         clearComposingSpansForControlledReset(editor.text)
         editor.setText(value)
         lastEmittedValue = value
-        if (composing) {
+        // A replacement (Send) also resets the keyboard, so its next keystroke cannot join a
+        // syllable or prediction from the sent text.
+        if (composing || replacing) {
           val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
           imm?.restartInput(editor)
         }
@@ -315,6 +345,18 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
       }
     } finally {
       applyingNativeValue = false
+    }
+    if (keptTyping != null) {
+      // JS dropped the events that carried this typing (they predate the replacement); report it again.
+      nativeEventCount += 1
+      onComposerChange(
+        mapOf(
+          "value" to editor.text.toString(),
+          "selection" to currentSelectionPayload(),
+          "eventCount" to nativeEventCount,
+          "replaceRevision" to lastAppliedReplaceRevision,
+        ),
+      )
     }
     scheduleContentSizeEmit()
   }
@@ -516,6 +558,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         "value" to editor.text.toString(),
         "selection" to currentSelectionPayload(start, end),
         "eventCount" to nativeEventCount,
+        "replaceRevision" to lastAppliedReplaceRevision,
       ),
     )
   }
@@ -674,6 +717,27 @@ internal fun hasActiveComposingSpan(editable: Editable?): Boolean =
 internal fun clearComposingSpansForControlledReset(editable: Editable?) {
   editable?.let { BaseInputConnection.removeComposingSpans(it) }
 }
+
+/**
+ * A payload older than the view's own edits is stale, unless it is the owner's replacement (Send
+ * clearing the box): that wins over native events JS has not seen yet, which JS then drops by the
+ * replacement revision they report.
+ */
+internal fun shouldApplyControlledDocument(
+  replacing: Boolean,
+  mostRecentEventCount: Int,
+  nativeEventCount: Int,
+  isNativeEcho: Boolean,
+  echoMatchesText: Boolean,
+): Boolean {
+  if (replacing) return true
+  if (mostRecentEventCount < nativeEventCount) return false
+  return !isNativeEcho || echoMatchesText
+}
+
+/** What was typed after [base] (the text JS last saw) while the box still starts with it. */
+internal fun typingAfterReplaceBase(base: String, current: String): String? =
+  if (current.length > base.length && current.startsWith(base)) current.substring(base.length) else null
 
 internal fun shouldEmitPureSelectionChange(currentText: String, lastEmittedValue: String): Boolean =
   currentText == lastEmittedValue

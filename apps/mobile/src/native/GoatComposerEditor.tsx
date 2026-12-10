@@ -13,6 +13,7 @@ export function ComposerEditor({
   appChipIconUris: _appChipIconUris,
   selection,
   replaceRevision: _replaceRevision,
+  replaceKeepsTyping: _replaceKeepsTyping,
   onPasteImages,
   onPasteText: _onPasteText,
   style,

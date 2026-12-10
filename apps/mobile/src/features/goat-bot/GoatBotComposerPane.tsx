@@ -136,11 +136,15 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
   const [text, setText] = useState(templateDraft);
   // Counts the times this pane replaced the box itself, so the native editor applies those values
   // over keystrokes it has not rendered yet (a Send tapped while the chat streams).
-  const [replaceRevision, setReplaceRevision] = useState(0);
-  const replaceText = useCallback((next: string) => {
+  const [replacement, setReplacement] = useState({ revision: 0, keepsTyping: false });
+  // Only Send keeps typing made after it; an owner reset, a drafted request or a settings prompt
+  // replaces the box outright.
+  const replaceText = useCallback((next: string, keepsTyping = false) => {
     setText(next);
-    setReplaceRevision((revision) => revision + 1);
+    setReplacement((current) => ({ revision: current.revision + 1, keepsTyping }));
   }, []);
+  const clearSent = useCallback(() => replaceText("", true), [replaceText]);
+  const replacePrompt = useCallback((prompt: string) => replaceText(prompt), [replaceText]);
   const inputRef = useRef<ComposerEditorHandle>(null);
   const pendingFocusCaret = useRef<number | null>(null);
   const [pendingFocusTick, setPendingFocusTick] = useState(0);
@@ -239,7 +243,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       if (answerBlockedByFiles) return;
       if (onAnswer(text.trim(), target.taskId, target.questionId)) {
         answering.stop();
-        replaceText("");
+        clearSent();
         triggerGoatBotSelectionHaptic();
         onSent();
       }
@@ -250,7 +254,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     if (onSend(outgoing, attachments)) {
       onClearUnread();
       files.sent();
-      replaceText("");
+      clearSent();
       triggerGoatBotSelectionHaptic();
       onSent();
     }
@@ -269,7 +273,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     ownerId: `goat-bot:${historyEnvironmentId ?? ""}:${member?.botId ?? "main"}`,
     editorRef: inputRef,
     prompt: text,
-    onPromptChange: replaceText,
+    onPromptChange: replacePrompt,
     runtimeMode,
     onUpdateRuntimeMode,
   });
@@ -287,7 +291,8 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       title={title}
       inputRef={inputRef}
       text={text}
-      replaceRevision={replaceRevision}
+      replaceRevision={replacement.revision}
+      replaceKeepsTyping={replacement.keepsTyping}
       onChangeText={setText}
       editable={canSend}
       canSend={canSubmit}

@@ -47,6 +47,8 @@ const EMPTY_SKILLS: NonNullable<ComposerEditorProps["skills"]> = [];
 
 type NativeEdit = Omit<ComposerNativeEventSnapshot, "selection"> & {
   readonly selection: ComposerEditorSelection;
+  /// The owner replacement native had applied when it raised the event; older builds omit it.
+  readonly replaceRevision?: number;
 };
 type NativeEditorEvent = NativeSyntheticEvent<NativeEdit>;
 
@@ -130,6 +132,7 @@ export function ComposerEditor({
   skills = EMPTY_SKILLS,
   selection,
   replaceRevision,
+  replaceKeepsTyping = false,
   style,
   textStyle,
   onChangeText,
@@ -273,6 +276,14 @@ export function ComposerEditor({
   );
   const isNativeEcho =
     controlledEventCount === mostRecentEventCount && acknowledgesLatestNativeEvent;
+  // Native applies a payload with a new replace revision over its own unrendered events, and its
+  // later events report the revision, so the ones raised before the replacement are dropped below.
+  const nativeReplaceRevision = replaceRevision ?? 0;
+  // The text JS last saw in the box: on Send, native keeps anything typed after it that JS never saw.
+  const replaceBase =
+    replacedValue === null || !replaceKeepsTyping
+      ? null
+      : (nativeEventSnapshots.at(-1)?.value ?? null);
   const controlledDocumentJson = useMemo(
     () =>
       JSON.stringify({
@@ -281,8 +292,18 @@ export function ComposerEditor({
         tokensJson,
         mostRecentEventCount: controlledEventCount,
         isNativeEcho,
+        replaceRevision: nativeReplaceRevision,
+        replaceBase,
       }),
-    [props.value, isNativeEcho, selection, tokensJson, controlledEventCount],
+    [
+      props.value,
+      isNativeEcho,
+      selection,
+      tokensJson,
+      controlledEventCount,
+      nativeReplaceRevision,
+      replaceBase,
+    ],
   );
   useEffect(() => {
     if (!acknowledgesLatestNativeEvent) return;
@@ -315,10 +336,21 @@ export function ComposerEditor({
     controlledDocumentJson,
   ]);
   const acceptNativeEvent = useCallback(
-    ({ eventCount, value, selection: nextSelection, trailingInlineSource: trailing }: NativeEdit) => {
+    (
+      {
+        eventCount,
+        value,
+        selection: nextSelection,
+        trailingInlineSource: trailing,
+        replaceRevision: eventReplaceRevision,
+      }: NativeEdit,
+      currentReplaceRevision: number,
+    ) => {
       const acknowledgedEventCount = acknowledgeComposerNativeEvent(
         mostRecentEventCountRef.current,
         eventCount,
+        eventReplaceRevision,
+        currentReplaceRevision,
       );
       if (acknowledgedEventCount === null) {
         return false;
@@ -376,14 +408,14 @@ export function ComposerEditor({
       maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
       style={style as StyleProp<ViewStyle>}
       onComposerChange={(event) => {
-        const acknowledgedEventCount = acceptNativeEvent(event.nativeEvent);
+        const acknowledgedEventCount = acceptNativeEvent(event.nativeEvent, nativeReplaceRevision);
         if (acknowledgedEventCount === false) return;
         onChangeText(event.nativeEvent.value);
         onSelectionChange?.(event.nativeEvent.selection);
         setMostRecentEventCount(acknowledgedEventCount);
       }}
       onComposerSelectionChange={(event) => {
-        const acknowledgedEventCount = acceptNativeEvent(event.nativeEvent);
+        const acknowledgedEventCount = acceptNativeEvent(event.nativeEvent, nativeReplaceRevision);
         if (acknowledgedEventCount === false) return;
         // Selection events may carry post-edit text; publish it with its revision or stale drafts can overwrite native text.
         if (event.nativeEvent.value !== props.value) {
@@ -396,7 +428,7 @@ export function ComposerEditor({
       onComposerContextPress={(event) => props.onContextPress?.(event.nativeEvent)}
       onComposerPasteContext={(event) => {
         const paste = event.nativeEvent;
-        const acknowledgedEventCount = acceptNativeEvent(paste);
+        const acknowledgedEventCount = acceptNativeEvent(paste, nativeReplaceRevision);
         if (acknowledgedEventCount === false) return;
         onChangeText(paste.value);
         onSelectionChange?.(paste.selection);
@@ -405,7 +437,7 @@ export function ComposerEditor({
       }}
       onComposerPasteText={(event) => {
         const paste = event.nativeEvent;
-        const acknowledgedEventCount = acceptNativeEvent(paste);
+        const acknowledgedEventCount = acceptNativeEvent(paste, nativeReplaceRevision);
         if (acknowledgedEventCount === false) return;
         // Sync before capturing async paste targets; props may lag the last native keystroke.
         onChangeText(paste.value);

@@ -187,3 +187,17 @@ describe("a value the parent replaced itself", () => {
   });
 });
 
+
+describe("acknowledgeComposerNativeEvent with a replacement", () => {
+  it("drops a native event raised before native applied the owner's replacement", () => {
+    // Send bumped the replacement to 1; this caret event was raised at 0 and carries the sent text.
+    expect(acknowledgeComposerNativeEvent(4, 5, 0, 1)).toBeNull();
+  });
+
+  it("accepts events raised after the replacement and events from builds that omit it", () => {
+    expect(acknowledgeComposerNativeEvent(4, 6, 1, 1)).toBe(6);
+    expect(acknowledgeComposerNativeEvent(4, 6, undefined, 1)).toBe(6);
+    // A recycled native view may report a higher revision than a new owner's first one.
+    expect(acknowledgeComposerNativeEvent(0, 1, 5, 0)).toBe(1);
+  });
+});
