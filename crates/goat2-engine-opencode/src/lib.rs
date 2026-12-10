@@ -13,11 +13,16 @@
 //! (`crates/goat2-host-engines/src/engine/sdk.rs`); otherwise the helper path stays in place.
 
 pub(crate) mod common;
+mod factory;
 pub(crate) mod runtime;
 pub(crate) mod seam;
 pub(crate) mod select;
+pub(crate) mod session;
+pub(crate) mod sink;
 pub(crate) mod v1;
 pub(crate) mod v2;
+
+pub use factory::OpencodeFactory;
 
 /// The opt-in switch: `GOAT2_OPENCODE_NATIVE=1` runs OpenCode natively instead of through
 /// `apps/engine-helper`. Any other value, or none, keeps the helper.

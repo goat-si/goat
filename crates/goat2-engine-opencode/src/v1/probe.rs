@@ -82,8 +82,16 @@ fn report(
     if let Some(cli) = cli {
         value["cli"] = json!(cli);
     }
-    let probe: ProviderProbeResult =
-        serde_json::from_value(value).unwrap_or_else(|_| unreachable!("fixed probe shape"));
+    // The shape is fixed; should it ever not decode, the probe reports an error, never panics.
+    let probe: ProviderProbeResult = serde_json::from_value(value).unwrap_or_else(|_| {
+        crate::factory::error_probe(
+            installed,
+            None,
+            goat2_contracts::ServerProviderAuthStatus::Unknown,
+            "OpenCode could not be probed",
+            None,
+        )
+    });
     ProbeReport {
         probe,
         capabilities: None,

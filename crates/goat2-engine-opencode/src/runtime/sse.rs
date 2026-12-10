@@ -214,6 +214,104 @@ impl SseStream {
     }
 }
 
+/// Events read by a background task ([SseStream::pump]): the stream is drained continuously (as
+/// the TS SDK's subscription does) and a silence bound counts from the last bytes received,
+/// comments and keep-alives included (the helper's `onActivity` timer, opencode2/runtime.ts:322-327),
+/// whether or not the consumer is polling. Dropping it stops the task and closes the connection.
+pub(crate) struct PumpedEvents {
+    events: tokio::sync::mpsc::UnboundedReceiver<Result<SseEvent, HttpError>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl std::fmt::Debug for PumpedEvents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PumpedEvents").finish_non_exhaustive()
+    }
+}
+
+impl PumpedEvents {
+    /// The next event; `Some(Err(HttpError::Timeout))` when the server stayed silent past the
+    /// bound, `Some(Err(_))` on a failed connection, `None` when the server ended the stream.
+    /// Nothing follows an error.
+    pub(crate) async fn next(&mut self) -> Option<Result<SseEvent, HttpError>> {
+        self.events.recv().await
+    }
+}
+
+impl Drop for PumpedEvents {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl SseStream {
+    /// Read the next chunk, failing with [HttpError::Timeout] after `silence` without bytes.
+    async fn chunk_within(
+        &mut self,
+        silence: Option<std::time::Duration>,
+    ) -> Option<Result<(), HttpError>> {
+        let response = self.response.as_mut()?;
+        let read = match silence {
+            Some(bound) => match tokio::time::timeout(bound, response.chunk()).await {
+                Ok(read) => read,
+                Err(_) => {
+                    self.response = None;
+                    return Some(Err(HttpError::Timeout));
+                }
+            },
+            None => response.chunk().await,
+        };
+        match read {
+            Ok(Some(chunk)) => match self.parser.feed(&chunk) {
+                Ok(events) => {
+                    self.ready.extend(events);
+                    Some(Ok(()))
+                }
+                Err(error) => {
+                    self.response = None;
+                    Some(Err(error))
+                }
+            },
+            Ok(None) => {
+                self.response = None;
+                None
+            }
+            Err(error) => {
+                self.response = None;
+                Some(Err(if error.is_timeout() {
+                    HttpError::Timeout
+                } else {
+                    HttpError::Connect
+                }))
+            }
+        }
+    }
+
+    /// Drain this stream on a background task with a silence bound counted from the last bytes
+    /// received (None = no bound). See [PumpedEvents].
+    pub(crate) fn pump(mut self, silence: Option<std::time::Duration>) -> PumpedEvents {
+        let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            loop {
+                while let Some(event) = self.ready.pop_front() {
+                    if tx.send(Ok(event)).is_err() {
+                        return;
+                    }
+                }
+                match self.chunk_within(silence).await {
+                    Some(Ok(())) => {}
+                    Some(Err(error)) => {
+                        let _ = tx.send(Err(error));
+                        return;
+                    }
+                    None => return,
+                }
+            }
+        });
+        PumpedEvents { events, task }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
