@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vite-plus/test";
+import * as sharedPath from "@goat2/client/path";
 
 import {
   fileRoutePathSegments,
   isAudioPreviewFile,
+  isAbsolutePath,
   isMarkdownPreviewFile,
   needsWorkspaceFileContents,
   resolveFileLinkPath,
   resolveMarkdownFileLinkPath,
   resolveWorkspaceRelativeFilePath,
 } from "./filePath";
+
+describe("absolute path classification", () => {
+  it("is @goat2/client's rule, not a phone copy", () => {
+    expect(isAbsolutePath).toBe(sharedPath.isAbsolutePath);
+  });
+});
 
 describe("resolveFileLinkPath", () => {
   it.each([

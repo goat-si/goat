@@ -172,6 +172,20 @@ export class FakeArtifacts {
       case "artifact_promote":
       case "artifact_restore":
         return this.write(scope, frame);
+      case "artifact_set_pinned": {
+        // The host's retention pin (goat2-host-store artifacts): at most 25 pinned versions per artifact.
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        const index = a.versions.findIndex((x) => x.record.version === frame.version);
+        const target = a.versions[index];
+        if (!target) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
+        const pinned = frame.pinned === true;
+        if (pinned && !target.record.pinned && a.versions.filter((x) => x.record.pinned).length >= 25) {
+          return { ok: false, code: "conflict", reason: "pinned_version_limit_exceeded", message: "This artifact already has 25 pinned versions." };
+        }
+        a.versions[index] = { text: target.text, record: { ...target.record, pinned } };
+        return { ok: true, value: { artifactDetail: { artifact: a.record, versions: [...a.versions].reverse().map((v) => v.record) } } };
+      }
       case "artifact_render_open": {
         const a = find(frame.artifactId);
         if (!a) return missing;

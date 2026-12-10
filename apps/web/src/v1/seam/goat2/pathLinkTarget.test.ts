@@ -1,8 +1,15 @@
 // pathLinkTarget.ts: GOAT 1's cases (packages/v1/shared/src/fileLinks.test.ts), exact output for position suffixes,
 // home folders and separators, and a parity sweep comparing the local copy with the GOAT 1 module.
 import * as v1 from "@goat/shared/fileLinks";
+import * as sharedPath from "@goat2/client/path";
 import { describe, expect, it } from "vitest";
-import { resolvePathLinkTarget } from "./pathLinkTarget";
+import { isWindowsAbsolutePath, resolvePathLinkTarget } from "./pathLinkTarget";
+
+describe("absolute path classification", () => {
+  it("is @goat2/client's rule, not a web copy", () => {
+    expect(isWindowsAbsolutePath).toBe(sharedPath.isWindowsAbsolutePath);
+  });
+});
 
 describe("resolvePathLinkTarget", () => {
   it.each([
