@@ -171,6 +171,13 @@ impl Fake {
                     unsafe {
                         libc::close(0);
                     }
+                    #[cfg(windows)]
+                    // SAFETY: the fake no longer reads its standard input handle.
+                    unsafe {
+                        use windows_sys::Win32::Foundation::CloseHandle;
+                        use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+                        CloseHandle(GetStdHandle(STD_INPUT_HANDLE));
+                    }
                     self.log(json!({"kind": "stdin_closed"}));
                 }
                 match subtype {
