@@ -7,6 +7,8 @@ pub mod chunk;
 pub mod config_store;
 pub mod conversations;
 pub mod dedup;
+#[cfg(test)]
+mod full_access_tests;
 pub mod lease;
 mod manager_connections;
 mod manager_inbound;

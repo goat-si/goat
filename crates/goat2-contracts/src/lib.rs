@@ -63,6 +63,7 @@ pub mod model;
 pub mod model_policy;
 pub mod notifications;
 pub mod panel;
+pub mod parent;
 pub mod peer;
 pub mod phone;
 pub mod pool_brain;

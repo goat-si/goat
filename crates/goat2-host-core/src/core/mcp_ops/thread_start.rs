@@ -528,10 +528,7 @@ impl Host {
                 side_chat_of: None,
                 title,
                 bot_id: parent.bot_id.clone(),
-                parent: Some(ParentRef {
-                    thread_id: caller.thread_id.clone(),
-                    by_item_id: by_item_id.clone(),
-                }),
+                parent: Some(ParentRef::new(caller.thread_id.clone(), by_item_id.clone())),
                 launched_by: None,
                 engine: EngineConfig {
                     interaction_mode: Some(child_interaction_mode),

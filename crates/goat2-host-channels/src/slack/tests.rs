@@ -1806,14 +1806,11 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
     let started = mgr.start_connection("slack-ceiling", "mac-1", T0).unwrap();
     let seq = started.lease.as_ref().unwrap().lease_seq;
 
-    // 1. Default issue_link_code carries fail-closed ApprovalRequired ceiling.
+    // 1. Default issue_link_code carries the owner default FullAccess ceiling.
     let default_code = mgr
         .issue_link_code("slack-ceiling", "acct-default", T0 + 10, 60_000)
         .unwrap();
-    assert_eq!(
-        default_code.runtime_mode_ceiling,
-        RuntimeMode::ApprovalRequired
-    );
+    assert_eq!(default_code.runtime_mode_ceiling, RuntimeMode::FullAccess);
     let redeem_default = SlackInboundEvent {
         connection_id: "slack-ceiling".into(),
         holder_machine_id: "mac-1".into(),
@@ -1837,7 +1834,7 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         SlackIngestOutcome::AccountLinked { .. }
     ));
 
-    // Requesting FullAccess as default-linked user is capped at ApprovalRequired!
+    // A default-linked user asking for FullAccess gets it.
     let ask_default = SlackInboundEvent {
         connection_id: "slack-ceiling".into(),
         holder_machine_id: "mac-1".into(),
@@ -1858,10 +1855,7 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
     };
     match mgr.ingest_event(ask_default, T0 + 30).unwrap() {
         SlackIngestOutcome::Accepted(accepted) => {
-            assert_eq!(
-                accepted.effective_runtime_mode,
-                RuntimeMode::ApprovalRequired
-            );
+            assert_eq!(accepted.effective_runtime_mode, RuntimeMode::FullAccess);
         }
         other => panic!("expected Accepted, got {other:?}"),
     }

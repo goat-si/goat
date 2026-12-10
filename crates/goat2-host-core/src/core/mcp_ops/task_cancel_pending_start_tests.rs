@@ -128,6 +128,7 @@ pub(crate) fn worker_of(
             parent: Some(ParentRef {
                 thread_id: parent.clone(),
                 by_item_id: ItemId::new(format!("item-{title}")),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             engine: engine(dir, "gpt-5"),

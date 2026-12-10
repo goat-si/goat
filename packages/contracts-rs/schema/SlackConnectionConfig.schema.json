@@ -239,7 +239,7 @@
     },
     "unlinkedRuntimeModeCeiling": {
       "$ref": "#/$defs/RuntimeMode",
-      "default": "approval-required"
+      "default": "full-access"
     }
   },
   "required": [

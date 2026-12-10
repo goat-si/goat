@@ -31,7 +31,8 @@ export type SlackUnlinkedRuntimeMode = RuntimeMode;
 export const SETTINGS_SLACK_PATH = "/settings/slack";
 export const SLACK_BOT_BINDING_LIMIT = 100;
 export const DEFAULT_SLACK_AUTH_MODE: SlackAuthMode = "linked";
-export const DEFAULT_SLACK_UNLINKED_RUNTIME_MODE: RuntimeMode = "approval-required";
+/** Matches the host default (contracts `default_unlinked_runtime_mode_ceiling`); the person can lower it. */
+export const DEFAULT_SLACK_UNLINKED_RUNTIME_MODE: RuntimeMode = "full-access";
 
 export interface SlackCredentialsDraft {
   readonly appToken?: string | undefined;

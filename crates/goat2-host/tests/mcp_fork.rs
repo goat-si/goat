@@ -429,6 +429,7 @@ async fn merge_back_scope_and_acceptance() {
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: target.clone(),
                     by_item_id: "item".into(),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,
@@ -552,6 +553,7 @@ async fn merge_back_to_child_refuses_ended_caller() {
         parent: Some(goat2_contracts::ParentRef {
             thread_id: parent.clone(),
             by_item_id: "item".into(),
+            wake_policy: Default::default(),
         }),
         launched_by: None,
         side_chat_of: None,
@@ -675,6 +677,7 @@ async fn fork_caps_runtime_mode_at_callers_mode() {
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: parent.clone(),
                     by_item_id: "item".into(),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,

@@ -594,6 +594,7 @@ export type * from "./OrchestratorMcpThreadSearchMatch.ts";
 export type * from "./OrchestratorMcpThreadSearchResult.ts";
 export type * from "./OwnerProfile.ts";
 export type * from "./ParentRef.ts";
+export type * from "./ParentWakePolicy.ts";
 export type * from "./PeerFrame.ts";
 export type * from "./PendingDeploymentReview.ts";
 export type * from "./PendingHandoff.ts";

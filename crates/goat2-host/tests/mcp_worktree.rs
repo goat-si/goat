@@ -100,6 +100,7 @@ async fn worktree_list_reads_only_own_thread_and_own_children() {
                     parent: parent.map(|p| ParentRef {
                         thread_id: ThreadId::from(p),
                         by_item_id: ItemId::new("spawn"),
+                        wake_policy: Default::default(),
                     }),
                     launched_by: None,
                     side_chat_of: None,
@@ -264,6 +265,7 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
                     parent: parent.map(|p| ParentRef {
                         thread_id: ThreadId::from(p),
                         by_item_id: ItemId::new("spawn"),
+                        wake_policy: Default::default(),
                     }),
                     launched_by: None,
                     side_chat_of: None,

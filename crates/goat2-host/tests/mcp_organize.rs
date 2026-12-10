@@ -97,6 +97,7 @@ async fn organize_checks_ownership_and_pins_child() {
                     parent: owned.then(|| ParentRef {
                         thread_id: parent.clone(),
                         by_item_id: ItemId::from("item"),
+                        wake_policy: Default::default(),
                     }),
                     launched_by: None,
                     side_chat_of: None,

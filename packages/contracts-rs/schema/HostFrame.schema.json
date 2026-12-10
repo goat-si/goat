@@ -14172,6 +14172,10 @@
         },
         "threadId": {
           "$ref": "#/$defs/ThreadId"
+        },
+        "wakePolicy": {
+          "$ref": "#/$defs/ParentWakePolicy",
+          "description": "When this child's results wake the parent; absent = `always`."
         }
       },
       "required": [
@@ -14179,6 +14183,20 @@
         "byItemId"
       ],
       "type": "object"
+    },
+    "ParentWakePolicy": {
+      "anyOf": [
+        {
+          "enum": [
+            "always",
+            "escalation_only"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "PendingDeploymentReview": {
       "additionalProperties": false,
@@ -23806,7 +23824,7 @@
         },
         "unlinkedRuntimeModeCeiling": {
           "$ref": "#/$defs/RuntimeMode",
-          "default": "approval-required"
+          "default": "full-access"
         }
       },
       "required": [

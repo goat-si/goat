@@ -81,6 +81,7 @@ async fn person_runs_and_a_revoke_on_a_real_host() {
     bot_child.parent = Some(goat2_contracts::ParentRef {
         thread_id: ThreadId::new("bot-session"),
         by_item_id: goat2_contracts::ItemId::new("slack-1"),
+        wake_policy: Default::default(),
     });
     assert!(!person_started_in(&bot_child, events.iter(), &run));
     let mut worker = card.clone();

@@ -52,6 +52,7 @@ pub fn child_created(title: &str, parent: &str) -> ThreadCreated {
     c.parent = Some(ParentRef {
         thread_id: ThreadId::new(parent),
         by_item_id: ItemId::new("tool-1"),
+        wake_policy: Default::default(),
     });
     c
 }

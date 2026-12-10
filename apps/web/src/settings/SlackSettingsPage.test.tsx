@@ -108,7 +108,7 @@ describe("SlackSettingsPage", () => {
   it("exports canonical route path and safe default policy constants", () => {
     expect(SETTINGS_SLACK_PATH).toBe("/settings/slack");
     expect(DEFAULT_SLACK_AUTH_MODE).toBe("linked");
-    expect(DEFAULT_SLACK_UNLINKED_RUNTIME_MODE).toBe("approval-required");
+    expect(DEFAULT_SLACK_UNLINKED_RUNTIME_MODE).toBe("full-access");
     expect(isValidSlackChannelId("C0123456789")).toBe(true);
     expect(isValidSlackChannelId("G9876543210")).toBe(true);
     expect(isValidSlackChannelId("#general")).toBe(false);

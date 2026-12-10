@@ -101,6 +101,7 @@ fn half_made_child(host: &Host, dir: &tempfile::TempDir, caller: &Caller) -> Thr
             parent: Some(ParentRef {
                 thread_id: caller.thread_id.clone(),
                 by_item_id: by_item_id.clone(),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             engine: engine(dir),

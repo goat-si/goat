@@ -312,12 +312,16 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: boo
                 if pending_wakes.contains_key(&key) {
                     continue;
                 }
-                let title = host
-                    .inner
-                    .store
-                    .card(&reported.child_thread_id)
-                    .map(|c| c.title)
-                    .unwrap_or_default();
+                let child = host.inner.store.card(&reported.child_thread_id);
+                // A result recorded without a wake (a routine channel conversation end) stays so.
+                if !goat2_contracts::child_result_wakes_parent(
+                    &reported.child_thread_id,
+                    child.as_ref().and_then(|c| c.parent.as_ref()),
+                    &reported.status,
+                ) {
+                    continue;
+                }
+                let title = child.map(|c| c.title).unwrap_or_default();
                 let outcome = ChildOutcome {
                     child_thread_id: reported.child_thread_id.clone(),
                     child_run_id: reported.child_run_id.clone(),

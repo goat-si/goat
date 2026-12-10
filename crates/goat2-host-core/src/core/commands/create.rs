@@ -26,10 +26,7 @@ pub(in crate::core) fn admit_child(
         ))
     })?;
     Ok((
-        ParentRef {
-            thread_id: parent,
-            by_item_id: ItemId::new(format!("ui:{request_id}")),
-        },
+        ParentRef::new(parent, ItemId::new(format!("ui:{request_id}"))),
         card,
         reservation,
     ))

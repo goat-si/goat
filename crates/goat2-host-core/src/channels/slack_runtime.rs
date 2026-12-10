@@ -19,9 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    BotId, ItemId, LogEvent, ParentRef, ReplyAddress, SlackChannelOp, SlackChannelResult,
-    SlackConnectionConfig, SlackConnectionStatus, SlackLinkCodeView, SlackLinkedUserView,
-    SlackPingView, ThreadId, ThreadKind,
+    BotId, ItemId, LogEvent, ParentRef, ReplyAddress, SLACK_CONVERSATION_THREAD_PREFIX,
+    SlackChannelOp, SlackChannelResult, SlackConnectionConfig, SlackConnectionStatus,
+    SlackLinkCodeView, SlackLinkedUserView, SlackPingView, ThreadId, ThreadKind,
 };
 use goat2_host_channels::slack::auth::SlackAuthDenyReason;
 use goat2_host_channels::slack::conversations::{SlackConversation, SlackConversationStore};

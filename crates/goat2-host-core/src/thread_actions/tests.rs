@@ -2054,6 +2054,7 @@ mod promote_and_delete_receipt_tests {
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: parent_id.clone(),
                     by_item_id: goat2_contracts::ItemId::new("it-parent-call"),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,
@@ -2094,6 +2095,7 @@ mod promote_and_delete_receipt_tests {
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: parent_id.clone(),
                     by_item_id: goat2_contracts::ItemId::new("it-arch"),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,

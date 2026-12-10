@@ -54,6 +54,7 @@ fn add_thread(store: &LaneAStore, id: &str, root: &std::path::Path, parent: Opti
                 parent: parent.map(|p| ParentRef {
                     thread_id: ThreadId::from(p),
                     by_item_id: ItemId::from("item"),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,
