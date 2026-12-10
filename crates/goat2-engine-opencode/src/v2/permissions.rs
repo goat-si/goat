@@ -1,14 +1,23 @@
 //! Permission rule ordering for OpenCode 2 sessions.
 
-use goat2_contracts::RuntimeMode;
+use goat2_contracts::{RequestOutcome, RuntimeMode};
+use serde_json::{Value, json};
 
 use crate::common::runtime_mode::known_runtime_mode;
+use crate::common::screen_approval::is_non_cacheable_goat_approval;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Rule {
     pub action: String,
     pub resource: String,
     pub effect: String,
+}
+
+pub(super) struct PermissionRequest<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub action: &'a str,
+    pub save: &'a [String],
 }
 
 fn rule(action: &str, effect: &str) -> Rule {
@@ -103,6 +112,61 @@ pub(super) fn session_rules(
         rules.push(rule("subagent", "deny"));
     }
     rules
+}
+
+/// Port of `apps/engine-helper/src/engines/opencode2/permissions.ts:37-59`.
+fn non_cacheable(action: &str) -> bool {
+    let lower = action.trim().to_lowercase();
+    is_non_cacheable_goat_approval(&[action], None)
+        || ["goat_screen_run", "goat_call", "goat_run", "goat_code_run"]
+            .iter()
+            .any(|name| {
+                ["_", ".", "/"]
+                    .iter()
+                    .any(|separator| lower.ends_with(&format!("{separator}{name}")))
+            })
+}
+
+/// Port of `apps/engine-helper/src/engines/opencode2/permissions.ts:119-130`.
+/// Persistent grants are local to this session; the server is always answered once.
+pub(super) fn permission_reply(
+    request: &PermissionRequest<'_>,
+    outcome: &RequestOutcome,
+    grants: &[Rule],
+    no_cache: bool,
+) -> Result<(Value, Vec<Rule>), &'static str> {
+    let approved = matches!(
+        outcome,
+        RequestOutcome::Accept | RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways
+    );
+    if !approved && !matches!(outcome, RequestOutcome::Decline | RequestOutcome::Cancel) {
+        return Err("OpenCode permission requires an approval decision");
+    }
+    let mut next = grants.to_vec();
+    if matches!(
+        outcome,
+        RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways
+    ) && !no_cache
+        && !non_cacheable(request.action)
+    {
+        for resource in request.save {
+            if !next
+                .iter()
+                .any(|entry| entry.action == request.action && entry.resource == *resource)
+            {
+                next.push(Rule {
+                    action: request.action.into(),
+                    resource: resource.clone(),
+                    effect: "allow".into(),
+                });
+            }
+        }
+    }
+    let mut reply = json!({"sessionID":request.session_id,"requestID":request.id,"decision":if approved {"once"} else {"reject"}});
+    if matches!(outcome, RequestOutcome::Decline) {
+        reply["message"] = json!("The user declined this request.");
+    }
+    Ok((reply, next))
 }
 
 #[cfg(test)]
