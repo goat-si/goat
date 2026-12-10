@@ -873,7 +873,9 @@ fn canonical_occurrence(o: &str) -> bool {
 }
 
 mod snapshot;
-pub use snapshot::{decode_snapshot, encode_snapshot, try_encode_snapshot};
+#[cfg(test)]
+pub use snapshot::encode_snapshot;
+pub use snapshot::{decode_snapshot, try_encode_snapshot};
 
 #[cfg(test)]
 mod tests;
