@@ -1,3 +1,4 @@
+#![cfg(target_os = "linux")]
 use super::policy::{self, Config};
 use super::{AgentScope, LimitState, LimitStatus, MemoryLimit, Shared};
 use std::io::Read;

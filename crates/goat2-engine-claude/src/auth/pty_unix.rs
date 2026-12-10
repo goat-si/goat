@@ -1,5 +1,6 @@
 //! A pseudo-terminal running one CLI command as its own session leader (so a kill reaches
 //! everything it started), with the driver's environment rules.
+#![cfg(unix)]
 
 use std::fs::File;
 use std::io::{Read, Write};

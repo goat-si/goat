@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use super::Signal;
 use std::io;
 use std::process::Command;
