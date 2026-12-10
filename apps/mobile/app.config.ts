@@ -1,15 +1,15 @@
 import type { ExpoConfig } from "expo/config";
 
-import { BRAND_CHANNEL_ICON_BACKGROUND } from "../../packages/v1/shared/src/brandChannels.ts";
+import { BRAND_CHANNEL_ICON_BACKGROUND } from "../../packages/goat2-client/src/shared/brandChannels.ts";
 
 import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
-// A relative path like the scripts/lib imports above: the config loader runs this file under
-// require(), which the shared package's import-only export condition would not resolve.
+// Relative paths like the scripts/lib imports above: the config loader runs this file under
+// require(), which @goat2/client's import-only export condition would not resolve.
 import {
   DEFAULT_IOS_TEAM_ID,
   MOBILE_APP_IDENTITY,
-} from "../../packages/v1/shared/src/mobileAppIdentity.ts";
+} from "../../packages/goat2-client/src/shared/mobileAppIdentity.ts";
 
 type AppVariant = "development" | "preview" | "production";
 
