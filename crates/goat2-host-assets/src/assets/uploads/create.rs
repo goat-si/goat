@@ -453,12 +453,12 @@ impl AttachmentUploads {
         let publishing = self
             .publish_locks
             .lock()
-            .expect("publish locks")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(key.clone())
             .or_default()
             .clone();
         let published = {
-            let _publishing = publishing.lock().expect("publish");
+            let _publishing = publishing.lock().map_err(|_| UploadError::Storage)?;
             if is_draft(thread_id) {
                 // Rechecked at publication: the draft area takes no write when the store refuses.
                 if self.assets.write_refusal().is_some() {
@@ -479,7 +479,10 @@ impl AttachmentUploads {
             }
         };
         // The map keeps no entry for a thread nothing publishes to (review r2 check P3).
-        let mut locks = self.publish_locks.lock().expect("publish locks");
+        let mut locks = self
+            .publish_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if Arc::strong_count(&publishing) == 2 {
             locks.remove(&key);
         }
