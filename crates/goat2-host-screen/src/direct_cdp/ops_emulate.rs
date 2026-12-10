@@ -223,6 +223,43 @@ fn has_foreign_frame(tree: &Value) -> bool {
     walk(tree, &top, &origin)
 }
 
+/// Appends every text node value and attribute value under `node` (shadow roots, closed ones too,
+/// and frame documents included) to `out`; false when the page is too large or too deep to check.
+fn dom_strings(node: &Value, out: &mut String, depth: usize) -> bool {
+    if depth > 512 || out.len() > PRINT_TEXT_LIMIT * 2 {
+        return false;
+    }
+    if node["nodeType"].as_u64() == Some(3)
+        && let Some(text) = node["nodeValue"].as_str()
+    {
+        out.push('\n');
+        out.push_str(text);
+    }
+    if let Some(attributes) = node["attributes"].as_array() {
+        for value in attributes
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .filter_map(Value::as_str)
+        {
+            out.push('\n');
+            out.push_str(value);
+        }
+    }
+    let children = ["children", "shadowRoots"]
+        .iter()
+        .filter_map(|key| node[*key].as_array())
+        .flatten()
+        .chain(node.get("contentDocument"))
+        .chain(node.get("templateContent"));
+    for child in children {
+        if !dom_strings(child, out, depth + 1) {
+            return false;
+        }
+    }
+    true
+}
+
 fn holds_secret(text: &str, known: &[String]) -> bool {
     super::redact::redact_observed_text(text) != text
         || super::redact::contains_luhn_card_number(text)
@@ -253,13 +290,24 @@ async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if has_foreign_frame(&tree["frameTree"]) {
         return refused("redaction_refused");
     }
-    let Ok(Value::String(text)) = handle
+    let Ok(Value::String(mut text)) = handle
         .call_world(PRINT_TEXT_FN, &[json!(PRINT_TEXT_LIMIT)])
         .await
     else {
         // Too large or unreadable: it cannot be checked, so it is not printed.
         return refused("redaction_refused");
     };
+    // Page scripts cannot see closed shadow roots; the browser's own DOM (pierce) can, and it holds
+    // every printable text node and attribute of same-process frames too.
+    let Ok(document) = handle
+        .cdp("DOM.getDocument", json!({"depth": -1, "pierce": true}))
+        .await
+    else {
+        return refused("redaction_refused");
+    };
+    if !dom_strings(&document["root"], &mut text, 0) {
+        return refused("redaction_refused");
+    }
     let Some(known) = super::ops::known_secrets(handle).await else {
         return refused("unavailable");
     };

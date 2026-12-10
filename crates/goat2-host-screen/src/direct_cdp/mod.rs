@@ -34,6 +34,8 @@ pub(crate) mod process;
 pub(crate) mod redact;
 #[cfg(test)]
 mod review_r1_tests;
+#[cfg(test)]
+mod review_r2_tests;
 pub(crate) mod scripts;
 pub(crate) mod socks;
 pub(crate) mod tab;

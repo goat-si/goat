@@ -264,6 +264,44 @@ const WATCH_START_FN: &str = "(function () { var r = globalThis.__goat2_capture_
 /// Stops counting and answers the number of mutations seen (-1 when the watch is gone).
 const WATCH_STOP_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__; if (!r || !r.obs) return -1; var n = r.count + r.obs.takeRecords().length; r.obs.disconnect(); r.obs = null; return n; })";
 
+/// Turns page scripts and animations off (or back on). Restoring uses its own short budget so an
+/// expired request still leaves the page running.
+async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
+    let deadline = if on {
+        handle.deadline
+    } else {
+        tokio::time::Instant::now() + std::time::Duration::from_secs(5)
+    };
+    let call = |method: &'static str, params: Value| {
+        handle
+            .browser
+            .conn
+            .call(Some(&handle.session_id), method, params, deadline)
+    };
+    if on {
+        call("Animation.enable", json!({})).await.map_err(|_| ())?;
+        call("Animation.setPlaybackRate", json!({"playbackRate": 0}))
+            .await
+            .map_err(|_| ())?;
+        call(
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value": true}),
+        )
+        .await
+        .map_err(|_| ())?;
+    } else {
+        let scripts = call(
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value": false}),
+        )
+        .await;
+        let rate = call("Animation.setPlaybackRate", json!({"playbackRate": 1})).await;
+        let _ = call("Animation.disable", json!({})).await;
+        scripts.and(rate).map_err(|_| ())?;
+    }
+    Ok(())
+}
+
 /// Collects, captures and collects again while page scripts are off; refuses unless nothing moved.
 async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value> {
     let before = collect(handle)
@@ -306,31 +344,16 @@ async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         None | Some("png") => {}
         Some(_) => return refused("unsupported_op"),
     }
-    // The page's own scripts are off for the capture (timers, rAF and handlers cannot reveal or move
-    // anything between the collection and the pixels), and a DOM mutation during it refuses the shot
-    // (screenshotRedaction.ts freeze + mutation check). Scripts are always turned back on.
-    if handle
-        .cdp(
-            "Emulation.setScriptExecutionDisabled",
-            json!({"value": true}),
-        )
-        .await
-        .is_err()
-    {
-        return refused("redaction_refused");
-    }
-    let frozen = capture_frozen(handle).await;
-    let restore_by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    let _ = handle
-        .browser
-        .conn
-        .call(
-            Some(&handle.session_id),
-            "Emulation.setScriptExecutionDisabled",
-            json!({"value": false}),
-            restore_by,
-        )
-        .await;
+    // The page's own scripts and every CSS/Web animation and transition are stopped for the capture:
+    // timers, rAF, handlers and animations cannot reveal or move anything between the collection and
+    // the pixels, and a DOM mutation during it refuses the shot (screenshotRedaction.ts freeze +
+    // mutation check). Cross-origin frames need no freeze: the collector masks their whole box, whose
+    // position the frozen parent document decides. Both are always turned back on.
+    let frozen = match freeze(handle, true).await {
+        Ok(()) => capture_frozen(handle).await,
+        Err(()) => Err(refused("redaction_refused")),
+    };
+    let _ = freeze(handle, false).await;
     let (before, shot) = match frozen {
         Ok(captured) => captured,
         Err(refusal) => return refusal,
