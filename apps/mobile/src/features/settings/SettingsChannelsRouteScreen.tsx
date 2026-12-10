@@ -12,6 +12,7 @@ import { pickMobileGoatBotHomeEnvironment } from "../goat-bot/goatBotHomeMode";
 import { useMobileGoatBotHomeMode } from "../goat-bot/useMobileGoatBotHomeMode";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { MobileSlackConnectionPanel, MobileSlackManifestCard, SlackButton } from "./MobileSlackParts";
+import { MobileSlackToolOptInsCard } from "./MobileSlackToolOptIns";
 import {
   mobileSlackAccess,
   mobileSlackNeedsSetup,
@@ -125,6 +126,9 @@ export function MobileSlackChannelBody(props: { readonly slack: MobileSlackChann
       {state?.kind === "desktop_only" || needsSetup ? <MobileSlackManifestCard /> : null}
       {state?.kind === "ready" && state.config !== null && !needsSetup ? (
         <MobileSlackConnectionPanel computer={state.computer} config={state.config} linkedUsers={state.linkedUsers} run={run} />
+      ) : null}
+      {configured ? (
+        <MobileSlackToolOptInsCard key={JSON.stringify(configured.toolOptIns ?? null)} config={configured} run={run} />
       ) : null}
     </View>
   );
