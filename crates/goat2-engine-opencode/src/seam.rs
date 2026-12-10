@@ -227,6 +227,12 @@ pub(crate) trait Sink: Send + Sync {
     fn exited(&self, reason: &str);
     /// Diagnostics for the host log; the sink scrubs secrets before logging.
     fn log(&self, level: LogLevel, message: &str);
+    /// Register credentials the backend made at run time (an owned server's password and its
+    /// Basic token, [crate::runtime::server::Server::redaction_secrets]) so every later event
+    /// and log line is scrubbed of them. Call it right after the server opens.
+    fn add_secrets(&self, secrets: &[String]) {
+        let _ = secrets;
+    }
     /// ISO-8601 now (injectable in tests).
     fn now(&self) -> String;
 }
@@ -245,6 +251,11 @@ pub(crate) trait Backend: Send + Sync {
     }
     /// The generation's own capability flags, when they differ from the factory's.
     fn live_capabilities(&self) -> Option<ProviderCapabilities> {
+        None
+    }
+    /// The owned server's process group ([crate::runtime::server::Server::process_group_id]),
+    /// for the host's memory accounting; None for an external server.
+    fn process_group_id(&self) -> Option<i32> {
         None
     }
     async fn start_turn(&self, inputs: Vec<Input>, settings: Settings) -> TurnStartResult;
