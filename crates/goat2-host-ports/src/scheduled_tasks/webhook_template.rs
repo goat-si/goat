@@ -1,8 +1,8 @@
 //! Webhook interpolation and filtering, adapted from GOAT 1 webhookTemplate.ts and webhookFilter.ts
 //! at 916b5ccc1b2. Request values are untrusted and framed before model submission.
 use super::{StoredWebhookFilter, StoredWebhookFilterOp};
-use crate::gateway::store::PendingWebhook;
-use crate::gateway::webhooks::{
+use goat2_host_gateway::gateway::store::PendingWebhook;
+use goat2_host_gateway::gateway::webhooks::{
     REDACTED_WEBHOOK_CREDENTIAL, is_webhook_credential_name, scrub_webhook_query,
 };
 use serde_json::{Map, Value};
@@ -184,10 +184,7 @@ fn matches_scalar(filter: &StoredWebhookFilter, text: &str) -> bool {
             .is_some_and(|v| v.iter().any(|x| x.as_str() == Some(text))),
     }
 }
-pub(super) fn failed_filter(
-    filters: &[StoredWebhookFilter],
-    req: &PendingWebhook,
-) -> Option<usize> {
+pub fn failed_filter(filters: &[StoredWebhookFilter], req: &PendingWebhook) -> Option<usize> {
     filters.iter().position(|filter| {
         let value = resolve(req, &filter.path);
         if filter.path.contains("[]")
@@ -247,11 +244,7 @@ fn neutralize(input: &str) -> String {
     })
     .into_owned()
 }
-pub(super) fn render(
-    template: &str,
-    req: &PendingWebhook,
-    frame_id: &str,
-) -> (String, Vec<String>) {
+pub fn render(template: &str, req: &PendingWebhook, frame_id: &str) -> (String, Vec<String>) {
     let re = regex::Regex::new(r"\{\{([^{}]*)\}\}").unwrap();
     let tag = format!("webhook-data-{frame_id}");
     let mut missing = Vec::new();

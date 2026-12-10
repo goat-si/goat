@@ -1,0 +1,576 @@
+//! The ticker and the dispatch of one firing into a bound or fresh thread. Split out of
+//! scheduled_tasks/runner.rs (Wave F).
+
+use super::*;
+
+impl ScheduledTaskService {
+    pub(super) async fn ticker_loop(self: Arc<Self>, host: Host) {
+        let mut last_maintenance_ms = self.now_ms();
+        let mut error_backoff: Option<Duration> = None;
+        loop {
+            if host.is_shutting_down() {
+                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                store.maintain(true);
+                return;
+            }
+
+            // Register wakeup interest BEFORE querying the store so a concurrent create/update/poke
+            // cannot slip between the query and sleeping.
+            let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let now_ms = self.now_ms();
+            if now_ms.saturating_sub(last_maintenance_ms) >= STORE_MAINTENANCE_INTERVAL_MS {
+                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                store.maintain(true);
+                last_maintenance_ms = now_ms;
+            }
+
+            let earliest = {
+                let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                store.earliest_next_run_ms()
+            };
+
+            let earliest = match earliest {
+                Ok(v) => v,
+                Err(err) => {
+                    tracing::warn!(%err, "scheduled tasks ticker failed to query earliest next_run_at_ms");
+                    let backoff = next_tick_backoff(error_backoff);
+                    error_backoff = Some(backoff);
+                    tokio::select! {
+                        _ = notified => {}
+                        _ = tokio::time::sleep(backoff) => {}
+                    }
+                    continue;
+                }
+            };
+
+            let now_ms = self.now_ms();
+            if let Some(next_ms) = earliest
+                && next_ms <= now_ms
+            {
+                #[cfg(test)]
+                self.tick_claim_attempts.fetch_add(1, Ordering::SeqCst);
+                let claim_result = {
+                    let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                    store.claim_due_tasks(now_ms)
+                };
+
+                match claim_result {
+                    Ok(claimed) if !claimed.is_empty() => {
+                        error_backoff = None;
+                        for task in claimed {
+                            if host.is_shutting_down() {
+                                return;
+                            }
+                            let svc = Arc::clone(&self);
+                            let dispatch_host = host.clone();
+                            let dispatch_handle = tokio::spawn(async move {
+                                if let Err(err) =
+                                    svc.dispatch_task(&dispatch_host, task, now_ms).await
+                                {
+                                    tracing::warn!(%err, "scheduled task dispatch failed");
+                                }
+                            });
+                            host.track(&dispatch_handle);
+                        }
+                        continue;
+                    }
+                    Ok(_) => {
+                        let backoff = next_tick_backoff(error_backoff);
+                        error_backoff = Some(backoff);
+                        tokio::select! {
+                            _ = notified => {}
+                            _ = tokio::time::sleep(backoff) => {}
+                        }
+                        continue;
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "scheduled tasks ticker failed to claim due tasks");
+                        let backoff = next_tick_backoff(error_backoff);
+                        error_backoff = Some(backoff);
+                        tokio::select! {
+                            _ = notified => {}
+                            _ = tokio::time::sleep(backoff) => {}
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            error_backoff = None;
+            let sleep_dur = match earliest {
+                Some(next_ms) => {
+                    let delta_ms = next_ms.saturating_sub(now_ms).max(1) as u64;
+                    Duration::from_millis(delta_ms).min(MAX_TICK_SLEEP)
+                }
+                None => MAX_TICK_SLEEP,
+            };
+
+            tokio::select! {
+                _ = notified => {}
+                _ = tokio::time::sleep(sleep_dur) => {}
+            }
+        }
+    }
+
+    /// Dispatch a single automatic (ticker) firing into its bound thread or a fresh top-level
+    /// thread. Returns immediately once the input is admitted to the thread actor (never blocks
+    /// on turn completion). A failure schedules a backoff retry.
+    pub(crate) async fn dispatch_task(
+        &self,
+        host: &Host,
+        task: TaskRecord,
+        now_ms: i64,
+    ) -> Result<RunNowOutcome, ScheduleError> {
+        self.dispatch_task_inner(host, task, now_ms, None, true)
+            .await
+    }
+
+    pub(super) async fn dispatch_task_inner(
+        &self,
+        host: &Host,
+        task: TaskRecord,
+        now_ms: i64,
+        webhook_id: Option<&str>,
+        automatic: bool,
+    ) -> Result<RunNowOutcome, ScheduleError> {
+        if host.is_shutting_down() {
+            return Err(ScheduleError::Internal("host is shutting down".to_owned()));
+        }
+
+        let guard = DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, &task.id)
+            .ok_or_else(|| {
+                ScheduleError::Conflict(format!(
+                    "scheduled task '{}' is already dispatching",
+                    task.id
+                ))
+            })?;
+
+        self.dispatch_task_with_guard(host, task, now_ms, webhook_id, guard, automatic)
+            .await
+    }
+
+    /// Record a firing that failed before its run started; an automatic one gets its retry.
+    pub(super) fn record_failed_firing(
+        &self,
+        task: &TaskRecord,
+        now_ms: i64,
+        failed_run: LastRunRecord,
+        err_msg: &str,
+        automatic: bool,
+    ) {
+        let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = store.record_dispatch_failed(&task.id, now_ms, failed_run, err_msg);
+        if automatic {
+            quiet::apply_failure_backoff(
+                &mut store,
+                &task.id,
+                self.now_ms(),
+                (&task.schedule, &task.timing),
+            );
+        }
+    }
+
+    pub(super) async fn dispatch_task_with_guard(
+        &self,
+        host: &Host,
+        task: TaskRecord,
+        now_ms: i64,
+        webhook_id: Option<&str>,
+        _guard: DispatchGuard,
+        automatic: bool,
+    ) -> Result<RunNowOutcome, ScheduleError> {
+        if host.is_shutting_down() {
+            return Err(ScheduleError::Internal("host is shutting down".to_owned()));
+        }
+        // A task deleted after its claim never fires (checked under the guard purge_wakes awaits).
+        if (self.store.lock().unwrap_or_else(|p| p.into_inner()))
+            .get_task(&task.id)?
+            .is_none()
+        {
+            return Err(ScheduleError::NotFound(format!(
+                "scheduled task '{}' was deleted",
+                task.id
+            )));
+        }
+
+        let firing_id = webhook_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| crate::util::new_id("fire"));
+        let requested_at = format_rfc3339_ms(now_ms);
+        let is_fresh_thread = task.bound_thread_id.is_none();
+
+        // Resolve target thread (either existing bound thread or create a new top-level User thread).
+        let (target_tid, bound_thread_id_update) = match &task.bound_thread_id {
+            Some(bound_id) => {
+                let tid = ThreadId::new(bound_id.clone());
+                if host.inner.store.card(&tid).is_none() {
+                    let err_msg = "bound thread not found";
+                    let failed_run = LastRunRecord {
+                        firing_id: firing_id.clone(),
+                        run_id: None,
+                        thread_id: Some(bound_id.clone()),
+                        status: "failed".to_owned(),
+                        dispatch_status: "failed".to_owned(),
+                        requested_at,
+                        dispatched_at: None,
+                        completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                        error: Some(err_msg.to_owned()),
+                        notification_suppressed: None,
+                        nothing_to_do: None,
+                    };
+                    self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
+                    return Err(ScheduleError::NotFound(format!(
+                        "bound thread '{}' not found",
+                        bound_id
+                    )));
+                }
+                if crate::bot::registry::bot_of_thread(host, &tid)
+                    .is_some_and(|b| b.archived_at.is_some())
+                {
+                    let err_msg = "bound bot is archived";
+                    let failed_run = LastRunRecord {
+                        firing_id: firing_id.clone(),
+                        run_id: None,
+                        thread_id: Some(bound_id.clone()),
+                        status: "failed".to_owned(),
+                        dispatch_status: "failed".to_owned(),
+                        requested_at: requested_at.clone(),
+                        dispatched_at: None,
+                        completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                        error: Some(err_msg.to_owned()),
+                        notification_suppressed: None,
+                        nothing_to_do: None,
+                    };
+                    self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
+                    return Err(ScheduleError::PermissionDenied(
+                        "bound bot is archived; restore the bot before running this scheduled task"
+                            .to_owned(),
+                    ));
+                }
+                (tid, None)
+            }
+            None => {
+                let (cwd, selection, runtime_mode, project_id) =
+                    match resolve_new_thread_defaults(host, &task) {
+                        Ok(resolved) => resolved,
+                        Err(err) => {
+                            let err_msg = err.to_string();
+                            let failed_run = LastRunRecord {
+                                firing_id: firing_id.clone(),
+                                run_id: None,
+                                thread_id: None,
+                                status: "failed".to_owned(),
+                                dispatch_status: "failed".to_owned(),
+                                requested_at: requested_at.clone(),
+                                dispatched_at: None,
+                                completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                                error: Some(err_msg.clone()),
+                                notification_suppressed: None,
+                                nothing_to_do: None,
+                            };
+                            self.record_failed_firing(
+                                &task, now_ms, failed_run, &err_msg, automatic,
+                            );
+                            return Err(err);
+                        }
+                    };
+                let title = clamp_chars(&task.title, CARD_TITLE_MAX_CHARS);
+                let deterministic_target = webhook_id.map(|id| ThreadId::new(format!("thr-{id}")));
+                let card = create_thread(
+                    host,
+                    deterministic_target,
+                    NewThread {
+                        kind: ThreadKind::User,
+                        title,
+                        bot_id: None,
+                        parent: None,
+                        launched_by: None,
+                        side_chat_of: None,
+                        engine: engine_config(&selection, runtime_mode, cwd),
+                        project_id,
+                        bot_work_kind: None,
+                    },
+                )
+                .map_err(|err| {
+                    let err_msg = format!("failed to create scheduled thread: {err}");
+                    let failed_run = LastRunRecord {
+                        firing_id: firing_id.clone(),
+                        run_id: None,
+                        thread_id: None,
+                        status: "failed".to_owned(),
+                        dispatch_status: "failed".to_owned(),
+                        requested_at: requested_at.clone(),
+                        dispatched_at: None,
+                        completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                        error: Some(err_msg.clone()),
+                        notification_suppressed: None,
+                        nothing_to_do: None,
+                    };
+                    self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+                    ScheduleError::Internal(err_msg)
+                })?;
+
+                let tid = card.id;
+                let persist_bound = if task.fresh_session {
+                    Some(tid.as_str().to_owned())
+                } else {
+                    None
+                };
+                (tid, persist_bound)
+            }
+        };
+
+        if let Some(delivery_id) = webhook_id {
+            self.store
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .webhook_target(delivery_id, target_tid.as_str())?;
+        }
+
+        // Track this firing before sending `Msg::Input` so any immediate tool call on a fresh
+        // scheduled thread is immediately recognized as a scheduled task run.
+        let active_run_guard = ActiveRunGuard::register(
+            &self.active_runs,
+            task.id.clone(),
+            firing_id.clone(),
+            target_tid.clone(),
+            is_fresh_thread,
+            webhook_id.is_some(),
+        );
+
+        // Subscribe to thread events and card updates BEFORE sending Msg::Input so we cannot
+        // miss a fast completion.
+        let card_rx = host.inner.cards_tx.subscribe();
+        let (live_rx, _) = host.watch(&target_tid);
+
+        let input = NewInput {
+            context_records: Vec::new(),
+            caller_run: None,
+            from: InputSource::System,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: task.prompt.clone(),
+            attachments: Vec::new(),
+            mode: Some(InputMode::Followup),
+            client_request_id: firing_id.clone(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+
+        let (tx, rx) = oneshot::channel();
+        if !host.send(&target_tid, Msg::Input(input, tx)) {
+            let err_msg = format!("thread '{}' actor unavailable", target_tid);
+            let failed_run = LastRunRecord {
+                firing_id: firing_id.clone(),
+                run_id: None,
+                thread_id: Some(target_tid.as_str().to_owned()),
+                status: "failed".to_owned(),
+                dispatch_status: "failed".to_owned(),
+                requested_at,
+                dispatched_at: None,
+                completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                error: Some(err_msg.clone()),
+                notification_suppressed: None,
+                nothing_to_do: None,
+            };
+            self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+            return Err(ScheduleError::Internal(err_msg));
+        }
+
+        let ack: InputAck = match rx.await {
+            Ok(Ok(ack)) => ack,
+            Ok(Err(refusal)) => {
+                let err_msg = format!("input refused: {}", refusal.message);
+                let failed_run = LastRunRecord {
+                    firing_id: firing_id.clone(),
+                    run_id: None,
+                    thread_id: Some(target_tid.as_str().to_owned()),
+                    status: "failed".to_owned(),
+                    dispatch_status: "failed".to_owned(),
+                    requested_at,
+                    dispatched_at: None,
+                    completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                    error: Some(err_msg.clone()),
+                    notification_suppressed: None,
+                    nothing_to_do: None,
+                };
+                self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+                return Err(ScheduleError::PermissionDenied(err_msg));
+            }
+            Err(_) => {
+                let err_msg = "thread actor stopped before admitting scheduled input".to_owned();
+                let failed_run = LastRunRecord {
+                    firing_id: firing_id.clone(),
+                    run_id: None,
+                    thread_id: Some(target_tid.as_str().to_owned()),
+                    status: "failed".to_owned(),
+                    dispatch_status: "failed".to_owned(),
+                    requested_at,
+                    dispatched_at: None,
+                    completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                    error: Some(err_msg.clone()),
+                    notification_suppressed: None,
+                    nothing_to_do: None,
+                };
+                self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+                return Err(ScheduleError::Internal(err_msg));
+            }
+        };
+
+        active_run_guard.set_input_and_run(&ack.input_id, ack.run_id.as_ref());
+
+        let dispatched_at = Some(format_rfc3339_ms(self.now_ms()));
+        let run_id_str = ack.run_id.as_ref().map(|r| r.as_str().to_owned());
+        let last_run = LastRunRecord {
+            firing_id: firing_id.clone(),
+            run_id: run_id_str.clone(),
+            thread_id: Some(target_tid.as_str().to_owned()),
+            status: "running".to_owned(),
+            dispatch_status: "accepted".to_owned(),
+            requested_at,
+            dispatched_at,
+            completed_at: None,
+            error: None,
+            notification_suppressed: None,
+            nothing_to_do: None,
+        };
+
+        let updated_task = {
+            let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            store.record_dispatch_started(&task.id, now_ms, bound_thread_id_update, last_run)?
+        };
+
+        // Spawn lightweight completion watcher tracked by Host so shutdown aborts it cleanly.
+        self.spawn_run_watcher(
+            host,
+            WatchedFiring {
+                task_id: task.id.clone(),
+                task_title: task.title.clone(),
+                notification_policy: task.notification_policy,
+                firing_id: firing_id.clone(),
+                thread_id: target_tid.clone(),
+                automatic,
+                fired_with: (task.schedule.clone(), task.timing.clone()),
+            },
+            ack.input_id,
+            ack.run_id,
+            live_rx,
+            card_rx,
+            active_run_guard,
+        );
+
+        let view = updated_task
+            .map(|t| t.to_view())
+            .unwrap_or_else(|| task.to_view());
+
+        let link = host
+            .inner
+            .store
+            .card(&target_tid)
+            .map(|card| format!("[{}](goat-thread://v1/{})", card.title, card.id));
+
+        Ok(RunNowOutcome {
+            scheduled_task_id: task.id,
+            firing_id,
+            thread_id: target_tid.as_str().to_owned(),
+            link,
+            run_id: run_id_str,
+            dispatch_status: "accepted".to_owned(),
+            task: view,
+        })
+    }
+}
+
+pub(crate) fn resolve_new_thread_defaults(
+    host: &Host,
+    task: &TaskRecord,
+) -> Result<
+    (
+        String,
+        ModelSelection,
+        goat2_contracts::RuntimeMode,
+        Option<ProjectId>,
+    ),
+    ScheduleError,
+> {
+    let project_id_opt = if !task.project_id.trim().is_empty() && task.project_id != "default" {
+        Some(ProjectId::new(task.project_id.clone()))
+    } else {
+        None
+    };
+
+    let project = project_id_opt.as_ref().and_then(|pid| {
+        host.inner
+            .forge
+            .projects()
+            .as_ref()
+            .ok()
+            .and_then(|projects| projects.get(pid, false))
+    });
+
+    let cwd = task
+        .creator_cwd
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            project
+                .as_ref()
+                .map(|p| p.workspace_root.as_str().to_owned())
+        })
+        .unwrap_or_else(|| host.inner.opts.default_cwd.clone());
+
+    let catalog = host.inner.providers.current();
+    let provider_enabled = |instance_id: &str| -> bool {
+        if let Some(list) = catalog.as_ref() {
+            return list
+                .iter()
+                .find(|e| e.instance_id.as_str() == instance_id)
+                .is_some_and(|e| e.enabled);
+        }
+        host.inner
+            .providers
+            .instance(instance_id)
+            .is_some_and(|i| i.enabled)
+    };
+
+    let model_selection = task
+        .creator_model_selection
+        .clone()
+        .filter(|sel| provider_enabled(sel.instance_id.as_str()))
+        .or_else(|| {
+            project
+                .and_then(|p| p.default_model_selection)
+                .filter(|sel| provider_enabled(sel.instance_id.as_str()))
+        })
+        .or_else(|| {
+            catalog
+                .as_deref()
+                .and_then(crate::bot::models::best_provider_selection)
+        })
+        .or_else(|| {
+            host.bots_snapshot()
+                .into_iter()
+                .find(|b| b.role == BotRole::Main)
+                .map(|b| b.default_model_selection)
+                .filter(|sel| provider_enabled(sel.instance_id.as_str()))
+        })
+        .ok_or_else(|| {
+            ScheduleError::InvalidRequest(
+                "no enabled provider configured for scheduled task".to_owned(),
+            )
+        })?;
+
+    let runtime_mode = task
+        .creator_runtime_mode
+        .clone()
+        .unwrap_or(DEFAULT_RUNTIME_MODE);
+
+    Ok((cwd, model_selection, runtime_mode, project_id_opt))
+}

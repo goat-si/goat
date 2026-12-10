@@ -8,9 +8,14 @@
 //! This crate holds the model (records, store, time); the runner and its gate stay in goat2-host
 //! (PART_HOT Wave 2 W2-ports), which re-exports everything here at `crate::scheduled_tasks`.
 
+pub mod edit;
+pub mod guards;
+pub mod quiet_endings;
+pub mod run_log;
 pub mod store;
 pub mod time;
 pub mod timing;
+pub mod webhook_template;
 
 use std::sync::Arc;
 

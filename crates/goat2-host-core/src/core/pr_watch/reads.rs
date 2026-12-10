@@ -15,8 +15,8 @@
 //! [ForgeHost::pull_request_watch_fingerprints]: crate::forge::host::ForgeHost::pull_request_watch_fingerprints
 use super::Host;
 use super::{
-    INTERVAL, PROGRESS_NOTE, Pending, READ_FAILURE_LIMIT, Watch, apply, approval_read_due, batch,
-    complete, eligible, path, read, remove_generation, save_and_sync, workflow_approvals,
+    PROGRESS_NOTE, Pending, READ_FAILURE_LIMIT, Watch, apply, approval_read_due, batch, complete,
+    eligible, path, read, remove_generation, save_and_sync, workflow_approvals,
 };
 use crate::forge::host::ForgeHostError;
 use crate::forge::protocol::{PullRequestActivity, WatchFingerprintRead};
@@ -24,18 +24,13 @@ use futures_util::StreamExt as _;
 use goat2_contracts::{
     PullRequestCheckStatus, PullRequestMergeability, PullRequestState, ThreadId,
 };
+// The read plan lives in goat2-host-forge (Wave F).
+use goat2_host_forge::pr_watch::plan::{
+    GROUP_READS, LastRead, ReadPlan, group_key, plan, readable, retry_at_ms,
+};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Without a fingerprint, a quiet pull request is read again after this long (v1 `QUIET_REREAD_MS`).
-pub(super) const QUIET_REREAD_MS: i64 = 10 * 60_000;
-/// Activity is read again after this long although the fingerprint did not change: it misses edits
-/// inside review threads (v1 `FINGERPRINT_REREAD_MS`).
-pub(super) const FINGERPRINT_REREAD_MS: i64 = 30 * 60_000;
-/// The no-checks notice is due this long after a head with no checks (apply's 15 minutes).
-const NO_CHECKS_MS: i64 = 15 * 60_000;
-/// Pull requests read at once in one sweep (v1 `concurrency: 4`).
-pub(super) const GROUP_READS: usize = 4;
 /// Watch folders checked at once in a sweep (each check is bounded by the folder probe gate,
 /// which also caps probes of one folder and of the whole host).
 const FOLDER_CHECKS: usize = 8;
@@ -45,80 +40,6 @@ const FOLDER_CHECKS: usize = 8;
 pub(crate) struct ReadState {
     last: HashMap<String, LastRead>,
     paused_until_ms: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LastRead {
-    /// When activity was last read completely (or the first read, if it never was).
-    at_ms: i64,
-    /// The linked summary when this was read, for pull requests without a fingerprint.
-    snapshot: String,
-    /// Checks still ran or mergeability was unknown (v1 `inFlight`).
-    in_flight: bool,
-    /// The forge reported no or placeholder check data: the fingerprint cannot tell when it fills in.
-    checks_incomplete: bool,
-    remarks_complete: bool,
-    status: Option<String>,
-    remarks: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct ReadPlan {
-    detail: bool,
-    activity: bool,
-}
-
-/// Nothing on the forge changes when the no-checks deadline passes, so it alone prompts a read.
-fn checks_due(watch: &Watch, now: i64) -> bool {
-    watch.checks_pending.is_none()
-        || (!watch.no_checks_reported
-            && watch
-                .checks_waiting_since_ms
-                .is_some_and(|since| now.saturating_sub(since) >= NO_CHECKS_MS))
-}
-
-/// v1 `planRead`.
-fn plan(
-    watch: &Watch,
-    last: Option<&LastRead>,
-    fingerprint: &WatchFingerprintRead,
-    snapshot: &str,
-    now: i64,
-) -> ReadPlan {
-    let full = ReadPlan {
-        detail: true,
-        activity: true,
-    };
-    let Some(last) = last else {
-        return full;
-    };
-    let due = checks_due(watch, now);
-    let fingerprint = match fingerprint {
-        // A forge without fingerprints (not GitHub) keeps its reads on every sweep.
-        WatchFingerprintRead::NotOffered => return full,
-        WatchFingerprintRead::Missing => None,
-        WatchFingerprintRead::Found(fingerprint) => Some(fingerprint),
-    };
-    let Some(fingerprint) = fingerprint else {
-        let read = last.in_flight
-            || !last.remarks_complete
-            || last.snapshot != snapshot
-            || now.saturating_sub(last.at_ms) >= QUIET_REREAD_MS;
-        return ReadPlan {
-            detail: read || due,
-            activity: read,
-        };
-    };
-    let activity = last.remarks.as_deref() != Some(fingerprint.remarks.as_str())
-        || !last.remarks_complete
-        || now.saturating_sub(last.at_ms) >= FINGERPRINT_REREAD_MS;
-    ReadPlan {
-        detail: activity
-            || due
-            || last.status.as_deref() != Some(fingerprint.status.as_str())
-            || last.checks_incomplete,
-        activity,
-    }
 }
 
 /// The watch's linked pull request as other host reads last saw it (v1 `snapshotFingerprint`).
@@ -148,26 +69,6 @@ fn snapshot(host: &Host, watch: &Watch) -> String {
             .expect("summary fields are serializable")
         })
         .unwrap_or_default()
-}
-
-/// A final update, one on its way to the thread, or one an older build wrote is only sent.
-fn readable(watch: &Watch) -> bool {
-    !watch
-        .pending
-        .as_ref()
-        .is_some_and(|p| p.ended || p.batch.is_some() || p.base.is_none())
-}
-
-/// One pull request's watches share one read. That keeps credentials apart: the forge resolves a
-/// read's credential from the forge host alone (`ForgeHost::resolve_credential_source`), so every
-/// watch of one pull request reads under the same credential, and the fingerprint call resolves
-/// and checks it per target before batching or reusing anything.
-fn group_key(watch: &Watch) -> (String, String, u32) {
-    (
-        watch.pr.host.to_ascii_lowercase(),
-        watch.pr.repository.to_ascii_lowercase(),
-        watch.pr.number.get(),
-    )
 }
 
 #[derive(Clone, Debug)]
@@ -314,14 +215,6 @@ fn pause(host: &Host, retry_at: Option<u64>, now: i64) {
         until,
         "pull request watch reads paused by the forge rate limit"
     );
-}
-
-fn retry_at_ms(retry_at: Option<u64>, now: i64) -> i64 {
-    let floor = now + i64::try_from(INTERVAL.as_millis()).unwrap_or(i64::MAX);
-    retry_at
-        .and_then(|at| i64::try_from(at).ok())
-        .unwrap_or(floor)
-        .max(floor)
 }
 
 fn forget(host: &Host, watches: &[Watch]) {
