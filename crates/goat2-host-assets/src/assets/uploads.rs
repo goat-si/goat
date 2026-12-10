@@ -646,21 +646,31 @@ impl AttachmentUploads {
     /// there too, so two publishes that are not kept apart meet at that point every time.
     #[doc(hidden)]
     pub fn rendezvous_copy_publishes_for_tests(&self) {
-        *self.copy_rendezvous.lock().expect("rendezvous") = Some(Arc::default());
+        *self
+            .copy_rendezvous
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::default());
     }
 
     fn copy_rendezvous(&self) {
-        let Some(meet) = self.copy_rendezvous.lock().expect("rendezvous").clone() else {
+        let Some(meet) = self
+            .copy_rendezvous
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        else {
             return;
         };
         let (count, arrived) = &*meet;
-        let mut n = count.lock().expect("rendezvous");
+        let mut n = count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let target = (*n / 2 + 1) * 2;
         *n += 1;
         arrived.notify_all();
         let _ = arrived
             .wait_timeout_while(n, Duration::from_secs(1), |n| *n < target)
-            .expect("rendezvous");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
 
     /// Uploads streaming right now.
