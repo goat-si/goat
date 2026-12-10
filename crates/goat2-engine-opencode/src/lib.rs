@@ -14,6 +14,7 @@
 
 pub(crate) mod runtime;
 pub(crate) mod seam;
+pub(crate) mod select;
 pub(crate) mod v1;
 pub(crate) mod v2;
 

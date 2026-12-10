@@ -23,7 +23,7 @@ use super::sse::SseStream;
 pub(crate) const DEFAULT_MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Why a request failed. `Display` never includes a body, header, password or URL query.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Clone, thiserror::Error)]
 pub(crate) enum HttpError {
     #[error("The OpenCode server URL is not a valid http:// or https:// URL.")]
     InvalidUrl,
@@ -43,6 +43,23 @@ pub(crate) enum HttpError {
     Decode,
     #[error("The OpenCode server redirected the request.")]
     Redirect,
+}
+
+impl std::fmt::Debug for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status { status, .. } => f
+                .debug_struct("Status")
+                .field("status", status)
+                .finish_non_exhaustive(),
+            Self::InvalidUrl => f.write_str("InvalidUrl"),
+            Self::Connect => f.write_str("Connect"),
+            Self::Timeout => f.write_str("Timeout"),
+            Self::TooLarge => f.write_str("TooLarge"),
+            Self::Decode => f.write_str("Decode"),
+            Self::Redirect => f.write_str("Redirect"),
+        }
+    }
 }
 
 impl HttpError {
@@ -83,7 +100,7 @@ pub(crate) fn basic_auth_token(password: &str) -> String {
 }
 
 /// One request. Build with [Request::get] / [Request::post] and the `with_*` methods.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Request {
     method: reqwest::Method,
     path: String,
@@ -92,6 +109,15 @@ pub(crate) struct Request {
     body: Option<Value>,
     timeout: Option<Duration>,
     max_bytes: usize,
+    stop_at_unauthorized: bool,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Request {
@@ -104,6 +130,7 @@ impl Request {
             body: None,
             timeout: None,
             max_bytes: DEFAULT_MAX_BODY_BYTES,
+            stop_at_unauthorized: false,
         }
     }
     pub(crate) fn get(path: impl Into<String>) -> Self {
@@ -137,6 +164,11 @@ impl Request {
         self.timeout = Some(timeout);
         self
     }
+    /// Read the status before the body, so even an oversized 401 stays an authentication failure.
+    pub(crate) fn stop_at_unauthorized(mut self) -> Self {
+        self.stop_at_unauthorized = true;
+        self
+    }
     pub(crate) fn max_bytes(mut self, max_bytes: usize) -> Self {
         self.max_bytes = max_bytes;
         self
@@ -144,12 +176,20 @@ impl Request {
 }
 
 /// A complete answer of any status.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Reply {
     pub status: u16,
     /// The media type only, lower-cased (`application/json`), without parameters.
     pub content_type: Option<String>,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reply")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Reply {
@@ -271,6 +311,7 @@ impl Http {
     /// Send `request` and read the whole answer, whatever its status.
     pub(crate) async fn send(&self, request: Request) -> Result<Reply, HttpError> {
         let max_bytes = request.max_bytes;
+        let stop_at_unauthorized = request.stop_at_unauthorized;
         let builder = self.builder(&request, "application/json")?;
         let mut response = builder
             .send()
@@ -281,6 +322,13 @@ impl Http {
             return Err(HttpError::Redirect);
         }
         let content_type = media_type(response.headers());
+        if stop_at_unauthorized && status == 401 {
+            return Ok(Reply {
+                status,
+                content_type,
+                body: Vec::new(),
+            });
+        }
         if response
             .content_length()
             .is_some_and(|length| length > max_bytes as u64)
@@ -397,6 +445,7 @@ mod tests {
             body: serde_json::json!({"secret": "prompt text"}),
         };
         assert_eq!(error.to_string(), "The OpenCode server answered HTTP 500.");
+        assert!(!format!("{error:?}").contains("prompt text"));
         assert!(!error.is_auth());
         assert!(
             HttpError::Status {
@@ -405,6 +454,27 @@ mod tests {
             }
             .is_auth()
         );
+    }
+
+    #[test]
+    fn debug_hides_request_and_response_contents() {
+        let request = Request::post("/secret-path")
+            .header("authorization", "secret-header")
+            .json(serde_json::json!({"prompt": "secret-prompt"}));
+        let reply = Reply {
+            status: 200,
+            content_type: Some("application/json".into()),
+            body: b"secret-body".to_vec(),
+        };
+        let debug = format!("{request:?} {reply:?}");
+        for secret in [
+            "secret-path",
+            "secret-header",
+            "secret-prompt",
+            "secret-body",
+        ] {
+            assert!(!debug.contains(secret));
+        }
     }
 
     #[test]

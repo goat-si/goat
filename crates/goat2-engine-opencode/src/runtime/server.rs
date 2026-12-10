@@ -64,10 +64,16 @@ pub(crate) fn redaction_secrets(password: &str) -> Vec<String> {
 }
 
 /// A configured external server: GOAT connects and never starts or stops it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ExternalHandle {
     url: String,
     password: String,
+}
+
+impl std::fmt::Debug for ExternalHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalHandle").finish_non_exhaustive()
+    }
 }
 
 impl ExternalHandle {
