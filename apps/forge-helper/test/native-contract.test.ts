@@ -1,7 +1,7 @@
 // Register the same lifted v1 aliases used by the helper's other node:test suites.
 import "./support/v1Hooks.ts";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "../src/server.ts";
@@ -131,6 +131,10 @@ const scenarios: Scenario[] = [
   // The helper uses a random requestId; fixing the RNG makes its wire recording repeatable.
   // Native replay needs a deterministic UUID seam or a UUID-aware request matcher.
   { provider: "gitcafe", name: "pr-run-action-merge", method: "pr.run_action", extra: { action: "merge", mergeMethod: "squash" }, fixedRandom: true, answers: [{ json: cafeWithHead }, { json: { id: "merge_1", state: "completed" } }] },
+  { provider: "gitcafe", name: "pr-run-action-update-branch", method: "pr.run_action", extra: { action: "update-branch", stackNumber: 3, expectedStackHeads: [{ number: 7, headSha: commitSha }] }, fixedRandom: true, answers: [
+    { json: { stack: { id: "stack_one", number: 3, revision: 5, landingBase: "main", members: [{ pullRequestNumber: 7, title: "Change", state: "open", draft: false, sourceBranch: "feature", position: 1 }] } } },
+    { json: cafeWithHead }, { json: { id: "restack_1", state: "completed" } },
+  ] },
   { provider: "gitcafe", name: "pr-submit-review-success", method: "pr.submit_review", extra: { verdict: "approve", body: "Looks good", comments: [] }, fixedRandom: true, answers: [{ json: cafeWithHead }, { json: { id: "review_1" } }] },
   { provider: "gitcafe", name: "pr-update-success", method: "pr.update", extra: { title: "Updated" }, answers: [{ json: cafePull }, { json: { version: 5 } }] },
   { provider: "gitcafe", name: "pr-update-comment-success", method: "pr.update_comment", extra: { commentId: "comment_1", kind: "issue-comment", body: "Updated" }, answers: [{ json: { id: "comment_1", version: 2 } }, { json: { id: "comment_1" } }] },
@@ -261,3 +265,39 @@ for (const scenario of scenarios) {
     }
   });
 }
+
+test("fixture files satisfy replay loader shape and token rules", async () => {
+  const tokenPattern = /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|ATBB[A-Za-z0-9]{20,}|(?:bearer|token|basic) +[A-Za-z0-9+/=_-]{16,}/i;
+  const keys = (value: Record<string, unknown>, allowed: string[]) => assert.ok(Object.keys(value).every((key) => allowed.includes(key)));
+  for (const provider of ["forgejo", "gitcafe", "cursor-origin"] as const) {
+    const dir = new URL(`${provider}/`, root);
+    const expected = scenarios.filter((s) => (s.provider ?? "forgejo") === provider).map((s) => `${s.name}.json`).sort();
+    assert.deepEqual((await readdir(dir)).sort(), expected);
+    for (const name of expected) {
+      const text = await readFile(new URL(name, dir), "utf8");
+      assert.doesNotMatch(text, tokenPattern);
+      const fixture = JSON.parse(text);
+      keys(fixture, ["name", "provider", "rpc", "exchanges"]);
+      assert.equal(fixture.provider, provider);
+      assert.equal(typeof fixture.name, "string");
+      keys(fixture.rpc, ["method", "params", "result", "error"]);
+      assert.equal(typeof fixture.rpc.method, "string");
+      assert.notEqual(fixture.rpc.result != null, fixture.rpc.error != null);
+      if (fixture.rpc.error != null) assert.equal(typeof fixture.rpc.error, "string");
+      assert.ok(Array.isArray(fixture.exchanges));
+      for (const exchange of fixture.exchanges) {
+        keys(exchange, ["request", "response"]);
+        const { request, response } = exchange;
+        keys(request, ["method", "path", "headers", "absentHeaders", "json", "body"]);
+        assert.equal(typeof request.method, "string"); assert.equal(typeof request.path, "string");
+        assert.ok(Object.values(request.headers ?? {}).every((v) => typeof v === "string"));
+        if (request.body != null) assert.equal(typeof request.body, "string");
+        keys(response, ["status", "headers", "json", "body", "action"]);
+        assert.ok(Number.isInteger(response.status) && response.status >= 0 && response.status <= 65535);
+        assert.ok((response.headers ?? []).every((entry: unknown) => Array.isArray(entry) && entry.length === 2 && entry.every((v) => typeof v === "string")));
+        if (response.body != null) assert.equal(typeof response.body, "string");
+        if (response.action != null) assert.ok(["close", "stall"].includes(response.action));
+      }
+    }
+  }
+});
