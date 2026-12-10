@@ -2,8 +2,6 @@
 // into `live-html` / `html.render` documents that use `new Chart(...)`, `GoatViz`, or
 // external Chart.js CDN script tags. Zero eval / new Function / MutationObserver / network egress.
 
-export const GOAT_VIZ_CHART_RUNTIME_MAX_BYTES = 14_000;
-
 const CHART_RUNTIME_SIGNAL_RE =
   /\b(?:new\s+(?:window\.)?Chart\s*\(|Chart\.register\b|Chart\.defaults\b|GoatViz\b)|(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)/i;
 

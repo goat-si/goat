@@ -237,13 +237,3 @@ export function isWorkspaceBrowserPreviewPath(path: string): boolean {
 export function isWorkspaceVideoPreviewPath(path: string): boolean {
   return videoMimeType({ name: path, mimeType: "" }) !== null;
 }
-
-export function isWorkspacePreviewEntryPath(path: string): boolean {
-  return (
-    isWorkspaceBrowserPreviewPath(path) ||
-    isWorkspaceImagePreviewPath(path) ||
-    isWorkspaceFontPreviewPath(path) ||
-    officePreviewKind({ name: path }) !== null ||
-    binaryPreviewKind({ name: path }) !== null
-  );
-}

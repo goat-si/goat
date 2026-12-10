@@ -23,12 +23,19 @@ export function scopeThreadRef<E extends string, T extends string>(environmentId
   return { environmentId, threadId };
 }
 
+// One key rule for both ref kinds, as v1 had it: an object that carries both ids (a thread ref widened with its
+// project) keys by its project id.
+function scopedRefKey(ref: ScopedProjectRefOf | ScopedThreadRefOf): string {
+  const localId = "projectId" in ref ? ref.projectId : ref.threadId;
+  return `${ref.environmentId}:${localId}`;
+}
+
 export function scopedProjectKey(ref: ScopedProjectRefOf): string {
-  return `${ref.environmentId}:${ref.projectId}`;
+  return scopedRefKey(ref);
 }
 
 export function scopedThreadKey(ref: ScopedThreadRefOf): string {
-  return `${ref.environmentId}:${ref.threadId}`;
+  return scopedRefKey(ref);
 }
 
 /** Splits a scoped key at its first `:`; null when either side is empty. */

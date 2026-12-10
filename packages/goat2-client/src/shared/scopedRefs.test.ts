@@ -35,4 +35,10 @@ describe("scoped refs", () => {
     const make = { environmentId: (raw: string) => `E(${raw})`, projectId: (raw: string) => `P(${raw})` };
     expect(parseScopedProjectKey("env:proj", make)).toEqual({ environmentId: "E(env)", projectId: "P(proj)" });
   });
+
+  it("keys a ref that carries both ids by its project id, as v1 did", () => {
+    const both = { environmentId: "env", threadId: "thread", projectId: "project" };
+    expect(scopedThreadKey(both)).toBe("env:project");
+    expect(scopedProjectKey(both)).toBe("env:project");
+  });
 });

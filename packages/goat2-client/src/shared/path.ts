@@ -15,11 +15,6 @@ export function isNetworkPath(value: string): boolean {
   return /^[\\/]{2}/.test(value);
 }
 
-/** A `\\wsl.localhost\<distro>` or `\\wsl$\<distro>` share: a WSL distro's files seen from Windows over 9P. */
-export function isWslSharePath(value: string): boolean {
-  return /^[\\/]{2}(?:[?.][\\/]UNC[\\/])?wsl(?:\.localhost|\$)[\\/]/i.test(value.trim());
-}
-
 export function isWindowsAbsolutePath(value: string): boolean {
   return isUncPath(value) || isWindowsDrivePath(value);
 }
@@ -65,11 +60,6 @@ export function normalizeProjectPathForComparison(value: string): string {
   return normalized;
 }
 
-/** `uname -s` of a Windows host whose shell is Git Bash, MSYS2, or Cygwin. */
-export function isWindowsShellOs(os: string | null | undefined): boolean {
-  return os != null && /^(?:MINGW|MSYS|CYGWIN)/iu.test(os);
-}
-
 const MSYS_DRIVE_PATH = /^\/(?:cygdrive\/)?([A-Za-z])(?=\/|$)(.*)$/su;
 
 /**
@@ -98,13 +88,6 @@ export function toWindowsHostPath(value: string): string {
       trimmed.charAt(0).toUpperCase() + trimmed.slice(1).replaceAll("/", "\\"),
     );
   return trimmed;
-}
-
-/** Compares paths on a Windows host: either shell form, any slash, any case (NTFS default). */
-export function windowsHostPathKey(value: string): string {
-  return normalizeProjectPathForDispatch(toWindowsHostPath(value))
-    .replaceAll("/", "\\")
-    .toLowerCase();
 }
 
 // Windows refuses these as file names, with or without an extension.

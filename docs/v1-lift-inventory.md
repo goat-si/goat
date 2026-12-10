@@ -7022,6 +7022,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/favicon.ts | ./hostClassification.ts | LIFT | packages/shared/src/hostClassification.ts |
 | packages/shared/src/fileLinks.ts | @goat2/client/file-links | EXTERNAL | @goat2/client |
 | packages/shared/src/filePreview.ts | @goat2/client/file-preview | EXTERNAL | @goat2/client |
+| packages/shared/src/filePreview.ts | @goat2/client/file-preview | EXTERNAL | @goat2/client |
 | packages/shared/src/git.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/git.ts | effect/Array | EXTERNAL | effect |
 | packages/shared/src/git.ts | effect/Result | EXTERNAL | effect |
@@ -7040,6 +7041,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/htmlRender.ts | @goat/contracts/agentSurface/html | LIFT | packages/contracts/src/agentSurface/html.ts |
 | packages/shared/src/htmlRender.ts | ./themePalettes.ts | BRIDGE | packages/shared/src/themePalettes.ts |
 | packages/shared/src/htmlRender.ts | ./keybindings.ts | LIFT | packages/shared/src/keybindings.ts |
+| packages/shared/src/image.ts | @goat2/client/image-mime | EXTERNAL | @goat2/client |
 | packages/shared/src/image.ts | @goat2/client/image-mime | EXTERNAL | @goat2/client |
 | packages/shared/src/inlineSkills.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/keybindings.ts | ./keybindingOptionGlyphs.ts | LIFT | packages/shared/src/keybindingOptionGlyphs.ts |
@@ -7113,6 +7115,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/paletteSearchBranches.ts | @goat/contracts/legacyT3Names | LIFT | packages/contracts/src/legacyT3Names.ts |
 | packages/shared/src/paletteSearchBranches.ts | ./git.ts | LIFT | packages/shared/src/git.ts |
 | packages/shared/src/paletteSearchText.ts | ./paletteSearch.ts | LIFT | packages/shared/src/paletteSearch.ts |
+| packages/shared/src/path.ts | @goat2/client/path | EXTERNAL | @goat2/client |
 | packages/shared/src/path.ts | @goat2/client/path | EXTERNAL | @goat2/client |
 | packages/shared/src/preview.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/preview.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |

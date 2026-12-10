@@ -7,7 +7,6 @@ import {
   hostPreviewMimeTypeFromExtension,
   isWorkspaceFontPreviewPath,
   isWorkspaceImagePreviewPath,
-  isWorkspacePreviewEntryPath,
   mediaKindFromPath,
   officePreviewKind,
 } from "./filePreview.ts";
@@ -35,8 +34,6 @@ describe("workspace file previews", () => {
       expect(filePreviewKind({ name, mimeType: genericMime })).toBe(kind);
     }
     expect(filePreviewKind({ name: "download", mimeType })).toBe(kind);
-    expect(isWorkspacePreviewEntryPath(name)).toBe(true);
-    expect(isWorkspacePreviewEntryPath(`${name}?download=1`)).toBe(false);
     expect(hostPreviewMimeTypeFromExtension(`.${extension}`)).toBe(mimeType);
   });
   it("previews a TypeScript file the OS labels as MPEG transport stream as text", () => {
@@ -56,7 +53,6 @@ describe("workspace file previews", () => {
       ).toBe("font");
       expect(filePreviewKind({ name: "download", mimeType: `font/${extension}` })).toBe("font");
       expect(isWorkspaceFontPreviewPath(`/tmp/sample.${extension.toUpperCase()}`)).toBe(true);
-      expect(isWorkspacePreviewEntryPath(`sample.${extension}`)).toBe(true);
       expect(hostPreviewMimeTypeFromExtension(`.${extension}`)).toBe(`font/${extension}`);
       expect(isWorkspaceFontPreviewPath(`sample.${extension}?download=1`)).toBe(false);
       expect(filePreviewKind({ name: `sample.${extension}`, mimeType: "application/zip" })).toBe(
@@ -98,33 +94,14 @@ describe("workspace file previews", () => {
     ]) {
       expect(filePreviewKind({ name, mimeType: genericMime })).toBe(kind);
     }
-    expect(isWorkspacePreviewEntryPath(name)).toBe(true);
     expect(hostPreviewMimeTypeFromExtension(`.${kind}`)).toBe(mimeType);
     expect(filePreviewKind({ name: "download", mimeType })).toBe(kind);
     expect(filePreviewKind({ name, mimeType: "application/zip" })).toBe("archive");
   });
-  // regression: #10311 previews classify by the literal filename, not URL-like suffixes
-  it.each([
-    "image.png.ts",
-    "image.png#notes.txt",
-    "image%2Epng",
-    "report.docx#notes.txt",
-    "report.xlsx?download=1",
-    "slides%2Epptx",
-    "report.docm",
-    "guide.epub?download=1",
-    "analysis.ipynb#notes.txt",
-    "report.odt.ts",
-    "slides.ppt",
-  ])("rejects non-preview path %s", (path) => {
-    expect(isWorkspacePreviewEntryPath(path)).toBe(false);
-  });
-
   it.each(["picture.bmp", "photo.heic", "photo.heif", "scan.tif", "scan.TIFF"])(
     "recognizes image preview path %s",
     (path) => {
       expect(isWorkspaceImagePreviewPath(path)).toBe(true);
-      expect(isWorkspacePreviewEntryPath(path)).toBe(true);
     },
   );
 

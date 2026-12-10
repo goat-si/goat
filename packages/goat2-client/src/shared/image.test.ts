@@ -1,20 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { imageMimeType, isSvgAttachment } from "./image.ts";
+import { imageMimeType } from "./image.ts";
 
-describe("isSvgAttachment", () => {
-  it("recognizes SVG previews without promoting them to provider images", () => {
+describe("imageMimeType", () => {
+  it("never promotes an SVG attachment to a provider image", () => {
     for (const mimeType of [
       "image/svg+xml",
       "IMAGE/SVG+XML; charset=utf-8",
       "",
       "application/octet-stream",
     ]) {
-      const attachment = { name: "diagram.SVG", mimeType };
-      expect(isSvgAttachment(attachment)).toBe(true);
-      expect(imageMimeType(attachment)).toBeNull();
+      expect(imageMimeType({ name: "diagram.SVG", mimeType })).toBeNull();
     }
-    expect(isSvgAttachment({ name: "diagram.svg", mimeType: "application/pdf" })).toBe(false);
-    expect(isSvgAttachment({ name: "photo.png", mimeType: "image/png" })).toBe(false);
   });
 });

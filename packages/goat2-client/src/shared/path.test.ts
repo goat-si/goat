@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  isWslSharePath,
   workspaceRelativeFilePath,
-  isWindowsShellOs,
   msysDrivePathToWindows,
   newProjectFolderName,
   normalizeProjectPathForComparison,
@@ -10,7 +8,6 @@ import {
   resolvePastedPath,
   resolveWorkspaceFilePath,
   toWindowsHostPath,
-  windowsHostPathKey,
 } from "./path.ts";
 
 describe("Windows host paths", () => {
@@ -37,37 +34,11 @@ describe("Windows host paths", () => {
     expect(msysDrivePathToWindows("C:\\x")).toBeNull();
     expect(msysDrivePathToWindows("relative/c/x")).toBeNull();
   });
-
-  it("keys every shell form of one folder the same", () => {
-    const key = windowsHostPathKey("C:\\Users\\Super\\Dev");
-    for (const form of ["/c/users/super/dev/", "/cygdrive/C/Users/Super/Dev", "c:/users/super/dev"])
-      expect(windowsHostPathKey(form)).toBe(key);
-    expect(windowsHostPathKey("D:\\Users\\Super\\Dev")).not.toBe(key);
-  });
-
-  it("detects Git Bash, MSYS2, and Cygwin unames", () => {
-    expect(isWindowsShellOs("MINGW64_NT-10.0-26200")).toBe(true);
-    expect(isWindowsShellOs("MSYS_NT-10.0")).toBe(true);
-    expect(isWindowsShellOs("CYGWIN_NT-10.0")).toBe(true);
-    expect(isWindowsShellOs("Linux")).toBe(false);
-    expect(isWindowsShellOs(null)).toBe(false);
-  });
 });
 
 describe("path helpers", () => {
   it("folds Vietnamese d-stroke and German sharp s in project names", () => {
     expect(newProjectFolderName("Đường Straße")).toBe("duong-strasse");
-  });
-  it("recognizes WSL shares and nothing else", () => {
-    expect(isWslSharePath("\\\\wsl.localhost\\Ubuntu\\home")).toBe(true);
-    expect(isWslSharePath("\\\\wsl$\\Ubuntu")).toBe(true);
-    expect(isWslSharePath(" //WSL.LOCALHOST/Ubuntu/home")).toBe(true);
-    expect(isWslSharePath("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\repo")).toBe(true);
-    expect(isWslSharePath("\\\\.\\UNC\\wsl$\\Ubuntu\\repo")).toBe(true);
-    expect(isWslSharePath("\\\\?\\C:\\work\\repo")).toBe(false);
-    expect(isWslSharePath("\\\\wslserver\\share")).toBe(false);
-    expect(isWslSharePath("\\\\fileserver\\wsl.localhost")).toBe(false);
-    expect(isWslSharePath("C:\\work\\repo")).toBe(false);
   });
 
   // regression: #17923 literal colons in names are kept, not parsed as positions
