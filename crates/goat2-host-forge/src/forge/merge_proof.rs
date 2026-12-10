@@ -167,7 +167,10 @@ fn bounded_path(path: &str) -> (String, bool) {
     }
     let half = MAX_PATH_CHARS / 2;
     let head: String = path.chars().take(half).collect();
-    let tail: String = path.chars().skip(count - (MAX_PATH_CHARS - half - 1)).collect();
+    let tail: String = path
+        .chars()
+        .skip(count - (MAX_PATH_CHARS - half - 1))
+        .collect();
     (format!("{head}…{tail}"), true)
 }
 
