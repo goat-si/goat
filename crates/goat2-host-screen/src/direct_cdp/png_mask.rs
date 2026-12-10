@@ -1,0 +1,117 @@
+//! Bounded, fail-closed screenshot pixel masking.
+use image::{DynamicImage, ImageFormat, ImageReader, Rgba};
+use std::io::Cursor;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MaskRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MaskError {
+    #[error("invalid image or unsupported dimensions")]
+    InvalidImage,
+    #[error("invalid mask geometry")]
+    InvalidGeometry,
+    #[error("image encoding failed")]
+    Encode,
+}
+
+fn decode(bytes: &[u8], format: ImageFormat) -> Result<image::RgbaImage, MaskError> {
+    let reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|_| MaskError::InvalidImage)?;
+    if width == 0
+        || height == 0
+        || width > 16_384
+        || height > 16_384
+        || u64::from(width) * u64::from(height) > 64 * 1024 * 1024
+    {
+        return Err(MaskError::InvalidImage);
+    }
+    image::load_from_memory_with_format(bytes, format)
+        .map(|img| img.to_rgba8())
+        .map_err(|_| MaskError::InvalidImage)
+}
+
+fn apply(img: &mut image::RgbaImage, rects: &[MaskRect], scale: f64) -> Result<(), MaskError> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(MaskError::InvalidGeometry);
+    }
+    for rect in rects {
+        if [rect.x, rect.y, rect.width, rect.height]
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err(MaskError::InvalidGeometry);
+        }
+        let coords = [
+            rect.x * scale,
+            rect.y * scale,
+            (rect.x + rect.width) * scale,
+            (rect.y + rect.height) * scale,
+        ];
+        if coords.iter().any(|v| !v.is_finite()) {
+            return Err(MaskError::InvalidGeometry);
+        }
+        let x0 = coords[0].floor().min(f64::from(img.width())) as u32;
+        let y0 = coords[1].floor().min(f64::from(img.height())) as u32;
+        let x1 = coords[2].ceil().min(f64::from(img.width())) as u32;
+        let y1 = coords[3].ceil().min(f64::from(img.height())) as u32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x, y, Rgba([128, 128, 128, 255]));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn mask_png(
+    png: &[u8],
+    rects: &[MaskRect],
+    device_scale: f64,
+) -> Result<Vec<u8>, MaskError> {
+    let mut img = decode(png, ImageFormat::Png)?;
+    apply(&mut img, rects, device_scale)?;
+    let mut output = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut output, ImageFormat::Png)
+        .map_err(|_| MaskError::Encode)?;
+    Ok(output.into_inner())
+}
+
+pub(crate) fn mask_jpeg(
+    jpeg: &[u8],
+    rects: &[MaskRect],
+    device_scale: f64,
+    quality: u8,
+) -> Result<Vec<u8>, MaskError> {
+    let mut img = decode(jpeg, ImageFormat::Jpeg)?;
+    apply(&mut img, rects, device_scale)?;
+    let mut output = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality)
+        .encode_image(&DynamicImage::ImageRgba8(img).to_rgb8())
+        .map_err(|_| MaskError::Encode)?;
+    Ok(output)
+}
+
+pub(crate) fn mask_all(png: &[u8]) -> Result<Vec<u8>, MaskError> {
+    let mut img = decode(png, ImageFormat::Png)?;
+    for pixel in img.pixels_mut() {
+        *pixel = Rgba([128, 128, 128, 255]);
+    }
+    let mut output = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut output, ImageFormat::Png)
+        .map_err(|_| MaskError::Encode)?;
+    Ok(output.into_inner())
+}
+
+#[cfg(test)]
+#[path = "png_mask_tests.rs"]
+mod tests;
