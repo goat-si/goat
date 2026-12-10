@@ -165,13 +165,15 @@ fn resume_without_metadata_recognizes_a_known_base_or_keeps_only_restrictions() 
             .permission
             .contains(&rule("edit", "/private/*", "deny"))
     );
+    let base = permission_rules(&RuntimeMode::ApprovalRequired).len();
     assert!(
         !policy
             .permission
             .iter()
-            .skip(24)
+            .skip(base)
             .any(|r| r.action == "allow")
     );
+    assert_eq!(policy.permission.len(), base + 2);
 }
 
 #[test]
