@@ -216,4 +216,20 @@ describe("startMobileDirectReRace (Part 8 TS-4)", () => {
     expect(f.calls).toEqual(["forget", "wakeup"]);
     race.dispose();
   });
+
+  it("comes back online from the native monitor's event when the stuck network read last said offline", async () => {
+    const f = fakes();
+    f.state.connected = false;
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    const stuck = () => new Promise<never>(() => {});
+    f.deps.pen.localTailnet = stuck;
+    f.deps.pen.networkPathSummary = stuck;
+    f.deps.network.current = stuck;
+    f.state.tailnet = true;
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0", true);
+    await f.advance(PATH_READ_WAIT_MS + DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    race.dispose();
+  });
 });
