@@ -82,11 +82,16 @@ impl Server {
                         .map(str::to_owned);
                     recorded.lock().unwrap().push((path.clone(), cookie));
                     let (content_type, headers, body) = route(&path);
+                    // A ":status" pseudo-header sets the status line (default 200 OK).
+                    let status = headers
+                        .iter()
+                        .find(|(name, _)| name == ":status")
+                        .map_or_else(|| "200 OK".to_owned(), |(_, value)| value.clone());
                     let mut response = format!(
-                        "HTTP/1.0 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        "HTTP/1.0 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
                         body.len()
                     );
-                    for (name, value) in headers {
+                    for (name, value) in headers.into_iter().filter(|(name, _)| name != ":status") {
                         response.push_str(&format!("{name}: {value}\r\n"));
                     }
                     response.push_str("\r\n");

@@ -161,6 +161,12 @@ fn handle(browser: &Arc<Browser>, event: CdpEvent) {
                 browser.with_tab(&tab, |t| t.dialog = None);
             }
         }
+        // The tab's console, exceptions and requests for logs (ops_logs.rs).
+        method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
+            if let Some(tab) = tab_of_session(browser, session) {
+                browser.with_tab(&tab, |t| t.logs.record(method, params));
+            }
+        }
         _ => {}
     }
 }

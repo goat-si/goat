@@ -463,6 +463,10 @@ impl Browser {
         .await?;
         call("Page.enable", json!({})).await?;
         call("Page.setLifecycleEventsEnabled", json!({"enabled": true})).await?;
+        // Console messages, exceptions and failed requests for logs, from the page's first script
+        // (Playwright enables the same domains for the helper).
+        call("Runtime.enable", json!({})).await?;
+        call("Network.enable", json!({})).await?;
         call(
             "Target.setAutoAttach",
             json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
@@ -514,6 +518,7 @@ impl Browser {
                     doc_generation: 1,
                     controller: Controller::Agent,
                     live: Default::default(),
+                    logs: Default::default(),
                     needs_fresh_observe: false,
                     unknown_effect: false,
                     kept: None,

@@ -58,9 +58,10 @@ async fn dispatch_core(
         "live_frame" | "human_take_control" | "human_release_control" | "human_input" => {
             super::ops_live::run(handle, op, request).await
         }
-        // logs, fetch, upload, network, ws_frames, analyze, wait_for_download, export_har, route,
-        // unroute, human_navigate (the Node helper serves none of the last eight either), fill_* (the
-        // fallback port refuses them first): refused before anything happens.
+        "logs" => super::ops_logs::run(handle, request).await,
+        // fetch, upload, network, ws_frames, analyze, wait_for_download, export_har, route, unroute,
+        // human_navigate (the Node helper serves none of the last eight either), fill_* (the fallback
+        // port refuses them first): refused before anything happens.
         _ => refused("unsupported_op"),
     }
 }
