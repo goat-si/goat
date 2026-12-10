@@ -160,6 +160,10 @@
       "types": "./src/shared/video.ts",
       "import": "./src/shared/video.ts"
     },
+    "./motion": {
+      "types": "./src/motion/index.ts",
+      "import": "./src/motion/index.ts"
+    },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
       "import": "./src/testing/embeddedScriptTokensScenario.ts"

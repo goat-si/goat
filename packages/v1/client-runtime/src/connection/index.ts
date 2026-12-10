@@ -15,7 +15,6 @@ export * as Connection from "./layer.ts";
 export * from "./model.ts";
 export * as ConnectionOnboarding from "./onboarding.ts";
 export * from "./presentation.ts";
-export { formatConnectionDiagnostic } from "./diagnostic.ts";
 export * from "./pairingDiagnostics.ts";
 export * as ProfileStore from "./profileStore.ts";
 export * from "./routes.ts";
@@ -57,7 +56,6 @@ export { OutdatedHostUpdateError } from "./outdatedHostUpdate.ts";
 
 export * from "./desktopLocal.ts";
 export * from "./environmentLoopbackUrl.ts";
-export { handleConnectionCatalogOperation } from "./catalogHost.ts";
 
 export * as HubProxyAuth from "./hubProxyAuthSource.ts";
 export type { HubProxyAuthorization } from "./hubProxyAuthSource.ts";
