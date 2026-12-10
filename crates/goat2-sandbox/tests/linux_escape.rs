@@ -324,11 +324,13 @@ fn write_roots_that_are_or_contain_home_or_its_secret_stores_are_refused() {
         ".ssh/keys",
         ".gnupg",
         ".goat2/worktrees/lane",
+        ".goat2/state",
         ".goat2-dev",
         "projects/app",
     ] {
         std::fs::create_dir_all(home.join(dir)).unwrap();
     }
+    std::fs::write(home.join(".goat2/host.json"), "{}").unwrap();
     let link_to_ssh = base.join("link-to-ssh");
     std::os::unix::fs::symlink(home.join(".ssh"), &link_to_ssh).unwrap();
     let home_env = home.to_str().unwrap();
@@ -352,6 +354,9 @@ fn write_roots_that_are_or_contain_home_or_its_secret_stores_are_refused() {
         home.join(".gnupg"),
         home.join(".goat2"),
         home.join(".goat2-dev"),
+        home.join(".goat2/host.json"),
+        home.join(".goat2/state"),
+        home.join(".goat2/worktrees"),
         link_to_ssh,
     ] {
         let out = run(&refused);
@@ -477,11 +482,11 @@ fn network_deny_blocks_tcp_and_udp_to_a_live_loopback_peer() {
     let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
     udp.set_nonblocking(true).unwrap();
     let tcp_script = format!(
-        "exec 3<>/dev/tcp/127.0.0.1/{} && printf connected",
+        "printf started; exec 3<>/dev/tcp/127.0.0.1/{} && printf connected",
         tcp.local_addr().unwrap().port()
     );
     let udp_script = format!(
-        "printf datagram > /dev/udp/127.0.0.1/{} && printf sent",
+        "printf started; printf datagram > /dev/udp/127.0.0.1/{} && printf sent",
         udp.local_addr().unwrap().port()
     );
 
@@ -505,10 +510,17 @@ fn network_deny_blocks_tcp_and_udp_to_a_live_loopback_peer() {
     assert_eq!(policy.network, goat2_sandbox::NetworkPolicy::Deny);
     for script in [&tcp_script, &udp_script] {
         let out = launch(&policy, &["/bin/bash", "-c", script], &[], None);
+        // The probe ran inside the sandbox (it printed `started`), and its socket was refused by
+        // the kernel: not a launcher failure before the probe.
+        let err = stderr(&out);
         assert!(
-            !out.status.success() && out.stdout.is_empty(),
-            "network deny let {script:?} through (stdout={:?})",
+            !out.status.success() && out.stdout == b"started",
+            "network deny let {script:?} through or never ran it (stdout={:?}, stderr={err:?})",
             String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            err.contains("Operation not permitted") && !err.contains("goat2-sandbox-exec"),
+            "{script:?}: expected the socket refused by the sandbox, got {err:?}"
         );
     }
     assert!(tcp.accept().is_err(), "a TCP connection got through deny");
@@ -532,12 +544,29 @@ fn the_program_runs_without_new_privileges_under_seccomp_and_cannot_unshare() {
         Path::new("/usr/bin/unshare").is_file(),
         "the probe needs util-linux unshare"
     );
-    for args in [["-U", "true"], ["-n", "true"], ["-m", "true"]] {
-        let out = launch(&policy, &["/usr/bin/unshare", args[0], args[1]], &[], None);
+    // Only namespaces this host lets an unprivileged process make prove anything: for those, the
+    // refusal inside comes from the sandbox.
+    let mut proved = Vec::new();
+    for flag in ["-U", "-n", "-m", "-Ur"] {
+        let control = Command::new("/usr/bin/unshare")
+            .args([flag, "true"])
+            .output()
+            .unwrap();
+        if !control.status.success() {
+            continue;
+        }
+        let out = launch(&policy, &["/usr/bin/unshare", flag, "true"], &[], None);
+        let err = stderr(&out);
         assert!(
-            !out.status.success(),
-            "unshare {} succeeded inside the sandbox",
-            args[0]
+            !out.status.success()
+                && err.contains("Operation not permitted")
+                && !err.contains("goat2-sandbox-exec"),
+            "unshare {flag} works outside; inside it must be refused by the sandbox: {err:?}"
         );
+        proved.push(flag);
     }
+    assert!(
+        !proved.is_empty(),
+        "this host allows no unprivileged namespace, so the unshare check proves nothing here"
+    );
 }

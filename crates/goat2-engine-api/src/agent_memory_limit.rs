@@ -1401,12 +1401,10 @@ mod imp {
             });
             assert_eq!(probe.state, LimitState::Unavailable, "{probe:?}");
             assert!(probe.transient, "{probe:?}");
+            // Refused at once, or (on a loaded machine) not answered within the call deadline.
+            let reason = probe.reason.as_deref().unwrap_or_default();
             assert!(
-                probe
-                    .reason
-                    .as_deref()
-                    .unwrap_or_default()
-                    .starts_with("systemd refused"),
+                reason.starts_with("systemd refused") || reason.contains("did not answer"),
                 "{probe:?}"
             );
         }

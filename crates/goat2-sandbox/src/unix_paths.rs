@@ -14,13 +14,14 @@ use crate::policy::is_unix_absolute;
 /// Maximum symlink indirections followed when resolving dangling symlinks.
 const MAX_SYMLINK_HOPS: usize = 16;
 
-/// Folders in the user's home that a write root must never be, or contain: they hold keys or GOAT's
-/// own data (host token, thread store). Subfolders of the GOAT data folders stay usable (GOAT-managed
-/// worktrees live in `~/.goat2/worktrees/...`).
-const HOME_PROTECTED_DIRS: &[&str] = &[".ssh", ".gnupg", ".goat2", ".goat2-dev", ".goat2-release"];
+/// Home folders that hold keys: a write root may not be one, contain one, or sit inside one.
+const HOME_KEY_STORES: &[&str] = &[".ssh", ".gnupg"];
 
-/// Home folders that only hold secrets: no write root may be anywhere inside them either.
-const HOME_SECRET_STORES: &[&str] = &[".ssh", ".gnupg"];
+/// GOAT's data folders in the home (host token, thread store, settings): the same rule as
+/// [HOME_KEY_STORES], except for folders strictly inside [GOAT_WORKTREES_DIR], where GOAT-managed
+/// worktrees live.
+const GOAT_DATA_DIRS: &[&str] = &[".goat2", ".goat2-dev", ".goat2-release"];
+const GOAT_WORKTREES_DIR: &str = "worktrees";
 
 /// Critical system and top-level Unix roots that must never be granted broad write
 /// access via `write_paths` (either directly or through symlink resolution).
@@ -396,34 +397,42 @@ fn lexical_and_canonical(path: &str) -> Vec<String> {
 }
 
 /// True when a write root at `path` would reach the home `home_str` or what it protects: the
-/// home itself or a folder containing it, a protected folder ([HOME_PROTECTED_DIRS]) or a folder
-/// containing it, or anything inside a secret store ([HOME_SECRET_STORES]).
+/// home itself or a folder containing it, or a key store ([HOME_KEY_STORES]) or GOAT data folder
+/// ([GOAT_DATA_DIRS]) itself, a folder containing one, or anything inside one (files included),
+/// except folders strictly inside a data folder's [GOAT_WORKTREES_DIR].
 fn reaches_protected_home(path: &str, home_str: &str) -> bool {
     let norm_home = normalize_lexical_unix(home_str);
-    if norm_home == "/" {
-        // A home of `/` (service accounts): `/` is already a static forbidden root, and its
-        // folders are not a user's secrets.
-        return false;
-    }
-    let mut protected = lexical_and_canonical(&norm_home);
+    // A home of `/` (service accounts): every path is inside it, so only its key stores and data
+    // folders are protected (`/` itself is a static forbidden root).
+    let (mut above, base) = if norm_home == "/" {
+        (Vec::new(), "")
+    } else {
+        (lexical_and_canonical(&norm_home), norm_home.as_str())
+    };
     let mut stores = Vec::new();
-    for dir in HOME_PROTECTED_DIRS {
-        let forms = lexical_and_canonical(&format!("{norm_home}/{dir}"));
-        if HOME_SECRET_STORES.contains(dir) {
-            stores.extend(forms.iter().cloned());
+    let mut worktrees = Vec::new();
+    for dir in HOME_KEY_STORES.iter().chain(GOAT_DATA_DIRS) {
+        let forms = lexical_and_canonical(&format!("{base}/{dir}"));
+        if GOAT_DATA_DIRS.contains(dir) {
+            worktrees.extend(forms.iter().map(|f| format!("{f}/{GOAT_WORKTREES_DIR}")));
         }
-        protected.extend(forms);
+        above.extend(forms.iter().cloned());
+        stores.extend(forms);
     }
+    let variants = |paths: &[String]| -> Vec<String> {
+        paths
+            .iter()
+            .flat_map(|p| path_variants(p).into_iter().map(str::to_owned))
+            .collect()
+    };
+    let (above, stores, worktrees) = (variants(&above), variants(&stores), variants(&worktrees));
     path_variants(path).into_iter().any(|candidate| {
-        protected.iter().any(|guarded| {
-            path_variants(guarded)
-                .into_iter()
-                .any(|guarded| is_same_or_ancestor(candidate, guarded))
-        }) || stores.iter().any(|store| {
-            path_variants(store)
-                .into_iter()
-                .any(|store| is_same_or_ancestor(store, candidate))
-        })
+        let contains_protected = above.iter().any(|g| is_same_or_ancestor(candidate, g));
+        let in_store = stores.iter().any(|s| is_same_or_ancestor(s, candidate));
+        let in_worktrees = worktrees
+            .iter()
+            .any(|w| candidate != w && is_same_or_ancestor(w, candidate));
+        contains_protected || (in_store && !in_worktrees)
     })
 }
 
@@ -530,7 +539,12 @@ mod tests {
             "/data/users/bob/.goat2",
             "/data/users/bob/.goat2-dev",
             "/data/users/bob/.goat2-release",
+            "/data/users/bob/.goat2/host.json",
+            "/data/users/bob/.goat2/state",
+            "/data/users/bob/.goat2/worktrees",
+            "/data/users/bob/.goat2-dev/worktreesx/lane",
             "/System/Volumes/Data/data/users",
+            "/System/Volumes/Data/data/users/bob/.goat2/host.json",
         ] {
             assert!(
                 is_forbidden_write_root_for_homes(refused, &homes),
@@ -542,6 +556,7 @@ mod tests {
             "/data/users/bobby",
             "/data/users/bob/projects/app",
             "/data/users/bob/.goat2/worktrees/goat2/lane",
+            "/data/users/bob/.goat2-release/worktrees/lane/src/main.rs",
             "/data/users/bob/.sshx",
             "/tmp/work",
         ] {
@@ -570,10 +585,26 @@ mod tests {
             );
         }
 
-        // A home of `/` refuses only `/` (a static root), not every path.
+        // A home of `/` refuses `/` (a static root) and its key stores and data folders, not
+        // every path.
         let root_home = vec!["/".to_string()];
-        assert!(is_forbidden_write_root_for_homes("/", &root_home));
+        for refused in [
+            "/",
+            "/.ssh",
+            "/.ssh/authorized_keys",
+            "/.goat2",
+            "/.goat2/host.json",
+        ] {
+            assert!(
+                is_forbidden_write_root_for_homes(refused, &root_home),
+                "{refused} must be refused for a home of /"
+            );
+        }
         assert!(!is_forbidden_write_root_for_homes("/srv/work", &root_home));
+        assert!(!is_forbidden_write_root_for_homes(
+            "/.goat2/worktrees/lane",
+            &root_home
+        ));
     }
 
     #[test]
