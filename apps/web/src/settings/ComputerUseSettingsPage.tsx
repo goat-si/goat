@@ -25,6 +25,7 @@ import {
   ComputerUseStatusPill,
 } from "./ComputerUsePlatformReadinessCard.tsx";
 import { ComputerUseRemoteNoticeCard } from "./ComputerUseRemoteNoticeCard.tsx";
+import { useComputerUseDriverInstall } from "./useComputerUseDriverInstall.ts";
 import { RemoteLiveAccessCard } from "./RemoteLiveAccessCard.tsx";
 import { AgentBrowserCard } from "./AgentBrowserCard.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
@@ -137,6 +138,14 @@ export function ComputerUseSettingsMain({
   const scopeGenRef = useLatestRef(scopeGeneration);
   const hostSettings: HostSettingsWithCursor | null = liveSettings;
   const setHostSettings = (next: HostSettingsWithCursor) => setLiveSettings(next);
+  // Install driver (Windows/Linux hosts that report driverState "not_installed"), here or on the machine shown.
+  // It never turns computer use on; a fresh check shows the driver once it is in place.
+  const driverInstall = useComputerUseDriverInstall({
+    client,
+    machine: remoteTarget,
+    onInstalled: () => triggerCheckRef.current?.({ showBusy: true, force: true }),
+    fallbackError: webT("settings.computerUse.driverInstall.failed"),
+  });
 
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient permissions capability feed.
   useEffect(() => {
@@ -801,6 +810,7 @@ export function ComputerUseSettingsMain({
           onOpenSystemSettings={handleOpenSystemSettings}
           onRevealHelper={handleRevealHelper}
           onCopyCommand={handleCopyCommand}
+          driverInstall={{ phase: driverInstall.phase, targetLabel, onInstall: driverInstall.install }}
         />
 
         {/* Allowed Apps & Revoke */}
