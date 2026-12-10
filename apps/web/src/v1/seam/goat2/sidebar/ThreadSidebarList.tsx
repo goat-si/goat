@@ -536,9 +536,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const { onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin } = props;
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
   // instances keep referential equality across unrelated row updates instead of re-rendering every row per card frame.
-  const handleOpenThreadRef = useCallback((ref: ScopedThreadRef) => {
+  const handleOpenThreadRef = (ref: ScopedThreadRef) => {
     onOpenThread(threadKey(threadIdOf(ref), ref.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: ref.environmentId }));
-  }, [onOpenThread]);
+  };
   const { handleThreadClick, handleStartRename, handleCommitRename, handleRowContextMenu, handleSettle, handleUnsettle, handleSnooze, handleUnsnooze, handleUnpin } =
     useSidebarRowActions({ onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin }, { cardByKeyRef, remoteCommandsRef, openMenuRef, setRenaming });
   const handleRenameTitleChange = (title: string) => setRenaming((r) => (r ? { ...r, title } : r));

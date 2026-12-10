@@ -57,6 +57,7 @@ const COMPILED_UNIT_TESTS = [
   "src/v1/seam/goat2/timeline/uxClosures.test.tsx",
   "src/v1/seam/goat2/updates/ProviderUpdatesAction.desktop.test.tsx",
   "src/v1/seam/goat2/usage/usage.test.tsx",
+  "src/v1/seam/goat2/useComposerAttachmentUploads.transport.test.tsx",
   "src/v1/seam/goat2/worktree/SetupRefusalCard.test.tsx",
   "src/v1/seam/state/queries.test.tsx",
 ];
