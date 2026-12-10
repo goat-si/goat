@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::storage_cleanup::WorkspaceRestoreMode;
 use goat2_contracts::{
-    ClientFrame, ModelSelection, ThreadCard, ThreadId, ThreadKind, WorkspaceStrategy,
+    ClientFrame, ModelSelection, ThreadCard, ThreadId, ThreadKind, ThreadStatus, WorkspaceStrategy,
     WorktreePreparation,
 };
 use goat2_host::api::WsHost;
@@ -220,13 +220,28 @@ fn a_restore_paused_after_its_checks_starts_no_setup_script_once_its_thread_is_d
         .await;
         let worktree = PathBuf::from(card.workspace.unwrap().worktree_path.unwrap());
         appears(&marker, "the setup script's run at creation").await;
+        // The card can become idle before the actor releases its run and the async setup
+        // process releases its shared worktree lease. Restore checks both separately.
+        wait_card(&host, &thread_id, |card| {
+            let mut idle = false;
+            host.runtime_update(&thread_id, |rt| {
+                idle = !rt.busy
+                    && rt.active_run.is_none()
+                    && rt.start_gate.is_none()
+                    && rt.live_subagents == 0;
+            });
+            card.status == ThreadStatus::Idle
+                && idle
+                && goat2_host::worktree::lease::try_lease(&worktree).is_some()
+        })
+        .await;
         let runs = lines(&marker);
 
         // The worktree is gone, so a restore recreates it with `git worktree add`, which pauses.
         std::fs::remove_dir_all(&worktree).unwrap();
         git(&repo, &["worktree", "prune"]);
         std::fs::write(&arm, "").unwrap();
-        let restore = tokio::spawn({
+        let mut restore = tokio::spawn({
             let (host, thread_id) = (host.clone(), thread_id.clone());
             async move {
                 host.command(ClientFrame::RestoreThreadWorkspace {
@@ -239,7 +254,10 @@ fn a_restore_paused_after_its_checks_starts_no_setup_script_once_its_thread_is_d
                 .await
             }
         });
-        appears(&ready, "the restore reaching git worktree add").await;
+        tokio::select! {
+            () = appears(&ready, "the restore reaching git worktree add") => {}
+            result = &mut restore => panic!("restore finished before git worktree add: {result:?}"),
+        }
 
         // The thread is deleted to completion (its scripts stopped and forgotten) while it waits.
         let deleted = tokio::time::timeout(
