@@ -49,13 +49,36 @@ Retiring the helper's Muse engine and `packages/v1/provider-muse` follows that l
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_muse_native | Muse native lead | all slices | (open) |
+| goat2_muse_native | Muse native lead | all slices | open as a PR against goat2 (tip in the PR) |
 
 ## Verification Proofs
-(filled as slices land)
+Observed on the branch (lidge, Linux):
+- `cargo test -p goat2-engine-sdk` -> exit 0, every suite ok (unit tests incl. wire, launch, probe, stream,
+  scrub; integration suites muse_native_session, muse_native_approvals, muse_native_lifecycle, muse_native_redaction,
+  muse_native_probe plus the existing helper and Pi suites).
+- `cargo clippy -p goat2-engine-sdk -p goat2-host-engines --all-targets -- -D warnings` -> clean.
+- `cargo test -p goat2-host-engines --lib engine::sdk` -> 6 passed (switch exactly "1"; native registers with or
+  without the helper; capabilities, send gate and screen identity equal the helper factory's).
+- `cargo fmt --all -- --check`, `python3 scripts/check-layers.py --manifests` (49 crates, 0 violations),
+  `pnpm check:ratchets`, `pnpm check:parity` (0 findings), `node scripts/check-discipline.ts origin/goat2 HEAD`
+  (no finding in the changed files).
+- Regression proof: tests/muse_native_redaction.rs fails with the session's event scrub disabled (the split short
+  Bearer token reaches the host) and passes with it.
+- Fake-child tests: the native session tests start `goat2-fake-muse` and arm no short deadline before the MSP
+  handshake answers; 50 runs with RUST_TEST_THREADS=4 on lidge under its own load (load average 29-46 on 16 cores
+  from other lanes; no extra busy loops added there) -- result in the PR description.
+- Reviews: Terra (gpt-6.1-terra, high) rounds found and the lead fixed: streaming Bearer hold-back, unbounded
+  writes, helper event redaction and envelope preservation, exact-secret prefix holdback, Bearer header tokens with
+  any whitespace, UTF-16 secret lengths, plain calls queued behind memory-gated records. Final round verdict in the PR.
 
 NOT RUN: live `muse serve` session (no Muse CLI on the build host).
 
 ## Open Gaps
-- Live verification against a signed-in Muse CLI, then default the switch on and delete the helper's Muse engine.
+- Live verification against a signed-in Muse CLI, then default the switch on and delete the helper's Muse engine
+  (`apps/engine-helper/src/engines/muse/`) and `packages/v1/provider-muse/` consumers.
+- P3: on Windows the attachment reader opens with FILE_FLAG_OPEN_REPARSE_POINT and checks the handle (no follow of the
+  final component); the helper's extra realpath/identity comparison also caught a directory junction swapped in an
+  intermediate folder of the data dir. Port it if that threat matters.
+- P3: version-check stderr is a bounded tail (the TS failed the check above 64 KiB of stderr).
+
 
