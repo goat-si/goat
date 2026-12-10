@@ -130,10 +130,10 @@ it("opens a report's exact memory target and leaves legacy text without an actio
     });
   });
   expect(view.container.textContent).toContain("Synthetic resolution report");
-  expect(view.container.querySelector("button")).toBeNull();
+  expect(view.container.querySelector('[aria-label="View memory details"]')).toBeNull();
   await view.rerender(
     <GoatBotTimelineRow {...props} row={{ ...row, memory: undefined } as GoatBotRow} />,
   );
   expect(view.container.textContent).toContain("Synthetic resolution report");
-  expect(view.container.querySelector("button")).toBeNull();
+  expect(view.container.querySelector('[aria-label="View memory details"]')).toBeNull();
 });

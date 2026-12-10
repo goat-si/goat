@@ -13,6 +13,7 @@ import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native
 
 import { GoatWordmark } from "../../components/GoatWordmark";
 import { GoatBotProgressFace } from "./GoatBotFace";
+import { GoatBotMessageActions, GoatBotMessageCopyButton } from "./GoatBotMessageActions";
 import { goatBotPicture, goatBotPictureFontSize } from "./goatBotAvatarPicture";
 import { GoatBotShimmerText } from "./GoatBotShimmerText";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
@@ -99,44 +100,78 @@ export function GoatBotCard(props: {
   readonly groupPosition?: GoatBotGroupPosition;
   /** Holds a live visual: takes the chat's full width, so the chart or page is never squeezed. */
   readonly wide?: boolean;
+  /** The words a long press offers to copy, select or share; absent, the card has no long press. */
+  readonly actionsText?: string | undefined;
 }) {
   const groupedCorners = goatBotGroupedCornerStyle(props.groupPosition);
-  return (
+  // A 1px edge so the bot's bubble reads as a shape on the dark canvas, as in Grok (owner 2026-12-07, #4266).
+  const className = props.wide
+    ? "self-stretch border border-goat-bot-message-border bg-goat-bot-message"
+    : "self-start border border-goat-bot-message-border bg-goat-bot-message";
+  const maxWidth = props.wide ? ("100%" as const) : ("88%" as const);
+  const wrapped = props.actionsText !== undefined;
+  const card = (
     <View
       testID={props.wide ? "goat-bot-card-wide" : undefined}
-      // A 1px edge so the bot's bubble reads as a shape on the dark canvas, as in Grok (owner 2026-12-07, #4266).
-      className={
-        props.wide
-          ? "self-stretch border border-goat-bot-message-border bg-goat-bot-message"
-          : "self-start border border-goat-bot-message-border bg-goat-bot-message"
-      }
+      className={className}
       style={[
-        {
-          borderRadius: 18,
-          paddingHorizontal: 14,
-          paddingVertical: 9,
-          maxWidth: props.wide ? "100%" : "88%",
-        },
+        // Wrapped, the long press surface holds the width limit, so it is not applied twice.
+        { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, ...(wrapped ? {} : { maxWidth }) },
         groupedCorners,
       ]}
     >
       {props.children}
     </View>
   );
+  if (props.actionsText === undefined) return card;
+  return (
+    <GoatBotMessageActions
+      text={props.actionsText}
+      className={props.wide ? "self-stretch" : "self-start"}
+      style={{ maxWidth }}
+    >
+      {card}
+    </GoatBotMessageActions>
+  );
 }
 
 /**
  * The person's own words: a tailless, high-contrast neutral pill on the right. It stays in the
- * theme's person color in every chat; a member bot's color marks who speaks, on its avatar only.
+ * theme's person color in every chat; a member bot's color marks who speaks, on its avatar only. A
+ * long press offers Copy, Select text and Share for its words.
  */
-export function GoatBotPersonPill(props: { readonly children: ReactNode }) {
-  return (
+export function GoatBotPersonPill(props: {
+  readonly children: ReactNode;
+  readonly actions?:
+    | {
+        readonly text: string;
+        /** Makes the pill one screen reader element with the actions; leave out when it holds files. */
+        readonly accessibilityLabel?: string | undefined;
+      }
+    | undefined;
+}) {
+  const pill = (
     <View
       className="bg-goat-person-message"
-      style={{ borderRadius: 20, paddingHorizontal: 14, paddingVertical: 9, maxWidth: "80%" }}
+      style={{
+        borderRadius: 20,
+        paddingHorizontal: 14,
+        paddingVertical: 9,
+        ...(props.actions ? {} : { maxWidth: "80%" as const }),
+      }}
     >
       {props.children}
     </View>
+  );
+  if (!props.actions) return pill;
+  return (
+    <GoatBotMessageActions
+      text={props.actions.text}
+      accessibilityLabel={props.actions.accessibilityLabel}
+      style={{ maxWidth: "80%" }}
+    >
+      {pill}
+    </GoatBotMessageActions>
   );
 }
 
@@ -163,22 +198,38 @@ export function GoatBotReplyQuote(props: { readonly text: string }) {
 
 type GoatBotUserRow = Extract<GoatBotRow, { kind: "user" }>;
 
-/** The time under the last message of a bot group, like the person's; phones have no hover. */
+/**
+ * The time under the last message of a bot group, like the person's; phones have no hover. A reply
+ * with words also gets a quiet one-tap Copy beside it, under every message of the group.
+ */
 export function GoatBotBotCaption(props: {
   readonly at: string;
   readonly groupPosition: GoatBotGroupPosition;
+  /** The reply's words for its Copy button; absent or blank, no button. */
+  readonly copyText?: string | undefined;
 }) {
   const caption = useScaledTextRole("caption");
   const time = goatBotTime(props.at);
-  if (!time || (props.groupPosition !== "last" && props.groupPosition !== "single")) return null;
-  return (
+  const showsTime =
+    time !== "" && (props.groupPosition === "last" || props.groupPosition === "single");
+  const copyText = props.copyText?.trim() ? props.copyText : undefined;
+  if (!showsTime && copyText === undefined) return null;
+  const timeText = showsTime ? (
     <Text
       className="text-foreground-muted"
-      style={{ ...caption, marginLeft: 14 }}
+      style={copyText === undefined ? { ...caption, marginLeft: 14 } : caption}
       accessibilityLabel={`Sent at ${time}`}
     >
       {time}
     </Text>
+  ) : null;
+  if (copyText === undefined) return timeText;
+  // The icon lines up with the bubble's text when it stands alone.
+  return (
+    <View className="flex-row items-center gap-2" style={{ marginLeft: showsTime ? 14 : 8 }}>
+      {timeText}
+      <GoatBotMessageCopyButton text={copyText} />
+    </View>
   );
 }
 
@@ -361,18 +412,28 @@ export function GoatBotQuestionCard(props: {
   readonly canAnswer: boolean;
   readonly onPick: (answer: string) => void;
   readonly onSomethingElse?: (() => void) | undefined;
+  /** The question's words a long press of them offers to copy, select or share. */
+  readonly actionsText?: string | undefined;
 }) {
   const { row } = props;
   const label = useScaledTextRole("label");
   const open = row.options.length > 0;
   const choices = row.choices ?? row.options;
   const picked = row.answerIndex === undefined ? undefined : choices[row.answerIndex];
+  const dimmed = open ? undefined : { opacity: 0.6 };
   return (
     <View
       className="self-start border border-goat-bot-message-border bg-goat-bot-message"
       style={{ borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, maxWidth: "88%" }}
     >
-      <View style={open ? undefined : { opacity: 0.6 }}>{props.children}</View>
+      {props.actionsText !== undefined ? (
+        // Only the words take the long press; the choices below keep their own taps.
+        <GoatBotMessageActions text={props.actionsText} style={dimmed}>
+          {props.children}
+        </GoatBotMessageActions>
+      ) : (
+        <View style={dimmed}>{props.children}</View>
+      )}
       {open ? (
         <View accessibilityLabel="Choices" className="mt-1.5" style={{ marginHorizontal: -6 }}>
           {row.options.map((option, index) => (

@@ -123,7 +123,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         />
       ) : (
         <Text
-          selectable
+          // The bubble's long press offers Copy, Select text and Share; a native selection would
+          // start under the same finger.
           className={rowTone === "failure" ? "text-danger-foreground" : "text-foreground"}
           style={bodyText}
           accessibilityLabel={rowTone === "failure" ? `Failed: ${text}` : undefined}
@@ -188,14 +189,24 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   }
   if (row.kind === "user") {
     const time = goatBotTime(row.createdAt);
+    const spoken = time ? `You, ${time}: ${row.text}` : `You: ${row.text}`;
+    // A pill holding files keeps them separate for screen readers; the words then speak alone.
+    const holdsFiles = row.attachments !== undefined && row.attachments.length > 0;
     return (
       <View className="items-end gap-1" style={{ marginTop }}>
-        <GoatBotPersonPill>
+        <GoatBotPersonPill
+          actions={
+            row.text
+              ? { text: row.text, accessibilityLabel: holdsFiles ? undefined : spoken }
+              : undefined
+          }
+        >
           <View className="gap-1">
             {row.text ? (
               <Text
-                selectable
-                accessibilityLabel={time ? `You, ${time}: ${row.text}` : `You: ${row.text}`}
+                // Inside a pill that speaks as one element the words are not a second stop.
+                accessible={holdsFiles}
+                accessibilityLabel={spoken}
                 className="text-goat-person-message-foreground"
                 style={bodyText}
               >
@@ -254,6 +265,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   const memory = row.memory ? <MemoryReportLink reference={row.memory} /> : null;
   const executionText = props.executionText ?? props.execution?.text;
   const executionLocale = props.executionLocale ?? props.execution?.locale ?? "en";
+  // Plain words take a long press for Copy, Select text and Share; Markdown keeps its native one.
+  const actionsText = row.text.trim() && !hasGoatBotMarkdown(row.text) ? row.text : undefined;
   return (
     <View className="gap-1.5" style={{ marginTop }}>
       {row.firstInGroup && row.proactive ? (
@@ -269,6 +282,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         <GoatBotQuestionCard
           row={row}
           canAnswer={props.canSend}
+          actionsText={actionsText}
           onPick={(answer) =>
             props.onSend(
               answer,
@@ -307,13 +321,18 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           groupPosition={row.groupPosition}
           collapsible
           streaming={props.streaming}
+          actionsText={actionsText}
         />
       )}
       <GoatBotReplyFiles text={row.text} />
       {executionText ? (
         <GoatBotReplyExecutionCaption text={executionText} locale={executionLocale} />
       ) : null}
-      <GoatBotBotCaption at={row.createdAt} groupPosition={row.groupPosition} />
+      <GoatBotBotCaption
+        at={row.createdAt}
+        groupPosition={row.groupPosition}
+        copyText={streaming ? undefined : row.text}
+      />
     </View>
   );
 });

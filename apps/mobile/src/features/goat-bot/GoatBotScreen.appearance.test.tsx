@@ -112,8 +112,8 @@ it("marks a failed answer as danger and prefixes its accessibility label", async
 it("keeps answer chips and the send button off the retired blue message palette", async () => {
   appearance.mode = "dark";
   const rowView = await render(<GoatBotTimelineRow {...props} row={{ ...bot, tone: "reply" }} />);
-  const chip = rowView.container.querySelector("button");
-  expect(chip?.getAttribute("aria-label")).toBe("A. Try again");
+  const chip = rowView.container.querySelector('[aria-label="A. Try again"]');
+  expect(chip?.tagName).toBe("BUTTON");
   expect(rowView.container.innerHTML).not.toMatch(/#2B66C6|#1466D0/i);
   await rowView.unmount();
 

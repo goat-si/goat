@@ -34,6 +34,11 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
   /** Fold very long non-streaming replies in-place with a Show more toggle. */
   readonly collapsible?: boolean;
   readonly streaming?: boolean;
+  /**
+   * The words a long press of a one-card reply offers to copy, select or share. Left out for a
+   * reply the native Markdown view draws: its own long press selects text and opens link menus.
+   */
+  readonly actionsText?: string | undefined;
 }) {
   const parts = useMemo(() => splitGoatBotReply(props.text), [props.text]);
   const keys = useMemo(() => goatBotReplyPartKeys(props.text, parts), [parts, props.text]);
@@ -47,7 +52,11 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
     );
     if (props.bare) return <View>{content}</View>;
     return (
-      <GoatBotCard groupPosition={props.groupPosition} wide={hasGoatBotLiveVisual(props.text)}>
+      <GoatBotCard
+        groupPosition={props.groupPosition}
+        wide={hasGoatBotLiveVisual(props.text)}
+        actionsText={props.actionsText}
+      >
         {props.collapsible ? (
           <GoatBotCollapsibleBubble
             text={props.text}

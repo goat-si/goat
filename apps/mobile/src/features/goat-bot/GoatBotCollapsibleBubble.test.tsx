@@ -48,6 +48,11 @@ vi.mock("../settings/appearance/useScaledTextRole", () => ({
 vi.mock("../../components/GoatWordmark", () => ({ GoatWordmark: () => null }));
 vi.mock("./GoatBotFace", () => ({ GoatBotProgressFace: () => null }));
 vi.mock("./GoatBotShimmerText", () => ({ GoatBotShimmerText: () => null }));
+// The message long press and Copy are GoatBotMessageActions.test's; its native menus are not loaded here.
+vi.mock("./GoatBotMessageActions", () => ({
+  GoatBotMessageActions: (props: { children?: ReactNode }) => props.children,
+  GoatBotMessageCopyButton: () => null,
+}));
 
 import {
   GoatBotCollapsibleBubble,
