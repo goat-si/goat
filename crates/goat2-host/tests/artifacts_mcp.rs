@@ -363,6 +363,130 @@ async fn promote_admits_only_what_the_attachment_boundary_admits() {
     );
 }
 
+/// Live bug 2026-12-10: a file copied into the calling thread's own folder
+/// (\`<data>/threads/<thread>/file.html\`) was refused as outside the boundary, although the refusal
+/// itself tells the agent to copy files into "its thread folder". The thread folder is a root now;
+/// the host's own state in it, a sibling thread's folder, secrets and links stay refused.
+#[tokio::test]
+async fn promote_admits_a_file_copied_into_the_calling_threads_own_folder() {
+    let r = rig(true).await;
+    let threads = r._data.path().join("threads");
+    let own = threads.join(r.thread.as_str());
+    assert!(own.is_dir(), "the thread folder exists: {}", own.display());
+    let write = |dir: &std::path::Path, rel: &str, bytes: &[u8]| {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, bytes).unwrap();
+        p.display().to_string()
+    };
+    let page = write(&own, "file.html", b"<h1>From the thread folder</h1>\n");
+    let made = r
+        .ok(
+            "artifact.promote",
+            json!({"path": page, "clientRequestId": "tf-ok"}),
+        )
+        .await;
+    assert_eq!(made["artifact"]["kind"], "html");
+    assert_eq!(made["artifact"]["title"], "file.html");
+    let nested = write(&own, "out/notes.md", b"# Notes\n");
+    let made = r
+        .ok(
+            "artifact.promote",
+            json!({"path": nested, "clientRequestId": "tf-nested"}),
+        )
+        .await;
+    assert_eq!(made["artifact"]["title"], "notes.md");
+
+    // Another thread on the same host: its folder is never this thread's root.
+    let other_ws = tempfile::tempdir().unwrap();
+    let (other, _) = start_thread_with_options(
+        &r.host,
+        &r.codex,
+        "other",
+        &other_ws.path().display().to_string(),
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let other_dir = threads.join(other.as_str());
+    assert!(other_dir.is_dir());
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut refused: Vec<(String, &str)> = vec![
+        (
+            write(&other_dir, "file.html", b"<p>other thread</p>"),
+            "attachment_outside_boundary",
+        ),
+        (
+            write(&threads, "loose.html", b"<p>threads root</p>"),
+            "attachment_outside_boundary",
+        ),
+        // The host's own state in the thread folder is never sent.
+        (
+            own.join("goat.jsonl").display().to_string(),
+            "attachment_host_file",
+        ),
+        (
+            own.join("card.json").display().to_string(),
+            "attachment_host_file",
+        ),
+        (
+            write(&own, "goat.1.jsonl.zst", b"segment"),
+            "attachment_host_file",
+        ),
+        (write(&own, "assets.json", b"{}"), "attachment_host_file"),
+        (
+            write(&own, "checkpoints/index.json", b"{}"),
+            "attachment_host_file",
+        ),
+        (write(&own, "uploads/x.json", b"{}"), "attachment_host_file"),
+        (
+            write(&own, ".card.json.tmp-1-2", b"{}"),
+            "attachment_host_file",
+        ),
+        (write(&own, ".env", b"TOKEN=x"), "attachment_secret_path"),
+        (
+            write(&own, "keys/.ssh/id_ed25519", b"key"),
+            "attachment_secret_path",
+        ),
+        (own.display().to_string(), "not_a_file"),
+    ];
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = outside.path().join("x.html");
+        std::fs::write(&elsewhere, "outside").unwrap();
+        let link = own.join("escape.html");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        refused.push((link.display().to_string(), "attachment_symlink"));
+        let to_other = own.join("other-link");
+        std::os::unix::fs::symlink(&other_dir, &to_other).unwrap();
+        refused.push((
+            to_other.join("file.html").display().to_string(),
+            "attachment_symlink",
+        ));
+    }
+    for (n, (path, want)) in refused.iter().enumerate() {
+        let (code, reason) = r
+            .refused(
+                "artifact.promote",
+                json!({"path": path, "clientRequestId": format!("tf-{n}")}),
+            )
+            .await;
+        assert_eq!(reason, *want, "{path}");
+        if *want == "attachment_host_file" {
+            assert_eq!(code, ErrorCode::PermissionDenied, "{path}");
+        }
+    }
+    assert_eq!(
+        r.ok("artifact.list", json!({})).await["artifacts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
 #[tokio::test]
 async fn hostile_artifact_text_is_framed_and_cannot_escalate_plan_or_read_only() {
     let r = rig(true).await;

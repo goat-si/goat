@@ -215,7 +215,7 @@ GOAT connects bound peer machines across a private overlay mesh or direct HTTPS/
 ## Sending Files and Images
 
 - `thread.send`, `thread.launch`, `thread.start`, `task.create` and `origin.report` take `attachments`: up to 8 absolute paths of files on this machine. Images (PNG, JPEG, GIF, WebP) arrive as images, anything else as files; the receiving thread's message (for a report, the report that wakes the origin thread) carries them.
-- Only files inside the calling thread's workspace or worktree, its thread folder (`blobs/`, `artifacts/`) and its scratch folder (`GOAT_SCRATCH`) are sent. Links are never followed, secret-like files (`.env`, keys, credential stores, `.git`) are refused, and the caps are 10 MB per image and 50 MB per file. Copy a file into the workspace or scratch folder first, and archive a folder (`tar`, `zip`) before sending it.
+- Only files inside the calling thread's workspace or worktree, its thread folder (`<data>/threads/<thread>/`, including `blobs/` and `artifacts/`) and its scratch folder (`GOAT_SCRATCH`) are sent. Links are never followed, secret-like files (`.env`, keys, credential stores, `.git`) and GOAT's own records in the thread folder (`goat.jsonl`, `card.json`, `checkpoints/`, `uploads/`, dot files) are refused, and the caps are 10 MB per image and 50 MB per file. Copy a file into the workspace, thread folder or scratch folder first, and archive a folder (`tar`, `zip`) before sending it.
 - One refused path refuses the whole call and nothing is sent. A retry with the same `clientRequestId` sends nothing again.
 - Attachments to a thread on another machine need GOAT 2 there to take them; an older machine answers `remote_outdated` before anything is sent.
 

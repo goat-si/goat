@@ -186,13 +186,20 @@ A thread's roots are:
 
 1. Its resolved cwd (workspace or worktree), unless that is a filesystem or drive root, the user's
    home folder itself or a temp root (`/tmp`, the system temp folder): those are too broad to count (a project folder inside one counts).
-2. `<data>/threads/<thread>/blobs` and `<data>/threads/<thread>/artifacts`.
+2. Its own thread folder `<data>/threads/<thread>` (so `blobs/` and `artifacts/` too), except the
+   host's own state at its top: `goat.jsonl` and its `goat.*` segments, `card.json`, `assets.json`,
+   `uploads.json`, `uploads/`, `checkpoints/`, `terminal-sessions.json`, `store.lock` and every dot
+   name (temp files and markers), compared lower-case with trailing dots and spaces dropped
+   (`permission_denied` / `attachment_host_file`; on Windows checked again on the opened handle's
+   real path). Fixed 2026-12-10: the refusal always said "thread folder" but only `blobs/` and
+   `artifacts/` were roots, so a file copied there as told was refused.
 3. Its `GOAT_SCRATCH` folder (`resolve_thread_scratch_dir`), when the thread has a worktree.
 
 Each root is held open once per admission (Unix `files::anchored::hold_root`, Windows a directory
 handle opened with `FILE_FLAG_BACKUP_SEMANTICS`) and that handle is used for the whole walk. Before
-it is trusted, the held root's real location is checked: `blobs/` and `artifacts/` must lie inside
-the host's real `<data>/threads/<thread>` folder, the scratch folder inside the real scratch root,
+it is trusted, the held root's real location is checked: the thread folder must be exactly
+`<real data>/threads/<its own id>` (a thread folder that is a link, even to a sibling thread's
+folder, is dropped), the scratch folder inside the real scratch root,
 and a workspace root must not be too broad (above), must not be secret-like (below) and must not lie
 in a GOAT data folder (`~/.goat`, `~/.goat2`, `~/.goat2-dev`, this host's data dir) except its
 managed `worktrees/`. A root that now resolves anywhere else is dropped (fail closed), so swapping a
@@ -227,6 +234,7 @@ may read; it is not a sandbox against the local agent, which runs with its threa
 
 Refusals (code / reason): `invalid_params` (relative path, more than 8), `not_found` /
 `attachment_not_found`, `permission_denied` / `attachment_outside_boundary`, `permission_denied` /
+`attachment_host_file`, `permission_denied` /
 `attachment_symlink`, `permission_denied` / `attachment_secret_path`, `invalid_request` / `not_a_file`
 or `empty_file`, `invalid_request` / `payload_too_large`, `conflict` / `idempotency_conflict`,
 `resource_exhausted` / `busy`, `failed_precondition` / `remote_outdated`, `permission_denied` /

@@ -139,6 +139,104 @@ fn owned_roots_must_stay_inside_their_parent() {
 }
 
 #[test]
+fn host_owned_entries_of_a_thread_folder() {
+    for name in [
+        "goat.jsonl",
+        "goat.3.jsonl.zst",
+        "goat.3.jsonl.zst.partial",
+        "card.json",
+        "CARD.JSON",
+        "card.json.",
+        "card.json ",
+        "assets.json",
+        "uploads.json",
+        "uploads",
+        "checkpoints",
+        "terminal-sessions.json",
+        "store.lock",
+        ".card.json.tmp-1-2",
+        ".terminal-tui",
+        ".anything",
+    ] {
+        assert!(
+            is_host_owned_entry(OsStr::new(name)),
+            "{name} is host state"
+        );
+    }
+    for name in [
+        "file.html",
+        "out",
+        "goat-report.md",
+        "cards.json",
+        "blobs",
+        "artifacts",
+    ] {
+        assert!(
+            !is_host_owned_entry(OsStr::new(name)),
+            "{name} is an agent file"
+        );
+    }
+}
+
+#[test]
+fn a_thread_folder_root_is_one_thread_and_never_its_host_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let threads = temp.path().join("threads");
+    let own = threads.join("t1");
+    let other = threads.join("t2");
+    fs::create_dir_all(own.join("out")).unwrap();
+    fs::create_dir_all(own.join("checkpoints")).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::write(own.join("file.html"), b"<p>ok</p>").unwrap();
+    fs::write(own.join("out/notes.md"), b"# n").unwrap();
+    fs::write(own.join("goat.jsonl"), b"{}").unwrap();
+    fs::write(own.join("card.json"), b"{}").unwrap();
+    fs::write(own.join("checkpoints/index.json"), b"{}").unwrap();
+    fs::write(own.join(".env"), b"T=1").unwrap();
+    fs::write(other.join("file.html"), b"<p>other</p>").unwrap();
+    let kind = || RootKind::ThreadFolder {
+        threads: threads.clone(),
+    };
+    let roots = hold(&[(&own, kind())]);
+    assert!(!roots.is_empty());
+    let ok = |p: PathBuf| admit(&s(&p), &roots, None).unwrap().name;
+    let refused = |p: PathBuf| admit(&s(&p), &roots, None).unwrap_err();
+    assert_eq!(ok(own.join("file.html")), "file.html");
+    assert_eq!(ok(own.join("out/notes.md")), "notes.md");
+    assert_eq!(refused(own.join("goat.jsonl")), AdmitError::HostFile);
+    assert_eq!(refused(own.join("card.json")), AdmitError::HostFile);
+    assert_eq!(
+        refused(own.join("checkpoints/index.json")),
+        AdmitError::HostFile
+    );
+    assert_eq!(refused(own.join(".env")), AdmitError::Secret);
+    assert_eq!(refused(other.join("file.html")), AdmitError::Outside);
+    assert_eq!(refused(threads.join("x.html")), AdmitError::Outside);
+    // The threads folder itself, or a folder deeper than one thread, is never a thread folder root.
+    assert!(hold(&[(&threads, kind())]).is_empty());
+    assert!(hold(&[(&own.join("out"), kind())]).is_empty());
+    #[cfg(unix)]
+    {
+        // A thread folder that is a link (even to a sibling thread) is dropped.
+        let linked = threads.join("t3");
+        std::os::unix::fs::symlink(&other, &linked).unwrap();
+        assert!(hold(&[(&linked, kind())]).is_empty());
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let away = threads.join("t4");
+        std::os::unix::fs::symlink(&outside, &away).unwrap();
+        assert!(hold(&[(&away, kind())]).is_empty());
+        // A link spelled like the sibling in another case. Only a case-sensitive volume can hold
+        // both names (on a case-insensitive one `T2` is `t2` itself and the link cannot exist).
+        let upper = threads.join("T2");
+        match std::os::unix::fs::symlink(&other, &upper) {
+            Ok(()) => assert!(hold(&[(&upper, kind())]).is_empty()),
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{e}"),
+        }
+    }
+}
+
+#[test]
 fn admits_a_png_as_an_image_with_its_digest() {
     let temp = tempfile::tempdir().unwrap();
     let ws = temp.path().join("ws");
