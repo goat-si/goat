@@ -734,6 +734,28 @@ fn validate_live_navigation_url_allows_only_http_and_https_with_host() {
 }
 
 #[tokio::test]
+async fn navigate_existing_tab_requires_ready_lease() {
+    let port = NavFakePort::new(true, true);
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let tid = ThreadId::new("t-nav-unleased");
+    let result = hub
+        .navigate_tab(
+            hub.alloc_control_conn_id(),
+            Arc::new(AtomicBool::new(true)),
+            &tid,
+            Some("tab-1"),
+            ScreenRelayUrl::new("https://example.com").unwrap(),
+            false,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(ref err) if err.code == "not_in_control"),
+        "existing tab must refuse navigation without a ready lease: {result:?}"
+    );
+    assert!(port.sent_ops.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn navigate_tab_opens_when_missing_keeps_lease_on_human_navigate_and_falls_back_cleanly() {
     let tid = ThreadId::new("t-nav");
     let alive = Arc::new(AtomicBool::new(true));
@@ -810,7 +832,7 @@ async fn navigate_tab_opens_when_missing_keeps_lease_on_human_navigate_and_falls
     );
 
     // 3. Backend without `human_navigate` (e.g. unmodified browser-helper):
-    //    - Unleased tab navigates via `Navigate` in-place.
+    //    - Unleased tab is refused without dispatch.
     //    - Controlled tab opens via `Open` first; if `Open` fails, old lease stays intact;
     //      if `Open` succeeds, old lease is released cleanly and new tab_id is returned.
     let port_helper = NavFakePort::new(true, false);
@@ -826,18 +848,9 @@ async fn navigate_tab_opens_when_missing_keeps_lease_on_human_navigate_and_falls
             false,
         )
         .await
-        .expect("unleased fallback navigate");
-    assert_eq!(
-        unleased_nav.tab_id.as_ref().map(|t| t.as_str()),
-        Some("tab-1")
-    );
-    assert_eq!(
-        *port_helper.sent_ops.lock().unwrap(),
-        vec![
-            "human_navigate:https://example.org".to_owned(),
-            "navigate:https://example.org".to_owned(),
-        ]
-    );
+        .unwrap_err();
+    assert_eq!(unleased_nav.code, "not_in_control");
+    assert!(port_helper.sent_ops.lock().unwrap().is_empty());
 
     port_helper.sent_ops.lock().unwrap().clear();
     hub_helper
