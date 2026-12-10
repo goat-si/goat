@@ -118,8 +118,8 @@ const HIGHLIGHT_CALLERS: Readonly<Record<string, { readonly bound: string | null
     why: "lexes the source natively and expands visible rows only",
   },
   "src/features/review/highlightReviewSelectedLines.ts": {
-    bound: null,
-    why: "the lines the user selected for one review comment",
+    bound: "MAX_CHAT_HIGHLIGHT_CHARACTERS",
+    why: "a review selection past the limit stays plain",
   },
 };
 const HIGHLIGHT_CALL = /\b(?:highlightCode|highlightCommand|tokenizeCode)\(/;

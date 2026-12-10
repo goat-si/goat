@@ -16,6 +16,13 @@ type Subscription = { remove(): void };
  */
 export const FORGET_RELAY_WINNERS_WAIT_MS = 3_000;
 
+/**
+ * How long a path read (expo-network's state, localTailnet, networkPathSummary) may take before the last value it
+ * answered stands in for it. They are native calls on shared serial queues too; the path the native monitor reports
+ * in its event still counts at once.
+ */
+export const PATH_READ_WAIT_MS = 3_000;
+
 export interface MobileDirectReRaceDeps {
   readonly pen: {
     addNetworkPathListener(listener: (event: { summary: string; satisfied: boolean }) => void): Subscription;
@@ -39,13 +46,16 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
   let disposed = false;
   let nativeSummary: string | null = null;
   let nativeSatisfied: boolean | null = null;
+  let lastNetwork: { readonly type: string; readonly isConnected: boolean | null | undefined } | null = null;
+  let lastTailnet: boolean | null = null;
+  let lastSummary: string | null = null;
   let seq = 0;
   const race = createDirectReRace({
     timers: deps.timers,
     now: deps.now,
     run: async (_signature, signal) => {
       if (signal.aborted) return;
-      await forgetWithin(deps, FORGET_RELAY_WINNERS_WAIT_MS);
+      await within(deps, () => deps.pen.forgetRelayWinners(), FORGET_RELAY_WINNERS_WAIT_MS, undefined);
       if (signal.aborted) return;
       deps.onRun();
     },
@@ -55,9 +65,17 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
     const mine = ++seq;
     void (async () => {
       const [network, tailnet, summary] = await Promise.all([
-        deps.network.current().catch(() => null),
-        deps.pen.localTailnet().catch(() => null),
-        nativeSummary === null ? deps.pen.networkPathSummary().catch(() => null) : Promise.resolve(nativeSummary),
+        within(deps, () => deps.network.current(), PATH_READ_WAIT_MS, timedOut).then((value) =>
+          value === timedOut ? lastNetwork : (lastNetwork = value),
+        ),
+        within(deps, () => deps.pen.localTailnet(), PATH_READ_WAIT_MS, timedOut).then((value) =>
+          value === timedOut ? lastTailnet : (lastTailnet = value),
+        ),
+        nativeSummary === null
+          ? within(deps, () => deps.pen.networkPathSummary(), PATH_READ_WAIT_MS, timedOut).then((value) =>
+              value === timedOut ? lastSummary : (lastSummary = value),
+            )
+          : Promise.resolve(nativeSummary),
       ]);
       // Only the latest read counts: an older one answering late must not stand for the current path.
       if (disposed || mine !== seq) return;
@@ -90,18 +108,28 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
   };
 }
 
-/** Settles when forgetRelayWinners answers, fails, or the wait runs out, whichever comes first. */
-function forgetWithin(deps: MobileDirectReRaceDeps, ms: number): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const timer = deps.timers.setTimeout(resolve, ms);
-    const done = () => {
+const timedOut: unique symbol = Symbol("timed out");
+
+/**
+ * The call's answer, or null when it fails, or onTimeout when it has not answered within ms. A native call queued
+ * behind a blocked queue may never answer; nothing here waits for it past the bound.
+ */
+function within<T, D>(
+  deps: Pick<MobileDirectReRaceDeps, "timers">,
+  call: () => Promise<T>,
+  ms: number,
+  onTimeout: D,
+): Promise<T | D | null> {
+  return new Promise((resolve) => {
+    const timer = deps.timers.setTimeout(() => resolve(onTimeout), ms);
+    const settle = (value: T | null) => {
       deps.timers.clearTimeout(timer);
-      resolve();
+      resolve(value);
     };
     try {
-      deps.pen.forgetRelayWinners().then(done, done);
+      call().then(settle, () => settle(null));
     } catch {
-      done();
+      settle(null);
     }
   });
 }

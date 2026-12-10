@@ -3,6 +3,7 @@ import { DIRECT_RE_RACE_DEBOUNCE_MS } from "@goat2/client";
 
 import {
   FORGET_RELAY_WINNERS_WAIT_MS,
+  PATH_READ_WAIT_MS,
   startMobileDirectReRace,
   type MobileDirectReRaceDeps,
 } from "./directReRace";
@@ -205,9 +206,9 @@ describe("startMobileDirectReRace (Part 8 TS-4)", () => {
     f.deps.pen.networkPathSummary = stuck;
     f.deps.network.current = stuck;
     const race = startMobileDirectReRace(f.deps);
-    await f.advance(3_000);
+    await f.advance(PATH_READ_WAIT_MS);
     f.path("satisfied|wifi,other|other:utun4,wifi:en0");
-    await f.advance(3_000 + DIRECT_RE_RACE_DEBOUNCE_MS);
+    await f.advance(PATH_READ_WAIT_MS + DIRECT_RE_RACE_DEBOUNCE_MS);
     expect(f.calls).toEqual(["forget", "wakeup"]);
     // A read that timed out keeps the last value, so later stuck reads alone change nothing.
     f.foreground();
