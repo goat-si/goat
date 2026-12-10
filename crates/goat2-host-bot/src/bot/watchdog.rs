@@ -107,7 +107,7 @@ fn run_of(card: &ThreadCard) -> Option<work_ledger::RunWatch> {
 /// wake for exactly this run (`local-complete:<correlation>:<runId>`), or the worker's own
 /// `origin.report` with a terminal status (`completed` or `failed`; progress and needs_input
 /// are not results). The report header is `Report[ n] from thread "<id>" on "<host>" ["<corr>"]:
-/// <status>` ([crate::mcp::remote_dispatch::frame_remote_report_block]); the summary below it
+/// <status>` ([goat2_host_core::mcp::remote_dispatch::frame_remote_report_block]); the summary below it
 /// is quoted, so it cannot start a header line. An `origin.report` names no run: it is tied to
 /// `run` only by its time, so it counts only when the run's start is exact
 /// ([work_ledger::RunWatch::start_exact]) and it was written (`at_ms`) before the worker's next

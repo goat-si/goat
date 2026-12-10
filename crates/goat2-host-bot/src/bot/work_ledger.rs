@@ -707,7 +707,7 @@ pub(crate) fn admit_remote_start(
 }
 
 /// Hook (a peer's report reached this host, its correlation and peer checked,
-/// [crate::mcp::remote_dispatch]): settle the bot's remote work it names. A result
+/// [goat2_host_core::mcp::remote_dispatch]): settle the bot's remote work it names. A result
 /// (`completed` / `failed`, the worker's own `origin.report` or the run-end report the peer
 /// sends for it) frees the work's lane; progress and questions restart its silence clock.
 pub(crate) fn remote_reported(

@@ -17,8 +17,6 @@ pub mod bot;
 pub use bot::runtime::BotService;
 
 // The host-core modules the moved files name by `crate::...` path.
-pub(crate) use goat2_host_core::{
-    api, control_plane, core, engine, mcp, memory, scheduled_tasks, util,
-};
+pub(crate) use goat2_host_core::{api, control_plane, core, engine, memory, scheduled_tasks, util};
 #[cfg(test)]
-pub(crate) use goat2_host_core::{push, stall, store, test_store};
+pub(crate) use goat2_host_core::{mcp, push, stall, store, test_store};
