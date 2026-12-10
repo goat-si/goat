@@ -2,6 +2,7 @@
 //! `apps/engine-helper` Node process per thread; Pi and OmO are driven from Rust over
 //! `--mode rpc`. The host supplies what the drivers cannot see: where an attachment's saved file
 //! is (the same rule as Codex) and where the Pi extension file lives under the data dir.
+//! `GOAT2_OPENCODE_NATIVE=1` moves OpenCode off the helper onto `goat2-engine-opencode`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,6 +22,17 @@ use crate::engine::EngineFactory;
 pub fn sdk_factories(
     data_dir: &Path,
     helper: Option<HelperLaunch>,
+) -> BTreeMap<String, Arc<dyn EngineFactory>> {
+    sdk_factories_with(data_dir, helper, goat2_engine_opencode::native_switch_on())
+}
+
+/// [sdk_factories] with the OpenCode switch spelled out: with `native_opencode`
+/// (`GOAT2_OPENCODE_NATIVE=1`, [goat2_engine_opencode::NATIVE_SWITCH_ENV]) OpenCode runs natively
+/// (`goat2-engine-opencode`), registered even without the helper; otherwise it stays on the helper.
+pub fn sdk_factories_with(
+    data_dir: &Path,
+    helper: Option<HelperLaunch>,
+    native_opencode: bool,
 ) -> BTreeMap<String, Arc<dyn EngineFactory>> {
     let threads = data_dir.join("threads");
     let resolver: AttachmentResolver =
@@ -44,6 +56,9 @@ pub fn sdk_factories(
                 EngineDriver::Opencode,
                 EngineDriver::Muse,
             ] {
+                if native_opencode && driver == EngineDriver::Opencode {
+                    continue;
+                }
                 let kind = driver.driver_kind().to_owned();
                 if let Some(factory) = HelperFactory::new(driver, launch.clone()) {
                     factories.insert(
@@ -61,6 +76,18 @@ pub fn sdk_factories(
             "engine helper not configured (GOAT2_ENGINE_HELPER_ENTRY unset): Cursor, OpenCode and Muse are not registered"
         ),
     }
+    if native_opencode {
+        tracing::info!(
+            "OpenCode runs natively ({}=1)",
+            goat2_engine_opencode::NATIVE_SWITCH_ENV
+        );
+        factories.insert(
+            EngineDriver::Opencode.driver_kind().to_owned(),
+            Arc::new(
+                goat2_engine_opencode::OpencodeFactory::new().with_attachment_resolver(resolver),
+            ),
+        );
+    }
     factories
 }
 
@@ -73,11 +100,14 @@ mod tests {
     #[test]
     fn pi_and_omo_always_register_and_the_helper_engines_only_with_the_helper() {
         let dir = tempfile::tempdir().unwrap();
-        let without: Vec<String> = sdk_factories(dir.path(), None).into_keys().collect();
+        let without: Vec<String> = sdk_factories_with(dir.path(), None, false)
+            .into_keys()
+            .collect();
         assert_eq!(without, ["omo", "pi"]);
-        let with: Vec<String> = sdk_factories(
+        let with: Vec<String> = sdk_factories_with(
             dir.path(),
             Some(HelperLaunch::new("node", "/opt/engine-helper/dist/main.js")),
+            false,
         )
         .into_keys()
         .collect();
@@ -87,7 +117,11 @@ mod tests {
     #[test]
     fn registered_factories_report_their_own_capabilities() {
         let dir = tempfile::tempdir().unwrap();
-        let factories = sdk_factories(dir.path(), Some(HelperLaunch::new("node", "/x/main.js")));
+        let factories = sdk_factories_with(
+            dir.path(),
+            Some(HelperLaunch::new("node", "/x/main.js")),
+            false,
+        );
         for (kind, driver) in [
             ("cursor", EngineDriver::Cursor),
             ("opencode", EngineDriver::Opencode),
@@ -132,9 +166,45 @@ mod tests {
     }
 
     #[test]
+    fn the_native_switch_moves_only_opencode_off_the_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = || Some(HelperLaunch::new("node", "/x/main.js"));
+        // Switch on: OpenCode is registered without the helper too, and still once with it.
+        let without: Vec<String> = sdk_factories_with(dir.path(), None, true)
+            .into_keys()
+            .collect();
+        assert_eq!(without, ["omo", "opencode", "pi"]);
+        let native = sdk_factories_with(dir.path(), helper(), true);
+        let keys: Vec<&str> = native.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["cursor", "muse", "omo", "opencode", "pi"]);
+        // The native factory answers with its own (helper-identical) static flags and gating.
+        assert_eq!(
+            native["opencode"].capabilities(),
+            goat2_engine_sdk::capabilities::for_driver(&EngineDriver::Opencode).unwrap()
+        );
+        assert!(native["opencode"].send_gate_support());
+        assert!(!native["opencode"].setup().can_authenticate);
+        // Switch off: exactly today's registration.
+        let helper_keys: Vec<String> = sdk_factories_with(dir.path(), helper(), false)
+            .into_keys()
+            .collect();
+        assert_eq!(helper_keys, ["cursor", "muse", "omo", "opencode", "pi"]);
+        assert_eq!(
+            sdk_factories_with(dir.path(), None, false)
+                .into_keys()
+                .collect::<Vec<_>>(),
+            ["omo", "pi"]
+        );
+    }
+
+    #[test]
     fn cursor_factory_advertises_authentication_setup() {
         let dir = tempfile::tempdir().unwrap();
-        let factories = sdk_factories(dir.path(), Some(HelperLaunch::new("node", "/x/main.js")));
+        let factories = sdk_factories_with(
+            dir.path(),
+            Some(HelperLaunch::new("node", "/x/main.js")),
+            false,
+        );
         assert!(factories["cursor"].setup().can_authenticate);
         assert!(!factories["cursor"].setup().can_install);
         assert!(!factories["opencode"].setup().can_authenticate);

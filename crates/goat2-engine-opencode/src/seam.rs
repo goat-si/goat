@@ -57,13 +57,24 @@ impl std::fmt::Debug for ExternalServer {
 
 /// One input with the saved file of each attachment resolved by the host's attachment resolver
 /// (`None` when it could not be found), as the helper's `turn.start` inputs carried them.
-#[derive(Debug, Clone)]
+/// `Debug` prints the id, kind and sizes only: never the text or a file path.
+#[derive(Clone)]
 pub(crate) struct Input {
     pub input_id: InputId,
     pub text: String,
     /// `/compact` style inputs keep their classification from goat2-engine-api.
     pub kind: goat2_engine_api::EngineInputKind,
     pub attachments: Vec<(ChatAttachment, Option<PathBuf>)>,
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Input")
+            .field("input_id", &self.input_id)
+            .field("text_bytes", &self.text.len())
+            .field("attachments", &self.attachments.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The settings one turn (or an in-session switch) runs with.
@@ -227,6 +238,12 @@ pub(crate) trait Sink: Send + Sync {
     fn exited(&self, reason: &str);
     /// Diagnostics for the host log; the sink scrubs secrets before logging.
     fn log(&self, level: LogLevel, message: &str);
+    /// Register credentials the backend made at run time (an owned server's password and its
+    /// Basic token, [crate::runtime::server::Server::redaction_secrets]) so every later event
+    /// and log line is scrubbed of them. Call it right after the server opens.
+    fn add_secrets(&self, secrets: &[String]) {
+        let _ = secrets;
+    }
     /// ISO-8601 now (injectable in tests).
     fn now(&self) -> String;
 }
@@ -245,6 +262,11 @@ pub(crate) trait Backend: Send + Sync {
     }
     /// The generation's own capability flags, when they differ from the factory's.
     fn live_capabilities(&self) -> Option<ProviderCapabilities> {
+        None
+    }
+    /// The owned server's process group ([crate::runtime::server::Server::process_group_id]),
+    /// for the host's memory accounting; None for an external server.
+    fn process_group_id(&self) -> Option<i32> {
         None
     }
     async fn start_turn(&self, inputs: Vec<Input>, settings: Settings) -> TurnStartResult;
