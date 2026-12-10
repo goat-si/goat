@@ -132,43 +132,35 @@ async fn mergeability(
 
 /// `OriginPullRequestProvider.ts:401`: enrich the pull with checks, mergeability and settings.
 pub(super) async fn detail(pool: &ClientPool, call: &Call, number: u32) -> V1Result<Value> {
-    let pull_read = async {
-        let pull = reads::pull(pool, call, number).await?;
-        let check_read = async {
-            if let Some(head) = pull.head.sha.as_deref().filter(|s| !s.is_empty()) {
-                let path = format!(
-                    "{}/commits/{}/check-runs",
-                    paths::repository(&call.repository),
-                    paths::encode(head)
-                );
-                recover(
-                    diff::pages::<model::Check>(pool, call, &path, "checkRuns").await,
-                    (Vec::new(), false),
-                )
-            } else {
-                Ok((Vec::new(), false))
-            }
-        };
-        let ((runs, truncated), mergeability) =
-            tokio::try_join!(check_read, mergeability(pool, call, number, &pull))?;
-        Ok::<_, V1Error>((pull, runs, truncated, mergeability))
-    };
-    let repository_read = async {
-        recover(
-            transport::api::<model::Repository>(
-                pool,
-                call,
-                ForgeMethod::Get,
-                &paths::repository(&call.repository),
-                None,
-            )
-            .await
-            .map(Some),
+    // The v1 provider reads the pull and the repository at once, then checks and mergeability
+    // after the pull (Effect.all): their requests leave in this order, one at a time here.
+    let pull = reads::pull(pool, call, number).await?;
+    let repository = recover(
+        transport::api::<model::Repository>(
+            pool,
+            call,
+            ForgeMethod::Get,
+            &paths::repository(&call.repository),
             None,
         )
+        .await
+        .map(Some),
+        None,
+    )?;
+    let (runs, truncated) = if let Some(head) = pull.head.sha.as_deref().filter(|s| !s.is_empty()) {
+        let path = format!(
+            "{}/commits/{}/check-runs",
+            paths::repository(&call.repository),
+            paths::encode(head)
+        );
+        recover(
+            diff::pages::<model::Check>(pool, call, &path, "checkRuns").await,
+            (Vec::new(), false),
+        )?
+    } else {
+        (Vec::new(), false)
     };
-    let ((pull, runs, truncated, mergeability), repository) =
-        tokio::try_join!(pull_read, repository_read)?;
+    let mergeability = mergeability(pool, call, number, &pull).await?;
     let (checks, checks_state) = checks(runs, truncated);
     let mut result = model::change_request(&pull);
     if let Some(object) = result.as_object_mut() {
@@ -265,6 +257,54 @@ mod tests {
         assert_eq!(value["checksState"], "passing");
         assert_eq!(value["checks"][0]["status"], "success");
         assert_eq!(value["mergeCapabilities"]["merge"], false);
+        server.finish().unwrap();
+    }
+
+    /// Detail reads the pull, then the repository, one request at a time (see the activity test).
+    #[tokio::test]
+    async fn detail_sends_one_request_at_a_time_in_recorded_order() {
+        use super::super::super::v1_bridge::Clock;
+        use crate::forge::native::{
+            ForgeHttpConfig,
+            replay::{Exchange, ReplayServer},
+        };
+        use crate::secrets::SecretValue;
+        use std::sync::Arc;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/7", 200)
+                    .json(serde_json::json!({"number":7,"title":"Change",
+                        "webUrl":"https://cursor.com/codebase/acme/web/pull/7",
+                        "head":{"ref":"feature"},"base":{"ref":"main"}}))
+                    .gate(gate.clone()),
+                Exchange::new("GET", "/v1/origin/repos/acme/web", 200)
+                    .json(serde_json::json!({"name":"web","allowMergeCommit":true})),
+            ],
+            "test-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            host: "origin.cursor.com".into(),
+            repository: "acme/web".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let held = async {
+            server.arrived(1).await;
+            // Only a regression could send more in this window; the fixed code cannot.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let sent = server.received().len();
+            gate.add_permits(1);
+            sent
+        };
+        let (read, sent) = tokio::join!(detail(&pool, &call, 7), held);
+        assert_eq!(sent, 1, "a request left before the first answer arrived");
+        read.unwrap();
         server.finish().unwrap();
     }
 }
