@@ -1,0 +1,15 @@
+{
+  "name": "timeline rejects an empty cwd",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.timeline",
+    "params": {
+      "cwd": "",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}
