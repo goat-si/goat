@@ -19,6 +19,8 @@ export const scenarios: Scenario[] = cases.flatMap(({name,method,params,body}) =
 ]);
 scenarios.push(
  {file:'issues/get-enterprise.json',name:'issue.get: enterprise server',method:'issue.get',params:{...key,host:'ghe.example.com'},answer:()=>({status:404,body:{message:'Not Found'}})},
+ {file:'issues/get-enterprise-ok.json',name:'issue.get: enterprise server issue keeps its web URL',method:'issue.get',params:{...key,host:'ghe.example.com'},answer:(req)=>req.path==='/api/v3/repos/acme/web/issues/7'?({body:{...issue,html_url:'https://ghe.example.com/acme/web/issues/7'}}):({status:599})},
+ {file:'issues/comments-enterprise-last.json',name:'issue.comments: enterprise Link header on the API origin',method:'issue.comments',params:{...key,host:'ghe.example.com',page:0},answer:(req)=>req.index===0?({body:[{...comment,html_url:'https://ghe.example.com/acme/web/issues/7#issuecomment-42'}],headers:{link:'<https://ghe.example.com/api/v3/repos/acme/web/issues/7/comments?per_page=20&page=2>; rel="last"'}}):({body:[{...comment,html_url:'https://ghe.example.com/acme/web/issues/7#issuecomment-42'}]})},
  {file:'issues/get-pull-request.json',name:'issue.get: a pull request is not an issue',method:'issue.get',params:key,answer:()=>({body:{...issue,pull_request:{}}})},
  {file:'issues/capabilities-enterprise.json',name:'issue.capabilities: enterprise GraphQL',method:'issue.capabilities',params:{...key,host:'ghe.example.com'},answer:()=>({body:{data:permission}})},
  {file:'issues/candidates-enterprise.json',name:'issue.candidates: enterprise GraphQL',method:'issue.candidates',params:{...key,host:'ghe.example.com'},answer:()=>({body:{data:candidates}})},

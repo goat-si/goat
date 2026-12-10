@@ -86,7 +86,9 @@ pub(crate) async fn call(cx: &Ctx, method: &str, params: &Value) -> Result<Value
         "pr.deployments" => ci::rpc_deployments(cx, params).await,
         "issue.capabilities" => issue_writes::rpc_issue_capabilities(cx, params).await,
         "issue.candidates" => issue_writes::rpc_issue_candidates(cx, params).await,
-        "issue.create" | "issue.comment" | "issue.update" | "issue.state" => issue_writes::rpc_issue_write(cx, params, method).await,
+        "issue.create" | "issue.comment" | "issue.update" | "issue.state" => {
+            issue_writes::rpc_issue_write(cx, params, method).await
+        }
         "pr.capabilities" => capabilities::rpc_capabilities(cx, params).await,
         "pr.routing_identity" => identity::rpc_routing_identity(cx, params).await,
         "pr.merge_hold" => capabilities::rpc_merge_hold(cx, params).await,
