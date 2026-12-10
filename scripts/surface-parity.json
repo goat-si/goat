@@ -113,21 +113,9 @@
     "baseline": [
       {
         "entry": "utf8-byte-length",
-        "file": "apps/desktop/src/preview/Downloads.ts",
-        "symbol": "utf8ByteLength",
-        "note": "Electron main's Buffer.byteLength copy"
-      },
-      {
-        "entry": "utf8-byte-length",
         "file": "apps/web/src/v1/seam/goat2/composer/largePaste.ts",
         "symbol": "utf8ByteLength",
         "note": "TextEncoder copy beside the web paste chip"
-      },
-      {
-        "entry": "utf8-byte-length",
-        "file": "apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts",
-        "symbol": "utf8ByteLength",
-        "note": "same name, different helper: bytes of one code point"
       },
       {
         "entry": "utf8-byte-length",
@@ -158,30 +146,6 @@
         "file": "packages/v1/client-runtime/src/state/assets.ts",
         "symbol": "resolveAssetUrl",
         "note": "phone runtime: adds the environment route prefix to /api/ paths"
-      },
-      {
-        "entry": "absolute-path-classification",
-        "file": "apps/mobile/src/features/files/filePath.ts",
-        "symbol": "isAbsolutePath",
-        "note": "phone copy; @goat2/client has the same rule in shared/path.ts"
-      },
-      {
-        "entry": "absolute-path-classification",
-        "file": "apps/mobile/src/features/files/filePath.ts",
-        "symbol": "isWindowsAbsolutePath",
-        "note": "phone copy; @goat2/client has the same rule in shared/path.ts"
-      },
-      {
-        "entry": "absolute-path-classification",
-        "file": "apps/web/src/v1/seam/goat2/pathLinkTarget.ts",
-        "symbol": "isAbsolutePath",
-        "note": "web link-target copy; @goat2/client has the same rule in shared/path.ts"
-      },
-      {
-        "entry": "absolute-path-classification",
-        "file": "apps/web/src/v1/seam/goat2/pathLinkTarget.ts",
-        "symbol": "isWindowsAbsolutePath",
-        "note": "web link-target copy; @goat2/client has the same rule in shared/path.ts"
       }
     ]
   },
@@ -662,30 +626,6 @@
           ]
         },
         {
-          "surface": "web",
-          "paths": [
-            "apps/web/src/v1/seam/goat2/pathLinkTarget.ts"
-          ],
-          "scopes": [
-            "isAbsolutePath",
-            "isWindowsAbsolutePath",
-            "isUncPath",
-            "isWindowsDrivePath"
-          ]
-        },
-        {
-          "surface": "mobile",
-          "paths": [
-            "apps/mobile/src/features/files/filePath.ts"
-          ],
-          "scopes": [
-            "isAbsolutePath",
-            "isWindowsAbsolutePath",
-            "isUncPath",
-            "isWindowsDrivePath"
-          ]
-        },
-        {
           "surface": "shared",
           "paths": [
             "packages/goat2-client/src/shared/path.ts"
@@ -699,7 +639,7 @@
         }
       ],
       "checklist": [
-        "Apply the same rule to the host's is_absolute_media_path and @goat2/client's isAbsolutePath (packages/goat2-client/src/shared/path.ts); the web and phone copies should import it from there."
+        "Apply the same rule to the host's is_absolute_media_path and @goat2/client's isAbsolutePath (packages/goat2-client/src/shared/path.ts); the web (pathLinkTarget.ts) and phone (filePath.ts) import it from there."
       ]
     },
     {
