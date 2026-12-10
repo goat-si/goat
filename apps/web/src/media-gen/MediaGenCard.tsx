@@ -2,24 +2,23 @@ import { useState, type ReactNode } from "react";
 import {
   formatMediaDimensions,
   formatMediaDuration,
-  formatMediaProviderLabel,
   validateMediaOutputPath,
   type MediaGenCardData,
 } from "@goat2/client";
 import { useWebT } from "../i18n/index.ts";
-import { saveMediaOutputViaApi } from "./api.ts";
-import { requestOpenMediaGenStudio } from "./events.ts";
+import { fetchMediaLibraryItemForAttachment, saveMediaOutputViaApi } from "./api.ts";
+import { openMediaStudio } from "./studio.ts";
 import {
   AlertSmallIcon,
   CheckSmallIcon,
   CopyPathIcon,
   EditPencilIcon,
-  ExpandViewerIcon,
-  MediaImageIcon,
-  MediaVideoIcon,
+  GalleryIcon,
+  InfoIcon,
   RerollIcon,
   SavePathIcon,
 } from "./icons.tsx";
+import { HintButton } from "./HintButton.tsx";
 
 export interface MediaGenCardProps {
   readonly threadId: string;
@@ -30,29 +29,20 @@ export interface MediaGenCardProps {
   readonly mediaSlot?: ReactNode;
   readonly onOpenViewer?: (() => void) | undefined;
   readonly onSavedPathChange?: ((savedPath: string) => void) | undefined;
+  /** Opens the item in the thread's right panel (the timeline seam passes it). */
+  readonly onInspect?: ((tab: { readonly attachmentId: string; readonly title: string }) => void) | undefined;
 }
 
 function statusHeadingKey(data: MediaGenCardData) {
   if (data.status === "failed") return "mediaGen.card.failed" as const;
   if (data.status === "interrupted") return "mediaGen.card.interrupted" as const;
-  if (data.status === "running") {
-    if (data.kind === "video") return "mediaGen.card.generatingVideo" as const;
-    if (data.operation === "edit_image") return "mediaGen.card.editingImage" as const;
-    return "mediaGen.card.generatingImage" as const;
-  }
-  if (data.kind === "video") return "mediaGen.card.generatedVideo" as const;
-  if (data.operation === "edit_image") return "mediaGen.card.editedImage" as const;
-  return "mediaGen.card.generatedImage" as const;
+  if (data.kind === "video") return "mediaGen.card.generatingVideo" as const;
+  if (data.operation === "edit_image") return "mediaGen.card.editingImage" as const;
+  return "mediaGen.card.generatingImage" as const;
 }
 
-export function MediaGenCard({
-  threadId,
-  data,
-  mediaSrc,
-  mediaSlot,
-  onOpenViewer,
-  onSavedPathChange,
-}: MediaGenCardProps) {
+/** A generated image or video in the chat: the media first, one quiet line under it, actions on hover or as icons. */
+export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer, onSavedPathChange, onInspect }: MediaGenCardProps) {
   const t = useWebT();
   const [savedPath, setSavedPath] = useState<string | undefined>(data.savedPath);
   const [saveOpen, setSaveOpen] = useState(false);
@@ -61,298 +51,158 @@ export function MediaGenCard({
   );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-
+  const completed = data.status === "completed";
   const effectivePath = savedPath ?? data.savedPath ?? data.blobPath;
-  const providerLabel = formatMediaProviderLabel(data.provider, data.model);
-  const dimensionsLabel = formatMediaDimensions(data.width, data.height);
-  const durationLabel = formatMediaDuration(data.durationMs);
-  const canSaveToPath = Boolean(data.attachmentId) && data.status === "completed";
+  const meta = [data.model, formatMediaDimensions(data.width, data.height), formatMediaDuration(data.durationMs)]
+    .filter((part) => part && part.length > 0)
+    .join(" · ");
+  const attachmentId = data.attachmentId;
 
   async function handleCopyPath() {
     if (!effectivePath) return;
     try {
       await navigator.clipboard.writeText(effectivePath);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      window.setTimeout(() => setCopied(false), 1600);
     } catch {
       setCopied(false);
     }
   }
 
   async function handleSaveSubmit() {
-    if (!data.attachmentId) return;
+    if (!attachmentId) return;
     const trimmed = saveInput.trim();
     const issue = validateMediaOutputPath(trimmed);
     if (!trimmed || issue) {
-      setSaveError(issue?.message ?? "Enter a destination path.");
+      setSaveError(issue?.message ?? t("mediaGen.card.savePlaceholder"));
       return;
     }
     setSaving(true);
     setSaveError(null);
-    setSaveNotice(null);
     try {
-      const result = await saveMediaOutputViaApi(threadId, {
-        attachmentId: data.attachmentId,
-        outputPath: trimmed,
-      });
+      const result = await saveMediaOutputViaApi(threadId, { attachmentId, outputPath: trimmed });
       setSavedPath(result.savedPath);
-      setSaveNotice(t("mediaGen.card.savedTo", { path: result.savedPath }));
       setSaveOpen(false);
       onSavedPathChange?.(result.savedPath);
     } catch (err: unknown) {
-      const msg =
+      setSaveError(
         typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
           ? err.message
-          : "Failed to save file.";
-      setSaveError(msg);
+          : t("mediaGen.card.failed"),
+      );
     }
     setSaving(false);
   }
 
-  function handleReroll() {
-    requestOpenMediaGenStudio({
-      threadId,
-      operation: data.operation,
-      prompt: data.prompt,
-      model: data.model,
-      aspectRatio: data.aspectRatio,
-      resolution: data.resolution,
-      outputPath: savedPath ?? data.savedPath,
-    });
+  /** Edit / Reuse open the Studio with this item; without a library entry Reuse still carries the prompt. */
+  async function openInStudio(intent: "edit" | "reuse") {
+    const item = attachmentId ? await fetchMediaLibraryItemForAttachment(attachmentId, threadId).catch(() => null) : null;
+    if (item) openMediaStudio({ item, intent });
+    else openMediaStudio({ prompt: data.prompt ?? "" });
   }
 
-  function handleEdit() {
-    requestOpenMediaGenStudio({
-      threadId,
-      operation: data.kind === "video" ? "generate_video" : "edit_image",
-      prompt: data.prompt,
-      model: data.model,
-      aspectRatio: data.aspectRatio,
-      resolution: data.resolution,
-      referenceImage: effectivePath,
-    });
+  function inspect() {
+    if (attachmentId && onInspect) onInspect({ attachmentId, title: data.prompt?.slice(0, 40) || t("mediaGen.panel.title") });
+    else onOpenViewer?.();
   }
+
+  const iconBtn =
+    "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[90ms] hover:bg-muted/60 hover:text-foreground hover:duration-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
     <article
       data-media-gen-card={data.kind}
       data-media-gen-status={data.status}
-      className="my-2 w-full max-w-[32rem] overflow-hidden rounded-[12px] border border-border/60 bg-card text-card-foreground"
+      className="group/media my-2 w-full max-w-[32rem]"
     >
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-3 py-2">
-        <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
-          {data.kind === "video" ? (
-            <MediaVideoIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          ) : (
-            <MediaImageIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          )}
-          <span className="truncate">{t(statusHeadingKey(data))}</span>
-        </div>
-        {providerLabel ? (
-          <span className="truncate rounded-md border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-            {providerLabel}
-          </span>
-        ) : null}
-      </header>
-
-      <div className="bg-muted/25">
+      <div className="relative overflow-hidden rounded-[10px] bg-muted/30">
         {data.status === "running" ? (
-          <div
-            data-media-gen-loading="true"
-            className="flex aspect-video w-full flex-col items-center justify-center gap-2 bg-muted/40 px-4 text-center"
-          >
-            <div className="h-1.5 w-24 animate-pulse rounded-full bg-foreground/20" />
+          <div data-media-gen-loading="true" className="flex aspect-video w-full items-end bg-muted/40 p-3">
             <span className="text-xs text-muted-foreground">{t(statusHeadingKey(data))}</span>
           </div>
-        ) : data.status === "failed" ? (
-          <div
-            role="alert"
-            className="flex items-start gap-2 px-3 py-3 text-xs text-destructive"
-          >
-            <AlertSmallIcon className="mt-0.5 size-3.5 shrink-0" />
-            <span className="min-w-0 break-words">
-              {data.errorMessage ?? t("mediaGen.card.failed")}
-            </span>
+        ) : data.status === "failed" || data.status === "interrupted" ? (
+          <div role="alert" className="flex items-start gap-2 px-3 py-3 text-xs text-foreground">
+            <AlertSmallIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 break-words">{data.errorMessage ?? t(statusHeadingKey(data))}</span>
           </div>
         ) : mediaSlot ? (
-          <div className="flex items-center justify-center p-2">{mediaSlot}</div>
+          <div className="flex items-center justify-center">{mediaSlot}</div>
         ) : mediaSrc ? (
           data.kind === "video" ? (
-            <video
-              controls
-              playsInline
-              preload="metadata"
-              src={mediaSrc}
-              className="block max-h-[24rem] w-full bg-black object-contain"
-            />
+            <video controls playsInline preload="metadata" src={mediaSrc} className="block max-h-[24rem] w-full bg-black object-contain" />
           ) : (
-            <img
-              src={mediaSrc}
-              alt={data.prompt ?? t("mediaGen.card.generatedImage")}
-              className="block max-h-[24rem] w-full object-contain"
-            />
+            <img src={mediaSrc} alt={data.prompt ?? ""} className="block max-h-[24rem] w-full object-contain" />
           )
         ) : null}
+        {completed && attachmentId && onInspect ? (
+          <div className="pointer-events-none absolute right-2 top-2 flex gap-1 opacity-0 transition-opacity duration-[90ms] group-hover/media:pointer-events-auto group-hover/media:opacity-100 group-hover/media:duration-0 group-focus-within/media:pointer-events-auto group-focus-within/media:opacity-100">
+            <HintButton type="button" className="ms-chip-btn" data-media-gen-inspect="" aria-label={t("mediaGen.action.inspect")} hint={t("mediaGen.action.inspect")} onClick={inspect}>
+              <InfoIcon className="size-3.5" />
+            </HintButton>
+            <HintButton type="button" className="ms-chip-btn" data-media-gen-open-studio="" aria-label={t("mediaGen.action.openStudio")} hint={t("mediaGen.action.openStudio")} onClick={() => void openInStudio("reuse")}>
+              <GalleryIcon className="size-3.5" />
+            </HintButton>
+          </div>
+        ) : null}
       </div>
 
-      <div className="space-y-2 px-3 py-2.5">
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-          {dimensionsLabel ? (
-            <span className="rounded-md border border-border/50 bg-muted/35 px-1.5 py-0.5 font-mono">
-              {dimensionsLabel}
-            </span>
-          ) : null}
-          {durationLabel ? (
-            <span className="rounded-md border border-border/50 bg-muted/35 px-1.5 py-0.5 font-mono">
-              {durationLabel}
-            </span>
-          ) : null}
-          {data.aspectRatio ? (
-            <span className="rounded-md border border-border/50 bg-muted/35 px-1.5 py-0.5 font-mono">
-              {data.aspectRatio}
-            </span>
-          ) : null}
-          {data.resolution ? (
-            <span className="rounded-md border border-border/50 bg-muted/35 px-1.5 py-0.5 font-mono">
-              {data.resolution}
-            </span>
-          ) : null}
-          {data.referenceCount > 0 ? (
-            <span className="rounded-md border border-border/50 bg-muted/35 px-1.5 py-0.5">
-              {t("mediaGen.card.references", { count: data.referenceCount })}
-            </span>
-          ) : null}
-          {data.keyframeCount > 0 ? (
-            <span className="rounded-md border border-border/50 bg-muted/35 px-1.5 py-0.5">
-              {t("mediaGen.card.keyframes", { count: data.keyframeCount })}
-            </span>
-          ) : null}
-          {data.hasAudio ? (
-            <span className="rounded-md border border-border/50 bg-muted/35 px-1.5 py-0.5">
-              {t("mediaGen.card.audio")}
-            </span>
-          ) : null}
-          {data.transparentBackground ? (
-            <span className="rounded-md border border-border/50 bg-muted/35 px-1.5 py-0.5">
-              {t("mediaGen.card.transparent")}
-            </span>
-          ) : null}
+      <div className="mt-1 flex items-center gap-1">
+        <div className="min-w-0 flex-1 px-0.5">
+          {data.prompt ? <p className="truncate text-xs text-foreground/85">{data.prompt}</p> : null}
+          {meta ? <p className="truncate text-[11px] text-muted-foreground">{meta}</p> : null}
         </div>
-
-        {data.prompt ? (
-          <p className="line-clamp-2 text-xs leading-relaxed text-foreground/90">{data.prompt}</p>
+        <HintButton type="button" className={iconBtn} aria-label={t("mediaGen.action.reuse")} hint={t("mediaGen.action.reuse")} onClick={() => void openInStudio("reuse")} data-media-gen-reuse="">
+          <RerollIcon className="size-3.5" />
+        </HintButton>
+        {completed && data.kind === "image" ? (
+          <HintButton type="button" className={iconBtn} aria-label={t("mediaGen.action.edit")} hint={t("mediaGen.action.edit")} onClick={() => void openInStudio("edit")} data-media-gen-edit="">
+            <EditPencilIcon className="size-3.5" />
+          </HintButton>
         ) : null}
-
-        {data.revisedPrompt && data.revisedPrompt !== data.prompt ? (
-          <details className="text-[11px] text-muted-foreground">
-            <summary className="cursor-pointer select-none hover:text-foreground">
-              {t("mediaGen.card.revisedPrompt")}
-            </summary>
-            <p className="mt-1 leading-relaxed text-muted-foreground">{data.revisedPrompt}</p>
-          </details>
-        ) : null}
-
-        {effectivePath ? (
-          <div className="truncate font-mono text-[11px] text-muted-foreground">
-            {effectivePath}
-          </div>
-        ) : null}
-
-        {saveNotice ? (
-          <div className="text-[11px] text-foreground">{saveNotice}</div>
-        ) : null}
-
-        {saveOpen ? (
-          <div className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/30 p-2">
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={saveInput}
-                onChange={(e) => {
-                  setSaveInput(e.target.value);
-                  setSaveError(null);
-                }}
-                placeholder={t("mediaGen.card.savePlaceholder")}
-                aria-label={t("mediaGen.card.saveToPath")}
-                className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSaveSubmit()}
-                className="inline-flex h-7 shrink-0 items-center rounded-md bg-foreground px-2.5 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                {saving ? t("mediaGen.card.saving") : t("mediaGen.card.saveConfirm")}
-              </button>
-            </div>
-            {saveError ? (
-              <div role="alert" className="text-[11px] text-destructive">
-                {saveError}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        <div className="flex flex-wrap items-center gap-1 pt-0.5">
-          {canSaveToPath ? (
-            <button
-              type="button"
-              onClick={() => {
-                setSaveOpen((prev) => !prev);
-                setSaveError(null);
-              }}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-border/60 bg-background px-2 text-xs text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <SavePathIcon className="size-3.5 text-muted-foreground" />
-              <span>{t("mediaGen.card.saveToPath")}</span>
-            </button>
-          ) : null}
-          {effectivePath ? (
-            <button
-              type="button"
-              onClick={() => void handleCopyPath()}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-border/60 bg-background px-2 text-xs text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {copied ? (
-                <CheckSmallIcon className="size-3.5 text-foreground" />
-              ) : (
-                <CopyPathIcon className="size-3.5 text-muted-foreground" />
-              )}
-              <span>{copied ? t("mediaGen.card.copied") : t("mediaGen.card.copyPath")}</span>
-            </button>
-          ) : null}
-          {onOpenViewer && data.status === "completed" ? (
-            <button
-              type="button"
-              onClick={onOpenViewer}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-border/60 bg-background px-2 text-xs text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <ExpandViewerIcon className="size-3.5 text-muted-foreground" />
-              <span>{t("mediaGen.card.openViewer")}</span>
-            </button>
-          ) : null}
-          <button
+        {completed && attachmentId ? (
+          <HintButton
             type="button"
-            onClick={handleReroll}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-border/60 bg-background px-2 text-xs text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={iconBtn}
+            aria-label={t("mediaGen.card.saveToPath")}
+            hint={savedPath ? t("mediaGen.card.savedTo", { path: savedPath }) : t("mediaGen.card.saveToPath")}
+            aria-expanded={saveOpen}
+            onClick={() => { setSaveOpen((v) => !v); setSaveError(null); }}
           >
-            <RerollIcon className="size-3.5 text-muted-foreground" />
-            <span>{t("mediaGen.card.reroll")}</span>
-          </button>
-          {data.status === "completed" ? (
+            {savedPath ? <CheckSmallIcon className="size-3.5" /> : <SavePathIcon className="size-3.5" />}
+          </HintButton>
+        ) : null}
+        {effectivePath ? (
+          <HintButton type="button" className={iconBtn} aria-label={t("mediaGen.card.copyPath")} hint={t("mediaGen.card.copyPath")} onClick={() => void handleCopyPath()}>
+            {copied ? <CheckSmallIcon className="size-3.5" /> : <CopyPathIcon className="size-3.5" />}
+          </HintButton>
+        ) : null}
+      </div>
+
+      {saveOpen ? (
+        <div className="mt-1 flex flex-col gap-1">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={saveInput}
+              onChange={(e) => { setSaveInput(e.target.value); setSaveError(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleSaveSubmit(); }}
+              placeholder={t("mediaGen.card.savePlaceholder")}
+              aria-label={t("mediaGen.card.saveToPath")}
+              className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
             <button
               type="button"
-              onClick={handleEdit}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-border/60 bg-background px-2 text-xs text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              disabled={saving}
+              onClick={() => void handleSaveSubmit()}
+              className="inline-flex h-7 shrink-0 items-center rounded-md bg-foreground px-2.5 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              <EditPencilIcon className="size-3.5 text-muted-foreground" />
-              <span>{t("mediaGen.card.edit")}</span>
+              {saving ? t("mediaGen.card.saving") : t("mediaGen.card.saveConfirm")}
             </button>
-          ) : null}
+          </div>
+          {saveError ? <div role="alert" className="text-[11px] text-destructive">{saveError}</div> : null}
         </div>
-      </div>
+      ) : null}
     </article>
   );
 }

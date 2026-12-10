@@ -1,5 +1,6 @@
 import { webT } from "../../../../i18n/index";
 import { ArtifactPanelSurface } from "./ArtifactPanelSurface.tsx";
+import { MediaPanelSurface } from "../../../../media-gen/MediaPanelSurface.tsx";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { offeredRightPanelSurfaces, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
 // The controls moved to rightPanelControls.ts; re-exported for the callers and tests that import them from here.
@@ -101,7 +102,7 @@ const V1DeviceTab = lazy(() => import("../device/V1DeviceTab").then((module) => 
 
 const NO_PENDING: ReadonlySet<string> = new Set();
 
-type UnavailableKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "agents" | "device" | "artifact">;
+type UnavailableKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "agents" | "device" | "artifact" | "media">;
 
 function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: UnavailableKind }> }) {
   // P3-T / P3-F / P3-D: terminal, files, and diff tabs are live; one kept from a thread that lacks a workspace folder or
@@ -527,7 +528,8 @@ function PresentRightPanel(
         </div>
       )
       : null
-  ) : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} />
+  ) : activeSurface.kind === "media" ? <MediaPanelSurface key={activeSurface.id} threadId={activeSurface.threadId} attachmentId={activeSurface.attachmentId} />
+  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||
       activeSurface.kind === "file" ||

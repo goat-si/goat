@@ -110,3 +110,146 @@ export function AlertSmallIcon({ className = "size-3.5" }: IconProps) {
     </svg>
   );
 }
+
+export function StarIcon({ className = "size-3.5", filled = false }: IconProps & { readonly filled?: boolean }) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path
+        d="m8 2.25 1.7 3.45 3.8.55-2.75 2.68.65 3.79L8 10.93l-3.4 1.79.65-3.79L2.5 6.25l3.8-.55Z"
+        fill={filled ? "currentColor" : "none"}
+      />
+    </svg>
+  );
+}
+
+export function DownloadIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M8 2.5v7.25M5 7l3 3 3-3M3 12.75h10" />
+    </svg>
+  );
+}
+
+export function TrashIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 8.5c.05.6.5 1 1.1 1h4.1c.6 0 1.05-.4 1.1-1l.6-8.5" />
+    </svg>
+  );
+}
+
+/** "Use as reference": an image entering a frame. */
+export function ReferenceIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.75" />
+      <path d="M2.25 9.5V3.75c0-.85.65-1.5 1.5-1.5H9.5M7.5 12l2-2.25 1.5 1.5 1-1" />
+    </svg>
+  );
+}
+
+export function PlayIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M5 3.25v9.5l7.5-4.75Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function PlusIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M8 3v10M3 8h10" />
+    </svg>
+  );
+}
+
+export function KeyIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <circle cx="5.5" cy="10.5" r="2.75" />
+      <path d="m7.5 8.5 5.75-5.75M11 5l1.75 1.75M9.5 6.5l1.25 1.25" />
+    </svg>
+  );
+}
+
+export function InfoIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 7.25v3.5M8 5.1v.01" />
+    </svg>
+  );
+}
+
+export function ChevronLeftIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M10 3.5 5.5 8l4.5 4.5" />
+    </svg>
+  );
+}
+
+export function ChevronRightIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M6 3.5 10.5 8 6 12.5" />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M4 6l4 4 4-4" />
+    </svg>
+  );
+}
+
+export function ArrowUpIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M8 13V3.5M4 7.25 8 3.25l4 4" />
+    </svg>
+  );
+}
+
+export function GalleryIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <rect x="2.25" y="2.25" width="5" height="6.5" rx="1.25" />
+      <rect x="8.75" y="2.25" width="5" height="4" rx="1.25" />
+      <rect x="2.25" y="10.25" width="5" height="3.5" rx="1.25" />
+      <rect x="8.75" y="7.75" width="5" height="6" rx="1.25" />
+    </svg>
+  );
+}
+
+export function SparkleIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M8 2.25c.35 2.9 1.85 4.4 4.75 4.75C9.85 7.35 8.35 8.85 8 11.75 7.65 8.85 6.15 7.35 3.25 7 6.15 6.65 7.65 5.15 8 2.25Z" />
+      <path d="M12.5 11v2.5M11.25 12.25h2.5" />
+    </svg>
+  );
+}
+
+export function MaskBrushIcon({ className = "size-3.5" }: IconProps) {
+  return (
+    <svg {...SVG_BASE} className={className}>
+      <path d="M13 3 7.25 8.75M6.5 9.5c-1.75-.25-3 .75-3 2.5 0 .6-.35 1.25-1.25 1.5 2.5.75 5 0 5-2.25" />
+    </svg>
+  );
+}
+
+/** A rectangle drawn at the given aspect inside a 16px box (the ratio picker's glyph). */
+export function RatioGlyph({ ratio, className = "size-3.5" }: { readonly ratio: number; readonly className?: string | undefined }) {
+  const max = 11;
+  const w = ratio >= 1 ? max : Math.max(4, max * ratio);
+  const h = ratio >= 1 ? Math.max(4, max / ratio) : max;
+  return (
+    <svg {...SVG_BASE} strokeWidth={1.5} className={className}>
+      <rect x={8 - w / 2} y={8 - h / 2} width={w} height={h} rx="1.5" />
+    </svg>
+  );
+}

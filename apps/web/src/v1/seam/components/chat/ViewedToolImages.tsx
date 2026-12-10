@@ -8,6 +8,7 @@ import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import type { InlineToolOutputImageRef } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "../../../components/chat/timelineRowContext.ts";
 import { MediaGenCard } from "../../../../media-gen/MediaGenCard.tsx";
+import { openMediaInThreadPanel } from "../../goat2/rightPanel/mediaPanel.ts";
 import { useAssetUrlState } from "../../assets/assetUrls.ts";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia.tsx";
 
@@ -51,7 +52,7 @@ function ViewedMediaGenRow({
 
   if (mg.kind === "video") {
     const mediaSrc = resolved._tag === "Success" ? resolved.url : null;
-    return <MediaGenCard threadId={img.threadId} data={mg} mediaSrc={mediaSrc} />;
+    return <MediaGenCard threadId={img.threadId} data={mg} mediaSrc={mediaSrc} onInspect={(tab) => openMediaInThreadPanel(img.threadId, tab)} />;
   }
 
   const mediaSlot =
@@ -66,7 +67,7 @@ function ViewedMediaGenRow({
       />
     ) : undefined;
 
-  return <MediaGenCard threadId={img.threadId} data={mg} mediaSlot={mediaSlot} />;
+  return <MediaGenCard threadId={img.threadId} data={mg} mediaSlot={mediaSlot} onInspect={(tab) => openMediaInThreadPanel(img.threadId, tab)} />;
 }
 
 export function ViewedToolImages({

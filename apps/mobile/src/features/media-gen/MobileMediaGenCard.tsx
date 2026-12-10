@@ -1,7 +1,7 @@
-import { useState, type ComponentProps } from "react";
+import { type ComponentProps } from "react";
 import { ActivityIndicator, Pressable, View } from "react-native";
-import * as Clipboard from "expo-clipboard";
 import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
 import {
   formatMediaDimensions,
   formatMediaDuration,
@@ -12,7 +12,10 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { ThreadMarkdownImage } from "../threads/ThreadMarkdownImage";
 import { ThreadMarkdownVideo } from "../threads/ThreadMarkdownVideo";
-import { openMobileMediaGenStudio } from "./events";
+import { openMobileMediaStudio, updateMobileMediaStudioDraft } from "./events";
+import { fetchMobileMediaLibrary } from "./api";
+import { useEnvironments } from "../../state/environments";
+import { isGoat2PenTarget } from "../settings/SettingsRouteScreen.logic";
 
 export interface MobileMediaGenCardProps {
   readonly environmentId: EnvironmentId;
@@ -55,7 +58,7 @@ const noopPreview: ComponentProps<typeof ThreadMarkdownImage>["onPressPreview"] 
 export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
   const gt = useSafeGT();
   const { data, environmentId, threadId } = props;
-  const [copied, setCopied] = useState(false);
+  const { environments } = useEnvironments();
 
   const videoResource = resolveVideoResource(props);
   const imageResource = resolveImageResource(props);
@@ -81,10 +84,22 @@ export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
               ? gt("Edited image")
               : gt("Generated image");
 
-  async function handleCopyPath() {
-    if (!effectivePath) return;
-    await Clipboard.setStringAsync(effectivePath);
-    setCopied(true);
+  async function openFromCard(intent: "edit" | "reuse") {
+    const environment = environments.find((entry) => entry.environmentId === environmentId);
+    let item;
+    if (intent === "edit" && data.attachmentId && environment && isGoat2PenTarget(environment)) {
+      try {
+        const page = await fetchMobileMediaLibrary(environment.entry.target as Goat2PenConnectionTarget, { attachmentId: data.attachmentId, threadId });
+        item = page.items[0];
+      } catch {
+        // A missing library item still permits a prompt-only draft.
+      }
+    }
+    updateMobileMediaStudioDraft(environmentId, (draft) => ({ ...draft, references: [], maskPath: null }));
+    openMobileMediaStudio({ environmentId, ...(item ? { item, intent } : {}),
+      ...(data.prompt ? { prompt: data.prompt } : {}), ...(data.model ? { model: data.model } : {}),
+      ...(data.aspectRatio ? { aspectRatio: data.aspectRatio } : {}),
+      mode: item && intent === "edit" ? "edit" : data.kind === "video" ? "video" : "image" });
   }
 
   return (
@@ -190,56 +205,18 @@ export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
           </Text>
         ) : null}
 
-        {effectivePath ? (
-          <Text className="font-mono text-xs text-foreground-muted" numberOfLines={1} selectable>
-            {effectivePath}
-          </Text>
-        ) : null}
-
         <View className="flex-row flex-wrap gap-1.5 pt-0.5">
-          {effectivePath ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void handleCopyPath()}
-              className="rounded-lg border border-border bg-card-alt px-2.5 py-1.5 active:opacity-70"
-            >
-              <Text className="font-sans text-xs text-foreground">
-                {copied ? gt("Copied") : gt("Copy path")}
-              </Text>
-            </Pressable>
-          ) : null}
           <Pressable
             accessibilityRole="button"
-            onPress={() =>
-              openMobileMediaGenStudio({
-                environmentId,
-                threadId,
-                operation: data.operation,
-                prompt: data.prompt,
-                model: data.model,
-                aspectRatio: data.aspectRatio,
-                resolution: data.resolution,
-              })
-            }
+            onPress={() => { void openFromCard("reuse"); }}
             className="rounded-lg border border-border bg-card-alt px-2.5 py-1.5 active:opacity-70"
           >
-            <Text className="font-sans text-xs text-foreground">{gt("Re-roll")}</Text>
+            <Text className="font-sans text-xs text-foreground">{gt("Reuse")}</Text>
           </Pressable>
           {data.status === "completed" ? (
             <Pressable
               accessibilityRole="button"
-              onPress={() =>
-                openMobileMediaGenStudio({
-                  environmentId,
-                  threadId,
-                  operation: data.kind === "video" ? "generate_video" : "edit_image",
-                  prompt: data.prompt,
-                  model: data.model,
-                  aspectRatio: data.aspectRatio,
-                  resolution: data.resolution,
-                  referenceImage: effectivePath,
-                })
-              }
+              onPress={() => { void openFromCard("edit"); }}
               className="rounded-lg border border-border bg-card-alt px-2.5 py-1.5 active:opacity-70"
             >
               <Text className="font-sans text-xs text-foreground">{gt("Edit")}</Text>

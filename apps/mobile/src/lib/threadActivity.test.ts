@@ -2359,6 +2359,14 @@ it("promotes completed image_gen.imagegen output images below a collapsed run fo
       itemId: TurnItemId.make("gen-img-1"),
       index: 0,
       label: "Generate cover art",
+      mediaGen: {
+        aspectRatio: undefined, attachmentId: undefined, blobPath: undefined,
+        durationMs: undefined, errorMessage: undefined, hasAudio: undefined, height: undefined,
+        jobId: undefined, keyframeCount: 0, kind: "image", mimeType: "image/png",
+        model: undefined, operation: "generate_image", prompt: "goat", provider: undefined,
+        referenceCount: 0, resolution: undefined, revisedPrompt: undefined, savedPath: undefined,
+        sha256: undefined, status: "completed", transparentBackground: undefined, width: undefined,
+      },
     },
   ]);
 
@@ -2371,6 +2379,14 @@ it("promotes completed image_gen.imagegen output images below a collapsed run fo
       itemId: TurnItemId.make("gen-img-1"),
       index: 0,
       label: "Generate cover art",
+      mediaGen: {
+        aspectRatio: undefined, attachmentId: undefined, blobPath: undefined,
+        durationMs: undefined, errorMessage: undefined, hasAudio: undefined, height: undefined,
+        jobId: undefined, keyframeCount: 0, kind: "image", mimeType: "image/png",
+        model: undefined, operation: "generate_image", prompt: "goat", provider: undefined,
+        referenceCount: 0, resolution: undefined, revisedPrompt: undefined, savedPath: undefined,
+        sha256: undefined, status: "completed", transparentBackground: undefined, width: undefined,
+      },
     },
   ]);
 });

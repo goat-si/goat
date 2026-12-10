@@ -1,0 +1,269 @@
+// @vitest-environment jsdom
+// Media Studio (web), what a person sees: the library page (filters, tiles, prompt bar, lightbox), the empty and
+// no-key states, the chat card and the composer's studio button.
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MediaGenCardData, MediaLibraryItem } from "@goat2/client";
+
+vi.mock("@v1/surfaces", () => ({
+  useThreadSidebarWidth: () => ({ width: 236, minWidth: 168, maxWidth: 480, setWidth: () => undefined, resetWidth: () => undefined }),
+  SidebarResizeHandle: () => null,
+}));
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+class NoopObserver {
+  observe() {}
+  disconnect() {}
+  unobserve() {}
+}
+
+function model(extra: Record<string, unknown>) {
+  return {
+    provider: "openai", modelId: "img-1", displayName: "Image One", kind: "image", operations: ["generate_image", "edit_image"],
+    configured: true, maxReferenceImages: 4, supportsTransparentBackground: false, supportsMask: true, supportsSvg: false,
+    supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false,
+    supportsVideoExtend: false, aspectRatios: ["1:1", "16:9", "9:16"], resolutions: [], durationsSeconds: [], ...extra,
+  };
+}
+
+function item(id: string, extra: Partial<MediaLibraryItem> = {}): MediaLibraryItem {
+  return {
+    id, kind: "image", operation: "generate_image", origin: "studio", provider: "openai", model: "img-1",
+    prompt: `prompt ${id}`, aspectRatio: "1:1", width: 1024, height: 1024, mimeType: "image/png", sizeBytes: 10,
+    sha256: "x", createdAtMs: 1_700_000_000_000, saved: false, inputPath: `/data/media-gen/library/blobs/${id}.png`,
+    fileName: `goat-image-${id}.png`, url: `/api/media-gen/file/full-${id}`, thumbUrl: `/api/media-gen/file/thumb-${id}`,
+    urlsExpireAtMs: Date.now() + 3_600_000, ...extra,
+  };
+}
+
+interface Routes {
+  configured?: boolean;
+  items?: MediaLibraryItem[];
+}
+
+function stubHost(routes: Routes) {
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:41234/ws", token: "tok" };
+  const calls: Array<{ url: string; method: string; body: unknown }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    calls.push({ url, method, body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
+    const json = (value: unknown, status = 200) =>
+      new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+    if (url.endsWith("/api/media-gen/capabilities")) {
+      return json({ models: [model({ configured: routes.configured ?? true, requiredSecretName: "OPENAI_API_KEY" })] });
+    }
+    if (url.includes("/api/media-gen/library") && method === "GET") {
+      const items = routes.items ?? [];
+      return json({ items, total: items.length });
+    }
+    if (url.includes("/api/media-gen/library/") && method === "PATCH") {
+      const id = url.split("/").pop() ?? "";
+      return json({ ...item(id), saved: true });
+    }
+    if (url.endsWith("/api/media-gen/generate-image")) {
+      return new Promise<Response>(() => undefined);
+    }
+    return json({});
+  });
+  return calls;
+}
+
+async function mountNode(node: React.ReactElement) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(node);
+  });
+  return {
+    container,
+    unmount: async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+async function settle() {
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+async function loadStudio() {
+  const { MediaStudioMode } = await import("./MediaStudioMode.tsx");
+  return MediaStudioMode;
+}
+
+beforeEach(() => {
+  vi.resetModules();
+  (globalThis as Record<string, unknown>).ResizeObserver = NoopObserver;
+  (globalThis as Record<string, unknown>).IntersectionObserver = NoopObserver;
+});
+
+afterEach(() => {
+  delete window.goat2Host;
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+});
+
+describe("Media Studio page", () => {
+  it("shows the library filters, one tile per item, the prompt bar, and opens the lightbox with arrow navigation", async () => {
+    const calls = stubHost({ items: [item("ml_a", { saved: true }), item("ml_b", { kind: "video", aspectRatio: "16:9", durationMs: 6000 })] });
+    const MediaStudioMode = await loadStudio();
+    const onConnectKey = vi.fn();
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey }));
+    await settle();
+
+    const filters = [...view.container.querySelectorAll("[data-media-filter]")].map((b) => b.textContent?.replace(/\d+$/, "").trim());
+    expect(filters).toEqual(["All", "Images", "Videos", "Saved"]);
+    expect(view.container.querySelectorAll("[data-media-tile]")).toHaveLength(2);
+    expect(view.container.querySelector('[data-media-tile="ml_b"]')?.getAttribute("data-media-kind")).toBe("video");
+    expect(view.container.querySelector("[data-media-generate]")?.textContent).toContain("Generate");
+    expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Image One");
+    expect(view.container.querySelector("[data-media-connect-key]")).toBeNull();
+
+    await act(async () => {
+      (view.container.querySelector('[data-media-tile="ml_a"]') as HTMLElement).click();
+    });
+    const lightbox = document.querySelector("[data-media-lightbox]");
+    expect(lightbox?.getAttribute("data-media-lightbox")).toBe("ml_a");
+    expect(document.querySelector("[data-media-prompt]")?.textContent).toBe("prompt ml_a");
+    expect(document.querySelector(".ms-lb-count")?.textContent).toBe("1 / 2");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    });
+    expect(document.querySelector("[data-media-lightbox]")?.getAttribute("data-media-lightbox")).toBe("ml_b");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(document.querySelector("[data-media-lightbox]")).toBeNull();
+
+    await act(async () => {
+      (view.container.querySelector('[data-media-filter="saved"]') as HTMLElement).click();
+    });
+    await settle();
+    expect(calls.some((c) => c.url.endsWith("/api/media-gen/library?saved=true&limit=60"))).toBe(true);
+    await view.unmount();
+  });
+
+  it("generates without a thread: the request has no threadId and a pending tile with Cancel appears", async () => {
+    const calls = stubHost({ items: [item("ml_a")] });
+    const MediaStudioMode = await loadStudio();
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey: () => undefined }));
+    await settle();
+    const input = view.container.querySelector("[data-media-prompt-input]") as HTMLTextAreaElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(input, "a fox in snow");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (view.container.querySelector('[data-media-chip="count"]') as HTMLElement).click();
+    });
+    await act(async () => {
+      const two = [...document.querySelectorAll('.ms-menu [role="radio"]')].find((b) => b.textContent === "\u00d72") as HTMLElement;
+      two.click();
+    });
+    await act(async () => {
+      (view.container.querySelector("[data-media-generate]") as HTMLElement).click();
+    });
+    const sent = calls.filter((c) => c.url.endsWith("/api/media-gen/generate-image"));
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.body).toMatchObject({ prompt: "a fox in snow", model: "img-1", aspectRatio: "1:1" });
+    expect(sent[0]?.body).not.toHaveProperty("threadId");
+    expect(view.container.querySelectorAll("[data-media-pending]")).toHaveLength(2);
+    await act(async () => {
+      (view.container.querySelector('[data-media-pending] [data-media-action="cancel"]') as HTMLElement).click();
+    });
+    expect(view.container.querySelectorAll("[data-media-pending]")).toHaveLength(1);
+    await view.unmount();
+  });
+
+  it("empty library shows one line and starter prompts that fill the prompt bar", async () => {
+    stubHost({ items: [] });
+    const MediaStudioMode = await loadStudio();
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey: () => undefined }));
+    await settle();
+    const empty = view.container.querySelector("[data-media-empty]");
+    expect(empty?.querySelector(".ms-empty-title")?.textContent).toBe("Your creations show up here");
+    const starters = empty?.querySelectorAll("[data-media-starter]") ?? [];
+    expect(starters).toHaveLength(3);
+    await act(async () => {
+      (starters[0] as HTMLElement).click();
+    });
+    expect((view.container.querySelector("[data-media-prompt-input]") as HTMLTextAreaElement).value).toBe("Product shot on marble");
+    await view.unmount();
+  });
+
+  it("without a key the prompt bar offers one Connect API key action", async () => {
+    stubHost({ configured: false, items: [] });
+    const MediaStudioMode = await loadStudio();
+    const onConnectKey = vi.fn();
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey }));
+    await settle();
+    const pill = view.container.querySelector("[data-media-connect-key]") as HTMLElement | null;
+    expect(pill?.textContent).toContain("Connect API key");
+    expect(view.container.querySelector('[data-media-chip="model"]')).toBeNull();
+    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => pill?.click());
+    expect(onConnectKey).toHaveBeenCalledTimes(1);
+    await view.unmount();
+  });
+});
+
+describe("chat card and composer button", () => {
+  const card: MediaGenCardData = {
+    jobId: "job-1", kind: "image", operation: "generate_image", status: "completed", provider: "openai", model: "img-1",
+    attachmentId: "media-1", mimeType: "image/png", width: 1024, height: 1024, prompt: "Matte compass mark",
+    aspectRatio: "1:1", referenceCount: 0, keyframeCount: 0,
+  };
+
+  it("shows the media with one quiet line and icon actions; Inspect opens the right panel", async () => {
+    stubHost({});
+    const { MediaGenCard } = await import("./MediaGenCard.tsx");
+    const onInspect = vi.fn();
+    const view = await mountNode(createElement(MediaGenCard, { threadId: "thr_1", data: card, mediaSrc: "data:image/png;base64,AA==", onInspect }));
+    const article = view.container.querySelector("[data-media-gen-card]");
+    expect(article?.querySelector("img")).not.toBeNull();
+    expect(article?.textContent).toContain("Matte compass mark");
+    expect(article?.textContent).toContain("img-1 \u00b7 1024x1024");
+    expect(article?.textContent).not.toContain("blobs/");
+    await act(async () => {
+      (article?.querySelector("[data-media-gen-inspect]") as HTMLElement).click();
+    });
+    expect(onInspect).toHaveBeenCalledWith({ attachmentId: "media-1", title: "Matte compass mark" });
+    await view.unmount();
+  });
+
+  it("running and failed cards stay short", async () => {
+    stubHost({});
+    const { MediaGenCard } = await import("./MediaGenCard.tsx");
+    const running = await mountNode(createElement(MediaGenCard, { threadId: "thr_1", data: { ...card, status: "running" } }));
+    expect(running.container.querySelector("[data-media-gen-loading]")?.textContent).toBe("Generating image\u2026");
+    await running.unmount();
+    const failed = await mountNode(createElement(MediaGenCard, { threadId: "thr_1", data: { ...card, status: "failed", errorMessage: "Quota exceeded" } }));
+    expect(failed.container.querySelector('[role="alert"]')?.textContent).toBe("Quota exceeded");
+    await failed.unmount();
+  });
+
+  it("the composer's studio button opens the Media page", async () => {
+    stubHost({});
+    const { MediaStudioTrigger } = await import("./MediaStudioTrigger.tsx");
+    const studio = await import("./studio.ts");
+    const opened = vi.fn();
+    const off = studio.onOpenMediaStudio(opened);
+    const view = await mountNode(createElement(MediaStudioTrigger, {}));
+    await act(async () => {
+      (view.container.querySelector("[data-media-gen-trigger]") as HTMLElement).click();
+    });
+    expect(opened).toHaveBeenCalledTimes(1);
+    off();
+    await view.unmount();
+  });
+});

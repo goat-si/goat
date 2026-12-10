@@ -68,6 +68,8 @@ async function readMediaResponse<T>(res: Response): Promise<T> {
 }
 
 export interface MobileMediaLibraryQuery {
+  readonly attachmentId?: string;
+  readonly threadId?: string;
   readonly kind?: "image" | "video";
   readonly saved?: boolean;
   readonly cursor?: string;
@@ -81,6 +83,8 @@ export function fetchMobileMediaLibrary(
   signal?: AbortSignal,
 ): Promise<MediaLibraryPage> {
   const params = new URLSearchParams();
+  if (query.attachmentId !== undefined) params.set("attachmentId", query.attachmentId);
+  if (query.threadId !== undefined) params.set("threadId", query.threadId);
   if (query.kind !== undefined) params.set("kind", query.kind);
   if (query.saved !== undefined) params.set("saved", String(query.saved));
   if (query.cursor !== undefined) params.set("cursor", query.cursor);

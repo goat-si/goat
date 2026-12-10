@@ -449,6 +449,8 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
         itemId,
         index: 0,
         label: "Generated skyline",
+        // #5143: image_gen outputs carry media-gen card data so the row renders as a media card.
+        mediaGen: expect.objectContaining({ kind: "image", operation: "generate_image", status: "completed", mimeType: "image/png" }),
       },
     ]);
 

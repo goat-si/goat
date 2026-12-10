@@ -155,16 +155,19 @@ export function isHostedWeb(): boolean {
   return source !== null;
 }
 
-/** Normalizes and validates a host-relative `/api/assets/...` path (rejecting traversal, schemes, or non-asset routes). */
+/** Host-minted capability routes a hosted blob may come from: asset URLs and Media Studio library files. */
+const HOSTED_ASSET_PREFIXES: ReadonlyArray<string> = ["/api/assets/", "/api/media-gen/file/"];
+
+/** Normalizes and validates a host-relative `/api/assets/...` or `/api/media-gen/file/...` path (rejecting traversal, schemes, or non-asset routes). */
 export function normalizeHostedAssetPath(rawPath: string): string | null {
   if (typeof rawPath !== "string") return null;
   const trimmed = rawPath.trim();
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || ENCODED_TRAVERSAL_RE.test(trimmed)) return null;
-  if (!trimmed.startsWith("/api/assets/") || trimmed.startsWith("//") || trimmed.includes("\\")) return null;
+  if (!HOSTED_ASSET_PREFIXES.some((p) => trimmed.startsWith(p)) || trimmed.startsWith("//") || trimmed.includes("\\")) return null;
   try {
     const parsed = new URL(trimmed, HOSTED_HTTP_ORIGIN);
     if (parsed.origin !== HOSTED_HTTP_ORIGIN) return null;
-    if (!parsed.pathname.startsWith("/api/assets/")) return null;
+    if (!HOSTED_ASSET_PREFIXES.some((p) => parsed.pathname.startsWith(p))) return null;
     const segments = parsed.pathname.split("/");
     if (segments.some((seg) => seg === "..")) return null;
     return `${parsed.pathname}${parsed.search}`;
