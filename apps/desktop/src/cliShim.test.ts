@@ -383,8 +383,9 @@ describe("cliShim startup sync", () => {
       void pending.then(() => {
         settled = true;
       });
-      // Timers run while the shim's version waits; a synchronous probe would hold the loop here.
-      await new Promise((tick) => setTimeout(tick, 20));
+      // The loop turns while the shim's version waits (it cannot answer before the gate opens); a synchronous probe
+      // would hold the loop inside the call above.
+      await new Promise((turn) => setImmediate(turn));
       assert.equal(settled, false, "the sync waits for the version without holding the event loop");
       writeSync(gate, "go\n");
       assert.equal(await pending, "synced");
