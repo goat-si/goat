@@ -738,6 +738,10 @@ pub struct CuaAppEngine {
         std::sync::RwLock<Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>>>,
     /// Fallback enabled flag for unit tests without a settings watch (default true).
     enabled_default: std::sync::atomic::AtomicBool,
+    /// Bumped on every screen lock and every turn-off through `set_enabled`: a capture compares
+    /// it across its driver call, so a lock or turn-off reversed before the frame came back still
+    /// drops that frame (`capture_stop_refusal`).
+    hard_stop_epoch: std::sync::atomic::AtomicU64,
     /// Host-owned native cursor configuration synchronized to the driver.
     cursor_config: std::sync::RwLock<HostCursorConfig>,
     /// Host-owned agent cursor phase tracker for live cursor snapshot emissions.

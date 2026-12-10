@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// What a capture saw of the hard-stop signals before its driver call (`capture_stop_mark`).
+pub(super) struct CaptureStopMark {
+    emergency_stops: u64,
+    hard_stop_epoch: u64,
+    /// The settings watch, marked seen at the mark: `has_changed` reports any later change.
+    settings: Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>>,
+}
+
 impl CuaAppEngine {
     /// Resolves the current launch target: for a real host (`data_dir.is_some()`), re-runs
     /// signature/driver/protocol verification on every use so user-writable helper bundles can
@@ -427,17 +435,49 @@ impl CuaAppEngine {
         None
     }
 
+    /// Taken before a capture's driver call; `capture_stop_refusal` compares against it.
+    pub(super) fn capture_stop_mark(&self) -> CaptureStopMark {
+        let settings = self
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|rx| {
+                let mut seen = rx.clone();
+                seen.borrow_and_update();
+                seen
+            });
+        CaptureStopMark {
+            emergency_stops: self.pause().emergency_stop_count(),
+            hard_stop_epoch: self
+                .hard_stop_epoch
+                .load(std::sync::atomic::Ordering::SeqCst),
+            settings,
+        }
+    }
+
     /// A hard stop signalled after the capture began: the frame may show what the person did
     /// after it, so the capture is refused (overlay hide reason, error) instead of returned.
-    /// Ordinary person input is not a hard stop; the window-yield board handles it.
+    /// A stop, lock or turn-off reversed before the frame came back counts too. The settings
+    /// watch keeps only its newest value, so any settings change during the capture is treated
+    /// as a possible turn-off. Ordinary person input is not a hard stop; the window-yield board
+    /// handles it.
     pub(super) fn capture_stop_refusal(
         &self,
-        emergency_stops_at_start: u64,
+        mark: &CaptureStopMark,
     ) -> Option<(&'static str, AppError)> {
         let emergency = {
             let pause = self.pause();
-            pause.is_emergency_stopped() || pause.emergency_stop_count() != emergency_stops_at_start
+            pause.is_emergency_stopped() || pause.emergency_stop_count() != mark.emergency_stops
         };
+        let reversed = self
+            .hard_stop_epoch
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != mark.hard_stop_epoch
+            || mark
+                .settings
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().unwrap_or(true));
         if emergency {
             Some(("ended", Self::emergency_stopped_error()))
         } else if self.is_session_locked() {
@@ -446,6 +486,15 @@ impl CuaAppEngine {
             Some(("ended", Self::disabled_error()))
         } else if self.is_stop_fenced() {
             Some(("ended", Self::driver_stop_unconfirmed_error()))
+        } else if reversed {
+            Some((
+                "ended",
+                not_sent(
+                    "user_intervened",
+                    "The screen was locked or computer use settings changed while the screenshot was taken; it was dropped.",
+                    "Observe the window again.",
+                ),
+            ))
         } else {
             None
         }

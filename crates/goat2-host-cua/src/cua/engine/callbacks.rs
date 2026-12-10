@@ -452,6 +452,10 @@ impl CuaAppEngine {
             "computer use session lock transition"
         );
         self.invalidate_readiness();
+        if locked {
+            self.hard_stop_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.session_locked
             .store(locked, std::sync::atomic::Ordering::SeqCst);
         if locked {

@@ -33,6 +33,14 @@ Baseline `origin/goat2` at `355f33b511` (2026-12-10).
   during the capture still counts), screen lock, computer use turned off, or an unconfirmed driver stop drops the frame,
   suppresses the overlay and returns the same error the gate would. Ordinary person input stays with the window-yield
   board, so screenshots keep working while a person moves the mouse.
+- Review R1 (Codex terra xhigh) found two P1s, both fixed red-first: a lock or turn-off reversed before the frame came
+  back passed the check, and a refused frame stayed croppable through cached zoom. Now `capture_stop_mark` also takes
+  a `hard_stop_epoch` (bumped by `on_session_lock(true)` and `set_enabled(false)`) and a seen copy of the settings
+  watch; a changed epoch, or any settings change during the capture (the watch keeps only its newest value, so a quick
+  off/on is invisible otherwise), drops the frame with `user_intervened`. Every refusal after the driver answered
+  (stop, privacy, redaction) calls `retire_refused_capture`, which clears `latest_screenshot`, its region and the
+  snapshot id, so cached zoom answers `screenshot_required` until a fresh screenshot. The FIFO test's pipe ends run on
+  detached threads so a failed barrier times out instead of hanging runtime shutdown (R1 P2).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -46,12 +54,15 @@ Baseline `origin/goat2` at `355f33b511` (2026-12-10).
 - CUA: `cargo test -p goat2-host-cua --lib hard_stop_signalled_mid_capture_drops_the_frame` failed before the fix
   (`mode=emergency: frame leaked`, `image: Some`), passes after. The test meets the fake driver at two named pipes
   (blocking open/read on both sides, no sleeps or polling) and covers none/emergency/emergency_resume/screen_locked/disabled.
-- `cargo test -p goat2-host-cua`: 753 passed, 2 failed, 10 ignored. The 2 failures
+  After R1 it also covers lock_unlock and disable_enable and probes cached zoom after each refusal. Mutation proofs:
+  an empty `retire_refused_capture` fails the cached zoom probe (the zoom reached the driver); `reversed` forced
+  false fails `lock_unlock` (`image: Some`). `lock_and_turn_off_bump_the_hard_stop_epoch` pins the epoch bumps.
+- `cargo test -p goat2-host-cua --no-fail-fast` (after R1): 754 passed, 2 failed, 10 ignored. The 2 failures
   (`d017_bring_to_front_foreground_lease_*`, `d017_unconfirmed_bring_to_front_*`) fail identically with this change
   stashed on Linux (pre-existing).
 - `cargo clippy -p goat2-host-cua --all-targets -- -D warnings` clean; `cargo fmt -p goat2-host-cua -- --check` clean.
 - Load (4-core Linux VM, 4 busy loops, one test process at a time, 50 runs of the new test plus the two changed capture
-  tests): the new test passed 50/50. `screenshot_safety_blocker_during_capture_keeps_driver_cursor_hidden` failed once
+  tests): the new test passed 50/50; after R1 the new tests passed 50/50 again. `screenshot_safety_blocker_during_capture_keeps_driver_cursor_hidden` failed once
   with `downstream_failure` ("The driver's answer did not describe the window"), raised by `run_observe` before the
   new check; the same test at the baseline failed 3/50 the same way (panic at its old `expect("screenshot settles")`).
 - NOT RUN: macOS host run of the CUA suite (real helper), Electron dev app pass, Playwright browser project.
