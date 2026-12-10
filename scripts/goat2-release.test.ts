@@ -24,6 +24,20 @@ import {
 const TARGET_SHA = "d23021ae6611223344556677889900aabbccddee";
 const SHORT_SHA = TARGET_SHA.slice(0, 12);
 
+NodeTest.test("Windows signing workflow is dispatch-only and contains no self-hosted references", () => {
+  const workflow = NodeFS.readFileSync(".github/workflows/goat2-windows-release.yml", "utf8");
+  NodeAssert.doesNotMatch(workflow, /self-hosted|lidge|mac-studio/iu);
+  NodeAssert.match(workflow, /^on:\s*\n\s+workflow_dispatch:/mu);
+  NodeAssert.doesNotMatch(workflow, /^\s+(?:workflow_call|push|pull_request):/mu);
+  NodeAssert.match(workflow, /^permissions:\s*\n\s+contents:\s*read\s*$/mu);
+});
+
+NodeTest.test("the mixed release workflow cannot submit SignPath requests", () => {
+  const workflow = NodeFS.readFileSync(".github/workflows/goat2-release.yml", "utf8");
+  NodeAssert.equal(/signpath\/github-action-submit-signing-request/iu.test(workflow), false, "SignPath submission remains in the mixed workflow");
+  NodeAssert.equal(/SIGNPATH_API_TOKEN/u.test(workflow), false, "SignPath token remains in the mixed workflow");
+});
+
 function makePassingPorts(overrides: Partial<ReleaseGatePorts> = {}): {
   readonly ports: ReleaseGatePorts;
   readonly ranGates: string[];
