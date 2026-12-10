@@ -1,0 +1,45 @@
+{
+  "name": "action-revert-branch-failure",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "revert"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "title": "Test",
+          "state": "merged",
+          "target_branch": "main",
+          "merge_commit_sha": "abcdef1234567890abcdef1234567890abcdef12"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "projects/team%2Frepo/repository/branches",
+        "json": {
+          "branch": "revert-abcdef12",
+          "ref": "main"
+        }
+      },
+      "response": {
+        "status": 500,
+        "json": {
+          "message": "failure"
+        }
+      }
+    }
+  ]
+}

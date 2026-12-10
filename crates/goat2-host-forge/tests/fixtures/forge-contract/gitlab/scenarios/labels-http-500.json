@@ -27,7 +27,8 @@
       "response": {
         "status": 200,
         "json": []
-      }
+      },
+      "optional": true
     }
   ]
 }
