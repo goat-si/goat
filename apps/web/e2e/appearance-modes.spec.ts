@@ -82,11 +82,37 @@ test("Light / Dark / System repaint rail, bot home, thread and settings at once"
   await page.goto("/?fake=2R-1");
   await expect(page.getByLabel("Message Reviewer")).toBeVisible();
 
+  const defaultRoles = [
+    "--surface-shell", "--surface-sidebar", "--surface-well", "--fg-primary",
+    "--fg-muted", "--goat2-accent-blue", "--goat2-danger",
+  ];
+  const palette = {
+    light: ["#efefee", "#f7f7f6", "#ffffff", "#222221", "#646460", "#356ba3", "#be4545"],
+    dark: ["#222222", "#1b1b1b", "#151515", "#eae9e6", "#a5a4a0", "#87add5", "#d99595"],
+  };
   for (const mode of ["dark", "light"] as const) {
     await chooseMode(page, mode === "dark" ? "Dark" : "Light");
+    await expect.poll(() => page.evaluate((roles) => {
+      const style = getComputedStyle(document.documentElement);
+      const context = document.createElement("canvas").getContext("2d")!;
+      return roles.map((role) => {
+        context.fillStyle = style.getPropertyValue(role).trim();
+        return context.fillStyle;
+      });
+    }, defaultRoles)).toEqual(palette[mode]);
     for (const screen of screens) {
       await screen.open(page);
       await expectPainted(page, screen.name, mode);
+      if (screen.name === "settings") {
+        const back = page.locator("[data-settings-return] [data-return-banner-back]");
+        await expect(back).toHaveCSS("box-shadow", "none");
+        await expect(back).toHaveCSS("border-top-width", "1px");
+        await back.focus();
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Shift+Tab");
+        await expect(back).toBeFocused();
+        await expect(back).toHaveCSS("outline-style", "solid");
+      }
     }
   }
 

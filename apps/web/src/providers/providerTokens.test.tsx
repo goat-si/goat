@@ -73,10 +73,10 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
 
     const sharedTokens: ReadonlyArray<readonly [string, string]> = [
       ["--goat2-status-ready", "#1F9D55"],
-      ["--goat2-status-info", "#2F6FED"],
+      ["--goat2-status-info", "var(--goat2-accent-blue)"],
       ["--goat2-status-warn", "#C27A0E"],
       ["--goat2-status-idle", "#B4B4B4"],
-      ["--goat2-focus-ring", "#0169CC"],
+      ["--goat2-focus-ring", "var(--goat2-accent-blue)"],
     ];
 
     for (const [token, hex] of sharedTokens) {
@@ -85,14 +85,14 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
     }
 
     // Light :root danger tokens and canonical placement (--goat2-danger right above --goat2-danger-border).
-    const dangerIdx = rootBlock.indexOf("--goat2-danger: #D83A3A;");
-    const dangerBorderIdx = rootBlock.indexOf("--goat2-danger-border: #F2C9C9;");
+    const dangerIdx = rootBlock.indexOf("--goat2-danger: #BE4545;");
+    const dangerBorderIdx = rootBlock.indexOf("--goat2-danger-border: #EACACA;");
     expect(dangerIdx).toBeGreaterThan(-1);
     expect(dangerBorderIdx).toBeGreaterThan(dangerIdx);
 
     // Dark-mode danger tokens lifted for OLED dark-surface legibility (including disabled destructive buttons).
-    const darkDangerIdx = darkBlock.indexOf("--goat2-danger: #F87171;");
-    const darkDangerBorderIdx = darkBlock.indexOf("--goat2-danger-border: rgb(248 113 113 / 48%);");
+    const darkDangerIdx = darkBlock.indexOf("--goat2-danger: #D99595;");
+    const darkDangerBorderIdx = darkBlock.indexOf("--goat2-danger-border: rgb(217 149 149 / 48%);");
     expect(darkDangerIdx).toBeGreaterThan(-1);
     expect(darkDangerBorderIdx).toBeGreaterThan(darkDangerIdx);
 

@@ -4,7 +4,17 @@ import { getMobileThemeVariables, themeColorWithAlpha } from "./mobileTheme";
 import { getMobileThemeRuntimeVariables } from "./mobileThemeVariables";
 
 describe("mobile theme runtime variables", () => {
-  it.each(["goat-code", "material-you"] as const)(
+  it.each(["ios", "android"])("uses the default toolbar, drawer and canvas on %s", (platform) => {
+    for (const appearance of ["light", "dark"] as const) {
+      const v = getMobileThemeRuntimeVariables("goat-code", appearance, platform);
+      const light = appearance === "light";
+      expect(v["--color-header"]).toBe(light ? "rgba(239, 239, 238, 1)" : "rgba(34, 34, 34, 1)");
+      expect(v["--color-drawer"]).toBe(light ? "#f7f7f6" : "#1b1b1b");
+      expect(v["--color-screen"]).toBe(light ? "#ffffff" : "#151515");
+    }
+  });
+
+  it.each(["material-you"] as const)(
     "keeps the %s default Material frame distinct in both appearances",
     (themeId) => {
       for (const appearance of ["light", "dark"] as const) {
@@ -19,7 +29,7 @@ describe("mobile theme runtime variables", () => {
     },
   );
 
-  it.each(["goat-code", "material-you"] as const)(
+  it.each(["material-you"] as const)(
     "adapts %s iPad chrome without reversing the dark desktop hierarchy",
     (themeId) => {
       for (const appearance of ["light", "dark"] as const) {
@@ -31,8 +41,8 @@ describe("mobile theme runtime variables", () => {
           expect(ios["--color-header-foreground"]).toBe(ios["--color-drawer-foreground"]);
         } else {
           expect(ios).toEqual(getMobileThemeVariables("goat-code", appearance));
-          expect(ios["--color-drawer"]).toBe("#141414");
-          expect(ios["--color-thread-canvas"]).toBe("#181818");
+          expect(ios["--color-drawer"]).toBe("#1b1b1b");
+          expect(ios["--color-thread-canvas"]).toBe("#151515");
         }
         expect(themeColorWithAlpha(ios["--color-thread-hover"], 1)).not.toBe(
           themeColorWithAlpha(ios["--color-drawer"], 1),

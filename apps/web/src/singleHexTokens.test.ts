@@ -24,8 +24,8 @@ function stripCommentsAndVarFallbacks(source: string): string {
 
 describe("single-hex :root CSS tokens (W7-3c Slice 6)", () => {
   const TOKENS = [
-    { name: "--goat2-danger-strong", hex: "#DC2626" },
-    { name: "--goat2-danger-text", hex: "#b42318" },
+    { name: "--goat2-danger-strong", hex: "var(--goat2-danger)" },
+    { name: "--goat2-danger-text", hex: "var(--goat2-danger)" },
     { name: "--goat2-status-live", hex: "#00bc7d" },
   ] as const;
 

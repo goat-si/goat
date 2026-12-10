@@ -1374,18 +1374,18 @@ html[data-glass-solid] {
 
 :root {
   color-scheme: light;
-  /* Ink on paper in light; dark raises it to a matte OLED pill below. */
+  /* Ink on paper in light; dark raises it to a matte pill below. */
   --goat-person-message: var(--foreground);
   --goat-person-message-foreground: var(--background);
-  /* Single-layer tactile composer surface on the pure carbon well. */
-  --goat-composer-fill: #ffffff;
+  /* Single-layer tactile composer surface on the workspace. */
+  --goat-composer-fill: var(--surface-well);
   --goat-hairline: rgb(0 0 0 / 9.2%);
   --radius: 0.5rem;
-  /* Pure carbon neutral ink palette (PRD §4.1-4.2). Every blue in the default look
+  /* Warm neutral ink palette (PRD §4.1-4.2). Every blue in the default look
      (links, focus, info, updates, unread) is this one token. */
-  --blue: #0169cc;
-  --background: #ffffff;
-  --app-chrome-background: var(--background);
+  --blue: var(--goat2-accent-blue);
+  --background: var(--surface-well);
+  --app-chrome-background: var(--surface-shell);
   --toolbar-background: var(--app-chrome-background);
   --toolbar-foreground: var(--foreground);
   --toolbar-border: var(--border);
@@ -1393,35 +1393,35 @@ html[data-glass-solid] {
   --toolbar-control-foreground: var(--foreground);
   --toolbar-control-hover: var(--accent);
   --surface-raised: color-mix(in srgb, var(--card) 20%, transparent);
-  --foreground: #111215;
+  --foreground: var(--fg-primary);
   --card: var(--color-white);
   --card-foreground: var(--foreground);
   --popover: var(--color-white);
   --popover-foreground: var(--foreground);
   --primary: var(--foreground);
   --primary-foreground: var(--color-white);
-  --secondary: #f7f7f8;
+  --secondary: var(--surface-code-well);
   --secondary-foreground: var(--foreground);
-  --muted: #f7f7f8;
-  --muted-foreground: #595d66;
-  --placeholder: #6b707a;
-  --secondary-label: #6b707a;
-  --icon-muted: #595d66;
-  --message-surface: #f4f4f5;
+  --muted: var(--surface-code-well);
+  --muted-foreground: var(--fg-muted);
+  --placeholder: var(--fg-faint);
+  --secondary-label: var(--fg-faint);
+  --icon-muted: var(--fg-muted);
+  --message-surface: var(--surface-user-bubble);
   --message-foreground: var(--foreground);
   --message-action: var(--primary);
   --message-action-foreground: var(--primary-foreground);
   --message-action-hover: color-mix(in srgb, var(--primary) 90%, var(--background));
   --accent: rgb(0 0 0 / 3.8%);
-  --accent-opaque: #f3f3f4;
+  --accent-opaque: var(--goat2-surface-muted);
   --accent-foreground: var(--foreground);
-  --error: var(--color-red-500);
-  --error-foreground: var(--color-red-700);
+  --error: var(--goat2-danger);
+  --error-foreground: var(--goat2-danger);
   --tool-error-icon: var(--error);
   --error-surface: color-mix(in srgb, var(--error) 8%, transparent);
   --destructive: var(--error);
   --border: rgb(0 0 0 / 6.8%);
-  --input: #d8dadf;
+  --input: var(--goat2-input-border);
   --ring: var(--blue);
   --destructive-foreground: var(--error-foreground);
   --info: var(--blue);
@@ -1445,17 +1445,16 @@ html[data-glass-solid] {
   --update: var(--blue);
   --update-foreground: var(--update);
   --update-surface: color-mix(in srgb, var(--update) 12%, transparent);
-  /* Pure carbon light sidebar surface (#FAFAFA) one step off the #FFFFFF well. */
-  --sidebar: #fafafa;
+  --sidebar: var(--surface-sidebar);
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
   --sidebar-control-surface: color-mix(in srgb, var(--color-black) 3.8%, var(--sidebar));
   --sidebar-row-hover: rgb(0 0 0 / 3.8%);
-  --sidebar-row-active: #efeff0;
-  --sidebar-row-selected: #efeff0;
+  --sidebar-row-active: var(--surface-row-selected);
+  --sidebar-row-selected: var(--surface-row-selected);
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
-  --code-background: #f7f7f8;
+  --code-background: var(--surface-code-well);
   --code-foreground: var(--foreground);
   --terminal-background: var(--background);
   --terminal-foreground: var(--foreground);
@@ -1464,37 +1463,35 @@ html[data-glass-solid] {
 
   @variant dark {
     color-scheme: dark;
-    --blue: #339cff;
-    --goat-composer-fill: #0e0e10;
+    --blue: var(--goat2-accent-blue);
+    --goat-composer-fill: var(--surface-bevel-inner);
     --goat-hairline: rgb(255 255 255 / 9.5%);
-    /* OLED dark matte user bubble (#101012) with crisp hairline rim. */
-    --goat-person-message: #101012;
+    --goat-person-message: var(--surface-user-bubble);
     --goat-person-message-foreground: var(--foreground);
-    /* Deep OLED black well (#020203) with crisp lifted tactile surfaces. */
-    --background: #020203;
-    --surface-raised: #0e0e10;
-    --foreground: #f1f2f4;
-    --card: #0e0e10;
+    --background: var(--surface-well);
+    --surface-raised: var(--surface-bevel-inner);
+    --foreground: var(--fg-primary);
+    --card: var(--surface-bevel-inner);
     --card-foreground: var(--foreground);
-    --popover: #141416;
+    --popover: var(--surface-popover);
     --popover-foreground: var(--foreground);
     --primary: var(--foreground);
-    --primary-foreground: #111215;
+    --primary-foreground: var(--fg-on-primary);
     --secondary: --alpha(var(--color-white) / 5%);
     --secondary-foreground: var(--foreground);
     --muted: --alpha(var(--color-white) / 5%);
-    --muted-foreground: #9ea3b0;
-    --placeholder: #84848c;
-    --secondary-label: #84848c;
-    --icon-muted: #9ea3b0;
+    --muted-foreground: var(--fg-muted);
+    --placeholder: var(--fg-faint);
+    --secondary-label: var(--fg-faint);
+    --icon-muted: var(--fg-muted);
     --accent: rgb(255 255 255 / 4.5%);
     /* --accent over the background as one colour, for surfaces that cannot stack. */
-    --accent-opaque: #101012;
+    --accent-opaque: var(--surface-user-bubble);
     --accent-foreground: var(--foreground);
-    --message-surface: #101012;
-    --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
-    --error-foreground: var(--color-red-400);
-    --tool-error-icon: #fca5a5;
+    --message-surface: var(--surface-user-bubble);
+    --error: var(--goat2-danger);
+    --error-foreground: var(--goat2-danger);
+    --tool-error-icon: var(--goat2-danger);
     --error-surface: color-mix(in srgb, var(--error) 16%, transparent);
     --border: rgb(255 255 255 / 7.2%);
     --input: rgb(255 255 255 / 12%);
@@ -1509,55 +1506,53 @@ html[data-glass-solid] {
     --heat-burning: var(--color-red-500);
     --heat-ember: var(--color-amber-200);
     --update-surface: color-mix(in srgb, var(--update) 18%, transparent);
-    --sidebar: #070708;
-    --sidebar-control-surface: #0e0e10;
+    --sidebar: var(--surface-sidebar);
+    --sidebar-control-surface: var(--surface-bevel-inner);
     --sidebar-row-hover: rgb(255 255 255 / 4.5%);
     --sidebar-row-active: rgb(255 255 255 / 6.8%);
     --sidebar-row-selected: rgb(255 255 255 / 6.8%);
     --chrome-divider: var(--sidebar-border);
-    /* Unified OLED code well (#0A0A0B). */
-    --code-background: #0a0a0b;
+    --code-background: var(--surface-code-well);
     --terminal-cursor: rgb(180 203 255);
     --terminal-selection-background: rgb(180 203 255 / 25%);
   }
 }
 
-/* Keep both sidebar implementations (default and legacy) on the same pure carbon / OLED hierarchy. */
+/* Keep both sidebar implementations (default and legacy) on the same warm neutral hierarchy. */
 [data-app-sidebar] {
-  --background: #ffffff;
-  --foreground: #111215;
+  --background: var(--surface-sidebar);
+  --foreground: var(--fg-primary);
   --card: var(--color-white);
   --card-foreground: var(--foreground);
   --accent: rgb(0 0 0 / 3.8%);
-  --accent-opaque: #f3f3f4;
+  --accent-opaque: var(--goat2-surface-muted);
   --accent-foreground: var(--foreground);
-  --muted: #f4f4f5;
-  --muted-foreground: #595d66;
+  --muted: var(--surface-user-bubble);
+  --muted-foreground: var(--fg-muted);
   --border: rgb(0 0 0 / 6.8%);
-  --input: #d8dadf;
-  --sidebar: #fafafa;
+  --input: var(--goat2-input-border);
+  --sidebar: var(--surface-sidebar);
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
   --sidebar-control-surface: color-mix(in srgb, var(--color-black) 3.8%, var(--sidebar));
   --sidebar-row-hover: rgb(0 0 0 / 3.8%);
-  --sidebar-row-active: #efeff0;
-  --sidebar-row-selected: #efeff0;
+  --sidebar-row-active: var(--surface-row-selected);
+  --sidebar-row-selected: var(--surface-row-selected);
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
   /* The panel's outer edge against the main canvas. */
   border-color: var(--color-chrome-divider);
 
   @variant dark {
-    /* OLED dark sidebar (#070708) paired with #020203 well. */
-    --background: #070708;
-    --foreground: #f1f2f4;
-    --card: #070708;
+    --background: var(--surface-sidebar);
+    --foreground: var(--fg-primary);
+    --card: var(--surface-sidebar);
     --card-foreground: var(--foreground);
-    --accent: #141416;
+    --accent: var(--surface-popover);
     --accent-opaque: var(--accent);
     --accent-foreground: var(--foreground);
-    --muted: #0e0e10;
-    --muted-foreground: #9ea3b0;
+    --muted: var(--surface-bevel-inner);
+    --muted-foreground: var(--fg-muted);
     --border: rgb(255 255 255 / 7.2%);
     --input: rgb(255 255 255 / 12%);
     --sidebar: var(--card);

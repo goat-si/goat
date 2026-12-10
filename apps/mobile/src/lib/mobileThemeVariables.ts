@@ -17,7 +17,12 @@ export function getMobileThemeRuntimeVariables(
   appearance: MobileThemeAppearance,
   platform: string,
 ): MobileThemeVariables {
-  const usesDefaultPalette = themeId === DEFAULT_MOBILE_THEME_ID || themeId === "material-you";
+  if (themeId === DEFAULT_MOBILE_THEME_ID) {
+    const variables = defaults[appearance];
+    // Both native shells use an opaque toolbar above the independently colored drawer.
+    return { ...variables, "--color-header": themeColorWithAlpha(variables["--color-header"], 1) };
+  }
+  const usesDefaultPalette = themeId === "material-you";
   const variables = usesDefaultPalette
     ? defaults[appearance]
     : getMobileThemeVariables(themeId, appearance);

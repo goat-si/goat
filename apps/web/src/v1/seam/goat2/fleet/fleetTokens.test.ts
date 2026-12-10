@@ -17,13 +17,13 @@ function stripTokenFallbacksAndComments(source: string): string {
 }
 
 const EXPECTED_ROOT_TOKENS = [
-  ["--goat2-fleet-accent", "#0A84D6"],
-  ["--goat2-fleet-running", "#2F80ED"],
+  ["--goat2-fleet-accent", "var(--goat2-accent-blue)"],
+  ["--goat2-fleet-running", "var(--goat2-accent-blue)"],
   ["--goat2-fleet-online", "#34C759"],
   ["--goat2-fleet-ok", "#059669"],
   ["--goat2-fleet-warm", "#D97706"],
   ["--goat2-fleet-hot", "#EA580C"],
-  ["--goat2-danger-strong", "#DC2626"],
+  ["--goat2-danger-strong", "var(--goat2-danger)"],
 ] as const;
 
 const FLEET_UI_FILES = [

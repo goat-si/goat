@@ -761,7 +761,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
                       <circle
                         r={AGENT_RADIUS + 6}
                         fill="none"
-                        className={cn("stroke-[#0169CC]", !reduced && "fleet-ring")}
+                        className={cn("stroke-info", !reduced && "fleet-ring")}
                         strokeWidth={1.5}
                       />
                     ) : null}
@@ -769,11 +769,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
                       r={AGENT_RADIUS}
                       className={cn(
                         "fill-background",
-                        work.attention > 0
-                          ? "stroke-[#0169CC]"
-                          : work.running > 0
-                            ? "stroke-info"
-                            : "stroke-muted-foreground",
+                        work.attention > 0 || work.running > 0 ? "stroke-info" : "stroke-muted-foreground",
                       )}
                       strokeWidth={1.4}
                       strokeDasharray={
@@ -1067,7 +1063,7 @@ function MachineNode(props: {
           selected
             ? "stroke-primary"
             : machine.attention > 0
-              ? "stroke-[#0169CC]"
+              ? "stroke-info"
               : heated !== null
                 ? HEAT_STROKE[heated]
                 : busy > 0
@@ -1105,7 +1101,7 @@ function MachineNode(props: {
       </g>
       {busy > 0 ? (
         <g transform="translate(13 -13)">
-          <circle r={7} className={machine.attention > 0 ? "fill-[#0169CC]" : "fill-info"} />
+          <circle r={7} className="fill-info" />
           <text y={3} textAnchor="middle" className="fill-background text-4xs font-bold">
             {busy > 99 ? "99+" : busy}
           </text>

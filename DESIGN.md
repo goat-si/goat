@@ -12,7 +12,7 @@ Every coding agent, designer, and reviewer touching GOAT 2 UI reads this documen
 
 GOAT 2 is a high-density Agentic Development Environment (ADE) built for eight-hour sessions orchestrating multiple agents, threads, diffs, and machines — paired with a lightweight mobile companion. Its visual language is **Recessed Precision / Layered Neutral** (Tactile Instrument):
 
-- **Identity:** Pure achromatic carbon (Light) and OLED deep black (Dark) surfaces with whisper-close tonal stepping, razor-sharp `1px` seams, and selective tactile depth reserved strictly for active objects.
+- **Identity:** Warm neutral (Light) and charcoal (Dark) surfaces with whisper-close tonal stepping, razor-sharp `1px` seams, and selective tactile depth reserved strictly for active objects.
 - **Dial Settings:**
   - `DESIGN_VARIANCE`: `3` (predictable, instrument-grade spatial stability across repeated daily workflows)
   - `MOTION_INTENSITY`: `2` (tool-class responsiveness; `scroll-driven = 0`; tactile pointer and state feedback only)
@@ -25,7 +25,7 @@ Never alter the control arrangement, keyboard shortcuts, or host behavior of exi
 ### 1.2 Seven Core Principles
 
 1. **Pure Monochrome Ink Primaries (`FE-COLOR-RESTRAINT-01`):** Every primary interactive control (send button, primary CTA, active row, active tab/segment, toolbar icon, inline visualize control) uses pure theme-neutral ink (`--fg-primary` / `--fg-on-primary` or neutral tonal steps). Chromatic hue is permitted **only** for:
-   - Live signals: Needs-you / Unread (`--signal-needs`: `#0169CC` Light / `#3B9EFF` Dark) and Needs sign-in / Needs repair / Destructive (`--signal-danger`: `#D83A3A` Light / `#F05252` Dark). Failed and done thread states remain neutral ink/grey, never red/green.
+   - Live signals: Needs-you / Unread (`--signal-needs`: `#356BA3` Light / `#87ADD5` Dark) and Needs sign-in / Needs repair / Destructive (`--signal-danger`: `#BE4545` Light / `#D99595` Dark). Failed and done thread states remain neutral ink/grey, never red/green.
    - Keyboard focus rings and prose hyperlinks (`--signal-needs`).
    - Bot face avatars (`@goat2/bot-face`), real provider marks (`@goat2/provider-icons`), syntax/diff/chart data series (`--chart-1..6`), and Fleet machine health/load heat (`#34C759` online, orange/red thermal load inside Fleet only).
 2. **Pervasive Crisp SVG Iconography (`ICON-SYSTEM-01` & `ICON-PROVIDER-01`):**
@@ -33,7 +33,7 @@ Never alter the control arrangement, keyboard shortcuts, or host behavior of exi
    - `ICON-PROVIDER-01`: Every surface identifying a model or agent — desktop composer, mobile 1-line composer, sidebar thread rows, Usage quota rows, and model picker — must render the real **`@goat2/provider-icons`** SVG mark.
    - Every bot avatar renders with **`@goat2/bot-face`** — never initials, emoji, or generic silhouettes.
 3. **Docked Left-Rounded `14px` Nested Sheets & Whisper-Quiet Hover-Reveal Rims (`WELL-DOCK-01`, `KEYCAP-DEPTH-01`):**
-   - Pure achromatic shell-to-sidebar-to-well separation: Light `#F5F5F5` outer shell (Topbar + Rail) -> `#F8F8F9` whisper-subtle sidebar -> `#FFFFFF` docked workspace well; Dark OLED `#0B0B0C` outer shell -> `#08080A` whisper-subtle sidebar -> `#020203` docked workspace well. Zero right/bottom floating moat (`margin: 0`).
+   - Tonal shell-to-sidebar-to-well separation: Light `#EFEFEE` outer shell (Topbar + Rail) -> `#F7F7F6` whisper-subtle sidebar -> `#FFFFFF` docked workspace well; Dark `#222222` outer shell -> `#1B1B1B` whisper-subtle sidebar -> `#151515` docked workspace well. Zero right/bottom floating moat (`margin: 0`).
    - Both `[data-card]` / `[data-workspace-bg]` (Sidebar sheet) and `[data-main-well]` (Primary workspace sheet) round ONLY their left corners (`border-top-left-radius: 14px; border-bottom-left-radius: 14px;`), dock flush to the right and bottom window edges (`0px`), and use whisper-quiet `1px` idle rims (`--shell-rim` 4.8–5.2%, `--well-rim` 5.5–6%) with `overflow: clip` (zero `box-shadow`, zero `backdrop-filter`, zero bottom merge-fade overlay layer).
    - Hovering, focusing, or dragging the sidebar resize handle (`top: 54px; bottom: 14px` in Threads, `top: 14px; bottom: 14px` in frame sidebars) sets `data-edge-hover="true"` directly on `[data-main-well]` (zero `:has()`, zero React re-renders) to smoothly illuminate the curved divider rim (`--well-rim-hover`, 24–26%) alongside the bounded `1.5px` resize rail.
    - Intact tactile keycap depth on active objects without clipped top edges.
@@ -47,6 +47,8 @@ Never alter the control arrangement, keyboard shortcuts, or host behavior of exi
 
 ---
 
+The web and desktop shell resolve these roles in `apps/web/src/app.css`. The default palette in `packages/v1/shared/src/themePalettes.ts` supplies the mobile theme generator, Appearance previews and embedded visualizations.
+
 ## 2. Four-Tier Surface Hierarchy & Exact Token Table
 
 Every UI element maps to exactly one tier in the Surface Decision Tree:
@@ -54,42 +56,42 @@ Every UI element maps to exactly one tier in the Surface Decision Tree:
 ```text
 Surface role?
 ├─ 1. Outer Window Chrome & Secondary Navigation (44px Rail, 40px Topbar, 236px default / 168px min Sidebar)
-│    └─ L0-Shell (#F5F5F5 Light / #0B0B0C Dark OLED) + L0.5-Sidebar (#F8F8F9 / #08080A, 14px left-rounded, whisper rim)
+│    └─ L0-Shell (#EFEFEE Light / #222222 Dark) + L0.5-Sidebar (#F7F7F6 / #1B1B1B, 14px left-rounded, whisper rim)
 ├─ 2. Right Inspector (292px Right Inspector)
 │    └─ L0.5-Inspector: Calm secondary surface inside or beside the docked well
 ├─ 3. Primary Workspace (Threads, Bots, Fleet, Inbox, Pulls, Usage, Memory, Settings body)
-│    ├─ Pane boundary ──► L1-Well: Docked left-rounded 14px sheet (#FFFFFF Light / #020203 Dark OLED)
+│    ├─ Pane boundary ──► L1-Well: Docked left-rounded 14px sheet (#FFFFFF Light / #151515 Dark)
 │    │                    1px whisper rim on top & left (illuminates on resize hover), 0px right/bottom inset, overflow: clip
 │    └─ Internal prose / tool logs / settings body ──► L1-Flat: Open transparent canvas (no card boxing)
 ├─ 4. Direct Manipulation & Active Objects
-│    ├─ Composer ──► L2-Card: Single-layer 14px tactile card (#FFFFFF Light / #0E0E10 Dark)
+│    ├─ Composer ──► L2-Card: Single-layer 14px tactile card (#FFFFFF Light / #222222 Dark)
 │    │               Uniform 1px border + interior 1px top catchlight + subtle --composer-float
 │    ├─ User Message Bubble ──► L2-Bubble: Neutral matte fill (14px radius, 1px hairline border)
 │    ├─ Primary Sidebar CTA (`+ New chat`, `<- Back`) & Active Selected Row ──► L2-Keycap (8px radius)
 │    └─ Resting rows / auxiliary buttons / inner composer chips / topbar icons ──► Flat Borderless
 └─ 5. Ephemeral Floating Layer (Menu, Popover, Tooltip, Dialog, Bottom Sheet)
-     └─ L3-Overlay: #FFFFFF Light / #161618 Dark, 1px crisp rim + grounded shadow, portal z-index
+     └─ L3-Overlay: #FFFFFF Light / #2B2B2A Dark, 1px crisp rim + grounded shadow, portal z-index
 ```
 
 ### 2.1 Surface, Border & Elevation Tokens
 
-| Semantic Token | Layer / Role | Light (Pure Carbon) | Dark (OLED Deep Black) |
+| Semantic Token | Layer / Role | Light (Warm neutral) | Dark (Charcoal) |
 |---|---|---|---|
-| `--surface-shell` | L0 Outer shell (Topbar, Rail) | `#F5F5F5` | `#0B0B0C` |
-| `--surface-sidebar` | L0.5 Whisper-subtle docked left-rounded sidebar surface | `#F8F8F9` | `#08080A` |
-| `--surface-well` | L1 Docked left-rounded `14px` primary workspace well | `#FFFFFF` | `#020203` |
-| `--surface-code-well` | L1 Code, Diff, Inline Visualize & grouped inset well | `#F7F7F8` | `#0A0A0B` |
-| `--surface-bevel-outer` | L2 Segmented control track | `#F4F4F5` | `#0B0B0C` |
-| `--surface-bevel-inner` | L2 Single-layer Composer & tactile keycaps | `#FFFFFF` | `#0E0E10` |
-| `--surface-user-bubble` | L2 User utterance bubble | `#F4F4F5` | `#101012` |
+| `--surface-shell` | L0 Outer shell (Topbar, Rail) | `#EFEFEE` | `#222222` |
+| `--surface-sidebar` | L0.5 Whisper-subtle docked left-rounded sidebar surface | `#F7F7F6` | `#1B1B1B` |
+| `--surface-well` | L1 Docked left-rounded `14px` primary workspace well | `#FFFFFF` | `#151515` |
+| `--surface-code-well` | L1 Code, Diff, Inline Visualize & grouped inset well | `#F7F7F6` | `#1B1B1B` |
+| `--surface-bevel-outer` | L2 Segmented control track | `#F1F1EF` | `#222222` |
+| `--surface-bevel-inner` | L2 Single-layer Composer & tactile keycaps | `#FFFFFF` | `#222222` |
+| `--surface-user-bubble` | L2 User utterance bubble | `#F1F1EF` | `#262625` |
 | `--surface-row-hover` | Resting row / control `:hover` tint | `rgba(0, 0, 0, 0.038)` | `rgba(255, 255, 255, 0.048)` |
-| `--surface-row-selected` | L2 Active selected row keycap fill | `#EFEFF0` | `rgba(255, 255, 255, 0.072)` |
-| `--surface-popover` | L3 Menu / Popover / Dialog | `#FFFFFF` | `#161618` |
+| `--surface-row-selected` | L2 Active selected row keycap fill | `#EAEAE8` | `rgba(255, 255, 255, 0.072)` |
+| `--surface-popover` | L3 Menu / Popover / Dialog | `#FFFFFF` | `#2B2B2A` |
 | `--well-rim` | L1 Floating `14px` rounded well `1px` 4-side hairline rim | `rgba(0, 0, 0, 0.065)` | `rgba(255, 255, 255, 0.068)` |
 | `--border-subtle` | `1px` hairline divider & table border | `rgba(0, 0, 0, 0.068)` | `rgba(255, 255, 255, 0.070)` |
 | `--border-bevel-outer` | L2 Segmented track rim | `rgba(0, 0, 0, 0.068)` | `rgba(255, 255, 255, 0.070)` |
 | `--border-bevel-inner` | L2 Composer / bubble / keycap uniform 4-side `1px` rim | `rgba(0, 0, 0, 0.092)` | `rgba(255, 255, 255, 0.105)` |
-| `--border-strong` | Resize rail active indicator & strong rim | `#C4C4C8` | `#3C3C42` |
+| `--border-strong` | Resize rail active indicator & strong rim | `#C4C4C0` | `#454544` |
 | `--bevel-highlight` | L2 Interior `1px` top catchlight (`inset 0 1px 0`) | `rgba(255, 255, 255, 0.92)` | `rgba(255, 255, 255, 0.085)` |
 | `--bevel-contact-shadow` | L2 Tight grounding contact shadow | `rgba(0, 0, 0, 0.035)` | `rgba(0, 0, 0, 0.45)` |
 | `--composer-float` | Subtle floating elevation for desktop composer card | `0 2px 6px rgba(0, 0, 0, 0.045), 0 10px 24px -12px rgba(0, 0, 0, 0.09)` | `0 3px 10px rgba(0, 0, 0, 0.58), 0 12px 28px -10px rgba(0, 0, 0, 0.82)` |
@@ -98,14 +100,14 @@ Surface role?
 
 | Semantic Token | Light | Dark | Light Contrast (Well / Shell) | Dark Contrast (Well / Shell) | Rating |
 |---|---|---|---|---|---|
-| `--fg-primary` | `#0F0F10` | `#F3F3F4` | `19.16:1` / `17.57:1` | `18.70:1` / `17.74:1` | AAA |
-| `--fg-on-primary` | `#FFFFFF` | `#0C0C0D` | `19.16:1` | `17.85:1` | AAA |
-| `--fg-secondary` | `#343438` | `#D2D2D6` | `12.39:1` / `11.37:1` | `13.76:1` / `13.05:1` | AAA |
-| `--fg-muted` | `#5C5C62` | `#9C9CA3` | `6.64:1` / `6.09:1` | `7.60:1` / `7.21:1` | AA+ / AAA |
-| `--fg-faint` | `#6F6F76` | `#84848C` | `4.99:1` / `4.57:1` | `5.59:1` / `5.30:1` | AA |
-| `--signal-needs` | `#0169CC` | `#3B9EFF` | `5.39:1` / `4.95:1` | `7.43:1` / `7.05:1` | AA / AAA |
-| `--signal-danger` | `#D83A3A` | `#F05252` | `4.58:1` / `4.20:1` | `5.96:1` / `5.65:1` | AA / 3:1+ UI |
-| `--signal-danger-text` | `#B42318` | `#F87171` | `6.57:1` / `6.03:1` | `7.50:1` / `7.11:1` | AA+ / AAA |
+| `--fg-primary` | `#222221` | `#EAE9E6` | `15.92:1` / `13.84:1` | `15.04:1` / `13.10:1` | AAA / AAA |
+| `--fg-on-primary` | `#FFFFFF` | `#151515` | `15.92:1` | `15.04:1` | AAA / AAA |
+| `--fg-secondary` | `#424240` | `#CFCFCC` | `10.07:1` / `8.75:1` | `11.70:1` / `10.19:1` | AAA / AAA |
+| `--fg-muted` | `#646460` | `#A5A4A0` | `5.94:1` / `5.17:1` | `7.32:1` / `6.38:1` | AA / AA |
+| `--fg-faint` | `#696965` | `#959591` | `5.51:1` / `4.79:1` | `6.07:1` / `5.29:1` | AA / AA |
+| `--signal-needs` | `#356BA3` | `#87ADD5` | `5.55:1` / `4.82:1` | `7.80:1` / `6.79:1` | AA / AA |
+| `--signal-danger` | `#BE4545` | `#D99595` | `5.09:1` / `4.42:1` | `7.55:1` / `6.58:1` | 3:1+ UI / AA |
+| `--signal-danger-text` | `#BE4545` | `#D99595` | `5.09:1` / `4.42:1` | `7.55:1` / `6.58:1` | 3:1+ UI / AA |
 
 - **Selected-Row Promotion Rule:** Inside `--surface-row-selected`, promote timestamps and secondary metadata one step from `--fg-faint` to `--fg-muted` so contrast stays comfortably above `5:1` in both themes.
 - **Retired State Hues:** Never use green or red for thread completion/failure status dots (`--color-done` / `--color-decide` are retired). Green `#34C759` and thermal load orange/red are permitted only for Fleet machine health telemetry.
@@ -271,7 +273,7 @@ The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2
 
 Threads and Bots share **one** unified composer component (`ComposerSurface` / `V1ThreadComposer`). Bots hide only the thread-specific `Full access` slot.
 
-- **Card Geometry:** Single-layer `14px` card (`--surface-bevel-inner` `#FFFFFF` Light / `#0E0E10` Dark), uniform `1px` border (`--border-bevel-inner`), interior `1px` top catchlight, subtle `--composer-float`, floating `20px` above the bottom edge at `z-index: 30`. Never wrap in a second outer frame.
+- **Card Geometry:** Single-layer `14px` card (`--surface-bevel-inner` `#FFFFFF` Light / `#222222` Dark), uniform `1px` border (`--border-bevel-inner`), interior `1px` top catchlight, subtle `--composer-float`, floating `20px` above the bottom edge at `z-index: 30`. Never wrap in a second outer frame.
 - **Two-Row Layout:** Row 1 = editor (resting height 1 line, grows with content); Row 2 = frozen control bar.
 - **Frozen Control Order:**
   - **Left:** `[+]` -> `[Full access]` *(thread-only)*
@@ -302,7 +304,7 @@ All desktop and mobile Settings share one canonical registry (`SETTINGS_ROUTES`)
 ### 6.2 Structural Invariants
 
 - **Single-Column Stack & Providers Master-Detail Exception (`IA-RULE-03`):** Settings pages render inside `<SettingsPageShell>` at `max-width: 720px` as a single vertical stack with `>` inner drill-down (`<- Back to [parent page]`), with two deliberate workspace exceptions: `Providers` preserves side-by-side master-detail (left provider list + right live account/model/probe detail) for rapid multi-provider switching, and `Memory & Storage` hosts the folder-accordion + editorial canvas split.
-- **Universal Return (`IA-RULE-04`):** `<SettingsNav>` pins **`<- Back to [prev] (Esc)`** at the top of the sidebar. Pressing it, `Esc`, or `⌘,` returns to `ui.returnContext` in one action.
+- **Universal Return (`IA-RULE-04`):** `<SettingsNav>` pins **`<- Back to [prev] (Esc)`** at the top of the sidebar. Pressing it, `Esc`, or `⌘,` returns to `ui.returnContext` in one action. The return button uses a flat surface with one thin neutral border. Hover adds a row tint and keyboard focus shows the shared focus outline.
 - **Scope Preservation:** Every cross-link and redirect inside Settings must preserve `?scopeMachine=`. `SettingsScopeBar` mounts automatically from `SETTINGS_ROUTES` metadata.
 - **Single Search & Mandatory States (`UX-STATE-01`):** One search input at the top of `<SettingsNav>` (shared with `V1CommandPalette`, zero duplicate search bars inside page bodies). Every page implements `SettingsPageLead`, `SettingsDirtyBar`, `SettingsDangerZone` (where destructive), and all six `UX-STATE-01` states: Loading skeleton, Empty CTA, Error preserving user input, Offline, Remote Unavailable, and Permission tri-state.
 
@@ -378,12 +380,12 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
   - Tables: `12.5–13px`, `1px solid var(--border-subtle)`, `3.5%` neutral header tint with `600` weight.
   - Blockquotes & Alerts: full `1px solid var(--border-subtle)` border + subtle `4–6%` flat surface + leading icon/label — **zero `border-s-2` side stripes** (`FE-SIDE-ACCENT-01`).
   - Links: `--signal-needs` with persistent subtle underline (`42%` opacity -> `100%` on `:hover`).
-  - **Unified Inline Thread Reference Chips (`INLINE-THREAD-REF-01`, Desktop + Mobile Parity):** Thread and conversation references across the composer input, sent user messages, and assistant chat markdown render with ONE unified neutral carbon/OLED inline pill (`<ContextChip kind="thread">`, `h-[1.4em]`, `rounded-[6px]`, `px-[0.42em]`, `gap-[0.3em]`, `max-w-[min(24rem,100%)]`, `--surface-code-well` fill, `1px` `--border-bevel-inner`, pure monochrome ink + `MessagesSquareIcon` in `--fg-muted`, `0ms` hover enter / `90ms` leave) — never borderless chromatic blue/teal links and never tall iconless line-breaking boxes. Mobile (`composerChipPresentation.ts`, `enrichedLinkPresentation.ts`, `useEnrichedLinkVariants.ts`) matches Desktop with the same neutral monochrome pill and `messages-square` icon.
+  - **Unified Inline Thread Reference Chips (`INLINE-THREAD-REF-01`, Desktop + Mobile Parity):** Thread and conversation references across the composer input, sent user messages, and assistant chat markdown render with ONE unified neutral neutral inline pill (`<ContextChip kind="thread">`, `h-[1.4em]`, `rounded-[6px]`, `px-[0.42em]`, `gap-[0.3em]`, `max-w-[min(24rem,100%)]`, `--surface-code-well` fill, `1px` `--border-bevel-inner`, pure monochrome ink + `MessagesSquareIcon` in `--fg-muted`, `0ms` hover enter / `90ms` leave) — never borderless chromatic blue/teal links and never tall iconless line-breaking boxes. Mobile (`composerChipPresentation.ts`, `enrichedLinkPresentation.ts`, `useEnrichedLinkVariants.ts`) matches Desktop with the same neutral monochrome pill and `messages-square` icon.
 - **Unified Code Well & WCAG AA Syntax / Diffs:**
-  - All code blocks, shell blocks, and diffs share `--surface-code-well` (`#F7F7F8` Light / `#0A0A0B` Dark OLED, `1px` `--border-subtle`, `10px` radius).
+  - All code blocks, shell blocks, and diffs share `--surface-code-well` (`#F7F7F6` Light / `#1B1B1B` Dark, `1px` `--border-subtle`, `10px` radius).
   - WCAG AA (`>= 4.5:1`) syntax palettes are active by default in both Light and Dark (no hidden feature-flag fallback):
 
-| Token | Light (on `#F7F7F8`) | Dark (on `#0A0A0B`) |
+| Token | Light (on `#F7F7F6`) | Dark (on `#1B1B1B`) |
 |---|---|---|
 | Identifier | `#17191E` | `#E6E8EE` |
 | Keyword | `#7C2D96` | `#C792EA` |
@@ -422,7 +424,7 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
 Before landing any UI change, verify Light & Dark modes (plus narrow `768px` desktop viewport):
 
 - [ ] **Control Order Freeze:** Topbar, 44px rail, Threads sidebar, and composer footer preserve existing control order and behavior.
-- [ ] **Surface & Seam Grammar:** Pure carbon Light (`#F5F5F5` unified shell -> `#FFFFFF` floating well) & OLED Dark (`#0B0B0C` unified shell -> `#020203` floating well), crisp 4-corner `14px` rounded `[data-main-well]` with `1px solid var(--well-rim)` and `8px` right/bottom inset (zero `box-shadow`/`backdrop-filter`), zero straight vertical sidebar divider, bounded resize handle (`54px/22px` in Threads, `14px/22px` in frame sidebars), intact `KEYCAP-DEPTH-01`.
+- [ ] **Surface & Seam Grammar:** Warm neutral Light (`#EFEFEE` unified shell -> `#FFFFFF` floating well) & Charcoal Dark (`#222222` unified shell -> `#151515` floating well), crisp 4-corner `14px` rounded `[data-main-well]` with `1px solid var(--well-rim)` and `8px` right/bottom inset (zero `box-shadow`/`backdrop-filter`), zero straight vertical sidebar divider, bounded resize handle (`54px/22px` in Threads, `14px/22px` in frame sidebars), intact `KEYCAP-DEPTH-01`.
 - [ ] **Monochrome & Iconography:** Zero chromatic primary buttons/tabs, zero side-accent bars, zero 2-letter uppercase monograms, unified `1.75px` SVGs, `@goat2/provider-icons` on all model surfaces, `@goat2/bot-face` on all bots.
 - [ ] **Typography & Truncation:** `14px` base, `>= 12px` floor everywhere, `12px` 1-line truncated launch fold, strict 2-line sidebar rows (`ROW-TRUNCATE-01`), `400/500/600` weights only.
 - [ ] **Motion & Stability:** Pure CSS `:hover` (`0ms`/`90ms`), `55ms` unified resize handles, zero streaming remount/opacity flicker (`RENDER-STABILITY-01`), zero bot-send scroll jump (`RENDER-STABILITY-02`), `NEW-CHAT-MODEL-01` pre-selected model.

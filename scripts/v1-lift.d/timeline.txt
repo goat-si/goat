@@ -18,7 +18,7 @@ apps/web/src/components/ui/popover.tsx
 apps/web/src/components/ui/scroll-area.tsx
 apps/web/src/components/ui/tooltip.tsx
 apps/web/src/lib/utils.ts
-adapted:apps/web/src/index.css 1bdca7a2a0a4b6c660415deb828e0dca2947ed5a9646abe4703612cac41c98f7  # GOAT 2 desktop redesign adaptation
+adapted:apps/web/src/index.css 61e88ce79580eb65ec7b40023c8f30da00010c335a8e777c27e7f7e193f9303e  # GOAT 2 desktop redesign adaptation
 dir:apps/web/src/components/solar
 pkg:@goat/client-runtime/work-log/line-counts
 pkg:@goat/client-runtime/work-log/presentation

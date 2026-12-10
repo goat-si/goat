@@ -15,10 +15,10 @@ derive from the specification; never invent local colors, radii, layouts or inte
    behavior and host calls intact.
 2. **Tokens, not literals.** Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*`,
    `--composer-float`, `--bottom-merge`). Zero raw hex, rgb or arbitrary pixel literals in view code.
-3. **Pure carbon Light and OLED deep black Dark.**
-   - Light: Shell `#F5F5F5` -> Sidebar `#FAFAFA` -> Main Well `#FFFFFF`, Code Well `#F7F7F8`, Bottom Merge `#FAFAFA`.
-   - Dark: Shell `#0B0B0C` -> Sidebar `#070708` -> Main Well `#020203`, Code Well `#0A0A0B`, Composer `#0E0E10` +
-     `--composer-float`, Bottom Merge `#020203`.
+3. **Warm neutral Light and charcoal Dark.**
+   - Light: Shell `#EFEFEE` -> Sidebar `#F7F7F6` -> Main Well `#FFFFFF`, Code Well `#F7F7F6`, Bottom Merge `#F7F7F6`.
+   - Dark: Shell `#222222` -> Sidebar `#1B1B1B` -> Main Well `#151515`, Code Well `#1B1B1B`, Composer `#222222` +
+     `--composer-float`, Bottom Merge `#151515`.
 4. **Pane geometry and depth budget.**
    - Sidebar and Main Well both use dual `14px` left arcs: `border-top-left-radius: 14px;
      border-bottom-left-radius: 14px; border-top: 1px solid var(--well-rim); border-left: 1px solid var(--well-rim);`,
@@ -29,8 +29,8 @@ derive from the specification; never invent local colors, radii, layouts or inte
      `inset 0 1px 0 var(--bevel-highlight)` (`KEYCAP-DEPTH-01`); never stack two inset shadows. Agent prose, tool
      logs, resting rows, inner composer chips and topbar icons stay flat and borderless.
 5. **Monochrome ink primaries (`FE-COLOR-RESTRAINT-01`).** Primary CTAs, send buttons, active tabs/rows and Inline
-   Visualize controls are monochrome ink. Color only for Needs-you/Unread (`#0169CC` / `#3B9EFF`), Needs
-   sign-in/repair/destructive (`#D83A3A` / `#F05252`), focus rings and links, `@goat2/bot-face`,
+   Visualize controls are monochrome ink. Color only for Needs-you/Unread (`#356BA3` / `#87ADD5`), Needs
+   sign-in/repair/destructive (`#BE4545` / `#D99595`), focus rings and links, `@goat2/bot-face`,
    `@goat2/provider-icons`, syntax/diff/chart series, and Fleet machine health. Failed and done states stay neutral.
    No side-accent bars (`border-s-2`) or panel gradient washes.
 6. **SVG discipline.** Unified `1.75px` stroke `currentColor` monochrome UI SVGs, `@goat2/provider-icons` on every

@@ -301,7 +301,7 @@ it("puts the blue unread dot on a hidden Side tab when its answer lands, never o
   render("new answer", "answer on screen");
   await expect.poll(dots).toEqual([true, false]);
   const dot = tabs(row)[0]!.querySelector<HTMLElement>("[data-unread-dot]")!;
-  expect(getComputedStyle(dot).backgroundColor).toBe("rgb(1, 105, 204)");
+  expect(getComputedStyle(dot).backgroundColor).toBe("rgb(53, 107, 163)");
   expect(tabs(row)[0]!.getAttribute("aria-description")).toBe("New answer");
   // Showing Side 1 clears it, and it stays clear after going back to Side 2.
   await userEvent.click(tabs(row)[0]!);

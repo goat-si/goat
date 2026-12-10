@@ -50,11 +50,11 @@ describe("phone Bot chat bubbles in dark", () => {
     expectDistinctBubbles(vars);
   });
 
-  it("keeps the default dark palette Grok's: a #3c3c3c pill and a #222222 bubble on #181818", () => {
+  it("uses distinct default dark surfaces for the person and bot", () => {
     const vars = getMobileThemeVariables("goat-code", "dark") as Record<string, string>;
-    expect(vars["--color-screen"]).toBe("#181818");
-    expect(vars["--color-goat-person-message"]).toBe("#3c3c3c");
-    expect(vars["--color-goat-bot-message"]).toBe("#222222");
+    expect(vars["--color-screen"]).toBe("#151515");
+    expect(vars["--color-goat-person-message"]).toBe("#393938");
+    expect(vars["--color-goat-bot-message"]).toBe("#1f1f1f");
   });
 });
 

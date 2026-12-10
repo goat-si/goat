@@ -343,23 +343,7 @@ export function SettingsNav({
             data-return-banner-back=""
             aria-label={webT("settings.nav.backToAria", { target: returnControl.label })}
             onClick={returnControl.onReturn}
-            style={{
-              all: "unset",
-              boxSizing: "border-box",
-              alignItems: "center",
-              backgroundColor: "var(--surface-bevel-inner, var(--goat2-surface, #FFFFFF))",
-              border: "1px solid var(--border-bevel-inner, var(--goat2-border-strong, #DADADA))",
-              borderRadius: 8,
-              boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.75)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.04))",
-              color: INK,
-              cursor: "pointer",
-              display: "flex",
-              flex: 1,
-              gap: 7,
-              height: 30,
-              minWidth: 0,
-              paddingInline: 8,
-            }}
+            className="goat2-btn settings-return-button"
           >
             <SettingsArrowLeftSvg size={13} />
             <span

@@ -472,11 +472,11 @@ class GoatWorkspaceNavigationView(
     val RAIL_SHADOW = 6.dp
     val RAIL_EXPANDED_SHAPE = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
     const val DISABLED_ALPHA = 0.4f
-    // Matches GOAT 2 Needs-you/Unread accent tokens (#0169CC light / #3B9EFF dark).
-    val BADGE_LIGHT_CONTAINER = Color(0xFF0169CC)
+    // Matches GOAT 2 Needs-you/Unread accent tokens (#356BA3 light / #87ADD5 dark).
+    val BADGE_LIGHT_CONTAINER = Color(0xFF356BA3)
     val BADGE_LIGHT_CONTENT = Color(0xFFFFFFFF)
-    val BADGE_DARK_CONTAINER = Color(0xFF3B9EFF)
-    val BADGE_DARK_CONTENT = Color(0xFF020203)
+    val BADGE_DARK_CONTAINER = Color(0xFF87ADD5)
+    val BADGE_DARK_CONTENT = Color(0xFF151515)
 
     // Labels fade in over the second half of the widening, once there is room for them, and
     // fade out over the first half of the narrowing, before the surface clips them.

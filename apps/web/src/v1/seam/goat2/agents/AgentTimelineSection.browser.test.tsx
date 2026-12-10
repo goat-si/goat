@@ -178,7 +178,7 @@ it('virtualizes uncapped attention rows and hides unavailable actions', async ()
     expect(host.querySelectorAll('[data-agent-row]').length).toBeGreaterThan(0)
     expect(host.querySelectorAll('[data-agent-row]').length).toBeLessThan(30)
     const dot = host.querySelector<HTMLElement>('[data-agent-row] span[data-needs-you-dot]')!
-    expect(getComputedStyle(dot).backgroundColor).toBe('rgb(1, 105, 204)')
+    expect(getComputedStyle(dot).backgroundColor).toBe('rgb(53, 107, 163)')
     const scroll = [...host.querySelectorAll<HTMLElement>('div')].find(node => node.scrollHeight > node.clientHeight && getComputedStyle(node).overflowY === 'auto')!
     expect(scroll).toBeDefined()
     scroll.scrollTop = scroll.scrollHeight
@@ -220,7 +220,7 @@ it('activates the named disclosure and chip from the keyboard', async () => {
     expect(reveal).toHaveBeenCalledTimes(2)
     for (const container of [disclosure, chip]) {
       const dot = container.querySelector<HTMLElement>('span[data-needs-you-dot]')!
-      expect(getComputedStyle(dot).backgroundColor).toBe('rgb(1, 105, 204)')
+      expect(getComputedStyle(dot).backgroundColor).toBe('rgb(53, 107, 163)')
     }
   } finally {
     root.unmount()

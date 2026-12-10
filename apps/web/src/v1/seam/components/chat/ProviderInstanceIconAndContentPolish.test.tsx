@@ -111,9 +111,9 @@ describe("§5 Content rendering polish & stub removal", () => {
     expect(DIFF_SURFACE_THEME_UNSAFE_CSS).toContain("--surface-code-well");
   });
 
-  it("unifies code well palette tokens onto Light #f7f7f8 / Dark OLED #0a0a0b", () => {
-    expect(GOAT_LIGHT_THEME_COLORS.codeBackground.toLowerCase()).toBe("#f7f7f8");
-    expect(GOAT_DARK_THEME_COLORS.codeBackground.toLowerCase()).toBe("#0a0a0b");
+  it("unifies code well palette tokens onto Light #f7f7f6 / Dark #1b1b1b", () => {
+    expect(GOAT_LIGHT_THEME_COLORS.codeBackground.toLowerCase()).toBe("#f7f7f6");
+    expect(GOAT_DARK_THEME_COLORS.codeBackground.toLowerCase()).toBe("#1b1b1b");
   });
 
   it("inherits system sans font in Visualize .btn/.nav.nav-pills and syncs goat-fullscreen toggle", () => {

@@ -337,10 +337,11 @@ export function createMobileThemeVariables(
     groupedCard,
   ];
   // FE-COLOR-RESTRAINT-01: keep primary controls neutral ink across every mobile theme.
-  const neutralPrimary = appearance === "dark" ? "#ececec" : "#0d0d0d";
-  const neutralPrimaryForeground = appearance === "dark" ? "#0d0d0d" : "#ffffff";
+  const neutral = appearance === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS;
+  const neutralPrimary = neutral.text;
+  const neutralPrimaryForeground = neutral.messageActionForeground;
   const attention = themeColorWithContrast(
-    appearance === "dark" ? "#fbbf24" : "#b45309",
+    c.accent,
     textSurfaces,
   );
   const statusOnline = appearance === "dark" ? "#34d399" : "#059669";
@@ -353,7 +354,7 @@ export function createMobileThemeVariables(
     "--color-pr-merged-surface": themeColorWithAlpha(semantic.prMerged, prSurfaceAlpha),
     "--color-composer-send": semantic.composerSend,
     "--color-composer-stop": semantic.composerStop,
-    "--color-composer-stop-foreground": "#ffffff",
+    "--color-composer-stop-foreground": themeColorWithContrast("#ffffff", semantic.composerStop),
     "--color-goat-avatar": semantic.goatAvatar,
     "--color-goat-avatar-border": semantic.goatAvatarBorder,
     "--color-goat-avatar-foreground": semantic.goatAvatarForeground,
@@ -545,10 +546,9 @@ export function getMobileThemePreviewColors(
   themeId: MobileThemeId,
   appearance: MobileThemeAppearance,
 ): ThemePreviewColors {
-  if (themeId === DEFAULT_MOBILE_THEME_ID || themeId === "material-you")
+  if (themeId === "material-you")
     return STANDARD_THEME_PREVIEW_COLORS[appearance];
-  const theme = BUILT_IN_THEMES.find((candidate) => candidate.id === themeId) ?? GOAT_CHAT_THEME;
-  const colors = getThemeColorsForAppearance(theme, appearance) ?? theme.colors;
+  const colors = getMobileThemeColors(themeId, appearance);
   return {
     canvas: themeColorToNativeColor(colors.canvas),
     accent: themeColorToNativeColor(colors.accent),

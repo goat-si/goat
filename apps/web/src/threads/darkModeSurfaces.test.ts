@@ -35,16 +35,19 @@ describe("dark mode surface tokens", () => {
     expect(darkBlockMatch).not.toBeNull();
     const darkBlock = darkBlockMatch![1] ?? "";
 
-    // OLED deep black hierarchy (DESIGN.md: Shell #0B0B0C -> Sidebar #070708 -> Well #020203, Composer #0E0E10, Popover #141416).
+    // Shell aliases and the dark default must stay in sync across workspace boundaries.
     for (const token of [
-      "--goat2-bg: #0B0B0C;",
-      "--goat2-canvas: #020203;",
-      "--goat2-rail: #0B0B0C;",
-      "--goat2-sidebar: #070708;",
-      "--goat2-composer: #0E0E10;",
-      "--goat2-popover: #141416;",
-      "--goat2-ink: #F1F2F4;",
-      "--goat2-muted: #9EA3B0;",
+      "--surface-shell: #222222;",
+      "--surface-sidebar: #1B1B1B;",
+      "--surface-well: #151515;",
+      "--goat2-bg: var(--surface-shell);",
+      "--goat2-canvas: var(--surface-well);",
+      "--goat2-rail: var(--surface-shell);",
+      "--goat2-sidebar: var(--surface-sidebar);",
+      "--goat2-composer: var(--surface-bevel-inner);",
+      "--goat2-popover: var(--surface-popover);",
+      "--goat2-ink: var(--fg-primary);",
+      "--goat2-muted: var(--fg-muted);",
     ]) {
       expect(darkBlock).toContain(token);
     }

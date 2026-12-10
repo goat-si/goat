@@ -388,13 +388,13 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
     const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
     const darkBlock = appCss.match(/html\.dark\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
 
-    expect(rootBlock).toContain("--goat2-danger: #D83A3A;");
+    expect(rootBlock).toContain("--goat2-danger: #BE4545;");
     expect(rootBlock).toContain(
       "--goat2-shadow-effort-thumb: rgb(0 0 0 / 10%) 0px 4px 6px -1px, rgb(0 0 0 / 10%) 0px 2px 4px -2px, rgb(0 0 0 / 8%) 0px 0px 0px 1px;",
     );
     expect(rootBlock).toContain("--goat2-shadow-switch-thumb: rgb(0 0 0 / 5%) 0px 1px 2px;");
 
-    expect(darkBlock).toContain("--goat2-danger: #F87171;");
+    expect(darkBlock).toContain("--goat2-danger: #D99595;");
     expect(darkBlock).not.toContain("--goat2-shadow-effort-thumb:");
     expect(darkBlock).not.toContain("--goat2-shadow-switch-thumb:");
 

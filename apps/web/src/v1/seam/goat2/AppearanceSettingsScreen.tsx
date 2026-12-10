@@ -69,74 +69,68 @@ function ThemePreviewArtwork({ mode }: { readonly mode: ThemeMode }) {
         aria-hidden="true"
         className="relative flex h-16 w-full overflow-hidden rounded-lg border border-border/80"
       >
-        <div className="flex w-1/2 flex-col bg-[#FFFFFF] p-2">
-          <div className="flex items-center gap-1">
-            <span className="size-1.5 rounded-full bg-[#0169CC]" />
-            <span className="h-1.5 w-8 rounded-full bg-[#0D0D0D]/80" />
+        {[GOAT_LIGHT_THEME_COLORS, GOAT_DARK_THEME_COLORS].map((colors) => (
+          <div key={colors.canvas} className="flex w-1/2 flex-col p-2 last:border-l" style={{ backgroundColor: colors.canvas, borderColor: colors.border }}>
+            <div className="flex items-center gap-1">
+              <span className="size-1.5 rounded-full" style={{ backgroundColor: colors.accent }} />
+              <span className="h-1.5 w-8 rounded-full opacity-80" style={{ backgroundColor: colors.text }} />
+            </div>
+            <span className="mt-2 h-1.5 w-10 rounded-full opacity-35" style={{ backgroundColor: colors.textMuted }} />
+            <span className="mt-1 h-1.5 w-7 rounded-full opacity-25" style={{ backgroundColor: colors.textMuted }} />
           </div>
-          <div className="mt-2 h-1.5 w-10 rounded-full bg-[#5D5D5D]/35" />
-          <div className="mt-1 h-1.5 w-7 rounded-full bg-[#5D5D5D]/25" />
-        </div>
-        <div className="flex w-1/2 flex-col border-l border-[#333333] bg-[#181818] p-2">
-          <div className="flex items-center gap-1">
-            <span className="size-1.5 rounded-full bg-[#339CFF]" />
-            <span className="h-1.5 w-8 rounded-full bg-[#ECECEC]/80" />
-          </div>
-          <div className="mt-2 h-1.5 w-10 rounded-full bg-[#AFAFAF]/35" />
-          <div className="mt-1 h-1.5 w-7 rounded-full bg-[#AFAFAF]/25" />
-        </div>
+        ))}
       </div>
     );
   }
-  const dark = mode === "dark";
+  const colors = mode === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS;
   return (
     <div
       aria-hidden="true"
       className="flex h-16 w-full overflow-hidden rounded-lg border border-border/80"
-      style={{ backgroundColor: dark ? "#181818" : "#FFFFFF" }}
+      style={{ backgroundColor: colors.canvas }}
     >
       <div
         className="flex w-1/3 flex-col gap-1.5 border-r p-2"
         style={{
-          backgroundColor: dark ? "#141414" : "#F7F7F7",
-          borderColor: dark ? "rgb(255 255 255 / 10%)" : "#ECECEC",
+          backgroundColor: colors.sidebar,
+          borderColor: colors.border,
         }}
       >
         <div className="flex items-center gap-1">
           <span
             className="size-1.5 rounded-full"
-            style={{ backgroundColor: dark ? "#339CFF" : "#0169CC" }}
+            style={{ backgroundColor: colors.accent }}
           />
           <span
             className="h-1.5 flex-1 rounded-full"
-            style={{ backgroundColor: dark ? "rgb(236 236 236 / 70%)" : "rgb(13 13 13 / 70%)" }}
+            style={{ backgroundColor: colors.text, opacity: 0.7 }}
           />
         </div>
         <span
           className="h-1.5 w-3/4 rounded-full"
-          style={{ backgroundColor: dark ? "rgb(175 175 175 / 35%)" : "rgb(93 93 93 / 30%)" }}
+          style={{ backgroundColor: colors.textMuted, opacity: 0.35 }}
         />
         <span
           className="h-1.5 w-2/3 rounded-full"
-          style={{ backgroundColor: dark ? "rgb(175 175 175 / 25%)" : "rgb(93 93 93 / 22%)" }}
+          style={{ backgroundColor: colors.textMuted, opacity: 0.25 }}
         />
       </div>
       <div className="flex flex-1 flex-col justify-between p-2">
         <div className="flex flex-col gap-1">
           <span
             className="h-1.5 w-3/4 rounded-full"
-            style={{ backgroundColor: dark ? "rgb(236 236 236 / 75%)" : "rgb(13 13 13 / 75%)" }}
+            style={{ backgroundColor: colors.text, opacity: 0.75 }}
           />
           <span
             className="h-1.5 w-1/2 rounded-full"
-            style={{ backgroundColor: dark ? "rgb(175 175 175 / 40%)" : "rgb(93 93 93 / 35%)" }}
+            style={{ backgroundColor: colors.textMuted, opacity: 0.4 }}
           />
         </div>
         <div
           className="h-3 w-full rounded"
           style={{
-            backgroundColor: dark ? "#242424" : "#F3F3F3",
-            border: `1px solid ${dark ? "rgb(255 255 255 / 10%)" : "#ECECEC"}`,
+            backgroundColor: colors.messageSurface,
+            border: `1px solid ${colors.border}`,
           }}
         />
       </div>

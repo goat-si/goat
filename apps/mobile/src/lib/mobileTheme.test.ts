@@ -83,7 +83,7 @@ describe("mobile themes", () => {
       }
       expect(variables["--color-composer-send"]).toBe("#d1d1d1");
       expect(variables["--color-composer-stop"]).toBe("#d1d1d1");
-      expect(variables["--color-composer-stop-foreground"]).toBe("#ffffff");
+      expect(contrastRatio(variables["--color-composer-stop-foreground"], variables["--color-composer-stop"])).toBeGreaterThanOrEqual(4.5);
       expect(variables["--color-goat-avatar"]).toBe("#010101");
       expect(variables["--color-goat-avatar-border"]).toBe("#060606");
       expect(variables["--color-goat-avatar-foreground"]).toBe("#c4c4c4");
@@ -128,9 +128,9 @@ describe("mobile themes", () => {
       expect(variables["--color-thread-selected-foreground"]).toBe(
         themeColorToNativeColor(colors.sidebarForeground),
       );
-      expect(variables["--color-primary"]).toBe(appearance === "dark" ? "#ececec" : "#0d0d0d");
+      expect(variables["--color-primary"]).toBe(appearance === "dark" ? "#eae9e6" : "#222221");
       expect(variables["--color-primary-foreground"]).toBe(
-        appearance === "dark" ? "#0d0d0d" : "#ffffff",
+        appearance === "dark" ? "#151515" : "#ffffff",
       );
       expect(variables["--color-status-online"]).toBe(
         appearance === "dark" ? "#34d399" : "#059669",

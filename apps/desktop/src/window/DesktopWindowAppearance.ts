@@ -8,8 +8,8 @@ export const MACOS_WORKSPACE_TOPBAR_HEIGHT = 40;
 export const MACOS_WINDOW_BUTTON_RADIUS = 7;
 
 const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linux
-const TITLEBAR_LIGHT_SYMBOL_COLOR = "#1f2937";
-const TITLEBAR_DARK_SYMBOL_COLOR = "#f8fafc";
+const TITLEBAR_LIGHT_SYMBOL_COLOR = "#222221";
+const TITLEBAR_DARK_SYMBOL_COLOR = "#eae9e6";
 
 type WindowTitleBarOptions = Pick<
   Electron.BrowserWindowConstructorOptions,
@@ -17,7 +17,7 @@ type WindowTitleBarOptions = Pick<
 >;
 
 export function getInitialWindowBackgroundColor(shouldUseDarkColors: boolean): string {
-  return shouldUseDarkColors ? "#171717" : "#ffffff";
+  return shouldUseDarkColors ? "#151515" : "#ffffff";
 }
 
 export function getWindowTitleBarOptions(

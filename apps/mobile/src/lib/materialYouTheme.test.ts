@@ -55,7 +55,7 @@ describe("Material You system colors", () => {
         );
       }
       expect(variables["--color-composer-stop"]).toBe(base["--color-composer-stop"]);
-      expect(variables["--color-composer-stop-foreground"]).toBe("#ffffff");
+      expect(variables["--color-composer-stop-foreground"]).toBe(base["--color-composer-stop-foreground"]);
       for (const token of [
         "pr-open",
         "pr-closed",
