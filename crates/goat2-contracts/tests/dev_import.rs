@@ -114,6 +114,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         artifacts: false,
         lan_connections: None,
         pool_main: None,
+        pool_brain: None,
         computer_use_apps: false,
         desktop_apps: false,
         computer_use_permissions: false,

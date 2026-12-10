@@ -209,6 +209,7 @@
   "desktop.trayBots": "ボット",
   "desktop.trayEscapeUnavailableWayland": "Wayland ではグローバル停止ショートカットを利用できません — トレイの停止を使用してください",
   "desktop.trayMainBot": "メインボット",
+  "desktop.trayMainBotOn": "メインボット · {machine}",
   "desktop.trayMore": "その他",
   "desktop.trayNeedsYouOne": "要確認 {count}",
   "desktop.trayNeedsYouOther": "要確認 {count}",

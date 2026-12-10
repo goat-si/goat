@@ -193,6 +193,8 @@ export interface DesktopTrayBot {
   readonly name: string;
   readonly role: "main" | "member";
   readonly pinned?: boolean;
+  /** The machine the bot runs on when it is not this one (the Pool's main bot on another desktop). */
+  readonly machine?: string;
 }
 
 export interface DesktopTrayMenuPayload {
@@ -201,6 +203,8 @@ export interface DesktopTrayMenuPayload {
   readonly recentThreads: DesktopTrayThread[];
   readonly computerUse?: DesktopTrayComputerUse | null;
   readonly bots?: DesktopTrayBot[];
+  /** The Pool's failover line (W2-Pool Step 3), worded in the UI language. */
+  readonly poolNotice?: string;
 }
 
 export type DesktopSnapShotMode = "interactive" | "window" | "display" | "rect";

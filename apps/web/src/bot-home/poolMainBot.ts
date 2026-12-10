@@ -138,7 +138,9 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
 const readers = new WeakMap<object, PoolMainReader>();
 const NO_READER: PoolMainReader = { subscribe: () => () => {}, get: () => null };
 
-function readerFor(client: Partial<PoolClient>): PoolMainReader {
+/** The one reader of this client (the workspace, the tray feed and notifications share it). A client without a status
+ * feed or commands (a test double) reads null. */
+export function poolMainReaderFor(client: Partial<PoolClient>): PoolMainReader {
   if (typeof client.watchHostStatus !== "function" || typeof client.command !== "function") return NO_READER;
   let reader = readers.get(client);
   if (!reader) {
@@ -151,7 +153,7 @@ function readerFor(client: Partial<PoolClient>): PoolMainReader {
 /** The Pool's main bot when it lives on another machine; null on the machine that holds it, with the Pool off, or before
  * its profile was read. */
 export function usePoolMain(client: Partial<PoolClient>): PoolMain | null {
-  const reader = readerFor(client);
+  const reader = poolMainReaderFor(client);
   return useSyncExternalStore(reader.subscribe, reader.get, () => null);
 }
 
@@ -160,6 +162,21 @@ export function poolMainCard(cards: Readonly<Record<string, ThreadCard | undefin
   if (!main) return null;
   const card = cards[threadKey(main.profile.sessionThreadId, main.machine)];
   return card?.machine?.nodeId === main.machine.nodeId ? card : null;
+}
+
+/** The store key of the Pool main's session thread (machine-scoped, as the remote cards feed keys it). */
+export function poolMainThreadKey(main: PoolMain): string {
+  return threadKey(main.profile.sessionThreadId, main.machine);
+}
+
+/** Whether the Pool main stands in as this desktop's main bot: its card is here and this machine has no live main bot of
+ * its own (the rule withPoolMainRow applies). */
+export function poolMainApplies(
+  bots: Readonly<Record<string, BotProfile | undefined>>,
+  main: PoolMain | null,
+  card: ThreadCard | null,
+): main is PoolMain {
+  return main !== null && card !== null && !Object.values(bots).some((bot) => bot?.role === "main" && !bot.archivedAt);
 }
 
 let lastRows: { readonly args: readonly unknown[]; readonly rows: BotRowData[] } | null = null;
@@ -181,14 +198,15 @@ export function withPoolMainRow(
   return next;
 }
 
-function poolMainRows(
+/** withPoolMainRow without its one-entry cache, for readers outside the workspace (the tray feed, notifications), so
+ * they never evict the workspace's cached rows. */
+export function poolMainRows(
   rows: BotRowData[],
   bots: Readonly<Record<string, BotProfile | undefined>>,
   main: PoolMain | null,
   card: ThreadCard | null,
 ): BotRowData[] {
-  if (!main || !card) return rows;
-  if (Object.values(bots).some((bot) => bot?.role === "main" && !bot.archivedAt)) return rows;
+  if (!poolMainApplies(bots, main, card) || !card) return rows;
   const { profile } = main;
   const row: BotRowData = {
     botId: profile.botId,

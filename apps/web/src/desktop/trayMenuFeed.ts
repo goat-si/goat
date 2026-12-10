@@ -7,6 +7,10 @@ import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
 import { cardNeedsYouCount } from '../requests/needsYouCount.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
 import { threadKey } from '../host/threadIdentity.ts';
+import { poolMainCard, poolMainReaderFor, poolMainRows, type PoolMain } from '../bot-home/poolMainBot.ts';
+import { poolBrainReaderFor, subscribeFailoverDismissals, visibleFailover } from '../bot-home/poolBrain.ts';
+import { t } from '../i18n/index.ts';
+import type { PoolFailoverNotice } from '@goat2/contracts-rs';
 import type { DesktopTrayBot, DesktopTrayComputerUse, Goat2DesktopBridge } from '../env.d.ts';
 
 type Payload = Parameters<NonNullable<Goat2DesktopBridge['setTrayMenu']>>[0];
@@ -30,6 +34,10 @@ export interface DeriveTrayMenuOptions {
   readonly threads?: Readonly<Record<string, ThreadView>>;
   readonly activeDesktopCursorThreadIds?: ReadonlySet<string>;
   readonly computerUseEmergencyStopped?: boolean;
+  /** The Pool's main bot on another desktop (host_status.poolMain): the tray's main row, as in the workspace. */
+  readonly poolMain?: PoolMain | null;
+  /** The Pool's failover line, worded (trayPoolNotice). */
+  readonly poolNotice?: string | null;
 }
 
 function normalizeToolName(raw: string): string {
@@ -165,7 +173,7 @@ function deriveTrayBots(cards: readonly ThreadCard[], options?: DeriveTrayMenuOp
   }
   if (!hasBotCard && Object.keys(botsRecord).length === 0) return [];
 
-  const rows = botRows({
+  const localRows = botRows({
     cardsSubId: null,
     cardsCaughtUp: true,
     cardCursor: null,
@@ -174,6 +182,8 @@ function deriveTrayBots(cards: readonly ThreadCard[], options?: DeriveTrayMenuOp
     threads: {},
     toolOutput: {},
   });
+  const poolMain = options?.poolMain ?? null;
+  const rows = poolMainRows(localRows, botsRecord, poolMain, poolMainCard(cardRecord, poolMain));
   const byId = new Map(rows.map((row) => [row.botId, row]));
   const pinnedSet = new Set<string>([
     ...(options?.pinnedBotIds ?? []),
@@ -190,12 +200,15 @@ function deriveTrayBots(cards: readonly ThreadCard[], options?: DeriveTrayMenuOp
     const row = byId.get(botId);
     if (!row || !row.threadId) return;
     seen.add(botId);
+    // The Pool's main bot on another desktop: its machine-scoped thread and where it runs.
+    const machine = row.card?.machine ?? null;
     ordered.push({
       botId: row.botId,
-      threadId: row.threadId,
+      threadId: machine ? threadKey(row.threadId, machine) : row.threadId,
       name: Array.from(row.name).slice(0, 200).join(''),
       role: row.role,
       ...(pinnedSet.has(row.botId) ? { pinned: true } : {}),
+      ...(machine && poolMain && row.botId === poolMain.profile.botId ? { machine: Array.from(machine.name || machine.nodeId).slice(0, 200).join('') } : {}),
     });
   };
 
@@ -209,6 +222,16 @@ function deriveTrayBots(cards: readonly ThreadCard[], options?: DeriveTrayMenuOp
   }
 
   return ordered;
+}
+
+/** The tray's failover line for a notice, with machine names from the cards (a machine no card names shows its id). */
+export function trayPoolNotice(notice: PoolFailoverNotice | null, cards: readonly ThreadCard[]): string | null {
+  if (!notice) return null;
+  const name = (nodeId: string) => cards.find((card) => card.machine?.nodeId === nodeId)?.machine?.name || nodeId;
+  const line = notice.answeredBy
+    ? t('botPool.trayFailoverStandIn', { sleeping: name(notice.sleepingMachine), answering: name(notice.answeredBy) })
+    : t('botPool.trayFailoverNobody', { sleeping: name(notice.sleepingMachine) });
+  return Array.from(line).slice(0, 200).join('');
 }
 
 export function deriveTrayMenu(
@@ -230,26 +253,28 @@ export function deriveTrayMenu(
         }
       : undefined;
   const bots = deriveTrayBots(cards, options);
+  const poolNotice = options?.poolNotice ?? null;
   return {
     needsYou,
     recentThreads,
     running: cards.filter(card => Boolean(card.activeRunId) && !card.fenced).length,
     ...(computerUse !== undefined ? { computerUse } : {}),
     ...(bots.length > 0 ? { bots } : {}),
+    ...(poolNotice ? { poolNotice } : {}),
   };
 }
 
 export function routeTrayAction(
   action: Action,
   ui: UiStore,
-  client: Pick<HostClient, 'getSnapshot'> & Partial<Pick<HostClient, 'command' | 'stopComputerUse'>>,
+  client: Pick<HostClient, 'getSnapshot'> & Partial<Pick<HostClient, 'command' | 'stopComputerUse' | 'watchHostStatus'>>,
 ): void {
   if (action.kind === 'inbox') {
     ui.set({ mode: 'inbox' });
   } else if (action.kind === 'new-thread') {
     ui.set({ mode: 'threads', threadId: null });
   } else if (action.kind === 'open-thread') {
-    ui.set(openThreadPatch(action.threadId, client.getSnapshot().state));
+    ui.set(openThreadPatch(action.threadId, client.getSnapshot().state, poolMainReaderFor(client).get()));
   } else if (action.kind === 'open-bot') {
     ui.set({ mode: 'bots', botId: action.botId, panelThreadId: null });
   } else if (action.kind === 'stop-all-computer-use') {
@@ -282,6 +307,8 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   let syncingWatches = false;
   const watchedThreads = new Map<string, () => void>();
   const desktopCursorsByThread = new Map<string, Set<string>>();
+  const poolMainReader = poolMainReaderFor(client);
+  const poolBrainReader = poolBrainReaderFor(client);
 
   const collectDesktopCursorThreadIds = (cards: readonly ThreadCard[]): ReadonlySet<string> => {
     const ids = new Set<string>(desktopCursorsByThread.keys());
@@ -359,6 +386,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const activeDesktopCursorThreadIds = ready ? collectDesktopCursorThreadIds(cards) : undefined;
     lastCuaSignature = computeCuaReadinessSignature(snapshot, activeDesktopCursorThreadIds);
     const needsYou = ready ? cards.reduce((sum, c) => sum + cardNeedsYouCount(c), 0) : 0;
+    const poolMain = poolMainReader.get();
     const menu = deriveTrayMenu(cards, needsYou, {
       bots: ready ? snapshot.state.bots : {},
       pinnedBotIds: uiState?.pinned ?? [],
@@ -368,6 +396,8 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
         ? { activeDesktopCursorThreadIds }
         : {}),
       computerUseEmergencyStopped,
+      ...(ready && poolMain ? { poolMain } : {}),
+      ...(ready ? { poolNotice: trayPoolNotice(visibleFailover(poolBrainReader.get()), cards) } : {}),
     });
     const key = JSON.stringify(menu);
     if (key !== sent) {
@@ -435,11 +465,18 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
       })
     : () => {};
   const offUi = typeof ui.subscribe === 'function' ? ui.subscribe(schedule) : () => {};
+  // W2-Pool: the Pool's main bot on another desktop and the failover line follow host_status (both null with the Pool off).
+  const offPoolMain = poolMainReader.subscribe(schedule);
+  const offPoolBrain = poolBrainReader.subscribe(schedule);
+  const offDismissals = subscribeFailoverDismissals(schedule);
   schedule();
 
   return () => {
     disposed = true;
     if (timer) clearTimeout(timer);
+    offDismissals();
+    offPoolBrain();
+    offPoolMain();
     offUi();
     offAgentCursorReset();
     offAgentCursor();

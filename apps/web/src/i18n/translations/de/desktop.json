@@ -209,6 +209,7 @@
   "desktop.trayBots": "Bots",
   "desktop.trayEscapeUnavailableWayland": "Globaler Stopp-Kurzbefehl unter Wayland nicht verfügbar – Stopp im Tray verwenden",
   "desktop.trayMainBot": "Hauptbot",
+  "desktop.trayMainBotOn": "Hauptbot · {machine}",
   "desktop.trayMore": "Mehr",
   "desktop.trayNeedsYouOne": "Benötigt Ihre Aufmerksamkeit: {count}",
   "desktop.trayNeedsYouOther": "Benötigt Ihre Aufmerksamkeit: {count}",

@@ -74,6 +74,15 @@ macro_rules! command_value_core {
             #[ts(optional, as = "Option<Vec<BotProfile>>")]
             #[schemars(with = "Vec<BotProfile>")]
             pub bots: Option<Box<Vec<BotProfile>>>,
+            /// `pool_primary_set`: the primary computer the Pool's record now names.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional, as = "Option<crate::PoolPrimaryResult>")]
+            #[schemars(with = "crate::PoolPrimaryResult")]
+            pub pool_primary: Option<Box<crate::PoolPrimaryResult>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
