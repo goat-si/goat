@@ -104,6 +104,10 @@
       "types": "./src/shared/diffCount.ts",
       "import": "./src/shared/diffCount.ts"
     },
+    "./hunk-patch": {
+      "types": "./src/shared/hunkPatch.ts",
+      "import": "./src/shared/hunkPatch.ts"
+    },
     "./line-counts": {
       "types": "./src/shared/lineCounts.ts",
       "import": "./src/shared/lineCounts.ts"

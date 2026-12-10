@@ -39,6 +39,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::GitPreparePullRequestThread { machine, .. }
         | ClientFrame::ChangeThreadWorkspace { machine, .. }
         | ClientFrame::GitInit { machine, .. }
+        | ClientFrame::GitApplyPatch { machine, .. }
         | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }
@@ -131,6 +132,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
                 | ClientFrame::GitPreparePullRequestThread { .. }
                 | ClientFrame::ChangeThreadWorkspace { .. }
                 | ClientFrame::GitInit { .. }
+                | ClientFrame::GitApplyPatch { .. }
                 | ClientFrame::PublishRepository { .. }
                 | ClientFrame::GitDeleteBranch { .. }
                 | ClientFrame::LinkThreadPullRequest { .. }

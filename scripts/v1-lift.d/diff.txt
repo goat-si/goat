@@ -1,6 +1,6 @@
 # P3-D Changes tab (docs/lanes/PART3.md P3-D, PRD part3/diff.md). v1 @ 916b5ccc1b2, verbatim.
 # Adapted (PRD part3/diff.md sections 3, 5, 7; docs/PROVENANCE.md): GOAT 2 scopes and host lists.
-adapted:apps/web/src/components/DiffPanel.tsx 56f0f3173884cb7de4ea7ab7d32cd9033f4e2241b5233fd66a0c51a4889b192c
+adapted:apps/web/src/components/DiffPanel.tsx ef6126f6f53b5cd73131b094ca9f41357657857cf9a8bfdba9f836a176adb16d  # GOAT 2 (hunk actions, #5155): the file header's hunk Stage / Unstage / Revert menu (docs/design/devlog/2026-12-11-hunk-actions-remote-viewer-guard.md)
 adapted:apps/web/src/lib/diffFileContents.ts 7ccbf870ca701191c4625f5cec9c6a6f06e6359821ac4236de62b53e733ad00c  # GOAT 2 (goat2_git_live_refresh_s1 0e85cd57c5): goat2 commit-range metadata for context expansion (docs/PROVENANCE.md)
 apps/web/src/components/DiffPanel.logic.ts
 apps/web/src/components/DiffPanelShell.tsx

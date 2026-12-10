@@ -39,6 +39,7 @@ import type { ItemId } from "./ItemId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
+import type { LiveViewRemoteState } from "./LiveViewRemoteState.ts";
 import type { LocalGitCommitList } from "./LocalGitCommitList.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
@@ -717,4 +718,4 @@ updateKind?: VcsStatusUpdateKind, status: GitStatusResult, } | { "type": "vcs_br
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, } | { "type": "live_view_control_changed", control: LiveViewControlState, machine?: MachineRef, };
+machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, } | { "type": "live_view_control_changed", control: LiveViewControlState, machine?: MachineRef, } | { "type": "live_view_remote_changed", state: LiveViewRemoteState, };

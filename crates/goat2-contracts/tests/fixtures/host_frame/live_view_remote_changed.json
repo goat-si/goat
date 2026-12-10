@@ -1,0 +1,14 @@
+{
+  "state": {
+    "paused": false,
+    "sessions": [
+      {
+        "surface": "browser",
+        "tabId": "tab-7",
+        "threadId": "t-1",
+        "viewer": "phone"
+      }
+    ]
+  },
+  "type": "live_view_remote_changed"
+}

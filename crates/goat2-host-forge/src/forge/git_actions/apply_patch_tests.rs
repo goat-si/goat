@@ -1,0 +1,198 @@
+use super::*;
+use goat2_contracts::GitApplyPatchAction;
+use std::path::Path;
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let out = goat2_host_testkit::git()
+        .current_dir(cwd)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "GOAT Test")
+        .env("GIT_AUTHOR_EMAIL", "test@goat.local")
+        .env("GIT_COMMITTER_NAME", "GOAT Test")
+        .env("GIT_COMMITTER_EMAIL", "test@goat.local")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn lines(changed: &[(usize, &str)]) -> String {
+    (1..=20)
+        .map(|n| {
+            changed
+                .iter()
+                .find(|(at, _)| *at == n)
+                .map(|(_, text)| (*text).to_owned())
+                .unwrap_or_else(|| format!("line{n}"))
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// A repository whose notes.txt has two separate unstaged hunks (lines 2 and 18).
+fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    git(&work, &["init", "--initial-branch=main"]);
+    git(&work, &["config", "core.autocrlf", "false"]);
+    std::fs::write(work.join("notes.txt"), lines(&[])).unwrap();
+    git(&work, &["add", "notes.txt"]);
+    git(&work, &["commit", "-m", "initial"]);
+    std::fs::write(
+        work.join("notes.txt"),
+        lines(&[(2, "LINE2"), (18, "LINE18")]),
+    )
+    .unwrap();
+    (dir, work)
+}
+
+/// The first hunk alone, as the Changes panel builds it.
+const FIRST_HUNK: &str = "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1,5 +1,5 @@\n line1\n-line2\n+LINE2\n line3\n line4\n line5\n";
+
+#[tokio::test]
+async fn staging_one_hunk_leaves_the_other_unstaged_and_unstage_restores() {
+    let (_dir, work) = repo();
+    let result = apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .expect("stage");
+    assert_eq!(result.files, vec!["notes.txt".to_owned()]);
+    let staged = git(&work, &["diff", "--cached"]);
+    assert!(
+        staged.contains("+LINE2") && !staged.contains("+LINE18"),
+        "{staged}"
+    );
+    let unstaged = git(&work, &["diff"]);
+    assert!(
+        unstaged.contains("+LINE18") && !unstaged.contains("+LINE2"),
+        "{unstaged}"
+    );
+
+    apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Unstage,
+    )
+    .await
+    .expect("unstage");
+    assert_eq!(git(&work, &["diff", "--cached"]), "");
+    assert_eq!(
+        std::fs::read_to_string(work.join("notes.txt")).unwrap(),
+        lines(&[(2, "LINE2"), (18, "LINE18")]),
+        "staging never touches the working tree"
+    );
+}
+
+#[tokio::test]
+async fn revert_drops_one_hunk_and_reapply_brings_it_back_byte_identical() {
+    let (_dir, work) = repo();
+    let before = std::fs::read(work.join("notes.txt")).unwrap();
+    apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .expect("revert");
+    assert_eq!(
+        std::fs::read_to_string(work.join("notes.txt")).unwrap(),
+        lines(&[(18, "LINE18")])
+    );
+    apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Reapply,
+    )
+    .await
+    .expect("reapply");
+    assert_eq!(std::fs::read(work.join("notes.txt")).unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_stale_patch_changes_nothing() {
+    let (_dir, work) = repo();
+    apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .expect("revert");
+    let after_revert = std::fs::read(work.join("notes.txt")).unwrap();
+    let err = apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, ApplyPatchError::DoesNotApply(_)), "{err:?}");
+    if let ApplyPatchError::DoesNotApply(message) = &err {
+        assert!(!message.contains(&*work.to_string_lossy()), "{message}");
+    }
+    assert_eq!(std::fs::read(work.join("notes.txt")).unwrap(), after_revert);
+    assert_eq!(git(&work, &["diff", "--cached"]), "");
+}
+
+#[tokio::test]
+async fn unsafe_or_binary_patches_are_refused_before_git_runs() {
+    let (_dir, work) = repo();
+    let before = std::fs::read(work.join("notes.txt")).unwrap();
+    for patch in [
+        "",
+        "diff --git a/../escape.txt b/../escape.txt\n--- a/../escape.txt\n+++ b/../escape.txt\n@@ -1 +1 @@\n-a\n+b\n",
+        "--- a//etc/passwd\n+++ b//etc/passwd\n@@ -1 +1 @@\n-a\n+b\n",
+        "--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-a\n+b\n",
+        "diff --git a/.git/config b/.git/config\n--- a/.git/config\n+++ b/.git/config\n@@ -1 +1 @@\n-a\n+b\n",
+        "diff --git a/img.png b/img.png\nGIT binary patch\nliteral 1\nIcmZ?l000310RR91\n",
+        "diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n",
+        "diff --git a/x b/x\nrename from x\nrename to ../y\n--- a/x\n+++ b/x\n",
+        "no headers at all\n",
+    ] {
+        let err = apply_patch(&Git::default(), &work, patch, GitApplyPatchAction::Revert)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ApplyPatchError::InvalidRequest(_)),
+            "{patch:?}: {err:?}"
+        );
+    }
+    assert_eq!(std::fs::read(work.join("notes.txt")).unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_folder_outside_git_is_not_a_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = apply_patch(
+        &Git::default(),
+        dir.path(),
+        FIRST_HUNK,
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, ApplyPatchError::NotRepository);
+}
+
+#[test]
+fn patch_paths_lists_new_side_then_deleted_old_side() {
+    let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/gone.txt b/gone.txt\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
+    assert_eq!(
+        patch_paths(patch).unwrap(),
+        vec!["a.txt".to_owned(), "gone.txt".to_owned()]
+    );
+}

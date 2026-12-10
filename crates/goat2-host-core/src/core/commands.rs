@@ -1337,6 +1337,7 @@ async fn locked_admission<'a>(
             | Command::GitCheckoutBranch { .. }
             | Command::GitPreparePullRequestThread { .. }
             | Command::GitInit { .. }
+            | Command::GitApplyPatch { .. }
             | Command::PublishRepository { .. }
             | Command::GitDeleteBranch { .. }
             | Command::LinkThreadPullRequest { .. }
@@ -1435,6 +1436,7 @@ async fn locked_admission<'a>(
                             | Command::GitCheckoutBranch { .. }
                             | Command::GitPreparePullRequestThread { .. }
                             | Command::GitInit { .. }
+                            | Command::GitApplyPatch { .. }
                             | Command::PublishRepository { .. }
                             | Command::GitDeleteBranch { .. }
                             | Command::StartThread {
@@ -1877,6 +1879,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LiveViewReleaseControl { .. }
         | Command::LiveViewInput { .. }
         | Command::LiveViewNavigate { .. }
+        | Command::LiveViewRemoteGuard { .. }
         | Command::QueryUsage { .. }
         | Command::ClientSettingsGet { .. }
         | Command::KeybindingsGet { .. }
@@ -1917,6 +1920,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GitCheckoutBranch { .. }
         | Command::GitPreparePullRequestThread { .. }
         | Command::GitInit { .. }
+        | Command::GitApplyPatch { .. }
         | Command::PublishRepository { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }

@@ -22,7 +22,7 @@ export type ThreadCommandType =
   | "remove_worktree" | "clean_worktree_build_artifacts" | "get_thread_workspace_status" | "restore_thread_workspace" | "run_storage_cleanup"
   | "create_phone_invite" | "answer_phone_pairing" | "create_attachment_upload_url" | "list_computer_use_apps"
   | "list_desktop_apps" | "revoke_computer_use_app" | "device_settings" | "list_bots" | "fleet_routing"
-  | "computer_use_permissions" | "computer_use_install_driver" | "live_view_take_control" | "live_view_release_control" | "live_view_navigate" | "cancel_phone_invite"
+  | "computer_use_permissions" | "computer_use_install_driver" | "live_view_take_control" | "live_view_release_control" | "live_view_navigate" | "live_view_remote_guard" | "cancel_phone_invite"
   | "remove_phones" | "browse_directory" | "open_machine" | "set_machine_interest" | "set_machine_enabled"
   | "retry_machine" | "terminal_open_tui" | "terminal_list" | "terminal_close" | "terminal_clear" | "terminal_restart"
   | "list_refs" | "search_threads" | "locate_thread" | "send_input" | "resolve_request" | "work_stall_stop"
@@ -208,6 +208,9 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
       case "live_view_release_control":
       case "live_view_navigate":
         return this.fail("not_available", "Live view control is not available in this demo.");
+      // No phone or other machine ever controls this demo's live views: nothing to pause or cut.
+      case "live_view_remote_guard":
+        return this.ok({ liveViewRemote: { sessions: [], paused: false } });
       case "cancel_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         if (this.phoneInvite?.inviteId === frame.inviteId) {

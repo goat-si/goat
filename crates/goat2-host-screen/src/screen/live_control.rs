@@ -19,8 +19,10 @@ use goat2_contracts::screen_relay::{
 };
 use goat2_contracts::{
     LiveViewControlState, LiveViewController, LiveViewInputAck, LiveViewInputEvent,
-    PreviewFrameSurface, ThreadId,
+    LiveViewKeyAction, LiveViewMouseAction, LiveViewRemoteSession, LiveViewRemoteState,
+    LiveViewRemoteViewer, PreviewFrameSurface, ThreadId,
 };
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::live_frames::BrowserLiveFramesHub;
@@ -129,6 +131,8 @@ struct ControlLease {
     ready: bool,
     viewport: (Option<u32>, Option<u32>),
     on_revoked: Option<ControlRevokedCallback>,
+    /// Set when a phone or another machine took this lease (not the person at this machine).
+    remote: Option<LiveViewRemoteViewer>,
 }
 
 type TabControlKey = (String, String);
@@ -146,6 +150,22 @@ pub(crate) struct LiveControlTable {
     /// Pending `HumanReleaseControl` dispatches queued by synchronous revocation/disconnect paths,
     /// drained under `tab_op_lock` BEFORE any subsequent `HumanTakeControl` on the same tab.
     pending_releases: Mutex<PendingReleasesMap>,
+    /// The person at this machine paused remote viewers' control (`live_view_remote_guard`).
+    /// Written only while `leases` is held; cleared when no remote lease is left.
+    remote_paused: AtomicBool,
+    /// The pause is in force: every remote operation that passed its check before the pause has
+    /// finished. Only then is `paused` published, so the person never sees "paused" while one
+    /// is still landing. Written only while `leases` is held.
+    remote_pause_confirmed: AtomicBool,
+    /// Bumped by every pause, resume and clear, so a pause confirms only if nothing changed it
+    /// while it waited. Written only while `leases` is held.
+    remote_pause_epoch: AtomicU64,
+    /// Remote viewers' sessions and the pause flag, republished under `leases` on every change.
+    remote_state: watch::Sender<LiveViewRemoteState>,
+    /// Remote takeovers, inputs and navigations hold this shared while they check the pause flag and
+    /// dispatch; Pause sets the flag, then waits for it exclusively, so it returns only after every
+    /// remote operation already past the check has finished (later ones see the flag and stop).
+    remote_gate: tokio::sync::RwLock<()>,
 }
 
 impl Default for LiveControlTable {
@@ -157,6 +177,11 @@ impl Default for LiveControlTable {
             leases: Mutex::new(HashMap::new()),
             tab_op_locks: Arc::new(Mutex::new(HashMap::new())),
             pending_releases: Mutex::new(HashMap::new()),
+            remote_paused: AtomicBool::new(false),
+            remote_pause_confirmed: AtomicBool::new(false),
+            remote_pause_epoch: AtomicU64::new(0),
+            remote_state: watch::channel(LiveViewRemoteState::default()).0,
+            remote_gate: tokio::sync::RwLock::new(()),
         }
     }
 }
@@ -196,9 +221,176 @@ fn parse_viewport_dims(val: Option<&serde_json::Value>) -> (Option<u32>, Option<
     (vw, vh)
 }
 
+/// Input that only lets go of something already held (a mouse button or key coming up). Allowed
+/// while remote control is paused so a viewer's held button or key never stays stuck down.
+fn is_release_only_input(event: &LiveViewInputEvent) -> bool {
+    matches!(
+        event,
+        LiveViewInputEvent::Mouse {
+            action: LiveViewMouseAction::Up,
+            ..
+        } | LiveViewInputEvent::Key {
+            action: LiveViewKeyAction::Up,
+            ..
+        }
+    )
+}
+
+fn paused_error() -> LiveViewControlError {
+    LiveViewControlError::new(
+        "live_view_paused",
+        "The person at this machine paused remote control.",
+    )
+}
+
 impl LiveControlTable {
     pub(crate) fn alloc_conn_id(&self) -> u64 {
         self.next_conn_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Remote viewers' sessions and the pause flag right now.
+    pub(crate) fn remote_state(&self) -> LiveViewRemoteState {
+        self.remote_state.borrow().clone()
+    }
+
+    /// Follows [Self::remote_state]; each change is published once.
+    pub(crate) fn subscribe_remote(&self) -> watch::Receiver<LiveViewRemoteState> {
+        self.remote_state.subscribe()
+    }
+
+    /// Whether remote viewers' input and takeovers are refused right now.
+    pub(crate) fn remote_paused(&self) -> bool {
+        self.remote_paused.load(Ordering::SeqCst)
+    }
+
+    /// Pauses or resumes remote viewers' control. Pausing with no remote lease changes nothing. A
+    /// pause returns once every remote take, input or navigation that passed the check before it has
+    /// finished, so nothing a remote viewer sent lands after the person saw "paused".
+    pub(crate) async fn set_remote_paused(&self, paused: bool) -> LiveViewRemoteState {
+        let epoch = {
+            let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            let epoch = self.remote_pause_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            if paused {
+                // Refuse new remote operations now; announce the pause once it is in force.
+                self.remote_paused.store(true, Ordering::SeqCst);
+            } else {
+                self.clear_remote_pause_locked();
+            }
+            self.publish_remote_locked(&leases);
+            epoch
+        };
+        if paused {
+            drop(self.remote_gate.write().await);
+            let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            if self.remote_paused.load(Ordering::SeqCst)
+                && self.remote_pause_epoch.load(Ordering::SeqCst) == epoch
+            {
+                self.remote_pause_confirmed.store(true, Ordering::SeqCst);
+                self.publish_remote_locked(&leases);
+            }
+        }
+        self.remote_state()
+    }
+
+    /// Ends any pause (resume, cut, or no remote lease left). Call with `leases` held.
+    fn clear_remote_pause_locked(&self) {
+        self.remote_paused.store(false, Ordering::SeqCst);
+        self.remote_pause_confirmed.store(false, Ordering::SeqCst);
+        self.remote_pause_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Held by a remote viewer's take, input or navigation from its pause check to the end of its
+    /// dispatch; None for the person at this machine.
+    pub(crate) async fn remote_gate(
+        &self,
+        remote: bool,
+    ) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
+        if remote {
+            Some(self.remote_gate.read().await)
+        } else {
+            None
+        }
+    }
+
+    /// Ends every remote viewer's control lease (phones and other machines), releasing held input
+    /// and telling each viewer through its revocation callback. The person here keeps theirs.
+    pub(crate) fn cut_remote(&self, hub: Arc<BrowserLiveFramesHub>) -> LiveViewRemoteState {
+        let mut release_keys: Vec<(String, String)> = Vec::new();
+        let (removed, state) = {
+            let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pending = self
+                .pending_releases
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<(String, String)> = leases
+                .iter()
+                .filter(|(_, lease)| lease.remote.is_some())
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut out = Vec::with_capacity(keys.len());
+            for key in keys {
+                if let Some(lease) = leases.remove(&key) {
+                    if lease.ready {
+                        pending
+                            .entry(key.clone())
+                            .or_default()
+                            .push((lease.thread_id.clone(), lease.tab_ref.clone()));
+                        release_keys.push(key);
+                    }
+                    out.push(lease);
+                }
+            }
+            self.clear_remote_pause_locked();
+            let state = self.publish_remote_locked(&leases);
+            (out, state)
+        };
+        self.notify_revoked_leases(&hub, removed);
+        self.spawn_pending_release_drain(hub, release_keys);
+        self.prune_tab_op_locks();
+        state
+    }
+
+    /// Republishes remote sessions from `leases` (held by the caller) and returns the new state.
+    fn publish_remote_locked(
+        &self,
+        leases: &HashMap<TabControlKey, ControlLease>,
+    ) -> LiveViewRemoteState {
+        let mut sessions: Vec<LiveViewRemoteSession> = leases
+            .values()
+            .filter(|lease| lease.ready)
+            .filter_map(|lease| {
+                Some(LiveViewRemoteSession {
+                    thread_id: lease.thread_id.clone(),
+                    surface: PreviewFrameSurface::Browser,
+                    tab_id: ScreenRelayTabId::new(lease.tab_ref.tab_id.as_str()),
+                    viewer: lease.remote?,
+                })
+            })
+            .collect();
+        sessions.sort_by(|a, b| {
+            (a.thread_id.as_str(), a.tab_id.as_ref().map(|t| t.as_str()))
+                .cmp(&(b.thread_id.as_str(), b.tab_id.as_ref().map(|t| t.as_str())))
+        });
+        // A pending remote takeover keeps the pause: it is refused when it completes.
+        if !leases.values().any(|lease| lease.remote.is_some())
+            && self.remote_paused.load(Ordering::SeqCst)
+        {
+            self.clear_remote_pause_locked();
+        }
+        let next = LiveViewRemoteState {
+            sessions,
+            paused: self.remote_paused.load(Ordering::SeqCst)
+                && self.remote_pause_confirmed.load(Ordering::SeqCst),
+        };
+        self.remote_state.send_if_modified(|current| {
+            if *current == next {
+                false
+            } else {
+                *current = next.clone();
+                true
+            }
+        });
+        next
     }
 
     pub(crate) fn has_leases(&self) -> bool {
@@ -291,6 +483,30 @@ impl LiveControlTable {
         tab_id: Option<&str>,
         on_revoked: Option<ControlRevokedCallback>,
     ) -> Result<LiveViewControlState, LiveViewControlError> {
+        self.take_control_as(hub, conn_id, alive, thread_id, tab_id, on_revoked, None)
+            .await
+    }
+
+    /// [Self::take_control] for a viewer that is not the person at this machine when `remote` is
+    /// set: its lease is listed in [Self::remote_state] and refused while remote control is paused.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "take_control's arguments plus the remote viewer kind"
+    )]
+    pub(crate) async fn take_control_as(
+        &self,
+        hub: &Arc<BrowserLiveFramesHub>,
+        conn_id: u64,
+        alive: ControlAlive,
+        thread_id: &ThreadId,
+        tab_id: Option<&str>,
+        on_revoked: Option<ControlRevokedCallback>,
+        remote: Option<LiveViewRemoteViewer>,
+    ) -> Result<LiveViewControlState, LiveViewControlError> {
+        let _gate = self.remote_gate(remote.is_some()).await;
+        if remote.is_some() && self.remote_paused() {
+            return Err(paused_error());
+        }
         if !hub.port().enabled() {
             return Err(LiveViewControlError::new(
                 "not_available",
@@ -324,6 +540,9 @@ impl LiveControlTable {
                     "not_in_control",
                     "Live-view control session ended before takeover began.",
                 ));
+            }
+            if remote.is_some() && self.remote_paused() {
+                return Err(paused_error());
             }
             if let Some(existing) = leases.get(&key) {
                 if existing.owner_conn_id != conn_id {
@@ -361,8 +580,10 @@ impl LiveControlTable {
                     ready: false,
                     viewport: (None, None),
                     on_revoked,
+                    remote,
                 },
             );
+            self.publish_remote_locked(&leases);
         }
         // Ensure the desktop TabOwner watcher is subscribed synchronously before dispatching
         // takeover so tab close, guest-replace, or indeterminate events revoke the lease even
@@ -384,18 +605,20 @@ impl LiveControlTable {
             TabSend::Answered(ScreenTabOutcome::Ok { value, .. }) => {
                 let (viewport_width, viewport_height) =
                     parse_viewport_dims(value.as_ref().map(|v| v.as_value()));
-                let still_reserved = {
+                let (still_reserved, paused_mid_flight) = {
                     let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-                    if !alive.is_alive() {
+                    let paused = remote.is_some() && self.remote_paused();
+                    if !alive.is_alive() || paused {
                         if leases
                             .get(&key)
                             .is_some_and(|e| e.lease_id == lease_id && e.owner_conn_id == conn_id)
                         {
                             leases.remove(&key);
+                            self.publish_remote_locked(&leases);
                         }
-                        false
+                        (false, paused)
                     } else {
-                        match leases.get_mut(&key) {
+                        let reserved = match leases.get_mut(&key) {
                             Some(entry)
                                 if entry.lease_id == lease_id && entry.owner_conn_id == conn_id =>
                             {
@@ -412,7 +635,11 @@ impl LiveControlTable {
                                 true
                             }
                             _ => false,
+                        };
+                        if reserved {
+                            self.publish_remote_locked(&leases);
                         }
+                        (reserved, false)
                     }
                 };
                 if !still_reserved {
@@ -427,6 +654,9 @@ impl LiveControlTable {
                             Instant::now() + CONTROL_OP_DEADLINE,
                         )
                         .await;
+                    if paused_mid_flight {
+                        return Err(paused_error());
+                    }
                     return Err(LiveViewControlError::new(
                         "not_in_control",
                         "Live-view control session ended before takeover completed.",
@@ -532,6 +762,7 @@ impl LiveControlTable {
                     out.push((lease.tab_ref.tab_id.as_str().to_owned(), lease.thread_id));
                 }
             }
+            self.publish_remote_locked(&leases);
             let other = out.is_empty()
                 && leases.iter().any(|((tid, tb), lease)| {
                     lease.owner_conn_id != conn_id
@@ -607,6 +838,7 @@ impl LiveControlTable {
                     ));
                 }
             }
+            self.publish_remote_locked(&leases);
             out
         };
         if removed.is_empty() {
@@ -656,6 +888,7 @@ impl LiveControlTable {
                     out.push(lease);
                 }
             }
+            self.publish_remote_locked(&leases);
             out
         };
         self.notify_revoked_leases(&hub, removed);
@@ -681,7 +914,10 @@ impl LiveControlTable {
                 })
                 .map(|(k, _)| k.clone())
                 .collect();
-            keys.into_iter().filter_map(|k| leases.remove(&k)).collect()
+            let removed: Vec<ControlLease> =
+                keys.into_iter().filter_map(|k| leases.remove(&k)).collect();
+            self.publish_remote_locked(&leases);
+            removed
         };
         self.notify_revoked_leases(hub, removed);
         self.prune_tab_op_locks();
@@ -708,6 +944,7 @@ impl LiveControlTable {
                 }
                 out.push(lease);
             }
+            self.publish_remote_locked(&leases);
             out
         };
         self.notify_revoked_leases(&hub, removed);
@@ -791,6 +1028,13 @@ impl LiveControlTable {
                     })?
             }
         };
+        let remote = self
+            .leases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .is_some_and(|lease| lease.remote.is_some());
+        let _gate = self.remote_gate(remote).await;
 
         // Serialize per-tab input strictly FIFO with take/release.
         let _prune = PruneTabOpLocksOnDrop(&self.tab_op_locks);
@@ -800,6 +1044,15 @@ impl LiveControlTable {
         let (tab_ref, lease_id) = {
             let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
             match leases.get(&key) {
+                Some(lease)
+                    if lease.owner_conn_id == conn_id
+                        && lease.ready
+                        && lease.remote.is_some()
+                        && self.remote_paused()
+                        && !is_release_only_input(&event) =>
+                {
+                    return Err(paused_error());
+                }
                 Some(lease) if lease.owner_conn_id == conn_id && lease.ready => {
                     (lease.tab_ref.clone(), lease.lease_id)
                 }
@@ -886,7 +1139,9 @@ impl LiveControlTable {
     fn remove_if_matching(&self, key: &(String, String), lease_id: u64) -> Option<ControlLease> {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         if leases.get(key).is_some_and(|l| l.lease_id == lease_id) {
-            leases.remove(key)
+            let removed = leases.remove(key);
+            self.publish_remote_locked(&leases);
+            removed
         } else {
             None
         }
