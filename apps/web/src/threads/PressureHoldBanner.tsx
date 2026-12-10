@@ -36,11 +36,21 @@ export function PressureHoldBanner({ threadId, machine }: { threadId: string; ma
   const { snapshot, connected } = useFleetLoad(machine !== undefined);
   const tr = useWebT();
   const reading = machine ? machineSample(snapshot, connected, machine.nodeId) : local;
-  if (reading?.pressure?.hardHold !== true || !reading.admission?.waitingThreadIds?.includes(threadId)) return null;
+  const position = reading?.admission?.waitingThreadIds?.indexOf(threadId) ?? -1;
+  if (!reading || position < 0) return null;
+  const machineName = machine?.name || machine?.nodeId || tr("status.pressureHold.thisMachine");
   // Only the host can identify a measured hard hold; legacy and soft-pressure hosts omit it.
-  const reasons = reading.pressure?.reasons?.filter((r) =>
+  const hardHold = reading.pressure?.hardHold === true;
+  const reasons = !hardHold ? [] : reading.pressure?.reasons?.filter((r) =>
     r.level === "critical" && ["memory", "disk", "thermal"].includes(r.signal),
   ) ?? [];
-  if (reasons.length === 0) return null;
-  return <StatusBanners items={[{ id: "pressure-hold", kind: "pressure-hold", label: tr("status.pressureHold.label", { machine: machine?.name || machine?.nodeId || tr("status.pressureHold.thisMachine") }), detail: reasons.map((r) => r.message).join(" · ") }]} />;
+  if (reasons.length > 0) {
+    return <StatusBanners items={[{ id: "pressure-hold", kind: "pressure-hold", label: tr("status.pressureHold.label", { machine: machineName }), detail: reasons.map((r) => r.message).join(" · ") }]} />;
+  }
+  // A hard hold starts no run at all, so "one at a time" would be wrong; without a reason to show it stays quiet.
+  if (hardHold) return null;
+  // Listed without a measured hard hold: the host gives out one run slot at a time while it is busy
+  // (sched.rs admission), so this run waits its turn in the order waitingThreadIds gives.
+  const ahead = position === 0 ? tr("status.slotWait.next") : tr("status.slotWait.ahead", { count: position });
+  return <StatusBanners items={[{ id: "slot-wait", kind: "pressure-hold", label: tr("status.slotWait.label", { machine: machineName }), detail: `${ahead} · ${tr("status.slotWait.detail")}` }]} />;
 }

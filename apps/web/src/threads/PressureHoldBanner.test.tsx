@@ -29,14 +29,23 @@ it("shows only the held thread's host reason and clears on release", () => {
   }
   act(() => publish(sample("memory", "other")));
   expect(container.textContent).toBe("");
+  // Queued without a measured hard hold: the thread waits for the one run slot a busy host gives
+  // out at a time. The banner says so and never shows a hard-hold reason as the cause.
   act(() => publish({ ...sample("load"), pressure: { reasons: [{ signal: "load", level: "critical", message: "load high" }] } }));
-  expect(container.textContent).toBe("");
+  expect(container.textContent).toContain("Waiting for a run slot on this machine");
+  expect(container.textContent).not.toContain("load high");
   act(() => publish({ ...sample("memory"), pressure: { reasons: [{ signal: "memory", level: "critical", message: "memory high" }] } }));
-  expect(container.textContent).toBe("");
+  expect(container.textContent).toContain("Waiting for a run slot");
+  expect(container.textContent).not.toContain("memory high");
   act(() => publish({ ...sample("memory"), pressure: { hardHold: false, reasons: [{ signal: "memory", level: "critical", message: "memory high" }] } }));
+  expect(container.textContent).toContain("Waiting for a run slot");
+  expect(container.textContent).not.toContain("memory high");
+  // A hard hold starts nothing, so it never claims runs start one at a time; without a hold reason it stays quiet.
+  act(() => publish({ ...sample("load"), pressure: { hardHold: true, reasons: [{ signal: "load", level: "critical", message: "load high" }] } }));
   expect(container.textContent).toBe("");
   act(() => publish({ ...sample("memory"), pressure: { hardHold: true, reasons: [{ signal: "memory", level: "critical", message: "메모리 부족; 정상 상태 90초 후 시작" }] } }));
   expect(container.textContent).toContain("메모리 부족; 정상 상태 90초 후 시작");
+  expect(container.textContent).not.toContain("Waiting for a run slot");
   act(() => publish(null));
   expect(container.textContent).toBe("");
   act(() => publish(sample("memory")));
@@ -52,6 +61,23 @@ it("shows only the held thread's host reason and clears on release", () => {
   state.connected = true;
   state.snapshot = { machines: [{ status: { machine: { nodeId: "remote", name: "Remote" }, state: "online" }, sample: sample("disk", "other") }] } as unknown as FleetSnapshot;
   render({ nodeId: "remote", name: "Remote" });
+  expect(container.textContent).toBe("");
+  act(() => root.unmount());
+});
+
+it("tells a queued thread how many runs are ahead of it", () => {
+  let publish: (s: unknown) => void = () => {};
+  state.client = { watchHostStatus: (cb: typeof publish) => { publish = cb; cb(null); return () => {}; } };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => root.render(<PressureHoldBanner threadId="t" />));
+  const queued = (ids: string[]) => ({ pressure: { hardHold: false, reasons: [] }, admission: { waiting: ids.length, waitingThreadIds: ids } });
+  act(() => publish(queued(["a", "b", "t"])));
+  expect(container.textContent).toContain("Waiting for a run slot on this machine");
+  expect(container.textContent).toContain("2 runs ahead");
+  act(() => publish(queued(["t", "a"])));
+  expect(container.textContent).toContain("Next to start");
+  act(() => publish(queued(["a"])));
   expect(container.textContent).toBe("");
   act(() => root.unmount());
 });
