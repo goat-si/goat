@@ -18,7 +18,7 @@ import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@goat/client-runtime/worktree-setup";
 import { StackActions, useNavigation, useRoute } from "@react-navigation/native";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { remotePanelCapability, subscribeRemotePanelCapability } from "@goat/client-runtime/goat2/machine-identity";
+import { remotePanelCapability, subscribeRemotePanelCapability } from "@goat2/client/remote-capabilities";
 import * as Option from "effect/Option";
 import {
   AuthOrchestrationOperateScope,

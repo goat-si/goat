@@ -47,8 +47,8 @@ import {
   MEMORY_FORGET_NOTICE,
 } from "@goat/client-runtime/memory-presentation";
 import { configuredMemoryModelSelection } from "@goat/shared/serverSettings";
-import type { Goat2MemoryClient } from "@goat/client-runtime/goat2/memory";
-import { GOAT2_MEMORY_METHODS } from "@goat/client-runtime/goat2/memory";
+import type { Goat2MemoryClient } from "../../connection/goat2RuntimeBridge";
+import { GOAT2_MEMORY_METHODS } from "@goat2/client/memory";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import {

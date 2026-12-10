@@ -7,7 +7,7 @@ import {
   setRemotePanelCapability,
   setRemoteSideChatForkCapability,
   setRemoteThreadCommandsCapability,
-} from "./remotePanelCapability.ts";
+} from "@goat2/client/remote-capabilities";
 import {
   AuthDiagnosticsReadScope,
   AuthEnvironmentScope,

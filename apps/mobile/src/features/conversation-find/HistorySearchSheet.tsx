@@ -2,8 +2,8 @@ import {
   GOAT2_HISTORY_SEARCH_METHOD,
   type Goat2HistoryHit,
   type Goat2HistoryScope,
-  type Goat2HistorySearchClient,
-} from "@goat/client-runtime/goat2/history-search";
+} from "@goat2/client/history-search";
+import type { Goat2HistorySearchClient } from "../../connection/goat2RuntimeBridge";
 import * as Effect from "effect/Effect";
 import { useEffect, useRef, useState } from "react";
 import { FlatList, Modal, Pressable, Text, TextInput, View } from "react-native";

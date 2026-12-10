@@ -5,8 +5,8 @@ import {
 } from "@goat2/client/fleet-interest";
 import type { EnvironmentId } from "@goat/contracts";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 
 /**
  * Keeps the machine a relayed thread runs on linked while its route is open, as a turn's card does for its thread

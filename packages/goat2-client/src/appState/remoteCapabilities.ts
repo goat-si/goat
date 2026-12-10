@@ -1,4 +1,6 @@
-import { createOwnedFlags } from "@goat2/client";
+// Remote host capability flags of each paired GOAT 2 session, read by the phone's thread screens and set by the
+// session from host_status (@goat/client-runtime goat2/session.ts). A new session takes a machine's flag over.
+import { createOwnedFlags } from "../capability.ts";
 
 /** Live panel forwarding capability of each paired GOAT 2 session (a new session takes it over). */
 const flags = createOwnedFlags<boolean>({ notifyClaim: "changed" });

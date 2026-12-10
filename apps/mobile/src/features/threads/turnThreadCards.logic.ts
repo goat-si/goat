@@ -8,9 +8,9 @@ import {
 } from "@goat/shared/turnThreadTargets";
 import { createContext } from "react";
 
-import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import type { ThreadLinkPlacement } from "../../lib/mobileThreadLinks";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 /** A machine as the fleet names it (contracts-rs MachineRef). */
 export interface MachineRef {

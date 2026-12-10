@@ -16,9 +16,6 @@ import { AuthFilesystemReadScope } from "@goat/contracts";
 import { parseThreadLinkHref } from "@goat/shared/threadLinks";
 import { getMobileFleetSnapshots } from "@goat2/client/fleet-interest";
 import {
-  decodeRemoteMachineThreadId,
-} from "../../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
-import {
   resolveMobileThreadLink,
   THREAD_LINK_AMBIGUOUS,
   THREAD_LINK_UNPLACED,
@@ -69,6 +66,7 @@ import {
   ThreadMarkdownDirectImage,
 } from "../ThreadMarkdownImage";
 import type { ThreadFeedProps } from "./types";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 /**
  * Links, media and previews inside feed rows: what a tapped link opens, how inline images and

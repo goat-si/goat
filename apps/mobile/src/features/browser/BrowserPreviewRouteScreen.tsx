@@ -13,7 +13,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Image, KeyboardAvoidingView, Platform, Pressable, TextInput, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 
 import { ControlPill } from "../../components/ui/ControlPill";
 import { useAppForeground } from "../../lib/appState";
@@ -61,6 +60,7 @@ import {
   type Goat2LiveViewSurface,
 } from "./useGoat2LiveView";
 import { useSafeGT } from "../../i18n/safeGT";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 const BrowserPreviewStack = createNativeStackNavigator<{ BrowserPreview: undefined }>();
 

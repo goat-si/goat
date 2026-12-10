@@ -1,4 +1,4 @@
-import { slackManifestBundle } from "@goat/client-runtime/goat2/slack-channel";
+import { slackManifestBundle } from "@goat2/client/slack-channel";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

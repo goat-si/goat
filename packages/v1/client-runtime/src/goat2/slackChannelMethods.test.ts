@@ -4,7 +4,8 @@
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import { describe, expect, it } from "vite-plus/test";
-import { GOAT2_SLACK_CHANNEL_METHODS, goat2SlackAvailability, registerGoat2SlackChannelMethods, runGoat2SlackOp } from "./slackChannelMethods.ts";
+import { GOAT2_SLACK_CHANNEL_METHODS } from "@goat2/client/slack-channel";
+import { goat2SlackAvailability, registerGoat2SlackChannelMethods, runGoat2SlackOp } from "./slackChannelMethods.ts";
 import { goat2Methods } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";

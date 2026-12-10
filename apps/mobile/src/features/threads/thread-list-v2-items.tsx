@@ -39,7 +39,7 @@ import { memo, useCallback, useMemo, useState, useSyncExternalStore, type Compon
 import {
   remoteThreadCommandsCapability,
   subscribeRemoteThreadCommandsCapability,
-} from "@goat/client-runtime/goat2/machine-identity";
+} from "@goat2/client/remote-capabilities";
 import { Pressable, useWindowDimensions, View } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import type { ThreadListProvider } from "../../state/thread-list-environments";

@@ -1,4 +1,4 @@
-import { Goat2MachineIdentity } from "@goat/client-runtime/goat2/machine-identity";
+import { Goat2MachineIdentity } from "./goat2RuntimeBridge";
 import * as Crypto from "expo-crypto";
 import { PenPairingBusyError } from "./penPairing";
 

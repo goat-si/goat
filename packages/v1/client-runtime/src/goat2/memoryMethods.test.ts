@@ -1,8 +1,9 @@
 import { Effect, Stream } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import type { MemoryStatusSnapshot } from "@goat2/contracts-rs";
+import { GOAT2_MEMORY_METHODS, decodeGoat2MemoryStatus } from "@goat2/client/memory";
 import {
-  GOAT2_MEMORY_METHODS, decodeGoat2MemoryStatus, forgetGoat2Memory,
+  forgetGoat2Memory,
   getGoat2MemoryEffectivePrompt, listGoat2MemoryFiles, listGoat2MemoryHistoryRuns,
   readGoat2MemoryFile, removeGoat2MemoryFile, searchGoat2Memory, subscribeGoat2Memory, writeGoat2MemoryFile,
 } from "./memoryMethods.ts";

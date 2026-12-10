@@ -9,7 +9,6 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -23,6 +22,7 @@ import {
   useHostComputerUseState,
 } from "../../state/goat2PhoneCapabilities";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 type DynamicClient = Record<string, ((payload?: unknown) => Effect.Effect<unknown, unknown>) | undefined>;
 

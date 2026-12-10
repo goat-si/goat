@@ -1,11 +1,23 @@
-import type * as Socket from "effect/socket/Socket";
-import {
-  PHONE_WIRE_PROTOCOL_VERSION,
-  acceptPhoneHello,
-  parseInboundFrame,
-  type InboundFrameRejection,
-  type PhoneHelloRefusal,
-} from "@goat2/client";
+// The phone router's first frame on a socket the caller owns: M-A's pairing probe and pending-machine recovery read
+// the machine's identity with it, and the session (makeGoat2Wire in @goat/client-runtime) applies the same rules.
+import { PHONE_WIRE_PROTOCOL_VERSION } from "../wire.ts";
+import { acceptPhoneHello, parseInboundFrame, type InboundFrameRejection, type PhoneHelloRefusal } from "../handshake.ts";
+
+// This package builds without DOM or Node types. Every client that runs it (browser, Electron, Hermes on the phone)
+// has the global timer functions; these are the parts readPhoneHello uses.
+declare function setTimeout(callback: () => void, ms: number): unknown;
+declare function clearTimeout(handle: unknown): void;
+
+/** The part of a WebSocket (or Effect's WebSocketLike, or the phone's PenSocket) readPhoneHello reads. */
+export interface PhoneHelloSocketEvent {
+  readonly data?: unknown;
+  readonly code?: number;
+}
+export interface PhoneHelloSocket {
+  readonly readyState: number;
+  addEventListener(type: "message" | "close" | "error", listener: (event: PhoneHelloSocketEvent) => void): void;
+  removeEventListener(type: "message" | "close" | "error", listener: (event: PhoneHelloSocketEvent) => void): void;
+}
 
 export interface PhoneIdentity {
   readonly environmentId: string;
@@ -30,7 +42,7 @@ const REFUSED: Record<PhoneHelloRefusal, string> = {
  * rules as the session (makeGoat2Wire): any other first frame, an unsupported protocol version, a close or the timeout
  * rejects. It never closes the socket: the caller owns it (M-A's pairing probe and pending-machine recovery).
  */
-export function readPhoneHello(socket: Socket.WebSocketLike, options: { readonly timeoutMs?: number } = {}): Promise<PhoneIdentity> {
+export function readPhoneHello(socket: PhoneHelloSocket, options: { readonly timeoutMs?: number } = {}): Promise<PhoneIdentity> {
   return new Promise((resolve, reject) => {
     let done = false;
     const finish = (outcome: () => void) => {
@@ -43,7 +55,7 @@ export function readPhoneHello(socket: Socket.WebSocketLike, options: { readonly
       // A throwing check must still settle the promise: the listeners and timer are gone by now.
       try { outcome(); } catch (error) { reject(error instanceof Error ? error : new Error(String(error))); }
     };
-    const onMessage = (event: Socket.WebSocketEvent) => finish(() => {
+    const onMessage = (event: PhoneHelloSocketEvent) => finish(() => {
       const parsed = parseInboundFrame(event.data);
       if (!parsed.ok) return reject(new Error(NOT_A_FRAME[parsed.reason]));
       const accepted = acceptPhoneHello(parsed.frame, PHONE_WIRE_PROTOCOL_VERSION);
@@ -51,7 +63,7 @@ export function readPhoneHello(socket: Socket.WebSocketLike, options: { readonly
       const { hello } = accepted;
       resolve({ environmentId: hello.environmentId, label: hello.label, phoneId: hello.phoneId });
     });
-    const onClose = (event: Socket.WebSocketEvent) => finish(() => reject(new Error(`Socket closed before phone_hello (${event.code ?? 1006})`)));
+    const onClose = (event: PhoneHelloSocketEvent) => finish(() => reject(new Error(`Socket closed before phone_hello (${event.code ?? 1006})`)));
     const onError = () => finish(() => reject(new Error("Socket error before phone_hello")));
     const timer = setTimeout(() => finish(() => reject(new Error("Timed out waiting for phone_hello"))), options.timeoutMs ?? 15_000);
     socket.addEventListener("message", onMessage);

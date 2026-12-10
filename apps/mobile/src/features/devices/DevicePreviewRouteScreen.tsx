@@ -44,7 +44,6 @@ import {
   liveAccessViewOnlyMessage,
 } from "../settings/remoteLiveAccess/remoteLiveAccess.logic";
 import { useRemoteLiveAccess } from "../settings/remoteLiveAccess/useRemoteLiveAccess";
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { DeviceStreamWebView, type DeviceStreamRef } from "./DeviceStreamWebView";
 import { PhysicalIosDevicePreview } from "./PhysicalIosDevicePreview";
 import {
@@ -54,6 +53,7 @@ import {
 } from "./threadDevicePreviews";
 import * as Option from "effect/Option";
 import { createShakeDetector } from "./shakeDetector";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 const OVERLAY_ENTERING = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
 const OVERLAY_EXITING = FadeOut.duration(120).reduceMotion(ReduceMotion.System);

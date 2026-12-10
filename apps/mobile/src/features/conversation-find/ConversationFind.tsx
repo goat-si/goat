@@ -1,5 +1,5 @@
 import { ThreadId, type EnvironmentId, type MessageId } from "@goat/contracts";
-import type { Goat2HistoryHit } from "@goat/client-runtime/goat2/history-search";
+import type { Goat2HistoryHit } from "@goat2/client/history-search";
 import { decodeRemoteMachineThreadId } from "@goat2/client";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";

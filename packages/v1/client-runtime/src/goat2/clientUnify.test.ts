@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { MEMORY_DEFAULT_SEMANTIC_MODEL_ID, normalizePullRequestState } from "@goat2/client";
 import type { MemoryStatusSnapshot, PullRequestSummary } from "@goat2/contracts-rs";
-import { decodeGoat2MemoryStatus } from "./memoryMethods.ts";
+import { decodeGoat2MemoryStatus } from "@goat2/client/memory";
 import { toV1WriteSummary } from "./prMethods.writes.ts";
 
 const source = (file: string) => readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
