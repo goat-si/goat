@@ -85,11 +85,56 @@ Class: C4 (release and code-signing pipeline). Base `origin/goat2` `e7efde8e569`
 
 ## Verification plan
 
-- RED first: workflow-structure tests in `scripts/goat2-release.test.ts` (the Windows workflow has zero
+- RED first: workflow-structure tests (now `scripts/release/signpath-workflows.test.ts`) (the Windows workflow has zero
   `self-hosted` references and only hosted `runs-on`, only `workflow_dispatch`, carries every SignPath step;
   release has no SignPath submit step, drops the Windows legs exactly on route `windows-run`, wires
   `windows_signpath` into assemble; moved steps stay identical to desktop_other's; actionlint 0 findings) and unit
   tests for `windows-handoff.ts` and `windows-signing.ts result`, committed before the implementation.
 - Then: `node --test scripts/goat2-release.test.ts scripts/release/*.test.ts` (Node 26.12.1) and `actionlint` on every
   touched workflow, 0 failures and 0 findings.
+
+## Build log
+
+- RED: `93892ad5e81` added the workflow structure tests (moved to `scripts/release/signpath-workflows.test.ts` to keep `scripts/goat2-release.test.ts` under the 1000-line ratchet); on the baseline 6 of them
+  failed for the expected reasons (no `goat2-windows-release.yml`; SignPath steps still in the release run; no leg
+  routing step or `windows_signpath` job; actionlint on a missing file) while the 15 existing tests passed. The handoff and
+  signing-result unit tests were written first too (`f7fa356d7d6`: `windows-handoff.test.ts` failed on the missing module,
+  "counts unsigned parts and blocks enforced dry runs" on the missing `result` subcommand).
+- `38ce49c5890`: the two workflows, generated so every step shared with `desktop_other` / `host_xbuild` is byte-identical
+  (the parity test enforces it; allowed differences: the package step keeps the NSIS stage, the verify step checks
+  Authenticode). The shared wait step takes its bound and native-build hint from job env.
+- `551248acd3f`: `windows-handoff.ts` rewritten readable and typed, with the negative cases; `isSigningEnforced` shared by the
+  per-leg result and the 6/6 count.
+- `5a9f29cf466`, `54b25c894be`: review fixes (below).
+
+## Review
+
+gpt-6.1-terra (high), C4 security review.
+
+- Round 1: FAIL. P1: a write-access user could dispatch the Windows run by hand against a running release of the same
+  commit with another tag or `dry_run`; the parent check did not bind the parent's decision. Fixed in `5a9f29cf466`: the
+  release run uploads a request record (`windows-signing-request-<run id>-<attempt>`) before it dispatches, and the
+  Windows run requires every field to equal its inputs and the parent's `windows_signpath` job to be in progress. P2s
+  fixed in the same commit: a failed Windows run is counted (N/6, missing legs 0/3) before the parent fails; each leg
+  re-checks the waiting parent before signing.
+- Round 2: PASS, no P0/P1. P2 fixed in `54b25c894be`: the re-check runs before each of the three requests. P2 documented
+  as a limit in `docs/operations/windows-signpath.md`: a failed run whose handoff manifest arrived without its files stops
+  the parent's verification before it writes N/6 (the job still fails, and the leg summaries keep each count).
+
+## Verification
+
+On `54b25c894be` (Node 26.12.1, macOS):
+
+- `node --test scripts/goat2-release.test.ts scripts/release/*.test.ts`: 206 tests, 198 pass, 0 fail, 8 skipped (the
+  same platform skips as the baseline: Windows-only, no `pwsh`, no local scratch binaries). Baseline `e7efde8e569`: 169
+  tests, 161 pass, 0 fail, 8 skipped.
+- `actionlint` (every workflow): no findings, exit 0; the test suite also runs it on both release workflows.
+- `python3 scripts/check-workflow-pins.py`: every `uses:` ref pinned. `node scripts/check-discipline.ts e7efde8e569 HEAD`:
+  0 findings.
+
+NOT RUN: a real release run. The first dry run with signing on proves the dispatch (`return_run_details`), the cross-run
+artifact downloads, the hosted cargo-xwin link on `ubuntu-24.04` and SignPath's verdict on a GitHub-hosted-only run.
+NOT RUN: SignPath's view of Rust, pnpm and Go caches the Windows run restores (all are written only by GitHub-hosted jobs:
+the release run's lidge legs restore and save no Rust cache, and the setup-node and setup-go caches are keyed by OS).
+
 

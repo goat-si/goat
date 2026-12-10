@@ -924,7 +924,7 @@ jobs:
       GOAT_DESKTOP_SIGNED: "false"
       # 'true' when host_xbuild cross-builds this leg's Rust host binaries on lidge: the leg skips its own Rust build and
       # packages those binaries instead. Kept in step with host_xbuild's legs and its LIDGE_RUNNERS condition
-      # (scripts/goat2-release.test.ts checks both).
+      # (scripts/release/signpath-workflows.test.ts checks both).
       HOST_PREBUILT: ${{ matrix.xbuild && vars.LIDGE_RUNNERS == 'on' && 'true' || 'false' }}
       XBUILD_WAIT_MINUTES: 60
       XBUILD_NATIVE_HINT: set LIDGE_RUNNERS=off to build this leg natively

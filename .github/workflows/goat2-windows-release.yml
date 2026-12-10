@@ -8,7 +8,7 @@ run-name: GOAT 2 Windows ${{ inputs.tag }} [${{ inputs.request_id }}]
 # to the signing request were executed on GitHub-hosted agents" (docs.signpath.io/trusted-build-systems/github, policy
 # runners.require_github_hosted), and the goat2-release.yml run also builds macOS and Linux on the project's own
 # machines. A reusable workflow would run inside that run, so this file is dispatched instead, and every job in it runs
-# on a GitHub-hosted runner (scripts/goat2-release.test.ts fails on anything else).
+# on a GitHub-hosted runner (scripts/release/signpath-workflows.test.ts fails on anything else).
 #
 # Trust: prepare refuses the request unless this run's own commit is the release commit, its ref is the release tag or
 # goat2, the commit is on goat2, and the requesting goat2-release.yml run is in progress for that commit. Steps shared
@@ -425,7 +425,7 @@ jobs:
       RUST_TARGET: ${{ matrix.rust_target }}
       GOAT_DESKTOP_SIGNED: "false"
       # 'true' while host_xbuild cross-builds the host binaries (kept in step with its condition by
-      # scripts/goat2-release.test.ts): the leg skips its own Rust build and packages those binaries.
+      # scripts/release/signpath-workflows.test.ts): the leg skips its own Rust build and packages those binaries.
       HOST_PREBUILT: ${{ vars.GOAT2_WINDOWS_HOSTED_XBUILD != 'off' && 'true' || 'false' }}
       XBUILD_WAIT_MINUTES: 90
       XBUILD_NATIVE_HINT: set GOAT2_WINDOWS_HOSTED_XBUILD=off to build the Windows legs natively
