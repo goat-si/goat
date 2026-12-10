@@ -1,4 +1,5 @@
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import type {
   CommandId,
   EnvironmentId,
@@ -37,11 +38,8 @@ import type { SourceControlDefinition } from "../sourceControlClients.ts";
 
 export type AddProjectRemoteSource = SourceControlProviderKind | "url";
 
-export function canCreateProjectInEnvironment(
-  connectionPhase: EnvironmentConnectionPhase | null | undefined,
-): boolean {
-  return connectionPhase === "connected";
-}
+// Moved to @goat2/client (Cut 2B) with the connection phase; v1 callers keep this path.
+export { canCreateProjectInEnvironment };
 
 export function availableScratchWorkspaceRoot(
   connectionPhase: EnvironmentConnectionPhase | null | undefined,

@@ -14,19 +14,6 @@ const DESKTOP_DEVELOPMENT_SCHEME = "goat2-dev";
 // GOAT 2 (Nightly) runs beside the Dev app with its own origin (apps/desktop/src/app/desktopChannel.ts).
 const DESKTOP_NIGHTLY_SCHEME = "goat2-nightly";
 
-/** The scheme the renderer is served from. */
-export function getDesktopScheme(isDevelopment: boolean): string {
-  return isDevelopment ? DESKTOP_DEVELOPMENT_SCHEME : DESKTOP_PRODUCTION_SCHEME;
-}
-
-export function getDesktopOrigin(isDevelopment: boolean): string {
-  return `${getDesktopScheme(isDevelopment)}://${DESKTOP_HOST}`;
-}
-
-export function getDesktopUrl(isDevelopment: boolean): string {
-  return `${getDesktopOrigin(isDevelopment)}/`;
-}
-
 export function getDesktopUrlForScheme(scheme: string): string {
   return `${scheme}://${DESKTOP_HOST}/`;
 }

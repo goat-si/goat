@@ -1,0 +1,15 @@
+{
+  "name": "action-unsupported-approve",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "approve-workflows"
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": []
+}

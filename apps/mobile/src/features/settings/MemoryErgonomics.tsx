@@ -11,13 +11,15 @@ import type {
 } from "@goat/contracts";
 import {
   memoryForgetRequest,
-  memoryHiddenSelectionLabel,
   memorySelectionPreview,
   memoryMoveCandidate,
   memoryMoveCandidateCurrent,
   type MemoryMoveCandidate,
-  MEMORY_FORGET_SELECTION_LIMIT,
 } from "@goat/client-runtime/memory-browsing";
+import {
+  memoryHiddenSelectionLabel,
+  MEMORY_FORGET_SELECTION_LIMIT,
+} from "@goat2/client/memory-browsing";
 import {
   forgetMemorySelection,
   type MemoryBatchForgetResult,

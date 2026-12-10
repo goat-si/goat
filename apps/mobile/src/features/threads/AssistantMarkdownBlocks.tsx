@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useMemo, useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import {
   codexArtifactTemplatePresentationLabel,
@@ -180,7 +180,7 @@ export function AssistantMarkdownBlocks(props: {
           initiallyOpen={block.open}
           iconSubtleColor={props.iconSubtleColor}
         >
-          <AssistantMarkdownBlocks {...props} markdown={block.body} definitions={definitions} />
+          <MemoizedFoldContent {...props} markdown={block.body} definitions={definitions} />
         </MarkdownDetailsFold>
       );
     }
@@ -261,6 +261,27 @@ export function AssistantMarkdownBlocks(props: {
     });
   });
 }
+
+// Reparse the whole document above on every delta, but keep an unchanged fold quiet.
+// Definitions remain part of the comparison: later reference definitions can change it.
+const MemoizedFoldContent = memo(AssistantMarkdownBlocks, (previous, next) => {
+  const keys = Object.keys(previous) as Array<keyof typeof previous>;
+  return (
+    keys.length === Object.keys(next).length &&
+    keys.every((key) => {
+      if (key !== "definitions") return Object.is(previous[key], next[key]);
+      const a = previous.definitions;
+      const b = next.definitions;
+      return (
+        a === b ||
+        (a !== undefined &&
+          b !== undefined &&
+          a.length === b.length &&
+          a.every((line, index) => line === b[index]))
+      );
+    })
+  );
+});
 
 function MarkdownDetailsFold(props: {
   readonly summary: string;

@@ -103,6 +103,7 @@ import { useThreadFeedMarkdown } from "./thread-feed/useThreadFeedMarkdown";
 import { useThreadFeedReflow } from "./thread-feed/useThreadFeedReflow";
 import { resolveThreadFeedRowFixedSize } from "./thread-feed/threadFeedRowFixedSize";
 import { useThreadFeedListData } from "./thread-feed/useThreadFeedListData";
+import { useStableFeedRows } from "./thread-feed/useStableFeedRows";
 import { deriveThreadFeedSetupRows } from "./thread-feed/threadFeedSetupRows";
 import { useThreadFeedScrollSession } from "./thread-feed/useThreadFeedScrollSession";
 import { useThreadFeedDisclosureMotion } from "./thread-feed/useThreadFeedDisclosureMotion";
@@ -128,7 +129,7 @@ function useThreadFeedPresentation(
   expandedWorkGroups: Record<string, boolean>,
 ) {
   const [feedCache] = useState(createThreadFeedCache);
-  return appendPendingThreadMessages(
+  return useStableFeedRows(appendPendingThreadMessages(
     deriveThreadFeedPresentation(
       props.feed,
       props.latestRun,
@@ -148,7 +149,7 @@ function useThreadFeedPresentation(
     ),
     props.feed,
     props.queuedMessages,
-  );
+  ));
 }
 
 export const ThreadFeed = memo(function ThreadFeed({

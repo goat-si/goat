@@ -654,6 +654,21 @@ macro_rules! client_frame_machines {
                 #[schemars(with = "bool")]
                 open_new_tab: Option<bool>,
             },
+            /// The person at this machine reads, pauses, resumes or cuts remote viewers' live-view
+            /// control here (the "Remote viewer active" indicator). This machine's own UI only:
+            /// phones and peers are refused `not_allowed`. Answer: `command_result` with
+            /// `liveViewRemote`.
+            #[serde(deserialize_with = "closed_live_view_remote_guard")]
+            #[schemars(extend("additionalProperties" = false))]
+            LiveViewRemoteGuard {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                action: crate::LiveViewRemoteGuardAction,
+            },
         }
     };
 }

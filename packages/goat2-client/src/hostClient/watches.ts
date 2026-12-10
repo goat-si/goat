@@ -1,8 +1,8 @@
 // HostClient layer 6: host capability watches, computer use, and pull request, VCS status/branch, preview frame and live view subscriptions.
 // Command bodies, subscription lifecycles and frames live in @goat2/client (watchCommands.ts); this layer plugs this client in.
 import { type HostCapabilityField } from "../computerUsePermissions.ts";
-import { remoteThreadOp, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef } from "@goat2/contracts-rs";
-import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
+import { remoteThreadOp, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type LiveViewRemoteGuardAction, type LiveViewRemoteState, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef } from "@goat2/contracts-rs";
+import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, liveViewRemoteGuardBody, liveViewRemoteOf, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
 import { awaitHostAnswer, type PendingAnswerPort } from "../settingsCommands.ts";
 import { type CommandResult } from "../wire.ts";
 import type { ThreadId } from "@goat2/contracts-rs";
@@ -145,6 +145,24 @@ export abstract class HostClientWatches extends HostClientFeeds {
   }
   protected notifyLiveViewControlListeners(control: LiveViewControlState): void {
     notifyListeners(this.liveViewControlListeners, control, (error) => this.platform.error("live_view_control_changed listener threw:", error));
+  }
+  /** Follow remote viewers' control of this machine's live views (phones and other machines), pushed by the host as
+   * `live_view_remote_changed` and answered by every `liveViewRemoteGuard` call. Read the current state with
+   * `liveViewRemoteGuard("status")`: connect sends nothing. */
+  subscribeLiveViewRemote(cb: (state: LiveViewRemoteState) => void): () => void {
+    this.liveViewRemoteListeners.add(cb);
+    return () => { this.liveViewRemoteListeners.delete(cb); };
+  }
+  protected notifyLiveViewRemoteListeners(state: LiveViewRemoteState): void {
+    notifyListeners(this.liveViewRemoteListeners, state, (error) => this.platform.error("live_view_remote_changed listener threw:", error));
+  }
+  /** Read (`status`), pause, resume or cut remote viewers' control here. This machine's own UI only: the host refuses
+   * phones and peers. Listeners hear the state the host answers. */
+  async liveViewRemoteGuard(action: LiveViewRemoteGuardAction): Promise<CommandResult> {
+    const result = await this.command(liveViewRemoteGuardBody(action));
+    const state = liveViewRemoteOf(result);
+    if (state) this.notifyLiveViewRemoteListeners(state);
+    return result;
   }
   /** Explicitly take interactive control of a live-view desktop or browser surface. */
   liveViewTakeControl(input: LiveViewTargetInput): Promise<CommandResult> { return this.liveViewControl("live_view_take_control", input); }

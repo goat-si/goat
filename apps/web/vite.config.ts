@@ -175,6 +175,8 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
+        // Pure ASCII keeps every emitted JS chunk in V8's 1-byte SeqOneByteString representation.
+        charset: "ascii",
         assetFileNames: (asset) =>
           asset.originalFileNames.some((path) => /[/\\]pdfjs-dist[/\\]wasm[/\\]/.test(path))
             ? `assets/pdfjs-${pdfjsPkg.version}/[name][extname]`

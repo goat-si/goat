@@ -7,7 +7,7 @@ import { selectHubEnvironmentId } from "../connection/hubEnvironment";
 import { useStoredHubEnvironment } from "../connection/useStoredHubEnvironment";
 import { Button } from "../../components/ui/Button";
 import { WorktreeCleanupSection } from "./WorktreeCleanupSection";
-import { MemoryEnvironmentEntry } from "./SettingsMemoryRouteScreen";
+import { MemoryEnvironmentEntry } from "./SettingsMemoryEntryPoints";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";

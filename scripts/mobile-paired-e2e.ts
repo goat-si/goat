@@ -13,7 +13,7 @@
 //   --platform ios|android|none   required
 //   --device <name> | --udid <id> iOS Simulator (default "GOAT Dev iPhone")
 //   --serial <id>                 Android device (default: the only one adb lists)
-//   --open-thread <key|live>      open a seeded thread (fix, simulator, reports, pr) or the live turn after pairing
+//   --open-thread <key|live>      open a seeded thread (including limit) or the live turn after pairing
 //   --open-bot | --open-settings | --route <path>   open another screen after pairing (one target)
 //   --live-turn                   start one streaming turn after pairing (Replay (dev) unless --live-model)
 //   --live-model <instance:model> e.g. codex:gpt-6-luna (keeps that provider on; its own sign-in is used)
@@ -147,6 +147,8 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
   }
   if (platform === undefined) throw new Error("--platform ios|android|none is required");
   if (targets.length > 1) throw new Error("pick one target: --open-thread, --open-bot, --open-settings or --route");
+  if (!seed && targets[0]?.kind === "thread" && targets[0].key === "limit") throw new Error("--open-thread limit requires seeding");
+  if (targets[0]?.kind === "thread" && targets[0].key === "limit" && liveTurn && liveModel.instanceId === "codex") throw new Error("--open-thread limit cannot share the Codex instance with a live turn");
   return {
     platform,
     device,
@@ -506,14 +508,29 @@ async function main(argv: ReadonlyArray<string>) {
 
     const replayFile = path.join(o.runDir, "replay.json");
     fs.writeFileSync(replayFile, JSON.stringify(replayScript()));
+    const seedLimit = o.target?.kind === "thread" && o.target.key === "limit";
+    const limitBin = path.join(o.runDir, "usage-limit-codex");
+    if (seedLimit) {
+      // The wrapper embeds only paths controlled by this run; no inherited provider or credentials.
+      const quote = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
+      const agent = path.join(REPO, "scripts/lib/mobile-e2e/usage-limit-codex.ts");
+      fs.writeFileSync(limitBin, "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(agent) + " \"$@\"\n", { mode: 0o700 });
+      fs.mkdirSync(path.join(o.runDir, "codex-home"));
+    }
+    const instances: Array<Record<string, unknown>> = scratchProviderInstances(
+      replayProviderInstance(process.execPath, path.join(REPO, "scripts", "lib", "mobile-e2e", "replay-acp-agent.ts"), replayFile),
+      seedLimit ? "codex" : o.liveTurn ? o.liveModel.instanceId : undefined,
+    );
+    if (seedLimit) {
+      if (o.liveTurn) {
+        const disabled = instances.findIndex((instance) => instance.instanceId === o.liveModel.instanceId);
+        if (disabled >= 0) instances.splice(disabled, 1);
+      }
+      instances.push({ instanceId: "codex", driver: "codex", enabled: true, config: { binaryPath: limitBin, homePath: path.join(o.runDir, "codex-home") } });
+    }
     fs.writeFileSync(
       path.join(dataDir, "provider-instances.json"),
-      JSON.stringify(
-        scratchProviderInstances(
-          replayProviderInstance(process.execPath, path.join(REPO, "scripts", "lib", "mobile-e2e", "replay-acp-agent.ts"), replayFile),
-          o.liveTurn ? o.liveModel.instanceId : undefined,
-        ),
-      ),
+      JSON.stringify(instances),
     );
 
     // Host.
@@ -566,7 +583,7 @@ async function main(argv: ReadonlyArray<string>) {
     }, 1000);
     // Every other provider off (no real CLI spends anything), except the one a live turn asks for.
     for (const p of providers) {
-      if (p.instanceId !== REPLAY_INSTANCE && !(o.liveTurn && p.instanceId === o.liveModel.instanceId)) cli("provider", "disable", p.instanceId);
+      if (p.instanceId !== REPLAY_INSTANCE && !(seedLimit && p.instanceId === "codex") && !(o.liveTurn && p.instanceId === o.liveModel.instanceId)) cli("provider", "disable", p.instanceId);
     }
     const replay = { instanceId: REPLAY_INSTANCE, model: REPLAY_MODEL_ID };
     cli("bot", "update", "goat", "--provider", REPLAY_INSTANCE, "--model", REPLAY_MODEL_ID);
@@ -574,6 +591,7 @@ async function main(argv: ReadonlyArray<string>) {
     // Seed through the host's own commands, so the phone reads ordinary host state.
     const threads: Array<{ key: string; title: string; threadId: string; link?: string }> = [];
     let botThreadId: string | undefined;
+    let limitProof: unknown;
     if (o.seed) {
       const repo = path.join(o.runDir, SEED_PROJECT_TITLE);
       makeRepo(repo);
@@ -595,6 +613,37 @@ async function main(argv: ReadonlyArray<string>) {
         return states.every((c) => c?.status === "idle") ? true : undefined;
       }, 500);
       log("seeded " + threads.length + " threads and a GOAT Bot conversation on Replay (dev)");
+      if (seedLimit) {
+        await waitUntil("the fake Codex provider to be probed", o.timeoutMs, async () => {
+          const { first, subId } = await ws.subscribe({ type: "subscribe_providers" }, "providers");
+          ws.send({ type: "unsubscribe", subId });
+          const list = first.providers as Array<{ instanceId: string; probe?: { models?: Array<{ slug: string }> } }>;
+          return list.find((p) => p.instanceId === "codex")?.probe?.models?.length ? true : undefined;
+        }, 1000);
+        const title = "Usage limit recovery";
+        const started = await ws.command({ type: "start_thread", kind: "user", title, modelSelection: { instanceId: "codex", model: "gpt-6-luna" }, text: "Check the pairing retry.", projectId });
+        const threadId = String(started.threadId);
+        threads.push({ key: "limit", title, threadId });
+        const lines: Array<Record<string, unknown>> = [];
+        const subId = ws.nextId("usage-limit-thread");
+        const stopListening = ws.listen((frame) => {
+          if (frame.type === "thread_event" && frame.subId === subId) lines.push(frame.line as Record<string, unknown>);
+        });
+        ws.send({ type: "subscribe_thread", subId, threadId });
+        try {
+          limitProof = await waitUntil("the usage-limit request and failed run", o.timeoutMs, () => {
+            const finished = [...lines].reverse().find((l) => l.type === "run.finished");
+            if (!finished || finished.outcome !== "failed") return undefined;
+            const request = [...lines].reverse().find((l) => l.type === "request.opened" && l.kind === "usage_limit" && l.requestId === "usage_limit:1:" + finished.runId);
+            if (!request || !String(request.summary).includes("429 Too Many Requests")) return undefined;
+            if (lines.some((l) => l.type === "request.resolved" && l.requestId === request.requestId)) throw new Error("usage-limit request was already resolved");
+            return { runId: finished.runId, outcome: finished.outcome, requestId: request.requestId, kind: request.kind, summary: request.summary };
+          });
+        } finally {
+          stopListening();
+          ws.send({ type: "unsubscribe", subId });
+        }
+      }
     }
 
     // A real pairing invite (Pen registers a few seconds after the host starts).
@@ -621,6 +670,7 @@ async function main(argv: ReadonlyArray<string>) {
       threads: threads.map((t) => ({ ...t, link: deepLink(SCHEME, { kind: "thread", environmentId, threadId: t.threadId }) })),
       links: { bot: deepLink(SCHEME, { kind: "bot" }), settings: deepLink(SCHEME, { kind: "settings" }) },
       device: { platform: o.platform },
+      ...(limitProof === undefined ? {} : { usageLimit: limitProof }),
     };
 
     if (o.platform === "none") {

@@ -1,0 +1,14 @@
+{
+  "name": "action-unsupported-rerun-failed-checks",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "rerun-failed-checks",
+      "headSha": "abc123"
+    }
+  },
+  "exchanges": []
+}

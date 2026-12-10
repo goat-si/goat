@@ -1,0 +1,45 @@
+{
+  "name": "comment-edit malformed",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.update_comment",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "commentId": "C_1",
+      "kind": "issue-comment",
+      "body": "edited"
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestSubject($owner:String!$name:String!$number:Int!$subjectId:ID!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){id}}node(id:$subjectId){__typename id...on IssueComment{pullRequest{id}}...on PullRequestReviewComment{reviewCommentPullRequest:pullRequest{id}}...on PullRequestReview{reviewPullRequest:pullRequest{id}}...on PullRequestReviewThread{threadPullRequest:pullRequest{id}}}}",
+          "operationName": "PullRequestSubject",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "subjectId": "C_1"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}

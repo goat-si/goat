@@ -1,0 +1,21 @@
+{
+  "name": "status-ok",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "user"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "username": "alice"
+        }
+      }
+    }
+  ]
+}

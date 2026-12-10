@@ -383,4 +383,47 @@ fn snapshot_from_read_handles_weekly_only_and_limit_id_selection() {
     assert!(!read_has_main_limit(&contradictory));
     let snap = snapshot_from_read(&instance, contradictory, 4_000);
     assert!(snap.windows.is_empty());
+
+    // Omitted or null `rateLimits` still resolves from `rateLimitsByLimitId["codex"]`.
+    let null_top_level: RateLimitsRead = serde_json::from_value(json!({
+        "accountId": "acct-4",
+        "rateLimits": null,
+        "rateLimitsByLimitId": {
+            "codex": {"limitId": "codex", "primary": {"usedPercent": 42}}
+        }
+    }))
+    .unwrap();
+    assert!(read_has_main_limit(&null_top_level));
+    let snap = snapshot_from_read(&instance, null_top_level, 5_000);
+    assert_eq!(snap.windows.len(), 1);
+    assert_eq!(snap.windows[0].used_percent, 42.0);
+}
+
+#[test]
+fn routed_usage_clear_and_update_never_leaks_local_account_id() {
+    let instance = ProviderInstanceId::new("codex");
+    let mut account = AccountUsage::default();
+    let generation = account.generation();
+    let native_read: RateLimitsRead = serde_json::from_value(json!({
+        "accountId": "local-chatgpt-acct",
+        "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 100}}
+    }))
+    .unwrap();
+    account.on_read(generation, native_read);
+    // Resolving as routed clears pre-route ChatGPT limits & account_id.
+    account.clear();
+    assert_eq!(account.changed(&instance, 1_000), None);
+    // Subsequent live routed update from endpoint response headers populates windows with account_id = None.
+    let routed_update: RateLimitSnapshot = serde_json::from_value(json!({
+        "limitId": "codex",
+        "primary": {"usedPercent": 24, "windowDurationMins": 300, "resetsAt": 1_900_003_617},
+        "secondary": {"usedPercent": 61, "windowDurationMins": 10080, "resetsAt": 1_900_500_045}
+    }))
+    .unwrap();
+    account.on_update_routed(routed_update);
+    let snap = account.changed(&instance, 2_000).expect("routed snapshot");
+    assert_eq!(snap.account_id, None);
+    assert_eq!(snap.windows.len(), 2);
+    assert_eq!(snap.windows[0].used_percent, 24.0);
+    assert_eq!(snap.windows[1].used_percent, 61.0);
 }

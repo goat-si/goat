@@ -1,0 +1,224 @@
+{
+  "name": "bitbucket pr-capabilities",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.capabilities",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      }
+    },
+    "result": {
+      "capabilities": {
+        "diff": true,
+        "comment": true,
+        "actions": [
+          "merge",
+          "close"
+        ],
+        "mergeMethods": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "search": true,
+        "reactions": false,
+        "mentions": false,
+        "review": {
+          "inlineComment": true,
+          "reply": true,
+          "resolve": true,
+          "verdicts": [
+            "comment",
+            "approve",
+            "request-changes"
+          ]
+        },
+        "reviewers": {
+          "request": true,
+          "listCandidates": true,
+          "searchCandidates": false
+        },
+        "edit": {
+          "changeRequest": true,
+          "comment": true
+        },
+        "viewedFiles": "environment"
+      },
+      "viewerPermissions": {
+        "actions": [
+          "close"
+        ],
+        "comment": true,
+        "resolve": true,
+        "verdicts": [
+          "comment",
+          "approve",
+          "request-changes"
+        ],
+        "requestReviewers": true,
+        "labels": false,
+        "editChangeRequest": false,
+        "maintainerEdits": false
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/user/workspaces/acme/permissions/repositories?q=repository.full_name%3D%22acme%2Fweb%22",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"permission\":\"read\"}]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"state\":\"OPEN\",\"created_on\":\"2026-01-01T00:00:00.123456+00:00\",\"updated_on\":\"2026-01-02T00:00:00+00:00\",\"author\":{\"nickname\":\"ann\",\"display_name\":\"Ann\",\"uuid\":\"{a}\",\"links\":{\"avatar\":{\"href\":\"https://avatars.example/ann.png\"}}},\"source\":{\"branch\":{\"name\":\"feature\"},\"commit\":{\"hash\":\"abcdef0\"},\"repository\":{\"full_name\":\"acme/web\"}},\"destination\":{\"branch\":{\"name\":\"main\"}},\"reviewers\":[{\"display_name\":\"Bo\",\"nickname\":\"bo\",\"uuid\":\"{b}\"}],\"participants\":[{\"user\":{\"nickname\":\"bo\",\"display_name\":\"Bo\"},\"role\":\"REVIEWER\",\"approved\":true,\"state\":\"approved\",\"participated_on\":\"2026-01-03T00:00:00+00:00\"}],\"links\":{\"html\":{\"href\":\"{{origin}}/acme/web/pull-requests/7\"}}}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/diffstat?pagelen=50",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"lines_added\":3,\"lines_removed\":1},{\"lines_added\":2}],\"next\":\"{{origin}}/2.0/repositories/acme/web/pullrequests/7/diffstat?page=2\"}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/conflicts",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"path\":\"a.txt\"}]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/statuses?pagelen=50",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"key\":\"ci\",\"name\":\"build\",\"state\":\"INPROGRESS\",\"url\":\"https://ci.example/1\"},{\"key\":\"ci\",\"name\":\"build\",\"state\":\"SUCCESSFUL\",\"url\":\"https://ci.example/2\"},{\"key\":\"lint\",\"name\":\"build\",\"state\":\"FAILED\",\"description\":\"2 errors\"},{\"key\":\"deploy\",\"state\":\"STOPPED\"}]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/user/workspaces/acme/permissions/repositories?q=repository.full_name%3D%22acme%2Fweb%22",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"permission\":\"read\"}]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/diffstat?page=2",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"lines_removed\":4}]}"
+      }
+    }
+  ]
+}

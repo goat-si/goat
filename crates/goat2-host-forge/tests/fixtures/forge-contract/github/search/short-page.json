@@ -1,0 +1,146 @@
+{
+  "name": "pr.search stops at a short page with continuation",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.search",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "ghe.example.com",
+      "scopeId": "scope",
+      "state": "open",
+      "relation": "all",
+      "repositories": [
+        "acme/web"
+      ],
+      "limit": 2
+    },
+    "result": {
+      "scopeId": "scope",
+      "host": "ghe.example.com",
+      "query": "is:pr is:open sort:updated-desc repo:acme/web",
+      "items": [
+        {
+          "host": "ghe.example.com",
+          "repository": "acme/web",
+          "number": 7,
+          "url": "https://ghe.example.com/acme/web/pull/7",
+          "state": "open",
+          "title": "Example",
+          "headBranch": "feature",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-12-10T00:00:00Z",
+          "syncedAt": "2026-12-11T00:00:00.000Z",
+          "labels": [
+            {
+              "name": "bug",
+              "color": "aabbcc"
+            }
+          ],
+          "author": {
+            "login": "octocat",
+            "name": null,
+            "avatarUrl": "https://example.com/avatar"
+          },
+          "additions": 2,
+          "deletions": 1,
+          "mergeability": "mergeable"
+        }
+      ],
+      "truncated": true,
+      "nextCursor": {
+        "updatedBefore": "2026-12-10T00:00:00Z",
+        "seenAt": [
+          {
+            "repository": "acme/web",
+            "number": 7
+          }
+        ],
+        "scopeHash": "a59ee871b5df4c64d055ee22ee14348e387bd4f05031288accfa54058665bb7f"
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestSearch($q:String!$first:Int!$after:String$stacks:Boolean!$stats:Boolean!){goatRateLimit:rateLimit{cost} search(query:$q type:ISSUE first:$first after:$after){pageInfo{hasNextPage endCursor}nodes{__typename...PullRequestRow}}}fragment PullRequestRow on PullRequest{stack@include(if:$stacks){number size baseRefName}stackEntry@include(if:$stacks){position}number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision latestReviews(first:20){nodes{state isMinimized author{__typename login}}}additions@include(if:$stats)deletions@include(if:$stats)createdAt updatedAt mergedAt repository{nameWithOwner}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{state}}}}}",
+          "operationName": "PullRequestSearch",
+          "variables": {
+            "q": "is:pr is:open sort:updated-desc repo:acme/web",
+            "first": 3,
+            "after": null,
+            "stacks": false,
+            "stats": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "search": {
+              "pageInfo": {
+                "hasNextPage": true,
+                "endCursor": "next"
+              },
+              "nodes": [
+                {
+                  "number": 7,
+                  "title": "Example",
+                  "url": "https://ghe.example.com/acme/web/pull/7",
+                  "author": {
+                    "__typename": "User",
+                    "login": "octocat",
+                    "name": null,
+                    "avatarUrl": "https://example.com/avatar"
+                  },
+                  "headRefName": "feature",
+                  "baseRefName": "main",
+                  "state": "OPEN",
+                  "isDraft": false,
+                  "mergeable": "MERGEABLE",
+                  "reviewDecision": null,
+                  "latestReviews": {
+                    "nodes": []
+                  },
+                  "additions": 2,
+                  "deletions": 1,
+                  "createdAt": "2026-12-01T00:00:00Z",
+                  "updatedAt": "2026-12-10T00:00:00Z",
+                  "mergedAt": null,
+                  "repository": {
+                    "nameWithOwner": "acme/web"
+                  },
+                  "reviewRequests": {
+                    "nodes": []
+                  },
+                  "labels": {
+                    "nodes": [
+                      {
+                        "name": "bug",
+                        "color": "aabbcc",
+                        "description": null
+                      }
+                    ]
+                  },
+                  "commits": {
+                    "nodes": []
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

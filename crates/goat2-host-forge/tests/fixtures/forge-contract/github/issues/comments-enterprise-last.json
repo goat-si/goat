@@ -1,0 +1,87 @@
+{
+  "name": "issue.comments: enterprise Link header on the API origin",
+  "provider": "github",
+  "rpc": {
+    "method": "issue.comments",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "ghe.example.com",
+      "repository": "acme/web",
+      "number": 7,
+      "page": 0
+    },
+    "result": {
+      "items": [
+        {
+          "id": 42,
+          "url": "https://ghe.example.com/acme/web/issues/7#issuecomment-42",
+          "body": "hello",
+          "createdAt": "2026-12-10T00:00:00Z",
+          "author": null
+        }
+      ],
+      "hasOlder": true,
+      "page": 2
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v3/repos/acme/web/issues/7/comments?per_page=20&page=1",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "link",
+            "<{{origin}}/api/v3/repos/acme/web/issues/7/comments?per_page=20&page=2>; rel=\"last\""
+          ]
+        ],
+        "json": [
+          {
+            "id": 42,
+            "html_url": "https://ghe.example.com/acme/web/issues/7#issuecomment-42",
+            "body": "hello",
+            "created_at": "2026-12-10T00:00:00Z",
+            "user": null
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v3/repos/acme/web/issues/7/comments?per_page=20&page=2",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 42,
+            "html_url": "https://ghe.example.com/acme/web/issues/7#issuecomment-42",
+            "body": "hello",
+            "created_at": "2026-12-10T00:00:00Z",
+            "user": null
+          }
+        ]
+      }
+    }
+  ]
+}

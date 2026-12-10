@@ -16,15 +16,21 @@ use goat2_engine_api::{
 
 /// Shared per-session secret redactor for helper RPC replies, errors, logs, and events.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct HelperRedaction {
+pub struct HelperRedaction {
     tool_redaction: ToolRedaction,
 }
 
 impl HelperRedaction {
     /// Collect all session-owned secrets (GOAT MCP bearer token, redactable external MCP secrets +
     /// bare bearer tokens >= 8 chars, external server password, and optional private instance home).
-    pub(crate) fn from_spec(spec: &SessionSpec) -> Self {
-        let mut extra = Vec::new();
+    pub fn from_spec(spec: &SessionSpec) -> Self {
+        Self::from_spec_with(spec, &[])
+    }
+
+    /// [Self::from_spec] plus further exact-match secrets (the native Muse driver adds the launch
+    /// environment's secret-named values the engine helper's own redactor collected, redact.ts).
+    pub(crate) fn from_spec_with(spec: &SessionSpec, more: &[String]) -> Self {
+        let mut extra: Vec<String> = more.to_vec();
         for value in spec
             .external_mcp_servers
             .iter()
@@ -32,9 +38,13 @@ impl HelperRedaction {
         {
             extra.push(value.to_owned());
             let trimmed = value.trim();
-            if trimmed.len() > 7
-                && trimmed[..7].eq_ignore_ascii_case("bearer ")
-                && let Some(token) = trimmed[7..].split_whitespace().next()
+            // Byte 7 can fall inside a multibyte character: never slice there.
+            if trimmed
+                .get(..7)
+                .is_some_and(|head| head.eq_ignore_ascii_case("bearer "))
+                && let Some(token) = trimmed
+                    .get(7..)
+                    .and_then(|rest| rest.split_whitespace().next())
                 && token.len() >= 8
             {
                 extra.push(token.to_owned());
@@ -63,20 +73,26 @@ impl HelperRedaction {
     }
 
     /// Redactor for non-session helper RPCs (`probe`, `generate_text`) that carry `server_password`.
-    pub(crate) fn from_server_password(server_password: Option<&str>, home: Option<&Path>) -> Self {
+    pub fn from_server_password(server_password: Option<&str>, home: Option<&Path>) -> Self {
         let extra = server_password.into_iter().filter(|pw| !pw.is_empty());
         let tool_redaction = ToolRedaction::new("", home).with_extra_secrets(extra);
         Self { tool_redaction }
     }
 
-    pub(crate) fn scrub_text(&self, text: &str) -> String {
+    /// Include additional runtime-generated credentials in exact-match redaction.
+    pub fn with_extra_secrets<'a>(mut self, secrets: impl IntoIterator<Item = &'a str>) -> Self {
+        self.tool_redaction = self.tool_redaction.with_extra_secrets(secrets);
+        self
+    }
+
+    pub fn scrub_text(&self, text: &str) -> String {
         if text.is_empty() {
             return String::new();
         }
         self.tool_redaction.scrub_text(text)
     }
 
-    pub(crate) fn scrub_string_in_place(&self, value: &mut String) {
+    pub fn scrub_string_in_place(&self, value: &mut String) {
         if value.is_empty() {
             return;
         }
@@ -86,7 +102,7 @@ impl HelperRedaction {
         }
     }
 
-    pub(crate) fn scrub_opt_string(&self, value: &mut Option<String>) {
+    pub fn scrub_opt_string(&self, value: &mut Option<String>) {
         if let Some(text) = value.as_mut() {
             self.scrub_string_in_place(text);
         }
@@ -94,7 +110,7 @@ impl HelperRedaction {
 
     /// Replace only exact session secrets in an optional URL so OAuth authorize URLs keep their
     /// query parameters while never echoing session bearer tokens or server passwords.
-    pub(crate) fn replace_exact_opt(&self, value: &mut Option<String>) {
+    pub fn replace_exact_opt(&self, value: &mut Option<String>) {
         if let Some(text) = value.as_mut()
             && !text.is_empty()
             && !self.tool_redaction.needles().is_empty()
@@ -106,7 +122,7 @@ impl HelperRedaction {
         }
     }
 
-    pub(crate) fn scrub_turn_item(&self, item: &mut TurnItem) {
+    pub fn scrub_turn_item(&self, item: &mut TurnItem) {
         self.scrub_opt_string(&mut item.title);
         match &mut item.body {
             TurnItemBody::UserMessage { text, .. }
@@ -266,24 +282,24 @@ struct PendingDelta {
 }
 
 /// Stateful per-stream event redactor with chunk-boundary prefix holdback for streaming deltas.
-pub(crate) struct HelperEventRedactor {
+pub struct HelperEventRedactor {
     redaction: Arc<HelperRedaction>,
     pending_deltas: HashMap<ItemId, PendingDelta>,
 }
 
 impl HelperEventRedactor {
-    pub(crate) fn new(redaction: Arc<HelperRedaction>) -> Self {
+    pub fn new(redaction: Arc<HelperRedaction>) -> Self {
         Self {
             redaction,
             pending_deltas: HashMap::new(),
         }
     }
 
-    pub(crate) fn scrub_text(&self, text: &str) -> String {
+    pub fn scrub_text(&self, text: &str) -> String {
         self.redaction.scrub_text(text)
     }
 
-    pub(crate) fn apply(&mut self, event: EngineEvent) -> Vec<EngineEvent> {
+    pub fn apply(&mut self, event: EngineEvent) -> Vec<EngineEvent> {
         let mut out = Vec::with_capacity(2);
         match event {
             EngineEvent::TextDelta {
@@ -571,6 +587,69 @@ fn secret_prefix_holdback(text: &str, needles: &[(String, &'static str)]) -> usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_secrets_are_redacted_from_logs_and_split_streams() {
+        let secret = "random-server-password-12345";
+        let redaction = Arc::new(HelperRedaction::default().with_extra_secrets([secret]));
+        assert!(!redaction.scrub_text(secret).contains(secret));
+        let mut redactor = HelperEventRedactor::new(redaction);
+        let event = |text: &str| EngineEvent::TextDelta {
+            turn_id: "turn".into(),
+            item_id: "item".into(),
+            text: text.into(),
+        };
+        let mut output = redactor.apply(event("random-server-"));
+        output.extend(redactor.apply(event("password-12345")));
+        output.extend(redactor.apply(EngineEvent::TurnFinished {
+            turn_id: "turn".into(),
+            outcome: TurnOutcome::Done,
+        }));
+        let text: String = output
+            .into_iter()
+            .filter_map(|event| match event {
+                EngineEvent::TextDelta { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(!text.contains(secret));
+        assert!(text.contains("[redacted]"));
+    }
+
+    #[test]
+    fn a_multibyte_external_secret_does_not_break_the_bearer_split() {
+        use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert("Authorization".to_string(), "é".repeat(8));
+        let mut spec = SessionSpec::new(
+            goat2_contracts::ThreadId::from("t"),
+            goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "muse".into(),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: "muse".into(),
+                    model: "m".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "tok".into(),
+            },
+        );
+        spec.external_mcp_servers.push(ResolvedExternalMcpServer {
+            name: "ext".into(),
+            provider_name: "ext".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://e".into(),
+                headers,
+            },
+        });
+        let redaction = HelperRedaction::from_spec(&spec);
+        assert!(!redaction.scrub_text(&"é".repeat(8)).contains('é'));
+    }
 
     #[test]
     fn scrub_event_redacts_secrets_in_usage_limited() {

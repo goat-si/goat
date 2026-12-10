@@ -1,0 +1,153 @@
+{
+  "name": "bitbucket pr-submit-review-inline",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      },
+      "verdict": "request-changes",
+      "body": "Overall",
+      "comments": [
+        {
+          "body": "Fix this",
+          "path": "src/a.rs",
+          "position": {
+            "kind": "added",
+            "newLine": 3
+          }
+        },
+        {
+          "body": "Was fine",
+          "path": "src/a.rs",
+          "position": {
+            "kind": "context",
+            "oldLine": 2,
+            "newLine": 2,
+            "side": "left"
+          }
+        }
+      ]
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/comments",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*",
+          "content-type": "application/json"
+        },
+        "json": {
+          "content": {
+            "raw": "Fix this"
+          },
+          "inline": {
+            "path": "src/a.rs",
+            "to": 3
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":1}"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/comments",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*",
+          "content-type": "application/json"
+        },
+        "json": {
+          "content": {
+            "raw": "Was fine"
+          },
+          "inline": {
+            "path": "src/a.rs",
+            "from": 2
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":1}"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/comments",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*",
+          "content-type": "application/json"
+        },
+        "json": {
+          "content": {
+            "raw": "Overall"
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":1}"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/request-changes",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{}"
+      }
+    }
+  ]
+}

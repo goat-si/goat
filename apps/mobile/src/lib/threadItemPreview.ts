@@ -1,4 +1,4 @@
-import { providerErrorPresentation } from "@goat/client-runtime/work-log/provider-error";
+import { providerErrorPresentation } from "@goat2/client/work-log";
 import type { OrchestrationV2TurnItem } from "@goat/contracts";
 
 export function itemPreview(item: OrchestrationV2TurnItem): string | null {

@@ -30,6 +30,7 @@ vi.mock("expo-splash-screen", () => ({
   hide: mocks.splashHide,
 }));
 vi.mock("react-native", () => ({
+  AppState: { addEventListener: () => ({ remove: () => {} }) },
   Platform: { OS: "ios" },
   StatusBar: () => null,
 }));
@@ -105,6 +106,7 @@ vi.mock("../../state/composerCameraRecovery", () => ({
   recoverPendingComposerCameraPhoto: async () => {},
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
+  installComposerDraftBackgroundFlush: () => () => {},
   subscribeComposerDraftModelReconciliation: () => () => {},
 }));
 vi.mock("../../state/threads", () => ({

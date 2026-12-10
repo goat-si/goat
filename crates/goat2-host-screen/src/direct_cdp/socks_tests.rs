@@ -53,7 +53,20 @@ async fn proxy_relay_refusal_policy_and_shutdown() {
     assert_eq!(code, 2);
     let addr = proxy.addr;
     proxy.close().await;
-    assert!(TcpStream::connect(addr).await.is_err());
+    // Another test may bind the freed port at once: what must be gone is a SOCKS answer there.
+    if let Ok(mut stream) = TcpStream::connect(addr).await {
+        let _ = stream.write_all(&[5, 1, 0]).await;
+        let mut greet = [0; 2];
+        let answered = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            stream.read_exact(&mut greet),
+        )
+        .await;
+        assert!(
+            !matches!(answered, Ok(Ok(_)) if greet == [5, 0]),
+            "the proxy still answers after close"
+        );
+    }
 }
 #[tokio::test]
 async fn proxy_refuses_blocked_dns() {
@@ -95,7 +108,9 @@ async fn drop_stops_listener_and_connections() {
     let mut response = [0; 2];
     stream.read_exact(&mut response).await.unwrap();
     drop(proxy);
-    tokio::time::timeout(Duration::from_secs(2), async {
+    // A connect to a closed loopback port is refused at once on Unix but only after about 2 s on
+    // Windows (it retries the SYN), so the bound leaves room for a few attempts there.
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if TcpStream::connect(addr).await.is_err() {
                 break;

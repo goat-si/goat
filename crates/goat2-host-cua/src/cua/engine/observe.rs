@@ -137,8 +137,10 @@ impl CuaAppEngine {
         let Some(driver) = driver.as_ref() else {
             return Err(Self::driver_unavailable_error());
         };
-        let key = Self::bound_key(ctx).expect("bound above");
-        let bound = bound.get_mut(&key).expect("bound above");
+        let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
+        let bound = bound
+            .get_mut(&key)
+            .ok_or_else(super::errors_redaction::not_bound)?;
         let (overlay_pid, overlay_window_id) = (bound.pid, bound.window_id);
         let bound_bundle_id = bound.bundle_id.clone();
         if bound.connection_generation != generation {

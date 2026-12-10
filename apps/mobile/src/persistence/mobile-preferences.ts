@@ -6,11 +6,11 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import { PullRequestSavedViewIdentity } from "@goat/client-runtime/pull-request-saved-views";
 import {
   PULL_REQUEST_SAVED_VIEWS_MAX_COUNT,
   PULL_REQUEST_VIEW_FIELD_MAX_LENGTH,
-  PullRequestSavedViewIdentity,
-} from "@goat/client-runtime/pull-request-saved-views";
+} from "@goat2/client/pull-request-saved-views";
 import {
   ChannelBotRef,
   EnvironmentId,
@@ -577,7 +577,9 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   });
 
   const loadUnlocked = Effect.gen(function* () {
-    const databaseResult = yield* Effect.result(database.loadPreferencesJson);
+    const [databaseResult, fallbackResult] = yield* Effect.all([
+      Effect.result(database.loadPreferencesJson), Effect.result(secureStorage.getItem(PREFERENCES_FALLBACK_KEY)),
+    ], { concurrency: 2 });
     const databaseAvailable = databaseResult._tag === "Success";
     const storedJson = databaseAvailable
       ? databaseResult.success
@@ -587,8 +589,6 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
         Effect.annotateLogs({ cause: databaseResult.failure }),
       );
     }
-
-    const fallbackResult = yield* Effect.result(secureStorage.getItem(PREFERENCES_FALLBACK_KEY));
     let fallbackJson: string | null = null;
     if (fallbackResult._tag === "Success") {
       fallbackJson = fallbackResult.success;

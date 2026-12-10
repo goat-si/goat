@@ -14,6 +14,16 @@ interface MetroTransformOptionsResult {
 }
 
 interface MetroConfigLike {
+  readonly resolver?: {
+    readonly resolveRequest?: (
+      context: {
+        readonly originModulePath: string;
+        readonly resolveRequest: () => { readonly type: string; readonly filePath?: string };
+      },
+      moduleName: string,
+      platform: string,
+    ) => { readonly type: string; readonly filePath?: string };
+  };
   readonly transformer?: {
     readonly getTransformOptions?: (
       entryPoints: ReadonlyArray<string>,
@@ -40,6 +50,32 @@ describe("metro.config.js", () => {
       );
       expect(result.transform?.inlineRequires).not.toBe(true);
       expect(result.transform?.experimentalImportSupport).not.toBe(false);
+    }
+  });
+
+  it("hands redirected workspace modules to their stand-ins, except inside the stand-in", async () => {
+    const config: MetroConfigLike = await Promise.resolve(requireFromMobile("./metro.config.js"));
+    const resolveRequest = config.resolver?.resolveRequest;
+    if (resolveRequest === undefined) throw new Error("metro.config.js has no resolveRequest");
+    const workspaceRoot = NodePath.resolve(mobileRoot, "../..");
+    const redirects = requireFromMobile("./startup-module-redirects.js") as Record<string, string>;
+    expect(Object.keys(redirects).length).toBeGreaterThan(0);
+    for (const [from, to] of Object.entries(redirects)) {
+      const original = NodePath.join(workspaceRoot, from);
+      const standIn = NodePath.join(workspaceRoot, to);
+      expect(NodeFS.existsSync(original), from).toBe(true);
+      expect(NodeFS.existsSync(standIn), to).toBe(true);
+      const resolveFrom = (originModulePath: string) =>
+        resolveRequest(
+          { originModulePath, resolveRequest: () => ({ type: "sourceFile", filePath: original }) },
+          "./original",
+          "ios",
+        );
+      expect(resolveFrom(NodePath.join(NodePath.dirname(original), "importer.ts"))).toEqual({
+        type: "sourceFile",
+        filePath: standIn,
+      });
+      expect(resolveFrom(standIn)).toEqual({ type: "sourceFile", filePath: original });
     }
   });
 });

@@ -863,6 +863,8 @@ fn from_snapshot(
         status,
         auth,
         models: models.unwrap_or_default(),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         checked_at,
         message,
     }

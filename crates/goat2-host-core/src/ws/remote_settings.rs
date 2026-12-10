@@ -295,6 +295,8 @@ impl<'a> PeerSecretFilter<'a> {
                 self.redact_opt(&mut setup.documentation_url);
             }
             self.redact_opt(&mut entry.capabilities.sessions.follow_up.reason);
+            // Holds the probe's own message when the probe failed (`plan_mode_support`).
+            self.redact_opt(&mut entry.plan_mode.reason);
             if let Some(auth_flow) = entry.auth_flow.as_mut() {
                 self.sanitize_auth_state(auth_flow);
             }
@@ -311,6 +313,10 @@ impl<'a> PeerSecretFilter<'a> {
             if let Some(install) = entry.install.as_mut() {
                 self.sanitize_install_state(install);
             }
+            if let Some(manifest) = entry.capability_manifest.as_mut() {
+                // Falls back to the auth label, so it carries the same account text.
+                self.redact_opt(&mut manifest.plan_tier);
+            }
 
             let probe = &mut entry.probe;
             self.redact_opt(&mut probe.version);
@@ -319,6 +325,7 @@ impl<'a> PeerSecretFilter<'a> {
             }
             self.redact_opt(&mut probe.binary_path);
             self.redact_opt(&mut probe.message);
+            self.redact_opt(&mut probe.catalog_fetched_at);
 
             self.redact_opt(&mut probe.auth.auth_type);
             self.redact_opt(&mut probe.auth.label);
@@ -326,6 +333,7 @@ impl<'a> PeerSecretFilter<'a> {
             self.redact_opt(&mut probe.auth.profile_id);
             self.redact_opt(&mut probe.auth.workspace_id);
             self.redact_opt(&mut probe.auth.endpoint);
+            self.redact_opt(&mut probe.auth.plan_tier);
             if let Some(action) = probe.auth.action.as_mut() {
                 if !self.is_identifier_safe(&action.url) {
                     probe.auth.action = None;
@@ -356,6 +364,16 @@ impl<'a> PeerSecretFilter<'a> {
                         *alias = self.redact_str(alias);
                         true
                     });
+                }
+                if let Some(caps) = model.capabilities.as_mut() {
+                    self.redact_opt(&mut caps.retirement_at);
+                    if caps
+                        .upgrade_target_slug
+                        .as_deref()
+                        .is_some_and(|slug| !self.is_identifier_safe(slug))
+                    {
+                        caps.upgrade_target_slug = None;
+                    }
                 }
                 if let Some(caps) = model.capabilities.as_mut()
                     && let Some(descriptors) = caps.option_descriptors.as_mut()

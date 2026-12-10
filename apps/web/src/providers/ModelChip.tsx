@@ -26,6 +26,7 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
+import { ComposerExtraOptions, ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
 import { HintTooltip } from "@v1/hint-tooltip";
 
 // The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
@@ -537,6 +538,7 @@ function ComposerEffortLayer({ selection: given, model, reasoning, disabled, foc
       {selectableProviderOptionChoices(tier).map((choice) => <button key={choice.id} type="button" disabled={disabled} aria-pressed={optionValue(selection, tier) === choice.id} onClick={() => onPick(withOption(selection, tier.id, choice.id))} style={{ all: "unset", ...text(12, INK, 500), cursor: disabled ? "default" : "pointer", flex: 1, textAlign: "center", padding: 5, borderRadius: 6, ...(optionValue(selection, tier) === choice.id ? { backgroundColor: "var(--goat2-popover, #FFFFFF)", boxShadow: "var(--goat2-shadow-effort-thumb)" } : {}) }}>{translateTrait(choice.label, t)}</button>)}
     </div></div> : null}
     {fast ? <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between" }}><span style={text(12, MUTED, 500)}>{t("modelChip.effort.fastMode")}</span><button type="button" role="switch" aria-label={t("modelChip.effort.fastMode")} aria-checked={optionValue(selection, fast) === true} disabled={disabled} onClick={() => onPick(withOption(selection, fast.id, optionValue(selection, fast) !== true))} style={{ background: optionValue(selection, fast) === true ? INK : "var(--goat2-input-border, #DFDFDF)", border: 0, borderRadius: 99, height: 16, width: 26 }}><span style={{ background: "white", borderRadius: 99, display: "block", height: 12, width: 12, transform: optionValue(selection, fast) === true ? "translateX(10px)" : "none" }} /></button></div> : null}
+    <ComposerExtraOptions selection={selection} model={model} disabled={disabled} onPick={onPick} />
   </div>;
 }
 
@@ -824,7 +826,10 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
               {sections.map((s) => (
                 <div key={s.key} role="group" aria-label={s.title} data-model-section={s.key}>
                   <div style={{ paddingBottom: 1, paddingInline: 9, paddingTop: 9 }}>
-                    <div style={headerStyle}>{s.title}</div>
+                    <div style={{ alignItems: "center", display: "flex", gap: 6, justifyContent: "space-between" }}>
+                      <div style={headerStyle}>{s.title}</div>
+                      {s.entry ? <ProviderLoginBadge entry={s.entry} /> : null}
+                    </div>
                     {s.handoffHint ? (
                       <div data-handoff-hint="" style={{ ...text(11, FAINT), marginTop: 1 }}>
                         {handoffHintText}
@@ -851,6 +856,7 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
                               </span>
                             </button>
                           </HintTooltip>
+                          <ModelCapabilityPills model={model} />
                           <button type="button" aria-label={fav ? t("providers.modelChip.favRemove", { model: model.name }) : t("providers.modelChip.favAdd", { model: model.name })} aria-pressed={fav}
                             onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))}
                             style={{ all: "unset", alignItems: "center", cursor: "pointer", display: "flex", flexShrink: 0, height: 22, justifyContent: "center", width: 18 }}>

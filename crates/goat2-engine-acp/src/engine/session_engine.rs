@@ -4,6 +4,9 @@ use super::*;
 
 #[async_trait]
 impl EngineSession for AcpSession {
+    fn reports_turn_started(&self) -> bool {
+        true
+    }
     fn live_capabilities(&self) -> Option<ProviderCapabilities> {
         self.shared.init.get()?;
         Some(self.negotiated_capabilities())
@@ -126,20 +129,20 @@ impl EngineSession for AcpSession {
                 steered_inputs: Vec::new(),
                 permission_decline: None,
             });
+            if let Some(run_id) = settings.run_id.clone() {
+                emit(
+                    shared,
+                    EngineEvent::TurnStarted {
+                        run_id,
+                        turn: goat2_contracts::EngineTurnRef {
+                            driver: shared.flavor.engine_driver(),
+                            id: turn_id.clone(),
+                        },
+                    },
+                );
+            }
             (turn_id, wake)
         };
-        if let Some(run_id) = settings.run_id.clone() {
-            emit(
-                shared,
-                EngineEvent::TurnStarted {
-                    run_id,
-                    turn: goat2_contracts::EngineTurnRef {
-                        driver: shared.flavor.engine_driver(),
-                        id: turn_id.clone(),
-                    },
-                },
-            );
-        }
         for frame in wake.buffer.into_frames() {
             shared.on_session_update_inner(&frame, true);
         }
@@ -241,7 +244,7 @@ impl EngineSession for AcpSession {
         // P0-01.8: a steer carries no GOAT memory (no preamble, and the host appends recall
         // only to a turn start's input), so it is written ungated.
         match shared
-            .send_prompt(turn_id.to_owned(), prompt_seq, blocks, None)
+            .send_prompt(turn_id.to_owned(), prompt_seq, blocks, None, None)
             .await
         {
             Ok(()) => {
@@ -264,9 +267,11 @@ impl EngineSession for AcpSession {
                 shared.rearm_idle_settlement();
                 shared.rearm_transcript_settlement();
                 match not_sent {
-                    PromptNotSent::Refused | PromptNotSent::NotWritten => SteerResult::Declined {
-                        reason: not_sent.to_string(),
-                    },
+                    PromptNotSent::Refused | PromptNotSent::Stopped | PromptNotSent::NotWritten => {
+                        SteerResult::Declined {
+                            reason: not_sent.to_string(),
+                        }
+                    }
                     PromptNotSent::Failed(_) => SteerResult::Unknown {
                         reason: not_sent.to_string(),
                     },
@@ -277,6 +282,16 @@ impl EngineSession for AcpSession {
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         let shared = &self.shared;
+        // The host's stop during a start names no turn yet: it stops the start in flight, so a
+        // turn not yet registered is declined and a prompt not yet written is withdrawn. Once the
+        // start is accepted the host stops that turn by its id.
+        if turn_id.is_empty() {
+            let mut state = shared.state.lock().expect("state");
+            if state.starting {
+                state.starting_stopped = true;
+            }
+            return Ok(());
+        }
         {
             let mut state = shared.state.lock().expect("state");
             if state

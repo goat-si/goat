@@ -80,23 +80,37 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
       const { File } = await import("expo-file-system");
       const directory = await getOutboxDirectory();
 
-      for (const entry of directory.list()) {
-        if (!(entry instanceof File) || !entry.name.endsWith(".json")) {
-          continue;
-        }
-        try {
-          messages.push(decodeQueuedThreadMessage(JSON.parse(await entry.text()) as unknown));
-        } catch (cause) {
-          errors.push(
-            new ThreadOutboxStorageError({
-              operation: "read-message",
-              environmentId: null,
-              threadId: null,
-              messageId: null,
-              fileName: entry.name,
-              cause,
-            }),
-          );
+      const entries = directory
+        .list()
+        .filter(
+          (entry): entry is InstanceType<typeof File> =>
+            entry instanceof File && entry.name.endsWith(".json"),
+        );
+      // Limit outstanding file reads while allowing independent messages to load together.
+      for (let offset = 0; offset < entries.length; offset += 16) {
+        const results = await Promise.all(
+          entries.slice(offset, offset + 16).map(async (entry) => {
+            try {
+              return {
+                message: decodeQueuedThreadMessage(JSON.parse(await entry.text()) as unknown),
+              };
+            } catch (cause) {
+              return {
+                error: new ThreadOutboxStorageError({
+                  operation: "read-message",
+                  environmentId: null,
+                  threadId: null,
+                  messageId: null,
+                  fileName: entry.name,
+                  cause,
+                }),
+              };
+            }
+          }),
+        );
+        for (const result of results) {
+          if (result.message) messages.push(result.message);
+          if (result.error) errors.push(result.error);
         }
       }
     } catch (cause) {

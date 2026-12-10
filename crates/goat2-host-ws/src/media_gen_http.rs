@@ -1,0 +1,678 @@
+//! HTTP routes for official BYOK media generation, editing, capabilities, and save-to-path.
+//!
+//! Two routers share the exact same Layer 2 `MediaGenService` engine:
+//! - `router(...)`: loopback UI routes merged inside `auth_routing_router` (Bearer `ui_token` +
+//!   `HttpGuard` CORS, +0 lines in `crates/goat2-host/src/server.rs`).
+//! - `phone_router(...)`: Pen 2 paired-phone routes mounted inside `phone_router_with_services_and_mode`
+//!   behind `require_paired_phone` + `orchestration:operate` scope, forcing `is_phone_caller = true`
+//!   so paired mobile devices can never write arbitrary host `output_path`s (thread blobs only).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use goat2_contracts::{
+    MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs, MediaSaveOutputArgs,
+    ThreadId,
+};
+use goat2_host_assets::assets::AssetService;
+use goat2_host_media_gen::{
+    MediaExecutionContext, MediaGenError, MediaGenService, validate_thread_id,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::account_http::{
+    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
+    read_bounded_body,
+};
+use crate::api::WsHost;
+use crate::http_guard::HttpGuard;
+
+const MAX_MEDIA_GEN_HTTP_BODY: usize = 256 * 1024;
+
+#[derive(Clone)]
+struct MediaGenHttpState {
+    host: Arc<dyn WsHost>,
+    assets_override: Option<Arc<AssetService>>,
+    data_dir: PathBuf,
+    ui_token: Option<String>,
+    http_guard: Option<HttpGuard>,
+    is_phone_caller: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpGenerateImageBody {
+    thread_id: String,
+    #[serde(flatten)]
+    args: MediaGenerateImageArgs,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpEditImageBody {
+    thread_id: String,
+    #[serde(flatten)]
+    args: MediaEditImageArgs,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpGenerateVideoBody {
+    thread_id: String,
+    #[serde(flatten)]
+    args: MediaGenerateVideoArgs,
+}
+
+/// Loopback UI router (`/api/media-gen/*`) authenticated with `ui_token` + `HttpGuard`.
+pub fn router(
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    ui_token: String,
+    http_guard: HttpGuard,
+) -> Router {
+    let state = MediaGenHttpState {
+        host,
+        assets_override: None,
+        data_dir,
+        ui_token: Some(ui_token),
+        http_guard: Some(http_guard),
+        is_phone_caller: false,
+    };
+    build_routes(state)
+}
+
+/// Paired-phone Pen 2 router (`/api/media-gen/*`): caller middleware enforces `require_paired_phone`
+/// and `orchestration:operate`; never uses `ui_token` and forces `is_phone_caller = true`.
+pub fn phone_router(host: Arc<dyn WsHost>, assets: Arc<AssetService>, data_dir: PathBuf) -> Router {
+    let state = MediaGenHttpState {
+        host,
+        assets_override: Some(assets),
+        data_dir,
+        ui_token: None,
+        http_guard: None,
+        is_phone_caller: true,
+    };
+    build_routes(state)
+}
+
+fn build_routes(state: MediaGenHttpState) -> Router {
+    Router::new()
+        .route(
+            "/api/media-gen/capabilities",
+            get(handle_capabilities).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/generate-image",
+            post(handle_generate_image).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/edit-image",
+            post(handle_edit_image).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/generate-video",
+            post(handle_generate_video).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/save-output",
+            post(handle_save_output).options(handle_preflight),
+        )
+        .with_state(state)
+}
+
+async fn handle_preflight(State(state): State<MediaGenHttpState>, headers: HeaderMap) -> Response {
+    match &state.http_guard {
+        Some(guard) => cors_preflight_response(
+            guard,
+            &headers,
+            "GET, POST, OPTIONS",
+            "authorization, content-type",
+        ),
+        None => Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(Body::empty())
+            .unwrap_or_else(|_| Response::new(Body::empty())),
+    }
+}
+
+fn finish(state: &MediaGenHttpState, headers: &HeaderMap, mut resp: Response) -> Response {
+    attach_no_store_headers(&mut resp);
+    if let Some(guard) = &state.http_guard {
+        attach_origin_cors(guard, headers, &mut resp);
+    }
+    resp
+}
+
+fn check_auth(state: &MediaGenHttpState, headers: &HeaderMap) -> Result<(), Box<Response>> {
+    if let Some(token) = &state.ui_token
+        && !auth_ok(headers, token)
+    {
+        return Err(Box::new(finish(
+            state,
+            headers,
+            json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({"error": {"code": "unauthorized", "message": "Invalid or missing authorization token."}}),
+            ),
+        )));
+    }
+    Ok(())
+}
+
+fn service_for(state: &MediaGenHttpState) -> Result<MediaGenService, Box<Response>> {
+    let assets = state
+        .assets_override
+        .clone()
+        .or_else(|| state.host.asset_service())
+        .ok_or_else(|| {
+            Box::new(json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error": {"code": "media_gen_unavailable", "message": "Media service unavailable on this host."}}),
+            ))
+        })?;
+    Ok(MediaGenService::new(assets, state.data_dir.clone()))
+}
+
+fn error_response(state: &MediaGenHttpState, headers: &HeaderMap, err: MediaGenError) -> Response {
+    let status = match err {
+        MediaGenError::InvalidRequest(_)
+        | MediaGenError::UnsupportedCapability(_)
+        | MediaGenError::ParamConflict(_)
+        | MediaGenError::DeprecatedOrShutdown(_) => StatusCode::BAD_REQUEST,
+        MediaGenError::AuthMissing(_) | MediaGenError::PathDenied(_) => StatusCode::FORBIDDEN,
+        MediaGenError::IdempotencyConflict(_) => StatusCode::CONFLICT,
+        MediaGenError::QuotaExceeded(_) => StatusCode::TOO_MANY_REQUESTS,
+        MediaGenError::SafetyBlocked(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        MediaGenError::SsrfBlocked(_) => StatusCode::FORBIDDEN,
+        MediaGenError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
+        MediaGenError::Cancelled(_) => StatusCode::REQUEST_TIMEOUT,
+        MediaGenError::Provider(_) | MediaGenError::Storage(_) => StatusCode::BAD_GATEWAY,
+    };
+    finish(
+        state,
+        headers,
+        json_response(
+            status,
+            json!({
+                "error": {
+                    "code": err.code(),
+                    "message": err.safe_message(),
+                    "retryable": err.retryable(),
+                }
+            }),
+        ),
+    )
+}
+
+async fn resolve_exec_ctx(
+    state: &MediaGenHttpState,
+    raw_thread_id: &str,
+) -> Result<MediaExecutionContext, MediaGenError> {
+    let thread_id = ThreadId::new(raw_thread_id.trim().to_owned());
+    validate_thread_id(&thread_id)?;
+    let ctx = state
+        .host
+        .thread_media_context(&thread_id)
+        .await
+        .ok_or_else(|| MediaGenError::InvalidRequest("Unknown threadId.".into()))?;
+    Ok(MediaExecutionContext {
+        thread_id,
+        workspace_root: ctx.workspace_root,
+        runtime_mode: ctx.runtime_mode,
+        is_plan_mode: ctx.is_plan_mode,
+        is_phone_caller: state.is_phone_caller,
+    })
+}
+
+async fn handle_capabilities(
+    State(state): State<MediaGenHttpState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return *resp;
+    }
+    let svc = match service_for(&state) {
+        Ok(s) => s,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    finish(
+        &state,
+        &headers,
+        json_response(StatusCode::OK, json!(svc.capabilities())),
+    )
+}
+
+async fn handle_generate_image(
+    State(state): State<MediaGenHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return *resp;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_MEDIA_GEN_HTTP_BODY).await {
+        Ok(b) => b,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let parsed: HttpGenerateImageBody = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            return error_response(
+                &state,
+                &headers,
+                MediaGenError::InvalidRequest(format!("Invalid JSON payload: {e}")),
+            );
+        }
+    };
+    let svc = match service_for(&state) {
+        Ok(s) => s,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let ctx = match resolve_exec_ctx(&state, &parsed.thread_id).await {
+        Ok(c) => c,
+        Err(err) => return error_response(&state, &headers, err),
+    };
+    match svc.generate_image(&ctx, &parsed.args).await {
+        Ok(result) => finish(
+            &state,
+            &headers,
+            json_response(StatusCode::OK, json!(result)),
+        ),
+        Err(err) => error_response(&state, &headers, err),
+    }
+}
+
+async fn handle_edit_image(
+    State(state): State<MediaGenHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return *resp;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_MEDIA_GEN_HTTP_BODY).await {
+        Ok(b) => b,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let parsed: HttpEditImageBody = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            return error_response(
+                &state,
+                &headers,
+                MediaGenError::InvalidRequest(format!("Invalid JSON payload: {e}")),
+            );
+        }
+    };
+    let svc = match service_for(&state) {
+        Ok(s) => s,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let ctx = match resolve_exec_ctx(&state, &parsed.thread_id).await {
+        Ok(c) => c,
+        Err(err) => return error_response(&state, &headers, err),
+    };
+    match svc.edit_image(&ctx, &parsed.args).await {
+        Ok(result) => finish(
+            &state,
+            &headers,
+            json_response(StatusCode::OK, json!(result)),
+        ),
+        Err(err) => error_response(&state, &headers, err),
+    }
+}
+
+async fn handle_generate_video(
+    State(state): State<MediaGenHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return *resp;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_MEDIA_GEN_HTTP_BODY).await {
+        Ok(b) => b,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let parsed: HttpGenerateVideoBody = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            return error_response(
+                &state,
+                &headers,
+                MediaGenError::InvalidRequest(format!("Invalid JSON payload: {e}")),
+            );
+        }
+    };
+    let svc = match service_for(&state) {
+        Ok(s) => s,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let ctx = match resolve_exec_ctx(&state, &parsed.thread_id).await {
+        Ok(c) => c,
+        Err(err) => return error_response(&state, &headers, err),
+    };
+    match svc.generate_video(&ctx, &parsed.args).await {
+        Ok(result) => finish(
+            &state,
+            &headers,
+            json_response(StatusCode::OK, json!(result)),
+        ),
+        Err(err) => error_response(&state, &headers, err),
+    }
+}
+
+async fn handle_save_output(
+    State(state): State<MediaGenHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return *resp;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_MEDIA_GEN_HTTP_BODY).await {
+        Ok(b) => b,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let parsed: MediaSaveOutputArgs = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            return error_response(
+                &state,
+                &headers,
+                MediaGenError::InvalidRequest(format!("Invalid JSON payload: {e}")),
+            );
+        }
+    };
+    let svc = match service_for(&state) {
+        Ok(s) => s,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let ctx = match resolve_exec_ctx(&state, &parsed.thread_id).await {
+        Ok(c) => c,
+        Err(err) => return error_response(&state, &headers, err),
+    };
+    match svc.save_output_to_path(&ctx, &parsed.attachment_id, &parsed.output_path) {
+        Ok(result) => finish(
+            &state,
+            &headers,
+            json_response(StatusCode::OK, json!(result)),
+        ),
+        Err(err) => error_response(&state, &headers, err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_host_ports::api::{CardUpdate, Command, CommandReply, StreamingItem, ThreadLive};
+
+    struct DummyWsHost {
+        assets: Arc<AssetService>,
+        store: Arc<dyn goat2_host_store::ThreadStore>,
+        data_dir: PathBuf,
+        is_plan_mode: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl WsHost for DummyWsHost {
+        fn ui_token(&self) -> String {
+            "secret-tok".into()
+        }
+        fn store(&self) -> Arc<dyn goat2_host_store::ThreadStore> {
+            self.store.clone()
+        }
+        fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
+            Vec::new()
+        }
+        fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<CardUpdate> {
+            tokio::sync::broadcast::channel(1).1
+        }
+        fn watch_thread(
+            &self,
+            _: &ThreadId,
+        ) -> (
+            tokio::sync::broadcast::Receiver<ThreadLive>,
+            Vec<StreamingItem>,
+        ) {
+            (tokio::sync::broadcast::channel(1).1, Vec::new())
+        }
+        fn live_streams(&self, _: &ThreadId, _: &[u64]) -> std::collections::HashSet<u64> {
+            std::collections::HashSet::new()
+        }
+        fn running_items(&self, _: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
+            Vec::new()
+        }
+        fn item_is_running(&self, _: &ThreadId, _: &Arc<goat2_contracts::TurnItem>) -> bool {
+            false
+        }
+        fn asset_service(&self) -> Option<Arc<AssetService>> {
+            Some(self.assets.clone())
+        }
+        async fn thread_media_context(
+            &self,
+            thread_id: &ThreadId,
+        ) -> Option<crate::api::MediaCallerContext> {
+            if thread_id.as_str() != "thr_1" {
+                return None;
+            }
+            Some(crate::api::MediaCallerContext {
+                workspace_root: Some(self.data_dir.join("ws")),
+                runtime_mode: goat2_contracts::RuntimeMode::AutoAcceptEdits,
+                is_plan_mode: self.is_plan_mode,
+            })
+        }
+        fn storage_measure_dir(&self) -> Option<PathBuf> {
+            Some(self.data_dir.clone())
+        }
+        async fn command(&self, _command: Command) -> CommandReply {
+            unreachable!()
+        }
+    }
+
+    fn make_state_with_plan(
+        is_phone_caller: bool,
+        is_plan_mode: bool,
+    ) -> (tempfile::TempDir, MediaGenHttpState) {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(data_dir.join("ws")).unwrap();
+        let (store, _) = goat2_host_store::LaneAStore::open(&data_dir).unwrap();
+        let store: Arc<dyn goat2_host_store::ThreadStore> = Arc::new(store);
+        let assets = Arc::new(AssetService::new(
+            data_dir.join("threads"),
+            store.clone(),
+            Some(data_dir.clone()),
+        ));
+        let host: Arc<dyn WsHost> = Arc::new(DummyWsHost {
+            assets: assets.clone(),
+            store,
+            data_dir: data_dir.clone(),
+            is_plan_mode,
+        });
+        let state = MediaGenHttpState {
+            host,
+            assets_override: Some(assets),
+            data_dir,
+            ui_token: if is_phone_caller {
+                None
+            } else {
+                Some("secret-tok".into())
+            },
+            http_guard: None,
+            is_phone_caller,
+        };
+        (tmp, state)
+    }
+
+    fn make_state(is_phone_caller: bool) -> (tempfile::TempDir, MediaGenHttpState) {
+        make_state_with_plan(is_phone_caller, false)
+    }
+
+    #[tokio::test]
+    async fn http_disconnect_drops_pending_handler_after_request_body() {
+        use std::time::Duration;
+        struct Guard(Arc<tokio::sync::Notify>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let dropped = Arc::new(tokio::sync::Notify::new());
+        let app = Router::new().route(
+            "/probe",
+            post({
+                let entered = entered.clone();
+                let dropped = dropped.clone();
+                move |body: Body| async move {
+                    axum::body::to_bytes(body, 1024).await.unwrap();
+                    let _guard = Guard(dropped);
+                    entered.notify_one();
+                    std::future::pending::<()>().await;
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = tokio::spawn(async move {
+            reqwest::Client::new()
+                .post(format!("http://{addr}/probe"))
+                .body("{}")
+                .send()
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        client.abort();
+        let released = tokio::time::timeout(Duration::from_secs(2), dropped.notified()).await;
+        server.abort();
+        assert!(released.is_ok(), "disconnect did not drop handler future");
+    }
+
+    #[tokio::test]
+    async fn local_router_enforces_bearer_token_and_returns_capabilities() {
+        let (_tmp, state) = make_state(false);
+        let unauth = handle_capabilities(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer secret-tok".parse().unwrap());
+        let ok = handle_capabilities(State(state), headers).await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(ok.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let models = parsed["models"].as_array().unwrap();
+        assert!(
+            models
+                .iter()
+                .any(|m| m["modelId"] == "gemini-nano-banana-3")
+        );
+        assert!(
+            models
+                .iter()
+                .any(|m| m["modelId"] == "grok-imagine-video-1.5")
+        );
+        assert!(
+            !models
+                .iter()
+                .any(|m| m["modelId"].as_str().unwrap_or("").starts_with("sora"))
+        );
+    }
+
+    #[tokio::test]
+    async fn phone_router_rejects_arbitrary_host_output_path_writes() {
+        let (_tmp, state) = make_state(true);
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        let body = Body::from(
+            serde_json::to_vec(&json!({
+                "threadId": "thr_1",
+                "attachmentId": "att_1",
+                "outputPath": "/tmp/escape.png"
+            }))
+            .unwrap(),
+        );
+        let res = handle_save_output(State(state), headers, body).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["error"]["code"], "path_denied");
+    }
+
+    #[tokio::test]
+    async fn rejects_traversal_unknown_thread_and_plan_mode_output_path() {
+        let (_tmp, state) = make_state(false);
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer secret-tok".parse().unwrap());
+        headers.insert("content-type", "application/json".parse().unwrap());
+
+        // Traversal threadId -> 400 invalid_request before any input read or vendor call.
+        let res_trav = handle_generate_image(
+            State(state.clone()),
+            headers.clone(),
+            Body::from(
+                serde_json::to_vec(&json!({
+                    "threadId": "../escape",
+                    "prompt": "clean mark"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(res_trav.status(), StatusCode::BAD_REQUEST);
+
+        // Unknown threadId -> 400 invalid_request.
+        let res_unknown = handle_generate_image(
+            State(state),
+            headers.clone(),
+            Body::from(
+                serde_json::to_vec(&json!({
+                    "threadId": "thr_does_not_exist",
+                    "prompt": "clean mark"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(res_unknown.status(), StatusCode::BAD_REQUEST);
+
+        // Plan mode thread blocks even relative outputPath writes -> 403 path_denied.
+        let (_tmp2, plan_state) = make_state_with_plan(false, true);
+        let res_plan = handle_save_output(
+            State(plan_state),
+            headers,
+            Body::from(
+                serde_json::to_vec(&json!({
+                    "threadId": "thr_1",
+                    "attachmentId": "att_1",
+                    "outputPath": "assets/out.png"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(res_plan.status(), StatusCode::FORBIDDEN);
+        let bytes = axum::body::to_bytes(res_plan.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["error"]["code"], "path_denied");
+    }
+}

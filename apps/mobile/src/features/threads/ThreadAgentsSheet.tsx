@@ -10,7 +10,7 @@ import {
   type OrchestrationV2Subagent,
   type ThreadId,
 } from "@goat/contracts";
-import { deriveSubagentElapsedMs, formatDuration } from "@goat/shared/orchestrationTiming";
+import { deriveSubagentElapsedMs, formatDuration } from "@goat2/client/orchestration-timing";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";

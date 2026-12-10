@@ -90,6 +90,8 @@ export const FORGE_PANEL_COMMANDS = {
   gitCheckoutBranch: { type: "git_checkout_branch" },
   gitPreparePullRequestThread: { type: "git_prepare_pull_request_thread" },
   gitInit: { type: "git_init" },
+  /** One hunk's patch staged, unstaged, reverted or reapplied (the Changes panel's hunk actions). */
+  gitApplyPatch: { type: "git_apply_patch" },
   publishRepository: { type: "publish_repository" },
   gitDeleteBranch: { type: "git_delete_branch" },
 } as const satisfies Readonly<Record<string, { readonly type: ClientFrameType; readonly readOnly?: true }>>;

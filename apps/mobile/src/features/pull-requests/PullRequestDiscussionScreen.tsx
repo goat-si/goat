@@ -14,7 +14,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { pullRequestConversationThreads, type PullRequestThreadComment } from "@goat/contracts";
 import { useRef, useState } from "react";
-import { isUnknownRequestTagError } from "@goat/client-runtime/hub-nodes";
+import { isUnknownRequestTagError } from "@goat2/client/hub-nodes";
 import { useSafeGT } from "../../i18n/safeGT";
 import { Platform, ScrollView, View, type ScrollViewInstance } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";

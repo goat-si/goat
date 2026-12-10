@@ -1,0 +1,234 @@
+{
+  "name": "contents-paged",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.diff_file_contents",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "changeType": "change",
+      "oldPath": "src/file",
+      "newPath": "src/file"
+    },
+    "result": {
+      "oldContents": "old",
+      "newContents": "new"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "old_path": "x0",
+            "new_path": "x0",
+            "diff": ""
+          },
+          {
+            "old_path": "x1",
+            "new_path": "x1",
+            "diff": ""
+          },
+          {
+            "old_path": "x2",
+            "new_path": "x2",
+            "diff": ""
+          },
+          {
+            "old_path": "x3",
+            "new_path": "x3",
+            "diff": ""
+          },
+          {
+            "old_path": "x4",
+            "new_path": "x4",
+            "diff": ""
+          },
+          {
+            "old_path": "x5",
+            "new_path": "x5",
+            "diff": ""
+          },
+          {
+            "old_path": "x6",
+            "new_path": "x6",
+            "diff": ""
+          },
+          {
+            "old_path": "x7",
+            "new_path": "x7",
+            "diff": ""
+          },
+          {
+            "old_path": "x8",
+            "new_path": "x8",
+            "diff": ""
+          },
+          {
+            "old_path": "x9",
+            "new_path": "x9",
+            "diff": ""
+          },
+          {
+            "old_path": "x10",
+            "new_path": "x10",
+            "diff": ""
+          },
+          {
+            "old_path": "x11",
+            "new_path": "x11",
+            "diff": ""
+          },
+          {
+            "old_path": "x12",
+            "new_path": "x12",
+            "diff": ""
+          },
+          {
+            "old_path": "x13",
+            "new_path": "x13",
+            "diff": ""
+          },
+          {
+            "old_path": "x14",
+            "new_path": "x14",
+            "diff": ""
+          },
+          {
+            "old_path": "x15",
+            "new_path": "x15",
+            "diff": ""
+          },
+          {
+            "old_path": "x16",
+            "new_path": "x16",
+            "diff": ""
+          },
+          {
+            "old_path": "x17",
+            "new_path": "x17",
+            "diff": ""
+          },
+          {
+            "old_path": "x18",
+            "new_path": "x18",
+            "diff": ""
+          },
+          {
+            "old_path": "x19",
+            "new_path": "x19",
+            "diff": ""
+          },
+          {
+            "old_path": "x20",
+            "new_path": "x20",
+            "diff": ""
+          },
+          {
+            "old_path": "x21",
+            "new_path": "x21",
+            "diff": ""
+          },
+          {
+            "old_path": "x22",
+            "new_path": "x22",
+            "diff": ""
+          },
+          {
+            "old_path": "x23",
+            "new_path": "x23",
+            "diff": ""
+          },
+          {
+            "old_path": "x24",
+            "new_path": "x24",
+            "diff": ""
+          },
+          {
+            "old_path": "x25",
+            "new_path": "x25",
+            "diff": ""
+          },
+          {
+            "old_path": "x26",
+            "new_path": "x26",
+            "diff": ""
+          },
+          {
+            "old_path": "x27",
+            "new_path": "x27",
+            "diff": ""
+          },
+          {
+            "old_path": "x28",
+            "new_path": "x28",
+            "diff": ""
+          },
+          {
+            "old_path": "x29",
+            "new_path": "x29",
+            "diff": ""
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=2"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "old_path": "src/file",
+            "new_path": "src/file",
+            "diff": "@@ -1 +1 @@\n-old\n+new\n"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "diff_refs": {
+            "base_sha": "abc",
+            "head_sha": "def",
+            "start_sha": "abc"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/repository/files/src%2Ffile/raw?ref=abc"
+      },
+      "response": {
+        "status": 200,
+        "body": "old"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/repository/files/src%2Ffile/raw?ref=def"
+      },
+      "response": {
+        "status": 200,
+        "body": "new"
+      }
+    }
+  ]
+}

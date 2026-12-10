@@ -105,7 +105,10 @@ impl CuaAppEngine {
         let session = host_cursor_session_for_generation(inner.generation);
         let desired_cursor = self.cursor_config();
         let revived = {
-            let driver = inner.driver.as_ref().expect("checked above");
+            let Some(driver) = inner.driver.as_ref() else {
+                self.handle_driver_drop_locked(inner).await;
+                return SessionRecoveryOutcome::RecycledDriver;
+            };
             self.revive_session_on_driver(driver, &session, deadline)
                 .await
         };
@@ -148,17 +151,19 @@ impl CuaAppEngine {
             .load(std::sync::atomic::Ordering::Acquire);
         let recycling_suspect = inner.timeout_suspect
             || (inner.session_recycle_pending && !self.has_other_thread_in_flight(current_thread));
-        // discipline-allow: suppression-reason moved unchanged from cua/engine.rs
-        #[allow(clippy::unnecessary_unwrap)]
-        if inner.driver.is_some()
+        if inner
+            .driver
+            .as_ref()
+            .is_some_and(|driver| !driver.is_connection_lost())
             && !capture_dirty
             && !recycling_suspect
             && wanted == inner.admitted
-            && !inner.driver.as_ref().expect("checked").is_connection_lost()
         {
             let sync_key = (inner.generation, desired_cursor.clone());
             if inner.cursor_synced.as_ref() != Some(&sync_key) {
-                let d = inner.driver.as_ref().expect("checked");
+                let Some(d) = inner.driver.as_ref() else {
+                    return Err(Self::driver_unavailable_error());
+                };
                 let session = host_cursor_session_for_generation(inner.generation);
                 let sync_deadline =
                     (tokio::time::Instant::now() + Duration::from_secs(3)).min(deadline);
@@ -198,7 +203,10 @@ impl CuaAppEngine {
                         SessionRecoveryOutcome::RevivedOnExistingTransport
                         | SessionRecoveryOutcome::DeferredRecycleInFlight => {
                             if inner.driver.is_some() {
-                                return Ok(inner.driver.as_ref().expect("checked"));
+                                return inner
+                                    .driver
+                                    .as_ref()
+                                    .ok_or_else(Self::driver_unavailable_error);
                             }
                         }
                         SessionRecoveryOutcome::RecycledDriver
@@ -220,10 +228,16 @@ impl CuaAppEngine {
                     if out.settled_for_cache() {
                         inner.cursor_synced = Some(sync_key);
                     }
-                    return Ok(inner.driver.as_ref().expect("checked"));
+                    return inner
+                        .driver
+                        .as_ref()
+                        .ok_or_else(Self::driver_unavailable_error);
                 }
             } else {
-                return Ok(inner.driver.as_ref().expect("checked"));
+                return inner
+                    .driver
+                    .as_ref()
+                    .ok_or_else(Self::driver_unavailable_error);
             }
         }
         let late = || {

@@ -1,0 +1,593 @@
+//! WebSocket connection lifecycle and frame dispatch.
+
+use super::*;
+
+mod dispatch;
+mod dispatch_rest;
+
+/// The connection locals that a frame reaching the end of the frame path reads or changes.
+struct FrameCx<'a> {
+    app: &'a App,
+    tx: &'a Tx,
+    subs: &'a mut HashMap<String, Sub>,
+    push_policy: &'a Arc<push::PushPolicy>,
+    preview_sub_counts: &'a PreviewSubCounts,
+    live_view_queue: &'a Arc<LiveViewControlQueue>,
+    vcs_slots: &'a Arc<tokio::sync::Semaphore>,
+    relay_seq: Option<u64>,
+    providers_subs: &'a ProvidersFlush,
+    dismiss_forwarder: &'a mut Option<Sub>,
+    conn_alive: &'a Arc<AtomicBool>,
+    conn_id: u64,
+    phone: &'a Option<phone::PhoneSession>,
+}
+
+pub(super) async fn connection(
+    socket: WebSocket,
+    app: App,
+    mut phone: Option<phone::PhoneSession>,
+) {
+    let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
+    let conn_alive = Arc::new(AtomicBool::new(true));
+    let _ui_conn_guard = UiConnGuard {
+        host: app.host.clone(),
+        conn_id,
+        alive: conn_alive.clone(),
+    };
+    let (mut sink, mut stream) = socket.split();
+    let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+    let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
+    let live_view_queue = Arc::new(LiveViewControlQueue::spawn(
+        app.host.clone(),
+        tx.clone(),
+        conn_id,
+        phone
+            .is_some()
+            .then_some(goat2_contracts::LiveViewRemoteViewer::Phone),
+    ));
+    let preview_sub_counts: PreviewSubCounts = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    // A paired phone is a remote viewer: this host's remote live access governs its live views
+    // (live_access.rs). A lowering clears its control tokens synchronously and drops previews of
+    // surfaces it may no longer watch. The local UI is this machine's person: not fenced.
+    let live_access_fence = phone.as_ref().and(app.host.live_access());
+    let _live_access_listener = live_access_fence
+        .as_ref()
+        .map(|fence| fence.on_lowered(live_view_queue.surface_revoker()));
+    let mut live_access_rx = live_access_fence.as_ref().map(|fence| fence.subscribe());
+    // This connection's desktop tab relay attachment, once it attached with the relay credential.
+    let mut relay_seq: Option<u64> = None;
+    let mut subs: HashMap<String, Sub> = HashMap::new();
+    // The notification_dismissed forwarder, started by this connection's first set_client_presence.
+    let mut dismiss_forwarder: Option<Sub> = None;
+    // This connection's set_push and open threads (lane goat2_perf_host_push).
+    let push_policy = Arc::new(push::PushPolicy::default());
+    // Dropping the set aborts this connection's outstanding location probes.
+    let mut locate_tasks = tokio::task::JoinSet::new();
+    if let Some(pause) = &app.pause {
+        pause
+            .queued
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(tx.enqueued.clone());
+    }
+    // This connection's providers subscription ids (see the refresh_providers answer below).
+    let providers_subs: ProvidersFlush = Arc::default();
+    let mut last_seen = Instant::now();
+    // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
+    // up from their buffers, never grows this process (lane P3-T).
+    let (terminal_tx, mut terminal_rx) =
+        mpsc::channel::<Tagged>(crate::terminal::ws::TERMINAL_FRAMES);
+    let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
+    // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
+    // each answer waits for the client to read the queue down before it is queued.
+    let vcs_slots = Arc::new(tokio::sync::Semaphore::new(VCS_READS_IN_FLIGHT));
+    // Thread searches on this connection: two running, eight waiting, then search_busy (P5-S).
+    let search_gate = crate::search::ws::Gate::default();
+    // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
+    let mut files_conn = crate::files::ws::Conn::default();
+    // Remote-thread Files, terminal and Git panel streams (lane N9).
+    let mut remote_panel_conn = Box::new(remote_panel::RemotePanelConn::default());
+    // Machine-scoped remote settings and providers streams/RPCs.
+    let mut remote_settings_conn = Box::new(remote_settings::RemoteSettingsConn::default());
+    let mut remote_projects_conn = remote_projects::RemoteProjectsConn::default();
+    // Terminal command results and errors: small control frames, never dropped.
+    let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Tagged>();
+    struct AbortOnDrop(JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    // Push the live host-wide computer-use emergency stop state on local UI and paired phone
+    // connect and on every transition (dropped/aborted when this connection ends).
+    let _cua_state_task = app.host.watch_computer_use_state().map(|mut cua_rx| {
+        let tx = tx.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let state = cua_rx.borrow_and_update().clone();
+                send(&tx, HostFrame::computer_use_state(state));
+                if cua_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        AbortOnDrop(handle)
+    });
+    // Push `appearance_updated` frames to connected local UI clients whenever `AppearanceStore`
+    // mutates (e.g. via `appearance.theme_set` / `machine.color_set`). Mark the current value seen
+    // synchronously before spawning so mutations right after connect are never missed and connect
+    // does not emit an unsolicited frame ahead of `computer_use_state`.
+    let _appearance_task = if phone.is_none() {
+        app.host.watch_appearance().map(|mut appearance_rx| {
+            appearance_rx.borrow_and_update();
+            let tx = tx.clone();
+            let handle = tokio::spawn(async move {
+                while appearance_rx.changed().await.is_ok() {
+                    let appearance = appearance_rx.borrow_and_update().clone();
+                    send(&tx, HostFrame::appearance_updated(appearance));
+                }
+            });
+            AbortOnDrop(handle)
+        })
+    } else {
+        None
+    };
+    // Push `keybindings_updated` to local UI clients after every saved keybindings change (any
+    // window's `keybindings_save`), so each open window recompiles its shortcuts. The current value is
+    // marked seen first: a client reads it with `keybindings_get`, connect sends nothing.
+    let _keybindings_task = if phone.is_none() {
+        app.host.watch_keybindings().map(|mut keybindings_rx| {
+            keybindings_rx.borrow_and_update();
+            let tx = tx.clone();
+            let handle = tokio::spawn(async move {
+                while keybindings_rx.changed().await.is_ok() {
+                    let rules = keybindings_rx.borrow_and_update().clone();
+                    send(&tx, HostFrame::keybindings_updated(rules));
+                }
+            });
+            AbortOnDrop(handle)
+        })
+    } else {
+        None
+    };
+    // Push `live_view_remote_changed` to this machine's own UI whenever a phone or another machine
+    // takes or loses control of a browser tab here, or the person pauses, resumes or cuts it (the
+    // "Remote viewer active" indicator). Never to phones. The current value is marked seen first: a
+    // client reads it with `live_view_remote_guard` action `status`, connect sends nothing.
+    let _live_view_remote_task = if phone.is_none() {
+        app.host.browser_preview_frames().map(|hub| {
+            let mut remote_rx = hub.subscribe_remote();
+            remote_rx.borrow_and_update();
+            let tx = tx.clone();
+            let handle = tokio::spawn(async move {
+                while remote_rx.changed().await.is_ok() {
+                    let state = remote_rx.borrow_and_update().clone();
+                    send(&tx, HostFrame::LiveViewRemoteChanged { state });
+                }
+            });
+            AbortOnDrop(handle)
+        })
+    } else {
+        None
+    };
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + app.options.ping_interval,
+        app.options.ping_interval,
+    );
+    loop {
+        // Tests only ([WriterPause]): every writer arm holds its frames.
+        let held = app.pause.as_ref().is_some_and(|p| p.held());
+        // A lowering that landed while this task was busy is applied before anything else is
+        // written (the select below is unbiased).
+        if let Some(rx) = live_access_rx.as_mut()
+            && rx.has_changed().unwrap_or(false)
+        {
+            let state = *rx.borrow_and_update();
+            drop_unwatchable_previews(&mut subs, &tx, &state);
+        }
+        tokio::select! {
+            _ = locate_tasks.join_next(), if !locate_tasks.is_empty() => {}
+            incoming = stream.next() => {
+                let Some(Ok(msg)) = incoming else { break }; last_seen = Instant::now();
+                if phone.as_ref().is_some_and(|session| !session.is_still_active()) {
+                    break;
+                }
+                match msg {
+                    Message::Text(text) => {
+                        let value: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { error(&tx,None,None,"bad_frame",bad_frame_message(None,Some(&e))); continue; } };
+                        // The relay attach carries a secret: answered here from the raw frame (credential
+                        // first, then version), never through the command path or its cache.
+                        if value.get("type").and_then(Value::as_str) == Some("desktop_screen_attach") {
+                            if phone.is_some() {
+                                phone::deny_raw_frame(&tx, &value);
+                            } else {
+                                relay_attach(&app, &tx, &value, &mut relay_seq);
+                            }
+                            continue;
+                        }
+                        let req_id = value.get("reqId").and_then(Value::as_str).map(str::to_owned);
+                        let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => {
+                            if let Some(req_id) = overlong_worktree_path(&value) {
+                                send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::InvalidRequest, "worktree path is too long")));
+                            } else if let Some(req_id) = unknown_send_mode(&value) {
+                                send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::InvalidParams, UNKNOWN_SEND_MODE)));
+                            } else {
+                                let bad_sub_id = extract_client_frame_id(&value, "subId");
+                                let bad_req_id = extract_client_frame_id(&value, "reqId");
+                                error(&tx, bad_sub_id, bad_req_id, "bad_frame", bad_frame_message(Some(&value), None));
+                            }
+                            continue;
+                        } };
+                        let send_trace = match &frame {
+                            ClientFrame::SendInput { client_request_id, .. } => {
+                                let trace = crate::send_trace::SendTrace::new(client_request_id.clone());
+                                if let Some(trace) = &trace { trace.mark("frame_decoded"); }
+                                trace
+                            }
+                            _ => None,
+                        };
+                        if let Some(ref p) = phone
+                            && !p.frame_allowed(&frame)
+                        {
+                            let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
+                            phone::deny_frame(&tx, &frame, req_id, sub_id);
+                            continue;
+                        }
+                        // Remote-thread Files, terminal and Git/Version Control frames route to the
+                        // thread's owning machine over authenticated Pen 2 links before local guards run.
+                        // A phone's panel and settings writes run in tasks of their own: they carry the phone's live
+                        // authority, read again right before each request leaves this host (GOAT 1 #3148).
+                        let phone_authority = phone.as_ref().map(phone::PhoneSession::authority);
+                        let with_authority = |f: &mut dyn FnMut() -> Option<ClientFrame>| match phone_authority.clone() {
+                            Some(authority) => authority.sync_scope(f),
+                            None => f(),
+                        };
+                        let mut taken = Some(frame);
+                        let Some(mut frame) = with_authority(&mut || remote_panel::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_panel_conn, &mut subs)) else { continue };
+                        // Machine-scoped settings and provider frames route to the named peer over Pen 2.
+                        if remote_settings::is_settings_frame(&frame) {
+                            let mut taken = Some(frame);
+                            let Some(next) = with_authority(&mut || remote_settings::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_settings_conn, &mut subs)) else { continue };
+                            frame = next;
+                        }
+                        // A person's Add project on another machine goes to that machine (lane RP), and another
+                        // machine's project list is read there (ui_remote_panels.projects/1), never answered here.
+                        if remote_projects::names_a_machine(&frame) {
+                            let mut taken = Some(frame);
+                            let Some(next) = with_authority(&mut || remote_projects::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_projects_conn, &mut subs)) else { continue };
+                            frame = next;
+                        }
+                        // Several filesystem/process frames bypass core command dispatch below.
+                        // Apply the same thread ownership check before any of their handlers run.
+                        if matches!(
+                            frame,
+                            ClientFrame::TerminalOpen { .. }
+                                | ClientFrame::TerminalList { .. }
+                                | ClientFrame::TerminalClose { .. }
+                                | ClientFrame::TerminalClear { .. }
+                                | ClientFrame::TerminalRestart { .. }
+                                | ClientFrame::SubscribeTerminal { .. }
+                                | ClientFrame::TerminalInput { .. }
+                                | ClientFrame::TerminalResize { .. }
+                                | ClientFrame::SubscribeWorkspace { .. }
+                                | ClientFrame::VcsCommits { .. }
+        | ClientFrame::VcsDiff { .. }
+                                | ClientFrame::VcsPatch { .. }
+                                | ClientFrame::VcsDiffFileContents { .. }
+                                | ClientFrame::GitStatus { .. }
+                                | ClientFrame::VcsRefreshUpstream { .. }
+                                | ClientFrame::ThreadPullRequest { .. }
+                                | ClientFrame::SubscribePullRequest { .. }
+                                | ClientFrame::SubscribeVcsStatus { .. }
+                                | ClientFrame::SubscribeVcsBranch { .. }
+                                | ClientFrame::WorkspaceListEntries { .. }
+                                | ClientFrame::WorkspaceReadFile { .. }
+                                | ClientFrame::WorkspaceAssetUrl { .. }
+                                | ClientFrame::WorkspaceGitStatus { .. }
+                                | ClientFrame::WorkspaceSearchEntries { .. }
+                                | ClientFrame::WorkspaceSearchContents { .. }
+                                | ClientFrame::ListRefs {
+                                    thread_id: Some(_),
+                                    ..
+                                }
+                                | ClientFrame::ForgeProviders { .. }
+                                | ClientFrame::PullRequestList { .. }
+                                | ClientFrame::PullRequestSearch { .. }
+                                | ClientFrame::PullRequestGet { .. }
+                                | ClientFrame::IssueWrite { .. }
+                                | ClientFrame::PullRequestRunAction { .. }
+                                | ClientFrame::PullRequestUpdate { .. }
+                                | ClientFrame::PullRequestComment { .. }
+                                | ClientFrame::PullRequestUpdateComment { .. }
+                                | ClientFrame::PullRequestSubmitReview { .. }
+                                | ClientFrame::PullRequestReplyThread { .. }
+                                | ClientFrame::PullRequestSetThreadResolution { .. }
+                                | ClientFrame::PullRequestSetReaction { .. }
+                                | ClientFrame::PullRequestSetFileViewed { .. }
+                                | ClientFrame::PullRequestRequestReviewers { .. }
+                                | ClientFrame::PullRequestSetLabels { .. }
+                                | ClientFrame::PullRequestSetMilestone { .. }
+                                | ClientFrame::PullRequestSetAssignees { .. }
+                                | ClientFrame::PullRequestCapabilities { .. }
+                                | ClientFrame::PullRequestReviewerCandidates { .. }
+                                | ClientFrame::PullRequestLabelCandidates { .. }
+                                | ClientFrame::PullRequestBaseCandidates { .. }
+                                | ClientFrame::PullRequestMilestoneCandidates { .. }
+                                | ClientFrame::PullRequestAssigneeCandidates { .. }
+                                | ClientFrame::PullRequestCheckLog { .. }
+                                | ClientFrame::IssueGet { .. }
+                                | ClientFrame::IssueComments { .. }
+                                | ClientFrame::IssueSearch { .. }
+                                | ClientFrame::PullRequestWorkflowRuns { .. }
+                                | ClientFrame::PullRequestDeployments { .. }
+                                | ClientFrame::PullRequestTimeline { .. }
+                                | ClientFrame::PullRequestViewedFiles { .. }
+                                | ClientFrame::PullRequestDiff { .. }
+                                | ClientFrame::PullRequestDiffFileContents { .. }
+                                | ClientFrame::PullRequestLinkedThreads { .. }
+                                | ClientFrame::LiveViewNavigate { .. }
+                        )
+                            && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
+                            if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceGitStatus { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
+                                // A workspace read decodes with its reqId and read key, so the else only answers a frame
+                                // that breaks that contract.
+                                let args = serde_json::to_value(&frame).ok().and_then(|mut args| { args.as_object_mut()?.remove("reqId"); Some(args) });
+                                let (Some(args), Some(key), Some(read_req_id)) = (args, frame.client_request_id(), req_id.as_deref()) else {
+                                    error(&tx, None, req_id, "bad_frame", "not a valid workspace read");
+                                    continue;
+                                };
+                                if let Err(error) = app.host.reserve_read(key, args).await {
+                                    send(&tx, HostFrame::command_err(read_req_id.to_owned(), error));
+                                    continue;
+                                }
+                            }
+                            if matches!(
+                                frame,
+                                ClientFrame::GitStatus { .. }
+                                    | ClientFrame::VcsRefreshUpstream { .. }
+                                    | ClientFrame::ForgeProviders { .. }
+                                    | ClientFrame::PullRequestList { .. }
+                                    | ClientFrame::PullRequestSearch { .. }
+                                    | ClientFrame::PullRequestGet { .. }
+                                    | ClientFrame::PullRequestCapabilities { .. }
+                                    | ClientFrame::PullRequestReviewerCandidates { .. }
+                                    | ClientFrame::PullRequestLabelCandidates { .. }
+                                    | ClientFrame::PullRequestBaseCandidates { .. }
+                                    | ClientFrame::PullRequestMilestoneCandidates { .. }
+                                    | ClientFrame::PullRequestAssigneeCandidates { .. }
+                                    | ClientFrame::PullRequestCheckLog { .. }
+                                    | ClientFrame::IssueGet { .. }
+                                    | ClientFrame::IssueComments { .. }
+                                    | ClientFrame::IssueSearch { .. }
+                                    | ClientFrame::PullRequestWorkflowRuns { .. }
+                                    | ClientFrame::PullRequestDeployments { .. }
+                                | ClientFrame::PullRequestTimeline { .. }
+                                | ClientFrame::PullRequestViewedFiles { .. }
+                                    | ClientFrame::PullRequestDiff { .. }
+                                    | ClientFrame::PullRequestDiffFileContents { .. }
+                                    | ClientFrame::PullRequestLinkedThreads { .. }
+                                    | ClientFrame::ThreadPullRequest { .. }
+                            ) || matches!(&frame, ClientFrame::IssueWrite { input, .. } if !input.is_mutation()) {
+                                // Every frame named above is a forge read with a reqId and read key, so the else only
+                                // answers a frame that breaks that contract.
+                                let (Ok(taken), Some(key), Some(read_req_id)) = (crate::forge::ws::take_read_frame(frame.clone()), frame.client_request_id(), req_id.as_deref()) else {
+                                    error(&tx, None, req_id, "bad_frame", "not a valid forge read");
+                                    continue;
+                                };
+                                if let Err(error) = app.host.reserve_read(key, taken.args()).await {
+                                    send(&tx, HostFrame::command_err(read_req_id.to_owned(), error));
+                                    continue;
+                                }
+                            }
+                            if matches!(
+                                frame,
+                                ClientFrame::VcsCommits { .. }
+                                    | ClientFrame::VcsDiff { .. }
+                                    | ClientFrame::VcsPatch { .. }
+                                    | ClientFrame::VcsDiffFileContents { .. }
+                            ) {
+                                error(&tx, None, req_id, &refusal.reason, &refusal.message);
+                            } else if let ClientFrame::SubscribePullRequest { sub_id, .. }
+                                | ClientFrame::SubscribeVcsStatus { sub_id, .. }
+                                | ClientFrame::SubscribeVcsBranch { sub_id, .. }
+                                | ClientFrame::SubscribeWorkspace { sub_id, .. }
+                                | ClientFrame::SubscribeTerminal { sub_id, .. } = &frame
+                            {
+                                subs.remove(sub_id);
+                                error(&tx, Some(sub_id.clone()), None, &refusal.reason, &refusal.message);
+                            } else if matches!(frame, ClientFrame::TerminalInput { .. } | ClientFrame::TerminalResize { .. }) {
+                                error(&tx, None, None, &refusal.reason, &refusal.message);
+                            } else if let Some(req_id) = req_id {
+                                send(&tx, HostFrame::command_err(req_id, refusal));
+                            }
+                            continue;
+                        }
+                        // Terminal frames (lane P3-T) and workspace frames (lane P3-F) are served by their
+                        // modules, outside the command lock.
+                        let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>, live: Option<Arc<AtomicBool>>| { subs.insert(sub_id,Sub::new(handle,None,live)); };
+                            let Some(frame) = crate::terminal::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut terminal_conn, &mut spawn_sub) else { continue };
+                            match crate::files::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut files_conn, &mut spawn_sub) { Some(frame) => frame, None => continue } };
+                        // list_refs (lane R-REF, remote N7) is a git read: answered outside the command lock.
+                        let frame = match crate::vcs_refs::take_frame(frame) {
+                            Ok((req_id, machine, request)) => {
+                                let (tx, host) = (tx.clone(), app.host.clone());
+                                tokio::spawn(async move {
+                                    send(
+                                        &tx,
+                                        crate::vcs_refs::reply_for_host(
+                                            &*host, req_id, machine, request,
+                                        )
+                                        .await,
+                                    )
+                                });
+                                continue;
+                            }
+                            Err(frame) => frame,
+                        };
+                        if matches!(frame, ClientFrame::LocateThread { .. }) {
+                            let Ok(permit) = app.locate_slots.clone().try_acquire_owned() else {
+                                send(&tx, locate_thread::busy(&*app.host, &frame).await);
+                                continue;
+                            };
+                            let (tx, host, cache) = (tx.clone(), app.host.clone(), app.locate_cache.clone());
+                            locate_tasks.spawn(async move {
+                                let _permit = permit;
+                                send(&tx, locate_thread::serve(host, cache, frame).await)
+                            });
+                            continue;
+                        }
+                        // search_threads (P5-S) is an index read: answered by the search module, outside the command lock.
+                        let frame = match crate::search::ws::take_frame(frame) {
+                            Ok(taken) => {
+                                let Some(admitted) = search_gate.admit() else { send(&tx, crate::search::ws::busy(taken.req_id)); continue; };
+                                let (tx, host) = (tx.clone(), app.host.clone());
+                                tokio::spawn(async move {
+                                    if let Some(_slot) = admitted.slot().await { send(&tx, crate::search::ws::serve(&*host, taken).await) }
+                                });
+                                continue;
+                            }
+                            Err(frame) => frame,
+                        };
+                        // Forge & Git status reads (P3-G): answered outside the command lock.
+                        let frame = match crate::forge::ws::take_read_frame(frame) {
+                            Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, crate::forge::ws::serve_read(&*host, taken).await) }); continue; }
+                            Err(frame) => frame,
+                        };
+                        if is_command(&frame) && !matches!(frame, ClientFrame::CloneProject { .. } | ClientFrame::CancelProjectClone { .. }) {
+                            // A machine the UI shows keeps a warm thread stream (warm_thread.rs); the command itself
+                            // still sets the Pen link interest below.
+                            if let ClientFrame::SetMachineInterest { machine, level, .. } = &frame
+                                && remote_thread::is_remote(&*app.host, Some(machine))
+                                && let Some(dialer) = app.host.peer_dialer()
+                            {
+                                warm_thread::hold(&dialer, conn_id, machine, matches!(level, goat2_contracts::MachineInterest::Focus | goat2_contracts::MachineInterest::Visible));
+                            }
+                            let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
+                            let host=app.host.clone(); let tx=tx.clone();
+                            // refresh_providers: before the answer, every providers subscription
+                            // this connection has at that moment sends the current list from its
+                            // own task (the only sender of its frames, so a list never arrives
+                            // after a newer one), so the client has it when the answer arrives.
+                            let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
+                            let git_progress: Option<crate::forge::git_actions::progress::GitActionProgressSink> =
+                                match &frame {
+                                    ClientFrame::GitRunAction { cwd, action, .. } => Some(
+                                        make_bounded_git_progress_sink(
+                                            tx.clone(),
+                                            req_id.clone(),
+                                            cwd.as_str().to_owned(),
+                                            *action,
+                                            None,
+                                        ),
+                                    ),
+                                    _ => None,
+                                };
+                            let conn_alive = conn_alive.clone();
+                            let authority = phone.as_ref().map(phone::PhoneSession::authority);
+                            let from_phone = phone.is_some();
+                            tokio::spawn(async move {
+                                let run_cmd = async {
+                                    let execute = async {
+                                        if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
+                                        else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
+                                    };
+                                    if let Some(trace) = send_trace {
+                                        crate::send_trace::ACTIVE.scope(trace, Box::pin(execute)).await
+                                    } else {
+                                        Box::pin(execute).await
+                                    }
+                                };
+                                // A phone's command carries the phone's live authority (GOAT 1 #3148): a message to
+                                // another machine reads it again right before it leaves this host.
+                                let run_cmd = async move {
+                                    match authority {
+                                        Some(authority) => authority.scope(run_cmd).await,
+                                        None => run_cmd.await,
+                                    }
+                                };
+                                let reply = if let Some(sink) = git_progress {
+                                    crate::forge::git_actions::progress::ACTIVE_GIT_ACTION_PROGRESS
+                                        .scope(sink, run_cmd)
+                                        .await
+                                } else {
+                                    run_cmd.await
+                                };
+                                match reply {
+                                    Ok(value) => {
+                                        if let Some(subs) = refresh { flush_providers(&subs).await; }
+                                        send(&tx,HostFrame::command_ok(req_id,value))
+                                    }
+                                    Err(e) => send(&tx,HostFrame::command_err(req_id,e)),
+                                }
+                            });
+                            continue;
+                        }
+                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone }).await;
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            _ = async { if let Some(pause) = &app.pause { pause.resumed_or_tick().await } }, if held => {
+                if let Some(pause) = &app.pause { pause.note_side(terminal_rx.len() + terminal_ctrl_rx.len()); }
+            }
+            out = rx.recv(), if !held => {
+                let Some(out)=out else { break };
+                // Not a frame (never counted in the queue): every frame before it is written.
+                if out.is(AFTER_CARDS_SENT) { if !out.retired() { app.host.cards_caught_up(); } continue; }
+                let len=out.len();
+                // An ended subscription's frame is not written; the client never asked for it.
+                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } let (text, write_cancel, write_commit) = match out.body {
+                    // A relay request whose gate refuses is dropped unsent (its cell already ended it).
+                    Body::Relay { mut frame, gate, .. } => {
+                        let admitted = gate.admit(&mut frame).and_then(|deadline| serde_json::to_string(&frame).ok().map(|text| (text, WriteCancel::Relay(deadline))));
+                        match admitted { Some((text, cancel)) => (text, Some(cancel), None), None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } }
+                    }
+                    // A live preview frame slot pops its single newest event right before writing,
+                    // dropping any JPEG whose control-state generation changed since admission and
+                    // cancelling an in-flight backpressured JPEG write if the gate closes mid-send.
+                    Body::PreviewFrame { slot } => {
+                        match slot.take_admitted() {
+                            Some(triple) => triple,
+                            None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; }
+                        }
+                    }
+                    body => (Outgoing { body, live: None }.into_text(), None, None),
+                };
+                let sent = write_frame_with_cancel(&mut sink, text, write_cancel).await;
+                if sent.is_ok()
+                    && let Some(commit) = write_commit
+                {
+                    commit.confirm();
+                }
+                tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
+            }
+            // An ended subscription's terminal output or workspace frame is not written ([Sub]).
+            Some((value, live)) = terminal_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            Some((value, live)) = terminal_ctrl_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            () = async {
+                if let Some(p) = phone.as_mut() {
+                    p.wait_closed().await;
+                }
+            }, if phone.is_some() => {
+                break;
+            }
+            state = live_access::changed(&mut live_access_rx) => {
+                drop_unwatchable_previews(&mut subs, &tx, &state);
+            }
+            _ = timer.tick() => {
+                let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
+                if silence >= app.options.ping_interval.saturating_mul(3) { break; }
+                send(&tx,HostFrame::Ping {at:util::now_rfc3339()});
+            }
+        }
+    }
+    // Every subscription's task stops with the connection ([Sub]).
+    drop(subs);
+    if let (Some(seq), Some(relay)) = (relay_seq, app.host.screen_relay()) {
+        relay.detach(seq);
+    }
+    if phone.is_some() {
+        let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+    }
+}

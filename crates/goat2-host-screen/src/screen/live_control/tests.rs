@@ -535,10 +535,7 @@ async fn tab_op_locks_prunes_closed_and_released_tabs_without_breaking_serializa
             .await
             .expect("take_control");
         if i % 2 == 0 {
-            table
-                .release_control(&hub, conn, &tid, Some(&tab))
-                .await
-                .expect("release_control");
+            table.release_thread_for_connection(hub.clone(), conn, &tid, Some(&tab));
         } else {
             let tab_ref = ScreenTabRef {
                 thread_id: ThreadId::new(format!("env:t-prune-{i}")),
@@ -563,6 +560,7 @@ struct NavFakePort {
     open_fails: AtomicBool,
     sent_ops: Mutex<Vec<String>>,
     owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
+    block_navigate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
 }
 
 impl NavFakePort {
@@ -575,6 +573,7 @@ impl NavFakePort {
             open_fails: AtomicBool::new(false),
             sent_ops: Mutex::new(Vec::new()),
             owners_tx,
+            block_navigate: Mutex::new(None),
         })
     }
 }
@@ -642,6 +641,11 @@ impl BrowserLiveFramePort for NavFakePort {
                     .lock()
                     .unwrap()
                     .push(format!("human_navigate:{}", url.as_str()));
+                let block = self.block_navigate.lock().unwrap().clone();
+                if let Some((started, finish)) = block {
+                    started.notify_one();
+                    finish.notified().await;
+                }
                 if !self.human_navigate_supported.load(Ordering::SeqCst) {
                     return TabSend::Answered(ScreenTabOutcome::Refused {
                         reason: ScreenTabRefusalReason::UnsupportedOp,
@@ -709,6 +713,85 @@ impl BrowserLiveFramePort for NavFakePort {
     }
 }
 
+#[tokio::test]
+async fn release_control_revokes_during_slow_navigation() {
+    let port = NavFakePort::new(true, true);
+    let started = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    *port.block_navigate.lock().unwrap() = Some((started.clone(), finish.clone()));
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let tid = ThreadId::new("t-slow-nav");
+    let conn = hub.alloc_control_conn_id();
+    let alive = Arc::new(AtomicBool::new(true));
+    hub.take_control(conn, alive.clone(), &tid, Some("tab-1"), None)
+        .await
+        .expect("take control");
+    let nav_hub = hub.clone();
+    let nav_tid = tid.clone();
+    let navigation = tokio::spawn(async move {
+        nav_hub
+            .navigate_tab(
+                conn,
+                alive,
+                &nav_tid,
+                Some("tab-1"),
+                ScreenRelayUrl::new("https://example.com").unwrap(),
+                false,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("navigation started");
+    let released = tokio::time::timeout(
+        Duration::from_millis(500),
+        hub.release_control(conn, &tid, Some("tab-1")),
+    )
+    .await;
+    if released.is_ok() {
+        let err = hub
+            .send_input(
+                conn,
+                &tid,
+                Some("tab-1"),
+                LiveViewInputEvent::Probe { x: 1, y: 2 },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not_in_control");
+        assert!(!hub.is_human_takeover(&tid, "tab-1"));
+    }
+    finish.notify_one();
+    navigation
+        .await
+        .expect("navigation task")
+        .expect("navigation reply");
+    assert!(
+        released.is_ok(),
+        "release waited for an in-flight navigation"
+    );
+    let next = hub.alloc_control_conn_id();
+    hub.take_control(
+        next,
+        Arc::new(AtomicBool::new(true)),
+        &tid,
+        Some("tab-1"),
+        None,
+    )
+    .await
+    .expect("next viewer takes control");
+    let ops = port.sent_ops.lock().unwrap();
+    let release_pos = ops
+        .iter()
+        .position(|op| op == "release")
+        .expect("queued cleanup");
+    let next_take_pos = ops.iter().rposition(|op| op == "take").expect("next take");
+    assert!(
+        release_pos < next_take_pos,
+        "old cleanup must precede the next takeover"
+    );
+}
+
 #[test]
 fn validate_live_navigation_url_allows_only_http_and_https_with_host() {
     assert!(validate_live_navigation_url("https://example.com/login").is_ok());
@@ -731,6 +814,28 @@ fn validate_live_navigation_url_allows_only_http_and_https_with_host() {
             "expected {bad:?} to be refused"
         );
     }
+}
+
+#[tokio::test]
+async fn navigate_existing_tab_requires_ready_lease() {
+    let port = NavFakePort::new(true, true);
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let tid = ThreadId::new("t-nav-unleased");
+    let result = hub
+        .navigate_tab(
+            hub.alloc_control_conn_id(),
+            Arc::new(AtomicBool::new(true)),
+            &tid,
+            Some("tab-1"),
+            ScreenRelayUrl::new("https://example.com").unwrap(),
+            false,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(ref err) if err.code == "not_in_control"),
+        "existing tab must refuse navigation without a ready lease: {result:?}"
+    );
+    assert!(port.sent_ops.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -810,7 +915,7 @@ async fn navigate_tab_opens_when_missing_keeps_lease_on_human_navigate_and_falls
     );
 
     // 3. Backend without `human_navigate` (e.g. unmodified browser-helper):
-    //    - Unleased tab navigates via `Navigate` in-place.
+    //    - Unleased tab is refused without dispatch.
     //    - Controlled tab opens via `Open` first; if `Open` fails, old lease stays intact;
     //      if `Open` succeeds, old lease is released cleanly and new tab_id is returned.
     let port_helper = NavFakePort::new(true, false);
@@ -826,18 +931,9 @@ async fn navigate_tab_opens_when_missing_keeps_lease_on_human_navigate_and_falls
             false,
         )
         .await
-        .expect("unleased fallback navigate");
-    assert_eq!(
-        unleased_nav.tab_id.as_ref().map(|t| t.as_str()),
-        Some("tab-1")
-    );
-    assert_eq!(
-        *port_helper.sent_ops.lock().unwrap(),
-        vec![
-            "human_navigate:https://example.org".to_owned(),
-            "navigate:https://example.org".to_owned(),
-        ]
-    );
+        .unwrap_err();
+    assert_eq!(unleased_nav.code, "not_in_control");
+    assert!(port_helper.sent_ops.lock().unwrap().is_empty());
 
     port_helper.sent_ops.lock().unwrap().clear();
     hub_helper
@@ -890,3 +986,5 @@ async fn navigate_tab_opens_when_missing_keeps_lease_on_human_navigate_and_falls
         ]
     );
 }
+
+mod remote_guard;

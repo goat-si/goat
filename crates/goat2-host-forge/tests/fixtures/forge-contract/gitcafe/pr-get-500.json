@@ -1,0 +1,36 @@
+{
+  "name": "pr-get-500",
+  "provider": "gitcafe",
+  "rpc": {
+    "method": "pr.get",
+    "params": {
+      "cwd": "/repo",
+      "host": "git.cafe",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "gitcafe",
+        "origin": "https://git.cafe",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      }
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/repos/acme/web/pulls/7",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 500,
+        "headers": [],
+        "body": "error"
+      }
+    }
+  ]
+}

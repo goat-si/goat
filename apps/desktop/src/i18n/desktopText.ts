@@ -275,6 +275,8 @@ export const DESKTOP_TEXT_EN = {
   updateDiagnostic44: "Refusing to install downloaded update without code-signature verification.",
   updateDiagnostic45: "No verified native update installer is configured.",
   updateSha512Invalid: "Update manifest sha512 checksum is invalid.",
+  updateFeedSerialInvalid: "Update manifest serial must be a positive integer.",
+  updateFeedSerialRollback: "Update manifest serial is older than the last verified feed (rollback refused).",
   updateDiagnostic47: "Update manifest sha512 must be a 128-character hex string or base64-encoded 64-byte digest.",
   updateDiagnostic48: "Update manifest signature must be a non-empty string.",
   updateDiagnostic49: "Update manifest signature is malformed.",

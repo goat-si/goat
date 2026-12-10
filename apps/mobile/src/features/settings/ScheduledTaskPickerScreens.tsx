@@ -1,4 +1,4 @@
-import { scheduledTaskWorktreeBaseRef } from "@goat/client-runtime/scheduled-task-worktree";
+import { scheduledTaskWorktreeBaseRef } from "@goat2/client/scheduled-task-worktree";
 import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";

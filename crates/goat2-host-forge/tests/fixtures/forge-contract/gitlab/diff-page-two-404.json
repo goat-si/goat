@@ -1,0 +1,26 @@
+{
+  "name": "diff-page-two-404",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "cursor": "2"
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=2"
+      },
+      "response": {
+        "status": 404,
+        "body": "not found"
+      }
+    }
+  ]
+}

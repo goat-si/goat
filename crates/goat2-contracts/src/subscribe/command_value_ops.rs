@@ -506,6 +506,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::LiveViewControlState")]
             pub live_view_control: Option<Box<crate::LiveViewControlState>>,
+            /// Result of `live_view_remote_guard`: remote viewers' live-view control on this machine.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::LiveViewRemoteState")]
+            pub live_view_remote: Option<Box<crate::LiveViewRemoteState>>,
             /// Result of `live_view_input` (carries `editable` for `probe` events).
             #[serde(
                 default,

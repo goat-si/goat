@@ -1,6 +1,6 @@
 import type { EnvironmentId } from "@goat/contracts";
 import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import type {
@@ -28,11 +28,14 @@ export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(p
   const iconSubtleColor = useUniwindTheme()["--color-icon-subtle"];
   const liveMarkdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
   const threadIcons = useContextChipIcons(props.environmentId, liveMarkdown);
-  const linkHandlers: MarkdownLinkHandlers = {
-    ...props.linkHandlers,
-    linkCustomization: (href) =>
-      withChipIcon(props.linkHandlers.linkCustomization?.(href), threadIcons.get(href)),
-  };
+  const linkHandlers: MarkdownLinkHandlers = useMemo(
+    () => ({
+      ...props.linkHandlers,
+      linkCustomization: (href) =>
+        withChipIcon(props.linkHandlers.linkCustomization?.(href), threadIcons.get(href)),
+    }),
+    [props.linkHandlers, threadIcons],
+  );
 
   return (
     <AssistantMarkdownBlocks

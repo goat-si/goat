@@ -23,6 +23,10 @@ mod pull;
 #[cfg(test)]
 mod pull_tests;
 pub use pull::pull_current_branch;
+mod apply_patch;
+#[cfg(test)]
+mod apply_patch_tests;
+pub use apply_patch::{ApplyPatchError, apply_patch, patch_paths};
 
 use async_trait::async_trait;
 use goat2_contracts::{

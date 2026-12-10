@@ -6,13 +6,13 @@ import { Atom } from "effect/reactivity";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import {
-  extractFilePatch,
   fileChangeTargetPaths,
   findPatchFile,
   INLINE_DIFF_MAX_LINES,
   inlineDiffLineCount,
   resolveFileDiffPath,
-} from "@goat/client-runtime/work-log/file-change-diff";
+} from "@goat2/client/work-log";
+import { extractFilePatch } from "@goat/client-runtime/work-log/file-change-diff";
 import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { workspaceRelativeFilePath } from "@goat2/client/path";

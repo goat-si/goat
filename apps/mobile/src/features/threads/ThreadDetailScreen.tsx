@@ -17,6 +17,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useChildThreadInputs, useThreadReportedModelSelection } from "../../state/entities";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
+import { useGoat2UsageLimitRecovery } from "./useGoat2UsageLimitRecovery";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
 import { useAppActive } from "../../lib/appState";
 import {
@@ -59,7 +60,7 @@ import {
 } from "@goat/contracts";
 import type { ActiveTurnComposerAction } from "@goat/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   AppState,
   Keyboard,
@@ -163,6 +164,7 @@ import {
   ThreadComposer,
 } from "./ThreadComposer";
 import { ComposerCards, ComposerSlot, useSettledComposerHeight } from "./ComposerSlot";
+import { useStableComposerEvent } from "./useStableComposerEvent";
 import {
   ComposerConnectionNotice,
   ComposerStatusInset,
@@ -187,20 +189,16 @@ import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { useToolCallVisibility } from "../../state/toolCallVisibility";
 const USAGE_LIMITS_PANEL_GAP = 12;
 const USAGE_LIMITS_PANEL_MIN_HEIGHT = 44;
-
-// A child, so focus and app state changes do not re-render the thread body.
-// The native stack keeps covered screens mounted, so gate on focus too.
+const MemoizedThreadComposer = memo(ThreadComposer);
+// A child, so focus and app state changes do not re-render the thread body; covered stack screens stay mounted.
 function ThreadStreamHaptics(props: { readonly threadRef: ScopedThreadRef | null }) {
   const screenIsFocused = useIsFocused();
   const appIsActive = useAppActive();
   useAtomMount(threadStreamHaptics(screenIsFocused && appIsActive ? props.threadRef : null));
   return null;
 }
-
-// Anchors, the submitted message, follow state and pending scrolls belong to
-// one thread, so the body remounts when the thread changes — EXCEPT across a
-// first-send draft-to-host threadId handoff (`resolvedFromThreadId`), which
-// keeps the body, feed, and composer mounted in place.
+// The body remounts per thread, except for a draft-to-host ID handoff
+// (`resolvedFromThreadId`), which keeps its feed and composer mounted.
 export function ThreadDetailScreen(props: ThreadDetailScreenProps) {
   const [statusRequests, setStatusRequests] = useState<
     Record<string, BackgroundWorkStopRequest | undefined>
@@ -261,6 +259,7 @@ function ThreadDetailBody(
   const [composerOwnsKeyboard, setComposerOwnsKeyboard] = useState(false);
   if (sidebarSearchActive && composerOwnsKeyboard) setComposerOwnsKeyboard(false);
   const navigation = useNavigation();
+  const usageLimitRecovery = useGoat2UsageLimitRecovery(props.environmentId, props.selectedThread.id);
   const openLinkedThread = useOpenLinkedThread();
   const openInspector = useOpenThreadInspector();
   const { session: voiceInputSession } = useGlobalVoiceInput();
@@ -1272,6 +1271,10 @@ function ThreadDetailBody(
     }
     return messageId;
   };
+  const stableStopThread = useStableComposerEvent(handleStopThread);
+  const stableSendMessage = useStableComposerEvent(handleSendMessage);
+  const stableShowUsageLimits = useStableComposerEvent(showUsageLimits);
+  const stableEditorFocusChange = useStableComposerEvent(handleOwnedInputFocusChange);
   const { composerDraftKey, onChangeDraftMessage } = props;
   const handleEditPendingMessage = (message: QueuedThreadMessage) => {
     if (activeUserInputRequestId !== null) return;
@@ -1636,9 +1639,12 @@ function ThreadDetailBody(
                     </Animated.View>
                   ) : null}
                   <UsageLimitRecoveryCard
-                    key={props.selectedThread.latestRun?.runId}
+                    key={`${props.selectedThread.id}:${props.selectedThread.latestRun?.runId ?? ""}`}
                     thread={props.selectedThread}
                     environmentId={props.environmentId}
+                    goat2Recovery={usageLimitRecovery.recovery}
+                    onRetry={usageLimitRecovery.retry}
+                    onDismiss={usageLimitRecovery.dismiss}
                   />
                   <ComposerThreadBars
                     threadRef={props.selectedThreadDetailRef}
@@ -1836,7 +1842,7 @@ function ThreadDetailBody(
                           </ComposerStatusText>
                         </ComposerStatusInset>
                       ) : null}
-                      <ThreadComposer
+                      <MemoizedThreadComposer
                         isDraft={Boolean(props.draftMode)}
                         canOperateThread={props.canOperateThread}
                         reportedModelSelection={reportedModelSelection}
@@ -1903,15 +1909,15 @@ function ThreadDetailBody(
                         onNativePasteImages={props.onNativePasteImages}
                         onNativePasteText={props.onNativePasteText}
                         onRemoveDraftImage={props.onRemoveDraftImage}
-                        onStopThread={handleStopThread}
+                        onStopThread={stableStopThread}
                         onResumeQueue={props.onResumeQueue}
-                        onSendMessage={handleSendMessage}
-                        onShowUsageLimits={showUsageLimits}
+                        onSendMessage={stableSendMessage}
+                        onShowUsageLimits={stableShowUsageLimits}
                         canSwitchProvider={props.canSwitchThreadProvider}
                         onUpdateModelSelection={props.onUpdateThreadModelSelection}
                         onUpdateRuntimeMode={props.onUpdateThreadRuntimeMode}
                         onUpdateInteractionMode={props.onUpdateThreadInteractionMode}
-                        onEditorFocusChange={handleOwnedInputFocusChange}
+                        onEditorFocusChange={stableEditorFocusChange}
                       />
                     </>
                   )}

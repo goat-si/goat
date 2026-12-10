@@ -1,0 +1,8 @@
+# Cut 3D (2026-12-10): pure PR/review, scheduled task, memory and model/composer helpers moved to @goat2/client.
+# Each packages/v1 file the lifted web reaches now re-exports its @goat2/client subpath; v1 callers keep their imports.
+adapted:packages/client-runtime/src/diffFileOrder.ts 647f7c7ee7b521e9f635a7ad40b26019ee02ec32db83f68423181f6e2e6728c0
+adapted:packages/client-runtime/src/providerInstanceIds.ts 36d8f95707490a7acb70df6316ee5960b89136bb6ea4f8f6dadeb3707c8a1571
+adapted:packages/client-runtime/src/providerUpdateRequiredModels.ts df08f3dc67ec70b6425eea16037d956c9116fd1e949dc4a4e32039f62fdc91e4
+adapted:packages/client-runtime/src/pullRequestReactions.ts 93aeceba26e0092c8a269f1f487b9f2fbf3c529127979e9cbfe1bf6ced0c6b83
+adapted:packages/client-runtime/src/pullRequestReviewers.ts 8b49bb89fe53af8d34adfc1cddbbc389267b5024cacb9da975c5aa2508697470
+adapted:packages/shared/src/gitPatchPath.ts d537853aa105ff318c46ef2bfe166eca8e3282a8f4d5135a918b790d6a43f1d5

@@ -1,8 +1,6 @@
-import { commandDisplayText } from "@goat/client-runtime/work-log/command-label";
+import { commandDisplayText, commandVerb, liveActivityToolStatus } from "@goat2/client/work-log";
 import {
-  commandVerb,
   formatCommandActionsLabel,
-  liveActivityToolStatus,
   resolveWorkEntryToolPresentation,
   toolGroupAction,
   workEntryCommandActions,

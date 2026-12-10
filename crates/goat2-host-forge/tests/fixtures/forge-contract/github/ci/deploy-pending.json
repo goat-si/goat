@@ -1,0 +1,207 @@
+{
+  "name": "pr.deployments pending",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.deployments",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "result": {
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deployments": [],
+      "pendingReviews": [
+        {
+          "runId": 12,
+          "environments": [
+            {
+              "id": 42,
+              "name": "prod"
+            }
+          ],
+          "canApprove": true
+        }
+      ],
+      "truncated": false
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestCore($owner:String!$name:String!$number:Int!$headRef:String!$required:Boolean!$requestedReviewers:Int!$mergeQueue:Boolean!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission pullRequest(number:$number){number title url body state isDraft mergeable mergeStateStatus reviewDecision additions deletions changedFiles createdAt updatedAt mergedAt closedAt headRefName baseRefName headRefOid isCrossRepository maintainerCanModify headRepositoryOwner{__typename login}headRepository{nameWithOwner viewerPermission}headRef{id}author{__typename login avatarUrl...on User{id name}}autoMergeRequest{mergeMethod}mergeQueueRemovals:timelineItems(last:1 itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT])@include(if:$mergeQueue){nodes{__typename...on RemovedFromMergeQueueEvent{id createdAt reason}}}viewerCanUpdate viewerDidAuthor viewerCanUpdateBranch baseRef{compare(headRef:$headRef){behindBy}}reviewRequests(first:$requestedReviewers){nodes{requestedReviewer{__typename...on User{login name}...on Bot{login}...on Team{slug combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}labels(first:100){totalCount pageInfo{hasNextPage}nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename...CheckContext}pageInfo{hasNextPage}}}}}}}}}fragment CheckContext on StatusCheckRollupContext{__typename...on StatusContext{context state targetUrl createdAt description isRequired(pullRequestNumber:$number)@include(if:$required)}...on CheckRun{name status conclusion startedAt completedAt detailsUrl isRequired(pullRequestNumber:$number)@include(if:$required)checkSuite{workflowRun{event runNumber workflow{id name}}}}}",
+          "operationName": "PullRequestCore",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "headRef": "refs/pull/7/head",
+            "required": true,
+            "requestedReviewers": 100,
+            "mergeQueue": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "mergeCommitAllowed": true,
+              "squashMergeAllowed": false,
+              "rebaseMergeAllowed": true,
+              "autoMergeAllowed": true,
+              "viewerPermission": "WRITE",
+              "pullRequest": {
+                "number": 7,
+                "title": "Pull request 7",
+                "url": "https://github.com/acme/web/pull/7",
+                "body": "",
+                "isDraft": false,
+                "mergeable": "MERGEABLE",
+                "mergeStateStatus": "BLOCKED",
+                "reviewDecision": null,
+                "additions": 0,
+                "deletions": 0,
+                "changedFiles": 0,
+                "mergedAt": null,
+                "closedAt": null,
+                "isCrossRepository": false,
+                "maintainerCanModify": true,
+                "headRepositoryOwner": null,
+                "headRepository": {
+                  "nameWithOwner": "acme/web",
+                  "viewerPermission": "WRITE"
+                },
+                "headRef": null,
+                "author": null,
+                "autoMergeRequest": null,
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "state": "CLOSED",
+                "createdAt": "2026-07-01T00:00:00Z",
+                "updatedAt": "2026-07-02T00:00:00Z",
+                "viewerCanUpdate": true,
+                "viewerDidAuthor": false,
+                "viewerCanUpdateBranch": true,
+                "baseRef": {
+                  "compare": {
+                    "behindBy": 2
+                  }
+                },
+                "reviewRequests": {
+                  "nodes": []
+                },
+                "commits": {
+                  "nodes": []
+                },
+                "labels": {
+                  "nodes": [],
+                  "totalCount": 0,
+                  "pageInfo": {
+                    "hasNextPage": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/deployments?sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&per_page=31",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/actions/runs?head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&status=waiting&per_page=31",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "total_count": 1,
+          "workflow_runs": [
+            {
+              "id": 12,
+              "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "status": "waiting",
+              "repository": {
+                "full_name": "acme/web"
+              },
+              "head_repository": {
+                "full_name": "acme/web"
+              },
+              "head_branch": "feature",
+              "pull_requests": [
+                {
+                  "number": 7
+                }
+              ],
+              "event": "pull_request"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/actions/runs/12/pending_deployments",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "environment": {
+              "id": 42,
+              "name": "prod"
+            },
+            "current_user_can_approve": true
+          }
+        ]
+      }
+    }
+  ]
+}

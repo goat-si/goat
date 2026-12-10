@@ -55,7 +55,7 @@ import { PrWatchEventRow } from "./PrWatchEventRow";
 import { parsePrWatchWake } from "@goat2/client";
 import type { FeedEntryRenderProps } from "./types";
 import { UserMessageContent } from "./UserMessageContent";
-import { parseRemoteReports } from "@goat/client-runtime/remote-reports";
+import { parseRemoteReports } from "@goat2/client/remote-reports";
 import { RemoteReportCard } from "../RemoteReportCard";
 
 export function renderMessageEntry(

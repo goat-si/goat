@@ -22,7 +22,7 @@ import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacT
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
 import { SHA256SUMS_MLDSA65_SIG_FILE, resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
-import { desktopFeedExpiresAt, signDesktopFeed } from "./desktop-feed.ts";
+import { desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { type SignedCtx, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
 import { type AuthenticodeExpectation, checkAuthenticodeScope, parseAuthenticodeScopes, parseTrust } from "./windows-signing.ts";
@@ -636,6 +636,7 @@ export interface AssembleReleaseOptions {
   readonly promotedFromTag?: string;
   readonly allowPartialPlatforms?: boolean;
   readonly builtAt?: string;
+  readonly minOsByPlatform?: Readonly<Record<string, string>>;
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
@@ -805,14 +806,17 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
         throw new Error(`Ed25519 signature verification against bundled public key failed for ${entry.fileName}.`);
       }
     }
+    const platformMinOs = options.minOsByPlatform?.[entry.feedKey];
     platforms[entry.feedKey] = {
       url: `${dlBase}/${encodeURIComponent(entry.fileName)}`, sha256: digest.sha256, sha512: digest.sha512,
-      size: digest.size, fileName: entry.fileName, ...(signature !== undefined ? { signature, signatureAlgorithm: "ed25519" as const } : {}),
+      size: digest.size, fileName: entry.fileName,
+      ...(signature !== undefined ? { signature, signatureAlgorithm: "ed25519" as const } : {}),
+      ...(platformMinOs !== undefined ? { minOs: validateDesktopFeedMinOs(platformMinOs) } : {}),
     };
   }
   const unsignedFeed: UpdateFeedManifest = {
     version, releaseDate: builtAt, releaseName, releaseNotes: `${releaseName} (${options.tag})`, platforms,
-    channel: rt.feedChannelForReleaseChannel(options.channel), expiresAt: desktopFeedExpiresAt(builtAt),
+    channel: rt.feedChannelForReleaseChannel(options.channel), serial: desktopFeedSerial(builtAt), expiresAt: desktopFeedExpiresAt(builtAt),
   };
   // Packaged Desktop builds take only a signed feed (issue #4762): every field is signed, expiry and channel included.
   const feed = hasPrivateKey && derivedPubPem !== undefined

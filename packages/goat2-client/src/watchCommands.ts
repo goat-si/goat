@@ -8,6 +8,8 @@ import type {
   KeybindingEntry,
   LiveViewControlState,
   LiveViewInputEvent,
+  LiveViewRemoteGuardAction,
+  LiveViewRemoteState,
   MachineRef,
   PreviewFrameEvent,
   PreviewFrameSurface,
@@ -321,6 +323,14 @@ export function liveViewInputFrame(
 /** The authoritative control state a successful take/release answer carries, if any. */
 export function liveViewControlOf(result: CommandResult): LiveViewControlState | null {
   return result.ok ? (result.value?.liveViewControl ?? null) : null;
+}
+/** live_view_remote_guard: read, pause, resume or cut remote viewers' control of this machine's live views. */
+export function liveViewRemoteGuardBody(action: LiveViewRemoteGuardAction): BodyOf<"live_view_remote_guard"> {
+  return { type: "live_view_remote_guard", action };
+}
+/** Remote viewers' sessions and the pause flag a successful live_view_remote_guard answer carries, if any. */
+export function liveViewRemoteOf(result: CommandResult): LiveViewRemoteState | null {
+  return result.ok ? (result.value?.liveViewRemote ?? null) : null;
 }
 
 /** Errors a live_view_input acknowledgement can end with before the host answers. */
