@@ -3,6 +3,7 @@
 // (the same reference when nothing changes). Platform-neutral: no DOM, React, Electron or React Native.
 import {
   chatPaneForThread,
+  clampMaxPanes,
   collectPanes,
   collectSplits,
   findPane,
@@ -10,7 +11,6 @@ import {
   isValidTerminalBinding,
   mapTree,
   MUX_CLOSED_STACK_LIMIT,
-  MUX_DEFAULT_MAX_PANES,
   normalizeWeightPair,
   removePaneFromTree,
   replacePane,
@@ -57,7 +57,7 @@ export type MuxPreset = "single" | "pair" | "onePlusTwo" | "quad";
 export type MuxRenderTier = "live_60fps" | "visible_1fps" | "paused_0fps";
 
 export interface MuxLayoutOptions {
-  /** Pane cap for operations that add panes; defaults to MUX_DEFAULT_MAX_PANES. */
+  /** Pane cap for operations that add panes; defaults to and never exceeds MUX_DEFAULT_MAX_PANES. */
   readonly maxPanes?: number;
 }
 
@@ -121,8 +121,7 @@ export function createMuxLayout(content: MuxPaneContent = MUX_DEFAULT_PANE_CONTE
 }
 
 function maxPanesOf(options: MuxLayoutOptions | undefined): number {
-  const value = options?.maxPanes;
-  return value !== undefined && Number.isInteger(value) && value >= 1 ? value : MUX_DEFAULT_MAX_PANES;
+  return clampMaxPanes(options?.maxPanes);
 }
 
 function allocateId(state: MuxLayoutState, prefix: "pane" | "split"): readonly [string, MuxLayoutState] {
@@ -193,7 +192,7 @@ export function muxPaneSlots(state: MuxLayoutState): readonly string[] {
 
 /** Cmd+1..Cmd+6: focuses the pane in that reading-order slot; out-of-range slots change nothing. */
 export function focusPaneBySlot(state: MuxLayoutState, slot: number): MuxLayoutState {
-  if (!Number.isInteger(slot) || slot < 1 || slot > MUX_DEFAULT_MAX_PANES) return state;
+  if (!Number.isInteger(slot) || slot < 1 || slot > clampMaxPanes(undefined)) return state;
   const paneId = muxPaneSlots(state)[slot - 1];
   return paneId === undefined ? state : focusOn(state, paneId);
 }

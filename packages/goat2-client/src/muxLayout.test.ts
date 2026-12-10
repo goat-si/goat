@@ -172,6 +172,8 @@ describe("splitPane", () => {
     expect(capped).toEqual({ state, outcome: "max_panes", paneId: null });
     const custom = splitPane(createMuxLayout(), "mux-pane-1", "right", launcher, { maxPanes: 1 });
     expect(custom.outcome).toBe("max_panes");
+    const overCap = splitPane(state, state.focusedPaneId, "bottom", launcher, { maxPanes: 7 });
+    expect(overCap.outcome).toBe("max_panes");
   });
 
   it("still dedupes at the cap", () => {
@@ -641,7 +643,41 @@ describe("serialization", () => {
     let seven: unknown = pane("p0");
     for (let index = 1; index < 7; index += 1) seven = splitOf(`s${index}`, [seven, pane(`p${index}`)]);
     expect(parseMuxLayout({ root: seven })).toBeNull();
-    expect(parseMuxLayout({ root: seven }, { maxPanes: 7 })).not.toBeNull();
+    expect(parseMuxLayout({ root: seven }, { maxPanes: 7 })).toBeNull();
+  });
+
+  it("restores each chat thread in one pane only", () => {
+    const root = {
+      type: "split",
+      id: "s",
+      direction: "horizontal",
+      children: [
+        { type: "pane", id: "a", content: { kind: "chat", threadKey: "x", dockedTerminalOpen: false } },
+        { type: "pane", id: "b", content: { kind: "chat", threadKey: "x", dockedTerminalOpen: true } },
+      ],
+      weights: [50, 50],
+    };
+    const state = deserializeMuxLayout(JSON.stringify({ schema: MUX_LAYOUT_SCHEMA, version: 1, layout: { root } }));
+    assertInvariants(state);
+    expect(collectPanes(state.root).map((pane) => [pane.id, pane.content])).toEqual([
+      ["a", chat("x")],
+      ["b", chat(null, true)],
+    ]);
+  });
+
+  it("rejects id counters that could overflow into duplicate ids", () => {
+    const pane = { type: "pane", id: "mux-pane-1", content: { kind: "launcher" } };
+    expect(parseMuxLayout({ root: pane, nextId: Number.MAX_SAFE_INTEGER })).toBeNull();
+    expect(parseMuxLayout({ root: { ...pane, id: "mux-pane-9007199254740990" } })).toBeNull();
+    expect(parseMuxLayout({ root: pane, nextId: 5 })?.nextId).toBe(5);
+  });
+
+  it("validates restored pinned bindings like setTerminalBinding does", () => {
+    const content = (binding: unknown) => ({ kind: "terminal", binding, activeTerminalId: null, terminalIds: [] });
+    const pane = (binding: unknown) => ({ type: "pane", id: "p", content: content(binding) });
+    expect(parseMuxLayout({ root: pane({ mode: "pinned", machineId: " ", cwd: "/repo" }) })).toBeNull();
+    expect(parseMuxLayout({ root: pane({ mode: "pinned", machineId: "m1", cwd: " " }) })).toBeNull();
+    expect(parseMuxLayout({ root: pane({ mode: "pinned", machineId: "m1", cwd: "/repo" }) })).not.toBeNull();
   });
 
   it("repairs bookkeeping around a valid tree", () => {

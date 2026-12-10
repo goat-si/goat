@@ -75,6 +75,13 @@ export interface MuxLayoutState {
 export const MUX_MIN_CHILD_WEIGHT = 18;
 export const MUX_DEFAULT_MAX_PANES = 6;
 export const MUX_CLOSED_STACK_LIMIT = 20;
+/** Generated ids stay far below Number.MAX_SAFE_INTEGER so incrementing never collides; larger stored values are invalid. */
+export const MUX_MAX_ID = 1_000_000_000;
+
+/** A caller's pane cap, kept within 1..MUX_DEFAULT_MAX_PANES (the product limit). */
+export function clampMaxPanes(value: number | undefined): number {
+  return value !== undefined && Number.isInteger(value) && value >= 1 ? Math.min(value, MUX_DEFAULT_MAX_PANES) : MUX_DEFAULT_MAX_PANES;
+}
 
 function roundWeight(value: number): number {
   return Math.round(value * 100) / 100;

@@ -38,11 +38,16 @@ this slice; apps/, crates/ and scripts/ratchets.json are untouched.
 
 ## Verification
 Observed on the branch tip:
-- `packages/goat2-client` Vitest: 87 files, 766 tests passed (54 new in src/muxLayout.test.ts).
+- `packages/goat2-client` Vitest: 87 files, all passed (57 new tests in src/muxLayout.test.ts).
 - `pnpm -r typecheck` passed; `pnpm check:ratchets` passed (`goat2-client-impure-imports` 0/0,
   `file-lines-over-1000` 0/0); `python3 scripts/v1-lift.py --check` 0 problems;
   `node scripts/check-discipline.ts <merge-base> HEAD` 0 findings.
-- Independent review: Codex gpt-6.1-terra xhigh A-Gate + C-Gate (result below).
+- Independent review (Codex gpt-6.1-terra xhigh, A-Gate + C-Gate) of `db7b0573b14`: P1 restore accepted the same
+  chat thread in two panes; P2 `maxPanes` above 6 accepted, huge stored `nextId` could repeat generated ids,
+  whitespace pinned bindings restored. All four fixed in the follow-up commit: restore turns repeated threads into
+  empty chats, the cap is clamped to 6 everywhere, counters above 1e9 fall back, and restore reuses
+  `isValidTerminalBinding`. Each has a regression test that failed on `db7b0573b14` (5 failing, observed) and
+  passes now.
 
 NOT RUN: full CI (`scripts/ci-full.sh`), any UI or simulator check (no UI in this slice).
 

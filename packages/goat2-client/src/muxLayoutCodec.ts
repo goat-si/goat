@@ -2,12 +2,14 @@
 // is untrusted: a corrupted, truncated or hand-edited value falls back to a clean layout instead of throwing.
 import { createMuxLayout } from "./muxLayout.ts";
 import {
+  clampMaxPanes,
   collectPanes,
   findPane,
   firstPane,
   isValidTerminalBinding,
+  mapTree,
   MUX_CLOSED_STACK_LIMIT,
-  MUX_DEFAULT_MAX_PANES,
+  MUX_MAX_ID,
   normalizeWeightPair,
   type MuxClosedPane,
   type MuxEdgeZone,
@@ -62,9 +64,8 @@ function parseBinding(value: unknown): MuxTerminalBinding | null {
   if (value.mode === "linked") return { mode: "linked" };
   if (value.mode !== "pinned" || !nonEmptyString(value.machineId) || !nonEmptyString(value.cwd)) return null;
   const base = { mode: "pinned" as const, machineId: value.machineId, cwd: value.cwd };
-  if (value.threadKey === undefined) return base;
-  if (!nonEmptyString(value.threadKey)) return null;
-  const binding: MuxTerminalBinding = { ...base, threadKey: value.threadKey };
+  if (value.threadKey !== undefined && !nonEmptyString(value.threadKey)) return null;
+  const binding: MuxTerminalBinding = value.threadKey === undefined ? base : { ...base, threadKey: value.threadKey };
   return isValidTerminalBinding(binding) ? binding : null;
 }
 
@@ -136,13 +137,27 @@ function idNumber(id: string): number {
   return match ? Number(match[1]) : 0;
 }
 
+/** One pane per chat thread: a later pane that repeats a thread becomes an empty chat. */
+function dedupeChatThreads(root: MuxNode): MuxNode {
+  const seen = new Set<string>();
+  return mapTree(root, (node) => {
+    if (node.type !== "pane" || node.content.kind !== "chat" || node.content.threadKey === null) return node;
+    if (!seen.has(node.content.threadKey)) {
+      seen.add(node.content.threadKey);
+      return node;
+    }
+    return { ...node, content: { ...node.content, threadKey: null } };
+  });
+}
+
 /** Validates a decoded layout object; null when the tree itself is unusable. Repairable bookkeeping is repaired. */
 export function parseMuxLayout(value: unknown, options?: Pick<MuxDeserializeOptions, "maxPanes">): MuxLayoutState | null {
   if (!isRecord(value)) return null;
   const ids = new Set<string>();
-  const root = parseNode(value.root, 0, ids);
-  if (!root) return null;
-  const maxPanes = options?.maxPanes ?? MUX_DEFAULT_MAX_PANES;
+  const parsedRoot = parseNode(value.root, 0, ids);
+  if (!parsedRoot) return null;
+  const root = dedupeChatThreads(parsedRoot);
+  const maxPanes = clampMaxPanes(options?.maxPanes);
   const panes = collectPanes(root);
   if (panes.length > maxPanes) return null;
   const isPane = (id: unknown): id is string => typeof id === "string" && findPane(root, id) !== null;
@@ -162,6 +177,7 @@ export function parseMuxLayout(value: unknown, options?: Pick<MuxDeserializeOpti
       : null;
   const storedNext = typeof value.nextId === "number" && Number.isSafeInteger(value.nextId) && value.nextId > 0 ? value.nextId : 1;
   const nextId = Math.max(storedNext, ...[...ids].map((id) => idNumber(id) + 1));
+  if (!Number.isSafeInteger(nextId) || nextId > MUX_MAX_ID) return null;
   return {
     root,
     focusedPaneId,
