@@ -567,14 +567,15 @@ function deepActiveElement(): Element | null {
 }
 
 it.each([false, true])("saves a thread file with capability %s", async (supported) => {
-  const { userEvent } = await import("vitest/browser");
+  const { page, userEvent } = await import("vitest/browser");
   const host = new ScriptedHost();
   host.threadScope = supported;
   host.files.set("a.txt", "Original\n");
   const box = mountScripted(host, { initialPath: "a.txt" });
   const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  await expect.element(page.getByRole("treeitem", { name: "a.txt" })).toBeVisible();
   await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
-  await userEvent.click(findEditor(viewer())!);
+  await page.getByRole("textbox", { name: "a.txt" }).click();
   await userEvent.keyboard("{End}x");
   await expect.poll(() => host.writeFrames.length, { timeout: 10_000 }).toBeGreaterThan(0);
   expect(host.writeFrames[0]?.threadId).toBe(threadRef.threadId);
@@ -582,14 +583,14 @@ it.each([false, true])("saves a thread file with capability %s", async (supporte
 });
 
 it("keeps typing in the viewer: an edit stays focused through autosave and every key is saved (S14 f1)", async () => {
-  const { userEvent } = await import("vitest/browser");
+  const { page, userEvent } = await import("vitest/browser");
   const host = new ScriptedHost();
   host.entries = [{ path: "docs", kind: "directory" }];
   host.files.set("docs/notes.md", "# Notes\n");
   const box = mountScripted(host, { initialPath: "docs/notes.md" });
   const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
   await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
-  await userEvent.click(findEditor(viewer())!);
+  await page.elementLocator(viewer()!).getByRole("textbox").click();
   await userEvent.keyboard("{End}x");
   // v1's unsaved-edit atom must reach the viewer; otherwise each key looks like a change on disk, the editor is
   // detached while Markdown highlights again, and focus falls to the page (Dev S14 on 9c54a0d).
