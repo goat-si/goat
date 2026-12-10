@@ -1,6 +1,6 @@
 # V1 Cut 3B: pure client-runtime file, media, paste and text utilities into @goat2/client (2026-12-11)
 
-Lane V1-Cut-3B, base `origin/goat2` `e7efde8e56`. Precedent: [Cut 2A](./2026-12-10-overnight-cut2a-v1-seam-reduction.md).
+Lane V1-Cut-3B, planned on `origin/goat2` `e7efde8e56`, rebased onto `97315b2ae3` before review. Precedent: [Cut 2A](./2026-12-10-overnight-cut2a-v1-seam-reduction.md).
 
 ## Goal and limits
 
@@ -47,22 +47,53 @@ Out of bounds: `work-log/`, `apps/web/src/v1/seam/**`, `packages/v1/shared`, `pa
    tests left behind and the touched mobile tests.
 4. Terra (`gpt-6.1-terra`, high) review until no P0/P1; push and open a PR against `goat2` (no merge).
 
+## Implementation
 
-## Implementation (2026-12-11)
+- Moved whole into `packages/goat2-client/src/shared/` behind one subpath each: `zipDirectory` (`/zip-directory`),
+  `imageAttachmentSize` (`/image-attachment-size`), `delayedStatus` (`/delayed-status`), `markdownImages`
+  (`/markdown-images`, now importing the `path`, `markdownLinks` and `fileLinks` modules Cut 2A moved) and `clock`
+  (`/clock`; the server-clock key is `string`, timers are declared per file). The v1 clock is a pure re-export, so
+  the phone's old and new import paths share one `serverClockSamples` / `deadlines` instance.
+- Split: `filePreview` became `/workspace-file-read`; `formatWorkspaceFileReadError` takes
+  `{ readFileError }` in place of `instanceof ProjectReadFileError`, and v1 keeps a wrapper that passes it, so v1
+  results are unchanged. `readFilePreviewResponse` takes structural response and signal types a real `Response` and
+  `AbortSignal` satisfy. `queuedRunEdit`'s `resolveQueuedEditExit` and `queuedRunEditBlockedReason` moved
+  (`/queued-run-edit`); the Effect `Atom` stores stay in v1.
+- `textPaste`: only `replaceTextSelection` moved (`/text-paste`). v1 re-exports `nextPastedTextFileName` from
+  `@goat2/client/composer-paste`, which already declared the same function (no second copy). The large-paste
+  policy (`PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES`, `pastedTextDisposition`, `wouldTextPasteExceedLimit`,
+  `isPasteAsTextShortcut`) stays byte-identical in v1: it is the phone's member of the `large-paste-policy` parity
+  pair in `scripts/surface-parity.json`, and moving the three functions would also leave them as orphan exports
+  (`ts-orphan-exports-and-stubs` 301 / 300), since only v1 uses them. No parity waiver is needed.
+- Tests moved with their modules where they need nothing outside `@goat2/client`; the `ProjectReadFileError` cases
+  stay in v1 `filePreview.test.ts`. New tests: `zipDirectory`, `workspaceFileRead` (including the `readFileError`
+  option), `queuedRunEdit`, `textPaste`.
+- 25 `apps/mobile/src` files repointed to the subpaths (`locales`, `thread-link-paste`, `workspace-basename-lookup` from
+  Cut 2A as well), including the `vi.mock` in `SettingsRouteScreen.test.tsx`. `ThreadFilesRouteScreen.tsx` keeps
+  `@goat/client-runtime/file-preview` for the contract-aware wrapper, and `makeQueuedRunsAtom` / `makeQueuedRunEditStore`
+  stay on `@goat/client-runtime/queued-run-edit`. `apps/desktop/src` had no imports of these modules.
+- `scripts/v1-lift.d/cut3b_client.txt` pins the nine changed v1 files (`filePreview.ts`'s pin moved there from
+  `v1_packages.txt`); `docs/v1-lift-inventory.md` regenerated.
 
-- Moved ZIP directory, image attachment sizing, delayed status, Markdown image, and clock utilities into client subpaths. The v1 clock re-exports the same module so server clock and deadline state remains shared.
-- Split workspace file reading and queued-edit decisions into client subpaths; the v1 file-read wrapper retains the contract-specific error check and the queued-edit atom store remains in v1.
-- Kept three text-paste functions in v1 beside its re-export after the orphan-export ratchet detected that the moved exports have no production consumers outside v1. The other text-paste utilities moved to the client.
-- Repointed mobile imports and mocks. The remaining v1 file-preview and queued-run-edit imports require the contract-aware wrapper and atom store, respectively.
-- Local implementation commits: `8199259d86`, `291418d4a1`. The locally observed `origin/goat2` advanced to `98e812109617`; the implementation remains based on `e7efde8e5697` as assigned.
+## Numbers
 
-## Verification
+8 modules moved or split: 726 production lines and 480 test lines (8 files) now live in `packages/goat2-client/src/shared`;
+`packages/v1/client-runtime/src` lost 1,105 lines and gained 23. `goat2-client-impure-imports` stays 0 / 0 and
+`ts-orphan-exports-and-stubs` stays 298 / 300.
 
-- `pnpm --filter @goat2/client test`: 127 files, 1,277 tests passed; `pnpm --filter @goat2/client typecheck`: exit 0.
-- In `packages/v1/client-runtime`, `pnpm typecheck`: exit 0; `pnpm exec vp test run src/filePreview.test.ts src/queuedRunEdit.test.ts src/zip/boundedZip.test.ts src/textPaste.test.ts`: 4 files, 21 tests passed.
-- In `apps/mobile`, `pnpm typecheck`: exit 0; `pnpm exec vp test run --project unit --project react` on the three changed test files: 3 files, 31 tests passed. `vp test related --run --project unit --project react` on 22 changed production files: 144 files, 1,836 passed, 1 skipped; emitted dependency sourcemap warnings.
-- `python3 scripts/v1-lift.py --check`: 1,574 lifted, 231 bridges, 69 externals, 0 problems.
-- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings before this devlog update.
-- The first `node scripts/check-ratchets.ts` found 301 / 300 orphan exports; the three affected functions were retained in v1. A fresh ratchet run is in progress.
+## Verification (rebased head, before push)
 
-NOT RUN: simulator or emulator proof, full workspace typecheck, parity and i18n gates, independent review, full CI. Mobile runtime changes require simulator evidence before a PR can land.
+- `pnpm --filter @goat2/client test`: 129 files, 1,284 tests passed. `pnpm --filter @goat2/client typecheck`: exit 0.
+- `packages/v1/client-runtime`: `pnpm typecheck` exit 0; `vp test run` over `textPaste`, `filePreview`,
+  `queuedRunEdit` and `zip/boundedZip` tests: 4 files, 21 passed.
+- `apps/mobile`: `vp test related --run --project unit --project react` over the changed production files: 144 files,
+  1,836 passed, 1 skipped.
+- `pnpm -r typecheck` (8 GB heap): exit 0, every workspace project including `apps/mobile` and `apps/web`.
+- `node scripts/check-ratchets.ts`: exit 0. `pnpm check:parity`: 0 findings. `pnpm check:i18n`: 0 new.
+  `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Review: Codex `gpt-6.1-terra` high, read-only, one round on `0b2be645b9`: no P0/P1/P2/P3. Before it, the lead
+  replaced a first textPaste split that moved the paste threshold under a `Parity-Waiver` trailer and declared a
+  second `nextPastedTextFileName` inside `@goat2/client`.
+
+NOT RUN: GOAT Dev iPhone simulator boot and PR screenshot (this lane runs on Linux; AGENTS.md section 8 requires it for
+the `apps/mobile` change before landing); Metro bundle export; full cross-platform CI.
