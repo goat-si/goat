@@ -184,11 +184,11 @@ describe("Settings > Computer use > Install driver", () => {
   });
 
   it("offers it on a Windows host too, and never where the host cannot install one", async () => {
-    const windows = makeClient({ ...NOT_INSTALLED_LINUX, platform: "windows", linuxSession: undefined } as ComputerUsePermissions);
+    const { linuxSession: _drop, ...rest } = NOT_INSTALLED_LINUX;
+    const windows = makeClient({ ...rest, platform: "windows" });
     const winContainer = await render(windows.client, <ComputerUseSettingsMain />);
     expect(installButton(winContainer)).not.toBeNull();
 
-    const { linuxSession: _drop, ...rest } = NOT_INSTALLED_LINUX;
     const missing = makeClient({
       ...rest,
       driverState: "missing",
