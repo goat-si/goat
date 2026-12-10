@@ -240,7 +240,9 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::MachineForget { .. }
         // Installs updates on this machine (an installer stopped midway can break the install): it finishes even if
         // the asking machine's stream closes.
-        | PeerRpcBody::FleetUpdateApply { .. } => true,
+        | PeerRpcBody::FleetUpdateApply { .. }
+        // Replaces this machine's Pool replica file (one atomic write): it finishes once admitted.
+        | PeerRpcBody::PoolReplicaPush { .. } => true,
         PeerRpcBody::UiThreadPanel { frame, .. } => crate::ws::remote_panel::is_mutating_panel_frame(frame),
         PeerRpcBody::UiSettings { frame } => {
             goat2_host_peer::remote_settings::is_mutating_settings_frame(frame)

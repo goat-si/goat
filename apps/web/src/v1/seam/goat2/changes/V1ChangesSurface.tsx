@@ -9,7 +9,7 @@ import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { isTestChangedFile } from "./changedFileKind";
 import { isKnownTurnItem, type ThreadCard } from "@goat2/contracts-rs";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useClient, useThread, useThreadView } from "../../../../host/HostProvider.tsx";
 import type { DiffFileStat, LogLine } from "../../../../host/wire.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
@@ -314,7 +314,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
   // installReviewHost also reads again, each time the connection opens again, what failed while it was down (review r1 P2).
   const activeRollbackDialog = rollbackDialog?.threadId === threadId ? rollbackDialog : null;
 
-  const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
   const threadKey = scopedThreadKey(threadRef);
   const thread = useThread(threadId);
   const view = useThreadView(threadId);

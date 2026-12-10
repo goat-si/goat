@@ -3,7 +3,7 @@
 // apps/web/src/v1/components/settings/{DiagnosticsStatsGrid,diagnosticsDuration} (@916b5ccc1b2)
 // inside GOAT 1's SettingsPageContainer / SettingsSection / SettingsGroup visual system,
 // backed by live GOAT 2 client, store, build, and provider health data.
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { CheckIcon, CopyIcon } from "../../components/solar";
 import { StatsGrid } from "../../components/settings/DiagnosticsStatsGrid";
 import { formatDuration } from "../../components/settings/diagnosticsDuration";
@@ -127,10 +127,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
   const connectionMeta = CONNECTION_META[connectionStatus];
   const connectionLabel = webT(connectionMeta.labelKey);
 
-  const providerSummary = useMemo(
-    () => summarizeProvidersByDriver(data.providers, data.providersUnavailable),
-    [data.providers, data.providersUnavailable],
-  );
+  const providerSummary = summarizeProvidersByDriver(data.providers, data.providersUnavailable);
 
   const { copyToClipboard, isCopied } = useCopyToClipboard<string>({
     target: "diagnostic JSON",

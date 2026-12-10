@@ -3,7 +3,7 @@ import {
   pullRequestAnchorMatchesUrl,
   pullRequestLinkCommit,
   resolvePullRequestReviewAnchor,
-} from "@goat/shared/pullRequestAnchor";
+} from "./pullRequestAnchor.ts";
 import type { PullRequestActivity, PullRequestActivityActor as PullRequestActor, PullRequestCommit } from "@goat2/contracts-rs";
 import type { Nodes as MdastNodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";

@@ -479,8 +479,15 @@ async fn host_phone_access_policy_enforces_device_support_project_access_and_phy
         stopped_at: Some(1),
     });
     match policy.check_readiness(&t_allowed).await {
-        PhoneReadiness::NotReady { code, .. } => {
+        PhoneReadiness::NotReady { code, next_step } => {
             assert_eq!(code, "computer_use_emergency_stopped");
+            // Phone Use never blames Computer Use or asks for it: the stop is the person's
+            // host-wide stop, resumed from the stop banner, whatever the Computer Use setting.
+            assert!(
+                !next_step.to_ascii_lowercase().contains("computer use"),
+                "{next_step}"
+            );
+            assert!(next_step.contains("emergency stop"), "{next_step}");
         }
         other => panic!("expected computer_use_emergency_stopped, got {other:?}"),
     }

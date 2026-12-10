@@ -475,6 +475,32 @@ describe("applyVerifiedUpdateInPlace: Linux", () => {
     assert.deepEqual([args[10], args[11]], ["exec", join(f.appDir, "goat2-desktop-nightly.sh")]);
   });
 
+  it("clears group/other write bits from a tarball unpacked under umask 0002", async () => {
+    const f = await linuxFixture("GOAT-2-nightly-0.2.0-linux-x64.tar.gz");
+    const deps = makeFakeInPlaceDeps({ tarGroupWritable: true });
+    const result = await applyVerifiedUpdateInPlace(f.request, deps);
+    assert.equal(result.kind === "helper-spawned" && result.method, "linux-tarball");
+    const newTmp = deps.spawns[0]!.args[6]!;
+    const modes = new Map<string, number>();
+    const walk = async (dir: string, rel: string): Promise<void> => {
+      modes.set(rel || ".", (await lstat(dir)).mode & 0o7777);
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        const childRel = rel ? rel + "/" + entry.name : entry.name;
+        if (entry.isDirectory()) await walk(full, childRel);
+        else modes.set(childRel, (await lstat(full)).mode & 0o7777);
+      }
+    };
+    await walk(newTmp, "");
+    assert.deepEqual(Object.fromEntries(modes), {
+      ".": 0o755,
+      resources: 0o755,
+      "resources/app.asar": 0o644,
+      "goat2-desktop-nightly": 0o755,
+      "goat2-desktop-nightly.sh": 0o755,
+    });
+  });
+
   for (const kind of ["absolute", "parent", "symlink"] as const) {
     it(`rejects ${kind} archive entries before extraction`, { skip: process.platform !== "linux" }, async () => {
       const f = await linuxFixture("malicious.tar.gz");

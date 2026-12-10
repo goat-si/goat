@@ -193,6 +193,8 @@ export interface DesktopTrayBot {
   readonly name: string;
   readonly role: "main" | "member";
   readonly pinned?: boolean;
+  /** The machine the bot runs on when it is not this one (the Pool's main bot on another desktop). */
+  readonly machine?: string;
 }
 
 export interface DesktopTrayMenuPayload {
@@ -201,6 +203,8 @@ export interface DesktopTrayMenuPayload {
   readonly recentThreads: DesktopTrayThread[];
   readonly computerUse?: DesktopTrayComputerUse | null;
   readonly bots?: DesktopTrayBot[];
+  /** The Pool's failover line (W2-Pool Step 3), worded in the UI language. */
+  readonly poolNotice?: string;
 }
 
 export type DesktopSnapShotMode = "interactive" | "window" | "display" | "rect";
@@ -333,6 +337,8 @@ export interface Goat2DesktopBridge {
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
   openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation", target?: DesktopPermissionGuideTarget): Promise<boolean>;
+  /** Settings Allow (macOS): the computer use helper raises macOS's own prompt, adding its switch to System Settings. */
+  requestComputerUsePermission?(): Promise<unknown>;
   closePermissionGuide?(): Promise<boolean>;
   revealWindow(): Promise<void>;
   setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;

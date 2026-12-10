@@ -52,9 +52,9 @@ const MAX_LABEL_PART_CHARS: usize = 120;
 /// Why a call whose input names two different servers or tools is refused.
 pub const ALIAS_CONFLICT_REASON: &str = "the tool call's input names more than one server or tool";
 /// Why a goat_call whose target GOAT cannot resolve is refused (it could be screen.run, so it is
-/// handled as fail closed as a screen call, but it is not one).
-pub const UNRESOLVED_GOAT_CALL_REASON: &str =
-    "a goat_call whose target path is missing or conflicting, so it could be any GOAT tool";
+/// handled as fail closed as a screen call, but it is not one). It names the required field and the
+/// call shape that resolves, because a model reads it after leaving `path` out.
+pub const UNRESOLVED_GOAT_CALL_REASON: &str = "a goat_call whose target path is missing or conflicting, so it could be any GOAT tool (goat_call requires its \"path\" field; pass path and args only, without name, tool, resource or verb aliases that disagree)";
 
 /// The MCP tool an approval is for.
 #[derive(Debug, Clone, PartialEq, Eq)]

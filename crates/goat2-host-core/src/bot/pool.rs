@@ -882,6 +882,8 @@ pub(crate) fn start_with(host: &Host, enabled: bool) {
         .pool_on
         .store(enabled, std::sync::atomic::Ordering::Relaxed);
     if !enabled {
+        // A stand-in left active by an earlier run with the Pool on stops answering.
+        super::pool_sync::retire_when_off(host);
         return;
     }
     // Where the last run left the Pool's main, before this run's first answer.

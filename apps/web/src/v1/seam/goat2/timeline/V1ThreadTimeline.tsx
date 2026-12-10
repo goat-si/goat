@@ -456,7 +456,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const historyToolDecorations = useRenderPhase(() => historyProjection.decorations(composed, inherited, toolRowDecorations, threadId));
   // Logs each undecodable item once; new items only arrive with a new projection.
   reportUndecodableItems(threadId, projected.undecodable);
-  const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
   const threadKey = scopedThreadKey(threadRef);
 
   // ratchet-allow manual-memo-hooks -- prevents O(M) context re-render storm across timeline rows on every streaming token delta

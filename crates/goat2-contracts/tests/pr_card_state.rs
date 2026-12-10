@@ -353,6 +353,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         artifacts: false,
         lan_connections: None,
         pool_main: None,
+        pool_brain: None,
         computer_use_apps: false,
         desktop_apps: false,
         computer_use_permissions: false,

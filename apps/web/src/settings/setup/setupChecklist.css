@@ -1,0 +1,149 @@
+/* Setup checklist dialog (SetupChecklistDialog.tsx): L3 overlay surface, monochrome chrome; color only
+   on the ready check and the blocked mark. Pure CSS hover; the spinner stops under reduced motion. */
+.goat2-setup-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background-color: var(--goat2-scrim, rgba(0, 0, 0, 0.35));
+}
+
+.goat2-setup-dialog {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 460px;
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 22px;
+  border-radius: 12px;
+  background-color: var(--surface-popover, var(--goat2-surface, #ffffff));
+  border: 1px solid var(--border-subtle, var(--goat2-border, #ececec));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+}
+
+.goat2-setup-dialog:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, #0169cc);
+  outline-offset: 2px;
+}
+
+.goat2-setup-progress {
+  flex-shrink: 0;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  color: var(--goat2-ink, #0d0d0d);
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--goat2-border, #ececec);
+  background-color: var(--goat2-surface-muted, #f3f3f3);
+  white-space: nowrap;
+}
+
+.goat2-setup-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--goat2-line, #f0f0f0);
+}
+
+.goat2-setup-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--goat2-line, #f0f0f0);
+}
+
+.goat2-setup-indicator {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.goat2-setup-indicator-step {
+  border: 1px solid var(--goat2-border-strong, #dadada);
+  color: var(--goat2-muted, #5d5d5d);
+}
+
+.goat2-setup-indicator-ready {
+  color: var(--goat2-status-ready, #1f9d55);
+  border: 1px solid currentColor;
+}
+
+.goat2-setup-indicator-blocked {
+  color: var(--goat2-status-warn, #c27a0e);
+}
+
+.goat2-setup-spinner {
+  border: 2px solid var(--goat2-border, #ececec);
+  border-top-color: var(--goat2-muted, #5d5d5d);
+  animation: goat2-setup-spin 900ms linear infinite;
+}
+
+@keyframes goat2-setup-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goat2-setup-spinner {
+    animation: none;
+  }
+}
+
+.goat2-setup-recovery > summary {
+  cursor: pointer;
+  list-style: none;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--goat2-ink, #0d0d0d);
+}
+
+.goat2-setup-recovery > summary::-webkit-details-marker {
+  display: none;
+}
+
+.goat2-setup-recovery > summary:hover {
+  text-decoration: underline;
+}
+
+.goat2-setup-code {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--goat2-border, #ececec);
+  background-color: var(--surface-code-well, var(--goat2-surface-subtle, #fafafa));
+}
+
+.goat2-setup-code code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--goat2-ink, #0d0d0d);
+  overflow-wrap: anywhere;
+}
+

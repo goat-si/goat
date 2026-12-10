@@ -666,6 +666,24 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
                 }
             }
         }
+        Command::PoolPrimarySet { primary, .. } => {
+            use crate::bot::pool_view::{PrimarySetError, set_primary};
+            match set_primary(host, primary).await {
+                Ok(result) => Ok(CommandValue {
+                    pool_primary: Some(Box::new(result)),
+                    ..CommandValue::default()
+                }),
+                Err(PrimarySetError::Unavailable(msg)) => {
+                    Err(Refused::passing(Reason::NotAvailable, msg))
+                }
+                Err(PrimarySetError::Retry(msg)) => {
+                    Err(Refused::passing(Reason::NotAvailable, msg))
+                }
+                Err(PrimarySetError::Refused(msg)) => {
+                    Err(Refused::passing(Reason::InvalidRequest, msg))
+                }
+            }
+        }
         _ => Err(command_error(Reason::InvalidRequest, "unexpected fleet updater command").into()),
     }
 }

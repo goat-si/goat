@@ -14,6 +14,12 @@ import {
   type HostSettingsWithCursor,
 } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import {
+  allowComputerUsePane,
+  canRequestHelperPermission,
+  promptGrantedPane,
+} from "../host/computerUsePermissionRequest.ts";
+import type { PermissionPromptOutcome } from "@goat2/client";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { syncHostAgentCursorSettings } from "@v1/surfaces";
@@ -43,6 +49,7 @@ import {
   type GuidePane,
 } from "./PermissionsPage.tsx";
 import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
+import { ComputerUseSetupDialog } from "./setup/ComputerUseSetupDialog.tsx";
 
 export { SETTINGS_COMPUTER_USE_PATH };
 
@@ -91,6 +98,11 @@ export function ComputerUseSettingsMain({
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedCommandId, setCopiedCommandId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [lastPrompt, setLastPrompt] = useState<PermissionPromptOutcome | null>(null);
+  const [waitingPane, setWaitingPane] = useState<PermissionPane | null>(null);
+  const [busyPane, setBusyPane] = useState<PermissionPane | null>(null);
+  const [setupError, setSetupError] = useState<string | null>(null);
 
   const mountedClientRef = useLatestRef(client);
   const saveSeqRef = useRef(0);
@@ -120,6 +132,10 @@ export function ComputerUseSettingsMain({
       setPendingEnabled(null);
       setToggleSaving(false);
       setToggleError(null);
+      // A prompt outcome belongs to the machine it ran on.
+      setLastPrompt(null);
+      setWaitingPane(null);
+      setSetupError(null);
     },
     onLiveFrame: (next, liveClient) => {
       if (!isRemoteScopeRef.current) {
@@ -262,6 +278,10 @@ export function ComputerUseSettingsMain({
         if (result.ok) {
           setLiveSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
           setPendingEnabled(null);
+          // Turning it on with a grant or the driver still missing opens the setup checklist;
+          // when everything is ready the switch simply turns on.
+          const current = permissionsRef.current;
+          if (next && current !== null && current.state !== "ready") setSetupOpen(true);
           if ((!isRemoteScopeRef.current && permissionsCapabilityRef.current === true) || remoteTarget) {
             triggerCheckRef.current?.({ showBusy: false, force: true });
           }
@@ -373,6 +393,11 @@ export function ComputerUseSettingsMain({
   };
 
   const handleOpenSystemSettings = (pane: PermissionPane) => {
+    // The helper's own macOS prompt comes first: it adds the helper's switch to System Settings.
+    if (canRequestHelperPermission(desktopBridge)) {
+      handleAllow(pane);
+      return;
+    }
     const openSettings = desktopBridge?.openSystemSettings;
     if (!openSettings) return;
     setActionError(null);
@@ -399,6 +424,32 @@ export function ComputerUseSettingsMain({
   };
 
   const granteeLabel = helper.name ?? "GOAT Computer Use";
+
+  /** Allow (setup checklist and Open System Settings): the helper's prompt, then the pane if still off. */
+  function handleAllow(pane: PermissionPane) {
+    if (remoteTarget || busyPane !== null) return;
+    setActionError(null);
+    setSetupError(null);
+    setBusyPane(pane);
+    const epoch = pollEpochRef.current;
+    void allowComputerUsePane(pane, desktopBridge, { via: "settings", fallbackTarget: guideTarget })
+      .then(({ outcome, opened }) => {
+        if (pollEpochRef.current !== epoch) return;
+        if (outcome) setLastPrompt(outcome);
+        const granted = promptGrantedPane(outcome, pane);
+        if (opened && !granted) {
+          setWaitingPane(pane);
+          activeGuideRef.current = { pane, openedAt: Date.now() };
+        } else if (!opened && !granted && outcome?.outcome !== "no_helper") {
+          setSetupError(webT("settings.computerUse.setup.promptFailed", { name: granteeLabel }));
+        }
+        triggerCheckRef.current?.({ showBusy: false, force: true });
+      })
+      .finally(() => {
+        if (pollEpochRef.current === epoch) setBusyPane(null);
+      });
+  }
+  const canOpenSetup = !remoteBlocked && (remoteTarget !== null || permissionsCapability === true);
   const revealPathDiffersFromHelper =
     helper.showInFinderPath !== null && helper.showInFinderPath !== helper.helperPath;
   const diagnosticRole = permissions?.state === "driver_unavailable" ? "alert" : "status";
@@ -433,17 +484,55 @@ export function ComputerUseSettingsMain({
               {t(pageDescriptionKey)}
             </p>
           </div>
-          {!isRemoteScope && permissionsAvailable() && onOpenPermissions ? (
-            <button
-              type="button"
-              data-open-permissions=""
-              onClick={onOpenPermissions}
-              style={{ ...SECONDARY_BUTTON, flexShrink: 0 }}
-            >
-              {t("settings.computerUse.allPermissions")}
-            </button>
-          ) : null}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+            {canOpenSetup ? (
+              <button
+                type="button"
+                data-open-cua-setup=""
+                onClick={() => setSetupOpen(true)}
+                style={{ ...SECONDARY_BUTTON, flexShrink: 0 }}
+              >
+                {t("settings.computerUse.setup.open")}
+              </button>
+            ) : null}
+            {!isRemoteScope && permissionsAvailable() && onOpenPermissions ? (
+              <button
+                type="button"
+                data-open-permissions=""
+                onClick={onOpenPermissions}
+                style={{ ...SECONDARY_BUTTON, flexShrink: 0 }}
+              >
+                {t("settings.computerUse.allPermissions")}
+              </button>
+            ) : null}
+          </div>
         </header>
+        <ComputerUseSetupDialog
+          open={setupOpen && canOpenSetup}
+          onClose={() => {
+            setSetupOpen(false);
+            setWaitingPane(null);
+          }}
+          platform={platform}
+          permissions={permissions}
+          remoteLabel={remoteTarget ? targetLabel : null}
+          lastPrompt={lastPrompt}
+          waitingPane={waitingPane}
+          busyPane={busyPane}
+          error={setupError}
+          onAllow={handleAllow}
+          onOpenInputMonitoring={() => {
+            void desktopBridge?.openSystemSettings?.("input-monitoring");
+          }}
+          onCheckAgain={() => {
+            // A helper that was missing or silent is asked again on the next Allow.
+            setLastPrompt((prev) => (prev?.outcome === "requested" ? prev : null));
+            triggerCheckRef.current?.({ showBusy: true, force: true });
+          }}
+          onOpenGuide={canOpenGuide ? handleOpenGuide : null}
+          onCopy={canCopyClipboard ? handleCopyCommand : null}
+          copiedId={copiedCommandId}
+        />
         <SettingsScopeSentence compact />
 
         {/* Enable Computer Use master toggle card */}

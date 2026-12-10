@@ -3148,6 +3148,11 @@ async fn agy_lazy_goat_call_without_a_path_is_refused_as_a_goat_call_not_a_scree
         notices[0].contains("a goat_call whose target path is missing or conflicting"),
         "{notices:?}"
     );
+    // The refusal names the field the model left out and the call shape that resolves.
+    assert!(
+        notices[0].contains("goat_call requires its \"path\" field; pass path and args only"),
+        "{notices:?}"
+    );
     assert!(!notices[0].contains("screen"), "{notices:?}");
     assert!(answer_text(&events).contains("\"optionId\":\"reject\""));
     let rows: Vec<(Option<String>, Option<String>, Value)> = events

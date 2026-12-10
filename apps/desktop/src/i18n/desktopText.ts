@@ -7,7 +7,7 @@ export const DESKTOP_TEXT_EN = {
   forceReload: "Force Reload", toggleDevTools: "Toggle Developer Tools", actualSize: "Actual Size",
   zoomIn: "Zoom In", zoomOut: "Zoom Out", noSuggestions: "No suggestions", copyLink: "Copy Link",
   copyEmail: "Copy Email Address", copyImage: "Copy Image",
-  trayUntitledThread: "Untitled thread", trayUntitledBot: "Untitled bot", trayMainBot: "Main bot",
+  trayUntitledThread: "Untitled thread", trayUntitledBot: "Untitled bot", trayMainBot: "Main bot", trayMainBotOn: "Main bot · {machine}",
   trayPinned: "Pinned", trayStopComputerUseOne: "Stop all computer use ({count})", trayStopComputerUseOther: "Stop all computer use ({count})", trayNeedsYouOne: "Needs you {count}", trayNeedsYouOther: "Needs you {count}",
   trayBots: "Bots", trayRecentThreads: "Recent threads", trayMore: "More", trayOpen: "Open",
   trayNewThread: "New Thread", trayQuit: "Quit", trayRunningOne: "{name} · {count} running", trayRunningOther: "{name} · {count} running",

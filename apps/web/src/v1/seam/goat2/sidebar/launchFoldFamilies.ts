@@ -12,7 +12,7 @@ import {
   type LaunchFoldThread,
 } from "@goat/client-runtime/state/launch-fold";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import { launchStateOfLift, ownLaunchLift, type LaunchChildState } from "@goat/shared/threadLaunchState";
+import { launchStateOfLift, ownLaunchLift, type LaunchChildState } from "./launchLift.ts";
 
 type FoldInput<T extends LaunchFoldThread> = Parameters<typeof foldLaunchedThreads<T>>[0];
 

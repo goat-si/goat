@@ -9,7 +9,7 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useEffect, useState, type ComponentPropsWithoutRef, type ReactElement, type ReactNode } from "react";
 import type { EnvironmentId } from "@goat/contracts";
-import { parsePullRequestAnchor, pullRequestLinkCommit } from "@goat/shared/pullRequestAnchor";
+import { parsePullRequestAnchor, pullRequestLinkCommit } from "./pullRequestAnchor.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../../../components/ui/preview-card";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
