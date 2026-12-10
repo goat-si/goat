@@ -33,10 +33,33 @@ shows a read-only preview of the built-in block.
   the preview carries a note that the machine adds the rules of the version it runs (review R1 P2).
 
 ## Branch
-`goat2_p5-10-pinned-worktree-instructions` (R1 head 963bdfcc96; fixes on top).
+`goat2_p5-10-pinned-worktree-instructions`: R1 head 963bdfcc96, R1 fixes 352385cb4c.
 
-## Verification
-See the lane report for the exact commands and results on the final head.
+## Review
+- R1 (Codex gpt-6.1-terra xhigh, on 963bdfcc96): P1 trust boundary, P1 blocking read, P2 remote preview.
+  Blocking read and remote preview fixed in 352385cb4c (R2 confirmed).
+- R2 (on 352385cb4c): keeps the trust-boundary P1: repository text still reaches the system prompt; a
+  label and bracket escaping do not lower its authority. Open, owner decision: the drivers have no
+  lower-priority message channel (`Instructions.first_message_preamble` also lands in the system slot on
+  Claude and Codex, `crates/goat2-engine-claude/src/engine.rs:657`, `crates/goat2-engine-codex/src/engine/start.rs:9`).
+  Options: land as is (the same trust the harnesses already give checked-in AGENTS.md files), or pin
+  only the built-in rules and point the agent at `goat.json` for the repository's own rules.
+
+## Verification (observed on 352385cb4c)
+- `cargo test -p goat2-contracts`: all suites pass (agent rules: 3 new lib tests, roundtrip/normalize/invalid fixtures).
+- `cargo test -p goat2-host-worktree --lib agent_rules`: 9 passed (fixture parity, managed-only, legacy t3.json,
+  oversized, symlink, FIFO without blocking, tag escaping, async reader).
+- `cargo test -p goat2-host-core --lib core::instructions`: 29 passed (incl. prompt_budget snapshot and
+  pinned_worktree_block_is_added_only_for_worktree_sessions).
+- `cargo test -p goat2-host-ports --lib docs`: 9 passed.
+- `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` on goat2-contracts,
+  goat2-host-worktree, goat2-host-ports, goat2-host-core: clean.
+- `apps/web` vitest `src/v1/seam/goat2/storageSettings.test.tsx`: 22 passed (both projects).
+- `pnpm -r typecheck`, `pnpm check:ratchets` (prompt-budget 15206/15206, host-core-src-lines 152086/152090,
+  react-effect-hooks 141, manual-memo-hooks 37, use-render-phase-calls 35, v1-seam-pkg-v1-imports 201,
+  react-compiler-bailouts 0), `pnpm check:i18n` (0 problems), `v1-lift.py --check` (0 problems),
+  `check-discipline.ts origin/goat2 HEAD` (0 findings): pass.
+- NOT RUN: whole-workspace cargo tests, macOS/Windows runs, a live engine session in a managed worktree.
 
 ## Open
 - The preview shows the built-in block only; a per-project preview of `worktree.agentRules` needs a host
