@@ -7,6 +7,10 @@ import type {
   MediaGenerateImageArgs,
   MediaGenerateVideoArgs,
   MediaGenerationResult,
+  MediaLibraryItem,
+  MediaLibraryPage,
+  MediaLibraryUpdateArgs,
+  MediaInputUploadResult,
 } from "@goat2/client";
 import { PEN_HTTP_HOST, penAwareFetch } from "../../connection/penHttpTunnel";
 
@@ -19,7 +23,7 @@ function mediaEndpointUrl(path: string): string {
 async function requestMediaJson<T>(
   target: Goat2PenConnectionTarget,
   path: string,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PATCH",
   body: unknown | undefined,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
   signal?: AbortSignal,
@@ -38,7 +42,12 @@ async function requestMediaJson<T>(
     globalThis.fetch,
     { target },
   );
-  const raw: unknown = await res.json().catch(() => null);
+  return readMediaResponse<T>(res);
+}
+
+async function readMediaResponse<T>(res: Response): Promise<T> {
+  if (res.ok && res.status !== 204) return await res.json() as T;
+  const raw: unknown = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) {
     const rec =
       typeof raw === "object" && raw !== null && !Array.isArray(raw)
@@ -58,6 +67,63 @@ async function requestMediaJson<T>(
   return raw as T;
 }
 
+export interface MobileMediaLibraryQuery {
+  readonly kind?: "image" | "video";
+  readonly saved?: boolean;
+  readonly cursor?: string;
+  readonly limit?: number;
+}
+
+export function fetchMobileMediaLibrary(
+  target: Goat2PenConnectionTarget,
+  query: MobileMediaLibraryQuery = {},
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MediaLibraryPage> {
+  const params = new URLSearchParams();
+  if (query.kind !== undefined) params.set("kind", query.kind);
+  if (query.saved !== undefined) params.set("saved", String(query.saved));
+  if (query.cursor !== undefined) params.set("cursor", query.cursor);
+  if (query.limit !== undefined) params.set("limit", String(query.limit));
+  const suffix = params.toString();
+  return requestMediaJson(target, `/api/media-gen/library${suffix ? `?${suffix}` : ""}`, "GET", undefined, fetchFn, signal);
+}
+
+export function updateMobileMediaItem(
+  target: Goat2PenConnectionTarget,
+  id: string,
+  args: MediaLibraryUpdateArgs,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MediaLibraryItem> {
+  return requestMediaJson(target, `/api/media-gen/library/${encodeURIComponent(id)}`, "PATCH", args, fetchFn, signal);
+}
+
+export async function deleteMobileMediaItem(
+  target: Goat2PenConnectionTarget,
+  id: string,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<void> {
+  await requestMediaJson(target, `/api/media-gen/library/${encodeURIComponent(id)}/delete`, "POST", undefined, fetchFn, signal);
+}
+
+export async function uploadMobileMediaInput(
+  target: Goat2PenConnectionTarget,
+  bytes: Uint8Array,
+  mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif",
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MediaInputUploadResult> {
+  const res = await fetchFn(mediaEndpointUrl("/api/media-gen/inputs"), {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": mimeType },
+    body: bytes as unknown as BodyInit,
+    ...(signal ? { signal } : {}),
+  }, globalThis.fetch, { target });
+  return readMediaResponse<MediaInputUploadResult>(res);
+}
+
 export function fetchMobileMediaCapabilities(
   target: Goat2PenConnectionTarget,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
@@ -75,7 +141,7 @@ export function fetchMobileMediaCapabilities(
 
 export function generateMobileImage(
   target: Goat2PenConnectionTarget,
-  threadId: string,
+  threadId: string | undefined,
   args: MediaGenerateImageArgs,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
   signal?: AbortSignal,
@@ -92,7 +158,7 @@ export function generateMobileImage(
 
 export function editMobileImage(
   target: Goat2PenConnectionTarget,
-  threadId: string,
+  threadId: string | undefined,
   args: MediaEditImageArgs,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
   signal?: AbortSignal,
@@ -109,7 +175,7 @@ export function editMobileImage(
 
 export function generateMobileVideo(
   target: Goat2PenConnectionTarget,
-  threadId: string,
+  threadId: string | undefined,
   args: MediaGenerateVideoArgs,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
   signal?: AbortSignal,
