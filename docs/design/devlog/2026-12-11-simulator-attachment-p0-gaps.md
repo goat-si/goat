@@ -77,3 +77,29 @@ Independent review: Codex `gpt-6.1-terra` (high) until 0 P0/P1.
 - P2 fixed: a Codex native image must open as a regular file before the turn is sent.
 - The idle sweeper's `xcrun simctl shutdown` fallback (hub stopped) is listed in
   `scripts/lib/os-side-effect-allowlist.ts`: it only targets a simulator GOAT booted and simctl still lists.
+## Review R2-R5
+
+- R2 P1: an in-flight boot counted as ownership; `is_booted_by_goat` now refuses a device still in
+  `booting_devices` (test `simulator_ownership_is_not_claimed_while_the_boot_is_in_flight` failed before).
+- R2 P1: a simulator listed stopped right after a successful boot was recorded again; R3/R4 tightened this so the
+  post-refresh write happens only while the record written after the boot survives and the simulator is listed
+  running, both read under the write lock (test `simulator_ownership_is_not_recorded_when_discovery_lists_it_stopped_after_boot`
+  failed before).
+- R5: 0 P0/P1.
+- Known limitation (R2 P2): when the hub boots a simulator but the follow-up attach fails, open reports a boot failure
+  and the simulator keeps no ownership record, so the idle sweeper will not reclaim it.
+
+## Verification (HEAD `dfa0c0f7bb`)
+
+- `cargo test -p goat2-host-device`: 303 passed, 0 failed, 1 ignored.
+- `cargo test -p goat2-engine-codex`: all groups passed (unchanged since `4b0f919364`).
+- `cargo test -p goat2-engine-acp --no-fail-fast -- --skip timeout_kills_grandchild_process_group`: 31 groups ok, 0 failed.
+  That one test also hangs in the full lib suite on the base `97315b2ae3` (where an Antigravity sign-in test also failed);
+  it passes alone on both base and branch (4 passed).
+- `cargo fmt --check`; `cargo clippy -p goat2-host-device -p goat2-engine-codex -p goat2-engine-acp --all-targets -- -D warnings`;
+  `pnpm check:ratchets`; `node scripts/check-discipline.ts <merge-base> HEAD`; `git diff --check`: pass.
+- `pnpm -r typecheck`, `pnpm check:parity`, `pnpm check:i18n`: pass at `4b0f919364` (no TypeScript change after it
+  except the ratchet allowlist, covered by `check:ratchets`).
+- `pnpm --filter @goat2/client` policy tests 8/8 in that file; web composer tests (folderDrop, ComposerPromptEditor) 20/20.
+- NOT RUN: a live iOS Simulator boot/idle-stop on a real hub, the `simctl shutdown` fallback against a real simulator,
+  a live Codex turn with a `localImage` item, a live Antigravity turn with a PDF, Linux/Windows runs.
