@@ -80,23 +80,42 @@ real-repository cascade test and an on-demand differential against the helper's 
 Not helper RPCs and unchanged: PR create, repo create, `gh auth status` and PR templates already run in the
 Rust host (`host/gh_cli.rs`, git template reads).
 
-## Verification (merged head `575b77fad0`)
+## Verification (head `7da670233a`, after the round 2 fixes)
 
 - `cargo fmt --check -p goat2-host-forge`: pass.
 - `cargo clippy -p goat2-host-forge --all-targets -- -D warnings`: pass.
-- `cargo test -p goat2-host-forge`: 647 passed, 0 failed, 2 ignored (one is the helper cascade differential,
+- `cargo test -p goat2-host-forge`: 650 passed, 0 failed, 2 ignored (one is the helper cascade differential,
   run separately with `-- --ignored`: pass).
 - `cargo check -p goat2-host -p goat2-host-core --all-targets`: pass.
 - `pnpm check:ratchets`: pass. `pnpm check:parity`: 0 findings. `scripts/check-discipline.ts`: 0 findings.
-  `pnpm --filter @goat2/forge-helper typecheck`: pass. Recorder `--check` on every scenario file: no drift.
+- On `575b77fad0` (no TypeScript or fixture change since): `pnpm --filter @goat2/forge-helper typecheck`: pass;
+  recorder `--check` on every scenario file: no drift.
 - Regressions shown red before their fix: rerun-all after a definite refusal, the whole-call deadline on a write,
-  workflow YAML flow collections, pr.detail concurrent admission (`detail/assignees-rate.json`).
+  workflow YAML flow collections, pr.detail concurrent admission (`detail/assignees-rate.json`), and the three
+  round 2 regressions below.
+- The new process tests (`git_process::tests`, the mid-cascade rotation) passed 50 of 50 runs with
+  `RUST_TEST_THREADS=4` and three busy loops on a 15-core lane Mac.
 
 ## Review (Codex gpt-6.1-terra, high)
 
 Round 1 @ `bb84cf44ee`: FAIL, one P1 (whole-call deadline dropping a write's unknown outcome and accepted
 re-runs) and two P2s (YAML flow collections outside `on`; rerun-all stopping at the first definite refusal). All
-three fixed with regression tests. Round 2 @ `575b77fad0`: see the PR.
+three fixed with regression tests.
+
+Round 2 @ `575b77fad0`: FAIL, round 1 fixes confirmed, two new P1s in the stack cascade's credentialed git:
+
+1. Only the branch-access GraphQL read was fenced; later `git fetch` and force-with-lease pushes still started
+   under a rotated or invalidated credential. Fix (`github/git_process.rs`): `CredentialedGit` carries the
+   call's `DispatchFence` and spawns every child inside `DispatchFence::run`; the cascade answers the fence's
+   error (`Invalidated`) instead of `transport`. Red first: `every_git_child_is_fenced_and_an_invalidated_credential_starts_none`
+   (the refused step still ran) and `an_invalidated_credential_stops_the_cascade_after_the_push_in_flight` (a
+   blocking post-receive hook rotates the credential after layer one's push; before the fix the cascade answered
+   `Ok` and pushed layer two).
+2. A timeout or dropped RPC killed only the git parent; remote helpers holding the authorization could outlive
+   the call. Fix: each child leads its own process group (Windows: `ProcessTree` job), and a timeout, read
+   failure or drop kills the whole tree, signalling only while `waitid(WNOWAIT)` shows the unreaped leader still
+   pins the group ID. Red first: `dropping_a_running_step_ends_git_and_every_descendant` (a git alias's
+   `sleep` descendant survived the cancelled step).
 
 ## Open
 
