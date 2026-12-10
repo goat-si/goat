@@ -48,6 +48,7 @@ export const scenarios: Scenario[] = [
       return { body: { base: { sha: "a".repeat(40) }, head: { sha: "b".repeat(40) } } };
     } },
   { file: "diff/contents-unlisted.json", name: "file contents rejects path absent from diff", method: "pr.diff_file_contents", params: { ...key, changeType: "change", oldPath: "other.txt", newPath: "other.txt" }, answer: () => ({ body: patch }) },
+  { file: "diff/contents-rate-limit.json", name: "file contents primary rate limit", method: "pr.diff_file_contents", params: { ...key, changeType: "change", oldPath: "a.txt", newPath: "a.txt" }, answer: (request) => request.index === 0 ? { body: patch } : { status: 403, body: { message: "API rate limit exceeded" }, headers: { "x-ratelimit-resource": "core", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1796950800" } } },
   ...[401, 403, 404].map((status): Scenario => ({ file: `diff/contents-status-${status}.json`, name: `file contents status ${status}`, method: "pr.diff_file_contents", params: { ...key, changeType: "change", oldPath: "a.txt", newPath: "a.txt" },
     answer: (request) => request.index === 0 ? { body: patch } : { status, body: { message: "refused" } } })),
   { file: "diff/contents-malformed.json", name: "file contents invalid revisions", method: "pr.diff_file_contents", params: { ...key, changeType: "change", oldPath: "a.txt", newPath: "a.txt" },
