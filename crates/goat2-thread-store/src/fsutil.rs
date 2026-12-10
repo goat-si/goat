@@ -209,3 +209,12 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod timestamp_tests {
+    #[test]
+    fn unrepresentable_rfc3339_year_returns_error() {
+        let date = time::Date::from_calendar_date(-1, time::Month::January, 1).unwrap();
+        assert!(super::format_rfc3339(date.midnight().assume_utc()).is_err());
+    }
+}
