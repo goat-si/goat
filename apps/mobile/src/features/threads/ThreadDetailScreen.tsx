@@ -1271,6 +1271,7 @@ function ThreadDetailBody(
   const stableStopThread = useStableComposerEvent(handleStopThread);
   const stableSendMessage = useStableComposerEvent(handleSendMessage);
   const stableShowUsageLimits = useStableComposerEvent(showUsageLimits);
+  const stableEditorFocusChange = useStableComposerEvent(handleOwnedInputFocusChange);
   const { composerDraftKey, onChangeDraftMessage } = props;
   const handleEditPendingMessage = (message: QueuedThreadMessage) => {
     if (activeUserInputRequestId !== null) return;
@@ -1910,7 +1911,7 @@ function ThreadDetailBody(
                         onUpdateModelSelection={props.onUpdateThreadModelSelection}
                         onUpdateRuntimeMode={props.onUpdateThreadRuntimeMode}
                         onUpdateInteractionMode={props.onUpdateThreadInteractionMode}
-                        onEditorFocusChange={handleOwnedInputFocusChange}
+                        onEditorFocusChange={stableEditorFocusChange}
                       />
                     </>
                   )}
