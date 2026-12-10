@@ -82,11 +82,26 @@ Noted: the wait has no deadline if recovery never ends. That matches every other
 
 ## Verification
 
-Observed on `d66b3b5d8e` (cc-04, Linux):
+On cc-04 (Linux), on `913f4408fc` unless noted:
 
-- `cargo test -p goat2-host-ws` (`RUST_TEST_THREADS=4`): 300 passed, 0 failed. On `60d1b29635` (fix absent) the two new
-  tests fail with `"message":"this feed is not available yet"`.
+- `cargo test -p goat2-host-ws` (`RUST_TEST_THREADS=4`): 301 passed, 0 failed. With the base `ws/mod.rs` the three new
+  tests fail (two time out waiting for the subscription to enter `wait_operational`, one gets "this feed is not
+  available yet").
 - `cargo fmt --all --check`: exit 0.
 - `pnpm check:ratchets`: exit 0, `unwired-stub-placeholders 35 / 35`.
 - `pnpm check:i18n`: 0 missing, 0 problems. `python3 scripts/v1-lift.py --check`: 0 problems.
   `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+
+On mac-studio (macOS, review worktree), run by verification tasks:
+
+- Red on `f7bf394d6a`: `cargo test -p goat2-host --test core_behaviour subscribe_inbox_while_recovering` exit 101 with an
+  error frame `subId: in`, `not_available`, "this feed is not available yet".
+- On `a8a75ca8af`: core_behaviour `startup_barrier` 3/3, `inbox_feed` 15 passed (1 measurement test ignored as on base),
+  `inbox_frames` 7/7, `serve_first` 2/2, goat2-host-ws 289/289; `cargo fmt --all --check`,
+  `cargo check --workspace --all-targets --locked` and `cargo clippy --workspace --tests --locked -- -D warnings`: exit 0.
+- On `913f4408fc` (test-only change after review): `startup_barrier` 3/3, goat2-host-ws 290/290, the real-host test 20/20
+  runs and the goat2-host-ws `subscribe_inbox_` filter 20/20 runs (5 tests each), `cargo fmt --all --check` and
+  `cargo clippy --no-deps -p goat2-host-ws -p goat2-host --tests --locked -- -D warnings`: exit 0.
+
+NOT RUN: full CI suite (`scripts/ci-full.sh`), Windows. The test counts differ between Linux and macOS because some
+goat2-host-ws tests only run on one platform.
