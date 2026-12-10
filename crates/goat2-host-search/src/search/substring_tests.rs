@@ -374,3 +374,18 @@ fn the_tokenizer_guard_accepts_the_schema_and_rejects_other_tokenizers() {
         assert!(!super::is_trigram_table(sql), "{sql}");
     }
 }
+
+/// A one-syllable Hangul word only narrows while the next word is typed, so like a short Latin
+/// word it must start a word: "스레드 위" is not "하위스레드" (v1 paletteSearch.ts:520).
+#[test]
+fn a_one_syllable_hangul_narrowing_word_still_starts_a_word() {
+    let w = World::new();
+    let inside = w.thread("inside", "하위스레드 정리", None);
+    let start = w.thread("start", "스레드 위치 정리", None);
+    let _ = (inside, start);
+    assert_eq!(w.find("스레드 위"), vec!["start".to_owned()]);
+    assert_eq!(
+        sorted(w.find("스레드")),
+        vec!["inside".to_owned(), "start".to_owned()]
+    );
+}

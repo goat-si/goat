@@ -600,10 +600,12 @@ struct MatcherToken {
 /// missing or a short one never starts a word ("fts" in "drafts"). Case and accents are ignored.
 /// The query is prepared once, since a search grades thousands of hits for it.
 ///
-/// GOAT 2 departs from v1 for Korean: a short token holding a Hangul syllable may sit inside a
-/// word, since Korean writes compounds and particles without spaces ("스레드" in "하위스레드",
-/// "비티" in "안티그래비티"). Chinese and Japanese need no exception (each ideograph or kana
-/// starts a word), and a whole-word hit still grades above a mid-word one.
+/// GOAT 2 departs from v1 for Korean: a searched token (two or three characters) holding a
+/// Hangul syllable may sit inside a word, since Korean writes compounds and particles without
+/// spaces ("스레드" in "하위스레드", "비티" in "안티그래비티"). A one-syllable token only
+/// narrows while the next word is typed, so it still starts a word as in v1. Chinese and
+/// Japanese need no exception (each ideograph or kana starts a word), and a whole-word hit
+/// still grades above a mid-word one.
 pub struct MessageMatcher {
     tokens: Vec<MatcherToken>,
     long_count: usize,
@@ -639,7 +641,7 @@ impl MessageMatcher {
                     // Too short to search, so it only narrows (grading by it would reorder
                     // results on each keystroke while the next word is typed).
                     must_start_word: chars.len() < MESSAGE_WORD_START_LENGTH
-                        && !chars.iter().copied().any(is_hangul_syllable),
+                        && !(grades && chars.iter().copied().any(is_hangul_syllable)),
                     token: chars,
                     grades,
                 }
