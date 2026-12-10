@@ -36,6 +36,7 @@ pub use goat2_host_service::host_process::{
     service_stopping, status, write_host_json,
 };
 // The owner log and the data dir moved to goat2-host-kit (R-FP-5); re-exported at their old path.
+use goat2_host_assets::html_render::browser_install;
 use goat2_host_kit::data_dir::prepare_data_dir;
 use goat2_host_kit::owner_log::append_owner_generation;
 pub use goat2_host_kit::owner_log::{OWNER_LOG, OwnerGeneration, last_owner_generation};
@@ -399,32 +400,14 @@ async fn start_inner(
     }
     // S2-16: headless server browser fallback (`apps/browser-helper`) when no Electron desktop
     // screen relay is attached. Real hosts auto-discover bundled or checkout helpers; fake-engine
-    // test hosts only opt in when `GOAT2_BROWSER_HELPER_ENTRY` is explicitly set.
-    let browser_helper_cfg = if real_engine {
-        crate::screen::browser_helper::BrowserHelperConfig::discover()
-    } else {
-        crate::screen::browser_helper::BrowserHelperConfig::from_env()
-    };
+    // test hosts only opt in when `GOAT2_BROWSER_HELPER_ENTRY` is explicitly set. Real hosts with no browser
+    // download the pinned chrome-headless-shell once on the first openTab; fake-engine hosts never do.
+    let browser_helper_cfg =
+        crate::screen::browser_helper::BrowserHelperConfig::for_host(real_engine, &data_dir);
     if let Some(browser_cfg) = browser_helper_cfg {
-        let helper = crate::screen::browser_helper::BrowserHelperClient::new(
-            browser_cfg.with_default_data_dir(&data_dir),
-        );
-        if real_engine {
-            // No system Chrome/Chromium and no cached shell: download the pinned, SHA-256-checked
-            // chrome-headless-shell once into <data_dir>/tools/chrome-headless-shell on the first openTab
-            // (GOAT2_BROWSER_AUTO_INSTALL=0 turns it off). Fake-engine test hosts never download.
-            let install_dir = data_dir.clone();
-            helper.set_browser_installer(std::sync::Arc::new(move || {
-                let install_dir = install_dir.clone();
-                Box::pin(async move {
-                    goat2_host_assets::html_render::browser_install::ensure_headless_shell(
-                        &install_dir,
-                    )
-                    .await
-                })
-            }));
-        }
-        opts.browser_helper = Some(std::sync::Arc::new(helper));
+        let install = real_engine.then(|| browser_install::helper_installer(data_dir.clone()));
+        let helper = crate::screen::browser_helper::BrowserHelperClient::new(browser_cfg);
+        opts.browser_helper = Some(Arc::new(helper.with_browser_installer(install)));
     }
     if real_engine {
         let shared_daemon = crate::device::shared_native_phone_daemon(&data_dir);

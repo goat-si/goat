@@ -187,6 +187,21 @@ pub async fn ensure_headless_shell(data_dir: &Path) -> Result<PathBuf, String> {
     .await
 }
 
+/// Installs the headless browser for the browser helper; the shape of goat2-host-screen's `BrowserInstallFn`.
+pub type HelperInstaller = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<PathBuf, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// [ensure_headless_shell] for `data_dir`, as the headless browser helper's first-use installer.
+pub fn helper_installer(data_dir: PathBuf) -> HelperInstaller {
+    std::sync::Arc::new(move || {
+        let data_dir = data_dir.clone();
+        Box::pin(async move { ensure_headless_shell(&data_dir).await })
+    })
+}
+
 async fn ensure_in(
     roots: Vec<PathBuf>,
     release: Release,

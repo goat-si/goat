@@ -147,6 +147,14 @@ impl BrowserHelperClient {
         let _ = self.inner.lazy_install.installer.set(installer);
     }
 
+    /// [Self::set_browser_installer] when `installer` is given.
+    pub fn with_browser_installer(self, installer: Option<BrowserInstallFn>) -> Self {
+        if let Some(installer) = installer {
+            self.set_browser_installer(installer);
+        }
+        self
+    }
+
     /// The running or failed browser install, for the `browser_not_installed` refusal.
     pub fn browser_install_note(&self) -> Option<BrowserInstallNote> {
         let state = self

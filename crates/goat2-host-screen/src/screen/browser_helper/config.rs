@@ -169,6 +169,17 @@ impl BrowserHelperConfig {
         self
     }
 
+    /// The helper a host runs: discovered (bundled or checkout) on a real host, or only from
+    /// `GOAT2_BROWSER_HELPER_ENTRY` on a fake-engine test host, with the data directory's cache root.
+    pub fn for_host(real_engine: bool, data_dir: &Path) -> Option<Self> {
+        let config = if real_engine {
+            Self::discover()
+        } else {
+            Self::from_env()
+        };
+        config.map(|config| config.with_default_data_dir(data_dir))
+    }
+
     /// Fast synchronous probe for an installed Chrome/Chromium binary before spawning Node.
     pub fn has_browser_binary(&self) -> bool {
         if let Some(path) = &self.executable_path {

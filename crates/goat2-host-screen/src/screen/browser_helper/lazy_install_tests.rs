@@ -54,6 +54,7 @@ fn setup(delay: Duration, outcome: fn(&Path) -> Result<PathBuf, String>) -> Setu
         count.fetch_add(1, Ordering::SeqCst);
         let root = root.clone();
         Box::pin(async move {
+            // discipline-allow: test-fixed-sleep simulated download time of a fake installer; no child or file is read after it
             tokio::time::sleep(delay).await;
             outcome(&root)
         })
