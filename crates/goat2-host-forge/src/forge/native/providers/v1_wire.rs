@@ -15,6 +15,8 @@ mod markdown_lines;
 mod statuses;
 
 #[cfg(test)]
+mod backend_tests;
+#[cfg(test)]
 pub(super) mod replay_support;
 
 use std::sync::{Arc, Mutex};
