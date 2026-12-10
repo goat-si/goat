@@ -329,11 +329,13 @@ pub(crate) struct Graphql {
     pub variables: Value,
     pub max_bytes: usize,
     pub allow_reserve: bool,
+    /// The core PR read tolerates GitHub's missing comparison ref when the rest is valid.
+    pub tolerate_missing_pull_ref: bool,
 }
 
 impl Graphql {
     pub fn new(operation: &'static str, document: &'static str, operation_name: &'static str, variables: Value) -> Self {
-        Self { operation, document, operation_name: Some(operation_name), variables, max_bytes: DEFAULT_MAX_BYTES, allow_reserve: false }
+        Self { operation, document, operation_name: Some(operation_name), variables, max_bytes: DEFAULT_MAX_BYTES, allow_reserve: false, tolerate_missing_pull_ref: false }
     }
 }
 
@@ -547,6 +549,16 @@ impl Ctx {
         }
         if truncated || parsed.is_none() {
             return Err(GhError::Failed { status, messages: Vec::new(), types: Vec::new() });
+        }
+        if has_errors
+            && input.tolerate_missing_pull_ref
+            && !errors.is_empty()
+            && errors.iter().all(|error| {
+                error.get("type").and_then(Value::as_str) == Some("NOT_FOUND")
+                    && error.get("path") == Some(&json!(["repository", "pullRequest", "baseRef", "compare"]))
+            })
+        {
+            return Ok(data);
         }
         if has_errors {
             let messages = errors
