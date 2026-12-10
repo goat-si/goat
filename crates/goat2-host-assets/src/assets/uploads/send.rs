@@ -72,11 +72,12 @@ impl AttachmentUploads {
         let draft = draft_id();
         // Lock order: the draft area, then the thread (nothing takes two threads' locks).
         let draft_lock = self.thread_lock(&draft);
-        let _draft_guard = draft_lock.lock().expect("upload record");
+        let _draft_guard = draft_lock.lock().map_err(|_| ResolveError::Storage)?;
         let thread_lock = thread_id.map(|t| self.thread_lock(t));
         let _thread_guard = thread_lock
             .as_ref()
-            .map(|l| l.lock().expect("upload record"));
+            .map(|l| l.lock().map_err(|_| ResolveError::Storage))
+            .transpose()?;
         let thread_dir = match thread_id {
             Some(t) => Some(self.thread_dir(t).ok_or(ResolveError::NotUploaded)?),
             None => None,

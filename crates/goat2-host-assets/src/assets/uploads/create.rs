@@ -82,7 +82,7 @@ impl AttachmentUploads {
             CreateError::ThreadNotFound
         })?;
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock.lock().map_err(|_| CreateError::Storage)?;
         let mut record = Self::read_record(&thread_dir).map_err(|_| CreateError::Storage)?;
         if let Some((id, upload)) = record
             .uploads
@@ -206,7 +206,7 @@ impl AttachmentUploads {
         attachment_id: &str,
     ) -> Result<(), DiscardError> {
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock.lock().map_err(|_| DiscardError::Storage)?;
         let dir = self.thread_dir(thread_id).ok_or(DiscardError::NotFound)?;
         let mut record = Self::read_record(&dir).map_err(|_| DiscardError::Storage)?;
         let u = record
@@ -273,7 +273,7 @@ impl AttachmentUploads {
         let (thread_id, attachment_id, secret) = parse_token(token).ok_or(UploadError::NotFound)?;
         let thread_dir = self.thread_dir(&thread_id).ok_or(UploadError::NotFound)?;
         let lock = self.thread_lock(&thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock.lock().map_err(|_| UploadError::Storage)?;
         let record = Self::read_record(&thread_dir).map_err(|_| UploadError::Storage)?;
         let upload = record
             .uploads
@@ -552,7 +552,7 @@ impl AttachmentUploads {
             hold.wait();
         }
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock.lock().map_err(|_| UploadError::Storage)?;
         let forget = |e: UploadError| {
             if created && indexed {
                 self.assets
