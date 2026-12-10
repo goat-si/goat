@@ -8,6 +8,76 @@ fn contexts(pr: &Value) -> Option<&Value> {
     pr.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts")
 }
 
+fn validate_contexts(pr: &Value, paginated: bool) -> Result<(), GhError> {
+    let commits = pr["commits"].get("nodes").ok_or(GhError::Invalid)?;
+    if commits.is_null() {
+        return Ok(());
+    }
+    for node in commits.as_array().ok_or(GhError::Invalid)? {
+        if node.is_null() {
+            continue;
+        }
+        let rollup = node
+            .get("commit")
+            .and_then(|v| v.get("statusCheckRollup"))
+            .ok_or(GhError::Invalid)?;
+        if rollup.is_null() {
+            continue;
+        }
+        let connection = rollup.get("contexts").ok_or(GhError::Invalid)?;
+        connection
+            .get("pageInfo")
+            .and_then(|v| v.get("hasNextPage"))
+            .and_then(Value::as_bool)
+            .ok_or(GhError::Invalid)?;
+        if paginated {
+            connection["pageInfo"]
+                .get("endCursor")
+                .ok_or(GhError::Invalid)?;
+        }
+        let nodes = connection.get("nodes").ok_or(GhError::Invalid)?;
+        if nodes.is_null() {
+            continue;
+        }
+        for check in nodes.as_array().ok_or(GhError::Invalid)? {
+            if check.is_null() {
+                continue;
+            }
+            let kind = check
+                .get("__typename")
+                .and_then(Value::as_str)
+                .ok_or(GhError::Invalid)?;
+            let fields: &[&str] = match kind {
+                "CheckRun" => &[
+                    "name",
+                    "status",
+                    "conclusion",
+                    "startedAt",
+                    "completedAt",
+                    "detailsUrl",
+                    "checkSuite",
+                ],
+                "StatusContext" => &["context", "state", "targetUrl", "createdAt", "description"],
+                _ => &[],
+            };
+            for field in fields {
+                check.get(field).ok_or(GhError::Invalid)?;
+            }
+            for field in match kind {
+                "CheckRun" => &["name", "status"][..],
+                "StatusContext" => &["context", "state", "createdAt"][..],
+                _ => &[][..],
+            } {
+                check[field].as_str().ok_or(GhError::Invalid)?;
+            }
+            if let Some(required) = check.get("isRequired") {
+                required.as_bool().ok_or(GhError::Invalid)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn read(
     cx: &Ctx,
     host: &str,
@@ -15,6 +85,7 @@ pub(super) async fn read(
     number: u64,
     pr: &Value,
 ) -> Result<(Vec<Check>, Option<String>, bool), GhError> {
+    validate_contexts(pr, false)?;
     let mut raw = contexts(pr)
         .and_then(|c| c["nodes"].as_array())
         .cloned()
@@ -40,6 +111,7 @@ pub(super) async fn read(
             let page = data
                 .pointer("/repository/pullRequest")
                 .ok_or(GhError::Invalid)?;
+            validate_contexts(page, true)?;
             if page["headRefOid"] != pr["headRefOid"] {
                 return Err(GhError::Invalid);
             }

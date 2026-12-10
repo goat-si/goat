@@ -36,4 +36,5 @@ export const scenarios: Scenario[] = [
   scenario("rate", "checkout maps primary rate limit", () => ({ status: 403, headers: { "x-ratelimit-resource": "graphql", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1796950800" }, body: { message: "API rate limit exceeded" } })),
   scenario("not-found", "checkout maps missing pull request", () => ({ body: { data: { repository: null } } })),
   scenario("malformed", "checkout rejects malformed core", () => ({ body: { data: { repository: { pullRequest: { number: 7 } } } } })),
+  scenario("malformed-check", "checkout rejects malformed check context", () => ({ body: coreResponse({ state: "CLOSED", commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [{ __typename: "CheckRun", name: "bad" }], pageInfo: { hasNextPage: false } } } } }] } }) })),
 ];
