@@ -1,0 +1,29 @@
+{
+  "name": "labels-unknown",
+  "rpc": {
+    "method": "pr.set_labels",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "labels": [
+        "missing"
+      ],
+      "applied": true
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/labels/missing?include_ancestor_groups=true"
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "message": "404"
+        }
+      }
+    }
+  ]
+}

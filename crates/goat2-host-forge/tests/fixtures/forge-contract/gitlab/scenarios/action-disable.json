@@ -1,0 +1,24 @@
+{
+  "name": "action-disable",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "disable-auto-merge"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "projects/team%2Frepo/merge_requests/7/cancel_merge_when_pipeline_succeeds"
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}
