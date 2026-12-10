@@ -2,19 +2,15 @@ import type { FilesystemEntryMetadata } from "@goat/contracts";
 import { filePreviewDelimiter } from "@goat/shared/delimitedPreview";
 import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 import { isWorkspaceAudioPreviewPath, isWorkspaceVideoPreviewPath } from "@goat/shared/filePreview";
+import { isAbsolutePath, isWindowsAbsolutePath } from "@goat2/client/path";
+
+// One rule for absolute paths on every surface (@goat2/client shared/path.ts); callers import it from here.
+export { isAbsolutePath };
 
 export interface FileBreadcrumb {
   readonly label: string;
   readonly path: string;
   readonly kind: "project" | "directory" | "file";
-}
-
-function isWindowsAbsolutePath(value: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
-}
-
-export function isAbsolutePath(value: string): boolean {
-  return value.startsWith("/") || isWindowsAbsolutePath(value);
 }
 
 export function fileRoutePathSegments(path: string): string[] {
