@@ -53,7 +53,7 @@ fn positive(v: &Value, k: &str) -> MappingResult<u64> {
         .filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
         .ok_or(())
 }
-fn date(v: &Value, k: &str) -> MappingResult<&str> {
+fn date<'a>(v: &'a Value, k: &str) -> MappingResult<&'a str> {
     let s = string(v, k)?;
     chrono::DateTime::parse_from_rfc3339(s).map_err(|_| ())?;
     Ok(s)
@@ -73,7 +73,7 @@ fn avatar(raw: Option<&str>, host: &str) -> MappingResult<Value> {
         }
     }
 }
-fn state(v: &Value, k: &str) -> MappingResult<&str> {
+fn state<'a>(v: &'a Value, k: &str) -> MappingResult<&'a str> {
     let s = string(v, k)?;
     if ["open", "closed", "merged"].contains(&s) {
         Ok(s)
