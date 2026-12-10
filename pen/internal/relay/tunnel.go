@@ -92,7 +92,7 @@ func (t *Tunnels) Retire() {
 func (t *Tunnels) Supported(relayURL string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	st := t.relays[relayURL]
+	st := t.relays[wire.RelayKey(relayURL)]
 	return st != nil && st.supported
 }
 
@@ -142,10 +142,10 @@ func (t *Tunnels) markUnsupported(relayURL string) {
 
 // support is relayURL's entry; t.mu held.
 func (t *Tunnels) support(relayURL string) *tunnelSupport {
-	st := t.relays[relayURL]
+	st := t.relays[wire.RelayKey(relayURL)]
 	if st == nil {
 		st = &tunnelSupport{}
-		t.relays[relayURL] = st
+		t.relays[wire.RelayKey(relayURL)] = st
 	}
 	return st
 }

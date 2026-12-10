@@ -182,3 +182,16 @@ func waitEnded(t *testing.T, ended <-chan struct{}, when string) {
 		t.Fatalf("%s: the fail-back monitor kept running", when)
 	}
 }
+
+// A socket on the node's primary relay spelled the other way (the phone's wss:// against the node's https://) is on
+// the primary: no monitor starts.
+func TestASocketOnThePrimaryUnderTheOtherSpellingNeverProbes(t *testing.T) {
+	p := &probeScript{results: []error{nil}}
+	fastFailback(t, p)
+	sock, peer, _ := pair(t)
+	readPeer(peer)
+	defer sock.Close(1000, "")
+	if ended := sock.watchPrimary(failbackNode(t, strings.Repeat("f", 26)), "wss://primary.example"); ended != nil {
+		t.Fatal("a socket on the primary relay, spelled wss://, started a fail-back monitor")
+	}
+}

@@ -2,8 +2,6 @@ package penbridge
 
 import (
 	"math/rand/v2"
-	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -88,16 +86,6 @@ func forgetFailbacks() {
 	clear(failbacks.m)
 }
 
-// sameRelay reports whether two relay URLs name the same origin (scheme and host, case and a trailing slash ignored).
-func sameRelay(a, b string) bool {
-	ua, errA := url.Parse(strings.TrimSpace(a))
-	ub, errB := url.Parse(strings.TrimSpace(b))
-	if errA != nil || errB != nil {
-		return strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
-	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
-}
-
 // watchPrimary starts the fail-back monitor for a socket whose session won used, when used is a relay other than the
 // node's primary, and returns a channel that closes when the monitor ends (nil when none started). The monitor ends
 // with the socket: any terminal read or write error, Close or closeNow aborts the socket's writes (writeCtx), which
@@ -107,7 +95,7 @@ func (s *Socket) watchPrimary(node *mobile.Node, used string) <-chan struct{} {
 		return nil
 	}
 	primary := node.PrimaryRelay()
-	if primary == "" || sameRelay(primary, used) {
+	if primary == "" || mobile.SameRelay(primary, used) {
 		return nil
 	}
 	first := failbackWait(node.NodeID(), time.Now())

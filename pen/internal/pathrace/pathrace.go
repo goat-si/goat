@@ -182,20 +182,28 @@ func OpenPathsWinner(ctx context.Context, direct, relays []string, nodeID string
 // direct candidate (on cellular a LAN or tailnet address goes nowhere). A fallback relay that is also a direct
 // candidate or a relay is raced once, as that.
 func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, string, error) {
-	// Each URL races once: a URL given twice, or as both a direct candidate and a relay, is one direct candidate.
+	// Each URL races once: a URL given twice, under two spellings of one origin (a phone's wss://host and a node's
+	// https://host), or as both a direct candidate and a relay, is one path, a direct candidate when it is one.
+	taken := map[string]bool{}
+	take := func(u string) bool {
+		k := wire.RelayKey(u)
+		if taken[k] {
+			return false
+		}
+		taken[k] = true
+		return true
+	}
 	isDirect := map[string]bool{}
 	var paths []string
 	for _, u := range direct {
-		if !isDirect[u] {
+		if take(u) {
 			isDirect[u] = true
 			paths = append(paths, u)
 		}
 	}
 	direct = paths
-	seen := map[string]bool{}
 	for _, u := range relays {
-		if !isDirect[u] && !seen[u] {
-			seen[u] = true
+		if take(u) {
 			paths = append(paths, u)
 		}
 	}
@@ -207,8 +215,7 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 	}
 	isFallback := map[string]bool{}
 	for _, u := range fallback {
-		if !isDirect[u] && !seen[u] {
-			seen[u] = true
+		if take(u) {
 			isFallback[u] = true
 			paths = append(paths, u)
 		}
