@@ -557,7 +557,8 @@ pub fn render_all() -> Result<Files, String> {
             .replace('/', "__");
         fixture_module.push_str(&format!(
             "export const {identifier} = {} as const;\n\n",
-            serde_json::to_string_pretty(&sorted(value)).expect("fixture JSON")
+            serde_json::to_string_pretty(&sorted(value))
+                .map_err(|error| format!("serialize fixture {path}: {error}"))?
         ));
     }
     files.insert(FIXTURE_TS.into(), fixture_module);
