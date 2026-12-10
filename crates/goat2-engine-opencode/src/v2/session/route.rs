@@ -346,9 +346,7 @@ impl Inner {
         }
         if st.wakes.last().is_some_and(|wake| wake.running) {
             let size = bytes(event);
-            let Some(wake) = st.wakes.last_mut() else {
-                return None;
-            };
+            let wake = st.wakes.last_mut()?;
             if wake.events.len() >= MAX_BUFFERED_EVENTS || wake.bytes + size > MAX_BUFFERED_BYTES {
                 self.broken(
                     st,
@@ -375,9 +373,7 @@ impl Inner {
         replay: bool,
     ) -> Option<Unsupported> {
         let kind = kind(event);
-        let Some(turn) = st.active.as_mut() else {
-            return None;
-        };
+        let turn = st.active.as_mut()?;
         let turn_id = turn.id.clone();
         if (!turn.admitted || turn.draining) && !replay {
             let size = bytes(event);

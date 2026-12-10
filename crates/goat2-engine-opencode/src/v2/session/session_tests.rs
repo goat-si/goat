@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use goat2_contracts::{RequestOutcome, RuntimeMode};
 use goat2_engine_api::{RequestAnswer, SteerResult, TurnStartResult};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Session;
-use super::fake::{Fake, input, instant, params, selection, settings, settings_mode, tick};
+use super::fake::{Fake, input, params, selection, settings, settings_mode, tick};
 use crate::seam::{Backend, Settings};
 use crate::v2::test_support::RecordingSink;
 use crate::v2::timing::delay;

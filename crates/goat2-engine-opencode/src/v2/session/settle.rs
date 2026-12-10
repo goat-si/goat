@@ -12,8 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::Inner;
 use super::state::{
-    ChildStatus, Detached, State, SteerOutcome, Texts, Turn, WaitingReport, event_session, field,
-    kind,
+    ChildStatus, Detached, State, SteerOutcome, Turn, WaitingReport, event_session, field, kind,
 };
 use crate::common::items::{ItemBase, item};
 use crate::v2::events::FinishOutcome;
@@ -587,7 +586,7 @@ pub(super) fn detach(
         child_id: child_id.to_owned(),
         turn_id: turn_id.to_owned(),
         id: id.to_owned(),
-        texts: tool.texts.clone().unwrap_or_else(Texts::default),
+        texts: tool.texts.clone().unwrap_or_default(),
         tool,
         ambiguous,
     }

@@ -10,7 +10,7 @@ use goat2_engine_api::{ExternalMcpTransport, Instructions, ResolvedExternalMcpSe
 use serde_json::{Value, json};
 
 use super::fake::{Fake, input, params, settings, settings_mode, tick, with_mcp};
-use super::session_tests::{answer, me, open, status};
+use super::session_tests::{answer, me, status};
 use crate::seam::{Backend, StartParams};
 use crate::v2::test_support::RecordingSink;
 use crate::v2::timing::{Cancelled, Delay, Signal, delay};
@@ -326,8 +326,11 @@ async fn the_goat_entry_is_written_when_a_session_starts_or_resumes_memory_free_
     }
 }
 
+/// Makes the fake server fail one way.
+type Failure = Box<dyn Fn(&Fake)>;
+
 /// Ways a server without the instructions entry endpoint answers.
-fn missing_endpoint() -> Vec<(&'static str, Box<dyn Fn(&Fake)>)> {
+fn missing_endpoint() -> Vec<(&'static str, Failure)> {
     vec![
         (
             "a 404 page that is not JSON",
@@ -378,7 +381,7 @@ async fn a_session_without_instructions_starts_on_a_server_without_the_instructi
 
 #[tokio::test]
 async fn the_start_still_fails_closed_with_instructions_or_another_write_failure() {
-    let mut cases: Vec<(String, StartParams, Box<dyn Fn(&Fake)>)> = Vec::new();
+    let mut cases: Vec<(String, StartParams, Failure)> = Vec::new();
     for (what, fail) in missing_endpoint() {
         cases.push((format!("memory, {what}"), with_memory(), fail));
     }
@@ -471,9 +474,12 @@ async fn the_replacement_is_written_after_an_entry_write_already_in_flight() {
     session.shutdown().await;
 }
 
+/// The waits a [listed] timer saw, each with the gate that ends it.
+pub(super) type Waits = Arc<Mutex<Vec<(Duration, Signal)>>>;
+
 /// A timer whose waits are listed and resolved by the test.
-pub(super) fn listed() -> (Delay, Arc<Mutex<Vec<(Duration, Signal)>>>) {
-    let waits: Arc<Mutex<Vec<(Duration, Signal)>>> = Arc::default();
+pub(super) fn listed() -> (Delay, Waits) {
+    let waits: Waits = Arc::default();
     let recorded = waits.clone();
     let timer: Delay = Arc::new(move |duration, signal: Signal| {
         let gate = Signal::new();

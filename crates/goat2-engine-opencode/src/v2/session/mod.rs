@@ -28,6 +28,9 @@ mod policy_tests;
 #[cfg(test)]
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+#[cfg(test)]
+#[path = "redaction_tests.rs"]
+mod redaction_tests;
 mod requests;
 mod route;
 #[cfg(test)]
