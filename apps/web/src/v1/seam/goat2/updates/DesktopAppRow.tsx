@@ -8,7 +8,11 @@ import { localizeHostError } from "../../../../i18n/hostErrors";
 // says in one muted line that the app updates itself there.
 import { Fragment } from "react";
 import type { DesktopUpdateState } from "../../../../env.d.ts";
-import { desktopReleasePageUrl, type UseDesktopUpdatesResult } from "../../../../desktop/desktopUpdates.ts";
+import {
+  desktopReleasePageUrl,
+  isRestartingDesktopUpdateStatus,
+  type UseDesktopUpdatesResult,
+} from "../../../../desktop/desktopUpdates.ts";
 import type { FleetAppOrServerUpdateItem } from "../../../../host/fleetUpdateRpc.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { MonitorIcon } from "../../../components/solar";
@@ -34,18 +38,32 @@ interface DesktopAppRowView {
   readonly manualDownload: { readonly version: string; readonly url: string } | null;
 }
 
-const OFFERED: ReadonlyArray<DesktopUpdateState["status"]> = ["available", "downloading", "downloaded"];
+const OFFERED: ReadonlyArray<DesktopUpdateState["status"]> = [
+  "available",
+  "downloading",
+  "staging",
+  "ready",
+  "downloaded",
+  "restarting_confirm_active",
+  "restarting_stopping_work",
+  "restarting_swapping",
+  "relaunching",
+];
 
 /** The version the app is moving to, while it has one. */
 function offeredVersion(state: DesktopUpdateState): string | null {
-  if (OFFERED.includes(state.status) || (state.status === "error" && state.errorContext === "download")) {
-    return state.downloadedVersion ?? state.availableVersion;
+  if (OFFERED.includes(state.status) || ((state.status === "error" || state.status === "error_retryable") && state.errorContext === "download")) {
+    return state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
   }
   return null;
 }
 
 /** What the row says for each state of the desktop updater, and the one action it offers. */
-export function describeDesktopAppRow(state: DesktopUpdateState | null, t: WebT): DesktopAppRowView {
+export function describeDesktopAppRow(
+  state: DesktopUpdateState | null,
+  t: WebT,
+  restartingPending = false,
+): DesktopAppRowView {
   const view = (over: Partial<DesktopAppRowView> & Pick<DesktopAppRowView, "text">): DesktopAppRowView => ({
     tone: "muted", busy: false, progress: null, action: null, targetVersion: state ? offeredVersion(state) : null,
     manualDownload: null, ...over,
@@ -57,14 +75,21 @@ export function describeDesktopAppRow(state: DesktopUpdateState | null, t: WebT)
   if (state === null || !state.enabled || state.status === "disabled") {
     return view({ text: state?.installationNotice ?? t("desktop.updates.disabledDescription") });
   }
+  if (restartingPending || isRestartingDesktopUpdateStatus(state.status)) {
+    return view({
+      text: t("fleetUpdates.desktopApp.restarting"),
+      busy: true,
+      action: { kind: "install", label: t("desktop.updates.restartingAction") },
+    });
+  }
   const paused = state.installPolicy === "paused";
   switch (state.status) {
     case "checking":
       return view({ text: t("desktop.updates.checkingDescription"), busy: true });
     case "up-to-date":
+    case "up_to_date":
       return view({ text: t("fleetUpdates.desktopApp.upToDate") });
     case "available":
-      // A failed download keeps the offer (updateMachine.ts downloadFailure) with the error beside it.
       if (state.errorContext === "download" && state.message) {
         return failed(state.message, "download", state.availableVersion);
       }
@@ -82,14 +107,21 @@ export function describeDesktopAppRow(state: DesktopUpdateState | null, t: WebT)
         progress: percent,
       });
     }
+    case "staging":
+      return view({
+        text: t("fleetUpdates.desktopApp.staging"),
+        busy: true,
+      });
+    case "ready":
     case "downloaded": {
       if (state.errorContext === "install" && state.message) {
         return failed(
           t("fleetUpdates.desktopApp.installFailed", { message: state.message }),
           "install",
-          state.downloadedVersion ?? state.availableVersion,
+          state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion,
         );
       }
+      const isExternalInstaller = state.status === "ready" && state.preStaged === false;
       const text = state.pendingRestartReason === "running-work"
         ? t("fleetUpdates.desktopApp.readyWaiting")
         : state.installPolicy === "install-on-quit"
@@ -97,9 +129,45 @@ export function describeDesktopAppRow(state: DesktopUpdateState | null, t: WebT)
           : paused || state.pendingRestartReason === "paused"
             ? t("fleetUpdates.desktopApp.readyPaused")
             : t("fleetUpdates.desktopApp.readyIdle");
-      return view({ text, action: { kind: "install", label: t("fleetUpdates.desktopApp.restart") } });
+      return view({
+        text,
+        action: {
+          kind: "install",
+          label: isExternalInstaller
+            ? t("desktop.updates.installInstallerAction")
+            : t("desktop.updates.installAction"),
+        },
+      });
     }
-    case "error": {
+    case "unlinked_bundle_restart_required":
+      return view({
+        text: t("desktop.updates.unlinkedBundleDescription"),
+        tone: "error",
+        action: { kind: "install", label: t("desktop.updates.quitAndReopen") },
+      });
+    case "error_disk_space":
+      return failed(
+        state.message ?? t("desktop.updates.errorDiskSpace"),
+        state.availableVersion ? "download" : "check",
+        state.errorDetail?.manualDownloadVersion ?? state.availableVersion,
+      );
+    case "error_permission":
+    case "error_translocated_or_readonly":
+      return view({
+        text: state.message ?? state.installationNotice ?? t("desktop.updates.errorFallback"),
+        tone: "error",
+        manualDownload: state.availableVersion
+          ? { version: state.availableVersion, url: desktopReleasePageUrl(state.availableVersion) }
+          : null,
+      });
+    case "timeout_stalled":
+      return failed(
+        state.message ?? t("desktop.updates.errorStalled"),
+        state.downloadedVersion ? "install" : "check",
+        state.downloadedVersion ?? state.availableVersion,
+      );
+    case "error":
+    case "error_retryable": {
       const retryDownload = state.errorContext === "download" && state.availableVersion !== null;
       return failed(
         state.message ? localizeHostError(state.message) : t("desktop.updates.errorFallback"),
@@ -125,9 +193,10 @@ export function DesktopAppRow({
   const machineName = formatMachineDisplayName(item.hostName, item.hostSubtitle);
   const state = desktop?.state ?? null;
   // Why the last update did not install (the Windows installer's message and folder, #4262), whatever the row says now.
-  const failureNotice = desktop?.summary.failureNotice ?? null;
+  const failureNotice = desktop?.actionError ?? desktop?.summary.failureNotice ?? null;
+  const restartingPending = desktop?.restartingPending === true;
   const view = desktop
-    ? describeDesktopAppRow(state, t)
+    ? describeDesktopAppRow(state, t, restartingPending)
     : {
         text: t(isThisMachineItem(item) ? "fleetUpdates.desktopApp.updatesItselfHere" : "fleetUpdates.desktopApp.updatesItselfThere"),
         tone: "muted" as const, busy: false, progress: null, action: null, targetVersion: null,
@@ -138,7 +207,11 @@ export function DesktopAppRow({
   const kindLabel = t("fleetUpdates.dialog.appSubtitle");
   const manualDownload = view.manualDownload;
   const run = (kind: RowAction) => {
-    if (!desktop) return;
+    if (!desktop || restartingPending) return;
+    if (state?.status === "unlinked_bundle_restart_required") {
+      void desktop.forceQuitAndRelaunch();
+      return;
+    }
     if (kind === "install") void desktop.installUpdate();
     else if (kind === "download") void desktop.downloadUpdate();
     else void desktop.checkForUpdate();
@@ -221,10 +294,14 @@ export function DesktopAppRow({
             type="button"
             size="xs"
             variant="outline"
+            className="gap-1.5"
+            aria-busy={view.busy || undefined}
+            disabled={view.busy}
             data-desktop-app-action={view.action.kind}
             onClick={() => run(view.action?.kind ?? "check")}
           >
-            {view.action.label}
+            {view.busy ? <Spinner size="xs" tone="current" /> : null}
+            <span>{view.action.label}</span>
           </Button>
         </div>
       ) : null}

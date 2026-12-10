@@ -173,6 +173,8 @@ export interface AboutUpdateStatusProps {
   readonly manualDownload?: { readonly version: string; readonly url: string };
   /** Why the last update did not install (the Windows installer's message and folder, #4262). */
   readonly failureNotice?: string;
+  /** Opens the update helper log for troubleshooting. */
+  readonly onOpenUpdateLog?: () => void;
 }
 /** One release's notes as the desktop updater normalizes them (v1 DesktopUpdateReleaseNote, ipc.ts). */
 export interface AboutUpdateReleaseNote {

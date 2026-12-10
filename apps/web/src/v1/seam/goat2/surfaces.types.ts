@@ -44,6 +44,12 @@ export declare const V1AgentTimeLabel: ComponentType<{ readonly startedAt: numbe
 export declare const V1Boundary: ComponentType<HTMLAttributes<HTMLDivElement>>;
 /** App-root v1 overlay host (ToastProvider + AnchoredToastProvider + ConfirmDialogHost inside a sibling [data-v1]). */
 export declare const V1AppRootOverlay: ComponentType<{ readonly children?: ReactNode }>;
+/** Slice U1: App-root restart dialog, progress overlay, recovery banner, and post-update toast helper. */
+export declare const DesktopRestartCoordinator: ComponentType<{ readonly store?: import("../../../desktop/desktopUpdates.ts").DesktopUpdatesStore }>;
+export declare const RestartActiveWorkDialog: ComponentType<{ readonly store?: import("../../../desktop/desktopUpdates.ts").DesktopUpdatesStore }>;
+export declare const RestartProgressOverlay: ComponentType<{ readonly store?: import("../../../desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
+export declare const UpdateRecoveryBanner: ComponentType<{ readonly store?: import("../../../desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
+export declare function showUpdateAppliedToast(applied: import("../../../env.d.ts").AppliedDesktopUpdateInfo, onWhatsChanged?: () => void): void;
 /** Asks through the mounted themed ConfirmDialogHost, falling back to window.confirm when none is mounted. */
 export declare function confirmDialog(message: string, options?: { readonly variant?: "default" | "destructive"; readonly initialFocus?: "cancel" | "confirm" }): Promise<boolean>;
 /** True while a themed confirm dialog is open, closing, or queued. */

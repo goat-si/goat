@@ -28,6 +28,8 @@
   "fleetUpdates.desktopApp.readyPaused": "Descargada. Las actualizaciones automáticas están desactivadas.",
   "fleetUpdates.desktopApp.readyWaiting": "Descargada. GOAT se reiniciará para instalarla cuando terminen los hilos en ejecución.",
   "fleetUpdates.desktopApp.restart": "Reiniciar para actualizar",
+  "fleetUpdates.desktopApp.restarting": "Reiniciando…",
+  "fleetUpdates.desktopApp.staging": "Preparando actualización…",
   "fleetUpdates.desktopApp.upToDate": "Actualizada",
   "fleetUpdates.desktopApp.updatesItselfHere": "La aplicación de este equipo se actualiza sola.",
   "fleetUpdates.desktopApp.updatesItselfThere": "La aplicación de ese equipo se actualiza sola.",

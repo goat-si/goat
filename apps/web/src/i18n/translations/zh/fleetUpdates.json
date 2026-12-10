@@ -28,6 +28,8 @@
   "fleetUpdates.desktopApp.readyPaused": "已下载。自动更新已关闭。",
   "fleetUpdates.desktopApp.readyWaiting": "已下载。运行中的线程结束后，GOAT 会重启以完成安装。",
   "fleetUpdates.desktopApp.restart": "重启以更新",
+  "fleetUpdates.desktopApp.restarting": "正在重启…",
+  "fleetUpdates.desktopApp.staging": "正在准备更新…",
   "fleetUpdates.desktopApp.upToDate": "已是最新",
   "fleetUpdates.desktopApp.updatesItselfHere": "本机上的应用会自行更新。",
   "fleetUpdates.desktopApp.updatesItselfThere": "那台机器上的应用会自行更新。",

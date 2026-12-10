@@ -13,6 +13,7 @@
   "settings.about.noBuildStamp": "Сведения о сборке недоступны вне настольного приложения.",
   "settings.about.openSourceDescription": "Уведомления о лицензиях зависимостей, ресурсов и дополнительных инструментов GOAT.",
   "settings.about.openSourceTitle": "Лицензии открытого ПО",
+  "settings.about.openUpdateLog": "Открыть журнал обновления",
   "settings.about.releaseNotes.changesIn": "Изменения в версии {version}",
   "settings.about.releaseNotes.earlierReleases.one": "1 более ранний релиз не показан",
   "settings.about.releaseNotes.earlierReleases.other": "Более ранних релизов не показано: {count}",

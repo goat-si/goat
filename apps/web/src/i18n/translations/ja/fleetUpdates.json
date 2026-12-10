@@ -28,6 +28,8 @@
   "fleetUpdates.desktopApp.readyPaused": "ダウンロード済みです。自動アップデートはオフです。",
   "fleetUpdates.desktopApp.readyWaiting": "ダウンロード済みです。実行中のスレッドが終わると GOAT が再起動してインストールします。",
   "fleetUpdates.desktopApp.restart": "再起動してアップデート",
+  "fleetUpdates.desktopApp.restarting": "再起動中…",
+  "fleetUpdates.desktopApp.staging": "アップデートを準備中…",
   "fleetUpdates.desktopApp.upToDate": "最新です",
   "fleetUpdates.desktopApp.updatesItselfHere": "このマシンのアプリは自動でアップデートされます。",
   "fleetUpdates.desktopApp.updatesItselfThere": "そのマシンのアプリは自動でアップデートされます。",

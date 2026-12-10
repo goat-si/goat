@@ -78,7 +78,9 @@ function ProviderUpdatesTrigger({
     }
   }, [variant, bridge, snapshot, checkNewer]);
   const fleetCount = shared.displayedCount ?? countFleetUpdateMachines(snapshot, {}) ?? countFleetUpdateMachines(shared.settled, {});
-  const appUpdate = desktop.state !== null && ["available", "downloading", "downloaded"].includes(desktop.state.status);
+  const appUpdate =
+    desktop.state !== null &&
+    ["available", "downloading", "staging", "ready", "downloaded", "restarting_confirm_active", "restarting_stopping_work", "restarting_swapping", "relaunching"].includes(desktop.state.status);
   const totalCount = fleetCount === null && !appUpdate ? null : (fleetCount ?? 0) + (appUpdate ? 1 : 0);
   const capability = shared.capability;
 
@@ -97,7 +99,7 @@ function ProviderUpdatesTrigger({
   }
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen && !open && variant === "sidebar" && bridge && !["available", "downloading", "downloaded", "checking"].includes(desktop.state?.status ?? "")) {
+    if (nextOpen && !open && variant === "sidebar" && bridge && !["available", "downloading", "staging", "ready", "downloaded", "checking", "restarting_confirm_active", "restarting_stopping_work", "restarting_swapping", "relaunching"].includes(desktop.state?.status ?? "")) {
       void desktop.checkForUpdate();
     }
     setOpen(nextOpen);

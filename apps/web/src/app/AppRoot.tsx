@@ -16,6 +16,7 @@ import { configureFleetRuntimeFakeMode } from "../fleet/fleetRuntimeClient.ts";
 import { configureRemoteMcpFakeMode } from "../fleet/remoteMcpClient.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
 import { configureHostedFakeScene, extractAndStripPairingFragment, isHostedBrowserOrigin, isHostedFakeScene } from "../hosted/hostedRuntime.ts";
+import { DesktopRestartCoordinator } from "../desktop/RestartCoordinators.tsx";
 import { Workspace } from "./Workspace.tsx";
 
 export function applyHostedOriginSceneGate(scene: string | null, hostedOrigin = isHostedBrowserOrigin()): string | null {
@@ -52,7 +53,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   // a sibling [data-v1] boundary, while a non-DOM context tells sub-screens on render 1 not to mount duplicate toasts.
   return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} /><ProjectCloneMount /><ComputerUseEmergencyStopCoordinator /><DeviceSystemCoordinator />
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
-    <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /></V1Boundary>
+    <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /><DesktopRestartCoordinator /></V1Boundary>
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><LazyRouteBoundary route="browser-host"><Suspense fallback={null}><Goat2BrowserHost /><LazyRouteLoaded route="browser-host" /></Suspense></LazyRouteBoundary></V1Boundary>
     <Workspace ui={store} scene={effectiveScene} /></V1AppRootOverlay></WithProviders>;
 }

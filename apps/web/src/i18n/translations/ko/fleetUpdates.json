@@ -28,6 +28,8 @@
   "fleetUpdates.desktopApp.readyPaused": "다운로드했어요. 자동 업데이트가 꺼져 있어요.",
   "fleetUpdates.desktopApp.readyWaiting": "다운로드했어요. 실행 중인 스레드가 끝나면 GOAT가 재시작하며 설치해요.",
   "fleetUpdates.desktopApp.restart": "재시작해서 업데이트",
+  "fleetUpdates.desktopApp.restarting": "재시작 중…",
+  "fleetUpdates.desktopApp.staging": "업데이트 준비 중…",
   "fleetUpdates.desktopApp.upToDate": "최신 버전",
   "fleetUpdates.desktopApp.updatesItselfHere": "이 기기의 앱은 스스로 업데이트해요.",
   "fleetUpdates.desktopApp.updatesItselfThere": "그 기기의 앱은 스스로 업데이트해요.",

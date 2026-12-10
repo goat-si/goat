@@ -13,6 +13,7 @@
   "settings.about.noBuildStamp": "在桌面应用之外无法查看构建详情。",
   "settings.about.openSourceDescription": "查看 GOAT 所用依赖、资源和可选工具的许可声明。",
   "settings.about.openSourceTitle": "开源许可证",
+  "settings.about.openUpdateLog": "打开更新日志",
   "settings.about.releaseNotes.changesIn": "{version} 的更新内容",
   "settings.about.releaseNotes.earlierReleases.one": "另有 1 个更早的版本未显示",
   "settings.about.releaseNotes.earlierReleases.other": "另有 {count} 个更早的版本未显示",

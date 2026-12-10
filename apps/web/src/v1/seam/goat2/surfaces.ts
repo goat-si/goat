@@ -459,6 +459,13 @@ import {
   usePersonHeldBrowserTabs as usePersonHeldBrowserTabsStore,
 } from "./browser/personHold.ts";
 import { countFleetUpdateMachines as countFleetUpdateMachinesFn } from "./updates/updateEverything.logic.ts";
+import {
+  DesktopRestartCoordinator as DesktopRestartCoordinatorComp,
+  RestartActiveWorkDialog as RestartActiveWorkDialogComp,
+  RestartProgressOverlay as RestartProgressOverlayComp,
+  UpdateRecoveryBanner as UpdateRecoveryBannerComp,
+  showUpdateAppliedToast as showUpdateAppliedToastFn,
+} from "./updates/RestartCoordinators.tsx";
 import { useNavigate as useV1NavigateFn } from "../npm/tanstack-react-router";
 export const openPaletteProject: typeof Api.openPaletteProject = openPaletteProjectFn;
 export const useFleetLoad: typeof Api.useFleetLoad = useFleetLoadFn;
@@ -479,4 +486,9 @@ export const noteBrowserOwner: typeof Api.noteBrowserOwner = noteBrowserOwnerFn;
 export const notePersonInput: typeof Api.notePersonInput = notePersonInputFn;
 export const reloadPersonHoldsForTests: typeof Api.reloadPersonHoldsForTests = reloadPersonHoldsForTestsFn;
 export const countFleetUpdateMachines: typeof Api.countFleetUpdateMachines = countFleetUpdateMachinesFn;
+export const DesktopRestartCoordinator: typeof Api.DesktopRestartCoordinator = DesktopRestartCoordinatorComp;
+export const RestartActiveWorkDialog: typeof Api.RestartActiveWorkDialog = RestartActiveWorkDialogComp;
+export const RestartProgressOverlay: typeof Api.RestartProgressOverlay = RestartProgressOverlayComp;
+export const UpdateRecoveryBanner: typeof Api.UpdateRecoveryBanner = UpdateRecoveryBannerComp;
+export const showUpdateAppliedToast: typeof Api.showUpdateAppliedToast = showUpdateAppliedToastFn;
 export const useV1Navigate: typeof Api.useV1Navigate = useV1NavigateFn;

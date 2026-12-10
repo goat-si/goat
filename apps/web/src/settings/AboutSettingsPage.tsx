@@ -10,20 +10,25 @@ export function AboutSettingsMain() {
   useSettingsV1Location(SETTINGS_ABOUT_PATH);
 
   const onAction =
-    updates.summary.actionKind === "check"
+    updates.state?.status === "unlinked_bundle_restart_required"
       ? () => {
-          void updates.checkForUpdate();
+          void updates.forceQuitAndRelaunch();
         }
-      : updates.summary.actionKind === "download"
+      : updates.summary.actionKind === "check"
         ? () => {
-            void updates.downloadUpdate();
+            void updates.checkForUpdate();
           }
-        : updates.summary.actionKind === "install"
+        : updates.summary.actionKind === "download"
           ? () => {
-              void updates.installUpdate();
+              void updates.downloadUpdate();
             }
-          : undefined;
+          : updates.summary.actionKind === "install"
+            ? () => {
+                void updates.installUpdate();
+              }
+            : undefined;
 
+  const failureNotice = updates.actionError ?? updates.summary.failureNotice;
   const showInstallPolicy = Boolean(
     updates.state !== null && updates.state.enabled && updates.state.status !== "disabled",
   );
@@ -40,7 +45,8 @@ export function AboutSettingsMain() {
           busy: updates.summary.busy,
           ...(onAction !== undefined ? { onAction } : {}),
           ...(updates.summary.manualDownload ? { manualDownload: updates.summary.manualDownload } : {}),
-          ...(updates.summary.failureNotice ? { failureNotice: updates.summary.failureNotice } : {}),
+          ...(failureNotice ? { failureNotice } : {}),
+          ...(updates.summary.canOpenLog ? { onOpenUpdateLog: () => { void updates.openUpdateLog(); } } : {}),
           ...(updates.state !== null && updates.state.releaseNotes.length > 0
             ? { releaseNotes: updates.state.releaseNotes, omittedReleaseCount: updates.state.omittedReleaseCount }
             : {}),
