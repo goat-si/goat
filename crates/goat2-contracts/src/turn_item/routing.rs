@@ -495,7 +495,10 @@ fn screen_class(name: Option<&str>, input: &serde_json::Value) -> ScreenClass {
         if values.is_empty() || !values.windows(2).all(|p| p[0] == p[1]) {
             return ScreenClass::Unresolved;
         }
-        values.into_iter().next().expect("non-empty")
+        let Some(first) = values.into_iter().next() else {
+            return ScreenClass::Unresolved;
+        };
+        first
     } else {
         std::borrow::Cow::Borrowed(input)
     };
@@ -713,7 +716,10 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
         if values.is_empty() || !values.windows(2).all(|p| p[0] == p[1]) {
             return false;
         }
-        values.into_iter().next().expect("non-empty")
+        let Some(first) = values.into_iter().next() else {
+            return false;
+        };
+        first
     } else {
         std::borrow::Cow::Borrowed(input)
     };
