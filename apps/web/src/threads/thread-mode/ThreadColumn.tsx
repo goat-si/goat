@@ -22,8 +22,7 @@ import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, WorktreeMc
 import { useProviderEntries, useProvidersRefused } from "../../providers/context.tsx";
 import type { ThreadCard } from "../../host/wire.ts";
 import { FENCED_TEXT, preparationFailed } from "../../host/store.ts";
-import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../../host/pendingTimeline.ts";
-import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../../host/steerHandoff.ts";
+import { useThreadPendingTimeline } from "./useThreadPendingTimeline.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
 import { appendSnapShotContextToMessage } from "../../desktop/snapShot.ts";
 import { replaceNextPlace } from "../../ui-state/history.ts";
@@ -181,24 +180,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   }));
   const { currentCheckoutBranch, restoringBranch, handleRestoreBranch } = useLocalCheckoutBranch({ client, card, snap, mounted, setError });
   const desktopCursor = useDesktopAgentCursor(client, viewId);
-  const outbox = card
-    ? snap.outbox.filter(
-        (o) =>
-          o.target.threadId === card.id &&
-          (!o.target.machine || !card.machine || o.target.machine.nodeId === card.machine.nodeId) &&
-          !thread.acceptedClientRequestIds.has(o.clientRequestId),
-      )
-    : [];
-  // Unlogged messages (outbox), messages the host admitted to start the next run and steers on their way into the
-  // running turn render as v1's optimistic user message (a steer with its inline Steer marker); only inputs the host
-  // keeps waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
-  const handoff = useSteerHandoff({
-    threadKey: viewId,
-    queued: card && !fenced ? thread.queued : NO_QUEUED,
-    steering: card && !fenced ? thread.steering : NO_STEERING,
-    caughtUp: view?.caughtUp === true,
-  });
-  const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   // Every thread command of this view names the card's machine: a bare id resolves to a local thread with the same
   // id first (HostClient), and with the machine an older host refuses instead of acting here.
   const threadMachine = card?.machine ? { machine: card.machine } : {};
@@ -287,16 +268,19 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       inputRef.current?.focusAtEnd();
     });
   });
-  const pending = buildPendingTimelineMessages({
-    starting: thread.starting,
-    steering: handoff.steering,
+  // Unlogged messages (outbox), admitted inputs and steers handed to the running turn, and the timeline's pending
+  // bubbles for them, cached on their inputs (useThreadPendingTimeline.ts).
+  const { handoff, outbox, hasActiveOutbox, pending } = useThreadPendingTimeline({
+    card,
+    viewId,
+    thread,
+    caughtUp: view?.caughtUp === true,
+    hostOutbox: snap.outbox,
     running,
-    outbox,
     fenced,
     connection: snap.connection,
-    onRetry: (id) => client.resend(id),
-    onCopyToComposer: (o) => copyOutboxToComposer(o.text),
-    onDiscard: (id) => client.discard(id),
+    client,
+    copyOutboxToComposer,
   });
   const { effectiveCuaStop, handleStopComputerUse, handleResumeComputerUse, showCuaStrip, handleReturnToBot } = useThreadComputerUse({ card, viewId, client, snap, desktopCursor, dock, thread, run, setError, locale });
   const followUpBehavior = useFollowUpBehavior();
