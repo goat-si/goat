@@ -389,6 +389,11 @@ fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> (BotSessionCapabili
     (caps, false)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool {
+    personal_memory_access(host, thread_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::effective_bot_capabilities;
@@ -420,9 +425,4 @@ mod tests {
         bot.exclude_shared_memory = true;
         assert!(!effective_bot_capabilities(&bot).personal_memory);
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn test_personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool {
-    personal_memory_access(host, thread_id)
 }
