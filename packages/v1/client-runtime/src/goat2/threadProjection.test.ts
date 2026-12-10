@@ -6,7 +6,7 @@ import { derivePendingThreadRequests } from "../state/threadRequests.ts";
 import { presentRunStartHold, presentRunStop } from "../state/threadExecution.ts";
 import { runStopRequested } from "../state/threadWorkflows.ts";
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
-import { getGoat2ProjectionFollowUpMode } from "./threadConfirmation.ts";
+import { getGoat2ProjectionFollowUpMode } from "@goat2/client/thread-confirmation";
 import { deriveGoat2PendingQueueIds } from "./threadProjectionQueue.ts";
 import {
   appendStream,
@@ -31,7 +31,7 @@ import {
 } from "./threadProjection.ts";
 
 const planSwitch = vi.hoisted(() => ({ on: false }));
-vi.mock("./planModeSwitch.ts", () => ({
+vi.mock("@goat2/client/plan-mode-switch", () => ({
   get GOAT2_PLAN_MODE_ENABLED() {
     return planSwitch.on;
   },
@@ -1128,7 +1128,7 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
 
   it("records accepted non-cancelled input clientRequestIds on the projection and omits cancelled inputs", async () => {
     const { clearGoat2ConfirmedClientRequestIdsForTests, hasGoat2ConfirmedClientRequestId } =
-      await import("./threadConfirmation.ts");
+      await import("@goat2/client/thread-confirmation");
     clearGoat2ConfirmedClientRequestIdsForTests();
 
     let state = emptyThreadState("t-confirm");

@@ -5,7 +5,7 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { formatDiffCount } from "@goat/client-runtime/diff-count";
-import { gitTextGenerationStatus, watchGitTextGeneration } from "@goat/client-runtime/goat2/git-text-generation";
+import { gitTextGenerationStatus, watchGitTextGeneration } from "@goat2/client/git-text-generation";
 import { resolveSourceControlWriterModelSelection, resolveTextGenerationRoute } from "@goat/shared/serverSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

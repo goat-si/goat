@@ -3,7 +3,7 @@
  * `commandId` values) on projected thread snapshots so uncertain-delivery checks can match an
  * exact host-accepted idempotency key without fragile text/timestamp heuristics.
  */
-import { createThreadConfirmationTracker } from "@goat2/client";
+import { createThreadConfirmationTracker } from "../outbox.ts";
 
 const defaultTracker = createThreadConfirmationTracker();
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { RegistryContext } from "@effect/atom-react";
-import { FleetInterestSession, getMobileFleetSnapshots } from "@goat/client-runtime/goat2/fleet-interest";
+import { FleetInterestSession, getMobileFleetSnapshots } from "@goat2/client/fleet-interest";
 import { applyFleetSummaryFrame, createFleetSummaryState } from "@goat2/client";
 import { COUNTER_SCENARIO, COUNTER_SCENARIO_LOCAL, COUNTER_SCENARIO_PEER } from "@goat2/client/testing/fleetCounters";
 import {

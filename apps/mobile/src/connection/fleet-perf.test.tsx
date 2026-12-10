@@ -72,7 +72,7 @@ vi.mock("../state/workspace", () => ({
 
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { EnvironmentId, ThreadId, type OrchestrationV2ShellSnapshot } from "@goat/contracts";
-import { FleetInterestSession } from "@goat/client-runtime/goat2/fleet-interest";
+import { FleetInterestSession } from "@goat2/client/fleet-interest";
 import { followGoat2Fleet } from "../../../../packages/v1/client-runtime/src/goat2/fleetFeed.ts";
 import { AVAILABLE_CONNECTION_STATE } from "../../../../packages/v1/client-runtime/src/connection/model.ts";
 import type { EnvironmentCatalogState } from "../../../../packages/v1/client-runtime/src/state/connections.ts";

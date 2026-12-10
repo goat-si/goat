@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it } from "vitest";
 import { beginGitTextGeneration, clearGitTextGeneration, gitTextGenerationEnabled, gitTextGenerationStatus, setGitTextGeneration } from "./gitTextGeneration.ts";
 
 it("ignores stale connection events and resets readiness on disconnect", () => {

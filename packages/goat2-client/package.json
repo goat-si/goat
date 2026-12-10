@@ -19,6 +19,34 @@
     "./testing/fleetLiveHeads": {
       "types": "./src/testing/fleetLiveHeadsScenario.ts",
       "import": "./src/testing/fleetLiveHeadsScenario.ts"
+    },
+    "./fleet-interest": {
+      "types": "./src/appState/fleetInterest.ts",
+      "import": "./src/appState/fleetInterest.ts"
+    },
+    "./thread-confirmation": {
+      "types": "./src/appState/threadConfirmation.ts",
+      "import": "./src/appState/threadConfirmation.ts"
+    },
+    "./git-pull-capability": {
+      "types": "./src/appState/gitPullCapability.ts",
+      "import": "./src/appState/gitPullCapability.ts"
+    },
+    "./git-text-generation": {
+      "types": "./src/appState/gitTextGeneration.ts",
+      "import": "./src/appState/gitTextGeneration.ts"
+    },
+    "./bot-model-policy": {
+      "types": "./src/appState/botModelPolicy.ts",
+      "import": "./src/appState/botModelPolicy.ts"
+    },
+    "./plan-mode-switch": {
+      "types": "./src/appState/planModeSwitch.ts",
+      "import": "./src/appState/planModeSwitch.ts"
+    },
+    "./testing/embeddedScriptTokens": {
+      "types": "./src/testing/embeddedScriptTokensScenario.ts",
+      "import": "./src/testing/embeddedScriptTokensScenario.ts"
     }
   },
   "scripts": {

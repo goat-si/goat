@@ -6,7 +6,7 @@ import {
   hasGoat2ConfirmedClientRequestId,
   recordGoat2ProjectionClientRequestIds,
   recordGoat2ProjectionFollowUpMode,
-} from "./threadConfirmation.ts";
+} from "@goat2/client/thread-confirmation";
 import { applyItemStarted, applyThreadCaughtUp, applyThreadEvents, emptyThreadState, projectGoat2Thread } from "./threadProjection.ts";
 
 describe("threadConfirmation adapter (WeakMap + independent LRU)", () => {

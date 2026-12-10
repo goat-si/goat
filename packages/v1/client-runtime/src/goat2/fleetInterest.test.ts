@@ -14,7 +14,7 @@ import {
   setMobileFleetHidden,
   subscribeMobileFleetSnapshots,
   visibleFleetMachines,
-} from "./fleetInterest.ts";
+} from "@goat2/client/fleet-interest";
 import { applyFleetSummaryFrame, createFleetSummaryState } from "@goat2/client";
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { COUNTER_SCENARIO, COUNTER_SCENARIO_LOCAL, COUNTER_SCENARIO_PEER } from "@goat2/client/testing/fleetCounters";

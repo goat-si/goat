@@ -8,7 +8,10 @@ adapted:apps/web/src/components/chat/CommandOutputPanel.tsx c8e0bef88ba3a44419b2
 apps/web/src/components/chat/ToolCallCard.tsx
 apps/web/src/components/chat/V2ItemInspector.logic.ts
 apps/web/src/components/chat/ShellCommandBlock.tsx
-apps/web/src/components/chat/HighlightedTokens.tsx
+# P3 Cut 1 (2026-12-10): the syntax-token merge moved to @goat2/client; HighlightedTokens imports it from the seam so its
+# static import no longer pulls the unbash shell parser into the web entry chunk (ShellCommandBlock loads it lazily).
+adapted:apps/web/src/components/chat/HighlightedTokens.tsx 497869b7fb651fec09fffaf08e62e720c21395fcc0b3a239548109a0dd58181c
+adapted:packages/client-runtime/src/work-log/embeddedScripts.ts c954377b0f07285111d1f9c24984711fce5bd9e1ed90f461d59307bd393e41cf  # withEmbeddedScripts and its types re-exported from @goat2/client
 pkg:@goat/client-runtime/state/item-support
 # P3-R / Part 12 Visualize html-render rows: Clean-Slate opaque-origin sandbox, MessageChannel bridge, viewport LRU & streaming patcher
 adapted:apps/web/src/components/chat/HtmlRenderFrame.tsx 3527ef45a7c3478dfdc0e1e378ed4b3bc9fbef486be0e58415f9b76172164be1

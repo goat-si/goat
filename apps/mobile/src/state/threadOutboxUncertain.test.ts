@@ -1,7 +1,7 @@
 import {
   clearGoat2ConfirmedClientRequestIdsForTests,
   recordGoat2ProjectionClientRequestIds,
-} from "@goat/client-runtime/goat2/thread-confirmation";
+} from "@goat2/client/thread-confirmation";
 import {
   CommandId,
   EnvironmentId,

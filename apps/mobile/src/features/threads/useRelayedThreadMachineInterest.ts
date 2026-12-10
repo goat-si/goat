@@ -2,7 +2,7 @@ import {
   getMobileFleetSnapshots,
   holdMobileMachineInterest,
   subscribeMobileFleetSnapshots,
-} from "@goat/client-runtime/goat2/fleet-interest";
+} from "@goat2/client/fleet-interest";
 import type { EnvironmentId } from "@goat/contracts";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 

@@ -1,4 +1,4 @@
-import { createOwnedFlags } from "@goat2/client";
+import { createOwnedFlags } from "../capability.ts";
 
 // GOAT 2 host capability per live environment. Ownership prevents an old connection's finalizer from clearing a newer
 // connection's status. A GOAT 2 environment whose session ended stays known and not ready (false, not null): null would

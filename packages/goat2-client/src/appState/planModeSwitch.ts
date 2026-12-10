@@ -6,4 +6,4 @@
  * in Plan, and apps/mobile (state/legacy-plan-mode.ts re-exports it as PLAN_MODE_ENABLED) offers no Plan control.
  * Turned on, the phone follows each provider's ServerProviderEntry.planMode from the host. Tests mock this module.
  */
-export { PLAN_MODE_ENABLED as GOAT2_PLAN_MODE_ENABLED } from "@goat2/client";
+export { PLAN_MODE_ENABLED as GOAT2_PLAN_MODE_ENABLED } from "../planMode.ts";
