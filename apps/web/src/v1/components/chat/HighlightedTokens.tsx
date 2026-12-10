@@ -4,7 +4,7 @@ import {
   withEmbeddedScripts,
   type EmbeddedScript,
   type SyntaxToken,
-} from "@goat/client-runtime/work-log/embedded-scripts";
+} from "~/seam/goat2/timeline/embeddedScriptTokens";
 
 import { resolveDiffThemeName } from "../../lib/diffRendering";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";

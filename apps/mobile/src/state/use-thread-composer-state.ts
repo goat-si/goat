@@ -14,7 +14,7 @@ import { AuthOrchestrationOperateScope } from "@goat/contracts";
 import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { threadRuntimeIsActive } from "@goat/client-runtime/state/shell";
-import { getGoat2ProjectionFollowUpMode } from "@goat/client-runtime/goat2/thread-confirmation";
+import { getGoat2ProjectionFollowUpMode } from "@goat2/client/thread-confirmation";
 import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
 import {
   runStopRequested,

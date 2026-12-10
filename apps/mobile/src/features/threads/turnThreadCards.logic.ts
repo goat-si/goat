@@ -1,5 +1,5 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
-import type { MobileFleetSnapshot } from "@goat/client-runtime/goat2/fleet-interest";
+import type { MobileFleetSnapshot } from "@goat2/client/fleet-interest";
 import {
   collectTurnThreadTargets,
   type TurnThreadEntry,

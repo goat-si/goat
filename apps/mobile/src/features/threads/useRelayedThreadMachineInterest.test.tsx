@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   snapshots: [] as unknown[],
   holds: [] as unknown[][],
 }));
-vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
+vi.mock("@goat2/client/fleet-interest", () => ({
   getMobileFleetSnapshots: () => mocks.snapshots,
   subscribeMobileFleetSnapshots: (listener: () => void) => {
     mocks.listeners.add(listener);

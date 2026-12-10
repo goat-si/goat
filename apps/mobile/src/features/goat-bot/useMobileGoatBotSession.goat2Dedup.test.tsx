@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "./useMobileGoatBotSession.testHarness";
 import { act } from "react";
-import { recordGoat2ProjectionClientRequestIds } from "@goat/client-runtime/goat2/thread-confirmation";
+import { recordGoat2ProjectionClientRequestIds } from "@goat2/client/thread-confirmation";
 import { EnvironmentId, OrchestrationV2TurnItemJson, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";

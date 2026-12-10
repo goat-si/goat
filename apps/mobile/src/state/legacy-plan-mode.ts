@@ -3,7 +3,7 @@ import {
   type ProviderInteractionMode,
   type ServerProvider,
 } from "@goat/contracts";
-import { GOAT2_PLAN_MODE_ENABLED } from "@goat/client-runtime/goat2/plan-mode-switch";
+import { GOAT2_PLAN_MODE_ENABLED } from "@goat2/client/plan-mode-switch";
 
 type InteractionModeProvider = Pick<ServerProvider, "showInteractionModeToggle">;
 
@@ -14,7 +14,7 @@ type InteractionModeProvider = Pick<ServerProvider, "showInteractionModeToggle">
  * draft, queued message and saved Plan thread resolves to default; goat2-host refuses Plan on its own. Turned on, Plan
  * is offered per provider from the host's ServerProviderEntry.planMode (projected as showInteractionModeToggle).
  */
-export { GOAT2_PLAN_MODE_ENABLED as PLAN_MODE_ENABLED } from "@goat/client-runtime/goat2/plan-mode-switch";
+export { GOAT2_PLAN_MODE_ENABLED as PLAN_MODE_ENABLED } from "@goat2/client/plan-mode-switch";
 
 /** Whether the phone offers Build/Plan for this provider: the switch is on and the host says the provider enforces Plan. */
 export function providerOffersPlan(provider: InteractionModeProvider | null | undefined): boolean {

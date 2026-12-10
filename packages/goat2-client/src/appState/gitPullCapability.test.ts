@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "vitest";
 import { clearGitPullCapability, getGitPullCapability, registerGitPullCapability, setGitPullCapability, subscribeGitPullCapability } from "./gitPullCapability.ts";
 
 describe("Git pull capability", () => {

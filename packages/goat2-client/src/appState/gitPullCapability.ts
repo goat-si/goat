@@ -1,4 +1,4 @@
-import { createOwnedFlags } from "@goat2/client";
+import { createOwnedFlags } from "../capability.ts";
 
 /** Live, fail-closed host capability, scoped to the active connection. */
 const flags = createOwnedFlags<boolean>({ notifyClaim: "always" });

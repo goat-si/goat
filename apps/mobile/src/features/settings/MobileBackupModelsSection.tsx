@@ -11,7 +11,7 @@ import {
   sameSelection,
   type PolicyApprovedFallback,
   type PolicyModelSelection,
-} from "@goat/client-runtime/goat2/bot-model-policy";
+} from "@goat2/client/bot-model-policy";
 import type { EnvironmentId } from "@goat/contracts";
 import { useState } from "react";
 import { Alert, Text } from "react-native";
