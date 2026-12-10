@@ -4,25 +4,47 @@ use crate::cua::leases::{DEFAULT_IDLE_RECLAIM_GRACE, IdleReclaimTracker};
 
 pub(super) struct ReclaimActivity {
     calls: std::sync::Mutex<usize>,
+    gate: Arc<tokio::sync::RwLock<()>>,
     signal: Arc<crate::cua::live_frames::LiveStateSignal>,
     #[cfg(test)]
     stop_completed: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(super) pause_before_stop: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) before_stop: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(super) resume_stop: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(super) decision_completed: tokio::sync::Notify,
 }
 
 impl ReclaimActivity {
     pub(super) fn new(signal: Arc<crate::cua::live_frames::LiveStateSignal>) -> Self {
         Self {
             calls: std::sync::Mutex::new(0),
+            gate: Arc::new(tokio::sync::RwLock::new(())),
             signal,
             #[cfg(test)]
             stop_completed: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            pause_before_stop: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            before_stop: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            resume_stop: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            decision_completed: tokio::sync::Notify::new(),
         }
     }
 
-    pub(super) fn enter(self: &Arc<Self>) -> ReclaimCall {
+    pub(super) async fn enter(self: &Arc<Self>) -> ReclaimCall {
+        let gate = self.gate.clone().read_owned().await;
         *self.calls.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         self.signal.bump();
-        ReclaimCall(self.clone())
+        ReclaimCall {
+            activity: self.clone(),
+            _admission: gate,
+        }
     }
 
     fn count(&self) -> usize {
@@ -31,18 +53,29 @@ impl ReclaimActivity {
 
     #[cfg(test)]
     pub(super) async fn wait_stop_completed(&self) {
-        self.stop_completed.notified().await;
+        tokio::time::timeout(Duration::from_secs(10), self.stop_completed.notified())
+            .await
+            .expect("idle reclaim stop did not complete");
     }
 }
 
-pub(super) struct ReclaimCall(Arc<ReclaimActivity>);
+/// One admitted call: counted for the idle loop, and holding the admission gate so a reclaim can
+/// never stop the driver under it.
+pub(super) struct ReclaimCall {
+    activity: Arc<ReclaimActivity>,
+    _admission: tokio::sync::OwnedRwLockReadGuard<()>,
+}
 
 impl Drop for ReclaimCall {
     fn drop(&mut self) {
-        let mut calls = self.0.calls.lock().unwrap_or_else(|e| e.into_inner());
+        let mut calls = self
+            .activity
+            .calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *calls -= 1;
         drop(calls);
-        self.0.signal.bump();
+        self.activity.signal.bump();
     }
 }
 
@@ -131,6 +164,17 @@ impl CuaAppEngine {
                         }
                         continue;
                     };
+                    #[cfg(test)]
+                    if calls.pause_before_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        calls.before_stop.notify_one();
+                        calls.resume_stop.notified().await;
+                    }
+                    let Ok(_admission_gate) = calls.gate.try_write() else {
+                        tracker.reset();
+                        #[cfg(test)]
+                        calls.decision_completed.notify_one();
+                        continue;
+                    };
                     let (session, lease) = activity.has_live_session_or_lease();
                     let viewers = hub.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
                         .is_some_and(|hub| hub.viewer_count() > 0);
@@ -153,7 +197,10 @@ impl CuaAppEngine {
                     if confirmed && healthy { guard.reconfigure_restart_pending = true; }
                     if !confirmed { stop_handle.mark_unconfirmed_stop_locked(&mut guard); }
                     #[cfg(test)]
-                    calls.stop_completed.notify_one();
+                    {
+                        calls.stop_completed.notify_one();
+                        calls.decision_completed.notify_one();
+                    }
                     tracker.reset();
                     continue;
                 }

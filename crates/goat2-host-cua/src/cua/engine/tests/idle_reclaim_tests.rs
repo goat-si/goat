@@ -29,7 +29,8 @@ async fn idle_reclaim_stops_the_driver_after_grace() {
     tokio::time::advance(Duration::from_secs(61)).await;
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(90)).await;
-    tokio::task::yield_now().await;
+    tokio::time::resume();
+    engine.idle_reclaim.wait_stop_completed().await;
     assert!(
         engine.inner.lock().await.driver.is_none(),
         "idle driver should be reclaimed"
@@ -40,7 +41,6 @@ async fn idle_reclaim_stops_the_driver_after_grace() {
     );
     assert_eq!(desk.audit_records.lock().unwrap().len(), records_before);
     assert!(!engine.is_emergency_stopped());
-    tokio::time::resume();
     engine
         .call(startup_ctx(), AppMethod::ListApps, json!({}))
         .await
@@ -77,7 +77,8 @@ async fn idle_reclaim_new_call_restarts_the_grace_period() {
         "new call cancels the old deadline"
     );
     tokio::time::advance(Duration::from_secs(100)).await;
-    tokio::task::yield_now().await;
+    tokio::time::resume();
+    engine.idle_reclaim.wait_stop_completed().await;
     assert!(
         engine.inner.lock().await.driver.is_none(),
         "driver is reclaimed after renewed inactivity"
@@ -114,6 +115,7 @@ async fn idle_reclaim_resumes_after_engine_lock_is_released() {
     drop(guard);
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(91)).await;
+    tokio::time::resume();
     engine.idle_reclaim.wait_stop_completed().await;
     assert!(engine.inner.lock().await.driver.is_none());
 }
@@ -145,7 +147,8 @@ async fn idle_reclaim_keeps_driver_while_viewer_is_subscribed() {
     drop(viewer);
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(91)).await;
-    tokio::task::yield_now().await;
+    tokio::time::resume();
+    engine.idle_reclaim.wait_stop_completed().await;
     assert!(
         engine.inner.lock().await.driver.is_none(),
         "reclaim starts only after the viewer leaves"
@@ -232,6 +235,7 @@ async fn idle_reclaim_abandons_a_stuck_capture_worker_after_six_seconds() {
         "driver waits while capture stop is pending"
     );
     tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
     engine.idle_reclaim.wait_stop_completed().await;
     source.stopped.notified().await;
     assert!(
@@ -313,8 +317,9 @@ async fn idle_reclaim_bounds_a_hung_capture_stop() {
     source.stop_started.notified().await;
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(6)).await;
+    tokio::time::resume();
     tokio::time::timeout(
-        Duration::from_millis(1),
+        Duration::from_secs(10),
         source.stop_cancelled_notify.notified(),
     )
     .await
@@ -326,10 +331,93 @@ async fn idle_reclaim_bounds_a_hung_capture_stop() {
         "hung capture stop is abandoned after six seconds"
     );
     assert_eq!(source.stops.load(std::sync::atomic::Ordering::SeqCst), 1);
+    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(180)).await;
-    tokio::task::yield_now().await;
+    tokio::time::resume();
+    engine.idle_reclaim.wait_stop_completed().await;
     assert!(
         engine.inner.lock().await.driver.is_none(),
         "hung capture stop must not prevent driver reclaim"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn idle_reclaim_admitted_call_survives_final_decision() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = respawn_cap_engine(dir.path());
+    engine
+        .call(startup_ctx(), AppMethod::ListApps, json!({}))
+        .await
+        .unwrap();
+    let generation = engine.inner.lock().await.generation;
+    engine
+        .idle_reclaim
+        .pause_before_stop
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(200)).await;
+    engine.idle_reclaim.before_stop.notified().await;
+    let admission = engine.idle_reclaim.enter().await;
+    engine.idle_reclaim.resume_stop.notify_one();
+    tokio::time::resume();
+    engine.idle_reclaim.decision_completed.notified().await;
+    let inner = engine.inner.lock().await;
+    assert!(
+        inner.driver.is_some(),
+        "admitted call must not lose its driver"
+    );
+    assert_eq!(inner.generation, generation);
+    drop(inner);
+    drop(admission);
+    engine
+        .call(startup_ctx(), AppMethod::ListApps, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(engine.inner.lock().await.generation, generation);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn idle_reclaim_call_during_capture_wait_wins() {
+    use crate::cua::live_frames::{FakeE2eControlProvider, LiveFramesHub};
+    let dir = tempfile::tempdir().unwrap();
+    let engine = respawn_cap_engine(dir.path());
+    let source = Arc::new(IdleHungApply {
+        started: tokio::sync::Notify::new(),
+        stopped: tokio::sync::Notify::new(),
+    });
+    let provider = Arc::new(FakeE2eControlProvider {
+        emergency_stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        private_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        signal: engine.live_frames_signal.clone(),
+    });
+    let hub = LiveFramesHub::new(provider, source.clone());
+    *engine.live_frames_hub.lock().unwrap() = Arc::downgrade(&hub);
+    engine
+        .call(startup_ctx(), AppMethod::ListApps, json!({}))
+        .await
+        .unwrap();
+    let generation = engine.inner.lock().await.generation;
+    let viewer = hub.subscribe(crate::cua::live_frames::PreviewFrameWatch {
+        thread_id: ThreadId::new("thread-a"),
+        bundle_id: None,
+        target: None,
+        ask: crate::cua::live_frames::ViewerAsk::clamped(None, None),
+    });
+    source.started.notified().await;
+    drop(viewer);
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(151)).await;
+    hub.capture_idle_wait_started().await;
+    tokio::time::resume();
+    engine
+        .call(startup_ctx(), AppMethod::ListApps, json!({}))
+        .await
+        .unwrap();
+    let inner = engine.inner.lock().await;
+    assert!(inner.driver.is_some());
+    assert_eq!(inner.generation, generation);
 }
