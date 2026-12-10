@@ -395,4 +395,25 @@ mod tests {
         assert!(list.iter().all(|(run, _)| *run == r));
         assert_eq!(list.front().unwrap().1.attachment_id, "html-5");
     }
+
+    #[test]
+    fn poisoned_records_still_match_and_end() {
+        let (thread, run) = ids();
+        let recorded = Recorded::default();
+        std::thread::scope(|scope| {
+            let map = &recorded.by_thread;
+            assert!(
+                scope
+                    .spawn(move || {
+                        let _guard = map.lock().unwrap();
+                        panic!("poison render records");
+                    })
+                    .join()
+                    .is_err()
+            );
+        });
+        recorded.record(&thread, &run, reference("html-a", "Report", 300));
+        assert!(recorded.take(&thread, &run, "Report", Some(300)).is_some());
+        recorded.end_run(&thread, &run);
+    }
 }
