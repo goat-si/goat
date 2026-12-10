@@ -632,7 +632,9 @@ jobs:
     needs: [prepare]
     if: needs.prepare.result == 'success' && vars.LIDGE_RUNNERS == 'on'
     runs-on: ${{ matrix.platform == 'windows' && vars.GOAT2_SIGNPATH_ENABLED == 'on' && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","x64","lidge"]') }}
-    timeout-minutes: 60
+    # A hosted cross-build usually starts cold (its cache is saved only by a release run on goat2, never by a tag run)
+    # on 4 cores, so it gets 90 minutes; desktop_other's wait (XBUILD_WAIT_MINUTES) uses the same numbers.
+    timeout-minutes: ${{ matrix.platform == 'windows' && vars.GOAT2_SIGNPATH_ENABLED == 'on' && 90 || 60 }}
     permissions:
       contents: read
     strategy:
@@ -1139,15 +1141,18 @@ jobs:
 
       # host_xbuild runs beside this leg (no job-level needs, so legs without a cross-build never wait for one); the
       # leg prepares everything else first and waits here, bounded, for its own cross-build to finish. 60 min leaves
-      # room inside the 120-min job for the preparation before and the packaging/NSIS smoke after.
+      # room inside the 120-min job for the preparation before and the packaging/NSIS smoke after; a hosted Windows
+      # cross-build (SignPath on) gets 90 min inside the 180-min signing job.
       - name: Wait for the cross-built host binaries
         if: env.HOST_PREBUILT == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           XBUILD_JOB: Cross-build host ${{ matrix.key }}
+          # host_xbuild's timeout for this leg: a hosted Windows cross-build (SignPath on) may take 90 minutes.
+          XBUILD_WAIT_MINUTES: ${{ matrix.platform == 'windows' && vars.GOAT2_SIGNPATH_ENABLED == 'on' && 90 || 60 }}
         run: |
           set -euo pipefail
-          deadline=$((SECONDS + 60 * 60))
+          deadline=$((SECONDS + XBUILD_WAIT_MINUTES * 60))
           while :; do
             # A failed poll is retried; tr drops the CR a Windows jq may print.
             state="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100" \
@@ -1160,7 +1165,7 @@ jobs:
                 exit 1 ;;
             esac
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::$XBUILD_JOB not finished after 60 min (state '${state:-not started}'); is its runner (lidge or hosted) available? LIDGE_RUNNERS=off builds natively"
+              echo "::error::$XBUILD_JOB not finished after $XBUILD_WAIT_MINUTES min (state '${state:-not started}'); is its runner (lidge or hosted) available? LIDGE_RUNNERS=off builds natively"
               exit 1
             fi
             sleep 30

@@ -43,6 +43,20 @@ Baseline `origin/goat2` `5436de3bf6a`.
   `LIDGE_RUNNERS` x `GOAT2_SIGNPATH_ENABLED` value and matrix leg; it failed on the baseline (win-x64 cross-build on
   lidge with signing on) and passes with the fix.
 
+## P2 follow-up (review round 1)
+
+- A hosted Windows cross-build usually starts cold (its cache is saved only by a goat2-branch release run), so with
+  SignPath on its timeout and desktop_other's `XBUILD_WAIT_MINUTES` are 90 minutes (lidge legs keep 60). The test
+  checks that every leg waits at least as long as its cross-build may run.
+
+## Review and owner decision
+
+- gpt-6.1-terra round 1: FAIL with P1 (SignPath's "all jobs of the workflow" wording vs the remaining lidge and
+  mac-studio jobs of the same run; a documented policy conflict, not a proven refusal) and P2 (cold hosted cache vs the
+  60-minute bound, fixed above).
+- Coordinator decision 2026-12-11: land this minimal fix and run one dry run as the empirical probe; if SignPath still
+  refuses because of the lidge or mac-studio jobs, follow up with a GitHub-hosted-only Windows workflow run.
+
 ## Open
 
 - SignPath words the rule as "all jobs of the workflow". If the next signed run is still refused with the same

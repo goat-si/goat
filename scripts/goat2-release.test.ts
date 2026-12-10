@@ -899,6 +899,10 @@ NodeTest.test("goat2-release.yml: with SignPath on, every job behind a Windows a
       }
       if (prebuilt !== "true" || !xbuildLeg) continue;
       const xbuildRunsOn = evalWorkflowExpression(jobField(xbuild, "    ", "runs-on"), { vars, matrix: xbuildLeg });
+      // The leg waits at least as long as its cross-build may run.
+      const xbuildTimeout = Number(evalWorkflowExpression(jobField(xbuild, "    ", "timeout-minutes"), { vars, matrix: xbuildLeg }));
+      const waitMinutes = Number(evalWorkflowExpression(jobField(desktop, "          ", "XBUILD_WAIT_MINUTES"), { vars, matrix: leg }));
+      NodeAssert.ok(xbuildTimeout > 0 && waitMinutes >= xbuildTimeout, key + " waits " + waitMinutes + " min for a " + xbuildTimeout + "-min cross-build " + label);
       if (leg.platform === "windows" && vars.GOAT2_SIGNPATH_ENABLED === "on") {
         NodeAssert.equal(xbuildRunsOn, "ubuntu-24.04", key + " cross-build must be GitHub-hosted when signing " + label);
       } else {
