@@ -173,6 +173,8 @@ pub struct FakeHubState {
     sim_screen: StdMutex<Value>,
     /// When set, input sockets drop the connection on a close without answering it.
     reset_on_close: std::sync::atomic::AtomicBool,
+    /// When set, every boot request is logged and then refused.
+    fail_boots: std::sync::atomic::AtomicBool,
 }
 
 impl FakeHubState {
@@ -189,7 +191,13 @@ impl FakeHubState {
                 json!({ "width": 390, "height": 844, "orientation": "portrait" }),
             ),
             reset_on_close: std::sync::atomic::AtomicBool::new(false),
+            fail_boots: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Every later boot request is refused (a boot that fails).
+    pub fn fail_boots(&self, fail: bool) {
+        self.fail_boots.store(fail, Ordering::SeqCst);
     }
 
     /// Input sockets drop the connection on a close without answering it (a hub that died).
@@ -438,6 +446,9 @@ fn body_str(body: &Value, key: &str) -> String {
 async fn hub_boot(State(state): State<Arc<FakeHubState>>, Json(body): Json<Value>) -> Json<Value> {
     let id = body_str(&body, "id");
     state.record(|log| log.boots.push(id.clone()));
+    if state.fail_boots.load(Ordering::SeqCst) {
+        return Json(json!({ "ok": false, "error": format!("Unable to boot device {id}") }));
+    }
     if let Some(serial) = match id.as_str() {
         "goat-dev" => Some("emulator-5554"),
         "Pixel_8_API_35" => Some("emulator-5556"),

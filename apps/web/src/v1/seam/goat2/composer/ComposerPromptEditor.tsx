@@ -449,7 +449,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               const attachOnly =
                 hasSpecialAttachFile ||
                 plainText.length === 0 ||
-                isOnlyMacOsEphemeralTempPaths(plainText) ||
+                isOnlyMacOsEphemeralTempPaths(plainText, files.map((file) => file.name)) ||
                 (imageFiles.length > 0 &&
                   (htmlImageContent === "only-image" || isOnlyFileNames(plainText, files))) ||
                 (videoFiles.length > 0 && isOnlyFileNames(plainText, files));

@@ -873,6 +873,21 @@ pub fn with_boot_records(
             thread_id: entry.thread_id.clone(),
         })
         .collect();
+    // A record that stood only for a boot in flight ends with that boot: a successful open
+    // records the booted device itself, and a failed boot must not leave GOAT owning a device a
+    // person may boot next.
+    let finished: Vec<(&str, &str)> = previous
+        .booting_devices
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|entry| {
+            !starting
+                .iter()
+                .any(|s| s.host_id == entry.device.host_id && s.device_id == entry.device.id)
+        })
+        .map(|entry| (entry.device.host_id.as_str(), entry.device.id.as_str()))
+        .collect();
     let hosts: HashSet<&str> = next.hosts.iter().map(|h| h.id.as_str()).collect();
     let listed: &[DeviceSummary] = if devices_updated { &next.devices } else { &[] };
     let mut kept: Vec<DeviceBootRecord> = previous
@@ -882,6 +897,9 @@ pub fn with_boot_records(
         .iter()
         .filter(|rec| {
             hosts.contains(rec.host_id.as_str())
+                && !finished
+                    .iter()
+                    .any(|(host, id)| rec.host_id == *host && rec.device_id == *id)
                 && !starting
                     .iter()
                     .any(|s| s.host_id == rec.host_id && s.device_id == rec.device_id)

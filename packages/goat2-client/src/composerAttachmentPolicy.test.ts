@@ -51,6 +51,14 @@ describe("classifyLocalDropPath (zero-copy workspace vs drag-temp / UNC / remote
       expect(isOnlyMacOsEphemeralTempPaths(text)).toBe(false);
     }
   });
+
+  it("requires ephemeral paths to name the pasted files when names are given", () => {
+    const path = "/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/my file.png";
+    expect(isOnlyMacOsEphemeralTempPaths(path, ["my file.png"])).toBe(true);
+    expect(isOnlyMacOsEphemeralTempPaths(`${path}\n/var/folders/ab/cd/T/TemporaryItems/NSIRD_y/notes.txt`, ["my file.png"])).toBe(false);
+    expect(isOnlyMacOsEphemeralTempPaths(path, ["other.png"])).toBe(false);
+    expect(isOnlyMacOsEphemeralTempPaths(path, [])).toBe(false);
+  });
   it("routes local workspace non-media files to zero-copy workspace references with strict boundary checks", () => {
     expect(
       classifyLocalDropPath({

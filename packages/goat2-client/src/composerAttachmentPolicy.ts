@@ -132,9 +132,13 @@ export function isMacOsEphemeralDragTempPath(filePath: string): boolean {
   return MACOS_DRAG_TEMP_RE.test(normalized);
 }
 
-/** True when every clipboard line is an absolute local ephemeral path or file URL. */
-export function isOnlyMacOsEphemeralTempPaths(text: string): boolean {
+/**
+ * True when every clipboard line is an absolute local ephemeral path or file URL. With `fileNames`,
+ * each path must also name one of those files (the pasted files the paths stand for).
+ */
+export function isOnlyMacOsEphemeralTempPaths(text: string, fileNames?: ReadonlyArray<string>): boolean {
   if (!text.trim()) return false;
+  const names = fileNames === undefined ? null : new Set(fileNames);
   return text.trim().split(/\r?\n/).every((line) => {
     let path = line.trim();
     if (/^file:/i.test(path)) {
@@ -145,6 +149,7 @@ export function isOnlyMacOsEphemeralTempPaths(text: string): boolean {
         return false;
       }
     }
+    if (names !== null && !names.has(path.slice(path.lastIndexOf("/") + 1))) return false;
     return path.startsWith("/") && !path.startsWith("//") &&
       normalizeSafeAbsolutePath(path) !== null &&
       /\/TemporaryItems\/NSIRD_[^/]+(?:\/|$)/i.test(path) && isMacOsEphemeralDragTempPath(path);

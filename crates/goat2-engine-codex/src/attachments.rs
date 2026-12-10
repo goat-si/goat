@@ -91,7 +91,13 @@ pub fn codex_input(
     for attachment in attachments.into_iter().filter(|a| is_native_image(a)) {
         let found = resolve(attachment, false)
             .ok_or_else(|| format!("Invalid attachment id '{}'", attachment.id))?;
-        if !found.path.is_absolute() || !std::fs::metadata(&found.path).is_ok_and(|m| m.is_file()) {
+        // Codex opens the file itself; check here that it can, so an unreadable image declines
+        // the turn before anything is sent.
+        let readable = found.path.is_absolute()
+            && std::fs::File::open(&found.path)
+                .and_then(|file| file.metadata())
+                .is_ok_and(|meta| meta.is_file());
+        if !readable {
             return Err(format!("Failed to read attachment '{}'.", attachment.id));
         }
         items.push(UserInput::LocalImage { path: found.path });
