@@ -427,27 +427,17 @@ async fn a_redirect_answer_is_returned_with_its_location_and_never_followed() {
     let client = ForgeHttpClient::new(server.origin(), config).unwrap();
     let url = client.url("/logs").unwrap();
     let answer = client
-        .send(ForgeRequest::get(url.clone()).redirect_answer())
+        .send(ForgeRequest::get(url.clone()).manual_redirects())
         .await
         .unwrap();
     assert_eq!(
         (answer.status(), answer.header("location")),
         (302, Some("https://storage.example/log?sig=1"))
     );
-    // Without the opt-in a redirect stays an error, and the opt-in is refused for anything but a plain GET.
+    // Without the opt-in a redirect stays an error.
     assert_eq!(
-        client
-            .send(ForgeRequest::get(url.clone()))
-            .await
-            .unwrap_err(),
+        client.send(ForgeRequest::get(url)).await.unwrap_err(),
         ForgeHttpError::Redirected { status: 302 }
-    );
-    assert_eq!(
-        client
-            .send(ForgeRequest::post(url).redirect_answer())
-            .await
-            .unwrap_err(),
-        ForgeHttpError::InvalidRequest
     );
     server.finish().unwrap();
     assert_eq!(

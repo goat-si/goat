@@ -1,0 +1,53 @@
+{
+  "name": "azure-devops pr-list-empty",
+  "provider": "azure-devops",
+  "rpc": {
+    "method": "pr.list",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "coll/proj/_git/repo",
+      "scopeId": "scope",
+      "state": "open",
+      "involvement": "all",
+      "limit": 10,
+      "credential": {
+        "provider": "azure-devops",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}"
+      }
+    },
+    "result": {
+      "scopeId": "scope",
+      "host": "{{host}}",
+      "repository": "coll/proj/_git/repo",
+      "items": [],
+      "truncated": false,
+      "continues": true
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/proj/_apis/git/repositories/repo/pullrequests?searchCriteria.status=active&searchCriteria.includeLinks=true&%24top=11&api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"value\":[]}"
+      }
+    }
+  ]
+}

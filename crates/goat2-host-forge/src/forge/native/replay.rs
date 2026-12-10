@@ -79,6 +79,9 @@ pub(crate) struct RecordedResponse {
     pub json: Option<Value>,
     #[serde(default)]
     pub body: Option<String>,
+    /// A binary body (an archive), base64; sent as is, without placeholders.
+    #[serde(default)]
+    pub body_base64: Option<String>,
     /// `close`: drop the connection after reading the request (a transport failure after send).
     /// `stall`: never answer (a timeout).
     #[serde(default)]
@@ -111,6 +114,7 @@ impl Exchange {
                 headers: Vec::new(),
                 json: None,
                 body: None,
+                body_base64: None,
                 action: None,
                 gate: None,
             },
@@ -345,7 +349,15 @@ async fn serve(
             serde_json::to_vec(&fill_json(json, origin, token)).expect("fixture json")
         }
         (None, Some(body)) => fill(body, origin, token).into_bytes(),
-        (None, None) => Vec::new(),
+        (None, None) => match &response.body_base64 {
+            Some(encoded) => {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .expect("fixture bodyBase64")
+            }
+            None => Vec::new(),
+        },
     };
     let _ = write_response(&mut stream, response.status, &headers, &body).await;
 }

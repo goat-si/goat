@@ -1,0 +1,151 @@
+{
+  "name": "azure-devops pr-list-authored-paged",
+  "provider": "azure-devops",
+  "rpc": {
+    "method": "pr.list",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "coll/proj/_git/repo",
+      "scopeId": "scope",
+      "state": "open",
+      "involvement": "authored",
+      "limit": 2,
+      "credential": {
+        "provider": "azure-devops",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}"
+      }
+    },
+    "result": {
+      "scopeId": "scope",
+      "host": "{{host}}",
+      "repository": "coll/proj/_git/repo",
+      "items": [
+        {
+          "host": "{{host}}",
+          "repository": "coll/proj/_git/repo",
+          "number": 9,
+          "url": "{{origin}}/coll/proj/_git/repo/pullrequest/9",
+          "state": "merged",
+          "title": "Change 9",
+          "headBranch": "feature",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-01-03T00:00:00Z",
+          "syncedAt": "{{syncedAt}}",
+          "labels": [],
+          "author": {
+            "login": "bob@example.test",
+            "name": "Bob",
+            "avatarUrl": null
+          },
+          "additions": 0,
+          "deletions": 0,
+          "mergeability": "mergeable"
+        },
+        {
+          "host": "{{host}}",
+          "repository": "coll/proj/_git/repo",
+          "number": 8,
+          "url": "{{origin}}/coll/proj/_git/repo/pullrequest/8",
+          "state": "open",
+          "title": "Change 8",
+          "headBranch": "feature",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-01-02T00:00:00Z",
+          "syncedAt": "{{syncedAt}}",
+          "labels": [
+            {
+              "name": "bug",
+              "color": null
+            }
+          ],
+          "author": {
+            "login": "bob@example.test",
+            "name": "Bob",
+            "avatarUrl": null
+          },
+          "additions": 0,
+          "deletions": 0,
+          "mergeability": "mergeable"
+        }
+      ],
+      "truncated": true,
+      "continues": true,
+      "nextCursor": {
+        "updatedBefore": "2026-01-02T00:00:00Z",
+        "delivered": 2,
+        "seenAt": [
+          8
+        ],
+        "scopeHash": "239cb1642e3a73378230fb92ced73cc7f83a1d54bdfd813f7c6a6fe64aa21751"
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/_apis/connectionData?api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"authenticatedUser\":{\"id\":\"11111111-2222-4333-8444-555555555555\",\"descriptor\":\"Microsoft.IdentityModel.Claims.ClaimsIdentity;x\",\"providerDisplayName\":\"Me\",\"properties\":{\"Account\":{\"$value\":\"me@example.test\"}}}}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/_apis/connectionData?api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"authenticatedUser\":{\"id\":\"11111111-2222-4333-8444-555555555555\",\"descriptor\":\"Microsoft.IdentityModel.Claims.ClaimsIdentity;x\",\"providerDisplayName\":\"Me\",\"properties\":{\"Account\":{\"$value\":\"me@example.test\"}}}}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/proj/_apis/git/repositories/repo/pullrequests?searchCriteria.status=active&searchCriteria.creatorId=11111111-2222-4333-8444-555555555555&searchCriteria.includeLinks=true&%24top=3&api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"value\":[{\"pullRequestId\":9,\"title\":\"Change 9\",\"description\":\"Body\",\"status\":\"completed\",\"isDraft\":false,\"mergeStatus\":\"succeeded\",\"createdBy\":{\"displayName\":\"Bob\",\"uniqueName\":\"bob@example.test\"},\"reviewers\":[],\"sourceRefName\":\"refs/heads/feature\",\"targetRefName\":\"refs/heads/main\",\"creationDate\":\"2026-01-01T00:00:00Z\",\"lastMergeSourceCommit\":{\"commitId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"url\":\"{{origin}}/coll/proj/_apis/git/repositories/repo/pullRequests/9\",\"repository\":{\"id\":\"r-id\",\"name\":\"repo\",\"project\":{\"id\":\"99999999-8888-4777-8666-555555555555\",\"name\":\"proj\"}},\"_links\":{\"web\":{\"href\":\"{{origin}}/coll/proj/_git/repo/pullrequest/9\"}},\"closedDate\":\"2026-01-03T00:00:00Z\"},{\"pullRequestId\":8,\"title\":\"Change 8\",\"description\":\"Body\",\"status\":\"active\",\"isDraft\":false,\"mergeStatus\":\"succeeded\",\"createdBy\":{\"displayName\":\"Bob\",\"uniqueName\":\"bob@example.test\"},\"reviewers\":[],\"sourceRefName\":\"refs/heads/feature\",\"targetRefName\":\"refs/heads/main\",\"creationDate\":\"2026-01-02T00:00:00Z\",\"lastMergeSourceCommit\":{\"commitId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"url\":\"{{origin}}/coll/proj/_apis/git/repositories/repo/pullRequests/8\",\"repository\":{\"id\":\"r-id\",\"name\":\"repo\",\"project\":{\"id\":\"99999999-8888-4777-8666-555555555555\",\"name\":\"proj\"}},\"_links\":{\"web\":{\"href\":\"{{origin}}/coll/proj/_git/repo/pullrequest/8\"}},\"labels\":[{\"name\":\"bug\"}]},{\"broken\":true},{\"pullRequestId\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"status\":\"active\",\"isDraft\":false,\"mergeStatus\":\"succeeded\",\"createdBy\":{\"displayName\":\"Bob\",\"uniqueName\":\"bob@example.test\"},\"reviewers\":[],\"sourceRefName\":\"refs/heads/feature\",\"targetRefName\":\"refs/heads/main\",\"creationDate\":\"2026-01-01T00:00:00Z\",\"lastMergeSourceCommit\":{\"commitId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"url\":\"{{origin}}/coll/proj/_apis/git/repositories/repo/pullRequests/7\",\"repository\":{\"id\":\"r-id\",\"name\":\"repo\",\"project\":{\"id\":\"99999999-8888-4777-8666-555555555555\",\"name\":\"proj\"}},\"_links\":{\"web\":{\"href\":\"{{origin}}/coll/proj/_git/repo/pullrequest/7\"}}}]}"
+      }
+    }
+  ]
+}

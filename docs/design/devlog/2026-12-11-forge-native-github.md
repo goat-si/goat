@@ -44,9 +44,10 @@ and the same host-side errors, proved against recordings of the real helper.
   order, so a rate limit on one never holds its siblings and the strict replay stays deterministic.
 - A mutating write cut by the 120 s whole-call deadline answers `Transport`, or `PartialRerunUnknown` with the
   re-runs GitHub already accepted, never `Timeout`.
-- Shared seam change (only edit outside the provider folder): `ForgeRequest::redirect_answer` in
-  `native/http.rs`, an opt-in for a GET to receive a 3xx as an answer with its headers; it is never followed or
-  cached. `pr.check_log` needs it for GitHub's signed log `Location`.
+- No edit outside the provider folder. `pr.check_log` reads GitHub's signed log `Location` through
+  `ForgeRequest::manual_redirects` (`native/http.rs`, landed on `goat2` with the other providers; a read gets the
+  3xx back with its headers, never followed or cached). This lane first carried an equivalent `redirect_answer`
+  opt-in and dropped it when merging `goat2` @ `a7b3653fe4`.
 - Deliberate deviations (no new dependency allowed): workflow input parsing is a hand-written fail-closed YAML
   subset plus strict JSON (`ci_yaml.rs`, `ci_json.rs`) instead of the `yaml` package; the description HOLD
   check uses a hand-written GFM prose subset (`capabilities_markdown.rs`) instead of remark. Both refuse where

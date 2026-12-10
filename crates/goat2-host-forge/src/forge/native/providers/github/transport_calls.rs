@@ -75,7 +75,7 @@ impl Ctx {
         let request = self
             .request(Api::Rest, ForgeMethod::Get, &path)?
             .header("accept", REST_ACCEPT)
-            .redirect_answer();
+            .manual_redirects();
         self.check_fence()?;
         let client = self.shared.client(Api::Rest, &self.urls.origin)?;
         let response = tokio::time::timeout(Duration::from_secs(15), client.send(request))

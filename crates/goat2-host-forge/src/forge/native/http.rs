@@ -2,6 +2,8 @@
 //!
 //! 1. Redirects are never followed: a 3xx answer (other than a conditional 304) is an error, so a
 //!    credential header never travels to a `Location` the provider chose.
+//!    A read built with [ForgeRequest::manual_redirects] gets the 3xx back as a response instead;
+//!    the client still never follows it, and a caller that does builds a new request itself.
 //! 2. A mutation (`POST`, `PUT`, `PATCH`, `DELETE`) is sent at most once. A transport failure after
 //!    the connection opened, a timeout, an unreadable answer, or any answer other than 2xx or 4xx
 //!    (a redirect, a 5xx) is [ForgeHttpError::UnknownOutcome]; only a failure to connect (nothing
@@ -251,8 +253,8 @@ pub struct ForgeRequest {
     scope: Option<String>,
     conditional: bool,
     priority: QuotaPriority,
-    redirect_answer: bool,
     invalid: bool,
+    manual_redirects: bool,
 }
 
 impl ForgeRequest {
@@ -266,8 +268,8 @@ impl ForgeRequest {
             scope: None,
             conditional: false,
             priority: QuotaPriority::Background,
-            redirect_answer: false,
             invalid: false,
+            manual_redirects: false,
         }
     }
     pub fn get(url: url::Url) -> Self {
@@ -352,11 +354,10 @@ impl ForgeRequest {
         self
     }
 
-    /// GET only: answer a redirect (3xx other than 304) as the response, with its headers, instead
-    /// of [ForgeHttpError::Redirected]. It is still never followed and never cached; the caller
-    /// decides what the `Location` may be used for (GitHub's signed log storage URL).
-    pub fn redirect_answer(mut self) -> Self {
-        self.redirect_answer = true;
+    /// A read answers a 3xx as a response (with its `Location`) instead of
+    /// [ForgeHttpError::Redirected]. Never applies to a mutation.
+    pub fn manual_redirects(mut self) -> Self {
+        self.manual_redirects = true;
         self
     }
 }
@@ -633,8 +634,6 @@ impl ForgeHttpClient {
     /// Send under the rules in the module docs.
     pub async fn send(&self, request: ForgeRequest) -> Result<ForgeResponse, ForgeHttpError> {
         if request.invalid
-            || (request.redirect_answer
-                && (request.method != ForgeMethod::Get || request.conditional))
             || (request.conditional
                 && (request.method != ForgeMethod::Get || request.scope.is_none()))
             || (self.quota.is_some() && request.scope.is_none())
@@ -737,17 +736,8 @@ impl ForgeHttpClient {
                 // A redirect, a 5xx or anything else after the write left: it may have been applied.
                 return Err(ForgeHttpError::UnknownOutcome);
             }
-            if (300..400).contains(&status) && status != 304 {
-                if !request.redirect_answer {
-                    return Err(ForgeHttpError::Redirected { status });
-                }
-                return Ok(ForgeResponse {
-                    status,
-                    headers,
-                    body: Vec::new(),
-                    from_cache: false,
-                    attempts: attempt,
-                });
+            if (300..400).contains(&status) && status != 304 && !request.manual_redirects {
+                return Err(ForgeHttpError::Redirected { status });
             }
             let body = if request.method == ForgeMethod::Head {
                 Ok(Vec::new())

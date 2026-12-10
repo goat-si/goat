@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Modal,
@@ -81,6 +81,11 @@ export function MobileMediaGenSheet({
   const [kfPathDraft, setKfPathDraft] = useState("");
   const [kfTimeDraft, setKfTimeDraft] = useState("2");
   const [keyframes, setKeyframes] = useState<ReadonlyArray<MediaVideoKeyframe>>([]);
+  const activeRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+  }, []);
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [latestResult, setLatestResult] = useState<MediaGenerationResult | null>(null);
@@ -137,13 +142,20 @@ export function MobileMediaGenSheet({
         setErrorText(issues[0]?.message ?? gt("Generation failed"));
         return;
       }
+      activeRequest.current?.abort();
+      const controller = new AbortController();
+      activeRequest.current = controller;
       setSubmitting(true);
       try {
-        const res = await generateMobileVideo(penTarget, request.threadId, args);
-        setLatestResult(res);
+        const res = await generateMobileVideo(penTarget, request.threadId, args, undefined, controller.signal);
+        if (!controller.signal.aborted) setLatestResult(res);
       } catch (err: unknown) {
-        setErrorText(err instanceof Error ? err.message : gt("Generation failed"));
-      } finally {
+        if (!controller.signal.aborted && !(err instanceof Error && err.name === "AbortError")) {
+          setErrorText(err instanceof Error ? err.message : gt("Generation failed"));
+        }
+      }
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
         setSubmitting(false);
       }
       return;
@@ -164,15 +176,21 @@ export function MobileMediaGenSheet({
       setErrorText(issues[0]?.message ?? gt("Generation failed"));
       return;
     }
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setSubmitting(true);
+    const generate = isEdit ? editMobileImage : generateMobileImage;
     try {
-      const res = isEdit
-        ? await editMobileImage(penTarget, request.threadId, args)
-        : await generateMobileImage(penTarget, request.threadId, args);
-      setLatestResult(res);
+      const res = await generate(penTarget, request.threadId, args, undefined, controller.signal);
+      if (!controller.signal.aborted) setLatestResult(res);
     } catch (err: unknown) {
-      setErrorText(err instanceof Error ? err.message : gt("Generation failed"));
-    } finally {
+      if (!controller.signal.aborted && !(err instanceof Error && err.name === "AbortError")) {
+        setErrorText(err instanceof Error ? err.message : gt("Generation failed"));
+      }
+    }
+    if (activeRequest.current === controller) {
+      activeRequest.current = null;
       setSubmitting(false);
     }
   }

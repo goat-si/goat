@@ -1,0 +1,13 @@
+# Cut 3C (2026-12-10): pure fleet, host, hub and remote helpers moved to @goat2/client. Each packages/v1 file left
+# behind re-exports its @goat2/client subpath, keeping only what reads @goat/contracts values (hubDevices.ts) or v1's
+# branded types (remoteLaunches.ts), so v1 callers in the phone and the lifted web keep their imports.
+adapted:packages/client-runtime/src/state/fleetText.ts 613400ca2814489d91e0f5cb7642d58d1c2bf97f5aea0142f2c0d89152c89385
+adapted:packages/client-runtime/src/state/fleetLayout.ts 656d3ddd45ef2dc2f9dbc3c2b3285b179aa824d85f2a89f86ceae7be29f38cb6
+adapted:packages/client-runtime/src/state/host-metrics.ts 2085fba9b0b4097a88ba62ebcd71b927d7938e25d601930c0144c310571b9e23
+adapted:packages/client-runtime/src/cloudMachines.ts 7f9349b5e62f595ebb0c9fbf65927da598320638679b3c5a63611de7d14672a9
+adapted:packages/client-runtime/src/hubDevices.ts 82d2b5f1debf2926b138fc5cf50c14dc1049b1a165246863993d43f010ab39f7
+adapted:packages/client-runtime/src/state/fleetConnection.ts 96d7b33e49c7f0d2172905151fdfbf14061328d876c923b5a3418daf5edc3f4c
+adapted:packages/client-runtime/src/state/fleetHostHealth.ts c269e12643ac01e7ad14323fefbf85b9da42d878a4c347b9722995516322f1eb
+adapted:packages/client-runtime/src/state/fleetMachineDescription.ts e43b9cef147fb22e501cd14d200fbcf1e29edd5b9e0e4da126b4ffe69e038eae
+adapted:packages/client-runtime/src/state/hubLinkTraffic.ts b72d230eff911243cdfd72b891326de0c3adeb2dc1fd9f8a17ded0d655bf4587
+adapted:packages/client-runtime/src/state/remoteLaunches.ts 622fffbf56d41008c49a3d10e4606c28aa163d9249f5001ad66990127d08cf7e

@@ -1,4 +1,4 @@
-import { COMPACT_GRAPH_NODES } from "@goat/client-runtime/state/fleet-layout";
+import { COMPACT_GRAPH_NODES } from "@goat2/client/fleet-layout";
 
 import { DEFAULT_BASE_FONT_SIZE, normalizeBaseFontSize } from "../../../lib/appearancePreferences";
 

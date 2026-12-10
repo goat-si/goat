@@ -1,0 +1,84 @@
+{
+  "name": "azure-devops pr-list-cursor",
+  "provider": "azure-devops",
+  "rpc": {
+    "method": "pr.list",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "coll/proj/_git/repo",
+      "scopeId": "scope",
+      "state": "open",
+      "involvement": "all",
+      "limit": 2,
+      "cursor": {
+        "updatedBefore": "2026-01-02T00:00:00Z",
+        "delivered": 2,
+        "seenAt": [
+          8
+        ],
+        "scopeHash": "2dbefd9437aff8056823b4e1195f74063548bd0c240d64b312a98c983483e460"
+      },
+      "credential": {
+        "provider": "azure-devops",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}"
+      }
+    },
+    "result": {
+      "scopeId": "scope",
+      "host": "{{host}}",
+      "repository": "coll/proj/_git/repo",
+      "items": [
+        {
+          "host": "{{host}}",
+          "repository": "coll/proj/_git/repo",
+          "number": 6,
+          "url": "{{origin}}/coll/proj/_git/repo/pullrequest/6",
+          "state": "open",
+          "title": "Change 6",
+          "headBranch": "feature",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-01-02T00:00:00Z",
+          "syncedAt": "{{syncedAt}}",
+          "labels": [],
+          "author": {
+            "login": "bob@example.test",
+            "name": "Bob",
+            "avatarUrl": null
+          },
+          "additions": 0,
+          "deletions": 0,
+          "mergeability": "mergeable"
+        }
+      ],
+      "truncated": false,
+      "continues": true
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/proj/_apis/git/repositories/repo/pullrequests?searchCriteria.status=active&searchCriteria.includeLinks=true&%24skip=2&%24top=3&api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"value\":[{\"pullRequestId\":8,\"title\":\"Change 8\",\"description\":\"Body\",\"status\":\"active\",\"isDraft\":false,\"mergeStatus\":\"succeeded\",\"createdBy\":{\"displayName\":\"Bob\",\"uniqueName\":\"bob@example.test\"},\"reviewers\":[],\"sourceRefName\":\"refs/heads/feature\",\"targetRefName\":\"refs/heads/main\",\"creationDate\":\"2026-01-02T00:00:00Z\",\"lastMergeSourceCommit\":{\"commitId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"url\":\"{{origin}}/coll/proj/_apis/git/repositories/repo/pullRequests/8\",\"repository\":{\"id\":\"r-id\",\"name\":\"repo\",\"project\":{\"id\":\"99999999-8888-4777-8666-555555555555\",\"name\":\"proj\"}},\"_links\":{\"web\":{\"href\":\"{{origin}}/coll/proj/_git/repo/pullrequest/8\"}}},{\"pullRequestId\":6,\"title\":\"Change 6\",\"description\":\"Body\",\"status\":\"active\",\"isDraft\":false,\"mergeStatus\":\"succeeded\",\"createdBy\":{\"displayName\":\"Bob\",\"uniqueName\":\"bob@example.test\"},\"reviewers\":[],\"sourceRefName\":\"refs/heads/feature\",\"targetRefName\":\"refs/heads/main\",\"creationDate\":\"2026-01-02T00:00:00Z\",\"lastMergeSourceCommit\":{\"commitId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"url\":\"{{origin}}/coll/proj/_apis/git/repositories/repo/pullRequests/6\",\"repository\":{\"id\":\"r-id\",\"name\":\"repo\",\"project\":{\"id\":\"99999999-8888-4777-8666-555555555555\",\"name\":\"proj\"}},\"_links\":{\"web\":{\"href\":\"{{origin}}/coll/proj/_git/repo/pullrequest/6\"}}}]}"
+      }
+    }
+  ]
+}

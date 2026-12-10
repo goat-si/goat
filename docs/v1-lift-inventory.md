@@ -217,7 +217,7 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | apps/web/src/state/vcs.ts | BranchToolbarBranchSelector.tsx, ThreadStatusIndicators.tsx, usePaletteBrowse.tsx |
 | apps/web/src/themePalette.ts | CommandPaletteThemeItems.tsx, openVsxThemes.test.ts, openVsxThemes.ts, themeCopy.ts, vscodeThemeImport.test.ts, vscodeThemeImport.ts |
 | apps/web/src/uiStateStore.ts | CommandPaletteLookups.ts, SidebarThreadRow.tsx, ThreadStatusIndicators.tsx, TimelineAssistantRows.tsx |
-| packages/client-runtime/src/connection/presentation.ts | fleetConnection.ts, projects.ts |
+| packages/client-runtime/src/connection/presentation.ts | projects.ts |
 | packages/client-runtime/src/device/frame.ts | DeviceDuoViewport.tsx, DevicePhoneViewport.tsx, deviceStreamSession.ts, mountDeviceViewer.ts |
 | packages/client-runtime/src/device/phoneViewer.ts | DevicePhoneViewport.tsx |
 | packages/client-runtime/src/device/stream.ts | DeviceDuoControls.tsx, DeviceDuoViewport.tsx, DevicePhoneViewport.tsx, DeviceStreamView.tsx, deviceStreamSession.ts, duoControl.ts, duoScene.ts, duoSnap.ts, duoViewer.ts, homeButton.ts, phoneScene.ts, previewMiniPlayerLayout.ts, screenshot.ts |
@@ -4861,7 +4861,7 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | packages/client-runtime/src/changeRequestLinks.ts | @goat2/client/forge-definitions | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/changeRequestLinks.ts | ./sourceControlClients.ts | LIFT | packages/client-runtime/src/sourceControlClients.ts |
 | packages/client-runtime/src/clock.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| packages/client-runtime/src/cloudMachines.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/client-runtime/src/cloudMachines.ts | @goat2/client/cloud-machines | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/connection/desktopLocal.ts | ./model.ts | LIFT | packages/client-runtime/src/connection/model.ts |
 | packages/client-runtime/src/connection/environmentLoopbackUrl.ts | @goat/shared/hostClassification | LIFT | packages/shared/src/hostClassification.ts |
 | packages/client-runtime/src/connection/environmentLoopbackUrl.ts | ./desktopLocal.ts | LIFT | packages/client-runtime/src/connection/desktopLocal.ts |
@@ -4967,6 +4967,7 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | packages/client-runtime/src/handoff.ts | ./state/threadExecution.ts | LIFT | packages/client-runtime/src/state/threadExecution.ts |
 | packages/client-runtime/src/hubDevices.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/hubDevices.ts | ./state/hubFleet.ts | LIFT | packages/client-runtime/src/state/hubFleet.ts |
+| packages/client-runtime/src/hubDevices.ts | @goat2/client/hub-devices | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/locales.ts | @goat2/client/locales | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/markdownImages.ts | @goat/shared/path | LIFT | packages/shared/src/path.ts |
 | packages/client-runtime/src/markdownImages.ts | @goat/shared/markdownLinks | LIFT | packages/shared/src/markdownLinks.ts |
@@ -5049,8 +5050,7 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | packages/client-runtime/src/state/fleet.ts | @goat2/client/fleet-rows | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/fleet.ts | ./threadListPriority.ts | LIFT | packages/client-runtime/src/state/threadListPriority.ts |
 | packages/client-runtime/src/state/fleet.ts | @goat2/client/fleet-rows | EXTERNAL | @goat2/client |
-| packages/client-runtime/src/state/fleetConnection.ts | ../cloudMachines.ts | LIFT | packages/client-runtime/src/cloudMachines.ts |
-| packages/client-runtime/src/state/fleetConnection.ts | ../connection/presentation.ts | BRIDGE | packages/client-runtime/src/connection/presentation.ts |
+| packages/client-runtime/src/state/fleetConnection.ts | @goat2/client/fleet-connection | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/fleetHeat.ts | ./fleetText.ts | LIFT | packages/client-runtime/src/state/fleetText.ts |
 | packages/client-runtime/src/state/fleetHeat.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/fleetHeat.ts | @goat/shared/quotaVerdict | LIFT | packages/shared/src/quotaVerdict.ts |
@@ -5058,16 +5058,15 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | packages/client-runtime/src/state/fleetHeat.ts | @goat2/client/fleet-rows | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/fleetHeat.ts | ./host-metrics.ts | LIFT | packages/client-runtime/src/state/host-metrics.ts |
 | packages/client-runtime/src/state/fleetHeat.ts | @goat2/client/fleet-rows | EXTERNAL | @goat2/client |
-| packages/client-runtime/src/state/fleetHostHealth.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| packages/client-runtime/src/state/fleetMachineDescription.ts | ./fleetText.ts | LIFT | packages/client-runtime/src/state/fleetText.ts |
-| packages/client-runtime/src/state/fleetMachineDescription.ts | ../cloudMachines.ts | LIFT | packages/client-runtime/src/cloudMachines.ts |
-| packages/client-runtime/src/state/fleetMachineDescription.ts | ./fleet.ts | LIFT | packages/client-runtime/src/state/fleet.ts |
-| packages/client-runtime/src/state/fleetMachineDescription.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| packages/client-runtime/src/state/host-metrics.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/client-runtime/src/state/fleetHostHealth.ts | @goat2/client/fleet-host-health | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/state/fleetLayout.ts | @goat2/client/fleet-layout | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/state/fleetMachineDescription.ts | @goat2/client/fleet-machine-description | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/state/fleetText.ts | @goat2/client/fleet-text | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/state/host-metrics.ts | @goat2/client/host-metrics | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/hubFleet.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/hubFleet.ts | @goat/shared/opencodexCompat | LIFT | packages/shared/src/opencodexCompat.ts |
 | packages/client-runtime/src/state/hubFleet.ts | ./hubLinkTraffic.ts | LIFT | packages/client-runtime/src/state/hubLinkTraffic.ts |
-| packages/client-runtime/src/state/hubLinkTraffic.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/client-runtime/src/state/hubLinkTraffic.ts | @goat2/client/hub-link-traffic | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/itemSupport.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/itemSupport.ts | ./models.ts | LIFT | packages/client-runtime/src/state/models.ts |
 | packages/client-runtime/src/state/launchFold.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -5096,7 +5095,8 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | packages/client-runtime/src/state/providerInstanceDisplay.ts | effect/DateTime | EXTERNAL | effect |
 | packages/client-runtime/src/state/providerInstanceDisplay.ts | effect/Schema | EXTERNAL | effect |
 | packages/client-runtime/src/state/remoteLaunches.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| packages/client-runtime/src/state/remoteLaunches.ts | ../environment/scoped.ts | LIFT | packages/client-runtime/src/environment/scoped.ts |
+| packages/client-runtime/src/state/remoteLaunches.ts | @goat2/client/remote-launches | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/state/remoteLaunches.ts | @goat2/client/remote-launches | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/subagentDisplay.ts | ../modelShortName.ts | LIFT | packages/client-runtime/src/modelShortName.ts |
 | packages/client-runtime/src/state/subagentDisplay.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/subagentDisplay.ts | @goat/shared/model | LIFT | packages/shared/src/model.ts |

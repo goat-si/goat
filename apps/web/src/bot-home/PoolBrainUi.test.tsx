@@ -137,6 +137,20 @@ describe("PoolPrimaryCard", () => {
     emitStatus(transport, { poolBrain: { ...BRAIN, primarySet: "m-home" } });
     expect(host.querySelector("[data-pool-primary-done]")).toBeNull();
     expect(host.querySelector<HTMLSelectElement>("[data-pool-primary-select]")?.value).toBe("m-home");
+    emitStatus(transport, { poolBrain: { ...BRAIN, primarySet: "m-travel" } });
+    expect(host.querySelector("[data-pool-primary-done]")).toBeNull();
+  });
+
+  it("clears feedback when status acknowledges the pick then returns to its original value", async () => {
+    const { transport, host } = mount(createElement(HostPoolPrimaryCard));
+    emitStatus(transport, { poolBrain: BRAIN });
+    pick(host, "m-travel");
+    click(host, "[data-pool-primary-confirm-yes]");
+    await answer(transport, 0, { ok: true, primarySet: "m-travel" });
+    emitStatus(transport, { poolBrain: { ...BRAIN, primarySet: "m-travel" } });
+    expect(host.querySelector("[data-pool-primary-done]")).not.toBeNull();
+    emitStatus(transport, { poolBrain: BRAIN });
+    expect(host.querySelector("[data-pool-primary-done]")).toBeNull();
   });
 
   it("shows the host's reason when the Pool refuses, and Try again sends the same pick", async () => {
