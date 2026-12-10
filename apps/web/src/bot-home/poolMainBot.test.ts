@@ -182,6 +182,32 @@ describe("createPoolMainReader", () => {
     expect(listBotsFrames(transport)).toHaveLength(3);
   });
 
+  it("reads a status the feed replays from its cache, and reads again when watched again after the last watcher left", async () => {
+    const { transport, client } = connected();
+    // Another screen already watches host_status and has the Pool main: a new watcher gets it replayed synchronously.
+    const other = client.watchHostStatus(() => {});
+    emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } });
+    const reader = createPoolMainReader(client);
+    const stop = reader.subscribe(() => {});
+    expect(listBotsFrames(transport)).toHaveLength(1);
+    answer(transport, 0, { ok: true, bots: [profile()] });
+    await settle();
+    expect(reader.get()?.profile.sessionThreadId).toBe("thr-home-main");
+
+    stop();
+    vi.advanceTimersByTime(POOL_MAIN_REFRESH_MS * 2);
+    expect(listBotsFrames(transport)).toHaveLength(1);
+    const again = reader.subscribe(() => {});
+    expect(listBotsFrames(transport)).toHaveLength(2);
+    answer(transport, 1, { ok: true, bots: [profile({ name: "GOAT 2" })] });
+    await settle();
+    expect(reader.get()?.profile.name).toBe("GOAT 2");
+    vi.advanceTimersByTime(POOL_MAIN_REFRESH_MS);
+    expect(listBotsFrames(transport)).toHaveLength(3);
+    again();
+    other();
+  });
+
   it("drops an answer for an earlier main and reads the new machine", async () => {
     const { transport, client } = connected();
     const reader = createPoolMainReader(client);

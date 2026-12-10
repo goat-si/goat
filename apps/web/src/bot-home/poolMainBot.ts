@@ -45,6 +45,8 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stop: (() => void) | null = null;
+  // Set before watching: the feed replays its latest status synchronously inside watchHostStatus.
+  let active = false;
   const listeners = new Set<() => void>();
   const set = (next: PoolMain | null) => {
     if (sameMain(value, next)) return;
@@ -67,7 +69,7 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
     later(Math.min(POOL_MAIN_RETRY_MS * 2 ** (failures - 1), POOL_MAIN_REFRESH_MS));
   };
   const read = () => {
-    if (!main || !remoteBots || inFlight || !stop) return;
+    if (!main || !remoteBots || inFlight || !active) return;
     const { botId, machine } = main;
     const n = ++seq;
     inFlight = true;
@@ -113,11 +115,17 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
   return {
     subscribe: (onChange) => {
       listeners.add(onChange);
-      if (!stop) stop = client.watchHostStatus(onStatus);
+      if (!active) {
+        active = true;
+        stop = client.watchHostStatus(onStatus);
+        // A status replayed from the cache, or a profile kept from an earlier watch: read now, which re-arms the timer.
+        if (timer === null) read();
+      }
       return () => {
         listeners.delete(onChange);
-        if (listeners.size === 0 && stop) {
-          stop();
+        if (listeners.size === 0 && active) {
+          active = false;
+          stop?.();
           stop = null;
           reset();
         }

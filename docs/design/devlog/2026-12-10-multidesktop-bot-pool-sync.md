@@ -35,8 +35,15 @@ Baseline `origin/goat2` `31e6027c777` (2026-12-10).
   is left out, so the status frame still serializes.
 - The record does not carry the main's session thread; changing the raft entry format was out of
   scope. The web reads it with `list_bots` on that machine (`apps/web/src/bot-home/poolMainBot.ts`),
-  one read per host status that names a main it has no fresh profile for, with no timer; a failed
-  read is tried again with the next status, and a profile is read again after 60 s.
+  once the host status names a main. A failed or empty read is tried again after 2 s, doubling up to
+  60 s, without waiting for another status (that machine may come online with no status change
+  here); a read profile is read again every 60 s. A new main or the last watcher leaving stops the
+  timer and drops older answers.
+- A bot whose card is on another machine opens in `BotChat` under its machine-scoped thread key
+  (the store keys remote threads so): its view subscribes on that machine, and sends and queue
+  commands keep the raw thread id with the machine named. Before this, the remote bot path
+  subscribed with the raw id on this host and sent without the machine (review round 1 P1). Like
+  any remote thread, the chat now opens that machine's link once on mount.
 - The Pool main row replaces this desktop's rows with the same bot id (the archived former main is
   still listed under Settings > Bots) and is not applied while this machine still has a live main
   of its own or before the main's card arrives.
@@ -57,6 +64,17 @@ Baseline `origin/goat2` `31e6027c777` (2026-12-10).
 - GREEN: `cargo test -p goat2-host-core --lib bot::pool`: 54 passed;
   `cargo test -p goat2-contracts --test pool_main_status`: 3 passed; `vitest run
   src/bot-home/poolMainBot.test.ts`: 7 passed. Final-head gates are listed in the PR.
+- Review round 1 (Codex gpt-6.1-terra xhigh): BLOCK, two P1s (remote thread identity in `BotChat`,
+  retry only on a later status). Fixed in `82cb4baf1a9`. RED for the first: the new
+  `apps/web/src/bot-home/BotChatPoolMain.test.tsx` failed on the old `BotChat` (`subscribe_thread`
+  without the machine), passes after. Three `BotModelDock` tests now answer the `open_machine`
+  the remote chat sends on mount; the #4778 test checks that Enter adds no `open_machine`.
+- Review round 2 (same reviewer, final round): BLOCK, one P1. The feed replays a cached status
+  synchronously inside `watchHostStatus`, before the reader counted as watching, so that read was
+  skipped; a watch after the last watcher left never restarted the refresh. Fixed in the next commit
+  (the reader is active before it watches and reads once after). RED: the new reader test failed on
+  the round-2 head, passes after. Per the two-round limit (AGENTS.md "Review rules") there was no
+  third round; the fix is covered by that test.
 - NOT RUN: a live two-desktop session with `GOAT2_POOL=1` (the switch is off on the owner's
   machines; turning it on is an owner decision while items 2 and 3 are open).
 
