@@ -141,6 +141,8 @@ impl SseParser {
 /// (`None`) or the connection fails (`Some(Err)`, then `None`).
 pub(crate) struct SseStream {
     response: Option<reqwest::Response>,
+    status: u16,
+    content_type: Option<String>,
     parser: SseParser,
     ready: std::collections::VecDeque<SseEvent>,
 }
@@ -155,12 +157,28 @@ impl std::fmt::Debug for SseStream {
 }
 
 impl SseStream {
-    pub(crate) fn new(response: reqwest::Response) -> Self {
+    pub(crate) fn new(
+        response: reqwest::Response,
+        status: u16,
+        content_type: Option<String>,
+    ) -> Self {
         Self {
             response: Some(response),
+            status,
+            content_type,
             parser: SseParser::new(),
             ready: std::collections::VecDeque::new(),
         }
+    }
+
+    /// The status the stream was opened with.
+    pub(crate) fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// The answer's media type, lower-cased, without parameters.
+    pub(crate) fn content_type(&self) -> Option<&str> {
+        self.content_type.as_deref()
     }
 
     /// The next event. Cancel-safe at the event boundary: dropping the future between events

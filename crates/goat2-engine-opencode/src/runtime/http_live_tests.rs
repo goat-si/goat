@@ -1,0 +1,108 @@
+//! [super::Http] and [super::SseStream] against a live loopback axum server.
+
+use super::*;
+use axum::http::{HeaderMap as Headers, StatusCode};
+use axum::routing::{get, post};
+
+async fn serve(app: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{address}")
+}
+
+fn header(headers: &Headers, name: &str) -> String {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn json_calls_auth_errors_redirects_and_bounds() {
+    let app = axum::Router::new()
+        .route(
+            "/echo",
+            post(|headers: Headers, body: String| async move {
+                axum::Json(serde_json::json!({
+                    "auth": header(&headers, "authorization"),
+                    "dir": header(&headers, "x-opencode-directory"),
+                    "body": body,
+                }))
+            }),
+        )
+        .route(
+            "/denied",
+            get(|| async { (StatusCode::UNAUTHORIZED, r#"{"name":"x"}"#) }),
+        )
+        .route(
+            "/moved",
+            get(|| async { (StatusCode::FOUND, [("location", "http://example.test/")]) }),
+        )
+        .route("/big", get(|| async { "x".repeat(2048) }))
+        .route("/empty", post(|| async { StatusCode::NO_CONTENT }));
+    let base = serve(app).await;
+    let http = Http::new(&base, Some("pw"))
+        .unwrap()
+        .with_header("x-opencode-directory", "%2Ftmp")
+        .unwrap();
+    let echoed = http
+        .call(Request::post("/echo").json(serde_json::json!({"a": 1})))
+        .await
+        .unwrap();
+    assert_eq!(echoed["auth"], basic_auth_header("pw"));
+    assert_eq!(echoed["dir"], "%2Ftmp");
+    assert_eq!(echoed["body"], r#"{"a":1}"#);
+    let denied = http.call(Request::get("/denied")).await.unwrap_err();
+    assert!(denied.is_auth());
+    assert_eq!(denied.to_string(), "The OpenCode server answered HTTP 401.");
+    assert!(matches!(
+        http.call(Request::get("/moved")).await,
+        Err(HttpError::Redirect)
+    ));
+    assert!(matches!(
+        http.call(Request::get("/big").max_bytes(1024)).await,
+        Err(HttpError::TooLarge)
+    ));
+    assert_eq!(
+        http.call(Request::post("/empty")).await.unwrap(),
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn event_streams_keep_their_head_and_strict_streams_refuse_other_media() {
+    let app = axum::Router::new()
+        .route(
+            "/event",
+            get(|| async {
+                (
+                    [("content-type", "text/event-stream; charset=utf-8")],
+                    "data: {\"type\":\"server.connected\"}\n\n",
+                )
+            }),
+        )
+        .route("/plain", get(|| async { "data: {}\n\n" }))
+        .route("/gone", get(|| async { StatusCode::SERVICE_UNAVAILABLE }));
+    let base = serve(app).await;
+    let http = Http::new(&base, None).unwrap();
+    let mut stream = http.sse_strict(Request::get("/event")).await.unwrap();
+    assert_eq!(stream.status(), 200);
+    assert_eq!(stream.content_type(), Some("text/event-stream"));
+    let first = stream.next().await.unwrap().unwrap();
+    assert_eq!(first.json().unwrap()["type"], "server.connected");
+    assert!(stream.next().await.is_none());
+    let lenient = http.sse(Request::get("/plain")).await.unwrap();
+    assert_eq!(lenient.content_type(), Some("text/plain"));
+    assert!(matches!(
+        http.sse_strict(Request::get("/plain")).await,
+        Err(HttpError::Status { status: 200, .. })
+    ));
+    assert!(matches!(
+        http.sse(Request::get("/gone")).await,
+        Err(HttpError::Status { status: 503, .. })
+    ));
+}

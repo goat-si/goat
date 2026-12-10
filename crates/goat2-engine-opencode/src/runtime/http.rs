@@ -319,7 +319,9 @@ impl Http {
     }
 
     /// Open a server-sent event stream (no overall timeout; `request`'s timeout bounds only the
-    /// wait for the response head). A non-2xx answer is [HttpError::Status].
+    /// wait for the response head). A non-2xx answer is [HttpError::Status]. The stream keeps the
+    /// answer's status and media type ([SseStream::status], [SseStream::content_type]); use
+    /// [Http::sse_strict] where only `200 text/event-stream` may open it (OpenCode 2).
     pub(crate) async fn sse(&self, request: Request) -> Result<SseStream, HttpError> {
         let head_timeout = request.timeout;
         let mut request = request;
@@ -343,7 +345,23 @@ impl Http {
                 body: Value::Null,
             });
         }
-        Ok(SseStream::new(response))
+        let content_type = media_type(response.headers());
+        Ok(SseStream::new(response, status, content_type))
+    }
+
+    /// [Http::sse] that also refuses any answer but `200` with media type `text/event-stream`
+    /// (the OpenCode 2 runtime's subscription rule, opencode2/runtime.ts `wrappedFetch`): such an
+    /// answer is [HttpError::Status] with the status it had.
+    pub(crate) async fn sse_strict(&self, request: Request) -> Result<SseStream, HttpError> {
+        let stream = self.sse(request).await?;
+        if stream.status() == 200 && stream.content_type() == Some("text/event-stream") {
+            Ok(stream)
+        } else {
+            Err(HttpError::Status {
+                status: stream.status(),
+                body: Value::Null,
+            })
+        }
     }
 }
 
@@ -417,3 +435,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "http_live_tests.rs"]
+mod live_tests;
