@@ -120,12 +120,12 @@ export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000, opts: { rea
     for (const listener of [...detachListeners]) listener();
   };
   /** TabLife's idle close of the tab's guest (Manager wires onIdleClose to noteAgentTabSleeping). */
-  const sleep = (id: string) => {
+  const idleClose = (id: string) => {
     ports.noteAgentTabSleeping(id);
     remove(id);
   };
   return {
-    ports, tabs, calls, opens, wakes, sleep, set, remove, attach, sent, cdpEvent, detach,
+    ports, tabs, calls, opens, wakes, idleClose, set, remove, attach, sent, cdpEvent, detach,
     listenerCount: () => eventListeners.size + detachListeners.size,
     setDevtools: (value: boolean) => (devtools = value),
     setSendResult: (value: unknown) => (sendResult = value),

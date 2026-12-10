@@ -242,15 +242,21 @@ it('turns the working rows spinners in shared steps without a compositor animati
   expect(new Set(angles()).size).toBe(1)
   const step = Number.parseFloat(angles()[0]!)
   expect(step % 22.5).toBe(0)
-  // A spinner that leaves the screen stops turning (no timer runs for it).
-  const rows = spinners.map((svg) => svg.closest<HTMLElement>('[data-testid="sidebar-row-card"]')!)
+  // A spinner that leaves the screen stops turning: while the first spinner (kept on screen) steps on twice, the
+  // others, hidden, keep the angle they had.
+  const [control, ...rest] = spinners
+  const rows = rest.map((svg) => svg.closest<HTMLElement>('[data-testid="sidebar-row-card"]')!).filter((row) => !row.contains(control!))
   for (const row of rows) row.style.setProperty('display', 'none')
   try {
+    const hidden = rest.filter((svg) => rows.some((row) => row.contains(svg)))
+    expect(hidden.length).toBeGreaterThan(0)
     await frames(3)
-    await new Promise((r) => setTimeout(r, 150))
-    const held = spinners.map((svg) => svg.style.rotate)
-    await new Promise((r) => setTimeout(r, 350))
-    expect(spinners.map((svg) => svg.style.rotate)).toEqual(held)
+    const heldAt = control!.style.rotate
+    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(heldAt), { timeout: 1000, interval: 10 })
+    const held = hidden.map((svg) => svg.style.rotate)
+    const next = control!.style.rotate
+    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(next), { timeout: 1000, interval: 10 })
+    expect(hidden.map((svg) => svg.style.rotate)).toEqual(held)
   } finally {
     for (const row of rows) row.style.removeProperty('display')
   }

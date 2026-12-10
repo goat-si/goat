@@ -87,7 +87,7 @@ test("a sleeping agent tab keeps its record and list entry, and its next step wa
   const { ref, runtime } = await openTab(h, port);
   const before = events.filter((event) => event.kind === "state").at(-1) as Extract<AutomationEvent, { kind: "state" }>;
   clock.now += AGENT_TAB_IDLE_MS + 1;
-  h.sleep(runtime);
+  h.idleClose(runtime);
   await flush();
   assert.ok(!events.some((event) => event.kind === "state" && event.reset === "closed"), "a sleeping tab is not closed for the agent");
   assert.equal(h.ports.isAgentTab(runtime), true);
@@ -117,7 +117,7 @@ test("a wake the renderer does not answer ends within the cell's deadline and th
   const { h, clock, port } = clocked();
   const { ref, runtime } = await openTab(h, port);
   clock.now += AGENT_TAB_IDLE_MS + 1;
-  h.sleep(runtime);
+  h.idleClose(runtime);
   const started = deadlineClock();
   await port.wakeAgentTab?.(ref, started + 800);
   const waited = deadlineClock() - started;
@@ -136,7 +136,7 @@ test("a sleeping agent tab closes without waking, whether the agent or the perso
     port.subscribe((event) => events.push(event));
     const { ref, runtime } = await openTab(h, port);
     clock.now += AGENT_TAB_IDLE_MS + 1;
-    h.sleep(runtime);
+    h.idleClose(runtime);
     if (by === "agent") assert.equal((await port.closeAgentTab(id(5), ref)).kind, "dispatched");
     else h.ports.tabClosed(runtime);
     await flush();
