@@ -540,7 +540,7 @@ pub fn generate_entry_id(observed_at: DateTime<Utc>) -> String {
         bits >>= 5;
     }
 
-    String::from_utf8(out.to_vec()).expect("Crockford Base32 is valid ASCII")
+    out.iter().copied().map(char::from).collect()
 }
 
 /// Neutralizes `<` and `>` characters and collapses whitespace so recalled or episodic prose

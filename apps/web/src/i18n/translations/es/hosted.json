@@ -1,7 +1,10 @@
 {
   "hosted.allOfflineSubtitle": "Tus hilos, codigo y credenciales permanecen en tus maquinas hasta que un host vuelva a conectarse.",
   "hosted.allOfflineTitle": "Tus hosts de GOAT 2 estan sin conexion",
+  "hosted.buildLabel": "Compilación",
   "hosted.cancel": "Cancelar",
+  "hosted.checkForUpdatesAction": "Buscar actualizaciones",
+  "hosted.checkingForUpdate": "Buscando una nueva compilación alojada...",
   "hosted.connectionDetailsTitle": "Conexion del espacio de trabajo",
   "hosted.continueLiteMobile": "Continuar en Lite Mobile Web",
   "hosted.directPathSummary": "Conectado directamente a tu host de GOAT 2.",
@@ -53,6 +56,7 @@
   "hosted.pathRelayE2ee": "Relay E2EE",
   "hosted.pathTailnet": "Tailnet",
   "hosted.primaryOfflinePrompt": "{host} esta en reposo. Conectate a un host en linea:",
+  "hosted.reloadToUpdateAction": "Recargar para actualizar",
   "hosted.selectHost": "Seleccionar host",
   "hosted.sessionRevokedBody": "Tu sesion web ha caducado o fue revocada. Inicia sesion de nuevo para reconectar.",
   "hosted.sessionRevokedTitle": "Sesion finalizada",
@@ -60,5 +64,9 @@
   "hosted.signOut": "Cerrar sesion",
   "hosted.switchHostMenuLabel": "Cambiar host activo",
   "hosted.tierGatedBody": "Hosted Browser Workspace esta incluido en GOAT 2 Ultra. Puedes seguir usando tus equipos desde la app de escritorio GOAT 2.",
-  "hosted.tierGatedTitle": "Se requiere GOAT 2 Ultra para Web Workspace"
+  "hosted.tierGatedTitle": "Se requiere GOAT 2 Ultra para Web Workspace",
+  "hosted.upToDateDescription": "Ejecutando la última compilación alojada ({channel} · {commit}).",
+  "hosted.updateAvailableDescription": "Hay una nueva compilación alojada ({commit}) disponible. Recarga para aplicarla.",
+  "hosted.updateAvailableReload": "Actualización disponible · Recargar",
+  "hosted.updateCheckFailed": "No se pudieron comprobar las actualizaciones alojadas en este momento."
 }

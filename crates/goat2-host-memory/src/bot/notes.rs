@@ -516,7 +516,13 @@ pub fn append(
             }
         }
     }
-    let line = note_line(note, day, source, replaces_found.as_deref()).expect("non-empty");
+    // The empty check above uses the same text, so this only repeats its answer.
+    let Some(line) = note_line(note, day, source, replaces_found.as_deref()) else {
+        return Ok(Saved::Unchanged {
+            reason: "empty",
+            alike: None,
+        });
+    };
     let prefix = match &existing {
         None => NOTES_HEADER,
         Some(t) if t.is_empty() || t.ends_with('\n') => "",

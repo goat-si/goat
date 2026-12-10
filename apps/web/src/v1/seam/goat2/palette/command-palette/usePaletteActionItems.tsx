@@ -5,7 +5,7 @@ import { rightPanelPaletteItems } from "../../../../components/commandPaletteRig
 import { validateMemorySettingsSearch } from "../../../../components/settings/MemorySettings.logic";
 import { threadPullRequestLinkMode } from "@goat/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@goat/shared/threadPullRequests";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { threadIdCopyAction } from "../../../../lib/copyThreadReference";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";

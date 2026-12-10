@@ -1,0 +1,64 @@
+use super::{DynamicSecretRedactor, DynamicSecrets, merge};
+use serde_json::json;
+fn snap(values: &[&str], cookies: &[(&str, &str)]) -> DynamicSecrets {
+    DynamicSecrets {
+        sensitive_values: values.iter().map(|s| (*s).into()).collect(),
+        cookies: cookies
+            .iter()
+            .map(|(a, b)| ((*a).into(), (*b).into()))
+            .collect(),
+    }
+}
+#[test]
+fn forms_and_word_boundaries() {
+    let r = DynamicSecretRedactor::new(&snap(&["abc", "a b/é", "123456"], &[])).unwrap();
+    assert_eq!(
+        r.redact_text("abc xabc abc_ (abc) 123456 x123456 1234567"),
+        "[REDACTED] xabc abc_ ([REDACTED]) [REDACTED] x123456 1234567"
+    );
+    assert_eq!(
+        r.redact_text("a%20b%2f%C3%a9 a+b%2F%C3%A9"),
+        "[REDACTED] [REDACTED]"
+    );
+}
+#[test]
+fn cookie_preferences_and_secret_names() {
+    let r = DynamicSecretRedactor::new(&snap(
+        &[],
+        &[
+            ("theme", "midnight"),
+            ("token", "abc"),
+            ("misc", "longvalue"),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        r.redact_text("midnight token=abc xabc longvalue"),
+        "midnight [REDACTED] xabc [REDACTED]"
+    );
+    assert!(DynamicSecretRedactor::new(&snap(&["yes", "no", "on", "false"], &[])).is_none());
+}
+#[test]
+fn structured_values_and_collisions() {
+    let r = DynamicSecretRedactor::new(&snap(&["123-456", "secretvalue"], &[])).unwrap();
+    let mut v = json!({"secretvalue": 123456, "prefixsecretvalue": ["secretvalue", 123, true]});
+    r.redact_value(&mut v);
+    assert_eq!(
+        v,
+        json!({"[REDACTED]":"[REDACTED]", "prefix[REDACTED]":["[REDACTED]",123,true]})
+    );
+    let mut v = json!({"secretvalue":1,"[REDACTED]":2});
+    r.redact_value(&mut v);
+    assert_eq!(v.as_object().unwrap().len(), 2);
+}
+#[test]
+fn merge_deduplicates_and_omits_empty_values() {
+    let a = snap(&["a", "", "b"], &[("x", "one"), ("z", "")]);
+    let b = snap(&["b", "c"], &[("x", "one"), ("x", "two")]);
+    let c = merge(&a, &b);
+    assert_eq!(c.sensitive_values, ["a", "b", "c"]);
+    assert_eq!(
+        c.cookies,
+        [("x".into(), "one".into()), ("x".into(), "two".into())]
+    );
+}

@@ -26,6 +26,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
+  useRemoteEnvironmentConnected: () => false,
 }));
 vi.mock("../settings/appearance/useScaledTextRole", () => ({ useScaledTextRole: () => ({}) }));
 vi.mock("./GoatBotLinkedText", () => ({ GoatBotLinkedText: () => null }));

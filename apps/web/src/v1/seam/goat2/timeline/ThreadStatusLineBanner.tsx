@@ -8,7 +8,7 @@ import { useOptionalHostNow } from "../../../../host/HostProvider.tsx";
 import type { HandoffTimelineRun } from "../../../components/chat/V2LifecycleRow.tsx";
 import { ThreadStatusLine } from "../../../components/chat/ThreadStatusLine.tsx";
 import { AlarmClockIcon, CircleCheckIcon } from "../../../components/solar/index.tsx";
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useUiStateStore } from "../../uiStateStore.ts";
 import { cardShell, effectiveWokeAt } from "../sidebar/cardShell.ts";
 import type { Goat2RunSummary } from "./projectThread.ts";

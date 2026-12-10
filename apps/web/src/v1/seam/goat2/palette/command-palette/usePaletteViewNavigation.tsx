@@ -1,5 +1,5 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
-import { resolvePastedPath } from "@goat/shared/path";
+import { resolvePastedPath } from "@goat2/client/path";
 import {
   canCreateProjectInEnvironment,
   addProjectRemoteSourceLabel,

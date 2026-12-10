@@ -221,7 +221,11 @@ where
         let read = tokio::select! {
             permit = tx.reserve(), if pending.is_some() => {
                 match permit {
-                    Ok(permit) => permit.send(pending.take().expect("checked")),
+                    Ok(permit) => {
+                        if let Some(value) = pending.take() {
+                            permit.send(value);
+                        }
+                    }
                     Err(_) => return WatchStale::Closed,
                 }
                 continue;

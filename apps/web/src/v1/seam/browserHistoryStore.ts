@@ -1,7 +1,7 @@
 // Seam: replaces v1 apps/web/src/browserHistoryStore.ts @916b5ccc1b2 for GOAT 2's local browser history.
 // Persists recent per-thread browser visits in localStorage so PreviewAddressBar suggestions and visits work locally.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { ScopedThreadRef } from "@goat/contracts";
 import { normalizePreviewUrl } from "@goat/shared/preview";
 import { create } from "zustand";

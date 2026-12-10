@@ -3,7 +3,7 @@
 // When called immediately after projectEnvironment.create (Add Project in CommandPalette), resolves the
 // host-assigned projectId and opens the project's latest unsettled thread if the folder was already a project.
 import { ProjectId, type ScopedProjectRef } from "@goat/contracts";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { latestOpenThreadOf } from "../goat2/addProject";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";

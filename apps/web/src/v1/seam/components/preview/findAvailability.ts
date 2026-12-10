@@ -1,5 +1,5 @@
 // Reports whether in-page browser find is currently available for the active thread.
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { ScopedThreadRef } from "@goat/contracts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { useGoat2BrowserTabsStore } from "../../previewStateStore";

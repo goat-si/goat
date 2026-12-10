@@ -7,8 +7,7 @@
 // explicit Take Control / Release, and accurate `object-contain` pointer/drag/wheel/keyboard/paste
 // input forwarding.
 import type { ScopedThreadRef } from "@goat/contracts";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
-import { resolveAddressBarInput } from "@goat/shared/preview";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { LiveViewInputEvent, MachineRef, PreviewFrameEvent } from "@goat2/contracts-rs";
 import {
   type ClipboardEvent as ReactClipboardEvent,
@@ -28,7 +27,6 @@ import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index";
 import { useLatestRef } from "../../../../lib/useLatest";
-import { reportPreviewAddressError } from "../../../components/preview/previewAddressError";
 import { readGoat2PreviewBridge } from "../../components/preview/previewBridge";
 import {
   ArrowLeftIcon,
@@ -63,6 +61,7 @@ import {
   mapClientPointToLiveViewport,
   MAX_LIVE_CLICK_COUNT,
   mouseButtonFromPointer,
+  resolveRemoteBrowserAddressInput,
   sanitizeLiveInputText,
   shouldSendLivePointerMove,
   siteLabelForUrl,
@@ -448,13 +447,19 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
   const handleNavigateSubmit = (rawValue: string, forceNewTab = false) => {
     const trimmed = rawValue.trim();
     if (!trimmed || !canNavigate || !client || navigating) return;
-    let resolved: string;
-    try {
-      resolved = resolveAddressBarInput(trimmed, resolveSearchUrlTemplate(getClientSettings()));
-    } catch (error) {
-      reportPreviewAddressError(error);
+    const normalized = resolveRemoteBrowserAddressInput(
+      trimmed,
+      resolveSearchUrlTemplate(getClientSettings()),
+    );
+    if (!normalized.ok) {
+      toastManager.add({
+        type: "error",
+        title: t("browser.remote.navigateFailed", { machine: machineName }),
+        description: t("browser.remote.addressPlaceholder", { machine: machineName }),
+      });
       return;
     }
+    const resolved = normalized.url;
     const openNewTab = forceNewTab || openNewTabNext;
     setNavigating(true);
     void Promise.resolve(

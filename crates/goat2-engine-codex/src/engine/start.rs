@@ -43,6 +43,9 @@ pub(super) async fn start_launched(
 ) -> Result<EngineHandle, EngineError> {
     // PERF-P1-07: the session's app-server gets its own memory-limited scope.
     launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+    // The zone this Codex process prints its reset times in: from the launch it really gets
+    // (instance environment included), not the factory's options.
+    let codex_zone = crate::reset_text::codex_time_zone(&launch.env_set);
     let route_env = launch_openai_base_url(&launch);
     let mut child = ChildProcess::spawn(&launch).map_err(|error| {
         EngineError::StartFailed(format!(
@@ -113,6 +116,7 @@ pub(super) async fn start_launched(
     let terminal_recheck = options.terminal_recheck;
     let actor = Actor {
         busy: busy.clone(),
+        codex_zone,
         rejected,
         instance,
         redact: redact.clone(),

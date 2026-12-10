@@ -4,7 +4,7 @@ import { webT } from "../../i18n/index.ts";
 // Copy relative/full path) through GOAT 2's desktop bridge (window.goat2Desktop).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { EDITORS, type ContextMenuItem, type EditorId, type EnvironmentId } from "@goat/contracts";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
+import { resolvePathLinkTarget } from "@goat2/client/file-links";
 
 import { resolveDiffPathForWorkspace } from "../diffFileActions";
 import { copyFilePath, resolveFilePathCopyTargets } from "../filePathCopy";

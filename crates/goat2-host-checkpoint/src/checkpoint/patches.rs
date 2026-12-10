@@ -19,25 +19,31 @@ impl CheckpointService {
             return Err("This thread's folder is not a git repository.".into());
         }
         let index = self.index(thread, &cwd).await;
+        // A ready checkpoint of `turn` together with its commit.
         let checkpoint = |turn| {
-            index.turns.iter().find(|entry| {
-                entry.turn == turn && entry.status == "ready" && entry.commit.is_some()
-            })
+            index
+                .turns
+                .iter()
+                .find_map(|entry| match entry.commit.as_deref() {
+                    Some(commit) if entry.turn == turn && entry.status == "ready" => {
+                        Some((entry, commit))
+                    }
+                    _ => None,
+                })
         };
-        let end = checkpoint(to).ok_or_else(|| format!("Checkpoint {to} is unavailable."))?;
+        let (end, to_commit) =
+            checkpoint(to).ok_or_else(|| format!("Checkpoint {to} is unavailable."))?;
         let start_turn = if from.checked_add(1) == Some(to) {
             end.start
                 .ok_or_else(|| format!("The start of turn {to} is unavailable."))?
         } else {
             from
         };
-        let start =
+        let (_, from_commit) =
             checkpoint(start_turn).ok_or_else(|| format!("Checkpoint {from} is unavailable."))?;
         if from == to {
             return Ok((String::new(), false));
         }
-        let from_commit = start.commit.as_deref().expect("checked above");
-        let to_commit = end.commit.as_deref().expect("checked above");
         let (files, filtered) =
             turn_files_with_filter(&cwd, from_commit, to_commit, ignore_whitespace)
                 .await

@@ -1,6 +1,6 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { topLevelThreadCandidates } from "../../../../components/sidebar/topLevelThreadCandidates";
-import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { MessageSquareDashedIcon } from "../../../../components/solar";
 import { isScratchProject } from "@goat/client-runtime/state/projects";
 import { useOrderWhileOpen } from "../../../../hooks/useOrderWhileOpen";

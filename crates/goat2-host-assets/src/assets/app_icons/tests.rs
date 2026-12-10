@@ -284,3 +284,30 @@ fn caches_and_evicts_oldest_entries_when_over_cap() {
     );
     assert!(!cache_dir.join(&f2).exists(), "oldest f2 evicted");
 }
+
+#[test]
+fn poisoned_icon_cache_allows_recording_an_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let resolver = NativeAppIconResolver::new(dir.path());
+    std::thread::scope(|scope| {
+        let state = &resolver.state;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = state.lock().unwrap();
+                    panic!("poison icon cache");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    resolver.record_access("icon.png");
+    assert!(
+        resolver
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_access_ms
+            .contains_key("icon.png")
+    );
+}

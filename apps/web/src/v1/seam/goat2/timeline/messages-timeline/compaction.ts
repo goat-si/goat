@@ -1,4 +1,4 @@
-import { claudeResumeCompactionAge } from "@goat/shared/claudeCompaction";
+import { claudeResumeCompactionAge } from "@goat2/client/claude-compaction";
 import {
   idleCompactionOf,
   isCompactionCommandMessage,

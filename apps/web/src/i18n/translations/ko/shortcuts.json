@@ -1,6 +1,7 @@
 {
   "shortcuts.command.settingsOpen": "설정: 열기",
   "shortcuts.command.shortcutsHelp": "단축키: 요약 보기",
+  "shortcuts.help.builtin.browserHardReload": "브라우저 페이지 강력 새로고침",
   "shortcuts.help.builtin.forceReload": "강제 새로고침",
   "shortcuts.help.builtin.newLine": "줄바꿈 입력",
   "shortcuts.help.builtin.reload": "새로고침",

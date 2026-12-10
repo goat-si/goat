@@ -1,7 +1,10 @@
 {
   "hosted.allOfflineSubtitle": "Ihre Threads, Ihr Code und Ihre Zugangsdaten bleiben auf Ihren Geraeten, bis ein Host wieder online ist.",
   "hosted.allOfflineTitle": "Ihre GOAT-2-Hosts sind offline",
+  "hosted.buildLabel": "Build",
   "hosted.cancel": "Abbrechen",
+  "hosted.checkForUpdatesAction": "Nach Updates suchen",
+  "hosted.checkingForUpdate": "Suche nach einem neueren gehosteten Build...",
   "hosted.connectionDetailsTitle": "Workspace-Verbindung",
   "hosted.continueLiteMobile": "In Lite Mobile Web fortfahren",
   "hosted.directPathSummary": "Direkt mit Ihrem GOAT-2-Host verbunden.",
@@ -53,6 +56,7 @@
   "hosted.pathRelayE2ee": "E2EE-Relay",
   "hosted.pathTailnet": "Tailnet",
   "hosted.primaryOfflinePrompt": "{host} ist im Ruhezustand. Verbinden Sie sich stattdessen mit einem Online-Host:",
+  "hosted.reloadToUpdateAction": "Zum Aktualisieren neu laden",
   "hosted.selectHost": "Host waehlen",
   "hosted.sessionRevokedBody": "Ihre gehostete Workspace-Sitzung ist abgelaufen oder wurde widerrufen. Melden Sie sich erneut an.",
   "hosted.sessionRevokedTitle": "Sitzung beendet",
@@ -60,5 +64,9 @@
   "hosted.signOut": "Abmelden",
   "hosted.switchHostMenuLabel": "Aktiven Host wechseln",
   "hosted.tierGatedBody": "Der Hosted Browser Workspace ist in GOAT 2 Ultra enthalten. In der GOAT-2-Desktop-App koennen Sie Ihre Geraete weiter direkt nutzen.",
-  "hosted.tierGatedTitle": "GOAT 2 Ultra fuer Web Workspace erforderlich"
+  "hosted.tierGatedTitle": "GOAT 2 Ultra fuer Web Workspace erforderlich",
+  "hosted.upToDateDescription": "Aktueller gehosteter Build aktiv ({channel} · {commit}).",
+  "hosted.updateAvailableDescription": "Ein neuerer gehosteter Build ({commit}) ist verfügbar. Zum Übernehmen neu laden.",
+  "hosted.updateAvailableReload": "Update verfügbar · Neu laden",
+  "hosted.updateCheckFailed": "Gehostete Updates konnten derzeit nicht geprüft werden."
 }

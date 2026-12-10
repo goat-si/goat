@@ -776,6 +776,8 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
       connectionState: "connected",
     })),
   }),
+  useRemoteEnvironmentConnected: (environmentId: string | null) =>
+    environmentId !== null && remote.connected.includes(environmentId),
 }));
 // S5c-C2: the bot model policy dock reads the session's goat2 methods, stubbed here; GoatBotScreen.modelDock.test
 // sets globalThis.__goatBotRealModelPolicy (in vi.hoisted) to drive the real hook with its own reads mocked.

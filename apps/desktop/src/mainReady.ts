@@ -31,17 +31,22 @@ export function logDesktopStartup(input: {
   readonly DATA_DIR: string;
   readonly hostStart: { readonly command: string; readonly launcherMissing: boolean };
   readonly engineHelperEntry: string | null;
+  readonly engineHelperRuntime: "standalone-node" | "electron-run-as-node" | null;
   readonly forgeHelperEntry: string | null;
   readonly browserHelperEntry: string | null;
   readonly speechHelperEntry: string | null;
 }): void {
-  const { log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart, engineHelperEntry, forgeHelperEntry, browserHelperEntry, speechHelperEntry } = input;
+  const { log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart, engineHelperEntry, engineHelperRuntime, forgeHelperEntry, browserHelperEntry, speechHelperEntry } = input;
   log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
   if (hostStart.command !== hostBinary) log(`host starts through ${hostStart.command}`);
   if (hostStart.launcherMissing) {
     log("host launcher missing from this app bundle: starting the host directly (headless browsers it starts may show this app's icon in the Dock on macOS 27)");
   }
-  log(`engine helper: ${engineHelperEntry ?? "none (Cursor, OpenCode and Muse are not offered)"}`);
+  log(
+    engineHelperEntry === null
+      ? "engine helper: none (Cursor, OpenCode and Muse are not offered)"
+      : `engine helper: ${engineHelperEntry} (${engineHelperRuntime === "standalone-node" ? "on the shipped Node" : "on this app's binary as Node"})`,
+  );
   log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
   log(`browser helper: ${browserHelperEntry ?? "none (headless browser helper is unavailable)"}`);
   log(`speech helper: ${speechHelperEntry ?? "none (local voice input is unavailable)"}`);

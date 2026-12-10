@@ -80,7 +80,15 @@ pub struct HelperLaunch {
     pub entry: PathBuf,
     /// Extra variables for the helper process (test fakes, `NODE_OPTIONS`).
     pub env: Vec<(OsString, OsString)>,
+    /// The desktop app named the Node it ships beside the helper: that Node does not read the host's
+    /// `NODE_OPTIONS` (as the app's own binary, whose fuse turns `NODE_OPTIONS` off, did before). The value
+    /// rides to the helper's own children in [HELPER_CHILD_NODE_OPTIONS] instead.
+    pub isolate_node_options: bool,
 }
+
+/// Carries the host's `NODE_OPTIONS` past a shipped Node to the processes the helper starts; the helper
+/// puts it back as `NODE_OPTIONS` first thing (apps/engine-helper/src/runtimeEnv.ts).
+pub const HELPER_CHILD_NODE_OPTIONS: &str = "GOAT2_HELPER_CHILD_NODE_OPTIONS";
 
 impl HelperLaunch {
     pub fn new(node: impl Into<PathBuf>, entry: impl Into<PathBuf>) -> Self {
@@ -89,6 +97,7 @@ impl HelperLaunch {
             node_args: Vec::new(),
             entry: entry.into(),
             env: Vec::new(),
+            isolate_node_options: false,
         }
     }
 
@@ -98,6 +107,9 @@ impl HelperLaunch {
     /// own env never carries it, so Electron apps that agents launch keep working.
     /// Without `GOAT2_ENGINE_HELPER_ENTRY` (a headless install: nothing sets it), the helper and Node the
     /// server archive ships beside the host are used (`engine-helper/dist/main.js`, `node/bin/node`).
+    /// A named entry with no named Node and no run-as-node uses the Node shipped beside the helper
+    /// (`<resources>/node/bin/node`, Windows `node\node.exe`) when there is one, so the app's own binary
+    /// never has to run as Node and its RunAsNode fuse can stay off.
     pub fn from_env() -> Option<Self> {
         Self::from_parts(
             std::env::var_os("GOAT2_ENGINE_HELPER_ENTRY"),
@@ -115,8 +127,18 @@ impl HelperLaunch {
         exe_dir: Option<&Path>,
     ) -> Option<Self> {
         let node = node.filter(|value| !value.is_empty());
+        let run_as_node = run_as_node.is_some_and(|value| value == "1");
+        let named_entry = entry.is_some();
         let (entry, node) = match entry {
-            Some(entry) => (entry, node.unwrap_or_else(|| "node".into())),
+            Some(entry) => {
+                let shipped = (!run_as_node)
+                    .then(|| shipped_node_beside(Path::new(&entry)))
+                    .flatten();
+                let node = node
+                    .or_else(|| shipped.map(PathBuf::into_os_string))
+                    .unwrap_or_else(|| "node".into());
+                (entry, node)
+            }
             None => {
                 let dir = exe_dir?;
                 let entry = goat2_engine_api::process::bundled_helper_entry(dir, "engine-helper")?;
@@ -132,10 +154,45 @@ impl HelperLaunch {
         launch.node_args = vec![goat2_engine_api::process::node_heap_limit_arg(
             ENGINE_HELPER_HEAP_MB,
         )];
-        if run_as_node.is_some_and(|value| value == "1") {
+        if run_as_node {
             launch = launch.with_env("ELECTRON_RUN_AS_NODE", "1");
+        } else if named_entry {
+            launch.isolate_node_options = shipped_node_beside(&launch.entry)
+                .is_some_and(|shipped| same_file(&shipped, &launch.node));
         }
         Some(launch)
+    }
+
+    /// The command that starts this helper: Node, its heap ceiling, the entry, the helper's variables.
+    pub fn command(&self) -> Launch {
+        self.command_with(
+            std::env::var_os("NODE_OPTIONS"),
+            goat2_engine_api::node_inspector::inspector_allowed(),
+        )
+    }
+
+    /// [Self::command] over the host's `NODE_OPTIONS` and inspector decision.
+    fn command_with(&self, host_node_options: Option<OsString>, inspector_allowed: bool) -> Launch {
+        let mut launch = Launch::new(&self.node);
+        launch.args.extend(self.node_args.iter().cloned());
+        let mut launch = launch.arg(&self.entry).without_host_identity();
+        // Only a value vetted here may ride to the helper's children, never one the host inherited.
+        launch.env_remove.push(HELPER_CHILD_NODE_OPTIONS.into());
+        if self.isolate_node_options {
+            launch.env_remove.push("NODE_OPTIONS".into());
+            let carried = host_node_options.filter(|value| {
+                !value.is_empty()
+                    && (inspector_allowed
+                        || !goat2_engine_api::node_inspector::node_options_mention_inspector(value))
+            });
+            if let Some(value) = carried {
+                launch
+                    .env_set
+                    .push((HELPER_CHILD_NODE_OPTIONS.into(), value));
+            }
+        }
+        launch.env_set.extend(self.env.iter().cloned());
+        launch
     }
 
     pub fn with_env(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Self {
@@ -243,12 +300,9 @@ impl HelperFactory {
         cwd: Option<PathBuf>,
         memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
     ) -> Result<Spawned, EngineError> {
-        let mut launch = Launch::new(&self.launch.node);
-        launch.args.extend(self.launch.node_args.iter().cloned());
-        let mut launch = launch.arg(&self.launch.entry).without_host_identity();
+        let mut launch = self.launch.command();
         launch.cwd = cwd;
         launch.memory_limit = memory_limit;
-        launch.env_set.extend(self.launch.env.iter().cloned());
         let mut process = ChildProcess::spawn(&launch).map_err(|error| {
             EngineError::Unavailable(format!(
                 "engine helper could not start ({}): {error}",
@@ -456,10 +510,26 @@ fn insert_external_server(
     }
 }
 
+/// The Node shipped beside a helper whose entry is `<root>/<helper>/dist/main.js`: `<root>/node/bin/node`
+/// (Windows `<root>\node\node.exe`), the layout of both the desktop app's resources and a server install.
+fn shipped_node_beside(entry: &Path) -> Option<PathBuf> {
+    let root = entry.parent()?.parent()?.parent()?;
+    goat2_engine_api::process::bundled_node(root)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 mod auth;
 #[cfg(test)]
 mod auth_tests;
 mod factory;
+#[cfg(test)]
+mod launch_tests;
 mod session;
 mod translator;
 

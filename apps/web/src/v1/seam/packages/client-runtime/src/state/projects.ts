@@ -8,7 +8,7 @@ import {
   isWindowsDrivePath,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
-} from "@goat/shared/path";
+} from "@goat2/client/path";
 
 export { normalizeProjectPathForComparison };
 

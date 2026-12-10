@@ -28,6 +28,7 @@ import {
   selectMacEntitlementsPath,
 } from "../apps/desktop/scripts/sign-macos-ad-hoc.ts";
 import {
+  BUNDLED_NODE_HELPERS,
   DISABLE_LIBRARY_VALIDATION_KEY,
   formatVerificationReport,
   parsePlistBooleanKeys,
@@ -35,6 +36,7 @@ import {
   verifyAsarBundleIntegrity,
   verifyElectronFusesAndEntitlements,
   verifyFuseWireStates,
+  verifyHelperRuntimes,
   verifyMacEntitlementPlists,
 } from "./verify-electron-fuses.ts";
 
@@ -525,5 +527,58 @@ describe("ASAR packaging and ElectronAsarIntegrity verification", () => {
       encoding: "utf8",
     });
     assert.match(out, /4-plist Minimal macOS Entitlements: PASS \(disable-library-validation: 0\/4 = 0%\)/);
+  });
+});
+
+describe("bundled Node helpers and the RunAsNode fuse", () => {
+  const made: string[] = [];
+  afterEach(() => {
+    for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const resources = (helpers: readonly string[], shippedNode: boolean): string => {
+    const dir = mkdtempSync(join(tmpdir(), "goat2-helper-runtime-"));
+    made.push(dir);
+    for (const helper of helpers) {
+      mkdirSync(join(dir, helper, "dist"), { recursive: true });
+      writeFileSync(join(dir, helper, "dist", "main.js"), "// helper");
+    }
+    if (shippedNode) {
+      mkdirSync(join(dir, "node", "bin"), { recursive: true });
+      writeFileSync(join(dir, "node", "bin", "node"), "node");
+    }
+    return dir;
+  };
+
+  it("with the fuse on, every helper may still start on the app's binary", () => {
+    const audit = verifyHelperRuntimes(resources(["engine-helper", "forge-helper"], false), FuseState.ENABLE, "darwin");
+    assert.equal(audit.ok, true, audit.issues.join("\n"));
+  });
+
+  it("with the fuse off, the engine helper needs the shipped Node", () => {
+    const missing = verifyHelperRuntimes(resources(["engine-helper"], false), FuseState.DISABLE, "darwin");
+    assert.equal(missing.ok, false);
+    assert.match(missing.issues.join("\n"), /engine-helper needs the shipped Node at node\/bin\/node/u);
+    const shipped = verifyHelperRuntimes(resources(["engine-helper"], true), FuseState.DISABLE, "darwin");
+    assert.equal(shipped.ok, true, shipped.issues.join("\n"));
+  });
+
+  it("with the fuse off, a helper that still starts on the app's binary is refused even beside a shipped Node", () => {
+    const audit = verifyHelperRuntimes(resources(["engine-helper", "forge-helper", "speech-helper"], true), FuseState.DISABLE, "darwin");
+    assert.equal(audit.ok, false);
+    const text = audit.issues.join("\n");
+    assert.match(text, /forge-helper starts on the app's binary as Node/u);
+    assert.match(text, /speech-helper starts on the app's binary as Node/u);
+    assert.doesNotMatch(text, /engine-helper/u);
+  });
+
+  it("an app with no Node helpers can turn the fuse off", () => {
+    assert.equal(verifyHelperRuntimes(resources([], false), FuseState.DISABLE, "darwin").ok, true);
+  });
+
+  it("only the engine helper starts on the shipped Node today", () => {
+    assert.deepEqual(
+      BUNDLED_NODE_HELPERS.filter((h) => h.onShippedNode).map((h) => h.dir),
+      ["engine-helper"],
+    );
   });
 });

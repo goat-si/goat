@@ -265,6 +265,7 @@ vi.mock("../workspace/useSelectWorkspaceDetail", () => ({
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
+  useRemoteEnvironmentConnected: () => false,
 }));
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({ moveTarget: null, error: null }),

@@ -56,7 +56,7 @@ impl SurfaceIconStore {
         let cached = self
             .bundle_to_hash
             .lock()
-            .expect("surface icon bundle cache")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(bundle_path)
             .cloned()?;
         let path = self.cache_dir.join(format!("{cached}.png"));
@@ -71,7 +71,7 @@ impl SurfaceIconStore {
         let mut map = self
             .bundle_to_hash
             .lock()
-            .expect("surface icon bundle cache");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if map.len() >= MAX_CACHE_ENTRIES && !map.contains_key(&bundle_path) {
             map.clear();
         }
@@ -106,7 +106,10 @@ impl SurfaceIconStore {
         let filename = format!("{hash}.png");
         let dest = self.cache_dir.join(&filename);
 
-        let _guard = self.write_lock.lock().expect("surface icon write lock");
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Ok(meta) = fs::symlink_metadata(&dest)
             && meta.file_type().is_file()
             && meta.len() == png_bytes.len() as u64
@@ -222,5 +225,52 @@ mod tests {
         assert!(store.store_png(b"not a png").is_none());
         let huge_dim = make_test_png(512, 512);
         assert!(store.store_png(&huge_dim).is_none());
+    }
+
+    #[test]
+    fn poisoned_surface_cache_allows_remembering() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SurfaceIconStore::new(dir.path());
+        std::thread::scope(|scope| {
+            let map = &store.bundle_to_hash;
+            assert!(
+                scope
+                    .spawn(move || {
+                        let _guard = map.lock().unwrap();
+                        panic!("poison surface cache");
+                    })
+                    .join()
+                    .is_err()
+            );
+        });
+        store.remember_bundle_hash("app".into(), "hash".into());
+        assert_eq!(
+            store
+                .bundle_to_hash
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get("app")
+                .map(String::as_str),
+            Some("hash")
+        );
+    }
+
+    #[test]
+    fn poisoned_surface_write_lock_allows_atomic_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SurfaceIconStore::new(dir.path());
+        std::thread::scope(|scope| {
+            let lock = &store.write_lock;
+            assert!(
+                scope
+                    .spawn(move || {
+                        let _guard = lock.lock().unwrap();
+                        panic!("poison surface write lock");
+                    })
+                    .join()
+                    .is_err()
+            );
+        });
+        assert!(store.store_png(&make_test_png(32, 32)).is_some());
     }
 }

@@ -6,8 +6,8 @@
 // `@jun`, `@goat/shared` and an email stay text. Code is never touched (it is not a text node), nor are existing links.
 import type { Link, PhrasingContent, Root, RootContent, Text } from "mdast";
 import type { Transformer } from "unified";
-import { serializeComposerFileLink } from "@goat/shared/composerTrigger";
-import { parseMarkdownFileLink } from "@goat/shared/markdownLinks";
+import { serializeComposerFileLink } from "@goat2/client/composer-trigger";
+import { parseMarkdownFileLink } from "@goat2/client/markdown-links";
 
 const MENTION = /(^|\s)@([^\s@"]+)/g;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;

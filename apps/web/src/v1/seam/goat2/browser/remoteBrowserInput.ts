@@ -309,3 +309,75 @@ export function siteLabelForUrl(rawUrl: string): string | undefined {
     return undefined;
   }
 }
+
+const URL_SCHEME_WITH_AUTHORITY_RE = /^[a-z][a-z\d+.-]*:\/\//i;
+const URL_SCHEME_PREFIX_RE = /^([a-z][a-z\d+.-]*):/i;
+const BARE_HOST_PORT_RE = /^[^/?#:@]+:\d+(?:[/?#]|$)/;
+const LOOPBACK_HOST_RE = /^(?:localhost|[^/?#:@]+\.localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+const ADDRESS_HOST_RE = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])$/i;
+const NON_WEB_SCHEMES = new Set([
+  "about:",
+  "blob:",
+  "chrome:",
+  "data:",
+  "file:",
+  "ftp:",
+  "javascript:",
+  "mailto:",
+  "sms:",
+  "ssh:",
+  "tel:",
+  "view-source:",
+  "ws:",
+  "wss:",
+]);
+
+/**
+ * Pure address-bar normalizer matching GOAT's preview URL rules without importing `@goat/shared`:
+ * accepts `http://` / `https://`, bare domains and `host:port` (defaulting loopback to `http://`
+ * and everything else to `https://`), rejects non-web schemes (`javascript:`, `file:`, `data:`,
+ * `ftp:`, etc.), and turns plain search queries into the configured search template URL.
+ */
+export function resolveRemoteBrowserAddressInput(
+  rawInput: string,
+  searchUrlTemplate = "https://duckduckgo.com/?q=%s",
+): { readonly ok: true; readonly url: string } | { readonly ok: false } {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return { ok: false };
+  const parseHttpUrl = (candidate: string): string | null => {
+    try {
+      const parsed = new URL(candidate);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname) {
+        return parsed.toString();
+      }
+    } catch {
+      // Invalid URL syntax.
+    }
+    return null;
+  };
+  if (URL_SCHEME_WITH_AUTHORITY_RE.test(trimmed)) {
+    const url = parseHttpUrl(trimmed);
+    return url ? { ok: true, url } : { ok: false };
+  }
+  if (!/\s/.test(trimmed)) {
+    const schemeMatch = URL_SCHEME_PREFIX_RE.exec(trimmed);
+    const schemeName = schemeMatch?.[1];
+    const protocol = schemeName ? `${schemeName.toLowerCase()}:` : undefined;
+    if (protocol && (NON_WEB_SCHEMES.has(protocol) || !BARE_HOST_PORT_RE.test(trimmed))) {
+      if (protocol !== "http:" && protocol !== "https:") return { ok: false };
+      const url = parseHttpUrl(trimmed);
+      return url ? { ok: true, url } : { ok: false };
+    }
+    const authority = trimmed.split(/[/?#]/, 1)[0] ?? "";
+    const hostPort = authority.replace(/^[^@]*@/, "");
+    const host = hostPort.replace(/:\d+$/, "");
+    const hasPort = host.length < hostPort.length;
+    if (hasPort || ADDRESS_HOST_RE.test(host) || /^[^.]+(?:\.[^.]+)+\.?$/.test(host)) {
+      const scheme = LOOPBACK_HOST_RE.test(host) ? "http://" : "https://";
+      const url = parseHttpUrl(`${scheme}${trimmed}`);
+      if (url) return { ok: true, url };
+    }
+  }
+  const searchUrl = parseHttpUrl(searchUrlTemplate.replaceAll("%s", encodeURIComponent(trimmed)));
+  return searchUrl ? { ok: true, url: searchUrl } : { ok: false };
+}

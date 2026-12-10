@@ -269,6 +269,7 @@ vi.mock("../state/use-remote-environment-registry", () => ({
       { environmentId: nativeDevice, isEnabled: true, connectionState: "connected" },
     ],
   }),
+  useRemoteEnvironmentConnected: (environmentId: string | null) => environmentId === nativeDevice,
 }));
 vi.mock("../features/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => (detail: { name: string; params: unknown }) =>

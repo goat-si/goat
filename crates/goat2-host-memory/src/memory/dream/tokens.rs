@@ -545,7 +545,10 @@ pub(super) fn find_best_matching_sentence<'a>(
         let bytes = trimmed.as_bytes();
         let mut i = 0usize;
         while i < bytes.len() {
-            let ch = trimmed[i..].chars().next().expect("valid utf8 boundary");
+            // `i` is always a char boundary below `bytes.len()`, so this never ends the loop early.
+            let Some(ch) = trimmed[i..].chars().next() else {
+                break;
+            };
             let next_i = i + ch.len_utf8();
             let boundary = matches!(ch, '。' | '！' | '？' | '!' | '?' | ';')
                 || (ch == '.'

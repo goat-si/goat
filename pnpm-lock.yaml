@@ -1957,6 +1957,9 @@ importers:
       '@goat/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       '@noble/curves':
         specifier: 'catalog:'
         version: 1.9.1

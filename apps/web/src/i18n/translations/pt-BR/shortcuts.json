@@ -1,6 +1,7 @@
 {
   "shortcuts.command.settingsOpen": "Configurações: Abrir",
   "shortcuts.command.shortcutsHelp": "Atalhos: Mostrar resumo",
+  "shortcuts.help.builtin.browserHardReload": "Recarregar completamente a página do navegador",
   "shortcuts.help.builtin.forceReload": "Forçar recarregamento",
   "shortcuts.help.builtin.newLine": "Inserir nova linha",
   "shortcuts.help.builtin.reload": "Recarregar",

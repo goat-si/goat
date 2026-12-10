@@ -1,6 +1,7 @@
 export type PreviewAction =
   | "toggle-panel"
   | "refresh"
+  | "hard-reload"
   | "back"
   | "forward"
   | "focus-url"

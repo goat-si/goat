@@ -1,6 +1,7 @@
 {
   "shortcuts.command.settingsOpen": "Настройки: Открыть",
   "shortcuts.command.shortcutsHelp": "Сочетания клавиш: Показать памятку",
+  "shortcuts.help.builtin.browserHardReload": "Жесткая перезагрузка страницы браузера",
   "shortcuts.help.builtin.forceReload": "Принудительно перезагрузить",
   "shortcuts.help.builtin.newLine": "Вставить перенос строки",
   "shortcuts.help.builtin.reload": "Перезагрузить",

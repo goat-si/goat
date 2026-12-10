@@ -145,7 +145,8 @@ pub(super) fn tokenize_shell_command(command: &str) -> Vec<ShellToken> {
                 '\\' => {
                     if let Some(&next) = chars.peek() {
                         if matches!(next, '"' | '\\' | '$' | '`' | '\n') {
-                            current.push(chars.next().unwrap());
+                            chars.next();
+                            current.push(next);
                         } else {
                             current.push('\\');
                         }

@@ -9,6 +9,7 @@ import {
   liveModifiersBitmask,
   mapClientPointToLiveViewport,
   mouseButtonFromPointer,
+  resolveRemoteBrowserAddressInput,
   sanitizeLiveInputText,
   shouldSendLivePointerMove,
   siteLabelForUrl,
@@ -148,6 +149,17 @@ describe("remoteBrowserInput", () => {
     expect(shouldSendLivePointerMove(100, 140, 40)).toBe(true);
     expect(sanitizeLiveInputText("hello\u0000world\n")).toBe("helloworld\n");
     expect(sanitizeLiveInputText("\u0000")).toBeNull();
+    expect(resolveRemoteBrowserAddressInput("example.com/login")).toEqual({ ok: true, url: "https://example.com/login" });
+    expect(resolveRemoteBrowserAddressInput("localhost:3000/app")).toEqual({ ok: true, url: "http://localhost:3000/app" });
+    expect(resolveRemoteBrowserAddressInput("[::1]:5173")).toEqual({ ok: true, url: "http://[::1]:5173/" });
+    expect(resolveRemoteBrowserAddressInput("how to center a div")).toEqual({
+      ok: true,
+      url: "https://duckduckgo.com/?q=how%20to%20center%20a%20div",
+    });
+    expect(resolveRemoteBrowserAddressInput("javascript:alert(1)")).toEqual({ ok: false });
+    expect(resolveRemoteBrowserAddressInput("file:///etc/passwd")).toEqual({ ok: false });
+    expect(resolveRemoteBrowserAddressInput("data:text/html,hi")).toEqual({ ok: false });
+    expect(resolveRemoteBrowserAddressInput("   ")).toEqual({ ok: false });
     expect(siteLabelForUrl("https://www.github.com/goat-si/goat")).toBe("github.com");
     expect(siteLabelForUrl("http://127.0.0.1:3000/app")).toBe("localhost");
   });

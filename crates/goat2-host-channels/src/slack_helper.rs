@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_engine_sdk::HelperLaunch;
-use goat2_engine_sdk::process::{ChildProcess, Launch};
+use goat2_engine_sdk::process::ChildProcess;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStdin;
@@ -112,10 +112,8 @@ impl SlackHelperProcess {
         launch: &HelperLaunch,
         events: mpsc::UnboundedSender<SlackBridgeEvent>,
     ) -> Result<Arc<Self>, SlackTransportError> {
-        let mut spec = Launch::new(&launch.node)
-            .arg(&launch.entry)
-            .without_host_identity();
-        spec.env_set.extend(launch.env.iter().cloned());
+        // The engine helper's own command: its Node runtime, heap ceiling and variables.
+        let spec = launch.command();
         let mut process = ChildProcess::spawn(&spec).map_err(|err| {
             SlackTransportError::NotSent(format!(
                 "could not start {}: {err}",

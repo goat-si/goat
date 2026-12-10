@@ -7,6 +7,7 @@
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { clearHostedAssetBlobs, onClearHostedAssetBlobs } from "../../../hosted/hostedHttp.ts";
 import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
@@ -46,6 +47,7 @@ const inFlightMints = new Map<string, Promise<MintedAssetUrl | null>>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
+let lastObservedClient: unknown = null;
 // Hooks snapshot the epoch through this call: React Compiler treats a module `let` read in a compiled closure as one
 // value, so `const epoch = cacheEpoch` followed by `epoch !== cacheEpoch` would compile to an always-false check.
 function currentCacheEpoch(): number {
@@ -69,8 +71,7 @@ function getCacheVersion(): number {
   return cacheVersion;
 }
 
-/** Clears cached asset URLs and advances the cache epoch so stale in-flight mints cannot repopulate it. */
-export function clearAssetUrlCache(): void {
+function clearAssetUrlCacheEntries(): void {
   cacheEpoch += 1;
   inFlightMints.clear();
   const hadEntries = assetUrlCache.size > 0;
@@ -78,6 +79,16 @@ export function clearAssetUrlCache(): void {
   if (hadEntries) {
     emitCacheChange();
   }
+}
+
+onClearHostedAssetBlobs(() => {
+  clearAssetUrlCacheEntries();
+});
+
+/** Clears cached asset URLs and advances the cache epoch so stale in-flight mints cannot repopulate it. */
+export function clearAssetUrlCache(): void {
+  clearAssetUrlCacheEntries();
+  clearHostedAssetBlobs();
 }
 
 /** Test/diagnostic helper returning the number of cached entries currently stored. */
@@ -187,10 +198,13 @@ export function useAssetUrlState(
     () => client?.getSnapshot().connection === "open",
   );
 
-  // Clear cached URLs and advance epoch in an effect when a connected client closes (never during render).
+  // Clear cached URLs and advance epoch in an effect when a connected client closes or switches hosts (never during render).
   useEffect(() => {
-    if (client && !open) {
+    if (client && (!open || (lastObservedClient !== null && lastObservedClient !== client))) {
       clearAssetUrlCache();
+    }
+    if (client) {
+      lastObservedClient = client;
     }
   }, [client, open]);
 
@@ -270,8 +284,11 @@ export function useAssetUrls(
   const version = useSyncExternalStore(subscribeCache, getCacheVersion);
 
   useEffect(() => {
-    if (client && !open) {
+    if (client && (!open || (lastObservedClient !== null && lastObservedClient !== client))) {
       clearAssetUrlCache();
+    }
+    if (client) {
+      lastObservedClient = client;
     }
   }, [client, open]);
 

@@ -34,7 +34,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/to
 import type { ThreadPanelPresentation } from "../../../rightPanelLayout";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../../rightPanelStore";
 import { useDiffPanelStore } from "../../../diffPanelStore";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useChangesScopeStore } from "../../state/review";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
