@@ -2,10 +2,12 @@ import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/cont
 import {
   COMPUTER_USE_RUN_STATUS_LABELS,
   computerUseObservedTarget,
-  computerUseItemResult,
-  computerUseNeedsResultDetail,
   type ComputerUseRun,
   type ComputerUseRunStatus,
+} from "@goat2/client/work-log";
+import {
+  computerUseItemResult,
+  computerUseNeedsResultDetail,
 } from "@goat/client-runtime/work-log/computer-use";
 import { turnItemNeedsDetailFetch } from "@goat/client-runtime/work-log/item-detail";
 import { useState } from "react";

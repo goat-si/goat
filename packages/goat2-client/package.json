@@ -164,6 +164,10 @@
       "types": "./src/motion/index.ts",
       "import": "./src/motion/index.ts"
     },
+    "./work-log": {
+      "types": "./src/work-log/index.ts",
+      "import": "./src/work-log/index.ts"
+    },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
       "import": "./src/testing/embeddedScriptTokensScenario.ts"
