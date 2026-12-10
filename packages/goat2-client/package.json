@@ -167,6 +167,10 @@
     "./testing/coreParity": {
       "types": "./src/testing/coreParityScenario.ts",
       "import": "./src/testing/coreParityScenario.ts"
+    },
+    "./forge-definitions": {
+      "types": "./src/forge-definitions/index.ts",
+      "import": "./src/forge-definitions/index.ts"
     }
   },
   "scripts": {

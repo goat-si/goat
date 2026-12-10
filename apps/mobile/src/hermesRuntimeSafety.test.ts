@@ -46,8 +46,6 @@ const CHECKED_SAFE: Readonly<Record<string, string>> = {
     "read through a cast and constructed only when present (Constructor ? new Constructor(...) : null)",
   "packages/v1/client-runtime/src/goat2/wire.ts crypto":
     "the fallback id generator; the phone always passes expo-crypto's randomUUID as newId (Goat2MachineIdentity, apps/mobile/src/connection/goat2Session.ts)",
-  "packages/v1/source-control-github/src/shared/gitHubMedia.ts URL.parse":
-    "gitHubLfsMediaUrl is called only by the host (packages/v1/source-control-github/src/server/gitHubMediaFetch.ts)",
 };
 
 // Metro's order: each platform suffix (platform, native, none) over every source extension.

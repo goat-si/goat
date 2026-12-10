@@ -15,26 +15,11 @@ export { canonicalizePullRequestUrl as canonicalizeGitCafePullRequestUrl } from 
  * any hostname.
  * Remote recognition needs its own order because host labels can overlap (`gitea.github.example`).
  */
-export const builtInSourceControlDefinitions = makeSourceControlDefinitionRegistry(
-  [
-    GitHub.definition,
-    CursorOrigin.definition,
-    GitLab.definition,
-    GitCafe.definition,
-    Forgejo.definition,
-    Bitbucket.definition,
-    AzureDevOps.definition,
-  ],
-  {
-    claimChangeRequestUrlsFirst: [GitCafe.definition.kind, CursorOrigin.definition.kind],
-    recognizeRemotesIn: [
-      GitCafe.definition.kind,
-      CursorOrigin.definition.kind,
-      Forgejo.definition.kind,
-      GitHub.definition.kind,
-      GitLab.definition.kind,
-      AzureDevOps.definition.kind,
-      Bitbucket.definition.kind,
-    ],
-  },
+import { claimChangeRequestUrlsFirst, recognizeRemotesIn } from "@goat2/client/forge-definitions";
+import { brandForgeValue } from "@goat/source-control-core/shared/definition";
+import type { SourceControlDefinition } from "@goat/source-control-core/shared/definition";
+
+export const builtInSourceControlDefinitions = makeSourceControlDefinitionRegistry<SourceControlDefinition>(
+  [GitHub.definition, CursorOrigin.definition, GitLab.definition, GitCafe.definition, Forgejo.definition, Bitbucket.definition, AzureDevOps.definition],
+  { claimChangeRequestUrlsFirst: brandForgeValue<SourceControlDefinition["kind"][]>(claimChangeRequestUrlsFirst), recognizeRemotesIn: brandForgeValue<SourceControlDefinition["kind"][]>(recognizeRemotesIn) },
 );

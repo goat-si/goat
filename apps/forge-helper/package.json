@@ -25,7 +25,8 @@
     "remark-gfm": "catalog:",
     "remark-parse": "catalog:",
     "unified": "catalog:",
-    "yaml": "catalog:"
+    "yaml": "catalog:",
+    "@goat2/client": "workspace:*"
   },
   "devDependencies": {
     "@goat/contracts": "workspace:*",

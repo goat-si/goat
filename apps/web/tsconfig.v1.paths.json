@@ -710,9 +710,6 @@
       "@goat/source-control-core/shared/definition": [
         "./../../packages/v1/source-control-core/src/shared/definition.ts"
       ],
-      "@goat/source-control-core/shared/threadPullRequests": [
-        "./../../packages/v1/source-control-core/src/shared/threadPullRequests.ts"
-      ],
       "@goat/source-control-cursor-origin/shared/definition": [
         "./../../packages/v1/source-control-cursor-origin/src/shared/definition.ts"
       ],
