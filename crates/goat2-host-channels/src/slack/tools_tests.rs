@@ -336,3 +336,51 @@ async fn upload_checks_the_file_before_sending_and_maps_helper_failures() {
     assert_eq!((err.code, err.retryable), ("slack_refused", false));
     assert_eq!(io.sent()[1].1["name"], "eyes");
 }
+
+#[tokio::test]
+async fn a_reaction_stays_inside_the_conversation() {
+    let io = FakeIo::default();
+    let t = target(false);
+    let off = SlackToolOptIns::default();
+    let c = call(Some(&t), &off);
+    // The message being answered needs no lookup.
+    run(&io, &c, "slack.react", json!({"name": "eyes"}))
+        .await
+        .unwrap();
+    assert_eq!(io.sent()[0].0, "slack/react");
+    // Another message: only when the thread lists it.
+    *io.answer.lock().unwrap() = Some(Ok(
+        json!({"messages": [{"ts": "1700000000.000100"}, {"ts": "1700000005.000500"}]}),
+    ));
+    let err = run(
+        &io,
+        &c,
+        "slack.react",
+        json!({"name": "eyes", "messageTs": "1700000099.000900"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (err.code, err.kind),
+        (
+            "slack_message_outside_conversation",
+            SlackToolErrorKind::Refused
+        )
+    );
+    let methods: Vec<String> = io.sent().into_iter().map(|(m, _)| m).collect();
+    assert_eq!(methods, ["slack/react", "slack/thread_read"]);
+    *io.answer.lock().unwrap() = Some(Ok(json!({"messages": [{"ts": "1700000005.000500"}]})));
+    run(
+        &io,
+        &c,
+        "slack.react",
+        json!({"name": "eyes", "messageTs": "1700000005.000500"}),
+    )
+    .await
+    .unwrap();
+    let last = io.sent().last().cloned().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.1["timestamp"].as_str()),
+        ("slack/react", Some("1700000005.000500"))
+    );
+}

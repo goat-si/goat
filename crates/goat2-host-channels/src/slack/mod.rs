@@ -58,6 +58,7 @@ use self::lease::{LeaseError, SlackLeaseBackend, SlackLeaseCoordinator};
 use self::outbox::{OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxError, SlackOutboxLedger};
 
 pub use self::chunk::{SLACK_CHUNK_UTF16_UNITS, chunk_slack_text};
+pub use self::manager_tools::SLACK_OWNER_ACCOUNT_ID;
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
 pub(super) const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
@@ -756,6 +757,19 @@ impl SlackChannelManager {
                 Err(SlackManagerError::InvalidToken(redacted))
             }
         }
+    }
+
+    /// Writes the connection's current in-memory opt-ins, holding the connections lock so the last
+    /// write always carries the latest value (a stale snapshot never reaches this column).
+    fn persist_tool_opt_ins(&self, connection_id: &str) -> Result<(), SlackManagerError> {
+        let map = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let (Some(store), Some(conn)) = (&self.config_store, map.get(connection_id)) {
+            store.set_tool_opt_ins(connection_id, &conn.tool_opt_ins)?;
+        }
+        Ok(())
     }
 
     fn persist_connection(&self, stored: &StoredSlackConnection) -> Result<(), SlackManagerError> {

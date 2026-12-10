@@ -312,6 +312,9 @@ impl SlackChannelManager {
         };
 
         self.persist_connection(&stored)?;
+        if req.tool_opt_ins.is_some() {
+            self.persist_tool_opt_ins(connection_id)?;
+        }
         self.build_public_config(&stored, now_ms)
     }
 

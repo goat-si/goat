@@ -11,6 +11,9 @@ use super::{
     user_token_secret_name,
 };
 
+/// The GOAT account a link code links to: the owner of this host.
+pub const SLACK_OWNER_ACCOUNT_ID: &str = "owner";
+
 /// Prefix of a Slack user token, the only token the search opt-in takes.
 pub const SLACK_USER_TOKEN_PREFIX: &str = "xoxp-";
 
@@ -155,6 +158,16 @@ impl SlackChannelManager {
     /// The saved user token, read for one search call only.
     pub fn user_token(&self, connection_id: &str) -> Result<Option<String>, SlackManagerError> {
         self.get_secret_string(&user_token_secret_name(connection_id))
+    }
+
+    /// Whether the Slack user is linked to the owner's GOAT account on this connection (search
+    /// runs with the owner's user token, so any other linked account is refused).
+    pub fn is_owner_linked(&self, connection_id: &str, team_id: &str, slack_user_id: &str) -> bool {
+        self.auth
+            .lookup_linked_account(connection_id, team_id, slack_user_id)
+            .ok()
+            .flatten()
+            .is_some_and(|account| account == SLACK_OWNER_ACCOUNT_ID)
     }
 
     /// Whether the Slack user is linked to a GOAT account on this connection.

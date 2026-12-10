@@ -68,16 +68,21 @@ pub enum AfterPost {
 #[derive(Debug, Default)]
 pub struct ProgressBook {
     threads: HashMap<String, Entry>,
+    /// Generations count up across every thread and never repeat, so a late answer to a run
+    /// whose entry was dropped is never taken for a later run's post.
+    last_generation: u64,
 }
 
 impl ProgressBook {
     /// A run started. Some(generation) arms the timer; None: a run is already being followed.
     pub fn busy(&mut self, thread_id: &str) -> Option<u64> {
+        let next = self.last_generation + 1;
         let entry = self.threads.entry(thread_id.to_owned()).or_default();
         if entry.busy {
             return None;
         }
-        entry.generation += 1;
+        self.last_generation = next;
+        entry.generation = next;
         entry.busy = true;
         entry.phase = ProgressPhase::Working;
         Some(entry.generation)
@@ -145,8 +150,10 @@ impl ProgressBook {
 
     /// The run ended (finished, stopped or failed): Some(message) to delete.
     pub fn idle(&mut self, thread_id: &str) -> Option<PostedProgress> {
+        self.last_generation += 1;
+        let next = self.last_generation;
         let entry = self.threads.get_mut(thread_id)?;
-        entry.generation += 1;
+        entry.generation = next;
         entry.busy = false;
         entry.posting = false;
         let posted = entry.posted.take();

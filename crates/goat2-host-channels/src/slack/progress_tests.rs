@@ -246,3 +246,24 @@ async fn no_lease_or_no_conversation_posts_nothing() {
     .await;
     assert!(io.methods().is_empty());
 }
+
+#[test]
+fn a_late_post_of_an_ended_run_is_never_taken_for_the_next_run() {
+    use super::progress::{AfterPost, PostedProgress, ProgressBook};
+    let mut book = ProgressBook::default();
+    let first = book.busy("t").unwrap();
+    assert_eq!(book.due("t", first), Some(ProgressPhase::Working));
+    assert_eq!(book.idle("t"), None); // the first post is still in flight
+    let second = book.busy("t").unwrap();
+    assert_ne!(first, second);
+    let late = PostedProgress {
+        channel_id: "C1".into(),
+        ts: "1.1".into(),
+        shown: ProgressPhase::Working,
+    };
+    assert_eq!(
+        book.posted("t", first, late.clone()),
+        AfterPost::Delete(late)
+    );
+    assert_eq!(book.due("t", second), Some(ProgressPhase::Working));
+}

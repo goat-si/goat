@@ -160,7 +160,7 @@ pub struct SlackToolCall<'a> {
     /// The workspace refuses `chat:write.customize`: the name goes before the text.
     pub no_customize: bool,
     pub opt_ins: &'a SlackToolOptIns,
-    /// The Slack user the conversation answers is linked to the owner.
+    /// The Slack user the conversation answers is linked to the owner's GOAT account.
     pub requester_linked: bool,
     /// The saved user token, loaded only for `slack.search`.
     pub user_token: Option<&'a str>,
@@ -207,7 +207,7 @@ impl SlackToolRuntime<'_> {
         let opt_ins = manager.tool_opt_ins(connection_id);
         let requester_linked = target
             .as_ref()
-            .is_some_and(|t| manager.is_linked_user(connection_id, &t.team_id, &t.user_id));
+            .is_some_and(|t| manager.is_owner_linked(connection_id, &t.team_id, &t.user_id));
         let user_token = if path == "slack.search" {
             manager.user_token(connection_id).map_err(|err| {
                 SlackToolError::new(
@@ -417,7 +417,34 @@ pub async fn run(
             if !valid {
                 return Err(SlackToolError::invalid("name must be an emoji name"));
             }
-            let ts = args.message_ts.unwrap_or_else(|| target.message_ts.clone());
+            let ts = args
+                .message_ts
+                .map(|ts| ts.trim().to_owned())
+                .unwrap_or_else(|| target.message_ts.clone());
+            // Only a message of this conversation: the one being answered, the thread root, or one
+            // the thread itself lists (a plain DM is the conversation).
+            let known = [
+                Some(target.message_ts.as_str()),
+                target.inbound_thread_ts.as_deref(),
+                target.conversation_thread_ts.as_deref(),
+            ];
+            let in_conversation = known.contains(&Some(ts.as_str()))
+                || match target.thread_ts() {
+                    None => target.is_dm,
+                    Some(thread) => {
+                        let read = json!({"channelId": target.channel_id, "threadTs": thread, "limit": 200});
+                        let read = ask("slack/thread_read", with(read), READ_TIMEOUT).await?;
+                        read["messages"]
+                            .as_array()
+                            .is_some_and(|m| m.iter().any(|m| m["ts"] == ts.as_str()))
+                    }
+                };
+            if !in_conversation {
+                return Err(SlackToolError::refused(
+                    "slack_message_outside_conversation",
+                    "That message is not in this Slack conversation.",
+                ));
+            }
             let action = if args.remove { "remove" } else { "add" };
             let params = json!({"action": action, "channelId": target.channel_id, "timestamp": ts, "name": name});
             let done = ask("slack/react", with(params), READ_TIMEOUT).await?;

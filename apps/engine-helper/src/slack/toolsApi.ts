@@ -4,7 +4,7 @@
 // it asks; this side checks shapes and talks to Slack. A user token arrives only in the params of
 // one slack/search request and is never kept.
 
-import { readFile, stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 
 import {
@@ -276,22 +276,40 @@ function isSlackUploadUrl(raw: string): boolean {
   }
 }
 
+/** One open file, its size checked on that handle, read in full and never past the cap. */
+async function readBounded(path: string): Promise<Uint8Array<ArrayBuffer>> {
+  const tooBig = () => new SlackRequestValidationError(`the file must exist and hold 1 to ${UPLOAD_MAX_BYTES} bytes`);
+  const handle = await open(path, "r").catch(() => {
+    throw tooBig();
+  });
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size === 0 || info.size > UPLOAD_MAX_BYTES) throw tooBig();
+    const bytes = new Uint8Array(new ArrayBuffer(info.size));
+    const { bytesRead } = await handle.read(bytes, 0, info.size, 0);
+    const extra = await handle.read(new Uint8Array(1), 0, 1, info.size);
+    if (bytesRead !== info.size || extra.bytesRead !== 0) {
+      throw new SlackRequestValidationError("the file changed while it was read");
+    }
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function upload(ctx: SlackWebApiContext, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const channel = requireSlackId("channelId", params["channelId"]);
   const threadTs = optTs(params, "threadTs");
   const path = text(params, "path", 4096);
   if (!isAbsolute(path)) throw new SlackRequestValidationError("path must be absolute");
-  const info = await stat(path).catch(() => undefined);
-  if (info === undefined || !info.isFile() || info.size === 0 || info.size > UPLOAD_MAX_BYTES) {
-    throw new SlackRequestValidationError(`the file must exist and hold 1 to ${UPLOAD_MAX_BYTES} bytes`);
-  }
+  const bytes = await readBounded(path);
   const filename = basename(path);
   const title = optText(params, "title", 250) ?? filename;
   const comment = optText(params, "comment", 4000);
   const ticket = await callSlackWebApi(
     ctx,
     "files.getUploadURLExternal",
-    { filename, length: info.size },
+    { filename, length: bytes.byteLength },
     // Slack documents this method as form-encoded only.
     { httpMethod: "FORM" },
   );
@@ -300,7 +318,6 @@ async function upload(ctx: SlackWebApiContext, params: Record<string, unknown>):
   if (uploadUrl === undefined || fileId === undefined || !isSlackUploadUrl(uploadUrl)) {
     throw new SlackApiError("files.getUploadURLExternal", "invalid_upload_ticket", "Slack returned no usable upload URL");
   }
-  const bytes = new Uint8Array(await readFile(path));
   const sent = await ctx.fetchImpl(uploadUrl, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
@@ -322,7 +339,7 @@ async function upload(ctx: SlackWebApiContext, params: Record<string, unknown>):
     },
     { channelId: channel },
   );
-  return { fileId, bytes: info.size };
+  return { fileId, bytes: bytes.byteLength };
 }
 
 /** Runs one tool method on the connection's lease-fenced context. */

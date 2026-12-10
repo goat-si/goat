@@ -223,3 +223,67 @@ fn a_configure_op_becomes_a_request_with_its_opt_ins_and_secrets() {
     assert!(creds.clear_user_token && creds.app_token.is_none());
     assert!(SlackConfigureRequest::from_op(SlackChannelOp::GetSettings, CONN).is_none());
 }
+
+#[test]
+fn a_stale_connection_save_never_brings_back_a_revoked_opt_in() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let open = || {
+        SlackChannelManager::open_at(
+            dir.path().join("channels/slack"),
+            dir.path().join("secrets"),
+            Arc::new(InMemoryControlLeaseBackend::new()),
+        )
+        .unwrap()
+    };
+    let mgr = open();
+    configure_ready_connection(&mgr, CONN, None);
+    save(
+        &mgr,
+        Some(all_on()),
+        Some(SlackCredentialsUpdate {
+            user_token: Some(user_token()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    // A status or delivery save took its snapshot while every tool was on...
+    let stale = mgr.connections.lock().unwrap().get(CONN).cloned().unwrap();
+    mgr.save_tool_opt_ins(CONN, SlackToolOptIns::default(), T0)
+        .unwrap();
+    // ...and lands after the person turned them off.
+    mgr.persist_connection(&stale).unwrap();
+    assert_eq!(
+        mgr.tool_gate(CONN, true),
+        SlackToolGate {
+            connected: true,
+            ..SlackToolGate::default()
+        }
+    );
+    drop(mgr);
+    let reopened = open();
+    assert_eq!(reopened.tool_opt_ins(CONN), SlackToolOptIns::default());
+    assert!(!reopened.tool_gate(CONN, true).search);
+    assert!(matches!(
+        reopened.save_tool_opt_ins("slack-unknown", all_on(), T0),
+        Err(super::SlackManagerError::ConnectionNotFound(_))
+    ));
+}
+
+#[test]
+fn only_a_slack_user_linked_to_the_owner_counts_as_the_owner() {
+    let (_dir, mgr) = new_test_manager();
+    configure_ready_connection(&mgr, CONN, None);
+    for (account, user) in [
+        (super::SLACK_OWNER_ACCOUNT_ID, "U0OWNER01"),
+        ("someone-else", "U0OTHER01"),
+    ] {
+        let code = mgr.issue_link_code(CONN, account, T0, 60_000).unwrap();
+        mgr.auth
+            .redeem_link_code(CONN, "T01234567", user, &code.code, T0)
+            .unwrap();
+    }
+    assert!(mgr.is_owner_linked(CONN, "T01234567", "U0OWNER01"));
+    assert!(mgr.is_linked_user(CONN, "T01234567", "U0OTHER01"));
+    assert!(!mgr.is_owner_linked(CONN, "T01234567", "U0OTHER01"));
+    assert!(!mgr.is_owner_linked(CONN, "T01234567", "U0NOBODY1"));
+}

@@ -80,7 +80,7 @@ impl SlackChannelManager {
         now_ms: u64,
     ) -> Result<SlackChannelResult, SlackManagerError> {
         let opt_ins = super::manager_tools::normalized_opt_ins(opt_ins)?;
-        let stored = {
+        {
             let mut map = self
                 .connections
                 .lock()
@@ -89,9 +89,8 @@ impl SlackChannelManager {
                 .get_mut(connection_id)
                 .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))?;
             conn.tool_opt_ins = opt_ins;
-            conn.clone()
-        };
-        self.persist_connection(&stored)?;
+        }
+        self.persist_tool_opt_ins(connection_id)?;
         self.settings_result(connection_id, now_ms)
     }
 }

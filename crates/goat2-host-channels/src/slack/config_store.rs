@@ -95,14 +95,15 @@ impl SlackConfigStore {
         }
     }
 
-    /// Inserts or replaces a connection's non-secret configuration metadata.
+    /// Inserts or updates a connection's non-secret configuration metadata. The Slack tool opt-ins
+    /// are left alone: only [SlackConfigStore::set_tool_opt_ins] writes them, so a save that holds
+    /// an older snapshot of the connection can never bring a revoked opt-in back.
     pub fn upsert(&self, record: &PersistedSlackConnection) -> Result<(), SlackConfigStoreError> {
         let auth_mode_json = serde_json::to_string(&record.auth_mode)?;
         let ceiling_json = serde_json::to_string(&record.unlinked_runtime_mode_ceiling)?;
         let scope_json = serde_json::to_string(&record.channel_scope)?;
         let allowed_json = serde_json::to_string(&record.allowed_channel_ids)?;
         let bindings_json = serde_json::to_string(&record.bot_bindings)?;
-        let opt_ins_json = serde_json::to_string(&record.tool_opt_ins)?;
         let delivery_error_json = record
             .last_delivery_error
             .as_ref()
@@ -114,12 +115,21 @@ impl SlackConfigStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         conn.execute(
-            "INSERT OR REPLACE INTO slack_connections (
+            "INSERT INTO slack_connections (
                 connection_id, enabled, team_id, bot_user_id, auth_mode,
                 unlinked_runtime_mode_ceiling, channel_scope,
                 allowed_channel_ids_json, bot_bindings_json,
-                last_error, last_delivery_error_json, tool_opt_ins_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                last_error, last_delivery_error_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(connection_id) DO UPDATE SET
+                enabled = excluded.enabled, team_id = excluded.team_id,
+                bot_user_id = excluded.bot_user_id, auth_mode = excluded.auth_mode,
+                unlinked_runtime_mode_ceiling = excluded.unlinked_runtime_mode_ceiling,
+                channel_scope = excluded.channel_scope,
+                allowed_channel_ids_json = excluded.allowed_channel_ids_json,
+                bot_bindings_json = excluded.bot_bindings_json,
+                last_error = excluded.last_error,
+                last_delivery_error_json = excluded.last_delivery_error_json",
             params![
                 record.connection_id,
                 i64::from(record.enabled),
@@ -132,8 +142,26 @@ impl SlackConfigStore {
                 bindings_json,
                 record.last_error,
                 delivery_error_json,
-                opt_ins_json,
             ],
+        )?;
+        self.maybe_maintain_locked(&conn);
+        Ok(())
+    }
+
+    /// Writes the Slack tool opt-ins of a saved connection (the row must exist).
+    pub fn set_tool_opt_ins(
+        &self,
+        connection_id: &str,
+        opt_ins: &SlackToolOptIns,
+    ) -> Result<(), SlackConfigStoreError> {
+        let json = serde_json::to_string(opt_ins)?;
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        conn.execute(
+            "UPDATE slack_connections SET tool_opt_ins_json = ?2 WHERE connection_id = ?1",
+            params![connection_id, json],
         )?;
         self.maybe_maintain_locked(&conn);
         Ok(())

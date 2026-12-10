@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{
     BotId, ItemId, LogEvent, ParentRef, ReplyAddress, SLACK_CONVERSATION_THREAD_PREFIX,
     SlackChannelOp, SlackChannelResult, SlackConnectionConfig, SlackConnectionStatus,
-    SlackLinkCodeView, SlackLinkedUserView, SlackPingView, ThreadId, ThreadKind,
+    SlackLinkCodeView, ThreadId, ThreadKind,
 };
 use goat2_host_channels::slack::auth::SlackAuthDenyReason;
 use goat2_host_channels::slack::conversations::{SlackConversation, SlackConversationStore};
@@ -49,8 +49,7 @@ use goat2_host_channels::slack_helper::{SlackBridgeEvent, SlackTransportError};
 
 /// This host's one Slack connection (the settings page edits one workspace).
 pub const DEFAULT_CONNECTION_ID: &str = "slack-default";
-/// The GOAT account a link code links to: the owner of this host.
-const OWNER_ACCOUNT_ID: &str = "owner";
+use goat2_host_channels::slack::SLACK_OWNER_ACCOUNT_ID as OWNER_ACCOUNT_ID;
 const LINK_CODE_TTL_MS: u64 = 15 * 60 * 1000;
 const LEASE_RENEW_EVERY: Duration = Duration::from_secs(5);
 const FLUSH_EVERY: Duration = Duration::from_secs(2);
