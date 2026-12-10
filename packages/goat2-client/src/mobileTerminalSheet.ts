@@ -72,3 +72,10 @@ export function resolveTerminalSheetFolder(input: string): SheetFolderResult {
 export function terminalsChipCount(terminals: readonly { readonly status: string }[]): number {
   return terminals.filter((terminal) => terminal.status === "running" || terminal.status === "starting").length;
 }
+
+/** "~" and "~/x" with the machine's home folder (the host does not expand them); null while home is unknown. */
+export function expandHomeFolder(path: string, home: string | null): string | null {
+  if (path === HOME_FOLDER) return home;
+  if (path.startsWith("~/")) return home === null ? null : home + path.slice(1);
+  return path;
+}

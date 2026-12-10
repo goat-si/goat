@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  expandHomeFolder,
   machineChips,
   RECENT_FOLDER_LIMIT,
   recentFolderChips,
@@ -42,5 +43,12 @@ describe("unified + sheet", () => {
 
   it("counts live terminals for the Threads chip; exited ones do not count", () => {
     expect(terminalsChipCount([{ status: "running" }, { status: "starting" }, { status: "exited" }, { status: "error" }])).toBe(2);
+  });
+
+  it("expands ~ with the machine's home folder and refuses while home is unknown", () => {
+    expect(expandHomeFolder("~", "/home/me")).toBe("/home/me");
+    expect(expandHomeFolder("~/code", "/Users/me")).toBe("/Users/me/code");
+    expect(expandHomeFolder("~/code", null)).toBeNull();
+    expect(expandHomeFolder("/srv", null)).toBe("/srv");
   });
 });

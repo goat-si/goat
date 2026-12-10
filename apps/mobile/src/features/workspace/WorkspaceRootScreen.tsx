@@ -42,6 +42,9 @@ import { InboxTabScreen } from "./InboxTabScreen";
 import { LibraryTabScreen } from "./LibraryTabScreen";
 import { ThreadsTabDemoView } from "./ThreadsTabDemoView";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
+import { ThreadsTerminalsView } from "./ThreadsTerminalsView";
+import { NewChatOrTerminalSheet } from "./NewChatOrTerminalSheet";
+import { useThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceTabHeaderAboveContext } from "./workspace-tab-header-context";
 import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
 import {
@@ -130,6 +133,10 @@ function WorkspaceRootBody(props: {
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
   const { width: windowWidth } = useWindowDimensions();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
+  // MUX-4: "+" opens the unified [Chat | Terminal] sheet; Chat runs the usual new chat.
+  const [newSheetOpen, setNewSheetOpen] = useState(false);
+  const openNewSheet = () => setNewSheetOpen(true);
+  const threadsFilter = useThreadsTabFilter();
   const primaryColumn = use(NativePrimaryColumnContext);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = useNativeLayoutMetrics();
@@ -361,7 +368,7 @@ function WorkspaceRootBody(props: {
                 {/* The header above already takes the top safe area. */}
                 <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
                   <WorkspaceTabHeaderAboveContext value>
-                    <HomeRouteScreen />
+                    {threadsFilter === "terminals" ? <ThreadsTerminalsView /> : <HomeRouteScreen />}
                   </WorkspaceTabHeaderAboveContext>
                 </SafeAreaInsetsContext>
               </View>
@@ -377,7 +384,10 @@ function WorkspaceRootBody(props: {
         {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (
           <WorkspaceSidebarTabs />
         ) : null}
-        {usesMuseDock ? <WorkspaceMuseDock onNewTask={startNewTask} /> : null}
+        {usesMuseDock ? <WorkspaceMuseDock onNewTask={openNewSheet} /> : null}
+        {newSheetOpen ? (
+          <NewChatOrTerminalSheet onNewChat={startNewTask} onClose={() => setNewSheetOpen(false)} />
+        ) : null}
         <AccountMenuPopover
           open={accountMenuOpen}
           suppressed={settingsOpen}
@@ -389,9 +399,9 @@ function WorkspaceRootBody(props: {
               ? Platform.OS === "ios"
               : state.selectedTab === "threads" && !demoEnabled && !usesCustomHeader
           ) ? (
-          <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
+          <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={openNewSheet} />
         ) : !usesCustomHeader ? (
-          <WorkspaceSectionToolbar onNewTask={startNewTask} showCompose={false} />
+          <WorkspaceSectionToolbar onNewTask={openNewSheet} showCompose={false} />
         ) : null}
       </View>
     </WorkspaceTabsContext>
