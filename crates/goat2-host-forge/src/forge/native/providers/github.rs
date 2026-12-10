@@ -15,6 +15,7 @@ use super::super::{NativeContext, NativeForgeBackend};
 
 mod api;
 mod backend;
+mod git_process;
 mod identity;
 mod policy;
 mod rpc;

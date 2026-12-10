@@ -694,3 +694,70 @@ async fn storage_downloads_stop_at_the_limit_and_report_truncation() {
         "storage never sees the token"
     );
 }
+
+#[tokio::test]
+async fn credentialed_git_carries_the_token_only_in_the_child_environment() {
+    use super::git_process::CredentialedGit;
+    let backend = testkit::backend("http://127.0.0.1:9", None);
+    let cx = backend
+        .test_context(
+            &testkit::identity("github.com", "octocat"),
+            &SecretValue::new(TOKEN),
+            "github.com",
+        )
+        .unwrap();
+    let remote = CredentialedGit::remote_url("GitHub.com", "acme/web");
+    assert_eq!(remote, "https://github.com/acme/web.git");
+    let git = cx.credentialed_git(&remote).unwrap();
+    assert!(!format!("{git:?}").contains(TOKEN));
+    git.run(&["init", "--quiet"], false).await.unwrap();
+    let header = git
+        .run(
+            &["config", "--get", &format!("http.{remote}.extraheader")],
+            false,
+        )
+        .await
+        .unwrap();
+    let encoded = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        format!("x-access-token:{TOKEN}"),
+    );
+    assert_eq!(
+        header.stdout.trim(),
+        format!("AUTHORIZATION: basic {encoded}")
+    );
+    for (key, value) in [
+        ("safe.bareRepository", "explicit"),
+        ("gc.auto", "0"),
+        ("user.name", "GOAT"),
+    ] {
+        assert_eq!(
+            git.run(&["config", "--get", key], false)
+                .await
+                .unwrap()
+                .stdout
+                .trim(),
+            value,
+            "{key}"
+        );
+    }
+    // Nothing reaches the scratch repository's own config file.
+    let local = git
+        .run(&["config", "--local", "--list"], true)
+        .await
+        .unwrap();
+    assert!(!local.stdout.contains(&encoded) && !local.stdout.contains("extraheader"));
+    assert_eq!(
+        git.run(&["rev-parse", "--verify", "HEAD"], true)
+            .await
+            .unwrap()
+            .exit_code,
+        128
+    );
+    assert_eq!(
+        git.run(&["rev-parse", "--verify", "HEAD"], false)
+            .await
+            .unwrap_err(),
+        super::transport::GhError::Request
+    );
+}
