@@ -10,13 +10,14 @@ use goat2_contracts::{
 };
 use goat2_engine_api::{EngineEvent, TurnOutcome};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-static ORDINAL: AtomicU32 = AtomicU32::new(0);
 pub struct TurnContext {
     pub thread_id: ThreadId,
     pub instance_id: ProviderInstanceId,
     pub engine_ref: String,
     pub turn_id: String,
+    pub ordinal: Arc<AtomicU32>,
 }
 pub enum TurnEnd {
     Exited {
@@ -66,7 +67,7 @@ impl Projection {
     ) -> goat2_contracts::TurnItem {
         items::item(
             &self.ctx,
-            ORDINAL.fetch_add(1, Ordering::Relaxed),
+            self.ctx.ordinal.fetch_add(1, Ordering::Relaxed),
             id,
             native,
             status,

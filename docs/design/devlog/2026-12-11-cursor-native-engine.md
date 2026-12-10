@@ -76,7 +76,21 @@ impl auth::CursorAuth {
 
 ## Verification
 
-NOT RUN: everything below until the slices land.
+Slice D partial work: projection ordinals now use a counter passed in `TurnContext`, shared by
+turns of one session and independent between sessions. Session ownership and driver wiring are
+still outstanding; the native engine is not ready to register.
+
+- `scripts/disk-preflight.sh`: passed; 828 GB free, dev-machine check passed.
+- `cargo fmt -p goat2-engine-cursor`: passed.
+- `cargo fmt --check`: passed.
+- `cargo test -p goat2-engine-cursor`: passed, 26 tests, 0 failed.
+- `python3 scripts/check-layers.py --manifests`: passed, 50 crates, 0 violations.
+- `cargo clippy -p goat2-engine-cursor -p goat2-host-engines --all-targets -- -D warnings`:
+  interrupted, exit 130; no result.
+- `cargo test -p goat2-host-engines engine::sdk`: interrupted, exit 130; no result.
+
+NOT RUN: red-first ordinal test on the original implementation; no live `cursor-agent` run.
+NOT RUN: integration, session, factory and host-switch tests until those components are built.
 
 - `cargo fmt --check`
 - `cargo clippy -p goat2-engine-cursor -p goat2-host-engines --all-targets -- -D warnings`

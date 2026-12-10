@@ -7,7 +7,31 @@ fn projection() -> Projection {
         instance_id: "instance".into(),
         engine_ref: "chat".into(),
         turn_id: "turn".into(),
+        ordinal: Arc::new(AtomicU32::new(0)),
     })
+}
+#[test]
+fn ordinals_are_shared_across_turns_but_isolated_between_sessions() {
+    let counter = Arc::new(AtomicU32::new(0));
+    let make = |ordinal| {
+        Projection::new(TurnContext {
+            thread_id: "thread".into(),
+            instance_id: "instance".into(),
+            engine_ref: "chat".into(),
+            turn_id: "turn".into(),
+            ordinal,
+        })
+    };
+    let ordinal = |p: &mut Projection| {
+        let events = p.apply(WireEvent::ToolStarted(call("read", json!({}), None)));
+        match &events[0] {
+            EngineEvent::ItemStarted { item, .. } => item.ordinal,
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(ordinal(&mut make(counter.clone())), 0);
+    assert_eq!(ordinal(&mut make(counter)), 1);
+    assert_eq!(ordinal(&mut make(Arc::new(AtomicU32::new(0)))), 0);
 }
 fn call(name: &str, args: serde_json::Value, result: Option<ToolResult>) -> ToolCall {
     ToolCall {
