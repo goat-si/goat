@@ -98,3 +98,37 @@ deleted with their exports instead of kept as shims:
   only its own test called; both are deleted and `releaseResource` keeps `releaseResourceAttributes`. The ratchet is
   back at or under its baseline.
 
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat2_cut3e-v1-shared-prune-client` | Cut 3E lead (cc-03) | prune + moves above, merged with `origin/goat2` `30b04c1eb1` | this entry's commit (2026-12-11) |
+| `goat2_cut2c-mobile-shared-to-client` (#5122) | Cut 2C | overlap listed under Goal and limits | open |
+
+## Verification Proofs
+
+Observed on the branch tip after merging `origin/goat2` `30b04c1eb1` (net change against the merge base: 195 files,
++1,645 / -26,398; `packages/v1/shared/src` 474 -> 332 files):
+
+- `pnpm -r --workspace-concurrency=1 typecheck` -> exit 0 (web incl. `tsconfig.v1.json`, mobile, desktop, forge-helper,
+  client, v1 packages).
+- `pnpm check:ratchets` -> exit 0: `goat2-client-impure-imports` 0 / 0, `non-null-assertions` 0 / 0,
+  `ts-orphan-exports-and-stubs` 302 / 302.
+- `pnpm check:parity` 0 findings; `pnpm check:i18n` 0 new; `python3 scripts/v1-lift.py --check` 0 problems;
+  `bash scripts/test-v1-lift.sh` ok; `node scripts/check-discipline.ts <merge-base> HEAD` 0 findings.
+- `@goat2/client` vitest: 155 files, 1,637 tests passed. `@goat/shared` (`vp test`): 146 files passed, 1 skipped;
+  1,962 tests passed, 5 skipped (the same skips as before the change). `apps/mobile` tests beside every changed mobile
+  file: 9 files, 103 tests passed. `packages/v1/client-runtime` `src/authorization` (the `pairingCode` caller): 6 files,
+  67 tests passed.
+- Reachability rerun on the tip (comment lines and this cut's lift lists excluded as roots): 0 unreachable production
+  files outside #5122's set.
+- Review: Codex `gpt-6.1-terra` (high). A first full-scope round stopped early with one P2 (the #5122 mobile overlap,
+  recorded above) and no verdict; split rounds then gave R1 prune reachability PASS and R2 moves PASS, no P0/P1, on
+  `b6a3ccbb93`. The later ratchet-driven commit (`cliPath`/`cliRelease`/`releaseChannelOf` prune, `qrCode` kept in
+  v1, `pairingCode` moved, `opencodexCompat` without non-null assertions) got the lead's check above, not a third round.
+
+NOT RUN: iOS Simulator / Android emulator evidence for the `apps/mobile` import repoints (cc-03 is Linux; the PR
+Evidence check needs a Mac to boot `GOAT Dev iPhone` per `.agents/skills/test-goat-mobile/SKILL.md`); full CI
+(`scripts/ci-full.sh`); the whole `apps/mobile` suite (only tests beside changed files ran).
+
