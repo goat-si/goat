@@ -1,0 +1,33 @@
+{
+  "name": "labels-http-404",
+  "rpc": {
+    "method": "pr.label_candidates",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7?include_diverged_commits_count=true"
+      },
+      "response": {
+        "status": 404,
+        "json": {}
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/labels?per_page=100&include_ancestor_groups=true"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    }
+  ]
+}

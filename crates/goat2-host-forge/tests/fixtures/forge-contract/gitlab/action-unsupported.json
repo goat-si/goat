@@ -1,0 +1,15 @@
+{
+  "name": "action-unsupported",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "delete-branch"
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": []
+}
