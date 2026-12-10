@@ -327,6 +327,26 @@ pub(crate) fn create_bot(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_create_bot(
+    host: &Host,
+    name: String,
+    purpose: String,
+    face: BotFace,
+    model_selection: ModelSelection,
+    role: BotRole,
+) -> Result<BotProfile, StoreError> {
+    create_bot_chosen_by(
+        host,
+        name,
+        purpose,
+        face,
+        model_selection,
+        role,
+        ModelChooser::Person,
+    )
+}
+
 /// [create_bot] recording who chose `model_selection`.
 fn create_bot_chosen_by(
     host: &Host,

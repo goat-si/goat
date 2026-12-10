@@ -1,9 +1,9 @@
 //! Bots on the host (PRD part2/bot.md). Host-core keeps the bot policy kernel the actor consults on
-//! every turn (`capabilities`, `registry`, `routing`, `escalation`, `asks`, `models`, `model_policy`) and
+//! every turn (`capabilities`, `registry`, `routing`, `escalation`, `asks`, `models`, `model_policy`),
 //! the host-wide feed (`attention`, `alerts`, `decisions`, `expiry`), the bot commands from the UI
-//! (`commands`, the registry's write path) and the bot tool limits (`tools`). The bot services (briefs, receipt
-//! guards, waits, the Pool, the work ledger and watchdog, proposals, bot notes over MCP, bot chat tabs
-//! and the bot commands) live in goat2-host-bot (docs/design/adr-host-core-upward-mcp-bot-split.md,
+//! (`commands`, the registry's write path) and the bot tool limits (`tools`). The bot services
+//! (briefs, receipt guards, waits, the Pool, the work ledger and watchdog, proposals, bot notes over
+//! MCP, bot chat tabs) live in goat2-host-bot (docs/design/adr-host-core-upward-mcp-bot-split.md,
 //! Wave B S3); the core calls them through single-call hooks that forward to the installed
 //! [runtime::BotRuntime], and the modules that moved keep their `crate::bot::<module>` paths here
 //! (`hooks`).

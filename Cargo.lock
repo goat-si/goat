@@ -1506,6 +1506,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-fleet",
  "goat2-host-api",
+ "goat2-host-channels",
  "goat2-host-core",
  "goat2-host-kit",
  "goat2-host-memory",

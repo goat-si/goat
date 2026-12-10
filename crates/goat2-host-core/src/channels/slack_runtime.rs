@@ -454,3 +454,38 @@ use flow::{event_loop, outbound_loop, scan_all};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_install(host: &Host, factory: Option<TransportFactory>) -> Option<Arc<SlackRuntime>> {
+    install(host, factory)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_handle_command(host: &Host, request: SlackChannelOp) -> CommandReply {
+    handle_command(host, request).await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_flush_once(rt: &Arc<SlackRuntime>, connection_id: &str, lease_seq: u64) {
+    flush_once(rt, connection_id, lease_seq).await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str) {
+    flow::scan_thread(host, rt, thread_id).await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl SlackRuntime {
+    pub fn test_running_lease(&self, connection_id: &str) -> Option<u64> {
+        self.running_lease(connection_id)
+    }
+
+    pub fn test_shown(&self, thread_id: &str) -> goat2_host_channels::slack_agent::Shown {
+        self.agent.shown(thread_id)
+    }
+
+    pub fn test_stream_ok(&self, connection_id: &str) -> bool {
+        self.agent.stream_ok(connection_id)
+    }
+}

@@ -1,10 +1,11 @@
 //! GOAT 2 host: the bot services, moved up out of goat2-host-core
 //! (docs/design/adr-host-core-upward-mcp-bot-split.md, Wave B S3): session briefs and their rotation,
 //! receipt guards for a person's messages, waits, the Pool (join, brain lease, replication, views), the
-//! bot work ledger and its watchdog, proposals, bot notes over MCP, bot chat tabs and the bot commands.
+//! bot work ledger and its watchdog, proposals, bot notes over MCP and bot chat tabs.
 //!
 //! Host-core keeps the bot policy kernel (capabilities, registry, routing, escalation, asks, models,
-//! model policy) and the host-wide feed (attention, alerts, decisions) and reaches this crate only
+//! model policy), the host-wide feed (attention, alerts, decisions, expiry), the bot commands (the
+//! registry's write path) and the bot tool limits, and reaches this crate only
 //! through [goat2_host_core::bot::runtime::BotRuntime], which [BotService] implements and the facade
 //! installs through `HostOptions.bot_runtime`.
 //!

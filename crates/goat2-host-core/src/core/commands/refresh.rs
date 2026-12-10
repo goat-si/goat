@@ -164,12 +164,12 @@ pub(super) async fn warm_thread_folders(host: &Host) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) static MEMORY_TEST_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::core) async fn pause_test_memory(key: &str) {
     let pause = MEMORY_TEST_PAUSE.lock().unwrap().remove(key);
     if let Some(pause) = pause {
@@ -214,7 +214,7 @@ pub(super) static MERGE_TEST_FAIL_SETTLEMENT: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<String>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct MergeTestPause {
     pub(crate) entered: tokio::sync::oneshot::Sender<()>,
     pub(crate) release: tokio::sync::oneshot::Receiver<()>,

@@ -68,9 +68,9 @@ use self::execute_10_16::*;
 use self::execute_11_13::*;
 use self::merge_back::*;
 pub(crate) use self::providers::*;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use self::refresh::*;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use self::refresh::*;
 pub(crate) use self::routing::*;
 use self::secrets::*;
@@ -3188,3 +3188,19 @@ impl WsHost for Host {
 
 #[cfg(test)]
 mod dedupe_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_pause_memory(
+    key: String,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release) = tokio::sync::oneshot::channel();
+    MEMORY_TEST_PAUSE
+        .lock()
+        .unwrap()
+        .insert(key, MergeTestPause { entered, release });
+    (entered_rx, release_tx)
+}

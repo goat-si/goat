@@ -826,3 +826,8 @@ pub fn start(host: &Host) {
 #[cfg(test)]
 #[path = "models_tests.rs"]
 mod tests;
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_is_checking_status(entry: &ServerProviderEntry) -> bool {
+    is_checking_status(entry)
+}

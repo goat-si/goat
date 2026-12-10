@@ -421,3 +421,8 @@ mod tests {
         assert!(!effective_bot_capabilities(&bot).personal_memory);
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool {
+    personal_memory_access(host, thread_id)
+}

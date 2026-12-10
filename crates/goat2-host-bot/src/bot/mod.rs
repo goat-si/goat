@@ -1,8 +1,8 @@
 //! The bot services (PRD part2/bot.md), moved up out of goat2-host-core
 //! (docs/design/adr-host-core-upward-mcp-bot-split.md, Wave B S3): a bot's default model resolved
 //! against the live provider catalog, bot notes (bot.md 6), the session brief and its rotation,
-//! receipt guards for a person's messages (bot-reply.md), waits, the Pool, the work ledger, and the
-//! bot commands from the UI. Host-core calls in through [runtime::BotService]; the kernel modules it
+//! receipt guards for a person's messages (bot-reply.md), waits, the Pool, the work ledger and
+//! proposals. Host-core calls in through [runtime::BotService]; the kernel modules it
 //! keeps are re-exported here at their old paths.
 
 // The bot kernel and the host-wide feed, kept in goat2-host-core.
@@ -16,6 +16,8 @@ pub mod brief;
 #[cfg(test)]
 mod capabilities_moved_tests;
 pub mod chat_tabs;
+#[cfg(test)]
+mod core_tests;
 pub mod guards;
 pub mod mcp;
 pub mod pool;
