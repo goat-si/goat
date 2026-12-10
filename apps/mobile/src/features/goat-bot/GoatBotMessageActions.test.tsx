@@ -20,6 +20,7 @@ const native = vi.hoisted(() => ({
   announcements: [] as string[],
   opened: [] as string[],
 }));
+const shareFails = vi.hoisted(() => ({ value: false }));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   // A click is a tap and a context menu a long press. As with React Native's responder, the
@@ -36,6 +37,10 @@ vi.mock("react-native", async () => {
           .join(","),
         "data-accessible": props.accessible === undefined ? undefined : String(props.accessible),
         "data-selectable": props.selectable ? "true" : undefined,
+        "data-size":
+          typeof (props.style as { width?: unknown } | undefined)?.width === "number"
+            ? String((props.style as { width: number }).width)
+            : undefined,
         ref: (node: A11yNode | null) => {
           if (node) node.__a11y = props.onAccessibilityAction as A11yNode["__a11y"];
         },
@@ -87,6 +92,7 @@ vi.mock("react-native", async () => {
     },
     Share: {
       share: async (content: unknown) => {
+        if (shareFails.value) throw new Error("no share sheet");
         native.shares.push(content);
         return { action: "sharedAction" };
       },
@@ -178,6 +184,7 @@ beforeEach(() => {
   native.shares.length = 0;
   native.announcements.length = 0;
   native.opened.length = 0;
+  shareFails.value = false;
   clipboard.copy.mockClear();
   clipboard.copy.mockImplementation(async () => true);
   onSend.mockClear();
@@ -368,3 +375,47 @@ it("a question's words take the long press, and its choices still pick", async (
   expect(clipboard.copy).toHaveBeenLastCalledWith("Ship it now?", { target: "message" });
 });
 
+
+it("in a reply split around a table, each plain prose card keeps the long press, and the table keeps its own Copy table", async () => {
+  const words = ["Here are the numbers.", "", "| Day | Runs |", "| --- | --- |", "| Mon | 3 |", "", "That is all for today."].join("\n");
+  await show(bot(words));
+  const cards = [...container.querySelectorAll<A11yNode>('[data-testid="goat-bot-message"]')];
+  expect(cards.map((card) => card.textContent)).toEqual(["Here are the numbers.", "That is all for today."]);
+  expect(container.querySelector('[aria-label="Copy table"]')).not.toBeNull();
+  await longPress(cards[1] ?? null);
+  await pick(0);
+  expect(clipboard.copy).toHaveBeenLastCalledWith("That is all for today.", { target: "message" });
+});
+
+it("a message that holds files keeps them separate for screen readers and gives its words the actions", async () => {
+  await show({ ...person("see attached"), attachments: [{ id: "f1", type: "file", name: "notes.txt" }] } as GoatBotRow);
+  const surfaces = [...container.querySelectorAll<A11yNode>('[data-testid="goat-bot-message"]')];
+  const words = surfaces.find((node) => node.getAttribute("data-accessible") === "true");
+  expect(words?.getAttribute("aria-label")).toMatch(/^You, .+: see attached$/);
+  expect(words?.textContent).toBe("see attached");
+  expect(words?.getAttribute("data-actions")).toBe("Copy,Select text,Share");
+  await screenReader(words ?? null, "copy");
+  expect(clipboard.copy).toHaveBeenLastCalledWith("see attached", { target: "message" });
+});
+
+it("shows a visible error when copying or sharing fails", async () => {
+  clipboard.copy.mockImplementation(async () => false);
+  await show(bot("Ship it today."));
+  await longPress(message());
+  await pick(0);
+  expect(native.alerts.map((alert) => alert.title)).toEqual(["Could not copy"]);
+  shareFails.value = true;
+  await longPress(message());
+  await pick(2);
+  await act(async () => {});
+  expect(native.alerts.map((alert) => alert.title)).toEqual(["Could not copy", "Could not share"]);
+});
+
+it("gives the Copy button a real 44pt target, 48dp on Android", async () => {
+  await show(bot("Ship it today."));
+  expect(copyButton()?.getAttribute("data-size")).toBe("44");
+  await act(async () => root?.unmount());
+  native.platform.OS = "android";
+  await show(bot("Ship it today."));
+  expect(copyButton()?.getAttribute("data-size")).toBe("48");
+});

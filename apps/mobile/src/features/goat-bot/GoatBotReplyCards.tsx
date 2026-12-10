@@ -1,4 +1,8 @@
-import type { GoatBotGroupPosition, GoatBotReplyRepository } from "@goat/client-runtime/goatBot";
+import {
+  hasGoatBotMarkdown,
+  type GoatBotGroupPosition,
+  type GoatBotReplyRepository,
+} from "@goat/client-runtime/goatBot";
 import { memo, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 
@@ -12,6 +16,10 @@ import {
   goatBotReplyPartSource,
   splitGoatBotReply,
 } from "./goatBotReplyParts";
+
+/** Words the chat draws as plain text take the message long press; Markdown keeps its native one. */
+const plainWords = (text: string) =>
+  text.trim() !== "" && !hasGoatBotMarkdown(text) ? text : undefined;
 
 /**
  * A bot reply as cards: its words, then each table in a card of its own, then the words after it.
@@ -35,10 +43,10 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
   readonly collapsible?: boolean;
   readonly streaming?: boolean;
   /**
-   * The words a long press of a one-card reply offers to copy, select or share. Left out for a
-   * reply the native Markdown view draws: its own long press selects text and opens link menus.
+   * Each card of plain words takes a long press for Copy, Select text and Share. A card the native
+   * Markdown view draws keeps its own long press, which selects text and opens link menus.
    */
-  readonly actionsText?: string | undefined;
+  readonly messageActions?: boolean;
 }) {
   const parts = useMemo(() => splitGoatBotReply(props.text), [props.text]);
   const keys = useMemo(() => goatBotReplyPartKeys(props.text, parts), [parts, props.text]);
@@ -55,7 +63,7 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
       <GoatBotCard
         groupPosition={props.groupPosition}
         wide={hasGoatBotLiveVisual(props.text)}
-        actionsText={props.actionsText}
+        actionsText={props.messageActions ? plainWords(props.text) : undefined}
       >
         {props.collapsible ? (
           <GoatBotCollapsibleBubble
@@ -99,6 +107,7 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
             key={keys[index]}
             groupPosition={props.groupPosition}
             wide={hasGoatBotLiveVisual(goatBotReplyPartSource(part))}
+            actionsText={props.messageActions ? plainWords(goatBotReplyPartSource(part)) : undefined}
           >
             {prose}
           </GoatBotCard>

@@ -23,6 +23,7 @@ import { GoatBotDayStamp } from "./GoatBotDayStamp";
 import { GoatBotHtmlRenderRow } from "./GoatBotHtmlRender";
 import { GoatBotLinkedText } from "./GoatBotLinkedText";
 import { GoatBotMarkdown } from "./GoatBotMarkdown";
+import { GoatBotMessageActions } from "./GoatBotMessageActions";
 import {
   GoatBotBotCaption,
   GoatBotPersonCaption,
@@ -190,8 +191,19 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   if (row.kind === "user") {
     const time = goatBotTime(row.createdAt);
     const spoken = time ? `You, ${time}: ${row.text}` : `You: ${row.text}`;
-    // A pill holding files keeps them separate for screen readers; the words then speak alone.
+    // A pill holding files keeps them separate for screen readers; its words then are their own
+    // element with the same actions.
     const holdsFiles = row.attachments !== undefined && row.attachments.length > 0;
+    const words = row.text ? (
+      <Text
+        // The element that speaks the words is the one around them, never a second stop.
+        accessible={false}
+        className="text-goat-person-message-foreground"
+        style={bodyText}
+      >
+        {row.text}
+      </Text>
+    ) : null;
     return (
       <View className="items-end gap-1" style={{ marginTop }}>
         <GoatBotPersonPill
@@ -202,17 +214,13 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           }
         >
           <View className="gap-1">
-            {row.text ? (
-              <Text
-                // Inside a pill that speaks as one element the words are not a second stop.
-                accessible={holdsFiles}
-                accessibilityLabel={spoken}
-                className="text-goat-person-message-foreground"
-                style={bodyText}
-              >
-                {row.text}
-              </Text>
-            ) : null}
+            {words !== null && holdsFiles ? (
+              <GoatBotMessageActions text={row.text} accessibilityLabel={spoken}>
+                {words}
+              </GoatBotMessageActions>
+            ) : (
+              words
+            )}
             {row.attachments && row.attachments.length > 0 ? (
               props.environmentId != null &&
               props.onPressMediaPreview !== undefined &&
@@ -321,7 +329,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           groupPosition={row.groupPosition}
           collapsible
           streaming={props.streaming}
-          actionsText={actionsText}
+          messageActions
         />
       )}
       <GoatBotReplyFiles text={row.text} />

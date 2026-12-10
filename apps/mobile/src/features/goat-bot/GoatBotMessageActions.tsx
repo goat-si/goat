@@ -16,6 +16,7 @@ import {
 } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import * as Dialog from "../../components/ui/Dialog";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
@@ -37,9 +38,8 @@ const COPY_BUTTON_ACCESSIBILITY_ACTIONS = [
   { name: "activate" },
   ...MESSAGE_ACCESSIBILITY_ACTIONS.filter((action) => action.name !== "copy"),
 ];
-const COPY_BUTTON_SIZE = 24;
-// 24pt plus the slop on each side: 44pt on iOS, 48dp on Android.
-const COPY_BUTTON_HIT_SLOP = Platform.OS === "android" ? 12 : 10;
+// A real 44pt (iOS) / 48dp (Android) box: hitSlop cannot reach past the caption row it sits in.
+const copyButtonSize = () => (Platform.OS === "android" ? 48 : 44);
 
 function isMessageAction(name: string): name is GoatBotMessageAction {
   return name === "copy" || name === "select" || name === "share";
@@ -54,9 +54,17 @@ function useGoatBotMessageActions(text: string) {
   const { themeAppearance } = useAppearancePreferences();
   const [selecting, setSelecting] = useState(false);
   const perform = (action: GoatBotMessageAction) => {
-    if (action === "copy") void copy(text);
-    else if (action === "select") setSelecting(true);
-    else void Share.share({ message: text }).catch(() => {});
+    if (action === "copy") {
+      // Sighted people see the failure too, as the coding thread's Copy shows it.
+      void copy(text).then((done) => {
+        if (!done) Dialog.alert("Could not copy", "Try again.");
+      });
+    } else if (action === "select") setSelecting(true);
+    else {
+      void Share.share({ message: text }).catch(() =>
+        Dialog.alert("Could not share", "Try again."),
+      );
+    }
   };
   const open = () => {
     triggerGoatBotSelectionHaptic();
@@ -133,6 +141,7 @@ export function GoatBotMessageActions(props: {
  */
 export function GoatBotMessageCopyButton(props: { readonly text: string }) {
   const actions = useGoatBotMessageActions(props.text);
+  const size = copyButtonSize();
   return (
     <>
       <Pressable
@@ -140,11 +149,10 @@ export function GoatBotMessageCopyButton(props: { readonly text: string }) {
         accessibilityLabel={actions.copied ? "Copied" : "Copy message"}
         accessibilityActions={COPY_BUTTON_ACCESSIBILITY_ACTIONS}
         onAccessibilityAction={actions.onAccessibilityAction}
-        hitSlop={COPY_BUTTON_HIT_SLOP}
         onPress={() => actions.perform("copy")}
         onLongPress={actions.open}
         className="items-center justify-center active:opacity-50"
-        style={{ width: COPY_BUTTON_SIZE, height: COPY_BUTTON_SIZE }}
+        style={{ width: size, height: size }}
       >
         <SymbolView
           name={actions.copied ? "checkmark" : "doc.on.doc"}

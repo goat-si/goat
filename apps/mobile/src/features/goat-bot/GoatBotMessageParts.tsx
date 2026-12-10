@@ -224,9 +224,9 @@ export function GoatBotBotCaption(props: {
     </Text>
   ) : null;
   if (copyText === undefined) return timeText;
-  // The icon lines up with the bubble's text when it stands alone.
+  // The button's box is wider than its icon: pulled left so the icon lines up with the time or text.
   return (
-    <View className="flex-row items-center gap-2" style={{ marginLeft: showsTime ? 14 : 8 }}>
+    <View className="flex-row items-center" style={{ marginLeft: showsTime ? 14 : 0 }}>
       {timeText}
       <GoatBotMessageCopyButton text={copyText} />
     </View>
