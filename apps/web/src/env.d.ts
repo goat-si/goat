@@ -48,7 +48,83 @@ export interface DesktopPendingUpdate {
   readonly downloadedAt: string;
 }
 
+export type DesktopUpdateStatus =
+  | "disabled"
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "staging"
+  | "ready"
+  | "downloaded"
+  | "restarting_confirm_active"
+  | "restarting_stopping_work"
+  | "restarting_swapping"
+  | "relaunching"
+  | "error"
+  | "error_retryable"
+  | "error_permission"
+  | "error_disk_space"
+  | "error_translocated_or_readonly"
+  | "timeout_stalled"
+  | "unlinked_bundle_restart_required";
+
+export type DesktopUpdateStagingSubPhase =
+  | "mounting"
+  | "extracting"
+  | "verifying_signature"
+  | "preplacing"
+  | "cleaning";
+
+export interface DesktopUpdateProgress {
+  readonly percent: number | null;
+  readonly transferredBytes?: number;
+  readonly totalBytes?: number;
+  readonly bytesPerSecond?: number;
+}
+
+export interface DesktopUpdateRestartPhase {
+  readonly attemptId: string;
+  readonly startedAtMs: number;
+  readonly deadlineMs: number;
+  readonly activeWorkCount: number | null;
+  readonly activeWorkLabel?: string;
+  readonly stoppingStep?: "pausing_runs" | "flushing_threads" | "closing_helpers" | "swapping";
+  readonly preStaged: boolean;
+  readonly stalled?: boolean;
+}
+
+export interface DesktopUpdateErrorDetail {
+  readonly context: "check" | "download" | "stage" | "restart" | "environment";
+  readonly code: string | null;
+  readonly message: string;
+  readonly requiredBytes?: number;
+  readonly availableBytes?: number;
+  readonly logPath?: string;
+  readonly manualDownloadVersion?: string;
+}
+
+export interface AppliedDesktopUpdateInfo {
+  readonly fromVersion: string;
+  readonly targetVersion: string;
+  readonly releaseNotes: readonly DesktopUpdateReleaseNote[];
+}
+
+export interface ConfirmUpdateWorkspaceResult {
+  readonly confirmed: boolean;
+  readonly appliedUpdate?: AppliedDesktopUpdateInfo;
+}
+
+export interface DesktopUpdateInstallRequest {
+  readonly mode?: "interactive" | "force" | "when-work-finishes" | "cancel";
+  readonly attemptId?: string;
+}
+
 export interface DesktopUpdateState {
+  readonly epoch?: string;
+  readonly seq?: number;
   readonly installPolicy: DesktopUpdateInstallPolicy;
   readonly pendingUpdate: DesktopPendingUpdate | null;
   readonly recoveryStatus: "restoring" | "needs-network" | null;
@@ -72,19 +148,18 @@ export interface DesktopUpdateState {
   };
   readonly installationNotice?: string;
   readonly enabled: boolean;
-  readonly status:
-    | "disabled"
-    | "idle"
-    | "checking"
-    | "up-to-date"
-    | "available"
-    | "downloading"
-    | "downloaded"
-    | "error";
+  readonly status: DesktopUpdateStatus;
   readonly channel: DesktopUpdateChannel;
   readonly currentVersion: string;
   readonly availableVersion: string | null;
   readonly downloadedVersion: string | null;
+  readonly stagedVersion?: string | null;
+  readonly stagingPhase?: DesktopUpdateStagingSubPhase | null;
+  readonly preStaged?: boolean;
+  readonly progress?: DesktopUpdateProgress | null;
+  readonly restart?: DesktopUpdateRestartPhase | null;
+  readonly errorDetail?: DesktopUpdateErrorDetail | null;
+  readonly lastAppliedUpdate?: AppliedDesktopUpdateInfo;
   readonly releaseNotes: readonly DesktopUpdateReleaseNote[];
   readonly omittedReleaseCount: number;
   readonly downloadPercent: number | null;
@@ -308,9 +383,12 @@ export interface Goat2DesktopBridge {
   setInstallPolicy?(policy: DesktopUpdateInstallPolicy): Promise<DesktopUpdateState>;
   checkForUpdate?(): Promise<{ readonly checked: boolean; readonly state: DesktopUpdateState }>;
   downloadUpdate?(): Promise<UpdateActionResult>;
-  installUpdate?(): Promise<UpdateActionResult>;
-  /** The workspace mounted after an update applied (GOAT 1 #3992). True when the desktop cleared its install record. */
-  confirmUpdateWorkspace?(): Promise<boolean>;
+  installUpdate?(request?: DesktopUpdateInstallRequest): Promise<UpdateActionResult>;
+  forceQuitAndRelaunchUpdate?(): Promise<UpdateActionResult>;
+  openUpdateLog?(): Promise<boolean>;
+  dismissPostUpdateNotice?(): Promise<DesktopUpdateState>;
+  /** The workspace mounted after an update applied (GOAT 1 #3992). Clears the install record and returns applied metadata. */
+  confirmUpdateWorkspace?(): Promise<ConfirmUpdateWorkspaceResult | boolean>;
   onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void;
   captureMacSnapShot?(options: DesktopSnapShotOptions): Promise<DesktopSnapShotCaptureResult>;
   getSnapShotState?(): Promise<DesktopSnapShotState>;

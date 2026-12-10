@@ -45,7 +45,11 @@ import type {
 } from "./preview/previewContracts.ts";
 import type { UpdateActionResult } from "./updates/DesktopUpdates.ts";
 import type { DesktopUpdateChannel } from "./updates/updateChannels.ts";
-import type { DesktopUpdateState } from "./updates/updateMachine.ts";
+import type {
+  ConfirmUpdateWorkspaceResult,
+  DesktopUpdateInstallRequest,
+  DesktopUpdateState,
+} from "./updates/updateMachine.ts";
 import type {
   DesktopSnapShotEvent,
   DesktopSnapShotSettingsPatch,
@@ -496,139 +500,7 @@ function normalizePermissionGuideTarget(
   return { ok: true, target: normalized };
 }
 
-function isValidUpdateChannel(value: unknown): value is DesktopUpdateChannel {
-  return value === "latest" || value === "nightly" || value === "dev";
-}
-
-function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateState {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const s = value as Record<string, unknown>;
-  if (
-    s["installPolicy"] !== "restart-when-idle" &&
-    s["installPolicy"] !== "install-on-quit" &&
-    s["installPolicy"] !== "paused"
-  ) {
-    return false;
-  }
-  if (
-    s["status"] !== "disabled" &&
-    s["status"] !== "idle" &&
-    s["status"] !== "checking" &&
-    s["status"] !== "up-to-date" &&
-    s["status"] !== "available" &&
-    s["status"] !== "downloading" &&
-    s["status"] !== "downloaded" &&
-    s["status"] !== "error"
-  ) {
-    return false;
-  }
-  if (!isValidUpdateChannel(s["channel"])) return false;
-  if (
-    typeof s["enabled"] !== "boolean" ||
-    typeof s["currentVersion"] !== "string" ||
-    typeof s["hostArch"] !== "string" ||
-    typeof s["appArch"] !== "string" ||
-    typeof s["runningUnderArm64Translation"] !== "boolean" ||
-    typeof s["canRetry"] !== "boolean"
-  ) {
-    return false;
-  }
-  if (!Array.isArray(s["releaseNotes"])) return false;
-  for (const entry of s["releaseNotes"]) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
-    const note = entry as Record<string, unknown>;
-    if (
-      typeof note["version"] !== "string" ||
-      !Array.isArray(note["items"]) ||
-      !note["items"].every((line) => typeof line === "string") ||
-      typeof note["totalItems"] !== "number" ||
-      !Number.isFinite(note["totalItems"]) ||
-      note["totalItems"] < 0
-    ) {
-      return false;
-    }
-    if (note["intro"] !== undefined && typeof note["intro"] !== "string") return false;
-    if (note["stats"] !== undefined && typeof note["stats"] !== "string") return false;
-    if (note["releasedAt"] !== undefined && typeof note["releasedAt"] !== "string") return false;
-  }
-  if (
-    typeof s["omittedReleaseCount"] !== "number" ||
-    !Number.isFinite(s["omittedReleaseCount"]) ||
-    s["omittedReleaseCount"] < 0
-  ) {
-    return false;
-  }
-  const percent = s["downloadPercent"];
-  if (percent !== null && (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100)) {
-    return false;
-  }
-  if (
-    (s["availableVersion"] !== null && typeof s["availableVersion"] !== "string") ||
-    (s["downloadedVersion"] !== null && typeof s["downloadedVersion"] !== "string") ||
-    (s["checkedAt"] !== null && typeof s["checkedAt"] !== "string") ||
-    (s["message"] !== null && typeof s["message"] !== "string")
-  ) {
-    return false;
-  }
-  if (
-    s["errorContext"] !== null &&
-    s["errorContext"] !== "check" &&
-    s["errorContext"] !== "download" &&
-    s["errorContext"] !== "install"
-  ) {
-    return false;
-  }
-  if (
-    s["recoveryStatus"] !== null &&
-    s["recoveryStatus"] !== "restoring" &&
-    s["recoveryStatus"] !== "needs-network"
-  ) {
-    return false;
-  }
-  if (
-    s["pendingRestartReason"] !== null &&
-    s["pendingRestartReason"] !== "running-work" &&
-    s["pendingRestartReason"] !== "busy" &&
-    s["pendingRestartReason"] !== "unknown" &&
-    s["pendingRestartReason"] !== "paused"
-  ) {
-    return false;
-  }
-  if (s["notAppliedVersion"] !== undefined && typeof s["notAppliedVersion"] !== "string") return false;
-  const failure = s["lastInstallFailure"];
-  if (failure !== undefined) {
-    if (typeof failure !== "object" || failure === null || Array.isArray(failure)) return false;
-    const f = failure as Record<string, unknown>;
-    const optionalLine = (key: string) => f[key] === undefined || typeof f[key] === "string";
-    if (
-      typeof f["version"] !== "string" ||
-      (f["installerExitCode"] !== null &&
-        (typeof f["installerExitCode"] !== "number" || !Number.isSafeInteger(f["installerExitCode"]))) ||
-      (f["folder"] !== null && typeof f["folder"] !== "string") ||
-      (f["helperExitCode"] !== undefined &&
-        (typeof f["helperExitCode"] !== "number" || !Number.isSafeInteger(f["helperExitCode"]))) ||
-      !optionalLine("reason") ||
-      !optionalLine("blocker") ||
-      !optionalLine("detail")
-    ) {
-      return false;
-    }
-  }
-  if (s["installationNotice"] !== undefined && typeof s["installationNotice"] !== "string") return false;
-  const pending = s["pendingUpdate"];
-  if (pending !== null) {
-    if (typeof pending !== "object" || Array.isArray(pending)) return false;
-    const p = pending as Record<string, unknown>;
-    if (
-      typeof p["version"] !== "string" ||
-      !isValidUpdateChannel(p["channel"]) ||
-      typeof p["downloadedAt"] !== "string"
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
+// Update state payload validation lives in ./updates/updateStateValidator.ts (zero Node builtins).
 
 function isSnapShotMode(value: unknown): boolean {
   return value === "interactive" || value === "window" || value === "display" || value === "rect";
@@ -738,6 +610,108 @@ function isDesktopSnapShotEventPayload(value: unknown): value is DesktopSnapShot
     );
   }
   return false;
+}
+
+const UPDATE_STATUSES = new Set([
+  "disabled", "idle", "checking", "up-to-date", "up_to_date", "available", "downloading", "staging", "ready", "downloaded",
+  "restarting_confirm_active", "restarting_stopping_work", "restarting_swapping", "relaunching",
+  "error", "error_retryable", "error_permission", "error_disk_space", "error_translocated_or_readonly",
+  "timeout_stalled", "unlinked_bundle_restart_required",
+]);
+const UPDATE_CHANNELS = new Set(["latest", "nightly", "dev"]);
+const UPDATE_POLICIES = new Set(["restart-when-idle", "install-on-quit", "paused"]);
+const UPDATE_STAGING_PHASES = new Set(["mounting", "extracting", "verifying_signature", "preplacing", "cleaning"]);
+const UPDATE_STOPPING_STEPS = new Set(["pausing_runs", "flushing_threads", "closing_helpers", "swapping"]);
+const UPDATE_ERROR_DETAIL_CTX = new Set(["check", "download", "stage", "restart", "environment"]);
+
+function isReleaseNotesArray(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  return value.every((entry) => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
+    const n = entry as Record<string, unknown>;
+    return (
+      typeof n["version"] === "string" &&
+      Array.isArray(n["items"]) &&
+      n["items"].every((line) => typeof line === "string") &&
+      typeof n["totalItems"] === "number" &&
+      Number.isFinite(n["totalItems"]) &&
+      n["totalItems"] >= 0 &&
+      (n["intro"] === undefined || typeof n["intro"] === "string") &&
+      (n["stats"] === undefined || typeof n["stats"] === "string") &&
+      (n["releasedAt"] === undefined || typeof n["releasedAt"] === "string")
+    );
+  });
+}
+
+function isNonNegOpt(v: unknown): boolean {
+  return v === undefined || (typeof v === "number" && Number.isFinite(v) && v >= 0);
+}
+
+function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateState {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  if (
+    typeof s["installPolicy"] !== "string" || !UPDATE_POLICIES.has(s["installPolicy"]) ||
+    typeof s["status"] !== "string" || !UPDATE_STATUSES.has(s["status"]) ||
+    typeof s["channel"] !== "string" || !UPDATE_CHANNELS.has(s["channel"]) ||
+    (s["epoch"] !== undefined && typeof s["epoch"] !== "string") ||
+    (s["seq"] !== undefined && (typeof s["seq"] !== "number" || !Number.isSafeInteger(s["seq"]) || s["seq"] < 0)) ||
+    typeof s["enabled"] !== "boolean" || typeof s["currentVersion"] !== "string" ||
+    typeof s["hostArch"] !== "string" || typeof s["appArch"] !== "string" ||
+    typeof s["runningUnderArm64Translation"] !== "boolean" || typeof s["canRetry"] !== "boolean" ||
+    !isReleaseNotesArray(s["releaseNotes"]) ||
+    typeof s["omittedReleaseCount"] !== "number" || !Number.isFinite(s["omittedReleaseCount"]) || s["omittedReleaseCount"] < 0 ||
+    (s["downloadPercent"] !== null && (typeof s["downloadPercent"] !== "number" || !Number.isFinite(s["downloadPercent"]) || s["downloadPercent"] < 0 || s["downloadPercent"] > 100)) ||
+    (s["availableVersion"] !== null && typeof s["availableVersion"] !== "string") ||
+    (s["downloadedVersion"] !== null && typeof s["downloadedVersion"] !== "string") ||
+    (s["stagedVersion"] !== undefined && s["stagedVersion"] !== null && typeof s["stagedVersion"] !== "string") ||
+    (s["stagingPhase"] !== undefined && s["stagingPhase"] !== null && (typeof s["stagingPhase"] !== "string" || !UPDATE_STAGING_PHASES.has(s["stagingPhase"]))) ||
+    (s["preStaged"] !== undefined && typeof s["preStaged"] !== "boolean") ||
+    (s["checkedAt"] !== null && typeof s["checkedAt"] !== "string") ||
+    (s["message"] !== null && typeof s["message"] !== "string") ||
+    (s["errorContext"] !== null && s["errorContext"] !== "check" && s["errorContext"] !== "download" && s["errorContext"] !== "install") ||
+    (s["recoveryStatus"] !== null && s["recoveryStatus"] !== "restoring" && s["recoveryStatus"] !== "needs-network") ||
+    (s["pendingRestartReason"] !== null && s["pendingRestartReason"] !== "running-work" && s["pendingRestartReason"] !== "busy" && s["pendingRestartReason"] !== "unknown" && s["pendingRestartReason"] !== "paused") ||
+    (s["notAppliedVersion"] !== undefined && typeof s["notAppliedVersion"] !== "string") ||
+    (s["installationNotice"] !== undefined && typeof s["installationNotice"] !== "string")
+  ) return false;
+  const pr = s["progress"];
+  if (pr !== undefined && pr !== null) {
+    if (typeof pr !== "object" || Array.isArray(pr)) return false;
+    const p = pr as Record<string, unknown>;
+    if ((p["percent"] !== null && (typeof p["percent"] !== "number" || !Number.isFinite(p["percent"]) || p["percent"] < 0 || p["percent"] > 100)) || !isNonNegOpt(p["transferredBytes"]) || !isNonNegOpt(p["totalBytes"]) || !isNonNegOpt(p["bytesPerSecond"])) return false;
+  }
+  const rs = s["restart"];
+  if (rs !== undefined && rs !== null) {
+    if (typeof rs !== "object" || Array.isArray(rs)) return false;
+    const r = rs as Record<string, unknown>;
+    if (typeof r["attemptId"] !== "string" || typeof r["startedAtMs"] !== "number" || !Number.isFinite(r["startedAtMs"]) || typeof r["deadlineMs"] !== "number" || !Number.isFinite(r["deadlineMs"]) || typeof r["preStaged"] !== "boolean" || (r["activeWorkCount"] !== null && (typeof r["activeWorkCount"] !== "number" || !Number.isSafeInteger(r["activeWorkCount"]) || r["activeWorkCount"] < 0)) || (r["activeWorkLabel"] !== undefined && typeof r["activeWorkLabel"] !== "string") || (r["stoppingStep"] !== undefined && (typeof r["stoppingStep"] !== "string" || !UPDATE_STOPPING_STEPS.has(r["stoppingStep"]))) || (r["stalled"] !== undefined && typeof r["stalled"] !== "boolean")) return false;
+  }
+  const ed = s["errorDetail"];
+  if (ed !== undefined && ed !== null) {
+    if (typeof ed !== "object" || Array.isArray(ed)) return false;
+    const e = ed as Record<string, unknown>;
+    if (typeof e["context"] !== "string" || !UPDATE_ERROR_DETAIL_CTX.has(e["context"]) || (e["code"] !== null && typeof e["code"] !== "string") || typeof e["message"] !== "string" || !isNonNegOpt(e["requiredBytes"]) || !isNonNegOpt(e["availableBytes"]) || (e["logPath"] !== undefined && typeof e["logPath"] !== "string") || (e["manualDownloadVersion"] !== undefined && typeof e["manualDownloadVersion"] !== "string")) return false;
+  }
+  const la = s["lastAppliedUpdate"];
+  if (la !== undefined) {
+    if (typeof la !== "object" || la === null || Array.isArray(la)) return false;
+    const a = la as Record<string, unknown>;
+    if (typeof a["fromVersion"] !== "string" || typeof a["targetVersion"] !== "string" || !isReleaseNotesArray(a["releaseNotes"])) return false;
+  }
+  const lf = s["lastInstallFailure"];
+  if (lf !== undefined) {
+    if (typeof lf !== "object" || lf === null || Array.isArray(lf)) return false;
+    const f = lf as Record<string, unknown>;
+    if (typeof f["version"] !== "string" || (f["installerExitCode"] !== null && (typeof f["installerExitCode"] !== "number" || !Number.isSafeInteger(f["installerExitCode"]))) || (f["folder"] !== null && typeof f["folder"] !== "string") || (f["helperExitCode"] !== undefined && (typeof f["helperExitCode"] !== "number" || !Number.isSafeInteger(f["helperExitCode"]))) || (f["reason"] !== undefined && typeof f["reason"] !== "string") || (f["blocker"] !== undefined && typeof f["blocker"] !== "string") || (f["detail"] !== undefined && typeof f["detail"] !== "string")) return false;
+  }
+  const pd = s["pendingUpdate"];
+  if (pd !== null) {
+    if (typeof pd !== "object" || Array.isArray(pd)) return false;
+    const p = pd as Record<string, unknown>;
+    if (typeof p["version"] !== "string" || typeof p["channel"] !== "string" || !UPDATE_CHANNELS.has(p["channel"]) || typeof p["downloadedAt"] !== "string") return false;
+  }
+  return true;
 }
 
 function isDesktopPasskeyStatePayload(value: unknown): value is DesktopPasskeyStateSnapshot {
@@ -892,10 +866,18 @@ const trustedDesktopApi = Object.freeze({
     ipcRenderer.invoke("goat2:update-check"),
   downloadUpdate: (): Promise<UpdateActionResult> =>
     ipcRenderer.invoke("goat2:update-download"),
-  installUpdate: (): Promise<UpdateActionResult> =>
-    ipcRenderer.invoke("goat2:update-install"),
+  installUpdate: (request?: DesktopUpdateInstallRequest): Promise<UpdateActionResult> =>
+    request === undefined
+      ? ipcRenderer.invoke("goat2:update-install")
+      : ipcRenderer.invoke("goat2:update-install", request),
+  forceQuitAndRelaunchUpdate: (): Promise<UpdateActionResult> =>
+    ipcRenderer.invoke("goat2:update-force-quit-and-relaunch"),
+  openUpdateLog: (): Promise<boolean> =>
+    ipcRenderer.invoke("goat2:update-open-log"),
+  dismissPostUpdateNotice: (): Promise<DesktopUpdateState> =>
+    ipcRenderer.invoke("goat2:update-dismiss-post-update"),
   // GOAT 1 #3992: the workspace window mounted after an update applied; clears the awaiting-workspace install record.
-  confirmUpdateWorkspace: (): Promise<boolean> =>
+  confirmUpdateWorkspace: (): Promise<ConfirmUpdateWorkspaceResult> =>
     ipcRenderer.invoke("goat2:update-confirm-workspace"),
   captureMacSnapShot: (options: MacSnapShotOptions): Promise<MacSnapShotIpcResult> =>
     ipcRenderer.invoke("goat2:mac-snapshot-capture", options),
