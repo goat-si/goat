@@ -1,25 +1,47 @@
-import type { CDPSession, ConsoleMessage, Page } from "playwright-core";
+import type { CDPSession, ConsoleMessage } from "playwright-core";
 import type { LogKind } from "./observation.ts";
 import type { PageDialogHandle } from "./pageAdapter.ts";
 
+type LifecycleEvent = { readonly frameId: string; readonly loaderId: string; readonly name: string };
+/** The CDP calls reloadIgnoringCache makes, typed loosely so tests can pass a fake session. */
+export interface ReloadCdpSession {
+  send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  on(event: "Page.lifecycleEvent", listener: (event: LifecycleEvent) => void): unknown;
+  off(event: "Page.lifecycleEvent", listener: (event: LifecycleEvent) => void): unknown;
+}
+
 /**
  * Reloads past the HTTP cache (Chromium sends Cache-Control: no-cache). Playwright's page.reload has no cache bypass,
- * so this sends CDP Page.reload { ignoreCache: true } and waits for the new document's DOMContentLoaded, the
- * milestone the plain reload waits for.
+ * so this sends CDP Page.reload { ignoreCache: true } and waits for DOMContentLoaded of the document that replaces the
+ * current one (a main-frame lifecycle event with a new loaderId), the milestone the plain reload waits for. Rejects on
+ * timeout or when Page.reload fails; every rejection is observed, so none goes unhandled.
  */
 export async function reloadIgnoringCache(
-  page: Pick<Page, "waitForEvent">,
-  session: () => Promise<Pick<CDPSession, "send">>,
+  cdp: CDPSession | ReloadCdpSession,
   timeoutMs: number,
 ): Promise<void> {
-  const loaded = page.waitForEvent("domcontentloaded", { timeout: timeoutMs });
-  try {
-    await (await session()).send("Page.reload", { ignoreCache: true });
-  } catch (err) {
-    void loaded.catch(() => undefined);
-    throw err;
-  }
-  await loaded;
+  const session = cdp as ReloadCdpSession;
+  const deadline = Date.now() + timeoutMs;
+  const tree = (await session.send("Page.getFrameTree")) as { frameTree: { frame: { id: string; loaderId: string } } };
+  const { id: frameId, loaderId: previous } = tree.frameTree.frame;
+  await session.send("Page.enable");
+  await session.send("Page.setLifecycleEventsEnabled", { enabled: true });
+  await new Promise<void>((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      session.off("Page.lifecycleEvent", onLifecycle);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onLifecycle = (event: LifecycleEvent) => {
+      if (event.frameId === frameId && event.loaderId !== previous && event.name === "DOMContentLoaded") finish();
+    };
+    const timer = setTimeout(() => finish(new Error(`reload timed out after ${timeoutMs}ms`)), Math.max(0, deadline - Date.now()));
+    session.on("Page.lifecycleEvent", onLifecycle);
+    session.send("Page.reload", { ignoreCache: true }).catch((error: unknown) =>
+      finish(error instanceof Error ? error : new Error(String(error))),
+    );
+  });
 }
 
 export function mapConsoleKind(msg: ConsoleMessage): LogKind {
