@@ -6,7 +6,11 @@ The probe narrows Rust visibility in crates/goat2-host-core/src, runs
 and reads rustc's privacy errors (E0603, E0624, E0616) back as a list of edges. It refuses to start when that folder
 has local changes or another probe holds the lock, writes back the original of every file it rewrote (also on
 SIGINT, SIGTERM and SIGHUP; a file someone changed during the run is left alone and reported), and exits 2 when
-cargo check fails for any reason other than privacy, so a broken build never reads as zero edges.
+cargo check fails for any reason other than privacy, so a broken build never reads as zero edges. Files are written
+atomically (temporary file, then rename). SIGKILL cannot be caught: after one, run
+    git checkout -- crates/goat2-host-core/src
+remove any *.probe-tmp file there, and remove the lock directory the probe names (goat2-host-core-probe.lock under
+the git common directory).
 
     python3 docs/design/adr-host-core-upward-probe.py paths
         lexical: every crate:: / super:: path in production files (comments, strings, cfg(test) items masked)
@@ -166,14 +170,21 @@ VIS_TOKEN = re.compile(r"\bpub\b(?:\s*\((?:crate|super|in\s+[^)]*)\))?")
 WRITTEN = {}
 
 
+def write_atomic(path, text):
+    """Write through a temporary file and rename it over the target, so the file is never half written."""
+    tmp = path + ".probe-tmp"
+    with open(tmp, "w", encoding="utf8") as f: f.write(text)
+    os.replace(tmp, path)
+
+
 def rewrite(rel, fn):
     path = os.path.join(ROOT, rel)
     src = open(path, encoding="utf8").read()
     new = fn(src, mask(src))
     if new != src:
-        orig = WRITTEN[rel][0] if rel in WRITTEN else src
-        open(path, "w", encoding="utf8").write(new)
-        WRITTEN[rel] = (orig, new)
+        # Registered before the write, so restore() knows the file even if a signal lands during it.
+        WRITTEN[rel] = (WRITTEN[rel][0] if rel in WRITTEN else src, new)
+        write_atomic(path, new)
 
 
 def indented(ms, start):
@@ -266,8 +277,9 @@ def restore():
     for rel, (orig, new) in list(WRITTEN.items()):
         path = os.path.join(ROOT, rel)
         cur = open(path, encoding="utf8").read()
-        if cur == new: open(path, "w", encoding="utf8").write(orig)
+        if cur == new: write_atomic(path, orig)
         elif cur != orig: sys.stderr.write(f"probe: {rel} changed during the run; left as it is\n")
+        if os.path.exists(path + ".probe-tmp"): os.remove(path + ".probe-tmp")
     WRITTEN.clear()
 
 
@@ -355,6 +367,7 @@ def main(argv):
               f"(privacy errors: {len(all_pass)} + {len(member_pass)} members pass; derived errors ignored: {c1 + c2})")
         for (f, l), v in real.items(): print(f"  {f}:{l}  " + "; ".join(sorted(v)))
         for (f, l), v in reexp.items(): print(f"  re-export {f}:{l}  " + "; ".join(sorted(v)))
+        for (f, l), v in up.items(): print(f"  above {f}:{l}  " + "; ".join(sorted(v)))
         return 0
     paths_pass = [e for e in probe(lambda: open_rest(specs, False))[0] if inside(e["file"]) and e["code"] == "E0603"]
     member_pass = [e for e in probe(lambda: open_rest(specs, True))[0] if inside(e["file"]) and e["code"] in ("E0624", "E0616")]

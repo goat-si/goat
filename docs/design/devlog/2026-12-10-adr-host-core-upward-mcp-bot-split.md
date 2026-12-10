@@ -43,6 +43,9 @@ cycle and no oversized trait, plus a slice plan (S1-S4) that implementation lane
   variable named `inner`, and S3 asked for zero reads before S4's accessors) and two P2s (S2 clippy named the S4
   crate; restore could overwrite concurrent edits). Fixed in the probe and ADR §2, §7; every probe rerun. Only the bot
   move set's back-references changed, 142 -> 157 (15 field and method lines the single pass never checked).
+- Review round 2 (final) on `f2e1d01687`: round-1 fixes confirmed; 65 citations and all 157 A4 lines checked. Two P1s
+  (`RemoteLaneHold` drop contract dropped the sent-but-unanswered state; S2's gate did not stage the rewrite of the 268
+  `inner` reads) and one P2 (probe wrote before registering). Fixed forward; no third round (owner rule).
 - NOT RUN: builds of the proposed crates; rebuild timing; the probes on macOS, Windows and test targets.
 
 ## Open

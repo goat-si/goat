@@ -793,7 +793,7 @@ back-references into mcp/artifacts mcp/control_extended mcp/device_dispatch mcp/
 
 ## A4. Every line outside the bot move set that names an item inside it
 
-Used in ADR §6.3, where every line maps to a hook method, a move down or the kernel. Lines inside the MCP cluster are counted apart, because that cluster sits above the bot crate. After S3 this prints 0 lines.
+Used in ADR §6.3, where every line maps to a hook method, a move down or the kernel. Lines inside the MCP cluster are listed apart (`above`), because that cluster sits above the bot crate and may call it directly. After S3 this prints 0 lines.
 
 ```sh
 python3 docs/design/adr-host-core-upward-probe.py backrefs bot/alerts bot/attention bot/brief bot/chat_tabs bot/commands bot/decisions bot/expiry bot/guards bot/mcp bot/notes bot/pool bot/pool_brain bot/pool_sync bot/pool_view bot/proposals bot/receipt_lang bot/tools bot/waits bot/waits_ssrf bot/watchdog bot/work_ledger bot/async_promise bot/mod.rs --above mcp/artifacts mcp/control_extended mcp/device_dispatch mcp/docs mcp/environment mcp/extra_dispatch mcp/host_status mcp/part5_ops mcp/schedule mcp/ssh_connect core/mcp_ops
@@ -963,6 +963,55 @@ back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/comman
   re-export core/commands/execute_6_7.rs:254  bot::watchdog::work_rows [through a re-export]
   re-export core/host_options.rs:390  bot::watchdog::enabled [through a re-export]
   re-export core/inbox_feed.rs:347  bot::decisions::InboxError [through a re-export]
+  above core/mcp_ops.rs:645  bot::output_allowed
+  above core/mcp_ops.rs:658  bot::pool_brain::output_permit
+  above core/mcp_ops.rs:661  field BrainPermit.until
+  above core/mcp_ops.rs:662  field BrainPermit.until_wall_ms
+  above core/mcp_ops.rs:1403  bot::mcp::notes_read
+  above core/mcp_ops.rs:1415  bot::waits::wait_until
+  above core/mcp_ops.rs:1422  bot::waits::list_waits
+  above core/mcp_ops.rs:1433  bot::waits::cancel_wait
+  above core/mcp_ops.rs:1459  bot::proposals::list_for_bot
+  above core/mcp_ops.rs:1481  bot::proposals::propose
+  above core/mcp_ops.rs:1496  bot::mcp::notes_change
+  above core/mcp_ops.rs:1671  bot::decisions::DecisionListArgs [through a re-export]
+  above core/mcp_ops.rs:1673  bot::decisions::list
+  above core/mcp_ops.rs:1679  bot::decisions::DecisionReadArgs [through a re-export]
+  above core/mcp_ops.rs:1681  bot::decisions::read
+  above core/mcp_ops.rs:1713  bot::decisions::answer
+  above core/mcp_ops.rs:1725  bot::decisions::escalate
+  above core/mcp_ops/access.rs:86  bot::output_allowed
+  above core/mcp_ops/attachments_requests.rs:302  bot::guards::child_reports_answered_by_thread
+  above core/mcp_ops/decisions_tasks.rs:111  bot::decisions::items_of
+  above core/mcp_ops/providers_worktrees.rs:496  bot::pool_brain::call_deadline_refusal
+  above core/mcp_ops/providers_worktrees.rs:585  bot::pool_brain::call_deadline_refusal
+  above core/mcp_ops/schedules.rs:284  bot::guards::schedule_created
+  above core/mcp_ops/screen_run.rs:64  bot::pool_brain::output_permit
+  above core/mcp_ops/screen_run.rs:65  field BrainPermit.until; field BrainPermit.until_wall_ms
+  above core/mcp_ops/thread_actions.rs:15  bot::output_still_valid
+  above core/mcp_ops/thread_actions.rs:23  bot::guards::may_send
+  above core/mcp_ops/thread_actions.rs:61  bot::guards::sent
+  above core/mcp_ops/thread_start.rs:238  bot::work_ledger::admit_replayed_child
+  above core/mcp_ops/thread_start.rs:256  method failed
+  above core/mcp_ops/thread_start.rs:279  method failed
+  above core/mcp_ops/thread_start.rs:299  method failed
+  above core/mcp_ops/thread_start.rs:325  method sending
+  above core/mcp_ops/thread_start.rs:331  method failed
+  above core/mcp_ops/thread_start.rs:342  method failed
+  above core/mcp_ops/thread_start.rs:365  method failed
+  above core/mcp_ops/thread_start.rs:372  method failed
+  above core/mcp_ops/thread_start.rs:378  method started
+  above core/mcp_ops/thread_start.rs:470  bot::work_ledger::admit_child_start
+  above core/mcp_ops/thread_start.rs:553  method bind
+  above core/mcp_ops/thread_start.rs:564  method failed
+  above core/mcp_ops/thread_start.rs:627  method failed
+  above core/mcp_ops/thread_start.rs:636  method sending
+  above core/mcp_ops/thread_start.rs:653  method failed
+  above core/mcp_ops/thread_start.rs:677  method failed
+  above core/mcp_ops/thread_start.rs:684  method failed
+  above core/mcp_ops/thread_start.rs:690  method started
+  above core/mcp_ops/workspace_files.rs:296  bot::pool_brain::deadline_refusal
+  above mcp/control_extended/channel_status.rs:23  field bot::BotState.alerts_seq
 ```
 
 ## A5. What the MCP cluster needs from the code that stays
