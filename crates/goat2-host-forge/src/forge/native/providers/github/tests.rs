@@ -662,3 +662,35 @@ async fn a_redirect_answer_is_returned_with_its_location_and_never_followed() {
         "nothing was sent to the storage location"
     );
 }
+
+#[tokio::test]
+async fn storage_downloads_stop_at_the_limit_and_report_truncation() {
+    use crate::forge::native::replay::{Exchange, ReplayServer};
+    let log = |body: &str| Exchange::new("GET", "/log?sig=1", 200).body_text(body);
+    let server = ReplayServer::start(vec![log("0123456789"), log("0123")], TOKEN).await;
+    let backend = testkit::backend(server.origin(), None);
+    let cx = backend
+        .test_context(
+            &testkit::identity("github.com", "octocat"),
+            &SecretValue::new(TOKEN),
+            "github.com",
+        )
+        .unwrap();
+    let url = format!("{}/log?sig=1", server.origin());
+    assert_eq!(
+        cx.storage_get(&url, 4).await.unwrap(),
+        (200, Vec::new(), true)
+    );
+    assert_eq!(
+        cx.storage_get(&url, 4).await.unwrap(),
+        (200, b"0123".to_vec(), false)
+    );
+    server.finish().unwrap();
+    assert!(
+        server
+            .received()
+            .iter()
+            .all(|r| r.header("authorization").is_none()),
+        "storage never sees the token"
+    );
+}

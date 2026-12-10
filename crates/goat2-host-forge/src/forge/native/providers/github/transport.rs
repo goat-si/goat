@@ -441,6 +441,8 @@ pub(crate) struct Ctx {
     /// A slot admitted together with sibling requests ([Ctx::admit_together]); the first request
     /// made through this context uses it instead of passing admission again.
     ticket: std::sync::Mutex<Option<Ticket>>,
+    /// v1 `SourceControlRateLimit.Interactive`: every request of this call may use the reserve.
+    interactive: bool,
 }
 
 /// One request's admission, taken with its siblings before any of them was sent.
@@ -496,6 +498,7 @@ impl Ctx {
             shared,
             fence,
             ticket: std::sync::Mutex::new(None),
+            interactive: false,
         }
     }
 
@@ -629,7 +632,7 @@ impl Ctx {
                     scope: self.scope().to_owned(),
                     operation: operation_label(admission.operation),
                     resource: admission.resource,
-                    allow_reserve: admission.allow_reserve,
+                    allow_reserve: admission.allow_reserve || self.interactive,
                     route: None,
                 };
                 Ticket(self.admit(&key))
@@ -651,6 +654,26 @@ impl Ctx {
             shared: self.shared.clone(),
             fence: self.fence.clone(),
             ticket: std::sync::Mutex::new(Some(ticket)),
+            interactive: self.interactive,
+        }
+    }
+
+    /// The same call context run as v1 runs `Effect.provideService(Interactive, true)`: every
+    /// request it makes, follow-up pages included, may spend the 10% quota reserve.
+    pub fn interactive(&self) -> Ctx {
+        Ctx {
+            host: self.host.clone(),
+            urls: self.urls.clone(),
+            identity: self.identity.clone(),
+            pinned: Pinned {
+                host: self.pinned.host.clone(),
+                token: self.pinned.token.clone(),
+                fingerprint: self.pinned.fingerprint.clone(),
+            },
+            shared: self.shared.clone(),
+            fence: self.fence.clone(),
+            ticket: std::sync::Mutex::new(None),
+            interactive: true,
         }
     }
 
@@ -694,16 +717,23 @@ impl Ctx {
             return Err(GhError::Request);
         }
         let origin = parsed.origin().ascii_serialization();
+        // The client stops reading one byte past the caller's limit (it streams the body against
+        // max_body_bytes), so an oversized answer is reported as truncated, like the helper's
+        // reader that cancels at the limit, never read whole first.
         let config = ForgeHttpConfig {
             timeout: Duration::from_secs(15),
             read_retries: 0,
+            max_body_bytes: max_bytes,
             ..self.shared.config.clone()
         };
         let client = ForgeHttpClient::new(&origin, config).map_err(|_| GhError::Request)?;
-        let response = client
-            .send(ForgeRequest::get(parsed))
-            .await
-            .map_err(|_| GhError::Request)?;
+        let response = match client.send(ForgeRequest::get(parsed)).await {
+            Ok(response) => response,
+            // Only a successful answer streams far enough to pass the limit in practice; the
+            // helper also checks `ok` before reading, so an over-limit body is a 200 here.
+            Err(ForgeHttpError::BodyTooLarge) => return Ok((200, Vec::new(), true)),
+            Err(_) => return Err(GhError::Request),
+        };
         let status = response.status();
         let mut body = response.into_body();
         let truncated = body.len() > max_bytes;
@@ -741,7 +771,7 @@ impl Ctx {
             scope: self.scope().to_owned(),
             operation: operation_label(input.operation),
             resource: Resource::for_rest_path(&pathname),
-            allow_reserve: input.allow_reserve,
+            allow_reserve: input.allow_reserve || self.interactive,
             route: Some(rest_route_template(method_name, &pathname)),
         };
         let mut request = self
@@ -859,7 +889,7 @@ impl Ctx {
             scope: self.scope().to_owned(),
             operation: operation_label(input.operation),
             resource: Resource::Graphql,
-            allow_reserve: input.allow_reserve,
+            allow_reserve: input.allow_reserve || self.interactive,
             route: None,
         }
     }
