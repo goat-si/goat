@@ -188,6 +188,7 @@ async fn settle_capture_if_needed(
             driver.sleep_ms(wait).await;
         }
         bound.needs_settle_before_capture = false;
+        bound.input_driven_at = None;
     }
 }
 
@@ -1523,9 +1524,9 @@ pub async fn run_observe(
     if state_has_ax_web_area(&state) {
         bound.has_ax_web_area = true;
     }
+    let had_unconsumed_input = bound.input_driven_at.take().is_some();
     if bound.has_ax_web_area
-        && (state_is_occluded(&state)
-            || (prev_hash == Some(shot_hash) && bound.input_driven_at.is_some()))
+        && (state_is_occluded(&state) || (prev_hash == Some(shot_hash) && had_unconsumed_input))
         && let Some(obj) = metadata.as_object_mut()
     {
         obj.insert("hint".into(), json!(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT));

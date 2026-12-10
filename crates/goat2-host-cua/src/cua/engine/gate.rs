@@ -604,7 +604,9 @@ impl CuaAppEngine {
             }
         }
         if let Some(bound) = inner.bound.get_mut(key) {
-            bound.input_driven_at = Some(now_ms());
+            let now = now_ms();
+            bound.input_driven_at = Some(now);
+            bound.last_input_at = Some(now);
         }
         drop(_resumed_cursor_guard);
         Ok(reply.envelope)

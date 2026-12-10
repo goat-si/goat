@@ -549,23 +549,6 @@ impl CuaAppEngine {
         }
         let replied = driver_value(&reply);
         let focused = replied.is_some_and(focus_landed);
-        if tool == "bring_to_front"
-            && bound_window_id > 0
-            && driver_error(&reply, Some("bring_to_front"), None).is_none()
-            && replied.and_then(|v| v.get("activated")) != Some(&Value::Bool(false))
-        {
-            inner
-                .foreground_window_leases
-                .retain(|(t, r, _)| !(t == &ctx.thread && r == &ctx.run_id));
-            if inner.foreground_window_leases.len() >= 4096 {
-                inner.foreground_window_leases.clear();
-            }
-            inner.foreground_window_leases.insert((
-                ctx.thread.clone(),
-                ctx.run_id.clone(),
-                bound_window_id,
-            ));
-        }
         if clear_clicked
             && focused
             && let Some(bound) = inner.bound.get_mut(&key)
@@ -573,6 +556,25 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = None;
         }
         let mut result = driver_result(tool, &reply);
+        if tool == "bring_to_front" {
+            inner
+                .foreground_window_leases
+                .retain(|(t, r, _)| !(t == &ctx.thread && r == &ctx.run_id));
+            if bound_window_id > 0
+                && driver_error(&reply, Some("bring_to_front"), None).is_none()
+                && result.category == DispatchCategory::Confirmed
+                && replied.and_then(|v| v.get("activated")) == Some(&Value::Bool(true))
+            {
+                if inner.foreground_window_leases.len() >= 4096 {
+                    inner.foreground_window_leases.clear();
+                }
+                inner.foreground_window_leases.insert((
+                    ctx.thread.clone(),
+                    ctx.run_id.clone(),
+                    bound_window_id,
+                ));
+            }
+        }
         let hit_close = hit_close_button(tool, result.value.as_ref());
         let mut verified_windows_report: Option<Value> = None;
         let mut verify_window_changed = false;

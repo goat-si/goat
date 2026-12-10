@@ -901,3 +901,98 @@ async fn d017_bring_to_front_foreground_lease_promotes_modifier_click_and_clears
         "modifier clicks must promote to foreground strictly while the window foreground lease is held"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_lease() {
+    let dir = tempfile::Builder::new()
+        .prefix("cua-d017-unconfirmed-btf-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if not hasattr(log_event, "_btf_seq"):
+            log_event._btf_seq = 0
+        if name == "bring_to_front":
+            log_event._btf_seq += 1
+            seq = log_event._btf_seq
+            if seq == 1:
+                # isError: false, but effect is unverifiable -> must NOT acquire lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"unverifiable","activated":True})})
+            elif seq == 2:
+                # effect confirmed, but activated field missing -> must NOT acquire lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed"})})
+            elif seq == 3:
+                # effect confirmed, but activated is false -> must NOT acquire lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":False})})
+            elif seq == 4:
+                # Affirmatively confirmed + activated: true -> acquires lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            else:
+                # Subsequent unconfirmed bring_to_front clears any previously held lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"unverifiable","activated":True})})
+            handled = True
+        elif name == "click":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","delivery_mode":args.get("delivery_mode")})})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "d017-unconfirmed-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+
+    let mut ctx = bound_ctx();
+    for step in 1..=5 {
+        ctx.call_id = step * 2 - 1;
+        engine
+            .call(ctx.clone(), AppMethod::BringToFront, json!({"settle": false}))
+            .await
+            .expect("bring_to_front reply");
+        ctx.call_id = step * 2;
+        engine
+            .call(
+                ctx.clone(),
+                AppMethod::Click,
+                json!({"x": 20, "y": 20, "modifiers": ["cmd"]}),
+            )
+            .await
+            .expect("modifier click");
+    }
+
+    let modes: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry.get("tool").and_then(Value::as_str) == Some("click"))
+        .map(|entry| entry["args"]["delivery_mode"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        modes,
+        vec![
+            "background",
+            "background",
+            "background",
+            "foreground",
+            "background",
+        ],
+        "only affirmatively confirmed + activated:true bring_to_front may hold the foreground lease"
+    );
+}

@@ -908,6 +908,15 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
             "screenshot_height": 300,
             "snapshot_id": "snap-e1"
         }),
+        // 4. Third identical screenshot with no new input (only historical `last_input_at`) -> no hint.
+        json!({
+            "pid": 42,
+            "window_id": 7,
+            "window_bounds": {"x": 0, "y": 0, "width": 400, "height": 300},
+            "screenshot_width": 400,
+            "screenshot_height": 300,
+            "snapshot_id": "snap-e1"
+        }),
     ]);
     fake.image = Some(SizedImage {
         mime_type: "image/png".into(),
@@ -957,6 +966,7 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
 
     // Simulate an input having been driven before taking the next identical screenshot.
     bound.input_driven_at = Some(1000);
+    bound.last_input_at = Some(1000);
     let shot2 = observe(
         &fake,
         &mut observations,
@@ -971,6 +981,22 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
         shot2.value.get("hint").and_then(Value::as_str),
         Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT),
         "identical screenshot after input on AXWebArea window must surface paint-freeze hint"
+    );
+
+    // A subsequent unchanged screenshot without a new input must NOT falsely repeat the hint.
+    let shot3 = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        true,
+        json!({}),
+    )
+    .await
+    .expect("third shot");
+    assert!(
+        shot3.value.get("hint").is_none(),
+        "unchanged screenshot without a fresh input must not repeat paint-freeze hint"
     );
 }
 
@@ -1203,8 +1229,10 @@ async fn d11_freshly_bound_recently_mutated_sole_window_polls_fade_to_window_gon
     let fake_mutated = Fake::new(vec![cua_n1_ghost_state()])
         .with_windows_seq(vec![fading_sole.clone(), closed_none.clone()]);
     let (mut obs, mut bound) = (ScreenObservations::default(), cua_n1_bound(false));
+    let now = fake_mutated.now_ms();
     bound.needs_settle_before_capture = true;
-    bound.input_driven_at = Some(fake_mutated.now_ms());
+    bound.input_driven_at = Some(now);
+    bound.last_input_at = Some(now);
     let err = observe(
         &fake_mutated,
         &mut obs,

@@ -169,9 +169,12 @@ pub fn should_poll_fading_ghost(
             .elements_by_token
             .as_ref()
             .is_some_and(|elems| !elems.is_empty());
-    let recently_mutated = bound.input_driven_at.is_some_and(|at| {
-        (0..=GHOST_FADE_RECENT_INPUT_WINDOW_MS).contains(&now_ms.saturating_sub(at))
-    });
+    let recently_mutated = bound
+        .last_input_at
+        .or(bound.input_driven_at)
+        .is_some_and(|at| {
+            (0..=GHOST_FADE_RECENT_INPUT_WINDOW_MS).contains(&now_ms.saturating_sub(at))
+        });
     let is_transient_panel = current.panel_candidate || current.sheet || current.goto_sheet;
     let has_sibling = !live_replacement_candidates(bound.pid, bound.window_id, list).is_empty();
     previously_had_ax || recently_mutated || is_transient_panel || has_sibling
@@ -396,7 +399,7 @@ mod tests {
 
         // Unobserved freshly bound sole window mutated within the 2,000ms fade window polls.
         let mut mutated = sample_bound(false);
-        mutated.input_driven_at = Some(8_500);
+        mutated.last_input_at = Some(8_500);
         assert!(should_poll_fading_ghost(
             &mutated,
             &unresolved,
