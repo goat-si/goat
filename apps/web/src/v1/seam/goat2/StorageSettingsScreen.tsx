@@ -25,6 +25,7 @@ import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
 import { useHostStorageSettings } from "./storageSettingsHost";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { Goat2WorktreeCleanupPreviewPanel } from "./worktreeCleanup";
+import { WorktreeAgentRulesPreview } from "./WorktreeAgentRulesPreview";
 import { V1WorktreeSettingsSection } from "./WorktreeSettingsSection";
 import { V1WorktreeTableSection } from "./WorktreeTableSection";
 
@@ -330,6 +331,8 @@ export function StorageSettingsScreen({
             {!isRemoteScope ? <V1WorktreeTableSection /> : null}
           </>
         )}
+        {/* P5-10: the pinned rules this machine's host adds to agents in managed worktrees (same build as this page). */}
+        {!isRemoteScope ? <WorktreeAgentRulesPreview /> : null}
 
         {/* GOAT 1 StorageSettings.tsx:764-798 — Artifacts and logs */}
         <SettingsSection id="storage-artifacts" title={gt("Artifacts and logs")}>

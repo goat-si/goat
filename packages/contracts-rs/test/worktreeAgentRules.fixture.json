@@ -1,0 +1,22 @@
+{
+  "$comment": "Pinned worktree instructions: crates/goat2-host-worktree/src/worktree/agent_rules.rs and src/worktreeAgentRules.ts both render these cases.",
+  "builtInRules": [
+    "Build inside this worktree's own output folders (target/, node_modules/); never share a target folder with another checkout or clone the repository again.",
+    "Run targeted builds and tests (the crate or package you changed) before whole-workspace ones, and stop and report when free disk runs low.",
+    "Leave other worktrees, shared caches and package stores alone; GOAT creates and removes worktrees, so never run git worktree add, remove or prune yourself.",
+    "Before you finish, delete scratch files and stop processes you started."
+  ],
+  "cases": [
+    {
+      "projectRules": [],
+      "expected": "<worktree_rules>\nThis thread runs in a GOAT-managed git worktree; GOAT owns its lifetime.\n- Build inside this worktree's own output folders (target/, node_modules/); never share a target folder with another checkout or clone the repository again.\n- Run targeted builds and tests (the crate or package you changed) before whole-workspace ones, and stop and report when free disk runs low.\n- Leave other worktrees, shared caches and package stores alone; GOAT creates and removes worktrees, so never run git worktree add, remove or prune yourself.\n- Before you finish, delete scratch files and stop processes you started.\n</worktree_rules>"
+    },
+    {
+      "projectRules": [
+        "Use pnpm, never npm.",
+        "Ask before running database migrations."
+      ],
+      "expected": "<worktree_rules>\nThis thread runs in a GOAT-managed git worktree; GOAT owns its lifetime.\n- Build inside this worktree's own output folders (target/, node_modules/); never share a target folder with another checkout or clone the repository again.\n- Run targeted builds and tests (the crate or package you changed) before whole-workspace ones, and stop and report when free disk runs low.\n- Leave other worktrees, shared caches and package stores alone; GOAT creates and removes worktrees, so never run git worktree add, remove or prune yourself.\n- Before you finish, delete scratch files and stop processes you started.\nProject rules (goat.json worktree.agentRules):\n- Use pnpm, never npm.\n- Ask before running database migrations.\n</worktree_rules>"
+    }
+  ]
+}

@@ -337,6 +337,7 @@ export type * from "./GoatBotAlerts.ts";
 export type * from "./GoatBotAlertsKnown.ts";
 export type * from "./GoatProjectFile.ts";
 export type * from "./GoatProjectFileScript.ts";
+export type * from "./GoatProjectFileWorktree.ts";
 export type * from "./GuestShareCreateInput.ts";
 export type * from "./GuestShareMessage.ts";
 export type * from "./GuestShareRecord.ts";
