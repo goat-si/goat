@@ -1,0 +1,93 @@
+{
+  "name": "bitbucket pr-timeline-empty",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.timeline",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      }
+    },
+    "result": {
+      "comments": [],
+      "commentCount": 0,
+      "commentsTruncated": false,
+      "reviewThreads": [],
+      "commits": []
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"state\":\"OPEN\",\"created_on\":\"2026-01-01T00:00:00Z\",\"updated_on\":\"2026-01-01T00:00:00Z\",\"source\":{\"branch\":{\"name\":\"feature\"},\"commit\":{\"hash\":\"abcdef0\"}},\"destination\":{\"branch\":{\"name\":\"main\"}},\"links\":{\"html\":{\"href\":\"{{origin}}/acme/web/pull-requests/7\"}}}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/comments?pagelen=50",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/commits?pagelen=50",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[]}"
+      }
+    }
+  ]
+}
