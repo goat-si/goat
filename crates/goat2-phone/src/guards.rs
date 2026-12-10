@@ -762,10 +762,12 @@ pub struct DenylistPolicyGuard {
     denied_bundles: BTreeSet<String>,
     denied_prefixes: Vec<String>,
     block_read_on_denied: bool,
+    fail_closed_on_unknown: bool,
 }
 
 impl DenylistPolicyGuard {
-    /// Builds the default sensitive-app denylist (`block_read_on_denied = true`).
+    /// Builds the default sensitive-app denylist (`block_read_on_denied = true`,
+    /// `fail_closed_on_unknown = true` for mutating calls).
     pub fn default_sensitive() -> Self {
         Self {
             denied_bundles: DEFAULT_SENSITIVE_PHONE_BUNDLES
@@ -777,6 +779,7 @@ impl DenylistPolicyGuard {
                 .map(|p| (*p).to_owned())
                 .collect(),
             block_read_on_denied: true,
+            fail_closed_on_unknown: true,
         }
     }
 
@@ -810,14 +813,28 @@ impl PolicyGuard for DenylistPolicyGuard {
     }
 
     fn evaluate(&self, ctx: &PolicyContext) -> PolicyDecision {
-        if let Some(bundle) = ctx.foreground_bundle.as_deref()
-            && self.is_denied(bundle)
-            && (ctx.is_mutating || self.block_read_on_denied)
-        {
-            return PolicyDecision::Deny {
-                code: "hard_denied_app".to_owned(),
-                reason: "foreground app is excluded by sensitive-app policy".to_owned(),
-            };
+        let bundle = ctx
+            .foreground_bundle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match bundle {
+            Some(bundle)
+                if self.is_denied(bundle) && (ctx.is_mutating || self.block_read_on_denied) =>
+            {
+                return PolicyDecision::Deny {
+                    code: "hard_denied_app".to_owned(),
+                    reason: "foreground app is excluded by sensitive-app policy".to_owned(),
+                };
+            }
+            None if ctx.is_mutating && self.fail_closed_on_unknown => {
+                return PolicyDecision::Deny {
+                    code: "foreground_app_unknown".to_owned(),
+                    reason: "foreground app is unknown; observe a non-denied app before mutating"
+                        .to_owned(),
+                };
+            }
+            _ => {}
         }
         NeutralPolicyGuard.evaluate(ctx)
     }

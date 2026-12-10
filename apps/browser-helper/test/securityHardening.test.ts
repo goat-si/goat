@@ -811,4 +811,113 @@ describe.skipIf(!browserAvailable)("browser-helper security hardening (real head
 
     await manager.handleTabRequest({ id: "b033-close", threadKey, request: { op: "close", tabRef } });
   }, 30_000);
+
+  it("P1-2 (real headless Chromium): top-layer <dialog>.showModal() password input is masked in both live_frame JPEG and screenshot PNG", async () => {
+    if (!manager) throw new Error("TabManager not initialized");
+    const threadKey = "goat2-local:p1-2-top-layer";
+    const opened = await manager.handleTabRequest({
+      id: "p12-open",
+      threadKey,
+      request: { op: "open", url: `${baseUrl}/redact` },
+    });
+    expect(opened.outcome.kind).toBe("ok");
+    const tabRef = opened.outcome.kind === "ok" ? opened.outcome.tabRef : undefined;
+    if (!tabRef) return;
+
+    const setup = await manager.handleTabRequest({
+      id: "p12-setup",
+      threadKey,
+      request: {
+        op: "evaluate",
+        tabRef,
+        expression: `(() => {
+          const dlg = document.createElement("dialog");
+          dlg.id = "p12-modal";
+          dlg.style.cssText = "padding:16px;background:#ffffff;border:2px solid #000000;";
+          const inp = document.createElement("input");
+          inp.id = "p12-modal-pw";
+          inp.type = "password";
+          inp.value = "TOP_LAYER_MODAL_SECRET";
+          inp.style.cssText = "width:360px;height:48px;font-size:28px;font-weight:900;color:#ff0000;background:#ffffff;border:0;";
+          dlg.appendChild(inp);
+          document.body.appendChild(dlg);
+          dlg.showModal();
+          const r = inp.getBoundingClientRect();
+          return {
+            modalRect: { x: r.left, y: r.top, width: r.width, height: r.height },
+            vw: window.innerWidth,
+            vh: window.innerHeight,
+          };
+        })()`,
+      },
+    });
+    expect(setup.outcome.kind).toBe("ok");
+    if (setup.outcome.kind !== "ok") return;
+    const { modalRect, vw, vh } = (setup.outcome.value as {
+      result: { modalRect: { x: number; y: number; width: number; height: number }; vw: number; vh: number };
+    }).result;
+
+    // 1) Host PNG screenshot masks the top-layer modal password with zero red pixels.
+    const pngShot = await manager.handleTabRequest({
+      id: "p12-png",
+      threadKey,
+      request: { op: "screenshot", tabRef },
+    });
+    expect(pngShot.outcome.kind).toBe("ok");
+    if (pngShot.outcome.kind === "ok") {
+      const png = Buffer.from((pngShot.outcome.value as { base64: string }).base64, "base64");
+      expect(countBrightRedPixels(decodePngPixels(png), modalRect)).toBe(0);
+    }
+
+    // 2) Live JPEG frame uses popover="manual" + showPopover() top-layer overlay:
+    //    verify zero leaked bright-red pixels inside the modal password box on the decoded JPEG!
+    const liveShot = await manager.handleTabRequest({
+      id: "p12-live",
+      threadKey,
+      request: { op: "live_frame", tabRef, maxWidth: Math.min(960, vw), quality: 90 },
+    });
+    expect(liveShot.outcome.kind).toBe("ok");
+    if (liveShot.outcome.kind === "ok") {
+      const val = liveShot.outcome.value as { base64: string; width: number; height: number };
+      const checkJpeg = await manager.handleTabRequest({
+        id: "p12-decode-jpeg",
+        threadKey,
+        request: {
+          op: "evaluate",
+          tabRef,
+          expression: `(async () => {
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+              img.onload = resolve;
+              img.onerror = reject;
+              img.src = "data:image/jpeg;base64," + ${JSON.stringify(val.base64)};
+            });
+            const c = document.createElement("canvas");
+            c.width = img.width;
+            c.height = img.height;
+            const ctx = c.getContext("2d");
+            ctx.drawImage(img, 0, 0);
+            const sx = img.width / ${vw};
+            const sy = img.height / ${vh};
+            const x0 = Math.max(0, Math.floor(${modalRect.x} * sx) + 2);
+            const y0 = Math.max(0, Math.floor(${modalRect.y} * sy) + 2);
+            const w = Math.max(1, Math.floor(${modalRect.width} * sx) - 4);
+            const h = Math.max(1, Math.floor(${modalRect.height} * sy) - 4);
+            const data = ctx.getImageData(x0, y0, w, h).data;
+            let redCount = 0;
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] > 180 && data[i + 1] < 80 && data[i + 2] < 80) redCount += 1;
+            }
+            return { redCount, width: img.width, height: img.height };
+          })()`,
+        },
+      });
+      expect(checkJpeg.outcome.kind).toBe("ok");
+      if (checkJpeg.outcome.kind === "ok") {
+        expect((checkJpeg.outcome.value as { result: { redCount: number } }).result.redCount).toBe(0);
+      }
+    }
+
+    await manager.handleTabRequest({ id: "p12-close", threadKey, request: { op: "close", tabRef } });
+  }, 30_000);
 });

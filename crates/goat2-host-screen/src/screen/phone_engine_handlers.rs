@@ -611,20 +611,36 @@ impl Goat2PhoneEngine {
                 },
             )
             .await;
-        if let Some(reply) = reply.into_inner().unwrap() {
-            return reply;
-        }
+        let recorded_reply = reply.into_inner().unwrap();
         use goat2_contracts::SecretRequestFailureReason as R;
         match outcome {
-            Err(crate::secrets::UseError::Secret(err)) => Err(refusal(match err.reason {
-                R::OriginBound | R::OriginMismatch | R::LoginRef | R::CardRef => {
-                    "secret_scope_mismatch"
+            Ok(_) => match recorded_reply {
+                Some(r) => r,
+                None => Err(refusal("secret_unavailable")),
+            },
+            Err(crate::secrets::UseError::Secret(err)) => {
+                // Preserve an already-landed effect when post-fill settlement fails rather than
+                // claiming nothing was sent.
+                let may_have_landed = recorded_reply.as_ref().is_some_and(|r| match r {
+                    Ok(ok) => ok.effect.may_have_landed(),
+                    Err(e) => e.effect().may_have_landed(),
+                });
+                if may_have_landed {
+                    return Err(PhoneError::new(
+                        "secret_settlement_failed",
+                        "Secret fill may have landed on the phone, but host secret settlement failed.",
+                        Effect::Unknown,
+                    ));
                 }
-                R::RefUnavailable | R::RefExpired | R::InvalidRef => "secret_not_found",
-                _ => "secret_unavailable",
-            })),
-            // The fill closure always records its reply before returning.
-            Ok(_) | Err(crate::secrets::UseError::Fill(_)) => Err(refusal("secret_unavailable")),
+                Err(refusal(match err.reason {
+                    R::OriginBound | R::OriginMismatch | R::LoginRef | R::CardRef => {
+                        "secret_scope_mismatch"
+                    }
+                    R::RefUnavailable | R::RefExpired | R::InvalidRef => "secret_not_found",
+                    _ => "secret_unavailable",
+                }))
+            }
+            Err(crate::secrets::UseError::Fill(_)) => Err(refusal("secret_unavailable")),
         }
     }
 
@@ -767,19 +783,34 @@ impl Goat2PhoneEngine {
                 },
             )
             .await;
-        if let Some(reply) = reply.into_inner().unwrap() {
-            return reply;
-        }
+        let recorded_reply = reply.into_inner().unwrap();
         use goat2_contracts::SecretRequestFailureReason as R;
         match outcome {
-            Err(crate::secrets::UseError::Secret(err)) => Err(refusal(match err.reason {
-                R::OriginBound | R::OriginMismatch | R::LoginRef | R::CardRef => {
-                    "secret_scope_mismatch"
+            Ok(_) => match recorded_reply {
+                Some(r) => r,
+                None => Err(refusal("secret_unavailable")),
+            },
+            Err(crate::secrets::UseError::Secret(err)) => {
+                let may_have_landed = recorded_reply.as_ref().is_some_and(|r| match r {
+                    Ok(ok) => ok.effect.may_have_landed(),
+                    Err(e) => e.effect().may_have_landed(),
+                });
+                if may_have_landed {
+                    return Err(PhoneError::new(
+                        "secret_settlement_failed",
+                        "Login fill may have landed on the phone, but host secret settlement failed.",
+                        Effect::Unknown,
+                    ));
                 }
-                R::RefUnavailable | R::RefExpired | R::InvalidRef => "secret_not_found",
-                _ => "secret_unavailable",
-            })),
-            Ok(_) | Err(crate::secrets::UseError::Fill(_)) => Err(refusal("secret_unavailable")),
+                Err(refusal(match err.reason {
+                    R::OriginBound | R::OriginMismatch | R::LoginRef | R::CardRef => {
+                        "secret_scope_mismatch"
+                    }
+                    R::RefUnavailable | R::RefExpired | R::InvalidRef => "secret_not_found",
+                    _ => "secret_unavailable",
+                }))
+            }
+            Err(crate::secrets::UseError::Fill(_)) => Err(refusal("secret_unavailable")),
         }
     }
 

@@ -90,6 +90,39 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
   var overlayShadow = null;
   var overlayLayer = null;
   var overlayBoxes = [];
+  var frozenGeom = null;
+
+  function isOverlayInTopLayer() {
+    if (!overlayHost) return false;
+    try {
+      return typeof overlayHost.matches === "function" && overlayHost.matches(":popover-open");
+    } catch (e) {
+      return false;
+    }
+  }
+  function hasOtherTopLayerElements() {
+    try {
+      if (typeof document.querySelectorAll !== "function") return false;
+      var nodes = document.querySelectorAll(":modal, :popover-open");
+      for (var i = 0; i < nodes.length; i += 1) {
+        if (nodes[i] !== overlayHost) return true;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+  function promoteOverlayToTopLayer(forceRepromote) {
+    if (!overlayHost || typeof overlayHost.showPopover !== "function") return;
+    try {
+      if (forceRepromote && isOverlayInTopLayer() && typeof overlayHost.hidePopover === "function") {
+        runInternal(function() { overlayHost.hidePopover(); });
+      }
+      if (!isOverlayInTopLayer()) {
+        runInternal(function() { overlayHost.showPopover(); });
+      }
+    } catch (e) {}
+  }
 
   function ensureOverlay() {
     if (!useOverlay) return true;
@@ -98,10 +131,14 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
     if (!overlayHost) {
       var host = document.createElement("div");
       if (typeof host.attachShadow !== "function") return false;
+      if (typeof host.showPopover === "function") {
+        runInternal(function() { host.setAttribute("popover", "manual"); });
+      }
       var shadow = host.attachShadow({ mode: "closed" });
       var style = document.createElement("style");
       style.textContent =
         ":host { all: initial !important; position: fixed !important; inset: 0 !important; " +
+        "margin: 0 !important; padding: 0 !important; border: 0 !important; background: transparent !important; " +
         "width: 100vw !important; height: 100vh !important; pointer-events: none !important; " +
         "z-index: 2147483647 !important; overflow: hidden !important; contain: layout style paint !important; " +
         "display: block !important; visibility: visible !important; opacity: 1 !important; }\\n" +
@@ -117,6 +154,7 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
     if (overlayHost.parentNode !== docEl) {
       runInternal(function() { docEl.appendChild(overlayHost); });
     }
+    promoteOverlayToTopLayer(false);
     return overlayHost.isConnected && overlayHost.parentNode === docEl && overlayShadow !== null;
   }
 
@@ -553,7 +591,9 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
           eachText(root, maskText);
         });
       }
+      frozenGeom = null;
       if (useOverlay) {
+        promoteOverlayToTopLayer(true);
         var g = collectMaskGeometry();
         if (g.failures === 0) syncOverlay(g.rects);
       }
@@ -569,6 +609,7 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
       shownOwners.add(element);
       if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
       if (useOverlay) {
+        promoteOverlayToTopLayer(true);
         var g = collectMaskGeometry();
         if (g.failures === 0) syncOverlay(g.rects);
       }
@@ -589,10 +630,37 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
       });
       var geom = collectMaskGeometry();
       var failures = geom.failures;
+      if (frozenGeom === null) {
+        frozenGeom = geom;
+      } else {
+        var rectEq = function(a, b) {
+          return (
+            Math.abs(a.x - b.x) <= 0.5 &&
+            Math.abs(a.y - b.y) <= 0.5 &&
+            Math.abs(a.width - b.width) <= 0.5 &&
+            Math.abs(a.height - b.height) <= 0.5
+          );
+        };
+        var same =
+          observedMutations === 0 &&
+          Math.abs(frozenGeom.dpr - geom.dpr) <= 0.01 &&
+          Math.abs(frozenGeom.viewportWidth - geom.viewportWidth) <= 0.5 &&
+          Math.abs(frozenGeom.viewportHeight - geom.viewportHeight) <= 0.5 &&
+          frozenGeom.rects.length === geom.rects.length;
+        if (same) {
+          for (var ri = 0; ri < frozenGeom.rects.length; ri += 1) {
+            if (!rectEq(frozenGeom.rects[ri], geom.rects[ri])) { same = false; break; }
+          }
+        }
+        if (!same) failures += 1;
+      }
       if (useOverlay) {
         if (!syncOverlay(geom.rects) || !overlayHost || !overlayHost.isConnected) {
           failures += 1;
         } else {
+          if (geom.rects.length > 0 && hasOtherTopLayerElements() && !isOverlayInTopLayer()) {
+            failures += 1;
+          }
           try {
             var cs = getComputedStyle(overlayHost);
             if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") {

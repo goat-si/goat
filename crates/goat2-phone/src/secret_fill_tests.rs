@@ -323,18 +323,20 @@ async fn two_phase_uds_fill_secret_prepares_before_resolving_and_scrubs_receipt(
             .contains(CANARY),
         "secret canary must be scrubbed from receipt detail"
     );
+    // Happy path with fresh foreground verification:
+    // observe -> verify_sidecar_mutation_foreground(observe) -> prepare_fill_secret -> commit_fill_secret.
     let seen = d_ok.seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 3);
-    assert_eq!(seen[1].0, "prepare_fill_secret");
-    assert_eq!(seen[1].1["observedSnapshotId"], json!("snap_sec_1"));
-    assert_eq!(seen[1].1["refId"], json!("@e2"));
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[2].0, "prepare_fill_secret");
+    assert_eq!(seen[2].1["observedSnapshotId"], json!("snap_sec_1"));
+    assert_eq!(seen[2].1["refId"], json!("@e2"));
     assert_eq!(
-        seen[1].1["expectedForegroundBundle"],
+        seen[2].1["expectedForegroundBundle"],
         json!("com.example.login")
     );
-    assert_eq!(seen[2].0, "commit_fill_secret");
-    assert_eq!(seen[2].1["prepareToken"], json!("prep_tok_123"));
-    assert_eq!(seen[2].1["text"], json!(CANARY));
+    assert_eq!(seen[3].0, "commit_fill_secret");
+    assert_eq!(seen[3].1["prepareToken"], json!("prep_tok_123"));
+    assert_eq!(seen[3].1["text"], json!(CANARY));
 }
 
 #[tokio::test]
@@ -363,4 +365,166 @@ async fn sidecar_observe_and_open_app_enforce_default_denylist() {
     assert_eq!(open.error_code.as_deref(), Some("hard_denied_app"));
     assert!(open.nothing_sent);
     assert_eq!(daemon.seen.lock().unwrap().len(), before_calls);
+}
+
+#[tokio::test]
+async fn p1_3_stale_foreground_switch_to_denied_app_and_unknown_bundle_refuse_mutating_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agent-iphone-fg.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let live_bundle: Arc<Mutex<Option<String>>> =
+        Arc::new(Mutex::new(Some("com.example.shop".to_owned())));
+    let seen_acts: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let (bundle_t, acts_t) = (Arc::clone(&live_bundle), Arc::clone(&seen_acts));
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("").to_owned();
+            let params = req["params"].clone();
+            let resp = match method.as_str() {
+                "observe" => {
+                    let fg = bundle_t.lock().unwrap().clone();
+                    let mut detail = json!({
+                        "method": "phone.observe",
+                        "deviceId": DEVICE,
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "elements": []
+                    });
+                    if let Some(b) = fg {
+                        detail["foregroundBundle"] = Value::String(b);
+                    }
+                    json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "verdict": "confirmed",
+                            "effect": "done",
+                            "snapshotId": "snap_fg_1",
+                            "errorCode": null,
+                            "nothingSent": false,
+                            "detail": detail
+                        }
+                    })
+                }
+                _ => {
+                    acts_t.lock().unwrap().push((method, params));
+                    json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "verdict": "confirmed",
+                            "effect": "done",
+                            "snapshotId": null,
+                            "errorCode": null,
+                            "nothingSent": false,
+                            "detail": {}
+                        }
+                    })
+                }
+            };
+            let mut bytes = serde_json::to_vec(&resp).unwrap();
+            bytes.push(b'\n');
+            let _ = write_half.write_all(&bytes).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let target = CommandTarget::with_epoch(DEVICE, 2);
+
+    // 1) Observe benign app first.
+    let obs = adapter.observe(target.clone()).await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed);
+
+    // 2) User switches to denied app (com.apple.Passwords); coordinate/key action MUST refuse
+    //    with hard_denied_app and NEVER send act to the sidecar.
+    *live_bundle.lock().unwrap() = Some("com.apple.Passwords".to_owned());
+    let key_res = adapter
+        .act(
+            target.clone(),
+            PhoneCommand::PressKey {
+                key: "Return".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(key_res.verdict, CommandVerdict::Refused);
+    assert_eq!(key_res.error_code.as_deref(), Some("hard_denied_app"));
+    assert!(key_res.nothing_sent);
+    assert!(
+        seen_acts.lock().unwrap().is_empty(),
+        "denied app switch must block act before sidecar dispatch"
+    );
+
+    // 3) Unknown / missing foregroundBundle MUST fail closed with foreground_app_unknown.
+    *live_bundle.lock().unwrap() = None;
+    let unknown_res = adapter
+        .act(
+            target.clone(),
+            PhoneCommand::Button {
+                button: "home".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(unknown_res.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        unknown_res.error_code.as_deref(),
+        Some("foreground_app_unknown")
+    );
+    assert!(unknown_res.nothing_sent);
+    assert!(seen_acts.lock().unwrap().is_empty());
+
+    // 4) Switch from observed benign app A to another benign app B fails closed with foreground_changed.
+    *live_bundle.lock().unwrap() = Some("com.example.shop".to_owned());
+    assert_eq!(
+        adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    *live_bundle.lock().unwrap() = Some("com.example.notes".to_owned());
+    let switched_res = adapter
+        .act(
+            target.clone(),
+            PhoneCommand::PressKey {
+                key: "Return".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(switched_res.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        switched_res.error_code.as_deref(),
+        Some("foreground_changed")
+    );
+    assert!(switched_res.nothing_sent);
+    assert!(seen_acts.lock().unwrap().is_empty());
+
+    // 5) Stable benign app succeeds and passes expectedForegroundBundle to the sidecar.
+    assert_eq!(
+        adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    let ok_res = adapter
+        .act(
+            target,
+            PhoneCommand::PressKey {
+                key: "Return".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(ok_res.verdict, CommandVerdict::Confirmed);
+    let sent = seen_acts.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "act");
+    assert_eq!(
+        sent[0].1["expectedForegroundBundle"],
+        json!("com.example.notes")
+    );
+
+    task.abort();
 }

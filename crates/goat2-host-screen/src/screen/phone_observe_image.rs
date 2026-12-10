@@ -60,23 +60,43 @@ pub(super) fn attach_observe_image(
         && flag_false("secureScreenDetected")
         && flag_false("privacyCurtainActive");
 
-    let parsed_elements: Option<Vec<ObservedElement>> = reply
+    let elements_malformed = reply
         .value
-        .get("elements")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .map(|item| serde_json::from_value::<ObservedElement>(item.clone()).ok())
-                .collect()
-        });
+        .get("elementsMalformed")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let parsed_elements: Option<Vec<ObservedElement>> = if elements_malformed {
+        None
+    } else {
+        reply
+            .value
+            .get("elements")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(|item| serde_json::from_value::<ObservedElement>(item.clone()).ok())
+                    .collect()
+            })
+    };
     let secure_elements: Option<Vec<&ObservedElement>> = parsed_elements
         .as_ref()
         .map(|els| els.iter().filter(|el| el.is_secure).collect());
 
-    let tier_b_regions = if tier_a_clear {
+    let has_pw_field_val = reply.value.get("hasPasswordField");
+    let has_pw_malformed = has_pw_field_val.is_some_and(|v| !v.is_null() && !v.is_boolean());
+    let has_pw_true = has_pw_field_val.and_then(Value::as_bool) == Some(true);
+
+    let masked_regions_val = reply.value.get("maskedRegions");
+    let masked_regions_malformed =
+        masked_regions_val.is_some_and(|v| !v.is_null() && !v.is_array());
+    let has_masked_regions = masked_regions_val
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty());
+
+    let tier_b_regions = if tier_a_clear && !has_pw_malformed && !masked_regions_malformed {
         match secure_elements.as_deref() {
-            Some([]) => Some(Vec::new()),
+            Some([]) if !has_pw_true && !has_masked_regions => Some(Vec::new()),
             Some(sec) => validate_tier_b_masked_regions(&reply.value, sec),
             None => None,
         }
@@ -536,5 +556,42 @@ mod tier_b_tests {
         attach_observe_image(&mut no_viewport, true, clear, clear, 512 * 1024).unwrap();
         assert_eq!(no_viewport.value["imageIncluded"], json!(false));
         assert!(no_viewport.image.is_none());
+
+        // 4) P1-4: Empty elements list with hasPasswordField=true + valid maskedRegions MUST still
+        //    run host-side blackout (never pass raw unredacted pixels through).
+        let mut empty_els_with_regions = base_reply(&b64);
+        empty_els_with_regions.value["elements"] = json!([]);
+        attach_observe_image(&mut empty_els_with_regions, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(empty_els_with_regions.value["imageIncluded"], json!(true));
+        assert_eq!(empty_els_with_regions.value["tierBRedacted"], json!(true));
+        let empty_img = empty_els_with_regions.image.expect("host-redacted png");
+        let empty_dec = image::load_from_memory(&empty_img.bytes)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(*empty_dec.get_pixel(100, 120), image::Rgba([0, 0, 0, 255]));
+
+        // 5) P1-4: Contradictory or malformed metadata with empty secure elements MUST fail closed.
+        let mut pw_true_no_regions = base_reply(&b64);
+        pw_true_no_regions.value["elements"] = json!([]);
+        pw_true_no_regions.value["maskedRegions"] = json!([]);
+        attach_observe_image(&mut pw_true_no_regions, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(pw_true_no_regions.value["imageIncluded"], json!(false));
+        assert!(pw_true_no_regions.image.is_none());
+
+        let mut pw_false_with_regions = base_reply(&b64);
+        pw_false_with_regions.value["elements"] = json!([]);
+        pw_false_with_regions.value["hasPasswordField"] = json!(false);
+        attach_observe_image(&mut pw_false_with_regions, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(pw_false_with_regions.value["imageIncluded"], json!(false));
+        assert!(pw_false_with_regions.image.is_none());
+
+        let mut malformed_els = base_reply(&b64);
+        malformed_els.value["elements"] = json!([]);
+        malformed_els.value["hasPasswordField"] = json!(false);
+        malformed_els.value["maskedRegions"] = json!([]);
+        malformed_els.value["elementsMalformed"] = json!(true);
+        attach_observe_image(&mut malformed_els, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(malformed_els.value["imageIncluded"], json!(false));
+        assert!(malformed_els.image.is_none());
     }
 }

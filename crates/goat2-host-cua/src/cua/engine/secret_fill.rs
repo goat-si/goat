@@ -297,17 +297,9 @@ fn classify_type_secret_reply(envelope: &Value) -> StepOutcome {
     }
     if let Some(rpc_err) = envelope.get("error") {
         let code_num = rpc_err.get("code").and_then(Value::as_i64);
-        let msg = rpc_err
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let is_unsupported_tool = code_num == Some(-32601)
-            || msg.contains("unknown tool")
-            || msg.contains("not found")
-            || msg.contains("not allowed")
-            || msg.contains("unsupported");
-        if is_unsupported_tool {
+        // Only JSON-RPC 2.0 standard MethodNotFound (-32601) is protocol proof that the tool does
+        // not exist and was never dispatched; never refund based on free-form error text.
+        if code_num == Some(-32601) {
             return StepOutcome::RefusedNotSent(not_sent(
                 "type_secret_unsupported",
                 "The pinned computer use driver does not support host-only type_secret yet.",
@@ -321,6 +313,7 @@ fn classify_type_secret_reply(envelope: &Value) -> StepOutcome {
         ));
     }
 
+    let status_str = envelope.get("status").and_then(Value::as_str);
     let result = envelope.get("result");
     let structured = result.and_then(|r| r.get("structuredContent"));
     let is_error = result.and_then(|r| r.get("isError")) == Some(&Value::Bool(true));
@@ -341,28 +334,16 @@ fn classify_type_secret_reply(envelope: &Value) -> StepOutcome {
         })
         .and_then(Value::as_str);
 
-    let text_lower = result
-        .and_then(|r| r.get("content"))
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|item| item.get("text"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
+    // Refund strictly on trusted structured pre-dispatch proof (never on free-form error text):
+    // 1. Driver explicitly reported `dispatched: false`.
+    // 2. Host refused before any wire send (`status == "not_started"` and `dispatched != true`).
+    // 3. Driver explicitly reported structured `effect == "refused"` with a known pre-type refusal
+    //    code and `dispatched != true`.
     let refused_before_typing = dispatched == Some(false)
+        || (status_str == Some("not_started") && dispatched != Some(true))
         || (dispatched != Some(true)
-            && (effect_str == Some("refused")
-                || raw_code.is_some_and(|c| {
-                    PRE_TYPE_REFUSAL_CODES.contains(&c) || c == "outside_manifest"
-                })
-                || (is_error
-                    && (text_lower.contains("unknown tool")
-                        || text_lower.contains("not allowed")
-                        || text_lower.contains("outside manifest")
-                        || text_lower.contains("outside_manifest")
-                        || text_lower.contains("capability manifest")
-                        || text_lower.contains("unsupported")))));
+            && effect_str == Some("refused")
+            && raw_code.is_some_and(|c| PRE_TYPE_REFUSAL_CODES.contains(&c)));
 
     if refused_before_typing {
         let app_err = match raw_code {

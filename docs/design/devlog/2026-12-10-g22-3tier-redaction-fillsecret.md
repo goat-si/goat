@@ -42,4 +42,25 @@
 - `NOT RUN:`: Live `cua-driver` `goat.10` binary and live `agent-iphone` `AI-4` sidecar binary E2E (pending Wave 3 pin bump in Lane G2-4; tested against synced wire-contract mock drivers/UDS daemons).
 
 ### Independent Review (Codex `gpt-6.1-terra`, `xhigh`)
-- *(Pending Round 1 dispatch.)*
+- **Round 1** (`8f24f4f73396d8375ee6f1b4792cce519a1ad8ad`, thread `thr_1aed3c390a56c2c93601a59c2ceaf2b6`): BLOCKING (5 P1s, 2 P2s). All 5 P1s and P2-2 fixed with RED-first regression tests:
+  - **P1-1 (Desktop PNG pre/post capture geometry freeze)**: Added `captureFrozen` geometry snapshot, expanded `MutationObserver` + `scroll`/`resize` listeners in `apps/desktop/src/preview/captureRedactionPage.ts`, and host-side `<= 0.5px` pre/post geometry drift check in `apps/desktop/src/preview/CaptureRedaction.ts` failing closed with `PreviewCaptureRedactionError("verification-mismatch", { subreason: "mask-broken" })`. Verified via new `apps/desktop/src/preview/CaptureRedactionFreeze.test.ts` (moved element, vanished element, scroll shift, host-side drift).
+  - **P1-2 (Top-layer `<dialog>.showModal()` / `[popover]` live JPEG & recording coverage)**: Promoted closed-`ShadowRoot` live overlay host to the Chromium top layer via `popover="manual"` + `showPopover()` (re-promoted on `apply()`/`showOwner()`) with fail-closed `verify()` when any sibling `:modal, :popover-open` exists without `:popover-open` overlay, plus `frozenGeom` pre/post check in `apps/browser-helper/src/screenshotRedactionPage.ts` and `apps/desktop/src/preview/captureRedactionPage.ts`. Verified in real headless Chromium (`apps/browser-helper/test/securityHardening.test.ts`) with 0 leaked bright-red pixels in both `screenshot` PNG and decoded `live_frame` JPEG.
+  - **P1-3 (Phone sidecar fresh foreground verification & fail-closed on unknown/change)**: Added `fail_closed_on_unknown: true` to `DenylistPolicyGuard::default_sensitive()` (`crates/goat2-phone/src/guards.rs`), `act_with_foreground`/`batch_with_foreground` (`crates/goat2-phone/src/sidecar/secret_fill.rs`), and `verify_sidecar_mutation_foreground` (`crates/goat2-phone/src/adapter.rs`) probing live foreground on mutating sidecar calls (after `control_locked` and `no_active_snapshot` validation) and binding `expectedForegroundBundle` on device. Verified via `p1_3_stale_foreground_switch_to_denied_app_and_unknown_bundle_refuse_mutating_actions` in `crates/goat2-phone/src/secret_fill_tests.rs`.
+  - **P1-4 (Phone screenshot contradictory/malformed metadata bypass)**: Hardened `crates/goat2-host-screen/src/screen/phone_observe_image.rs` to fail closed on `elementsMalformed: true`, malformed `hasPasswordField`/`maskedRegions`, `hasPasswordField: true` with empty/missing `maskedRegions`, and `hasPasswordField: false` with non-empty `maskedRegions`, while still applying host pixel blackout when `elements: []` + `hasPasswordField: true` + valid `maskedRegions`. Verified with 4 RED-first assertions in `tier_b_tests`.
+  - **P1-5 (Desktop `secret_fill.rs` free-form substring refund)**: Removed free-form `isError`/RPC-message substring heuristics in `crates/goat2-host-cua/src/cua/engine/secret_fill.rs`; refunds strictly on JSON-RPC `-32601` (`MethodNotFound`), `dispatched == Some(false)`, host `status == "not_started"` (`dispatched != Some(true)`), or structured `effect == "refused"` with known `PRE_TYPE_REFUSAL_CODES` (`dispatched != Some(true)`). Verified via Case 6 test in `crates/goat2-host-cua/src/cua/engine/tests/secret_fill_tests.rs`.
+  - **P2-2 (Phone fill settlement error priority)**: Prioritized `outcome` before recorded reply in `handle_fill_secret`/`handle_fill_login` (`crates/goat2-host-screen/src/screen/phone_engine_handlers.rs`), returning `Effect::Unknown` (`"secret_settlement_failed"`) if post-fill settlement fails after an effect may have landed.
+  - **P2-1 (Non-blocking note)**: `serde_json::Value` serialization in RPC transport allocates ordinary `String`s on the wire boundary while host `SecretValue`/`AppLoginSecret`/`ZeroizingString` wipe held buffers on drop.
+
+### Post-R1 Verification (fresh runs before R2)
+- `scripts/disk-preflight.sh`: PASS (823 GB free, kache 2.4.0 ok)
+- `pnpm --filter @goat2/desktop typecheck && pnpm --filter @goat2/desktop test`: PASS (1408 passed, 0 failed, 6 skipped; includes `CaptureRedactionFreeze.test.ts`)
+- `pnpm --filter @goat2/browser-helper typecheck && pnpm --filter @goat2/browser-helper test`: PASS (24/24 files, 158/158 tests; includes real headless Chromium P1-2 `<dialog>.showModal()` `live_frame` JPEG + `screenshot` PNG test)
+- `cargo fmt --all --check`: PASS
+- `cargo test -p goat2-host-secrets -p goat2-phone -p goat2-host-screen -p goat2-host-cua --lib`: PASS (`goat2-host-secrets`: 153/0, `goat2-phone`: 81/0, `goat2-host-screen`: 411/0/1 ignored, `goat2-host-cua`: 754/0/7 ignored)
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: PASS (0 warnings, 0 errors)
+- `pnpm -r typecheck`: PASS
+- `pnpm check:ratchets`: PASS (0 regressions, `scripts/ratchets.json` untouched)
+- `python3 scripts/v1-lift.py --check`: PASS (`1571 lifted, 228 bridges, 68 externals, 0 problems`)
+- `bash scripts/test-computer-use-helper.sh`: PASS (9/9 Swift suites, `HelperSafetyTests.swift` 132 checks)
+- `find target/debug/deps -maxdepth 1 -name '*.dSYM' | wc -l`: `0`
+- **Round 2**: *(Pending dispatch on post-R1 commit.)*

@@ -146,11 +146,61 @@ export function captureRedactionPage(
   let holdFrame = 0;
 
   // Live recording mode: single fixed, pointer-events:none, closed-ShadowRoot overlay attached to
-  // document.documentElement (never inside <body> or [contenteditable]).
+  // document.documentElement (never inside <body> or [contenteditable]). Uses Popover API
+  // (`popover="manual"` + `showPopover()`) when supported so it enters Chromium's top layer above
+  // `<dialog>.showModal()` and `[popover]` elements.
   let overlayHost: HTMLDivElement | null = null;
   let overlayShadow: ShadowRoot | null = null;
   let overlayLayer: HTMLDivElement | null = null;
   const overlayBoxes: HTMLDivElement[] = [];
+
+  // Capture mode (`!isLive`) geometry freeze: snapshots pre-capture geometry on the first verify()
+  // and fails closed if any non-skipped DOM mutation, scroll/resize, or rect drift occurs across
+  // the capture window.
+  let captureFrozen: {
+    readonly rects: RedactionRect[];
+    readonly childFrameRects: Record<string, RedactionRect>;
+    readonly dpr: number;
+    readonly viewportWidth: number;
+    readonly viewportHeight: number;
+  } | null = null;
+  let domMutatedSinceFreeze = false;
+  let viewportShiftedSinceFreeze = false;
+
+  const isOverlayInTopLayer = (): boolean => {
+    if (!overlayHost) return false;
+    try {
+      return typeof overlayHost.matches === "function" && overlayHost.matches(":popover-open");
+    } catch {
+      return false;
+    }
+  };
+  const hasOtherTopLayerElements = (): boolean => {
+    try {
+      if (typeof document.querySelectorAll !== "function") return false;
+      const nodes = document.querySelectorAll(":modal, :popover-open");
+      for (const node of Array.from(nodes)) {
+        if (node !== overlayHost) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+  const promoteOverlayToTopLayer = (forceRepromote: boolean): void => {
+    if (!overlayHost || typeof (overlayHost as { showPopover?: () => void }).showPopover !== "function") return;
+    try {
+      const el = overlayHost as HTMLDivElement & { showPopover: () => void; hidePopover?: () => void };
+      if (forceRepromote && isOverlayInTopLayer() && typeof el.hidePopover === "function") {
+        el.hidePopover();
+      }
+      if (!isOverlayInTopLayer()) {
+        el.showPopover();
+      }
+    } catch {
+      // Top-layer verification in verify() will fail closed if another top-layer element exists.
+    }
+  };
 
   const ensureOverlay = (): boolean => {
     if (!isLive) return true;
@@ -159,10 +209,14 @@ export function captureRedactionPage(
     if (!overlayHost) {
       const host = document.createElement("div");
       if (typeof host.attachShadow !== "function") return false;
+      if (typeof (host as { showPopover?: () => void }).showPopover === "function") {
+        host.setAttribute("popover", "manual");
+      }
       const shadow = host.attachShadow({ mode: "closed" });
       const style = document.createElement("style");
       style.textContent =
         ":host { all: initial !important; position: fixed !important; inset: 0 !important; " +
+        "margin: 0 !important; padding: 0 !important; border: 0 !important; background: transparent !important; " +
         "width: 100vw !important; height: 100vh !important; pointer-events: none !important; " +
         "z-index: 2147483647 !important; overflow: hidden !important; contain: layout style paint !important; " +
         "display: block !important; visibility: visible !important; opacity: 1 !important; }\n" +
@@ -178,6 +232,7 @@ export function captureRedactionPage(
     if (overlayHost.parentNode !== docEl) {
       docEl.appendChild(overlayHost);
     }
+    promoteOverlayToTopLayer(false);
     return overlayHost.isConnected && overlayHost.parentNode === docEl && overlayShadow !== null;
   };
 
@@ -195,17 +250,7 @@ export function captureRedactionPage(
     shownValues.delete(element);
     changedFields.add(element);
   };
-  const SKIPPED_PARENTS = new Set([
-    "SCRIPT",
-    "STYLE",
-    "NOSCRIPT",
-    "TEMPLATE",
-    "TEXTAREA",
-    "OPTION",
-    "TITLE",
-    "DESC",
-    "METADATA",
-  ]);
+  const SKIPPED_PARENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "OPTION", "TITLE", "DESC", "METADATA"]);
   const isSkippedElement = (element: Element): boolean => {
     let cur: Element | null = element;
     while (cur) {
@@ -232,16 +277,28 @@ export function captureRedactionPage(
     }
   };
 
+  const isNodeInsideSkipped = (node: Node | null): boolean => {
+    if (!node) return false;
+    const el = node instanceof Element ? node : node.parentNode instanceof Element ? node.parentNode : null;
+    return el !== null && isSkippedElement(el);
+  };
+
   const observer = new MutationObserver((records) => {
     let dirty = false;
     for (const record of records) {
       if (record.target === overlayHost) continue;
+      if (!isLive && captureFrozen !== null && !isNodeInsideSkipped(record.target)) {
+        domMutatedSinceFreeze = true;
+      }
       if (record.type === "characterData") {
         maskText(record.target);
         dirty = true;
       } else if (record.type === "childList") {
         for (const added of record.addedNodes) {
           if (added === overlayHost) continue;
+          if (!isLive && captureFrozen !== null && !isNodeInsideSkipped(added)) {
+            domMutatedSinceFreeze = true;
+          }
           if (added.nodeType === Node.TEXT_NODE) {
             maskText(added);
             dirty = true;
@@ -267,7 +324,7 @@ export function captureRedactionPage(
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["value", "type", "autocomplete", "name", "id", "aria-label", "placeholder", "title", "multiple", "size"],
+    attributeFilter: ["value", "type", "autocomplete", "name", "id", "aria-label", "placeholder", "title", "multiple", "size", "style", "class", "hidden", "open", "popover"],
   };
   const onInput = (event: Event) => {
     const path = typeof event.composedPath === "function" ? event.composedPath() : [];
@@ -596,15 +653,19 @@ export function captureRedactionPage(
   };
 
   const onViewportEvent = () => {
-    if (isLive) syncOverlay();
+    if (isLive) {
+      syncOverlay();
+    } else if (captureFrozen !== null) {
+      viewportShiftedSinceFreeze = true;
+    }
   };
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("scroll", onViewportEvent, true);
+    window.addEventListener("resize", onViewportEvent, true);
+  }
 
   const hold = () => {
     if (!isLive || holdFrame !== 0) return;
-    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-      window.addEventListener("scroll", onViewportEvent, true);
-      window.addEventListener("resize", onViewportEvent, true);
-    }
     const tick = () => {
       holdFrame = requestAnimationFrame(tick);
       for (const [element, value] of [...shownValues]) {
@@ -755,6 +816,9 @@ export function captureRedactionPage(
       };
     },
     apply: (decision: FrameDecision): boolean => {
+      captureFrozen = null;
+      domMutatedSinceFreeze = false;
+      viewportShiftedSinceFreeze = false;
       for (const index of decision.show) {
         const element = fields[index];
         if (!element || changedFields.has(element) || valueOf(element) !== fieldValues[index]) continue;
@@ -769,7 +833,10 @@ export function captureRedactionPage(
         maskAllTextFlag = true;
         for (const root of roots) eachText(root, (text) => maskText(text));
       }
-      if (isLive) syncOverlay();
+      if (isLive) {
+        promoteOverlayToTopLayer(true);
+        syncOverlay();
+      }
       return true;
     },
     trackOwner: (element: unknown, frameId?: string): boolean => {
@@ -781,6 +848,9 @@ export function captureRedactionPage(
     },
     showOwner: (element: unknown, frameId?: string): boolean => {
       if (!(element instanceof Element) || !element.matches(OWNERS)) return false;
+      captureFrozen = null;
+      domMutatedSinceFreeze = false;
+      viewportShiftedSinceFreeze = false;
       shownOwners.add(element);
       if (typeof frameId === "string" && frameId.length > 0) {
         ownerByFrameId.set(frameId, element);
@@ -789,16 +859,68 @@ export function captureRedactionPage(
       return true;
     },
     verify: (): FrameVerification => {
+      if (typeof observer.takeRecords === "function") {
+        const pending = observer.takeRecords();
+        if (pending.length > 0 && !isLive && captureFrozen !== null) {
+          for (const rec of pending) {
+            if (rec.target !== overlayHost && !isNodeInsideSkipped(rec.target)) {
+              domMutatedSinceFreeze = true;
+            }
+          }
+        }
+      }
       pruneDisconnectedRoots();
       for (const [element, value] of [...shownValues]) {
         if (shownElements.has(element) && valueOf(element) !== value) unshow(element);
       }
       const geom = collectMaskGeometry();
       let failures = geom.failures;
-      if (isLive) {
+      if (!isLive) {
+        if (captureFrozen === null) {
+          domMutatedSinceFreeze = false;
+          viewportShiftedSinceFreeze = false;
+          captureFrozen = {
+            rects: geom.rects.map((r) => ({ ...r })),
+            childFrameRects: Object.fromEntries(
+              Object.entries(geom.childFrameRects).map(([k, v]) => [k, { ...v }]),
+            ),
+            dpr: geom.dpr,
+            viewportWidth: geom.viewportWidth,
+            viewportHeight: geom.viewportHeight,
+          };
+        } else {
+          const rectEq = (a: RedactionRect, b: RedactionRect): boolean =>
+            Math.abs(a.x - b.x) <= 0.5 &&
+            Math.abs(a.y - b.y) <= 0.5 &&
+            Math.abs(a.width - b.width) <= 0.5 &&
+            Math.abs(a.height - b.height) <= 0.5;
+          const sameGeom =
+            !domMutatedSinceFreeze &&
+            !viewportShiftedSinceFreeze &&
+            Math.abs(captureFrozen.dpr - geom.dpr) <= 0.01 &&
+            Math.abs(captureFrozen.viewportWidth - geom.viewportWidth) <= 0.5 &&
+            Math.abs(captureFrozen.viewportHeight - geom.viewportHeight) <= 0.5 &&
+            captureFrozen.rects.length === geom.rects.length &&
+            captureFrozen.rects.every((r, idx) => {
+              const cur = geom.rects[idx];
+              return cur !== undefined && rectEq(r, cur);
+            }) &&
+            Object.keys(captureFrozen.childFrameRects).length === Object.keys(geom.childFrameRects).length &&
+            Object.entries(captureFrozen.childFrameRects).every(([k, r]) => {
+              const cur = geom.childFrameRects[k];
+              return cur !== undefined && rectEq(r, cur);
+            });
+          if (!sameGeom) {
+            failures += 1;
+          }
+        }
+      } else {
         if (!syncOverlay() || !overlayHost || !overlayHost.isConnected) {
           failures += 1;
         } else {
+          if (geom.rects.length > 0 && hasOtherTopLayerElements() && !isOverlayInTopLayer()) {
+            failures += 1;
+          }
           try {
             const cs = getComputedStyle(overlayHost);
             if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") {
@@ -823,7 +945,10 @@ export function captureRedactionPage(
     cleanup: (): boolean => {
       if (holdFrame !== 0) cancelAnimationFrame(holdFrame);
       holdFrame = 0;
-      if (isLive && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      captureFrozen = null;
+      domMutatedSinceFreeze = false;
+      viewportShiftedSinceFreeze = false;
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("scroll", onViewportEvent, true);
         window.removeEventListener("resize", onViewportEvent, true);
       }

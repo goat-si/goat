@@ -67,6 +67,7 @@ fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path
                         "errorCode": null, "nothingSent": false,
                         "detail": {
                             "method": "phone.observe", "deviceId": DEVICE,
+                            "foregroundBundle": "com.example.app",
                             "locked": false, "secureScreenDetected": false, "privacyCurtainActive": false,
                             "elements": elements_for(n),
                         },
@@ -169,8 +170,8 @@ async fn sidecar_batch_with_a_wait_runs_steps_through_the_adapter_in_order() {
     let seen = daemon.seen.lock().unwrap().clone();
     assert_eq!(
         seen,
-        vec!["observe", "observe", "observe", "act:home"],
-        "the daemon never gets a batch call"
+        vec!["observe", "observe", "observe", "observe", "act:home"],
+        "3 wait polls + 1 pre-mutation foreground check; the daemon never gets a batch call"
     );
 }
 
@@ -240,8 +241,8 @@ async fn sidecar_batch_unverifiable_step_halts_and_taints() {
     );
     assert_eq!(
         daemon.observes.load(Ordering::SeqCst),
-        0,
-        "the wait after it never ran"
+        1,
+        "only the pre-mutation foreground check ran; the wait after it never ran"
     );
     let after = adapter.act(target(), button("home")).await;
     assert_eq!(after.error_code.as_deref(), Some("tainted_session"));

@@ -58,9 +58,21 @@ fn spawn_daemon(drop_release: bool) -> (FakeDaemon, std::path::PathBuf) {
             if drop_release && kind == "release_hid" {
                 continue;
             }
+            let detail = if method == "observe" {
+                json!({
+                    "method": "phone.observe",
+                    "deviceId": DEVICE,
+                    "foregroundBundle": "com.example.app",
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "elements": [],
+                })
+            } else {
+                json!({ "method": method })
+            };
             let resp = json!({ "id": req["id"], "ok": true, "result": {
                 "verdict": "confirmed", "effect": "done", "snapshotId": null,
-                "errorCode": null, "nothingSent": false, "detail": { "method": method },
+                "errorCode": null, "nothingSent": false, "detail": detail,
             }});
             let mut out = serde_json::to_vec(&resp).unwrap();
             out.push(b'\n');

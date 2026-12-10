@@ -116,6 +116,8 @@ async fn app_fill_secret_and_fill_login_never_leak_canary_and_refund_on_pre_type
                 send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"dispatched": True, "effect": "confirmed"}})}})
             elif mode == "fail_now":
                 send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"dispatched": True, "effect": "partial", "code": "type_secret_refused"}})}})
+            elif mode == "ambiguous_text_error":
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{}}, "focus not found; operation not allowed; unsupported after typing")}})
             else:
                 send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"dispatched": True, "effect": "confirmed"}})}})
             handled = True
@@ -324,6 +326,43 @@ async fn app_fill_secret_and_fill_login_never_leak_canary_and_refund_on_pre_type
         .await
         .expect_err("partially delivered login ref must be spent");
     assert_eq!(replay_partial.code(), "secret_ref_unavailable");
+
+    // 6) P1-5: Free-form error text containing "not found"/"not allowed"/"unsupported" WITHOUT
+    //    structured dispatched=false MUST NOT refund the ref (treat as Effect::Unknown & spend).
+    ledger.insert_pending(&thread, "req-ambig", SecretRequestKind::Secret, None);
+    secrets
+        .answer(SecretRequestAnswerInput {
+            thread_id: thread.clone(),
+            request_id: RequestId::new("req-ambig"),
+            answer: SecretRequestAnswer::Save {
+                secret: "CANARY-AMBIG-7733".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let ambig_ref = secrets
+        .saved_ref(&thread, &RequestId::new("req-ambig"))
+        .unwrap();
+    std::fs::write(&mode_file, "ambiguous_text_error").unwrap();
+    let ambig_err = engine
+        .call(
+            fill_ctx.clone(),
+            AppMethod::FillSecret,
+            json!({"secretRef": ambig_ref.as_str()}),
+        )
+        .await
+        .expect_err("ambiguous isError text without dispatched=false must fail");
+    assert_eq!(ambig_err.effect(), Effect::Unknown);
+    assert!(!ambig_err.nothing_sent());
+    let replay_ambig = engine
+        .call(
+            fill_ctx.clone(),
+            AppMethod::FillSecret,
+            json!({"secretRef": ambig_ref.as_str()}),
+        )
+        .await
+        .expect_err("ambiguous error must spend secretRef, never refund on substring match");
+    assert_eq!(replay_ambig.code(), "secret_ref_unavailable");
 
     // Verify every captured type_secret call had a valid >=32-char matching host_authority key.
     let captured_lines: Vec<Value> = std::fs::read_to_string(&captured_file)

@@ -603,6 +603,44 @@ export const prepareCaptureRedaction = async (input: {
         throw refuse("verification-mismatch", error, { subreason: "mask-broken" });
       }
       if (result.forced > 0) log(`capture redaction: ${result.forced} inline mask(s) in frame ${frame.frameId}`);
+      if (frame.hasRectGeometry && Array.isArray(result.rects)) {
+        const rectEq = (a: RedactionRect, b: RedactionRect): boolean =>
+          Math.abs(a.x - b.x) <= 0.5 &&
+          Math.abs(a.y - b.y) <= 0.5 &&
+          Math.abs(a.width - b.width) <= 0.5 &&
+          Math.abs(a.height - b.height) <= 0.5;
+        const nextChildRects =
+          result.childFrameRects && typeof result.childFrameRects === "object"
+            ? result.childFrameRects
+            : frame.childFrameRects;
+        const geomUnchanged =
+          frame.rects.length === result.rects.length &&
+          frame.rects.every((r, idx) => {
+            const cur = result.rects?.[idx];
+            return cur !== undefined && rectEq(r, cur);
+          }) &&
+          Object.keys(frame.childFrameRects).length === Object.keys(nextChildRects).length &&
+          Object.entries(frame.childFrameRects).every(([k, r]) => {
+            const cur = nextChildRects[k];
+            return cur !== undefined && rectEq(r, cur);
+          }) &&
+          (typeof result.dpr !== "number" ||
+            frame.dpr === undefined ||
+            Math.abs(frame.dpr - result.dpr) <= 0.01) &&
+          (typeof result.viewportWidth !== "number" ||
+            frame.viewportWidth === undefined ||
+            Math.abs(frame.viewportWidth - result.viewportWidth) <= 0.5) &&
+          (typeof result.viewportHeight !== "number" ||
+            frame.viewportHeight === undefined ||
+            Math.abs(frame.viewportHeight - result.viewportHeight) <= 0.5);
+        if (!geomUnchanged) {
+          throw refuse(
+            "verification-mismatch",
+            new Error(`capture redaction geometry drifted during capture in frame ${frame.frameId}`),
+            { subreason: "mask-broken" },
+          );
+        }
+      }
       if (Array.isArray(result.rects)) {
         frame.rects = result.rects;
         frame.hasRectGeometry = true;

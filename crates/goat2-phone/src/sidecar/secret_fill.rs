@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{SidecarTransport, target_params};
-use crate::protocol::{CommandReceipt, CommandTarget, FillSecretMode, PhoneError};
+use crate::protocol::{
+    BatchActionReceipt, BatchActionRequest, CommandReceipt, CommandTarget, FillSecretMode,
+    PhoneCommand, PhoneError,
+};
 
 /// Result of `prepare_fill_secret` confirming the device is ready to accept a host-resolved secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +99,61 @@ impl SidecarTransport {
         let val = self.call_result("commit_fill_secret", params).await?;
         serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid commit_fill_secret receipt: {e}")))
+    }
+
+    /// Sends one `act` RPC with optional `expectedForegroundBundle` so the sidecar enforces
+    /// foreground binding atomically on-device right at dispatch time (`P1-3`).
+    pub async fn act_with_foreground(
+        &self,
+        target: &CommandTarget,
+        command: &PhoneCommand,
+        expected_foreground_bundle: Option<&str>,
+    ) -> Result<CommandReceipt, PhoneError> {
+        let mut params = target_params(target);
+        if let Some(map) = params.as_object_mut() {
+            map.insert(
+                "command".to_owned(),
+                serde_json::to_value(command).map_err(|e| {
+                    PhoneError::InvalidArgument(format!("serialize phone command: {e}"))
+                })?,
+            );
+            if let Some(fg) = expected_foreground_bundle {
+                map.insert(
+                    "expectedForegroundBundle".to_owned(),
+                    Value::String(fg.to_owned()),
+                );
+            }
+        }
+        let val = self.call_result("act", params).await?;
+        serde_json::from_value(val)
+            .map_err(|e| PhoneError::Transport(format!("invalid act receipt: {e}")))
+    }
+
+    /// Sends one `batch` RPC with optional `expectedForegroundBundle` for on-device enforcement.
+    pub async fn batch_with_foreground(
+        &self,
+        target: &CommandTarget,
+        batch: &BatchActionRequest,
+        expected_foreground_bundle: Option<&str>,
+    ) -> Result<BatchActionReceipt, PhoneError> {
+        let mut params = target_params(target);
+        if let Some(map) = params.as_object_mut() {
+            map.insert(
+                "batch".to_owned(),
+                serde_json::to_value(batch).map_err(|e| {
+                    PhoneError::InvalidArgument(format!("serialize batch request: {e}"))
+                })?,
+            );
+            if let Some(fg) = expected_foreground_bundle {
+                map.insert(
+                    "expectedForegroundBundle".to_owned(),
+                    Value::String(fg.to_owned()),
+                );
+            }
+        }
+        let val = self.call_result("batch", params).await?;
+        serde_json::from_value(val)
+            .map_err(|e| PhoneError::Transport(format!("invalid batch receipt: {e}")))
     }
 }
 
