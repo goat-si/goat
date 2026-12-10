@@ -293,6 +293,30 @@ impl Host {
         }
     }
 
+    /// A person clicked Allow in Settings: the resolved computer use helper raises macOS's
+    /// prompts for its own missing grants, which also adds its switch to System Settings. Only
+    /// macOS prompts; the readiness cache is dropped so the next check reads the new grants.
+    pub async fn request_computer_use_permissions(
+        &self,
+    ) -> crate::cua::permission_request::PermissionRequestOutcome {
+        use crate::cua::permission_request::{
+            PermissionRequestOutcome, request_helper_permissions,
+        };
+        if std::env::consts::OS != "macos" || !crate::cua::status::serves() {
+            return PermissionRequestOutcome::Unsupported;
+        }
+        let data_dir = &self.inner.opts.data_dir;
+        let busy = crate::cua::driver::is_helper_busy();
+        let (launch, _) = crate::cua::status::resolve_launch_for(data_dir, busy).await;
+        let host_exe = std::env::current_exe().ok();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let outcome =
+            request_helper_permissions(launch.as_ref(), host_exe.as_deref(), data_dir, deadline)
+                .await;
+        self.invalidate_computer_use_readiness();
+        outcome
+    }
+
     /// Live computer-use activity and safety state snapshot.
     pub fn cua_activity_state(&self) -> crate::screen::app_port::CuaActivityState {
         if let Some(engine) = self.inner.opts.app_engine.as_ref() {

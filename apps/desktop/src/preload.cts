@@ -770,6 +770,7 @@ const trustedDesktopApi = Object.freeze({
       : ipcRenderer.invoke("goat2:open-permission-guide", pane, normalized.target);
   },
   closePermissionGuide: (): Promise<boolean> => ipcRenderer.invoke("goat2:close-permission-guide"),
+  requestComputerUsePermission: (): Promise<unknown> => ipcRenderer.invoke("goat2:request-computer-use-permission"),
   getCuaMiniHudEnabled: (): Promise<boolean> => ipcRenderer.invoke("goat2:cua-mini-hud-get-enabled"),
   setCuaMiniHudEnabled: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke("goat2:cua-mini-hud-set-enabled", enabled === true),

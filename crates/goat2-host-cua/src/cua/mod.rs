@@ -31,6 +31,7 @@ pub mod live_control;
 pub mod live_frames;
 pub mod manifest;
 pub mod overlay;
+pub mod permission_request;
 pub mod permissions;
 pub mod pin;
 pub mod private_mode;

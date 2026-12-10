@@ -957,6 +957,13 @@ ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown, target:
 ipcMain.handle(IPC_CHANNELS.OPEN_PERMISSION_GUIDE, (event, pane: unknown, target: unknown) =>
   lazy.openPermissionGuide(event, pane, settingsDeps(event), target),
 );
+ipcMain.handle(IPC_CHANNELS.REQUEST_COMPUTER_USE_PERMISSION, (event) =>
+  lazy.requestComputerUsePermissionPrompt(event, {
+    trustedInvoke,
+    platform: process.platform,
+    requestHost: () => cuaSafetyBridge.requestPermissionPrompt(),
+  }),
+);
 ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
   lazy.closePermissionGuideIpc(event, {
     trustedInvoke,

@@ -7,6 +7,7 @@ import type { RuntimeRequestId } from "@goat/contracts";
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "@goat/client-runtime/state/thread-requests";
 import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, LockIcon } from "../../../components/solar/index.tsx";
 import type { WebTranslationKey } from "../../../../i18n/index.ts";
+import { allowComputerUsePane, canRequestHelperPermission } from "../../../../host/computerUsePermissionRequest.ts";
 import type {
   ComputerUsePermissionDockItem,
   ComputerUseResumeDockItem,
@@ -84,6 +85,18 @@ export function openDefaultComputerUseSettings(
       lower.includes("screen") && !lower.includes("access")
         ? "screen-recording"
         : "accessibility";
+    // The helper raises macOS's own prompt first (its switch appears in System Settings) and the
+    // guide then points at that helper copy, never at the main GOAT 2 app. Without a helper to ask,
+    // Settings > Computer use explains why (standalone host, no helper) when it can be opened.
+    if (canRequestHelperPermission(desktop)) {
+      void allowComputerUsePane(pane, desktop, {
+        via: "guide",
+        openWithoutHelper: onNavigateSettings === undefined,
+      }).then(({ outcome, opened }) => {
+        if (!opened && outcome?.outcome !== "requested") onNavigateSettings?.();
+      });
+      return;
+    }
     if (typeof desktop?.openPermissionGuide === "function") {
       void desktop.openPermissionGuide(pane);
       return;

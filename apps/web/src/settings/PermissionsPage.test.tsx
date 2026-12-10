@@ -383,6 +383,36 @@ describe("permissions", () => {
     el.remove();
   });
 
+  it("Open System Settings for a computer use pane asks the helper's own prompt first, then opens on the helper copy", async () => {
+    const helperPath = "/Applications/GOAT 2 (Nightly).app/Contents/Helpers/GOAT 2 Computer Use (Nightly).app";
+    command.mockReset();
+    watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockImplementation(() => Promise.resolve({ ok: true, value: { computerUsePermissions: {
+      ...validPermissions, state: "permission_missing", accessibility: "missing", screenRecording: "missing",
+      helperSource: "bundled", helperPath, grantee: { name: "GOAT 2 Computer Use (Nightly)", bundleId: "si.goat.desktop.nightly.computer-use" },
+    } } }));
+    const order: string[] = [];
+    const requestComputerUsePermission = vi.fn(async () => {
+      order.push("prompt");
+      return { outcome: "requested", bundleId: "si.goat.desktop.nightly.computer-use", helperPath, accessibility: false, screenRecording: false, otherCopies: [] };
+    });
+    const openSystemSettings = vi.fn(async (pane: string) => { order.push(`open:${pane}`); return true; });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin", requestComputerUsePermission, openSystemSettings } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => { root.render(<PermissionsSettingsMain />); await Promise.resolve(); });
+    const accSettingsBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Open System Settings for Accessibility"]');
+    await act(async () => { accSettingsBtn?.click(); await Promise.resolve(); await Promise.resolve(); });
+    await vi.waitFor(() => expect(openSystemSettings).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["prompt", "open:accessibility"]);
+    expect(openSystemSettings).toHaveBeenCalledWith("accessibility", { bundlePath: helperPath, name: "GOAT 2 Computer Use (Nightly)" });
+    await act(async () => root.unmount());
+    el.remove();
+    Reflect.deleteProperty(window, "goat2Desktop");
+  });
+
   it("marks computerUsePermissions false on HostCapabilityFeed error frame", () => {
     const send = vi.fn();
     const seen: (boolean | null)[] = [];

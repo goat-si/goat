@@ -337,6 +337,8 @@ export interface Goat2DesktopBridge {
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
   openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation", target?: DesktopPermissionGuideTarget): Promise<boolean>;
+  /** Settings Allow (macOS): the computer use helper raises macOS's own prompt, adding its switch to System Settings. */
+  requestComputerUsePermission?(): Promise<unknown>;
   closePermissionGuide?(): Promise<boolean>;
   revealWindow(): Promise<void>;
   setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;

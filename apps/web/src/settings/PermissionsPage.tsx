@@ -6,6 +6,11 @@ import { useEffect, useRef, useState } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import { resolveComputerUsePlatform, resolvePermissionGuideTarget } from "../host/computerUseViewModel.ts";
+import {
+  allowComputerUsePane,
+  canRequestHelperPermission,
+  promptGrantedPane,
+} from "../host/computerUsePermissionRequest.ts";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import type { Goat2DesktopBridge } from "../env.d.ts";
@@ -202,7 +207,16 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
     const cuaPane: GuidePane | null = pane === "accessibility" || pane === "screen-recording" ? pane : null;
     const wasGranted = cuaPane !== null && isPaneGranted(grantsRef.current, cuaPane);
     const epoch = pollEpochRef.current;
-    const promise = cuaPane !== null && guideTarget ? openSettings(pane, guideTarget) : openSettings(pane);
+    // Computer use panes go through the helper's own macOS prompt first (same path as Settings >
+    // Computer use), so its switch exists before System Settings opens on the helper copy.
+    const promise: Promise<boolean> =
+      cuaPane !== null && canRequestHelperPermission(window.goat2Desktop)
+        ? allowComputerUsePane(cuaPane, window.goat2Desktop, { via: "settings", fallbackTarget: guideTarget }).then(
+            ({ outcome, opened }) => opened || promptGrantedPane(outcome, cuaPane),
+          )
+        : cuaPane !== null && guideTarget
+          ? openSettings(pane, guideTarget)
+          : openSettings(pane);
     void promise
       .then((opened) => {
         if (pollEpochRef.current !== epoch) return;
