@@ -22,6 +22,8 @@ const COMPILED_UNIT_TESTS = [
   "src/app/modeOverlays.test.tsx",
   "src/host/machineInterest.test.tsx",
   "src/lib/renderPhase.test.tsx",
+  "src/mux/MuxStage.test.tsx",
+  "src/mux/SidebarTerminals.test.tsx",
   "src/providers/ModelChip.deferred.test.tsx",
   "src/providers/ModelChip.resets.test.tsx",
   "src/settings/StorageSettingsPage.test.tsx",

@@ -1,0 +1,442 @@
+// GOAT View Multiplexer stage (Part 7 P1-26, MUX-2): the main well's single view or the active Space's split panes.
+// Drag targets follow the Composer-First Drop Precedence (dropPrecedence.ts): a composer under the pointer wins before any
+// split zone, entering it clears the split preview, and a composer drop only inserts. A zoomed pane hides its siblings
+// with display: none + inert, never unmounting them, so their scroll, drafts and terminals stay exactly as they were.
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import type { MuxNode, MuxPaneNode, MuxSplitNode } from "@goat2/client";
+import { MUX_THREAD_DROP_EVENT, muxThreadDropTargetProps, useThreadDragPoint } from "@v1/surfaces";
+import { LOCAL_HOST_ENVIRONMENT_ID, threadKey as makeThreadKey, threadKeyParts } from "../host/threadIdentity.ts";
+import { useWebT } from "../i18n/index.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
+import { canSplitPane, hitTestZone, stageMaxPanes, zonePreviewRect, type MuxPaneKind, type MuxRect } from "./dropGeometry.ts";
+import { dropActionFor, nextDragOverlay, NO_DRAG_OVERLAY, resolveMuxDropTarget, type ComposerDropTarget, type MuxDragOverlay, type MuxDropResolvers, type SplitDropTarget } from "./dropPrecedence.ts";
+import { beginMuxDrag, setMuxDropHandler, useMuxDrag, type MuxDragState } from "./muxDrag.ts";
+import { CloseGlyph } from "./muxIcons.tsx";
+import { muxShortcutLabel } from "./muxShortcuts.ts";
+import { activeSpace, entityOfContent, focusedEntity, spacePanes, type MuxEntity, type MuxSpace } from "./spaces.ts";
+import { spacesStore, useSpaces, type SpacesStore } from "./spacesStore.ts";
+import { hiddenByZoom, shouldUnzoomForDragHover, ZOOM_DRAG_HOVER_UNZOOM_MS, zoomPill } from "./zoom.ts";
+import "./mux.css";
+
+/** The single view is one pane for the drop geometry. */
+export const SINGLE_PANE_ID = "single";
+const LOCAL_ENVIRONMENTS = new Set([LOCAL_HOST_ENVIRONMENT_ID, "goat2-local"]);
+
+type TerminalEntity = Extract<MuxEntity, { kind: "terminal" }>;
+
+export interface MuxStageProps {
+  /** The single view (today's thread canvas); shown while no Space is active. */
+  readonly single: ReactNode;
+  /** What the single view shows: the other half of a Space an edge drop creates. */
+  readonly singleEntity: MuxEntity | null;
+  /** Below 768pt the stage stays single-pane (Spaces are a desktop arrangement). */
+  readonly narrow: boolean;
+  readonly renderChat: (threadKey: string, paneId: string, hidden: boolean) => ReactNode;
+  readonly renderTerminal: (entity: TerminalEntity, paneId: string, hidden: boolean) => ReactNode;
+  readonly titleOf: (entity: MuxEntity) => string;
+  readonly machineOffline: (entity: MuxEntity) => boolean;
+  readonly machineName: (entity: MuxEntity) => string;
+  /** The active Space's focused chat changed: the route, header and right panel follow it. */
+  readonly onFocusThread: (threadKey: string) => void;
+  /** The stage went back to the single view of this entity (center drop, last pane left, dissolve). */
+  readonly onShowSingle: (entity: MuxEntity) => void;
+  /** Inserts text into a chat's composer (a terminal dropped on it); false when that composer is not on screen. */
+  readonly insertIntoComposer: (threadKey: string, text: string) => boolean;
+  readonly platform?: string;
+  readonly store?: SpacesStore;
+}
+
+interface DragFrame {
+  readonly overlay: MuxDragOverlay;
+  readonly rect: MuxRect | null;
+}
+
+const NO_FRAME: DragFrame = { overlay: NO_DRAG_OVERLAY, rect: null };
+
+function kindOf(entity: MuxEntity): MuxPaneKind {
+  return entity.kind === "terminal" ? "terminal" : "chat";
+}
+
+function elementAt(stage: HTMLElement, x: number, y: number): Element | null {
+  const doc = stage.ownerDocument;
+  if (typeof doc.elementFromPoint !== "function") return null;
+  const hit = doc.elementFromPoint(x, y);
+  return hit && stage.contains(hit) ? hit : null;
+}
+
+function relative(stage: HTMLElement, rect: MuxRect): MuxRect {
+  const box = stage.getBoundingClientRect();
+  return { left: rect.left - box.left, top: rect.top - box.top, width: rect.width, height: rect.height };
+}
+
+/** The DOM resolvers of one stage: a visible composer ([data-chat-composer-drop-target]) or a pane's 5 zones. */
+export function stageDropResolvers(stage: HTMLElement, context: {
+  readonly previous: SplitDropTarget | null;
+  readonly incoming: MuxPaneKind;
+  readonly paneCount: number;
+  readonly single: boolean;
+}): MuxDropResolvers {
+  return {
+    resolveComposerDropTarget: (x, y): ComposerDropTarget | null => {
+      const composer = elementAt(stage, x, y)?.closest<HTMLElement>("[data-chat-composer-drop-target]");
+      if (!composer) return null;
+      const pane = composer.closest<HTMLElement>("[data-mux-pane-id]");
+      return { kind: "composer", paneId: pane && stage.contains(pane) ? pane.dataset.muxPaneId ?? SINGLE_PANE_ID : SINGLE_PANE_ID };
+    },
+    resolveSplitPaneDropTarget: (x, y): SplitDropTarget | null => {
+      const hit = elementAt(stage, x, y);
+      if (!hit) return null;
+      const paneElement = context.single ? stage : hit.closest<HTMLElement>("[data-mux-pane-id]");
+      if (!paneElement || !stage.contains(paneElement)) return null;
+      const paneId = context.single ? SINGLE_PANE_ID : paneElement.dataset.muxPaneId ?? SINGLE_PANE_ID;
+      const rect = paneElement.getBoundingClientRect();
+      const previous = context.previous?.paneId === paneId ? context.previous.zone : null;
+      const zone = hitTestZone(rect, x, y, previous);
+      if (zone === null) return null;
+      const targetKind: MuxPaneKind = paneElement.dataset.muxPaneKind === "terminal" ? "terminal" : "chat";
+      const box = stage.getBoundingClientRect();
+      const room = zone === "center" || context.paneCount < stageMaxPanes(box.width, box.height);
+      return { kind: "split", paneId, zone, allowed: room && canSplitPane(rect, zone, targetKind, context.incoming) };
+    },
+  };
+}
+
+function attrValue(value: string): string {
+  return value.replace(/["\\]/g, (char) => "\\" + char);
+}
+
+function paneRect(stage: HTMLElement, paneId: string): MuxRect {
+  const element = paneId === SINGLE_PANE_ID ? stage : stage.querySelector<HTMLElement>("[data-mux-pane-id=\"" + attrValue(paneId) + "\"]") ?? stage;
+  return element.getBoundingClientRect();
+}
+
+/** A thread drag ref (v1 environment + thread id) as a GOAT 2 thread key. */
+export function threadKeyOfRef(ref: { readonly threadId: string; readonly environmentId?: string | undefined }): string {
+  const env = ref.environmentId ?? LOCAL_HOST_ENVIRONMENT_ID;
+  return LOCAL_ENVIRONMENTS.has(env) ? ref.threadId : makeThreadKey(ref.threadId, { nodeId: env });
+}
+
+function refOfThreadKey(key: string, title: string) {
+  const parts = threadKeyParts(key);
+  return parts ? { threadId: parts.threadId, environmentId: parts.nodeId, title } : { threadId: key, environmentId: LOCAL_HOST_ENVIRONMENT_ID, title };
+}
+
+function containsPane(node: MuxNode, paneId: string): boolean {
+  return node.type === "pane" ? node.id === paneId : containsPane(node.children[0], paneId) || containsPane(node.children[1], paneId);
+}
+
+export function MuxStage(props: MuxStageProps) {
+  const t = useWebT();
+  const store = props.store ?? spacesStore();
+  const { spaces, notice } = useSpaces(store);
+  const space = props.narrow ? null : activeSpace(spaces);
+  const [stage, setStage] = useState<HTMLDivElement | null>(null);
+  const [frame, setFrame] = useState<DragFrame>(NO_FRAME);
+  const frameRef = useLatestRef(frame);
+  const latest = useLatestRef({ props, space, store });
+  const threadDrag = useThreadDragPoint();
+  const muxDrag = useMuxDrag();
+  const point = muxDrag ? { x: muxDrag.x, y: muxDrag.y, incoming: kindOf(muxDrag.payload.entity) } : threadDrag ? { x: threadDrag.x, y: threadDrag.y, incoming: "chat" as const } : null;
+  const px = point?.x ?? null;
+  const py = point?.y ?? null;
+  const incoming = point?.incoming ?? "chat";
+  const paneCount = space ? spacePanes(space).length : 1;
+
+  const resolveAt = (x: number, y: number, kind: MuxPaneKind, previous: SplitDropTarget | null) => stage === null ? null
+    : resolveMuxDropTarget(x, y, stageDropResolvers(stage, { previous, incoming: kind, paneCount, single: space === null }));
+
+  // ratchet-allow react-effect-hooks -- reads the DOM under the drag pointer (elementFromPoint, pane rects) to place the drop preview
+  useLayoutEffect(() => {
+    if (stage === null || px === null || py === null) {
+      setFrame((prev) => (prev === NO_FRAME ? prev : NO_FRAME));
+      return;
+    }
+    const target = resolveMuxDropTarget(px, py, stageDropResolvers(stage, {
+      previous: frameRef.current.overlay.pendingSplitDrop, incoming, paneCount, single: space === null,
+    }));
+    setFrame((prev) => {
+      const overlay = nextDragOverlay(prev.overlay, target);
+      if (overlay === prev.overlay) return prev;
+      if (overlay.dragOverComposerPaneId !== null) {
+        const composer = elementAt(stage, px, py)?.closest<HTMLElement>("[data-chat-composer-drop-target]");
+        return { overlay, rect: composer ? relative(stage, composer.getBoundingClientRect()) : null };
+      }
+      const split = overlay.pendingSplitDrop;
+      return { overlay, rect: split ? relative(stage, zonePreviewRect(paneRect(stage, split.paneId), split.zone)) : null };
+    });
+  }, [stage, px, py, incoming, paneCount, space?.id, space?.layoutTree]);
+
+  const layoutDrop = (entity: MuxEntity, sourcePaneId: string | null, split: SplitDropTarget) => {
+    const box = stage?.getBoundingClientRect();
+    const current = latest.current;
+    const result = current.store.drop({
+      entity,
+      sourcePaneId,
+      zone: split.zone,
+      targetPaneId: split.paneId === SINGLE_PANE_ID ? null : split.paneId,
+      singleEntity: current.props.singleEntity,
+      maxPanes: box ? stageMaxPanes(box.width, box.height) : 1,
+    });
+    if (result.outcome === "open_single") current.props.onShowSingle(entity);
+  };
+
+  // v1's pointer thread drag dispatches its drop on the deepest drop target: a composer handles its own, so the stage
+  // only hears drops outside every composer and acts on the split preview it showed.
+  // ratchet-allow react-effect-hooks -- listens for v1's thread drop CustomEvent on the stage element
+  useEffect(() => {
+    if (stage === null) return;
+    const onDrop = (event: Event) => {
+      const refs = (event as CustomEvent<ReadonlyArray<{ threadId: string; environmentId?: string }>>).detail;
+      const split = frameRef.current.overlay.pendingSplitDrop;
+      setFrame(NO_FRAME);
+      const first = refs[0];
+      const action = dropActionFor(split);
+      if (!first || action.kind !== "layout" || split === null) return;
+      layoutDrop({ kind: "chat", threadKey: threadKeyOfRef(first) }, null, split);
+    };
+    stage.addEventListener(MUX_THREAD_DROP_EVENT, onDrop);
+    return () => stage.removeEventListener(MUX_THREAD_DROP_EVENT, onDrop);
+  }, [stage]);
+
+  const muxDrop = (state: MuxDragState) => {
+    const target = resolveAt(state.x, state.y, kindOf(state.payload.entity), frameRef.current.overlay.pendingSplitDrop);
+    setFrame(NO_FRAME);
+    const action = dropActionFor(target);
+    const { entity, sourcePaneId } = state.payload;
+    if (action.kind === "insert") {
+      const current = latest.current;
+      const paneEntity = action.paneId === SINGLE_PANE_ID ? current.props.singleEntity : current.space
+        ? entityOfContent(spacePanes(current.space).find((p) => p.id === action.paneId)?.content ?? { kind: "launcher" })
+        : null;
+      if (paneEntity?.kind !== "chat") return;
+      if (entity.kind === "terminal") {
+        current.props.insertIntoComposer(paneEntity.threadKey, t("mux.drop.terminalMention", { label: state.payload.label, cwd: entity.cwd }));
+        return;
+      }
+      const pane = action.paneId === SINGLE_PANE_ID ? stage : stage?.querySelector("[data-mux-pane-id=\"" + attrValue(action.paneId) + "\"]");
+      const composerTarget = pane?.querySelector("[data-chat-composer-drop-target] [data-thread-context-drop]");
+      composerTarget?.dispatchEvent(new CustomEvent(MUX_THREAD_DROP_EVENT, { detail: [refOfThreadKey(entity.threadKey, state.payload.label)] }));
+      return;
+    }
+    if (action.kind === "layout" && target?.kind === "split") layoutDrop(entity, sourcePaneId, target);
+  };
+  const muxDropRef = useLatestRef(muxDrop);
+  // ratchet-allow react-effect-hooks -- registers this stage as the target of released multiplexer pointer drags
+  useEffect(() => setMuxDropHandler((state) => muxDropRef.current(state)), []);
+
+  // A drag that hovers a zoomed Space for 300ms unzooms it, so every pane's zones can be reached.
+  const zoomedPaneId = space?.layoutTree.maximizedPaneId ?? null;
+  const hovering = point !== null && frame.overlay !== NO_DRAG_OVERLAY;
+  // ratchet-allow react-effect-hooks -- a timer: 300ms of drag hover over a zoomed Space unzooms it
+  useEffect(() => {
+    if (!hovering || zoomedPaneId === null || space === null) return;
+    const started = Date.now();
+    const spaceId = space.id;
+    const timer = setTimeout(() => {
+      if (shouldUnzoomForDragHover(started, Date.now())) latest.current.store.toggleZoom(spaceId, zoomedPaneId);
+    }, ZOOM_DRAG_HOVER_UNZOOM_MS);
+    return () => clearTimeout(timer);
+  }, [hovering, zoomedPaneId, space?.id]);
+
+  // The focused chat of the active Space is the open thread (header, right panel, terminal drawer follow it).
+  const focusedChat = space ? focusedEntity(space) : null;
+  const focusedThreadKey = focusedChat?.kind === "chat" ? focusedChat.threadKey : null;
+  // ratchet-allow react-effect-hooks -- keeps the app's open thread in step with the Space's focused pane
+  useEffect(() => {
+    if (focusedThreadKey !== null) latest.current.props.onFocusThread(focusedThreadKey);
+  }, [focusedThreadKey]);
+
+  const overlay = frame.overlay;
+  return (
+    <div
+      ref={setStage}
+      className="goat-mux-stage"
+      data-mux-stage=""
+      data-mux-pane-kind="chat"
+      data-mux-space={space?.id ?? ""}
+      data-drag-over-composer={overlay.dragOverComposerPaneId ?? undefined}
+      data-pending-split={overlay.pendingSplitDrop ? overlay.pendingSplitDrop.paneId + ":" + overlay.pendingSplitDrop.zone : undefined}
+      {...muxThreadDropTargetProps()}
+      onDragOver={(event) => {
+        // Files, images and text: only a composer takes them, so outside one there is no preview at all.
+        if (stage === null) return;
+        const composer = resolveMuxDropTarget(event.clientX, event.clientY, { ...stageDropResolvers(stage, { previous: null, incoming: "chat", paneCount, single: space === null }), resolveSplitPaneDropTarget: () => null });
+        setFrame((prev) => {
+          const next = nextDragOverlay(prev.overlay, composer);
+          return next === prev.overlay ? prev : { overlay: next, rect: null };
+        });
+      }}
+      onDragLeave={(event) => { if (event.relatedTarget === null || !stage?.contains(event.relatedTarget as Node)) setFrame(NO_FRAME); }}
+      onDrop={() => setFrame(NO_FRAME)}
+    >
+      {space === null ? props.single : <NodeView node={space.layoutTree.root} space={space} stage={props} store={store} hidden={false} />}
+      {frame.rect !== null && overlay.pendingSplitDrop !== null ? (
+        <div className="goat-mux-drop-preview" data-mux-drop-preview={overlay.pendingSplitDrop.zone} data-allowed={overlay.pendingSplitDrop.allowed ? "true" : "false"}
+          aria-label={overlay.pendingSplitDrop.allowed ? undefined : t("mux.drop.refused")}
+          style={{ left: frame.rect.left, top: frame.rect.top, width: frame.rect.width, height: frame.rect.height }} />
+      ) : null}
+      {frame.rect !== null && overlay.dragOverComposerPaneId !== null ? (
+        <div className="goat-mux-composer-ring" data-mux-composer-ring="" style={{ left: frame.rect.left, top: frame.rect.top, width: frame.rect.width, height: frame.rect.height }} />
+      ) : null}
+      <SpacesNotice store={store} notice={notice} onShowSingle={props.onShowSingle} />
+    </div>
+  );
+}
+
+function SpacesNotice({ store, notice, onShowSingle }: {
+  readonly store: SpacesStore;
+  readonly notice: ReturnType<SpacesStore["getSnapshot"]>["notice"];
+  readonly onShowSingle: (entity: MuxEntity) => void;
+}) {
+  const t = useWebT();
+  if (notice === null) return null;
+  if (notice.kind === "undo") {
+    return (
+      <div className="goat-mux-notice" role="status" data-mux-notice="undo">
+        <span>{notice.count === 1 ? t("mux.spaces.dissolved") : t("mux.spaces.dissolvedAll", { count: notice.count })}</span>
+        <button type="button" className="goat-mux-ghost" onClick={() => store.undo()}>{t("mux.spaces.undo")}</button>
+        <button type="button" className="goat-mux-icon-button" aria-label={t("mux.spaces.dismiss")} onClick={() => store.dismissNotice()}><CloseGlyph /></button>
+      </div>
+    );
+  }
+  return (
+    <div className="goat-mux-notice" role="alert" data-mux-notice="cap">
+      <span>{t("mux.spaces.cap")}</span>
+      <button type="button" className="goat-mux-ghost" data-mux-dissolve-oldest="" onClick={() => {
+        const result = store.dissolveOldestAndDrop();
+        if (result?.outcome === "open_single") onShowSingle(notice.request.entity);
+      }}>{t("mux.spaces.capAction")}</button>
+      <button type="button" className="goat-mux-icon-button" aria-label={t("mux.spaces.dismiss")} onClick={() => store.dismissNotice()}><CloseGlyph /></button>
+    </div>
+  );
+}
+
+interface NodeViewProps {
+  readonly node: MuxNode;
+  readonly space: MuxSpace;
+  readonly stage: MuxStageProps;
+  readonly store: SpacesStore;
+  /** An ancestor is hidden by the zoom. */
+  readonly hidden: boolean;
+}
+
+/** Same element tree whether or not a pane is zoomed: the zoom only changes display and inert (zero unmount). */
+function NodeView({ node, space, stage, store, hidden }: NodeViewProps) {
+  if (node.type === "pane") return <PaneView pane={node} space={space} stage={stage} store={store} hidden={hidden || hiddenByZoom(space.layoutTree, node.id)} />;
+  return <SplitView split={node} space={space} stage={stage} store={store} hidden={hidden} />;
+}
+
+function SplitView({ split, space, stage, store, hidden }: Omit<NodeViewProps, "node"> & { readonly split: MuxSplitNode }) {
+  const zoomed = space.layoutTree.maximizedPaneId;
+  const [first, second] = split.children;
+  const showFirst = zoomed === null || containsPane(first, zoomed);
+  const showSecond = zoomed === null || containsPane(second, zoomed);
+  const both = showFirst && showSecond;
+  const cell = (show: boolean, weight: number) => ({ display: show ? "flex" : "none", flexGrow: both ? weight : 1 });
+  return (
+    <div className="goat-mux-split" data-mux-split={split.id} data-direction={split.direction}>
+      <div className="goat-mux-cell" style={cell(showFirst, split.weights[0])} inert={!showFirst || undefined}>
+        <NodeView node={first} space={space} stage={stage} store={store} hidden={hidden || !showFirst} />
+      </div>
+      <Divider split={split} spaceId={space.id} store={store} hidden={!both} />
+      <div className="goat-mux-cell" style={cell(showSecond, split.weights[1])} inert={!showSecond || undefined}>
+        <NodeView node={second} space={space} stage={stage} store={store} hidden={hidden || !showSecond} />
+      </div>
+    </div>
+  );
+}
+
+function Divider({ split, spaceId, store, hidden }: { readonly split: MuxSplitNode; readonly spaceId: string; readonly store: SpacesStore; readonly hidden: boolean }) {
+  const t = useWebT();
+  const [dragging, setDragging] = useState(false);
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const container = event.currentTarget.parentElement;
+    if (!container) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    setDragging(true);
+    const box = container.getBoundingClientRect();
+    const horizontal = split.direction === "horizontal";
+    const target = event.currentTarget;
+    const move = (e: PointerEvent) => {
+      const share = horizontal ? (e.clientX - box.left) / box.width : (e.clientY - box.top) / box.height;
+      store.setSplitWeights(spaceId, split.id, [share * 100, 100 - share * 100]);
+    };
+    const up = () => {
+      setDragging(false);
+      target.removeEventListener("pointermove", move);
+      target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
+    };
+    target.addEventListener("pointermove", move);
+    target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
+  };
+  return (
+    <div
+      className="goat-mux-divider"
+      role="separator"
+      aria-orientation={split.direction === "horizontal" ? "vertical" : "horizontal"}
+      aria-label={t("mux.pane.divider")}
+      aria-valuenow={Math.round(split.weights[0])}
+      data-mux-divider={split.id}
+      data-dragging={dragging ? "true" : "false"}
+      style={hidden ? { display: "none" } : undefined}
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => store.setSplitWeights(spaceId, split.id, [50, 50])}
+    />
+  );
+}
+
+function PaneView({ pane, space, stage, store, hidden }: Omit<NodeViewProps, "node"> & { readonly pane: MuxPaneNode }) {
+  const t = useWebT();
+  const entity = entityOfContent(pane.content);
+  const focused = space.layoutTree.focusedPaneId === pane.id;
+  const pill = space.layoutTree.maximizedPaneId === pane.id ? zoomPill(space.layoutTree) : null;
+  const title = entity ? stage.titleOf(entity) : t("mux.pane.missing");
+  const offline = entity !== null && stage.machineOffline(entity);
+  const detach = () => {
+    const result = store.detach(space.id, pane.id);
+    if (result.dissolvedTo) stage.onShowSingle(result.dissolvedTo);
+  };
+  const body = entity === null
+    ? <div className="goat-mux-placeholder">{t("mux.pane.missing")}</div>
+    : offline
+      ? <div className="goat-mux-placeholder" data-mux-offline=""><strong>{t("mux.pane.offline", { machine: stage.machineName(entity) })}</strong><span>{t("mux.pane.offlineBody")}</span></div>
+      : entity.kind === "chat"
+        ? <div className="goat-mux-chat" data-split-thread-pane="">{stage.renderChat(entity.threadKey, pane.id, hidden)}</div>
+        : stage.renderTerminal(entity, pane.id, hidden);
+  return (
+    <section
+      className="goat-mux-pane"
+      data-mux-pane-id={pane.id}
+      data-mux-pane-kind={entity?.kind === "terminal" ? "terminal" : "chat"}
+      data-focused={focused ? "true" : "false"}
+      aria-label={title}
+      inert={hidden || undefined}
+      style={hidden ? { display: "none" } : undefined}
+      onPointerDownCapture={() => { if (!focused) store.focusPane(space.id, pane.id); }}
+    >
+      <header
+        className="goat-mux-pane-header"
+        onPointerDown={(event) => {
+          if (entity === null || (event.target as Element).closest("button")) return;
+          beginMuxDrag(event.nativeEvent, { entity, sourcePaneId: pane.id, label: title });
+        }}
+      >
+        <span className="goat-mux-pane-title">{title}</span>
+        {pill ? <span className="goat-mux-zoom-pill" data-mux-zoom-pill="">{t("mux.pane.zoomed", { index: pill.index, total: pill.total, shortcut: muxShortcutLabel("zoom", stage.platform ?? platformOf()) })}</span> : null}
+        <button type="button" className="goat-mux-icon-button" aria-label={t("mux.pane.close", { shortcut: muxShortcutLabel("closePane", stage.platform ?? platformOf()) })} data-mux-pane-close="" onClick={detach}>
+          <CloseGlyph />
+        </button>
+      </header>
+      <div className="goat-mux-pane-body">{body}</div>
+    </section>
+  );
+}
+
+export function platformOf(): string {
+  return typeof navigator === "undefined" ? "" : navigator.platform;
+}
+

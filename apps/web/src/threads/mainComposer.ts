@@ -56,3 +56,8 @@ export function useMainComposer(threadId: string | null): MainComposerSend | nul
   return useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; },
     () => (threadId === null ? null : byThread.get(threadId) ?? null), () => null);
 }
+
+/** The composer threadId published now, read outside render (a terminal dropped on a pane's composer, MUX-2). */
+export function getMainComposer(threadId: string): MainComposerSend | null {
+  return byThread.get(threadId) ?? null;
+}

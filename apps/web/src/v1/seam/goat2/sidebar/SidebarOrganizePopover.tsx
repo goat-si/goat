@@ -1,6 +1,6 @@
 // Unified sidebar organize popover triggered by SlidersHorizontalIcon in Row 2 of ThreadSidebarHeader.
 // Consolidates Group By, Sort By (2-axis in Project mode), Archived Only, and Advanced sidebar controls.
-import { useState } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import {
   MAX_SIDEBAR_THREAD_PREVIEW_COUNT,
   MIN_SIDEBAR_THREAD_PREVIEW_COUNT,
@@ -19,6 +19,7 @@ import {
   RotateCcwIcon,
   SlidersHorizontalIcon,
 } from "../../../components/solar";
+import { Button } from "../../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { SidebarMenuButton } from "../../../components/ui/sidebar";
 import { Switch } from "../../../components/ui/switch";
@@ -42,6 +43,62 @@ export interface SidebarOrganizePopoverProps {
   readonly activityActive?: boolean | undefined;
   readonly onToggleActivity?: (() => void) | undefined;
   readonly activityShortcutLabel?: string | null | undefined;
+  /** MUX-2: the Priority (N) header's 24px trigger instead of the 28px sidebar header button. */
+  readonly compact?: boolean | undefined;
+  /** MUX-2: "Mark all as read" moved here from the Priority header's removed … menu. */
+  readonly onMarkAllRead?: (() => void) | undefined;
+  readonly canMarkAllRead?: boolean | undefined;
+}
+
+// MUX-2: the trigger moves between the Priority (N) header and the view row when Group By changes the view, which
+// remounts it. The list keeps the popover's open state and sections (SidebarOrganizeUiScope), so a choice made inside
+// the popover never closes it; a popover outside a list keeps its own.
+interface OrganizeUi {
+  readonly open: boolean;
+  readonly openSection: ExpandableSection;
+  readonly advancedOpen: boolean;
+}
+type OrganizeUiPatch = Partial<OrganizeUi> | ((current: OrganizeUi) => Partial<OrganizeUi>);
+const CLOSED_ORGANIZE_UI: OrganizeUi = { open: false, openSection: null, advancedOpen: false };
+const SidebarOrganizeUiContext = createContext<readonly [OrganizeUi, (patch: OrganizeUiPatch) => void] | null>(null);
+
+function useOrganizeUiState(): readonly [OrganizeUi, (patch: OrganizeUiPatch) => void] {
+  const [ui, setUi] = useState<OrganizeUi>(CLOSED_ORGANIZE_UI);
+  const patch = (next: OrganizeUiPatch) => setUi((current) => ({ ...current, ...(typeof next === "function" ? next(current) : next) }));
+  return [ui, patch];
+}
+
+/** Holds the organize popover's open state for one sidebar list, across the trigger moving between its rows. */
+export function SidebarOrganizeUiScope({ children }: { readonly children: ReactNode }) {
+  const value = useOrganizeUiState();
+  return <SidebarOrganizeUiContext value={value}>{children}</SidebarOrganizeUiContext>;
+}
+
+type SidebarOrganizeActivity = Pick<SidebarOrganizePopoverProps, "activityActive" | "onToggleActivity" | "activityShortcutLabel">;
+
+const SidebarOrganizeContext = createContext<SidebarOrganizeActivity>({});
+
+/** MUX-2 (Part 7 P1-26): the organize trigger lives in the Priority (N) header, deep in the list renderers; the thread
+ * screen provides the activity state it used to pass to the sidebar header's trigger. */
+export function SidebarOrganizeProvider({ children, ...value }: SidebarOrganizeActivity & { readonly children: ReactNode }) {
+  return <SidebarOrganizeContext value={value}>{children}</SidebarOrganizeContext>;
+}
+
+/** A list view without a Priority (N) header (Projects, Status, None, Archived Only, or no priority threads): the same
+ * 32px header row with the view's name and the organize trigger, so Sort/Filter is always one click away. */
+export function SidebarOrganizeRow({ label }: { readonly label: string }) {
+  return (
+    <div data-sidebar-organize-row="" className="mx-1.5 flex h-8 shrink-0 items-center justify-between px-2">
+      <span className="min-w-0 truncate text-xs font-medium text-sidebar-foreground">{label}</span>
+      <SidebarOrganizeFromContext compact />
+    </div>
+  );
+}
+
+/** The organize trigger with the provided activity state (the Priority header's [⫶]). */
+export function SidebarOrganizeFromContext(props: Omit<SidebarOrganizePopoverProps, keyof SidebarOrganizeActivity>) {
+  const activity = useContext(SidebarOrganizeContext);
+  return <SidebarOrganizePopover {...activity} {...props} />;
 }
 
 const GROUP_OPTIONS: ReadonlyArray<{
@@ -93,9 +150,14 @@ const PROJECT_GROUPING_OPTIONS: ReadonlyArray<{
 
 export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
   const t = useWebT();
-  const [open, setOpen] = useState(false);
-  const [openSection, setOpenSection] = useState<ExpandableSection>(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const scoped = useContext(SidebarOrganizeUiContext);
+  const own = useOrganizeUiState();
+  const [{ open, openSection, advancedOpen }, patchUi] = scoped ?? own;
+  const setOpen = (next: boolean) => patchUi({ open: next });
+  const setOpenSection = (value: ExpandableSection | ((current: ExpandableSection) => ExpandableSection)) =>
+    patchUi((current) => ({ openSection: typeof value === "function" ? value(current.openSection) : value }));
+  const setAdvancedOpen = (value: boolean | ((current: boolean) => boolean)) =>
+    patchUi((current) => ({ advancedOpen: typeof value === "function" ? value(current.advancedOpen) : value }));
 
   const projectsSidebarEnabled = useClientSettings((s) => s.projectsSidebarEnabled);
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
@@ -181,23 +243,38 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
           render={
             <PopoverTrigger
               render={
-                <SidebarMenuButton
-                  size="icon"
-                  type="button"
-                  aria-label={triggerLabel}
-                  data-sidebar-organize-trigger=""
-                  data-sidebar-activity-toggle=""
-                  {...(nonDefault ? { "data-organize-active": "" } : {})}
-                  className={cn(
-                    "relative size-7 shrink-0",
-                    open && "bg-sidebar-row-selected text-sidebar-foreground",
-                  )}
-                />
+                props.compact ? (
+                  // The Priority (N) header sits outside the sidebar header's SidebarProvider: a plain micro button,
+                  // the same as its clear-read neighbour.
+                  <Button
+                    variant="ghost-muted"
+                    size="icon-micro"
+                    type="button"
+                    aria-label={triggerLabel}
+                    data-sidebar-organize-trigger=""
+                    data-sidebar-activity-toggle=""
+                    {...(nonDefault ? { "data-organize-active": "" } : {})}
+                    className={cn("relative shrink-0", open && "bg-sidebar-row-selected text-sidebar-foreground")}
+                  />
+                ) : (
+                  <SidebarMenuButton
+                    size="icon"
+                    type="button"
+                    aria-label={triggerLabel}
+                    data-sidebar-organize-trigger=""
+                    data-sidebar-activity-toggle=""
+                    {...(nonDefault ? { "data-organize-active": "" } : {})}
+                    className={cn(
+                      "relative size-7 shrink-0",
+                      open && "bg-sidebar-row-selected text-sidebar-foreground",
+                    )}
+                  />
+                )
               }
             />
           }
         >
-          <SlidersHorizontalIcon aria-hidden className="size-4" />
+          <SlidersHorizontalIcon aria-hidden className={props.compact ? "size-3" : "size-4"} />
           {nonDefault ? (
             <span
               aria-hidden="true"
@@ -223,6 +300,21 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
         className="w-[244px] p-1.5 text-xs"
       >
         <div className="flex flex-col gap-0.5">
+          {props.onMarkAllRead ? (
+            <button
+              type="button"
+              data-organize-mark-all-read=""
+              disabled={props.canMarkAllRead === false}
+              onClick={() => {
+                props.onMarkAllRead?.();
+                setOpen(false);
+              }}
+              className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs text-popover-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+            >
+              <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+              <span className="truncate">{t("ux.sidebar.markAllRead")}</span>
+            </button>
+          ) : null}
           {/* 1. Group By */}
           <button
             type="button"

@@ -193,6 +193,7 @@
   "ux.runtime.summary.watch-pr.one": "Отслеживается запросов на слияние: {count}",
   "ux.runtime.summary.watch-pr.other": "Отслеживается запросов на слияние: {count}",
   "ux.runtime.waitingTitle": "Ожидание · {title}",
+  "ux.sidebar.markAllRead": "Отметить все как прочитанные",
   "ux.sidebar.newChat": "Новый чат",
   "ux.sidebar.priority": "Приоритет ({count})",
   "ux.sidebar.priorityActions": "Действия с приоритетом",

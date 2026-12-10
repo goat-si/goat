@@ -33,7 +33,9 @@ it("shows Korean new chat and priority with accessible names", () => {
   expect(view.querySelector('[data-sidebar-new-chat]')?.textContent).toContain(ko["ux.sidebar.newChat"]);
   expect(view.querySelector('[data-sidebar-new-chat]')?.getAttribute('aria-label')).toBe(ko["ux.sidebar.newChat"]);
   expect(view.textContent).toContain(ko["ux.sidebar.priority"].replace('{count}', '2'));
-  expect(view.querySelector(`button[aria-label="${ko["ux.sidebar.priorityActions"]}"]`)).not.toBeNull();
+  // MUX-2: the Priority header holds Sort/Filter [⫶] (and clear-read when there is read work); v1's … menu is gone.
+  expect(view.querySelector(`button[aria-label="${ko["ux.sidebar.priorityActions"]}"]`)).toBeNull();
+  expect(view.querySelector('[data-priority-header-actions] [data-sidebar-organize-trigger]')?.getAttribute('aria-label')).toBe(ko["sidebar.organize.triggerAria"]);
 });
 
 it("shows Korean decision submission and next states", () => {

@@ -55,6 +55,7 @@ import { useThreadComputerUse } from "./useThreadComputerUse.ts";
 import { useThreadRunControls } from "./useThreadRunControls.ts";
 import { useMainComposerBridge } from "./useMainComposerBridge.tsx";
 import { insertDroppedThreadContext, summarizeContext } from "./threadColumnHelpers.ts";
+import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -645,7 +646,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           <NewThreadHero />
         </div>
       )}
-      <div ref={attachComposerArea} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
+      <div ref={attachComposerArea} data-chat-composer-area="" data-chat-composer-drop-target="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
         <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {handoffFeedback && handoffFeedback.threadId === viewId && <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={() => setHandoffFeedback(null)} />}
         {card && card.workspace && !card.workspace.worktreePath && !running && !card.archivedAt && <WorktreeHandoff key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} command={body => client.command(body)} onComplete={result => setHandoffFeedback({ threadId: threadKey(card.id, card.machine), result })} />}
@@ -739,7 +740,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
+          {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar trailing={<NewChatOpenTerminal />} /> } : {})}
           send={dock.primary ?? sendButton} />
       </div>
       {!card && !openingThread && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}

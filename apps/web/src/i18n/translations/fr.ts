@@ -47,6 +47,7 @@ import ns_inbox from "./fr/inbox.json";
 import ns_lineage from "./fr/lineage.json";
 import ns_mcpApp from "./fr/mcpApp.json";
 import ns_modelChip from "./fr/modelChip.json";
+import ns_mux from "./fr/mux.json";
 import ns_nav from "./fr/nav.json";
 import ns_newBot from "./fr/newBot.json";
 import ns_newThread from "./fr/newThread.json";
@@ -175,6 +176,7 @@ const catalog = {
   ...ns_lineage,
   ...ns_mcpApp,
   ...ns_modelChip,
+  ...ns_mux,
   ...ns_nav,
   ...ns_newBot,
   ...ns_newThread,

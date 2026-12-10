@@ -12,7 +12,7 @@
 // Sidebar.tsx:2782). Thread search matches titles and live host messages via useThreadSearch (v1 Sidebar.tsx:1095-1140,
 // SidebarSearchResultRow). Project settings opens `/settings/projects` through the GOAT 2 v1 navigator with the chosen
 // project pre-selected. The scope persists in localStorage across reloads.
-import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import {
   EnvironmentId,
@@ -27,7 +27,6 @@ import { openThreadFindOnQuery, type PendingThreadFind } from "../../../componen
 import { FolderIcon } from "../../../components/solar";
 import { SidebarProjectScope } from "../../../components/sidebar/SidebarProjectScope";
 import { SidebarThreadHeader } from "../../../components/sidebar/SidebarThreadHeader";
-import { useSidebarActivityShortcutLabel } from "../../components/sidebar/SidebarViewToggles";
 import type { SidebarRouteReveal } from "../../../components/sidebar/routeReveal";
 import { SidebarProvider } from "../../../components/ui/sidebar";
 import { SidebarMenuButton } from "../../../components/ui/sidebar";
@@ -41,7 +40,6 @@ import { openCommandPalette } from "../../../commandPaletteBus";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import type { Goat2SidebarCard } from "./cardShell";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects";
-import { SidebarOrganizePopover } from "./SidebarOrganizePopover.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
 
 const EMPTY_HOST_CARDS: Readonly<Record<string, Goat2SidebarCard>> = {};
@@ -243,9 +241,8 @@ export function ThreadSidebarHeader(props: {
   readonly projectsUnavailable?: string | null;
   readonly onNewThread: () => void;
   readonly onOpenThread: (threadId: string) => void;
-  readonly activityActive?: boolean | undefined;
-  readonly onToggleActivity?: (() => void) | undefined;
-  readonly activityShortcutLabel?: string | null | undefined;
+  /** Row 2's slot beside + New chat: the [>_] quick terminal (MUX-2). Sort/Filter moved to the Priority header. */
+  readonly quickTerminal?: ReactNode;
 }) {
   const th = useWebT();
   const search = useThreadSidebarSearch();
@@ -255,8 +252,6 @@ export function ThreadSidebarHeader(props: {
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
   const keybindings = useResolvedKeybindings();
   const hostClient = useOptionalHostClient();
-  const ownActivityShortcut = useSidebarActivityShortcutLabel();
-  const effectiveActivityShortcut = props.activityShortcutLabel !== undefined ? props.activityShortcutLabel : ownActivityShortcut;
   // The picker owns the activity-order subscription, so a closed single/no-scope header stays quiet.
   const lastGroups = useRef<ReturnType<typeof sidebarProjectGroupsOf> | null>(null);
   const readGroups = () => {
@@ -337,13 +332,6 @@ export function ThreadSidebarHeader(props: {
       environmentMachineById={new Map()}
     />
   );
-  const activityToggle = (
-    <SidebarOrganizePopover
-      activityActive={props.activityActive}
-      onToggleActivity={props.onToggleActivity}
-      activityShortcutLabel={effectiveActivityShortcut}
-    />
-  );
   return (
     // v1 renders the header inside its SidebarProvider (its icon buttons are SidebarMenuButtons); GOAT 2's frame owns the
     // sidebar's open state, so this provider only answers those buttons. Stacked and full width as in v1's SidebarGroup.
@@ -351,7 +339,7 @@ export function ThreadSidebarHeader(props: {
       <SidebarThreadHeader
         hasProjects={unavailable !== null || groups.length > 0}
         projectScope={projectScope}
-        activityToggle={activityToggle}
+        rowAction={props.quickTerminal}
         onNewThread={() => props.onNewThread()}
         newThreadDisabled={false}
         newThreadShortcutLabel={newThreadShortcutLabel}

@@ -1,0 +1,401 @@
+/* GOAT View Multiplexer (Part 7 P1-26, MUX-2): stage panes, dividers, drop previews, Spaces and the sidebar terminals
+   drawer. Neutral monochrome chrome ($dev-design, DESIGN.md §1.2): tokens only, calm 1px borders, no gradients, no side
+   accent bars, CSS :hover (0ms in, 90ms out). */
+.goat-mux-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.goat-mux-split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.goat-mux-split[data-direction="horizontal"] { flex-direction: row; }
+.goat-mux-split[data-direction="vertical"] { flex-direction: column; }
+
+.goat-mux-cell {
+  display: flex;
+  flex-basis: 0%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.goat-mux-divider {
+  position: relative;
+  flex: 0 0 1px;
+  background-color: var(--border-subtle);
+  touch-action: none;
+}
+
+.goat-mux-divider::after {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+  z-index: 2;
+}
+
+.goat-mux-split[data-direction="horizontal"] > .goat-mux-divider { cursor: col-resize; }
+.goat-mux-split[data-direction="vertical"] > .goat-mux-divider { cursor: row-resize; }
+.goat-mux-split[data-direction="vertical"] > .goat-mux-divider::after { inset: -4px 0; }
+
+.goat-mux-divider:hover,
+.goat-mux-divider[data-dragging="true"] {
+  background-color: var(--border-strong);
+  transition: background-color 0ms 55ms;
+}
+
+.goat-mux-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--surface-well);
+}
+
+.goat-mux-pane-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: grab;
+  user-select: none;
+}
+
+.goat-mux-pane[data-focused="true"] > .goat-mux-pane-header { color: var(--fg-primary); }
+
+.goat-mux-pane-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-mux-zoom-pill {
+  flex-shrink: 0;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.goat-mux-icon-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background-color: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.goat-mux-icon-button:hover {
+  background-color: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+
+.goat-mux-icon-button:focus-visible,
+.goat-mux-ghost:focus-visible,
+.goat-mux-row:focus-visible {
+  outline: 2px solid var(--fg-primary);
+  outline-offset: -2px;
+}
+
+.goat-mux-pane-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+.goat-mux-chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.goat-mux-placeholder {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 16px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.goat-mux-placeholder strong { color: var(--fg-secondary); font-weight: 500; }
+
+.goat-mux-drop-preview {
+  position: absolute;
+  z-index: 40;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background-color: var(--surface-row-hover);
+  pointer-events: none;
+}
+
+.goat-mux-drop-preview[data-allowed="false"] {
+  border-style: dashed;
+  background-color: transparent;
+}
+
+.goat-mux-composer-ring {
+  position: absolute;
+  z-index: 40;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  pointer-events: none;
+}
+
+.goat-mux-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 10px;
+  background-color: var(--surface-popover);
+  color: var(--fg-secondary);
+  font-size: 13px;
+  transform: translateX(-50%);
+}
+
+.goat-mux-notice > span { min-width: 0; }
+
+.goat-mux-ghost {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background-color: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.goat-mux-ghost:hover:not(:disabled) {
+  background-color: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+
+.goat-mux-ghost:disabled,
+.goat-mux-ghost[aria-disabled="true"] { cursor: default; opacity: 0.5; }
+
+.goat-mux-ghost kbd { color: var(--fg-faint); font-family: inherit; font-size: 12px; }
+
+/* "Open terminal (⌘J)" contracts with the composer: label without the key under 480px, icon only under 360px. */
+.goat-mux-open-terminal-host { container-type: inline-size; display: flex; flex: 1; justify-content: flex-end; margin-left: auto; min-width: 0; }
+@container (max-width: 480px) { .goat-mux-open-terminal kbd { display: none; } }
+@container (max-width: 360px) { .goat-mux-open-terminal .goat-mux-ghost-label { display: none; } }
+
+/* Sidebar: SPACES section, SidebarSplit handle and the TERMINALS drawer. */
+.goat-mux-section { display: flex; flex-direction: column; flex-shrink: 0; padding: 2px 4px 4px; }
+
+.goat-mux-section-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.goat-mux-section-header > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.goat-mux-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 4px 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background-color: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 90ms ease-out;
+}
+
+.goat-mux-row:hover { background-color: var(--surface-row-hover); transition-duration: 0ms; }
+
+.goat-mux-row[aria-current="true"] {
+  background-color: var(--surface-row-selected);
+  color: var(--fg-primary);
+  font-weight: 500;
+}
+
+.goat-mux-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.goat-mux-row-meta { flex-shrink: 0; color: var(--fg-faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.goat-mux-row[aria-current="true"] .goat-mux-row-meta { color: var(--fg-muted); }
+
+.goat-mux-row-action { visibility: hidden; }
+.goat-mux-row-wrap { position: relative; display: flex; align-items: center; }
+.goat-mux-row-wrap:hover .goat-mux-row-action,
+.goat-mux-row-wrap:focus-within .goat-mux-row-action { visibility: visible; }
+.goat-mux-row-wrap > .goat-mux-row-action { position: absolute; right: 4px; }
+
+.goat-mux-rename {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 6px;
+  background-color: var(--surface-bevel-inner);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.goat-mux-terminals {
+  display: flex;
+  flex: 0 0 var(--sidebar-terminals-height, 28px);
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.goat-mux-terminals-handle {
+  position: relative;
+  height: 0;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.goat-mux-terminals-handle::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -5px;
+  height: 9px;
+  z-index: 3;
+}
+
+.goat-mux-terminals-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 12px;
+  border: 0;
+  background-color: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.goat-mux-terminals-bar:hover { color: var(--fg-primary); }
+
+.goat-mux-terminals-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 4px 4px; }
+
+.goat-mux-host-header {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.goat-mux-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  background-color: transparent;
+  color: var(--fg-faint);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.goat-mux-fold:hover { color: var(--fg-primary); }
+
+.goat-mux-empty { padding: 6px 12px; color: var(--fg-faint); font-size: 12px; }
+
+.goat-mux-quick-terminal {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 8px;
+  background-color: var(--surface-bevel-inner);
+  box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
+  color: var(--fg-primary);
+  cursor: pointer;
+  transition: background-color 90ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.goat-mux-quick-terminal:hover:not([aria-disabled="true"]) { background-color: var(--surface-row-hover); }
+.goat-mux-quick-terminal:active:not([aria-disabled="true"]) { transform: scale(0.985); transition-duration: 30ms; }
+.goat-mux-quick-terminal[aria-disabled="true"] { cursor: default; opacity: 0.5; }
+.goat-mux-quick-terminal:focus-visible { outline: 2px solid var(--fg-primary); outline-offset: -2px; }
+

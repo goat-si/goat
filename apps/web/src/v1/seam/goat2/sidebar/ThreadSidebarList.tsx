@@ -58,6 +58,7 @@ import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, s
 import { useRemoteThreadCommandsFlag } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
+import { SidebarOrganizeRow, SidebarOrganizeUiScope } from "./SidebarOrganizePopover.tsx";
 import { ThreadSidebarArchivedView, ThreadSidebarFlatView, ThreadSidebarStatusView } from "./ThreadSidebarGroupedViews.tsx";
 import { useStatusFleet } from "./sidebarLiveHeads.ts";
 import { resolveSidebarGroupMode, useSidebarArchivedOnly, useSidebarExtraGroupMode } from "./sidebarOrganizeState.ts";
@@ -944,6 +945,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       );
   return (
     <TooltipProvider delay={100} closeDelay={0} timeout={400}>
+    <SidebarOrganizeUiScope>
     <InThreadSidebar value={true}>
     <DndContext
       sensors={dndSensors}
@@ -955,6 +957,14 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       onDragEnd={handlePinnedDragEnd}
     >
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
+      {/* MUX-2: Sort/Filter lives in the Priority (N) header; a view without that header keeps it reachable here. */}
+      {!isSearching && (archivedOnly || isGroupedNonActivity || priorityRows.length === 0) ? (
+        <SidebarOrganizeRow
+          label={archivedOnly ? tl("sidebar.organize.archivedOnly")
+            : effectiveGroupMode === "goat" ? tl("ux.sidebar.priority", { count: 0 })
+            : tl(effectiveGroupMode === "project" ? "sidebar.organize.group.project" : effectiveGroupMode === "status" ? "sidebar.organize.group.status" : "sidebar.organize.group.none")}
+        />
+      ) : null}
       {usesOwnScroller ? (
         listContent
       ) : (
@@ -970,6 +980,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />
     </InThreadSidebar>
+    </SidebarOrganizeUiScope>
     </TooltipProvider>
   );
 });
