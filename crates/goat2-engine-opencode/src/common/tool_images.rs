@@ -80,11 +80,11 @@ pub(crate) fn bounded_image_blocks<'a>(
         if images.len() >= MAX_TOOL_IMAGES {
             break;
         }
-        if let Some(image) = image_block_from_base64(value) {
-            if chars + image.data.len() <= room {
-                chars += image.data.len();
-                images.push(image);
-            }
+        if let Some(image) = image_block_from_base64(value)
+            && chars + image.data.len() <= room
+        {
+            chars += image.data.len();
+            images.push(image);
         }
     }
     images

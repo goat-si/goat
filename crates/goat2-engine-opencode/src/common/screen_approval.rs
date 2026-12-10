@@ -42,17 +42,17 @@ pub(crate) fn extract_goat_tool_name<'a>(
     if lower.starts_with("goat_goat_") {
         return trimmed.get(5..);
     }
-    if let Some(tail) = lower.strip_prefix("goat-") {
-        if let Some(index) = tail.rfind("_goat_") {
-            let name = &tail[index + 1..];
-            if !tail[..index].is_empty()
-                && tail[..index]
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return trimmed.get(5 + index + 1..);
-            }
+    if let Some(tail) = lower.strip_prefix("goat-")
+        && let Some(index) = tail.rfind("_goat_")
+    {
+        let name = &tail[index + 1..];
+        if !tail[..index].is_empty()
+            && tail[..index]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return trimmed.get(5 + index + 1..);
         }
     }
     if ["goat_screen_run", "goat_call", "goat_run", "goat_code_run"].contains(&lower.as_str()) {
