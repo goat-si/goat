@@ -67,6 +67,15 @@ async fn agent_scope_applies_joins_and_stops_with_its_owner() {
         assert_eq!(scope, None);
         assert_eq!(cgroup(agent.id()), before);
         assert!(status.reason.is_some(), "{status:?}");
+        if status.state == LimitState::Unavailable {
+            // The child asked for a limit and runs without one: diagnostics count it and say why.
+            let after = tokio::task::spawn_blocking(agent_memory_limit::status)
+                .await
+                .unwrap();
+            assert!(after.fell_back > status.fell_back, "{after:?}");
+            assert_eq!(after.last_fallback, status.reason, "{after:?}");
+            assert_eq!(after.confined, status.confined, "{after:?}");
+        }
         let _ = (agent.kill(), detached.kill(), agent.wait(), detached.wait());
         return;
     }

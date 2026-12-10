@@ -14,6 +14,15 @@ use crate::policy::is_unix_absolute;
 /// Maximum symlink indirections followed when resolving dangling symlinks.
 const MAX_SYMLINK_HOPS: usize = 16;
 
+/// Home folders that hold keys: a write root may not be one, contain one, or sit inside one.
+const HOME_KEY_STORES: &[&str] = &[".ssh", ".gnupg"];
+
+/// GOAT's data folders in the home (host token, thread store, settings): the same rule as
+/// [HOME_KEY_STORES], except for folders strictly inside [GOAT_WORKTREES_DIR], where GOAT-managed
+/// worktrees live.
+const GOAT_DATA_DIRS: &[&str] = &[".goat2", ".goat2-dev", ".goat2-release"];
+const GOAT_WORKTREES_DIR: &str = "worktrees";
+
 /// Critical system and top-level Unix roots that must never be granted broad write
 /// access via `write_paths` (either directly or through symlink resolution).
 const FORBIDDEN_WRITE_ROOTS: &[&str] = &[
@@ -357,54 +366,98 @@ fn candidate_home_dirs() -> Vec<String> {
     homes
 }
 
-fn path_matches_candidate(path: &str, candidate: &str) -> bool {
-    if path == candidate {
-        return true;
+/// `path` and, on macOS, the same path without the `/System/Volumes/Data` firmlink prefix.
+fn path_variants(path: &str) -> Vec<&str> {
+    let mut variants = vec![path];
+    if let Some(mapped) = strip_macos_data_volume(path) {
+        variants.push(mapped);
     }
-    if let Some(mapped_path) = strip_macos_data_volume(path)
-        && mapped_path == candidate
-    {
-        return true;
-    }
-    if let Some(mapped_cand) = strip_macos_data_volume(candidate) {
-        if path == mapped_cand {
-            return true;
-        }
-        if let Some(mapped_path) = strip_macos_data_volume(path)
-            && mapped_path == mapped_cand
-        {
-            return true;
-        }
-    }
-    false
+    variants
 }
 
-fn matches_home_root(path: &str, home_str: &str) -> bool {
+/// True when `ancestor` is `path` or one of its parent folders (both normalized absolute paths).
+fn is_same_or_ancestor(ancestor: &str, path: &str) -> bool {
+    path == ancestor
+        || ancestor == "/"
+        || path
+            .strip_prefix(ancestor)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The lexical and canonical forms of `path` (a home or a folder in it).
+fn lexical_and_canonical(path: &str) -> Vec<String> {
+    let norm = normalize_lexical_unix(path);
+    let mut forms = vec![norm.clone()];
+    if let Ok(canon) = canonicalize_unix_path("write_paths", path, &norm)
+        && canon != norm
+    {
+        forms.push(canon);
+    }
+    forms
+}
+
+/// True when a write root at `path` would reach the home `home_str` or what it protects: the
+/// home itself or a folder containing it, or a key store ([HOME_KEY_STORES]) or GOAT data folder
+/// ([GOAT_DATA_DIRS]) itself, a folder containing one, or anything inside one (files included),
+/// except folders strictly inside a data folder's [GOAT_WORKTREES_DIR].
+fn reaches_protected_home(path: &str, home_str: &str) -> bool {
     let norm_home = normalize_lexical_unix(home_str);
-    if path_matches_candidate(path, &norm_home) {
-        return true;
-    }
-    if let Ok(canon_home) = canonicalize_unix_path("write_paths", home_str, &norm_home)
-        && path_matches_candidate(path, &canon_home)
-    {
-        return true;
-    }
-    false
-}
-
-/// Returns `true` if `path` (assumed lexically normalized) names a forbidden critical
-/// Unix system root or the current user's home directory (resolved via `$HOME` and
-/// `getpwuid_r` fallback).
-pub(crate) fn is_forbidden_write_root(path: &str) -> bool {
-    if is_static_forbidden_write_root(path) {
-        return true;
-    }
-    for home_str in candidate_home_dirs() {
-        if matches_home_root(path, &home_str) {
-            return true;
+    // A home of `/` (service accounts): every path is inside it, so only its key stores and data
+    // folders are protected (`/` itself is a static forbidden root).
+    let (mut above, base) = if norm_home == "/" {
+        (Vec::new(), "")
+    } else {
+        (lexical_and_canonical(&norm_home), norm_home.as_str())
+    };
+    let mut key_stores = Vec::new();
+    let mut data_dirs = Vec::new();
+    let mut worktrees = Vec::new();
+    for dir in HOME_KEY_STORES.iter().chain(GOAT_DATA_DIRS) {
+        let forms = lexical_and_canonical(&format!("{base}/{dir}"));
+        above.extend(forms.iter().cloned());
+        if GOAT_DATA_DIRS.contains(dir) {
+            worktrees.extend(forms.iter().map(|f| format!("{f}/{GOAT_WORKTREES_DIR}")));
+            data_dirs.extend(forms);
+        } else {
+            key_stores.extend(forms);
         }
     }
-    false
+    let variants = |paths: &[String]| -> Vec<String> {
+        paths
+            .iter()
+            .flat_map(|p| path_variants(p).into_iter().map(str::to_owned))
+            .collect()
+    };
+    let (above, key_stores, data_dirs, worktrees) = (
+        variants(&above),
+        variants(&key_stores),
+        variants(&data_dirs),
+        variants(&worktrees),
+    );
+    path_variants(path).into_iter().any(|candidate| {
+        let contains_protected = above.iter().any(|g| is_same_or_ancestor(candidate, g));
+        // The worktree exception covers GOAT data folders only, never a key store (one that is a
+        // symlink into a worktree stays protected under its real path).
+        let in_key_store = key_stores.iter().any(|s| is_same_or_ancestor(s, candidate));
+        let in_data_dir = data_dirs.iter().any(|d| is_same_or_ancestor(d, candidate));
+        let in_worktrees = worktrees
+            .iter()
+            .any(|w| candidate != w && is_same_or_ancestor(w, candidate));
+        contains_protected || in_key_store || (in_data_dir && !in_worktrees)
+    })
+}
+
+fn is_forbidden_write_root_for_homes(path: &str, homes: &[String]) -> bool {
+    is_static_forbidden_write_root(path)
+        || homes.iter().any(|home| reaches_protected_home(path, home))
+}
+
+/// Returns `true` if `path` (assumed lexically normalized) names a forbidden critical Unix
+/// system root, or would reach the current user's home (resolved via `$HOME` and the
+/// `getpwuid_r` fallback): the home or a folder containing it, its key stores and GOAT data
+/// folders or a folder containing them, or anything inside a key store.
+pub(crate) fn is_forbidden_write_root(path: &str) -> bool {
+    is_forbidden_write_root_for_homes(path, &candidate_home_dirs())
 }
 
 /// Enforce that neither the lexically normalized nor canonicalized target of a Unix
@@ -480,6 +533,113 @@ mod tests {
             "subdirectory under home {subdir:?} must remain writable"
         );
         assert!(validate_resolved_write_path(Path::new(&subdir)).is_ok());
+    }
+
+    /// A write root may sit inside the home, never at or above it or above the folders that hold
+    /// keys and GOAT's data, and never inside a key store.
+    #[test]
+    fn write_roots_never_reach_home_its_key_stores_or_goat_data() {
+        let homes = vec!["/data/users/bob".to_string()];
+        for refused in [
+            "/data",
+            "/data/users",
+            "/data/users/bob",
+            "/data/users/bob/.ssh",
+            "/data/users/bob/.ssh/keys",
+            "/data/users/bob/.gnupg/private-keys-v1.d",
+            "/data/users/bob/.goat2",
+            "/data/users/bob/.goat2-dev",
+            "/data/users/bob/.goat2-release",
+            "/data/users/bob/.goat2/host.json",
+            "/data/users/bob/.goat2/state",
+            "/data/users/bob/.goat2/worktrees",
+            "/data/users/bob/.goat2-dev/worktreesx/lane",
+            "/System/Volumes/Data/data/users",
+            "/System/Volumes/Data/data/users/bob/.goat2/host.json",
+        ] {
+            assert!(
+                is_forbidden_write_root_for_homes(refused, &homes),
+                "{refused} must be refused"
+            );
+        }
+        for allowed in [
+            "/data/users/alice",
+            "/data/users/bobby",
+            "/data/users/bob/projects/app",
+            "/data/users/bob/.goat2/worktrees/goat2/lane",
+            "/data/users/bob/.goat2-release/worktrees/lane/src/main.rs",
+            "/data/users/bob/.sshx",
+            "/tmp/work",
+        ] {
+            assert!(
+                !is_forbidden_write_root_for_homes(allowed, &homes),
+                "{allowed} must stay allowed"
+            );
+        }
+
+        // A home of `/` refuses `/` (a static root) and its key stores and data folders, not
+        // every path.
+        let root_home = vec!["/".to_string()];
+        for refused in [
+            "/",
+            "/.ssh",
+            "/.ssh/authorized_keys",
+            "/.goat2",
+            "/.goat2/host.json",
+        ] {
+            assert!(
+                is_forbidden_write_root_for_homes(refused, &root_home),
+                "{refused} must be refused for a home of /"
+            );
+        }
+        assert!(!is_forbidden_write_root_for_homes("/srv/work", &root_home));
+        assert!(!is_forbidden_write_root_for_homes(
+            "/.goat2/worktrees/lane",
+            &root_home
+        ));
+    }
+
+    /// Symlinks never move a protected folder out of reach: a home reached through a symlink is
+    /// protected under its real path, and a key store that is a symlink into a GOAT worktree
+    /// keeps its protection (the worktree exception never covers key stores).
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_homes_and_key_stores_keep_their_protection() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("real/bob");
+        std::fs::create_dir_all(real.join(".ssh")).unwrap();
+        let link = dir.path().join("homes");
+        std::os::unix::fs::symlink(real.parent().unwrap(), &link).unwrap();
+        let linked_home = vec![link.join("bob").to_str().unwrap().to_owned()];
+        let real_str = real.to_str().unwrap();
+        for refused in [
+            real.parent().unwrap().to_str().unwrap().to_owned(),
+            format!("{real_str}/.ssh"),
+            format!("{real_str}/.ssh/sub"),
+        ] {
+            assert!(
+                is_forbidden_write_root_for_homes(&refused, &linked_home),
+                "{refused} must be refused for a symlinked home"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap().join("bob");
+        let keys = home.join(".goat2/worktrees/project/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::os::unix::fs::symlink(&keys, home.join(".ssh")).unwrap();
+        let homes = vec![home.to_str().unwrap().to_owned()];
+        for refused in [keys.clone(), keys.join("authorized_keys")] {
+            assert!(
+                is_forbidden_write_root_for_homes(refused.to_str().unwrap(), &homes),
+                "{} is the key store and must be refused",
+                refused.display()
+            );
+        }
+        assert!(!is_forbidden_write_root_for_homes(
+            home.join(".goat2/worktrees/project/src").to_str().unwrap(),
+            &homes
+        ));
     }
 
     #[test]
