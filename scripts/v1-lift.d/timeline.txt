@@ -164,7 +164,7 @@ apps/web/src/components/chat/turnDetailAnnouncement.ts
 apps/web/src/hooks/useLiveRegion.ts
 packages/client-runtime/src/state/threadActivityAnnouncement.ts
 apps/web/src/lib/surfaceShortcutKey.ts
-apps/web/src/components/chat/useAssistantCitationTarget.ts
+adapted:apps/web/src/components/chat/useAssistantCitationTarget.ts edb236cf54a601679f5c3e528a3393f6026f0c53083b455866e4b5bbe4192735  # GOAT 2 Escape stack tier 4 (W4-3): the Escape that dismisses a citation is consumed so it never also stops the turn
 apps/web/src/components/chat/useDeferredWorkLoading.ts
 apps/web/src/components/chat/useThreadFindNavigation.ts
 adapted:apps/web/src/components/chat/threadFindHighlights.ts 002077a705cc356a8cc1c8891968ef1e77d3b3f33ac2209c137c4360f4da6b13  # GOAT 2 Q21: guard inactive highlight styles

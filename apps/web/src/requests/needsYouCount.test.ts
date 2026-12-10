@@ -49,11 +49,20 @@ describe("needsYouCount with the host's person inbox (N-0)", () => {
     expect(needsYouCount([parent, child, own], feed)).toBe(1);
   });
 
-  it("still counts a remote machine's waiting card the inbox does not list (an unreachable peer)", () => {
+  it("counts a remote machine's waiting card from the card, listed or not (the host lists it as one item)", () => {
     const machine = { nodeId: "node-2", name: "Studio" };
     const remote = card("r", { machine, openAsks: 2, needsYou: approval } as Partial<ThreadCard>);
     expect(needsYouCount([child, own, remote], { loaded: true, items: [item("c", false), item("o", true)] })).toBe(3);
-    expect(needsYouCount([child, own, remote], { loaded: true, items: [item("c", false), item("o", true), item("r", true, machine)] })).toBe(2);
+    expect(needsYouCount([child, own, remote], { loaded: true, items: [item("c", false), item("o", true), item("r", true, machine)] })).toBe(3);
+  });
+
+  it("keeps the card count of a local thread the inbox could not read", () => {
+    const damaged = card("d", { openAsks: 2, needsYou: approval });
+    const items = [item("c", false), item("o", true)];
+    expect(needsYouCount([child, own, damaged], { loaded: true, items })).toBe(1);
+    expect(needsYouCount([child, own, damaged], { loaded: true, items, unreadable: { threadIds: ["d"], total: 1 } })).toBe(3);
+    // A cut list: every local thread the inbox does not list may be unreadable.
+    expect(needsYouCount([child, own, damaged], { loaded: true, items, unreadable: { threadIds: [], total: 1 } })).toBe(3);
   });
 
   it("moves the dock badge with the inbox, and stops watching both feeds when disposed", () => {

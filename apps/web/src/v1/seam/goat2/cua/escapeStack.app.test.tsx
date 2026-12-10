@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
-// The Escape stack (escapeStack.ts) end to end: the app's own window listeners (the CUA emergency stop tier in the
+// The Escape stack (ui-state/escapeStack.ts) end to end: the app's own window listeners (the CUA emergency stop tier in the
 // capture phase, the daily shortcuts' stop_turn in the bubble phase) with real popovers on screen.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { blankCard } from "../host/fakeHost.ts";
-import type { ThreadCard } from "../host/wire.ts";
-import { ContextUsageRing } from "../threads/ContextUsageRing.tsx";
+import { blankCard } from "../../../../host/fakeHost.ts";
+import type { ThreadCard } from "../../../../host/wire.ts";
+import { ContextUsageRing } from "../../../../threads/ContextUsageRing.tsx";
 import { Popover } from "@base-ui/react/popover";
-import { useEscEmergencyStop } from "../v1/seam/goat2/cua/ComputerUseEscStopNotice.tsx";
-import { escapeOwnedAbove, openEscapeOwner } from "./escapeStack.ts";
-import { DEFAULT_UI } from "./uiState.ts";
-import { dispatchDailyShortcut } from "./v1ShortcutsDispatch.ts";
+import { useEscEmergencyStop } from "./ComputerUseEscStopNotice.tsx";
+import { escapeOwnedAbove, openEscapeOwner } from "../../../../ui-state/escapeStack.ts";
+import { DEFAULT_UI } from "../../../../ui-state/uiState.ts";
+import { dispatchDailyShortcut } from "../../../../ui-state/v1ShortcutsDispatch.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

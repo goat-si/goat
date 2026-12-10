@@ -7,13 +7,14 @@
 // O-1 (a child's ask goes to its parent first while that parent's wake is live and it may answer, and is not counted
 // then): the card's openAsks still holds such an ask, so the card sum alone over-counts. The host's person inbox
 // (SubscribeInbox) marks each item `counted` (host bot/decisions.rs: open, routed to the person, not a usage limit) and
-// its push badge counts exactly those (push/doorbell.rs). Once that feed has loaded it decides (N-0): every surface that
-// shows the total (rail bell, dock badge, tray) counts its counted items, plus the waiting cards of remote machines the
-// feed does not list yet (an unreachable peer, as InboxBridge lists them). Before the feed loads, or on a host without
-// it, the card sum stands.
+// its push badge counts exactly those (push/doorbell.rs). Once that feed has loaded it decides this machine's threads
+// (N-0): every surface that shows the total (rail bell, dock badge, tray) counts its counted local items. Threads it
+// could not read (feed.unreadable; all unlisted ones when that list was cut short) keep their card count, and so does
+// every remote card: the host turns a reachable remote card into one item whatever its openAsks
+// (decisions.rs remote_inbox_items) and knows no routing for it. Before the feed loads, or on a host without it, the
+// card sum stands.
 import type { InboxFeed } from "@goat2/client";
 import type { ThreadCard } from "../host/wire.ts";
-import { threadKey } from "../host/threadIdentity.ts";
 import { isFailedStartHold } from "../host/cardSelectors.ts";
 
 /** Items one card has waiting on the person. A run that could not start is a failed run, not an item (failed-marks.md). */
@@ -28,28 +29,33 @@ export function cardNeedsYouCount(c: Pick<ThreadCard, "openAsks" | "openResends"
 export interface InboxTally {
   readonly counted: number;
   readonly listed: ReadonlySet<string>;
+  readonly unreadable: ReadonlySet<string>;
+  /** The host left some unreadable thread ids out of its list: every local thread the feed does not list may be one. */
+  readonly unreadableCut: boolean;
 }
 
-export type CountableInbox = Pick<InboxFeed, "loaded" | "items"> | null | undefined;
+export type CountableInbox = (Pick<InboxFeed, "loaded" | "items"> & Partial<Pick<InboxFeed, "unreadable">>) | null | undefined;
 
 export function inboxTally(feed: CountableInbox): InboxTally | null {
   if (!feed?.loaded) return null;
   let counted = 0;
   const listed = new Set<string>();
   for (const item of feed.items) {
+    if (item.machine) continue;
     if (item.counted) counted += 1;
     const threadId = item.from.threadId || item.dock?.threadId || item.pending?.threadId;
-    if (threadId) listed.add(threadKey(threadId, item.machine));
+    if (threadId) listed.add(threadId);
   }
-  return { counted, listed };
+  const ids = feed.unreadable?.threadIds ?? [];
+  return { counted, listed, unreadable: new Set(ids), unreadableCut: (feed.unreadable?.total ?? 0) > ids.length };
 }
 
-/** One card's share of the total: all of cardNeedsYouCount without a loaded inbox; with one, only a remote card the
- * inbox does not list (its items are counted from the inbox instead). */
+/** One card's share of the total: all of cardNeedsYouCount without a loaded inbox; with one, a remote card or a local
+ * one the inbox could not read (a local card it read is counted from its items instead). */
 export function cardTotalShare(card: ThreadCard, tally: InboxTally | null): number {
-  if (tally === null) return cardNeedsYouCount(card);
-  if (card.machine == null || tally.listed.has(threadKey(card.id, card.machine))) return 0;
-  return cardNeedsYouCount(card);
+  if (tally === null || card.machine != null) return cardNeedsYouCount(card);
+  if (tally.unreadable.has(card.id) || (tally.unreadableCut && !tally.listed.has(card.id))) return cardNeedsYouCount(card);
+  return 0;
 }
 
 /** The needs-you total (bell, dock badge, tray). */
