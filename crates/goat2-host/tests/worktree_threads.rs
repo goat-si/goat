@@ -3630,7 +3630,10 @@ async fn clean_worktree_build_artifacts_removes_ignored_build_output() {
             .collect::<Vec<_>>(),
         ["target"]
     );
-    assert!(done.bytes_freed.as_ref().is_some_and(|b| b.0 >= 8192), "{done:?}");
+    assert!(
+        done.bytes_freed.as_ref().is_some_and(|b| b.0 >= 8192),
+        "{done:?}"
+    );
     assert!(!wt.join("target").exists());
     assert!(wt.join("README.md").exists() && wt.join("goat.json").exists());
     // A repeat with the same key replays the first answer and removes nothing new.
