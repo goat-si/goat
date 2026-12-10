@@ -38,6 +38,7 @@ mod wrapper;
 mod peer_scope_tests;
 #[cfg(test)]
 mod scope_tests;
+mod sqlite;
 #[cfg(test)]
 mod substring_tests;
 #[cfg(test)]
@@ -57,6 +58,14 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::store::{Appended, ThreadStore};
 pub use backfill::{LoadPressure, Pressure, Step};
+#[cfg(test)]
+use sqlite::is_trigram_table;
+use sqlite::{
+    AUTO_VACUUM_MIGRATION_MAX_BYTES, META_AUTO_VACUUM_MIGRATION_ATTEMPTED,
+    SEARCH_MAINTENANCE_WRITE_INTERVAL, SQLITE_BUSY_TIMEOUT_MS, SQLITE_INCREMENTAL_VACUUM_PAGES,
+    SQLITE_WAL_AUTOCHECKPOINT_PAGES, configure_auto_vacuum, configure_connection, maintain_sqlite,
+    message_tokenizer_ok,
+};
 pub use wrapper::{SearchingStore, catch_up_at_start, run_search};
 
 /// The index file in the data dir.
@@ -368,103 +377,6 @@ struct Tickets {
     closed: bool,
 }
 
-const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
-
-/// Per-connection settings for both connections: ranking sorts and temporary b-trees stay in
-/// memory, and a damaged file fails as an error the open path can recreate the cache from.
-///
-/// - `cell_size_check`: every b-tree page's cell sizes are checked as it is read, so a corrupt
-///   page reports SQLITE_CORRUPT instead of reading past the cell.
-/// - `mmap_size = 0`: reads go through read() and the page cache. With a memory map, an I/O error
-///   or a file truncated under the map arrives as SIGBUS and takes the whole host down, where
-///   read() returns an error.
-/// - No `hard_heap_limit`: it is one limit for the whole process, shared with every other SQLite
-///   database the host opens (thread store, memory, artifacts), so this cache cannot set it alone.
-fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
-    conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.pragma_update(None, "cell_size_check", true)?;
-    conn.pragma_update(None, "mmap_size", 0)
-}
-
-/// The tokenizer [SCHEMA] gives `message_search`: substrings of any script, accents folded.
-const MESSAGE_TOKENIZER: &str = "trigram remove_diacritics 1";
-
-/// True when an FTS5 table's `CREATE VIRTUAL TABLE` statement uses [MESSAGE_TOKENIZER], in any
-/// case and spacing. A trigram table without diacritic folding would miss "fermee" in "fermée".
-fn is_trigram_table(sql: &str) -> bool {
-    let sql = sql.to_ascii_lowercase();
-    let Some(at) = sql.find("tokenize") else {
-        return false;
-    };
-    let rest = sql[at + "tokenize".len()..].trim_start();
-    let Some(rest) = rest.strip_prefix('=') else {
-        return false;
-    };
-    let rest = rest.trim_start();
-    let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
-        return false;
-    };
-    let value = &rest[quote.len_utf8()..];
-    let Some(end) = value.find(quote) else {
-        return false;
-    };
-    value[..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        == MESSAGE_TOKENIZER
-}
-const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
-const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
-const SEARCH_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
-const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
-const META_AUTO_VACUUM_MIGRATION_ATTEMPTED: &str = "auto_vacuum_migration_attempted";
-
-/// Configures `auto_vacuum = INCREMENTAL` synchronously for brand-new databases (`page_count == 0`).
-/// Returns `Ok(true)` if an existing database has `auto_vacuum != 2` so migration can run in the
-/// background without blocking host startup.
-fn configure_auto_vacuum(conn: &Connection) -> Result<bool, rusqlite::Error> {
-    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
-    let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
-    if current == 2 {
-        return Ok(false);
-    }
-    if page_count == 0 {
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-        return Ok(false);
-    }
-    Ok(true)
-}
-
-fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
-    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
-    // up to N pages are reclaimed rather than stopping after 1 page.
-    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
-        && let Ok(mut rows) = stmt.query([])
-    {
-        while let Ok(Some(_)) = rows.next() {}
-    }
-    let passive: rusqlite::Result<(i64, i64, i64)> =
-        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        });
-    let can_truncate = match passive {
-        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
-        Err(_) => false,
-    };
-    if can_truncate {
-        let _ = conn.busy_timeout(Duration::ZERO);
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        });
-        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
-    }
-}
-
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -624,15 +536,7 @@ impl SearchIndex {
         // Substring and Korean / Chinese / Japanese search rely on the trigram tokenizer; a
         // message table written with another one (an older index, a hand-made file) answers
         // whole words only, so it is recreated whatever its schema label says.
-        let message_search_sql: Option<String> = write
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE name = 'message_search'",
-                [],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten();
-        if message_search_sql.is_some_and(|sql| !is_trigram_table(&sql)) {
+        if !message_tokenizer_ok(&write)? {
             return Err(SearchError::Schema(
                 "message_search is not a trigram table".into(),
             ));
