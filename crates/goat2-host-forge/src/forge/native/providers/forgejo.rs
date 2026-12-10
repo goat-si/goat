@@ -10,6 +10,7 @@ use super::super::{NativeContext, NativeForgeBackend};
 
 mod api;
 mod branch;
+mod candidates;
 mod capabilities;
 mod driver;
 mod http;
