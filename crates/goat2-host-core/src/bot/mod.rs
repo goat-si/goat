@@ -23,6 +23,7 @@ pub mod models;
 pub mod notes;
 pub mod pool;
 pub mod pool_brain;
+pub mod pool_sync;
 pub mod pool_view;
 pub mod proposals;
 pub mod receipt_lang;
@@ -89,6 +90,12 @@ pub struct BotState {
     /// Per bot thread, what the last write fence decided ([pool_brain::output_allowed]).
     pub(crate) brain_permits:
         Mutex<std::collections::HashMap<ThreadId, Option<pool_brain::BrainPermit>>>,
+    /// One replica file change at a time ([pool_sync]).
+    pub(crate) pool_sync: tokio::sync::Mutex<()>,
+    /// A replication step is running ([pool_sync::kick]).
+    pub(crate) pool_sync_running: std::sync::atomic::AtomicBool,
+    /// The snapshot this machine last built and which desktops have it ([pool_sync]).
+    pub(crate) pool_publish: Mutex<pool_sync::PublishMemo>,
     /// What bots delegated ([work_ledger], [watchdog]).
     pub(crate) work: Mutex<work_ledger::Book>,
     /// The work rows last sent per bot ([watchdog::publish_rows]).
@@ -121,6 +128,9 @@ impl Default for BotState {
             brain: Mutex::default(),
             brain_takeover: Mutex::default(),
             brain_permits: Mutex::default(),
+            pool_sync: tokio::sync::Mutex::new(()),
+            pool_sync_running: std::sync::atomic::AtomicBool::new(false),
+            pool_publish: Mutex::default(),
             work: Mutex::default(),
             work_rows_sent: Mutex::default(),
         }

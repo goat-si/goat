@@ -636,18 +636,22 @@ pub(crate) fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<B
 
 /// The Pool's main bot when it answers on `thread`: its session thread, or one of its channel
 /// conversations (a `kind: bot` thread whose parent is the main bot's session thread and whose
-/// `botId` is the main bot's, the rule `core::commands::is_bot_work_caller` reads). Any other
-/// thread, member bots' included, is not gated.
+/// `botId` is the main bot's, the rule `core::commands::is_bot_work_caller` reads). The Pool
+/// stand-in ([`super::pool_sync::STANDIN_BOT_ID`]) counts as the main bot whatever its role, so
+/// it is fenced while it starts or stops standing in too. Any other thread, member bots'
+/// included, is not gated.
 pub(crate) fn main_bot_of(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
+    let answers_for_main =
+        |bot: &BotProfile| bot.role == BotRole::Main || super::pool_sync::is_standin(&bot.bot_id);
     if let Some(bot) = registry::bot_of_thread(host, thread) {
-        return (bot.role == BotRole::Main).then_some(bot);
+        return answers_for_main(&bot).then_some(bot);
     }
     let card = host.inner.store.card(thread)?;
     if card.kind != ThreadKind::Bot {
         return None;
     }
     let bot = registry::bot_of_thread(host, &card.parent.as_ref()?.thread_id)?;
-    (bot.role == BotRole::Main && card.bot_id.as_ref() == Some(&bot.bot_id)).then_some(bot)
+    (answers_for_main(&bot) && card.bot_id.as_ref() == Some(&bot.bot_id)).then_some(bot)
 }
 
 /// A permit an earlier gate of `thread` recorded that is still good now under the fence this
@@ -971,6 +975,8 @@ pub(crate) fn start(host: &Host) {
             };
             let Some(node) = cp.is_active().then(|| cp.node()).flatten() else {
                 set_held(&h, None);
+                // A stand-in stops answering at once.
+                super::pool_sync::kick(&h);
                 continue;
             };
             let journal = match read_journal(&h.options().data_dir) {
@@ -995,6 +1001,8 @@ pub(crate) fn start(host: &Host) {
             if let Err(err) = keep_once(&h, &NodeBrain(node), &me, now_ms(), &Instant::now).await {
                 tracing::warn!(%err, "pool brain: not renewed this time");
             }
+            // The stand-in follows the brain, and the holder sends its replica.
+            super::pool_sync::kick(&h);
         }
     });
     host.track(&task);

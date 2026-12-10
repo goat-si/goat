@@ -270,6 +270,11 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// and runtimes), answered within a few seconds with what it already knows while a slow runtime probe keeps running.
 /// A machine asks this instead of probing the peer over SSH, which a Windows peer cannot answer.
 pub const MESH_CAP_FLEET_UPDATE_REPORT: &str = "fleet.update_report/1";
+/// Peer takes the Pool main bot's replica (`pool_replica_push` on `/mesh/rpc`, W2-Pool Step 4): the
+/// conversation, notes and profile the machine holding the Pool's brain sends, checked against the
+/// receiver's own Pool record (`GOAT2_POOL=1`) before it is kept. Older peers decode `PeerRpcBody`
+/// with `deny_unknown_fields`, so a replica is sent only to a peer that advertises this.
+pub const MESH_CAP_POOL_REPLICA: &str = "pool.replica/1";
 /// Peer applies its own updates for another machine's Update dialog (`fleet_update_apply` on `/mesh/rpc`): the rows
 /// it reported (`local:server`, `local:<runtime>`), on itself only, after the asking machine has ordered them (Hub
 /// and OpenCodex Home first). A machine that advertises this keeps its rows selectable in the asker's dialog, Windows
@@ -423,6 +428,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,
+    MESH_CAP_POOL_REPLICA,
     MESH_CAP_FLEET_UPDATE_APPLY,
     MESH_CAP_FLEET_UPDATE_IDLE_GATE,
     MESH_CAP_REMOTE_ATTACHMENTS,

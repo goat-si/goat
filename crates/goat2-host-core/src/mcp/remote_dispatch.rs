@@ -460,6 +460,9 @@ use peer_dispatch::*;
 mod peer_ui;
 pub(crate) use peer_ui::*;
 
+mod pool_replica;
+pub(crate) use pool_replica::pool_replica_push_rpc;
+
 tokio::task_local! {
     static PEER_WORKSPACE_BINDING: Box<PeerWorkspaceBinding>;
 }

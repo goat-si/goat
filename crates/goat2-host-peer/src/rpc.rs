@@ -597,6 +597,16 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<goat2_contracts::ChatAttachment>,
     },
+    /// The machine holding the Pool's brain sends this machine its replica of the Pool's main bot
+    /// (conversation, notes, profile) so this machine can answer for it once it takes the brain over
+    /// ([crate::peer::MESH_CAP_POOL_REPLICA], `GOAT2_POOL=1`). Host-origin, never a bot's. Needs
+    /// [crate::peer::PeerCapability::ControlThreads] (owner-trusted full peers only). The receiver
+    /// takes it only when its own Pool record confirms `replica.fence` is the live brain lease of the
+    /// Pen-proved sender and it is newer than every replica and lease it has seen; the answer is a
+    /// [goat2_contracts::pool_replica::PoolReplicaAck].
+    PoolReplicaPush {
+        replica: Box<goat2_contracts::pool_replica::PoolReplica>,
+    },
 }
 
 /// The answer of a host's generic peer RPC handler to [PeerRpcBody::RemoteApp]: that body is served on
@@ -684,6 +694,9 @@ impl PeerRpcBody {
             | Self::UiAssetOpen { .. }
             | Self::UiAssetRead { .. }
             | Self::UiArtifactRead { .. }
+            // The Pool's replication between hosts: the receiver checks the replica's own fence
+            // (`PoolReplica::fence`) against its Pool record before it writes anything.
+            | Self::PoolReplicaPush { .. }
             // Desktop control is a person surface: the owner gates it with remoteLiveAccess.desktop and
             // computer use, not with the Pool brain lease (it never starts, sends to or changes a thread).
             | Self::RemoteApp { .. } => false,
