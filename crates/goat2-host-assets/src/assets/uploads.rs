@@ -451,7 +451,10 @@ struct PartFile(PathBuf, Arc<Mutex<HashSet<PathBuf>>>);
 impl Drop for PartFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
-        self.1.lock().expect("active parts").remove(&self.0);
+        self.1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
     }
 }
 

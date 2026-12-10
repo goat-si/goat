@@ -363,7 +363,7 @@ impl AttachmentUploads {
         };
         self.active_parts
             .lock()
-            .expect("active parts")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(path.clone());
         let part = PartFile(path, self.active_parts.clone());
         let mut file = tokio::fs::File::from_std(file);
