@@ -1898,6 +1898,7 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
         Some(super::DeviceWaitAuth {
             reason: "Face ID required".into(),
             thread_id: Some("thr-auth".into()),
+            generation: 0,
         }),
     );
     let sse_wait = tokio::time::timeout(Duration::from_secs(2), rx.recv())

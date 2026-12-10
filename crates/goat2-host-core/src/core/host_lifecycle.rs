@@ -80,6 +80,7 @@ impl Host {
         }
         self.spawn_secret_sweep();
         self.spawn_live_sweep();
+        self.spawn_phone_wait_requests();
         if let Ok(projects) = self.inner.forge.projects() {
             let live = projects.list(false);
             if let Err(err) = crate::worktree::setup_script::seed_existing_project_approvals_once(

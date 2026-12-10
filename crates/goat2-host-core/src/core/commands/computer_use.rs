@@ -244,8 +244,12 @@ pub(super) async fn handoff_take_over(
     }
     if matches!(
         target.as_ref(),
-        Some(goat2_contracts::HandoffTarget::Unknown(u))
-            if matches!(u.kind(), "phone" | "device")
+        Some(goat2_contracts::HandoffTarget::Known(
+            goat2_contracts::HandoffTargetKnown::Phone { .. }
+        ))
+    ) || matches!(
+        target.as_ref(),
+        Some(goat2_contracts::HandoffTarget::Unknown(u)) if u.kind() == "device"
     ) {
         host.inner
             .screen

@@ -54,9 +54,10 @@ it("answers each handoff_take_over afresh and reserves its key", async () => {
 it("narrows hand-off targets with isKnownHandoffTarget", () => {
   const known = { kind: "browser", tabId: "tab-1" } as HandoffTarget;
   const desktop = { kind: "desktop", controlId: "control:1" } as HandoffTarget;
-  const unknown = JSON.parse('{"kind":"phone","deviceId":"phone-1"}') as HandoffTarget;
-  expect([isKnownHandoffTarget(known), isKnownHandoffTarget(desktop), isKnownHandoffTarget(unknown)]).toEqual([true, true, false]);
-  expect(JSON.parse(JSON.stringify(unknown))).toEqual({ kind: "phone", deviceId: "phone-1" });
+  const phone = { kind: "phone", deviceId: "00008110-001A" } as HandoffTarget;
+  const unknown = JSON.parse('{"kind":"kiosk","kioskId":"kiosk-1"}') as HandoffTarget;
+  expect([isKnownHandoffTarget(known), isKnownHandoffTarget(desktop), isKnownHandoffTarget(phone), isKnownHandoffTarget(unknown)]).toEqual([true, true, true, false]);
+  expect(JSON.parse(JSON.stringify(unknown))).toEqual({ kind: "kiosk", kioskId: "kiosk-1" });
 });
 
 it("exposes providers.providerHandoff on HostClient.watchProviderState and defaults safely to false", () => {
