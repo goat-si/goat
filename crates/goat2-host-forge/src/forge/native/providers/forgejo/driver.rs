@@ -1,8 +1,64 @@
 //! Credential admission and link identity from `apps/forge-helper/src/drivers/forgejo.ts`.
 
-use super::super::v1_bridge::{Failure, FailureReason};
+use super::super::v1_bridge::{Call, Failure, FailureReason, V1Error, V1Result};
+use super::ForgejoProvider;
 use crate::forge::{ForgeError, credentials::CredentialIdentity};
 use crate::secrets::SecretValue;
+use serde_json::{Value, json};
+
+impl ForgejoProvider {
+    /// `status`, `apps/forge-helper/src/drivers/forgejo.ts:100-124`.
+    pub(super) async fn status_probe(&self, call: Option<&Call>) -> V1Result<Value> {
+        let mut state = if call.is_some() {
+            "unknown"
+        } else {
+            "unauthenticated"
+        };
+        let mut account = None;
+        let mut host = None;
+        if let Some(call) = call {
+            let admitted = call.identity.as_ref().and_then(|identity| {
+                let origin = url::Url::parse(&call.origin).ok()?;
+                let host = match origin.port() {
+                    Some(port) => format!("{}:{port}", origin.host()?),
+                    None => origin.host()?.to_string(),
+                };
+                admit(identity, &call.token, &host, None).ok()?;
+                Some(host)
+            });
+            if let Some(admitted) = admitted {
+                host = Some(admitted);
+                match self.get_viewer(call).await {
+                    Ok(viewer) if !viewer.trim().is_empty() => {
+                        state = "authenticated";
+                        account = Some(viewer);
+                    }
+                    Ok(_) => {}
+                    Err(V1Error::Provider(failure)) => match forge_error(failure, false) {
+                        ForgeError::RateLimited { .. } => return Err(failure.into()),
+                        ForgeError::Unavailable => state = "unauthenticated",
+                        _ => {}
+                    },
+                    Err(V1Error::Forge(ForgeError::RateLimited { retry_at })) => {
+                        return Err(ForgeError::RateLimited { retry_at }.into());
+                    }
+                    Err(V1Error::Forge(ForgeError::Cancelled)) => {
+                        return Err(ForgeError::Cancelled.into());
+                    }
+                    Err(V1Error::Forge(ForgeError::Unavailable)) => state = "unauthenticated",
+                    Err(V1Error::Forge(_)) => {}
+                }
+            } else {
+                state = "unauthenticated";
+            }
+        }
+        Ok(
+            json!({"kind":"forgejo","label":"Forgejo / Gitea","status":"available","version":null,
+            "installHint":"Add a Forgejo or Gitea token for this server.","detail":null,
+            "auth":{"status":state,"account":account,"host":host,"detail":null}}),
+        )
+    }
+}
 
 /// `admitted`, `forgejo.ts:19-30`.
 pub(super) fn admit(
@@ -97,6 +153,16 @@ pub(super) fn check_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn status_without_a_credential_is_unauthenticated() {
+        let provider = ForgejoProvider::new(super::super::super::v1_bridge::ClientPool::new(
+            crate::forge::native::ForgeHttpConfig::default(),
+        ));
+        let status = provider.status_probe(None).await.unwrap();
+        assert_eq!(status["auth"]["status"], "unauthenticated");
+        assert_eq!(status["auth"]["host"], Value::Null);
+    }
 
     #[test]
     fn links_must_identify_the_requested_pull_request() {
