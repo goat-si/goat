@@ -1,6 +1,6 @@
 import { isActiveSubagentStatus } from "@goat/client-runtime/state/subagentRuntime";
 import type { OrchestrationV2Subagent } from "@goat/contracts";
-import { formatDuration } from "@goat/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import * as DateTime from "effect/DateTime";
 
 export function subagentCardElapsed(

@@ -1,0 +1,45 @@
+{
+  "name": "review-approve",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "verdict": "approve",
+      "body": "ok",
+      "comments": [],
+      "expectedHeadSha": "abc123"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "projects/team%2Frepo/merge_requests/7/notes",
+        "json": {
+          "body": "ok"
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": 1
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "projects/team%2Frepo/merge_requests/7/approve",
+        "json": {
+          "sha": "abc123"
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {}
+      }
+    }
+  ]
+}

@@ -239,7 +239,13 @@ if (rnBridge) {
 
 // Seal 128-bit RN bridgeSecret in closure and remove from global window scope.
 var bridgeSecret = "";
-if (typeof window.__GOAT_BRIDGE_SECRET__ === "string") {
+var takeBridgeSecret = window.__goatTakeBridgeSecret;
+if (typeof takeBridgeSecret === "function") {
+  // Mobile keeps the secret in its preload closure and hands it out once, before author script runs.
+  try { bridgeSecret = String(reflectApply(takeBridgeSecret, null, []) || ""); } catch (_) { bridgeSecret = ""; }
+  try { delete window.__goatTakeBridgeSecret; } catch (_) {}
+} else if (typeof window.__GOAT_BRIDGE_SECRET__ === "string") {
+  // Older mobile builds still assign the secret to a window property.
   bridgeSecret = window.__GOAT_BRIDGE_SECRET__;
   try { delete window.__GOAT_BRIDGE_SECRET__; } catch (_) { window.__GOAT_BRIDGE_SECRET__ = undefined; }
 } else {

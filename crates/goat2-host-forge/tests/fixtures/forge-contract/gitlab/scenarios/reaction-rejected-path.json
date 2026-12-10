@@ -1,0 +1,15 @@
+{
+  "name": "reaction-rejected-path",
+  "rpc": {
+    "method": "pr.set_reaction",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "subjectId": "!",
+      "content": "heart",
+      "reacted": true
+    }
+  },
+  "exchanges": []
+}

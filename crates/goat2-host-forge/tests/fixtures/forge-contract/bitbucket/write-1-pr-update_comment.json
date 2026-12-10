@@ -1,0 +1,53 @@
+{
+  "name": "bitbucket write-1-pr-update_comment",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.update_comment",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      },
+      "commentId": "3",
+      "kind": "issue-comment",
+      "body": "Updated comment"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/comments/3",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*",
+          "content-type": "application/json"
+        },
+        "json": {
+          "content": {
+            "raw": "Updated comment"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{}"
+      }
+    }
+  ]
+}

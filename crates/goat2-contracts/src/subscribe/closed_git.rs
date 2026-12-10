@@ -603,6 +603,53 @@ pub(super) fn closed_git_init<'de, D: serde::Deserializer<'de>>(
     ))
 }
 
+pub(super) type GitApplyPatchFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
+    String,
+    crate::GitApplyPatchAction,
+    Option<crate::MachineRef>,
+);
+pub(super) fn closed_git_apply_patch<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<GitApplyPatchFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        patch: String,
+        action: crate::GitApplyPatchAction,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    if r.patch.is_empty() || r.patch.len() > crate::GIT_APPLY_PATCH_MAX_BYTES {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.thread_id,
+        r.cwd_only_intent,
+        r.patch,
+        r.action,
+        r.machine,
+    ))
+}
+
 pub(super) type GitDeleteBranchFields = (
     String,
     String,

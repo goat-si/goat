@@ -1,0 +1,13 @@
+{
+  "name": "diff-path",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "path": "a"
+    }
+  },
+  "exchanges": []
+}

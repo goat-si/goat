@@ -1,0 +1,25 @@
+{
+  "name": "update-base",
+  "rpc": {
+    "method": "pr.update",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "baseRefName": "other"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "projects/team%2Frepo/merge_requests/7",
+        "json": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}

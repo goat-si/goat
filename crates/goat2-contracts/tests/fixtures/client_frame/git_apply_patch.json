@@ -1,0 +1,1 @@
+{"type":"git_apply_patch","reqId":"r","clientRequestId":"c","cwd":"/work/repo","threadId":"t1","patch":"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n","action":"stage"}

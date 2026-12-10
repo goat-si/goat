@@ -24,6 +24,7 @@ use crate::worktree::fs_gate::{self, FsGateError};
 use crate::worktree::wiring::WorktreeCwdError;
 use crate::ws::remote_panel::validate::{fs_gate_error, thread_cwd_error};
 
+pub mod apply_patch;
 mod pr_reads;
 pub mod pr_writes;
 

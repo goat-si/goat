@@ -3,11 +3,7 @@
 // (generalSnoozePrefs.ts) and v1's CustomSnoozeDialog.
 import type { EnvironmentId } from "@goat/contracts";
 import type { TimestampFormat } from "@goat/contracts/settings";
-import {
-  pickSnoozePreset,
-  resolveSnoozePresets,
-  type SnoozePreset,
-} from "@goat/client-runtime/state/thread-settled";
+import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat2/client/snooze-presets";
 
 import { requestCustomSnooze } from "../../../components/CustomSnoozeDialog";
 import { ClockIcon } from "../../../components/solar";

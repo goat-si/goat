@@ -4,7 +4,6 @@
 // counters keep counting their loaded rows.
 import { hostCountedRemoteMachines, type MachineThreadCounts } from "@goat2/client";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { useSyncExternalStore } from "react";
 import type { FleetFeed } from "../../../../host/client.ts";
 import { findLocalFleetMachine } from "../../../../fleet/localMachine.ts";
@@ -86,17 +85,17 @@ export interface StatusSectionCounts {
  * machine), plus each host-counted machine's attention and running counts, plus the listed live head rows (#4502) of
  * machines that are not host-counted (a host-counted machine's counts already cover its live threads).
  */
-export function statusSectionCounts(
+export function statusSectionCounts<Row>(
   buckets: {
-    readonly needsYou: ReadonlyArray<EnvironmentThreadShell>;
-    readonly running: ReadonlyArray<EnvironmentThreadShell>;
-    readonly idle: ReadonlyArray<EnvironmentThreadShell>;
+    readonly needsYou: ReadonlyArray<Row>;
+    readonly running: ReadonlyArray<Row>;
+    readonly idle: ReadonlyArray<Row>;
   },
-  machineOf: (thread: EnvironmentThreadShell) => string | null,
+  machineOf: (thread: Row) => string | null,
   hostCounted: ReadonlyMap<string, MachineThreadCounts>,
   liveRows: ReadonlyArray<{ readonly nodeId: string; readonly status: "needs_you" | "running" }> = [],
 ): StatusSectionCounts {
-  const loaded = (rows: ReadonlyArray<EnvironmentThreadShell>) => {
+  const loaded = (rows: ReadonlyArray<Row>) => {
     if (hostCounted.size === 0) return rows.length;
     let n = 0;
     for (const thread of rows) {

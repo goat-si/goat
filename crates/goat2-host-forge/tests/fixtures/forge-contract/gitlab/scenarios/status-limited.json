@@ -1,0 +1,21 @@
+{
+  "name": "status-limited",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "user"
+      },
+      "response": {
+        "status": 429,
+        "json": {
+          "message": "Too Many Requests"
+        }
+      }
+    }
+  ]
+}

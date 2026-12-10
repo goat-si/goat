@@ -1,15 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads the committed catalogs and screen sources.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { BOAT_MACHINE_STATUS_LABEL, type BoatMachineStatus } from "@goat/client-runtime/cloud-machines";
+import { BOAT_MACHINE_STATUS_LABEL, type BoatMachineStatus } from "@goat2/client/cloud-machines";
 import {
   presentFleetConnection,
   presentFleetMachineConnection,
-} from "@goat/client-runtime/state/fleet-connection";
+} from "@goat2/client/fleet-connection";
 import {
   fleetMachineSubtitle,
   fleetMachineWork,
-} from "@goat/client-runtime/state/fleet-machine-description";
+} from "@goat2/client/fleet-machine-description";
 import type { EnvironmentMachineKind, ExecutionEnvironmentPlatformOs } from "@goat/contracts";
 import { hashSource } from "generaltranslation/id";
 import { describe, expect, it } from "vite-plus/test";

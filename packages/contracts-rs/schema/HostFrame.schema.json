@@ -2930,6 +2930,10 @@
           "$ref": "#/$defs/GitActionResult",
           "description": "Result of `git_run_action` (P3-G). Absent-only; null is invalid."
         },
+        "gitApplyPatch": {
+          "$ref": "#/$defs/GitApplyPatchResult",
+          "description": "Result of `git_apply_patch`. Absent-only; null is invalid."
+        },
         "gitCheckoutBranch": {
           "$ref": "#/$defs/GitCheckoutBranchResult",
           "description": "Result of `git_checkout_branch`. Absent-only; null is invalid."
@@ -3045,6 +3049,10 @@
         "liveViewInput": {
           "$ref": "#/$defs/LiveViewInputAck",
           "description": "Result of `live_view_input` (carries `editable` for `probe` events)."
+        },
+        "liveViewRemote": {
+          "$ref": "#/$defs/LiveViewRemoteState",
+          "description": "Result of `live_view_remote_guard`: remote viewers' live-view control on this machine."
         },
         "machineInvite": {
           "$ref": "#/$defs/MachineInvite",
@@ -3755,6 +3763,75 @@
       ],
       "type": "object"
     },
+    "CompactMediaGenRef": {
+      "additionalProperties": true,
+      "description": "Compact media generation reference preserved inside `CompactToolOutput.media_gen`\n(bounded well within `COMPACT_TOOL_OUTPUT_MAX_BYTES = 8192`) so Web and Mobile timeline\ncards survive log replay without storing raw base64 payloads.",
+      "properties": {
+        "aspectRatio": {
+          "type": "string"
+        },
+        "attachmentId": {
+          "type": "string"
+        },
+        "durationMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "keyframeCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/MediaKind"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/MediaOperation"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "referenceCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "revisedPrompt": {
+          "type": "string"
+        },
+        "savedPath": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "CompactThreadEntry": {
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
@@ -3826,6 +3903,10 @@
         "linkedCount": {
           "format": "double",
           "type": "number"
+        },
+        "mediaGen": {
+          "$ref": "#/$defs/CompactMediaGenRef",
+          "description": "GOAT 2: compact metadata for generated images or videos (`media.*` or native tool capture)."
         },
         "messageId": {
           "type": "string"
@@ -7790,6 +7871,51 @@
       ],
       "type": "object"
     },
+    "GitApplyPatchAction": {
+      "description": "What `git_apply_patch` does with its patch (the Changes panel's hunk actions).",
+      "oneOf": [
+        {
+          "const": "stage",
+          "description": "Add the change to the index (`git apply --cached`).",
+          "type": "string"
+        },
+        {
+          "const": "unstage",
+          "description": "Take the change out of the index (`git apply --cached --reverse`).",
+          "type": "string"
+        },
+        {
+          "const": "revert",
+          "description": "Take the change out of the working tree (`git apply --reverse`).",
+          "type": "string"
+        },
+        {
+          "const": "reapply",
+          "description": "Put a reverted change back into the working tree (`git apply`): the Undo of `revert`.",
+          "type": "string"
+        }
+      ]
+    },
+    "GitApplyPatchResult": {
+      "description": "Answer to `git_apply_patch`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GitApplyPatchAction"
+        },
+        "files": {
+          "description": "Repository-relative paths the patch touched.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "action",
+        "files"
+      ],
+      "type": "object"
+    },
     "GitBranchChanges": {
       "description": "Branch-vs-base diff totals in `GitStatusResult` (v1 `packages/contracts/src/git.ts:245-251`\n@ `9a305e95e5b`).",
       "properties": {
@@ -10990,6 +11116,65 @@
       ],
       "type": "string"
     },
+    "LiveViewRemoteSession": {
+      "additionalProperties": false,
+      "description": "One live-view surface on this machine that a remote viewer controls right now.",
+      "properties": {
+        "surface": {
+          "$ref": "#/$defs/PreviewFrameSurface"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "viewer": {
+          "$ref": "#/$defs/LiveViewRemoteViewer"
+        }
+      },
+      "required": [
+        "threadId",
+        "surface",
+        "viewer"
+      ],
+      "type": "object"
+    },
+    "LiveViewRemoteState": {
+      "additionalProperties": false,
+      "description": "Remote viewers' live-view control on this machine (`live_view_remote_guard`,\n`live_view_remote_changed`). `paused` refuses their input until resumed; it clears itself\nwhen no remote session is left.",
+      "properties": {
+        "paused": {
+          "type": "boolean"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/LiveViewRemoteSession"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions",
+        "paused"
+      ],
+      "type": "object"
+    },
+    "LiveViewRemoteViewer": {
+      "description": "Who holds a remote live-view control session on this machine.",
+      "oneOf": [
+        {
+          "const": "phone",
+          "description": "A paired phone.",
+          "type": "string"
+        },
+        {
+          "const": "machine",
+          "description": "Another machine in the mesh.",
+          "type": "string"
+        }
+      ]
+    },
     "LocalGitCommit": {
       "description": "A local commit issued for a thread or turn.",
       "properties": {
@@ -12032,6 +12217,37 @@
             "failed",
             "cancelled",
             "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "image",
+            "video"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaOperation": {
+      "anyOf": [
+        {
+          "enum": [
+            "generate_image",
+            "edit_image",
+            "generate_video",
+            "edit_video",
+            "extend_video"
           ],
           "type": "string"
         },
@@ -33701,6 +33917,23 @@
       "required": [
         "type",
         "control"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remote viewers' live-view control on this machine changed (a phone or another machine\ntook or lost control, or the person here paused, resumed or cut it). Sent only to this\nmachine's own UI sockets, never to phones or peers; read the current state with\n`live_view_remote_guard` action `status`.",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/LiveViewRemoteState"
+        },
+        "type": {
+          "const": "live_view_remote_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "state"
       ],
       "type": "object"
     }

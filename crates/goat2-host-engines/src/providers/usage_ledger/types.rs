@@ -670,6 +670,8 @@ impl UsageLedgerConfig {
             return self.opencode_data_dirs.clone();
         }
         let xdg_dir = self.home_dir.join(".local").join("share").join("opencode");
+        // macOS also keeps OpenCode data under Application Support; every other OS has one folder
+        // (built per OS so neither build carries an unused `mut`).
         #[cfg(target_os = "macos")]
         {
             let macos_dir = self

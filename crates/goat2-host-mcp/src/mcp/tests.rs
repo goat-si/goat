@@ -2493,6 +2493,15 @@ fn registry_examples_decode() {
                     serde_json::from_value::<pending_request::PendingRequestRespondArgs>(a)
                         .map(|_| ())
                 }
+                "media.generate_image" => {
+                    serde_json::from_value::<goat2_contracts::MediaGenerateImageArgs>(a).map(|_| ())
+                }
+                "media.edit_image" => {
+                    serde_json::from_value::<goat2_contracts::MediaEditImageArgs>(a).map(|_| ())
+                }
+                "media.generate_video" => {
+                    serde_json::from_value::<goat2_contracts::MediaGenerateVideoArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types; the
                 // Slack tools are decoded by goat2-host-channels slack::tools behind McpHost.
                 "surface.describe" | "surface.call" | "slack.reply" | "slack.thread_read"
@@ -3177,6 +3186,34 @@ fn registry_schema_fields_match_structs() {
                     goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>()
                 )
             ),
+            "media.generate_image" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["model"] = json!("gemini-nano-banana-3");
+                args["referenceImages"] = json!(["assets/ref.png"]);
+                args["resolution"] = json!("2K");
+                args["outputFormat"] = json!("png");
+                fields_of::<goat2_contracts::MediaGenerateImageArgs>(e, args);
+            }
+            "media.edit_image" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["provider"] = json!("google");
+                args["model"] = json!("gemini-nano-banana-3");
+                args["aspectRatio"] = json!("1:1");
+                args["resolution"] = json!("2K");
+                args["transparentBackground"] = json!(true);
+                args["outputFormat"] = json!("png");
+                fields_of::<goat2_contracts::MediaEditImageArgs>(e, args);
+            }
+            "media.generate_video" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["lastFramePath"] = json!("assets/end.png");
+                args["keyframes"] =
+                    json!([{"timestampSeconds": 2.0, "imagePath": "assets/kf.png"}]);
+                args["referenceImages"] = json!(["assets/ref.png"]);
+                args["aspectRatio"] = json!("16:9");
+                args["sourceVideoPath"] = json!("assets/src.mp4");
+                fields_of::<goat2_contracts::MediaGenerateVideoArgs>(e, args);
+            }
             "bot.proposals" => fields::<api::BotProposalsArgs>(e),
             "thread.set_model" => fields_host::<api::ThreadSetModelArgs>(e),
             // The meta tools have no dedicated serde input structs; goat2-host-channels decodes the
@@ -3509,6 +3546,15 @@ async fn every_canonical_example_reaches_a_handler() {
                     assert_eq!(result["status"], "error", "{path}: {result}");
                     assert_eq!(
                         result["error"]["reason"], "not_available",
+                        "{path}: {result}"
+                    );
+                    assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");
+                }
+                // The fake host has no live AssetService: media handlers refuse cleanly.
+                "media.generate_image" | "media.edit_image" | "media.generate_video" => {
+                    assert_eq!(result["status"], "error", "{path}: {result}");
+                    assert_eq!(
+                        result["error"]["reason"], "media_gen_unavailable",
                         "{path}: {result}"
                     );
                     assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");

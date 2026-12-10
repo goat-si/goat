@@ -114,6 +114,8 @@ import { createGitDiffFileContentsLoader } from "../lib/diffFileContents";
 import { getCachedFileEntry } from "./diffs/cachedFileEntry";
 import { useReviewFilePatches } from "./diffs/useReviewFilePatches";
 import { DiffFileLoadingBoundary } from "./diffs/DiffFileLoadingBoundary";
+// GOAT 2 (diff hunk actions): per-hunk Stage / Unstage / Revert in an edited file's sticky header.
+import { HunkActionsMenu } from "../seam/goat2/changes/HunkActionsMenu";
 
 type DiffThemeType = "light" | "dark";
 const AUTOMATIC_BASE_REF = "__automatic_base_ref__";
@@ -466,6 +468,20 @@ export default function DiffPanel({
     preview: renderablePatch,
   });
   const refreshBranchDiffPreview = refreshPreviewQuery;
+  // GOAT 2 (diff hunk actions): edited files in the Uncommitted, Unstaged and Staged scopes get per-hunk Stage /
+  // Unstage / Revert in their sticky header; the diff re-reads after each change to the index or working tree.
+  const renderHunkActions = (fileDiff: FileDiffMetadata) =>
+    activeThreadId && activeCwd && !edit ? (
+      <HunkActionsMenu
+        fileDiff={fileDiff}
+        scope={hostScope}
+        threadId={activeThreadId}
+        cwd={activeCwd}
+        exact={!diffIgnoreWhitespace}
+        onShowWhitespace={() => useDiffPanelSessionStore.getState().setIgnoreWhitespace(false)}
+        onApplied={refreshBranchDiffPreview}
+      />
+    ) : null;
   // Edits outside GOAT bump no mutation id; showing the panel revalidates older reads.
   useLiveRefresh(
     branchDiffPreview.data !== null && !branchDiffPreview.isPending
@@ -1315,15 +1331,20 @@ export default function DiffPanel({
                             "[data-additions-count], [data-deletions-count] { display: none; }",
                           renderHeaderMetadata: (fileDiff: FileDiffMetadata) => {
                             const stat = fileStats.get(resolveFileDiffPath(fileDiff));
-                            return stat ? (
-                              <DiffStatLabel
-                                additions={stat.additions}
-                                deletions={stat.deletions}
-                              />
-                            ) : null;
+                            return (
+                              <>
+                                {stat ? (
+                                  <DiffStatLabel
+                                    additions={stat.additions}
+                                    deletions={stat.deletions}
+                                  />
+                                ) : null}
+                                {renderHunkActions(fileDiff)}
+                              </>
+                            );
                           },
                         }
-                      : {})}
+                      : { renderHeaderMetadata: renderHunkActions })}
                     onRevealSearchMatch={unfoldDiffFile}
                     renderHeaderPrefix={(fileDiff, fileKey) => {
                       const unavailable = fileDiff.cacheKey?.endsWith(":pending") === true;

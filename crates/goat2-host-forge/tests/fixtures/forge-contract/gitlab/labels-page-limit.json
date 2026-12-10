@@ -1,0 +1,949 @@
+{
+  "name": "labels-page-limit",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.label_candidates",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7
+    },
+    "result": {
+      "candidates": [
+        {
+          "name": "l0",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l1",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l2",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l3",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l4",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l5",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l6",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l7",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l8",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l9",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l10",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l11",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l12",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l13",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l14",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l15",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l16",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l17",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l18",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l19",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l20",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l21",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l22",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l23",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l24",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l25",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l26",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l27",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l28",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l29",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l30",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l31",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l32",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l33",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l34",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l35",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l36",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l37",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l38",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l39",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l40",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l41",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l42",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l43",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l44",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l45",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l46",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l47",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l48",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l49",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l50",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l51",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l52",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l53",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l54",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l55",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l56",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l57",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l58",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l59",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l60",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l61",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l62",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l63",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l64",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l65",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l66",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l67",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l68",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l69",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l70",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l71",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l72",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l73",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l74",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l75",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l76",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l77",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l78",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l79",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l80",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l81",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l82",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l83",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l84",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l85",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l86",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l87",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l88",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l89",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l90",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l91",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l92",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l93",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l94",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l95",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l96",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l97",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l98",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        },
+        {
+          "name": "l99",
+          "color": null,
+          "description": null,
+          "isApplied": false
+        }
+      ],
+      "truncated": true
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7?include_diverged_commits_count=true"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "iid": 7,
+          "title": "T",
+          "web_url": "{{origin}}/team/repo/-/merge_requests/7",
+          "source_branch": "f",
+          "target_branch": "main",
+          "created_at": "2026-01-01T00:00:00Z",
+          "updated_at": "2026-01-02T00:00:00Z",
+          "labels": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/labels?per_page=100&include_ancestor_groups=true"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "name": "l0"
+          },
+          {
+            "name": "l1"
+          },
+          {
+            "name": "l2"
+          },
+          {
+            "name": "l3"
+          },
+          {
+            "name": "l4"
+          },
+          {
+            "name": "l5"
+          },
+          {
+            "name": "l6"
+          },
+          {
+            "name": "l7"
+          },
+          {
+            "name": "l8"
+          },
+          {
+            "name": "l9"
+          },
+          {
+            "name": "l10"
+          },
+          {
+            "name": "l11"
+          },
+          {
+            "name": "l12"
+          },
+          {
+            "name": "l13"
+          },
+          {
+            "name": "l14"
+          },
+          {
+            "name": "l15"
+          },
+          {
+            "name": "l16"
+          },
+          {
+            "name": "l17"
+          },
+          {
+            "name": "l18"
+          },
+          {
+            "name": "l19"
+          },
+          {
+            "name": "l20"
+          },
+          {
+            "name": "l21"
+          },
+          {
+            "name": "l22"
+          },
+          {
+            "name": "l23"
+          },
+          {
+            "name": "l24"
+          },
+          {
+            "name": "l25"
+          },
+          {
+            "name": "l26"
+          },
+          {
+            "name": "l27"
+          },
+          {
+            "name": "l28"
+          },
+          {
+            "name": "l29"
+          },
+          {
+            "name": "l30"
+          },
+          {
+            "name": "l31"
+          },
+          {
+            "name": "l32"
+          },
+          {
+            "name": "l33"
+          },
+          {
+            "name": "l34"
+          },
+          {
+            "name": "l35"
+          },
+          {
+            "name": "l36"
+          },
+          {
+            "name": "l37"
+          },
+          {
+            "name": "l38"
+          },
+          {
+            "name": "l39"
+          },
+          {
+            "name": "l40"
+          },
+          {
+            "name": "l41"
+          },
+          {
+            "name": "l42"
+          },
+          {
+            "name": "l43"
+          },
+          {
+            "name": "l44"
+          },
+          {
+            "name": "l45"
+          },
+          {
+            "name": "l46"
+          },
+          {
+            "name": "l47"
+          },
+          {
+            "name": "l48"
+          },
+          {
+            "name": "l49"
+          },
+          {
+            "name": "l50"
+          },
+          {
+            "name": "l51"
+          },
+          {
+            "name": "l52"
+          },
+          {
+            "name": "l53"
+          },
+          {
+            "name": "l54"
+          },
+          {
+            "name": "l55"
+          },
+          {
+            "name": "l56"
+          },
+          {
+            "name": "l57"
+          },
+          {
+            "name": "l58"
+          },
+          {
+            "name": "l59"
+          },
+          {
+            "name": "l60"
+          },
+          {
+            "name": "l61"
+          },
+          {
+            "name": "l62"
+          },
+          {
+            "name": "l63"
+          },
+          {
+            "name": "l64"
+          },
+          {
+            "name": "l65"
+          },
+          {
+            "name": "l66"
+          },
+          {
+            "name": "l67"
+          },
+          {
+            "name": "l68"
+          },
+          {
+            "name": "l69"
+          },
+          {
+            "name": "l70"
+          },
+          {
+            "name": "l71"
+          },
+          {
+            "name": "l72"
+          },
+          {
+            "name": "l73"
+          },
+          {
+            "name": "l74"
+          },
+          {
+            "name": "l75"
+          },
+          {
+            "name": "l76"
+          },
+          {
+            "name": "l77"
+          },
+          {
+            "name": "l78"
+          },
+          {
+            "name": "l79"
+          },
+          {
+            "name": "l80"
+          },
+          {
+            "name": "l81"
+          },
+          {
+            "name": "l82"
+          },
+          {
+            "name": "l83"
+          },
+          {
+            "name": "l84"
+          },
+          {
+            "name": "l85"
+          },
+          {
+            "name": "l86"
+          },
+          {
+            "name": "l87"
+          },
+          {
+            "name": "l88"
+          },
+          {
+            "name": "l89"
+          },
+          {
+            "name": "l90"
+          },
+          {
+            "name": "l91"
+          },
+          {
+            "name": "l92"
+          },
+          {
+            "name": "l93"
+          },
+          {
+            "name": "l94"
+          },
+          {
+            "name": "l95"
+          },
+          {
+            "name": "l96"
+          },
+          {
+            "name": "l97"
+          },
+          {
+            "name": "l98"
+          },
+          {
+            "name": "l99"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "name": "bitbucket pr-get-success-api-token",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.get",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "apiToken"
+      }
+    },
+    "result": {
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "url": "{{origin}}/acme/web/pull-requests/7",
+      "state": "open",
+      "title": "Change 7",
+      "headBranch": "feature",
+      "baseBranch": "main",
+      "isDraft": false,
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "syncedAt": "{{syncedAt}}",
+      "labels": [],
+      "additions": 0,
+      "deletions": 0,
+      "mergeability": "unknown"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on",
+        "headers": {
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"state\":\"OPEN\",\"created_on\":\"2026-01-01T00:00:00Z\",\"updated_on\":\"2026-01-01T00:00:00Z\",\"source\":{\"branch\":{\"name\":\"feature\"},\"commit\":{\"hash\":\"abcdef0\"}},\"destination\":{\"branch\":{\"name\":\"main\"}},\"links\":{\"html\":{\"href\":\"{{origin}}/acme/web/pull-requests/7\"}}}"
+      }
+    }
+  ]
+}

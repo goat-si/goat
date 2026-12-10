@@ -1,0 +1,50 @@
+{
+  "name": "action-disable-summary",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "disable-auto-merge"
+    },
+    "result": {
+      "summary": {
+        "host": "{{host}}",
+        "repository": "team/repo",
+        "number": 7,
+        "url": "{{origin}}/team/repo/-/merge_requests/7",
+        "state": "open",
+        "title": "T",
+        "headBranch": "f",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-01-02T00:00:00Z",
+        "syncedAt": "{{syncedAt}}",
+        "labels": [],
+        "mergeability": "unknown"
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/cancel_merge_when_pipeline_succeeds"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "iid": 7,
+          "title": "T",
+          "web_url": "{{origin}}/team/repo/-/merge_requests/7",
+          "source_branch": "f",
+          "target_branch": "main",
+          "created_at": "2026-01-01T00:00:00Z",
+          "updated_at": "2026-01-02T00:00:00Z"
+        }
+      }
+    }
+  ]
+}

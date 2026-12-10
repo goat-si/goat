@@ -187,6 +187,12 @@ struct Profile {
     auth_config: Option<super::antigravity_auth::AntigravityAuthConfig>,
     /// Whether the most recent handshake advertised `promptCapabilities.embeddedContext`.
     prompt_embedded_context: bool,
+    /// Account identity observed via `agy login --status`.
+    email: Option<String>,
+    plan: Option<String>,
+    /// Monotonic generation bumped on every account switch, logout, or auth config change so
+    /// existing idle ACP sessions report `ProgramStatus::Stale` and recycle cleanly.
+    account_generation: u64,
 }
 
 impl Profile {
@@ -505,11 +511,13 @@ impl AntigravityAccounts {
     pub fn recheck(&self, profile: &Path) -> Option<CatalogClaim> {
         let claim = self.with(profile, |p| {
             let live = p.catalog == CatalogCheck::Running && p.rerun_live;
+            let next_generation = p.account_generation.wrapping_add(1);
             *p = Profile {
                 rerun: p.rerun,
                 requeued_by: if live { p.owner } else { p.requeued_by },
                 requeued_gone: !live && p.requeued_gone,
                 auth_config: std::mem::take(&mut p.auth_config),
+                account_generation: next_generation,
                 ..Profile::default()
             };
             self.claim(p)
@@ -611,6 +619,8 @@ impl AntigravityAccounts {
                 models,
                 version: effective_version,
                 can_logout,
+                email: p.email.clone(),
+                plan: p.plan.clone(),
             });
         });
     }
@@ -670,6 +680,7 @@ impl AntigravityAccounts {
     /// about the old account kept.
     pub fn sign_in_required(&self, profile: &Path) {
         self.with(profile, |p| {
+            let next_generation = p.account_generation.wrapping_add(1);
             *p = Profile {
                 account: Some(ObservedAccount::SignedOut),
                 catalog: std::mem::take(&mut p.catalog),
@@ -678,10 +689,58 @@ impl AntigravityAccounts {
                 requeued_by: p.requeued_by,
                 requeued_gone: p.requeued_gone,
                 auth_config: std::mem::take(&mut p.auth_config),
+                account_generation: next_generation,
                 ..Profile::default()
             };
         });
         self.signed_out.notify_waiters();
+    }
+
+    /// Monotonic account generation for `profile` (incremented on sign-in, logout, auth config
+    /// change, or external account switch detected by `agy login --status`).
+    pub fn account_generation(&self, profile: &Path) -> u64 {
+        self.profiles
+            .lock()
+            .expect("antigravity accounts")
+            .get(profile)
+            .map_or(0, |p| p.account_generation)
+    }
+
+    /// Record account identity observed from `agy login --status`.
+    /// Returns `true` when the active account changed (e.g. external `agy logout && agy login`
+    /// switched emails, or transitioned from `SignedOut` back to signed-in), so callers can
+    /// recycle stale sessions and trigger a fresh model catalog check.
+    pub fn observe_cli_login_status(
+        &self,
+        profile: &Path,
+        status: super::antigravity_auth::AntigravityLoginStatus,
+    ) -> bool {
+        self.with(profile, |p| {
+            let email_changed = match (&p.email, &status.email) {
+                (Some(prev), Some(next)) => !prev.eq_ignore_ascii_case(next),
+                _ => false,
+            };
+            let was_signed_out = p.account == Some(ObservedAccount::SignedOut);
+            let identity_changed = email_changed || was_signed_out;
+            if email_changed {
+                forget_account(p);
+                p.account_generation = p.account_generation.wrapping_add(1);
+            } else if was_signed_out {
+                p.account = None;
+                if p.catalog != CatalogCheck::Running {
+                    p.catalog = CatalogCheck::Idle;
+                }
+                p.account_generation = p.account_generation.wrapping_add(1);
+            }
+            p.email = status.email.clone();
+            p.plan = status.plan.clone();
+            if let Some(ObservedAccount::SignedIn { email, plan, .. }) = &mut p.account {
+                *email = status.email;
+                *plan = status.plan;
+            }
+            identity_changed
+        })
+        .unwrap_or(false)
     }
 
     /// What sessions of this profile showed; None before any session.
@@ -719,6 +778,9 @@ impl AntigravityAccounts {
                 && previous != auth
             {
                 forget_account(p);
+                p.email = None;
+                p.plan = None;
+                p.account_generation = p.account_generation.wrapping_add(1);
             }
             p.auth_config = Some(auth.clone());
         });
@@ -728,7 +790,12 @@ impl AntigravityAccounts {
     /// [super::antigravity_goat1_sign_in]): forget the observed account and models so the next
     /// probe checks again.
     pub fn credentials_changed(&self, profile: &Path) {
-        self.with(profile, forget_account);
+        self.with(profile, |p| {
+            forget_account(p);
+            p.email = None;
+            p.plan = None;
+            p.account_generation = p.account_generation.wrapping_add(1);
+        });
     }
 }
 
@@ -1340,6 +1407,7 @@ mod tests {
                 models,
                 version,
                 can_logout,
+                ..
             }) => {
                 assert_eq!(models.len(), 2);
                 assert_eq!(version.as_deref(), Some("1.5.15"));
@@ -1670,6 +1738,7 @@ mod tests {
             api_key: "AIza-platform-key".into(),
             gcp_project: "proj-1".into(),
             gcp_location: "us-central1".into(),
+            ..Default::default()
         };
 
         // 1. After sign_in_required on oauth-personal, switching to gemini-api-key invalidates SignedOut.
@@ -2160,5 +2229,70 @@ mod tests {
                 .and_then(|c| c.video_input.as_ref())
                 .is_none()
         }));
+    }
+
+    #[test]
+    fn account_generation_bumps_on_account_switch_logout_and_external_email_change() {
+        use super::super::antigravity_auth::{
+            AntigravityAuthConfig, AntigravityCredentialStorage, AntigravityLoginStatus,
+        };
+        let accounts = AntigravityAccounts::default();
+        let profile = Path::new("/p-gen");
+        let g0 = accounts.account_generation(profile);
+
+        // First observation of email records identity without clearing models.
+        let setup = SessionSetup {
+            config_options: vec![model_select("m1", &[("m1", "Model 1")])],
+            ..SessionSetup::default()
+        };
+        accounts.session_started(profile, &setup, false, Some("1.5.28"));
+        assert!(!accounts.observe_cli_login_status(
+            profile,
+            AntigravityLoginStatus {
+                email: Some("old@example.com".into()),
+                plan: Some("Google AI Pro".into()),
+            },
+        ));
+        assert_eq!(accounts.account_generation(profile), g0);
+        match accounts.observed(profile) {
+            Some(ObservedAccount::SignedIn { email, plan, .. }) => {
+                assert_eq!(email.as_deref(), Some("old@example.com"));
+                assert_eq!(plan.as_deref(), Some("Google AI Pro"));
+            }
+            other => panic!("expected signed in, got {other:?}"),
+        }
+
+        // Switching to a different email externally bumps generation and forgets stale models.
+        assert!(accounts.observe_cli_login_status(
+            profile,
+            AntigravityLoginStatus {
+                email: Some("new@example.com".into()),
+                plan: None,
+            },
+        ));
+        let g1 = accounts.account_generation(profile);
+        assert!(g1 > g0);
+        assert_eq!(accounts.observed(profile), None);
+
+        // Next session inherits the newly observed email.
+        accounts.session_started(profile, &setup, false, Some("1.5.28"));
+        match accounts.observed(profile) {
+            Some(ObservedAccount::SignedIn { email, .. }) => {
+                assert_eq!(email.as_deref(), Some("new@example.com"));
+            }
+            other => panic!("expected signed in with new email, got {other:?}"),
+        }
+
+        // Auth storage toggle bumps generation too.
+        accounts.sync_auth_config(profile, &AntigravityAuthConfig::default());
+        let g2 = accounts.account_generation(profile);
+        accounts.sync_auth_config(
+            profile,
+            &AntigravityAuthConfig {
+                credential_storage: AntigravityCredentialStorage::SystemCli,
+                ..Default::default()
+            },
+        );
+        assert!(accounts.account_generation(profile) > g2);
     }
 }

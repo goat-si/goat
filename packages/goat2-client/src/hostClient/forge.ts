@@ -85,6 +85,7 @@ export abstract class HostClientForge extends HostClientSettings {
   gitCheckoutBranch(...a: Forge<"gitCheckoutBranch">) { return this.forgeCommands.gitCheckoutBranch(...a); }
   gitPreparePullRequestThread(...a: Forge<"gitPreparePullRequestThread">) { return this.forgeCommands.gitPreparePullRequestThread(...a); }
   gitInit(...a: Forge<"gitInit">) { return this.forgeCommands.gitInit(...a); }
+  gitApplyPatch(...a: Forge<"gitApplyPatch">) { return this.forgeCommands.gitApplyPatch(...a); }
   publishRepository(...a: Forge<"publishRepository">) { return this.forgeCommands.publishRepository(...a); }
   gitDeleteBranch(...a: Forge<"gitDeleteBranch">) { return this.forgeCommands.gitDeleteBranch(...a); }
   mcpAppRequest(...a: Forge<"mcpAppRequest">) { return this.forgeCommands.mcpAppRequest(...a); }

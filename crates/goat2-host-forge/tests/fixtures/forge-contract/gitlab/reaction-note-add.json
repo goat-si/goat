@@ -1,0 +1,30 @@
+{
+  "name": "reaction-note-add",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.set_reaction",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "subjectId": "19",
+      "content": "hooray",
+      "reacted": true
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/notes/19/award_emoji?name=tada"
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": 12
+        }
+      }
+    }
+  ]
+}

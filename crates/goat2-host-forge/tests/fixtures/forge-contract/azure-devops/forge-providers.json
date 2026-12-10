@@ -1,0 +1,19 @@
+{
+  "name": "azure-devops forge-providers",
+  "provider": "azure-devops",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {
+      "cwd": "/",
+      "credential": {
+        "provider": "azure-devops",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}"
+      }
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}

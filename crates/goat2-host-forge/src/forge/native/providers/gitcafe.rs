@@ -6,9 +6,34 @@
 
 use std::sync::Arc;
 
-use super::super::{NativeContext, NativeForgeBackend};
+use super::super::{ForgeHttpConfig, NativeContext, NativeForgeBackend};
+use super::v1_bridge::{ClientPool, Clock, backend::backend};
 
-/// No native backend yet: while this returns `None`, selecting the provider refuses its calls.
-pub(super) fn build(_context: &NativeContext) -> Option<Arc<dyn NativeForgeBackend>> {
-    None
+mod action;
+mod activity;
+mod admission;
+mod detail;
+mod diff;
+mod http;
+mod json;
+mod listed;
+mod mapping;
+mod provider;
+mod read;
+mod viewer;
+mod write;
+
+pub(crate) const MAX_BODY_BYTES: usize = http::MAX_BODY_BYTES;
+pub(crate) type GitCafeProvider = provider::GitCafeProvider;
+
+/// The native GitCafe backend, answers bounded at [MAX_BODY_BYTES].
+pub(super) fn build(context: &NativeContext) -> Option<Arc<dyn NativeForgeBackend>> {
+    let config = ForgeHttpConfig {
+        max_body_bytes: MAX_BODY_BYTES,
+        ..context.http.clone()
+    };
+    Some(backend(
+        GitCafeProvider::new(ClientPool::new(config)),
+        Clock::default(),
+    ))
 }

@@ -1,0 +1,15 @@
+{
+  "name": "diff-invalid-commit",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "commit": "invalid"
+    },
+    "error": "not_found"
+  },
+  "exchanges": []
+}
