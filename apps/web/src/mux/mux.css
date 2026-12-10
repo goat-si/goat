@@ -484,3 +484,74 @@
   font-size: 12px;
 }
 .goat-mux-icon-button[aria-pressed="true"] { color: var(--fg-primary); }
+
+/* MUX-4: the Pane Switcher Strip of a narrow window (< 880px); the panes keep their split and only hide. */
+.goat-mux-stage[data-mux-strip="true"] {
+  padding-top: 36px;
+}
+
+.goat-mux-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-well);
+  color: var(--fg-secondary);
+}
+
+.goat-mux-strip-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  min-width: 28px;
+  text-align: center;
+  color: var(--fg-faint);
+}
+
+.goat-mux-strip-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.goat-mux-strip-tab {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 180px;
+  height: 26px;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.goat-mux-strip-tab:hover {
+  background: var(--surface-row-hover);
+  transition: background 90ms;
+}
+
+.goat-mux-strip-tab[aria-selected="true"] {
+  background: var(--surface-row-selected);
+  color: var(--fg-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goat-mux-strip-tab:hover {
+    transition: none;
+  }
+}

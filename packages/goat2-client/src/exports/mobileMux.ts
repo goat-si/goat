@@ -49,6 +49,7 @@ export {
 export {
   isNarrowDesktop,
   NARROW_DESKTOP_MAX_PX,
+  NARROW_DESKTOP_QUERY,
   PANE_SWITCHER_STRIP_PX,
   paneExtents,
   resolveNarrowDesktop,

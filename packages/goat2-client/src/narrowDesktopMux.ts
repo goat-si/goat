@@ -13,8 +13,11 @@ export interface PaneExtent {
 }
 
 export interface NarrowDesktopInput {
+  /** The stage's size, which the panes share. */
   readonly width: number;
   readonly height: number;
+  /** The window's width, which decides narrow mode; defaults to the stage width. */
+  readonly viewportWidth?: number;
   readonly layout: MuxLayoutState;
   /** Minimum size of a pane by content kind ("chat", "terminal", "launcher"). */
   readonly minSize: (kind: string) => PaneExtent;
@@ -58,10 +61,13 @@ export function isNarrowDesktop(width: number): boolean {
   return width < NARROW_DESKTOP_MAX_PX;
 }
 
+/** The media query of a narrow desktop window, for the sidebar's overlay mode. */
+export const NARROW_DESKTOP_QUERY = "(max-width: " + (NARROW_DESKTOP_MAX_PX - 1) + "px)";
+
 export function resolveNarrowDesktop(input: NarrowDesktopInput): NarrowDesktopView {
   const panes = collectPanes(input.layout.root);
   const paneIds = panes.map((pane) => pane.id);
-  const narrow = isNarrowDesktop(input.width);
+  const narrow = isNarrowDesktop(input.viewportWidth ?? input.width);
   const extents = paneExtents(input.layout.root, { width: input.width, height: Math.max(0, input.height - PANE_SWITCHER_STRIP_PX) });
   const tooSmall = panes.some((pane) => {
     const extent = extents.get(pane.id);

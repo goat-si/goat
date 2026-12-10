@@ -17,6 +17,7 @@ import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";
 import { hiddenProps } from "../ui-state/hiddenControl.ts";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
+import { NARROW_DESKTOP_QUERY } from "@goat2/client";
 import { bindUiHistory } from "../ui-state/history.ts";
 import { dispatchDailyShortcut, dispatchForwardedCommand } from "../ui-state/v1ShortcutsDispatch.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
@@ -183,7 +184,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const openPalette = () => openCommandPalette();
 
   const toggleDesktopSidebar = () => setUi((s) => ({ sidebarOpen: !s.sidebarOpen }));
-  const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar);
+  // MUX-4: below 880px the sidebar overlays the well (Cmd+B toggles it) and the desktop preference stays as it was.
+  const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar, undefined, { query: NARROW_DESKTOP_QUERY });
   const toggleSidebar = responsiveSidebar.toggle;
   const globalNeedsYouCount = useNeedsYouCount();
   const sharedSidebarWidth = useThreadSidebarWidth({

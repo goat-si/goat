@@ -4,6 +4,7 @@ import { serializeMuxLayout } from "./muxLayoutCodec.ts";
 import type { MuxLayoutState } from "./muxLayoutTree.ts";
 import {
   NARROW_DESKTOP_MAX_PX,
+  NARROW_DESKTOP_QUERY,
   PANE_SWITCHER_STRIP_PX,
   paneExtents,
   resolveNarrowDesktop,
@@ -80,6 +81,14 @@ describe("narrow desktop (< 880px)", () => {
     const wide = resolveNarrowDesktop({ width: 1200, height: 800, layout, minSize });
     expect(wide.mode).toBe("split");
     expect(serializeMuxLayout(layout)).toBe(before);
+  });
+
+  it("decides narrow mode by the window width when given, the pane sizes by the stage", () => {
+    const layout = threePanes();
+    const view = resolveNarrowDesktop({ width: 700, height: 800, viewportWidth: 1000, layout, minSize });
+    expect(view.sidebar).toBe("docked");
+    expect(view.mode).toBe("split");
+    expect(NARROW_DESKTOP_QUERY).toBe("(max-width: 879px)");
   });
 
   it("steps through panes with wrap-around", () => {
