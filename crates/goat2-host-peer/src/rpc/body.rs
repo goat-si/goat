@@ -4,6 +4,7 @@ use super::*;
 
 /// Peer RPC operation variants.
 /// Wire enum: variants are built once per RPC and serialized, so their size difference is harmless.
+// discipline-allow: suppression-reason wire enum is constructed once and serialized, so size is harmless
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
