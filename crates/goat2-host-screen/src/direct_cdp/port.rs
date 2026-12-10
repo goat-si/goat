@@ -375,12 +375,8 @@ impl DirectCdpTabPort {
         }
         {
             let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            let per_thread = state
-                .tabs
-                .values()
-                .filter(|t| t.thread_key == thread)
-                .count();
-            if state.tabs.len() >= self.inner.config.max_tabs_total
+            let (per_thread, total) = state.tab_counts(thread);
+            if total >= self.inner.config.max_tabs_total
                 || per_thread >= self.inner.config.max_tabs_per_thread
             {
                 return refused("tab_limit");

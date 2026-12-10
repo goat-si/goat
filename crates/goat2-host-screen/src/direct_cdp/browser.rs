@@ -69,6 +69,9 @@ pub(crate) struct State {
     pub(crate) pending_pages: HashMap<String, String>,
     /// The last popup number given out under each root opener tab (never reused).
     pub(crate) popup_seq: HashMap<String, u64>,
+    /// Popups being adopted: target id -> thread. They hold a tab slot until they are registered
+    /// or discarded, so simultaneous popups cannot pass the tab limits together.
+    pub(crate) adopting: HashMap<String, String>,
     closed: HashMap<String, String>,
     closed_order: VecDeque<String>,
 }
@@ -102,6 +105,17 @@ impl State {
     /// The thread a closed tab belonged to.
     pub(crate) fn closed_thread(&self, tab_id: &str) -> Option<&str> {
         self.closed.get(tab_id).map(String::as_str)
+    }
+
+    /// Open tabs of `thread` and in total, counting popups still being adopted.
+    pub(crate) fn tab_counts(&self, thread: &str) -> (usize, usize) {
+        let per_thread = self
+            .tabs
+            .values()
+            .filter(|t| t.thread_key == thread)
+            .count()
+            + self.adopting.values().filter(|t| *t == thread).count();
+        (per_thread, self.tabs.len() + self.adopting.len())
     }
 
     /// Forgets a tab (closed, crashed or detached) and returns it.

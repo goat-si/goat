@@ -152,3 +152,46 @@ async fn popups_stay_guarded_and_in_their_opener_context() {
     ));
     port.shutdown().await;
 }
+
+#[tokio::test]
+async fn simultaneous_popups_respect_the_tab_limit() {
+    if super::process::resolve_browser(
+        std::env::var_os("GOAT2_DIRECT_CDP_TEST_BROWSER")
+            .map(std::path::PathBuf::from)
+            .as_deref(),
+        None,
+    )
+    .is_none()
+    {
+        eprintln!("NOT RUN: no Chromium on this machine");
+        return;
+    }
+    let mut config = super::DirectCdpConfig::for_host(
+        std::env::var_os("GOAT2_DIRECT_CDP_TEST_BROWSER").map(std::path::PathBuf::from),
+        None,
+    );
+    config.max_tabs_per_thread = 3;
+    let port = super::DirectCdpTabPort::new(config);
+    let server = Server::start(Arc::new(|path: &str| {
+        let body = if path == "/burst" {
+            "<html><body><script>for (var i = 0; i < 6; i++) window.open('/p' + i);document.title='burst'</script>burst</body></html>"
+        } else {
+            "<html><body>popup</body></html>"
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
+    .await;
+    let opener = open(&port, &server.url("/burst")).await;
+    let opener_id = opener["tabId"].as_str().unwrap().to_owned();
+    // Wait until the burst settled (two popups fit next to the opener), then a little longer.
+    let settled = wait_popups(&port, &opener_id, 2).await;
+    assert_eq!(settled.len(), 2, "{settled:?}");
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
+    for _ in 0..10 {
+        tick.tick().await;
+        let (_, listed) = ok_parts(send(&port, json!({"op": "list_tabs"})).await);
+        let count = tabs(listed).len();
+        assert!(count <= 3, "{count} tabs open past the limit of 3");
+    }
+    port.shutdown().await;
+}

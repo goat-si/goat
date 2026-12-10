@@ -61,21 +61,21 @@ impl Browser {
         let planned = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             // Attached a second time (through its opener's session as well): adopted once.
-            if state.tabs.values().any(|t| t.target_id == target_id) {
+            if state.adopting.contains_key(&target_id)
+                || state.tabs.values().any(|t| t.target_id == target_id)
+            {
                 return;
             }
             let context = state.contexts.get(&context_id).cloned();
             context.and_then(|context| {
                 let thread = context.thread_key.clone();
-                let per_thread = state
-                    .tabs
-                    .values()
-                    .filter(|t| t.thread_key == thread)
-                    .count();
+                let (per_thread, total) = state.tab_counts(&thread);
                 let (max_per_thread, max_total) = self.tab_limits;
-                if per_thread >= max_per_thread || state.tabs.len() >= max_total {
+                if per_thread >= max_per_thread || total >= max_total {
                     return None;
                 }
+                // The slot is held from here until the popup is registered or discarded.
+                state.adopting.insert(target_id.clone(), thread.clone());
                 let opener = opener_target.as_deref().and_then(|opener| {
                     state
                         .tabs
@@ -114,6 +114,11 @@ impl Browser {
                     deadline,
                 )
                 .await;
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .adopting
+                .remove(&target_id);
             if adopted.is_ok() {
                 return;
             }
