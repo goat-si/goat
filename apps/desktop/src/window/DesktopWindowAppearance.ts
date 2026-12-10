@@ -27,6 +27,7 @@ export function getWindowTitleBarOptions(
   if (platform === "darwin") {
     return {
       titleBarStyle: "hiddenInset",
+      titleBarOverlay: true,
       trafficLightPosition: {
         x: 16,
         y: MACOS_WORKSPACE_TOPBAR_HEIGHT / 2 - MACOS_WINDOW_BUTTON_RADIUS,

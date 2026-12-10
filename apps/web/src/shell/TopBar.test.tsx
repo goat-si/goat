@@ -30,6 +30,33 @@ function mount(node: React.ReactElement) {
 }
 
 describe("TopBar / SharedTitlebarControls lineless logo-only chrome (no topbar bell)", () => {
+  it.each(["win32", "linux", "darwin"])("keeps actions outside native controls on %s as the caption changes", (platform) => {
+    const overlay = new EventTarget();
+    let left = 0;
+    Object.assign(overlay, {
+      visible: true,
+      getTitlebarAreaRect: () => ({ x: left, right: innerWidth - 138, width: innerWidth - 138 - left }),
+    });
+    vi.stubGlobal("goat2Desktop", { platform });
+    Object.defineProperty(navigator, "windowControlsOverlay", { configurable: true, value: overlay });
+    const view = mount(<TopBar lights={null} sidebarOpen expandedWithSidebar onToggleSidebar={() => {}} onOpenGoat={() => {}} title="GOAT" />);
+    try {
+      const buttons = view.container.querySelector<HTMLElement>("[data-topleft]")!;
+      const bar = view.container.querySelector<HTMLElement>("[data-topbar]")!;
+      expect(buttons.style.paddingLeft).toBe("16px");
+      expect(bar.style.paddingRight).toBe("138px");
+      left = 96;
+      act(() => { overlay.dispatchEvent(new Event("geometrychange")); });
+      expect(buttons.style.paddingLeft).toBe("112px");
+      Object.assign(overlay, { visible: false });
+      act(() => { overlay.dispatchEvent(new Event("geometrychange")); });
+      expect(bar.style.paddingRight).toBe("0px");
+    } finally {
+      view.unmount();
+      Reflect.deleteProperty(navigator, "windowControlsOverlay");
+      vi.unstubAllGlobals();
+    }
+  });
   it("renders ONLY the GOAT logo SVG right-aligned flush to the sidebar edge and omits the legacy bell", () => {
     const onOpenGoat = vi.fn();
     const view = mount(

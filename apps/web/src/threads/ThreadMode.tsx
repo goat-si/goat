@@ -12,7 +12,8 @@ import { useThreadFindShortcut } from "./threadFindShortcut.ts";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
-import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
+import { useTitlebarControlsLeft } from "../shell/titlebarGeometry.ts";
+import { RAIL_WIDTH, SharedTitlebarControls } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
 import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, openCommandPalette, prepareThreadShells, SidebarResizeHandle, sideChat, ThreadHeaderBreadcrumb, ThreadSidebarHeader, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1AgentsDetailsSection, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal } from "@v1/surfaces";
@@ -78,9 +79,6 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
   const driver = entries?.find((e) => e.instanceId === instanceId)?.driver ?? instanceId;
   return <span data-provider-icon={driver} style={{ display: "inline-flex", flexShrink: 0, opacity }}><ProviderGlyph driver={driver} size={size} /></span>;
 }
-
-// Thread frame geometry lives in shell/TopBar.tsx (RAIL_WIDTH = 44, TITLEBAR_CONTROLS_LEFT = 91),
-// shared across every screen so sidebar width and collapsed inset never jump between modes.
 
 // Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
 // reads made after it comes back (readState.ts ReadVisits).
@@ -153,7 +151,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const manualUnread = useManualUnreadThreads();
   const bellCountOwn = useHostSelector((s) => bellCountProp === undefined ? needsYouCount(Object.values(s.state.cards)) : 0, Object.is);
   const bellCount = bellCountProp ?? bellCountOwn;
-  const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH, bellCount });
+  const controlsLeft = useTitlebarControlsLeft();
+  const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: controlsLeft - RAIL_WIDTH, railWidth: RAIL_WIDTH, bellCount });
   const sidebarWidth = sidebarWidthProp ?? fallbackSidebarWidth;
   const client = useClient();
   const [sidebarError, setSidebarError] = useState<string | null>(null);
@@ -642,7 +641,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           wordmark={false}
           onToggleSidebar={toggleSidebar}
           onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
-          width={inlineSidebarOpen ? RAIL_WIDTH + sidebarWidth.width - TITLEBAR_CONTROLS_LEFT - 12 : undefined}
+          width={inlineSidebarOpen ? RAIL_WIDTH + sidebarWidth.width - controlsLeft - 12 : undefined}
           probe={sidebarWidthProp ? undefined : fallbackSidebarWidth.probe}
         />
       }

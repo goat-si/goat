@@ -28,7 +28,8 @@ import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
 import { BotInspector } from "../bot-home/BotInspector.tsx";
 import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
-import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
+import { useTitlebarControlsLeft, useTitlebarRightInset } from "../shell/titlebarGeometry.ts";
+import { RAIL_WIDTH, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
 import { RailThreadsButton } from "../shell/RailThreadsButton.tsx";
 import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
 import { ThreadMode } from "../threads/ThreadMode.tsx";
@@ -180,8 +181,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const toggleSidebar = responsiveSidebar.toggle;
   const closeSidebarOverlay = responsiveSidebar.closeOverlay;
   const globalNeedsYouCount = useHostSelector((s) => needsYouCount(Object.values(s.state.cards)), Object.is);
+  const controlsLeft = useTitlebarControlsLeft();
+  const rightInset = useTitlebarRightInset();
   const sharedSidebarWidth = useThreadSidebarWidth({
-    insetLeft: TITLEBAR_INSET_LEFT,
+    insetLeft: controlsLeft - RAIL_WIDTH,
     railWidth: RAIL_WIDTH,
     bellCount: globalNeedsYouCount,
   });
@@ -252,7 +255,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     };
   }, [client, closeRightPanelOverlay, setUi, toggleBotRightPanel, toggleSidebar]);
 
-  const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;
+  const lights = desktop ? null : <P.TrafficLights />;
   const openGoatHome = () => setUi({ mode: "bots", botId: "main", panelThreadId: null });
   const toggleSidebarActivity = () => {
     if (shortcutStateRef.current().ui.mode !== "threads") return;
@@ -793,6 +796,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       style={{
         height: "100%",
         ["--goat2-sidebar-width" as string]: `${sharedSidebarWidth.width}px`,
+        ["--goat2-titlebar-right" as string]: `${rightInset}px`,
         ["--workspace-titlebar-content-left" as string]: `${sharedSidebarWidth.collapsedInset}px`,
         ["--workspace-collapsed-brand-inline-size" as string]: "0px",
       }}

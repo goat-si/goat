@@ -3,7 +3,8 @@
 import type { ReactNode } from "react";
 import { SidebarResizeHandle, useThreadSidebarWidth } from "@v1/surfaces";
 import * as P from "../../paper/parts.tsx";
-import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../../shell/TopBar.tsx";
+import { useTitlebarControlsLeft } from "../../shell/titlebarGeometry.ts";
+import { RAIL_WIDTH } from "../../shell/TopBar.tsx";
 import { RoutinesSettingsMain, type RoutinesSettingsMainProps } from "../RoutinesSettingsPage.tsx";
 import { RoutinesSidebar } from "./RoutinesSidebar.tsx";
 import { useRoutinesController } from "./useRoutinesController.ts";
@@ -32,8 +33,9 @@ export function RoutinesMode({
     ...(onDraftDone ? { onDraftDone } : {}),
     selectOnCreate: true,
   });
+  const controlsLeft = useTitlebarControlsLeft();
   const sidebarWidth = useThreadSidebarWidth({
-    insetLeft: TITLEBAR_INSET_LEFT,
+    insetLeft: controlsLeft - RAIL_WIDTH,
     railWidth: RAIL_WIDTH,
   });
 

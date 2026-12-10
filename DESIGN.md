@@ -198,6 +198,7 @@ Resting rows reserve `border: 1px solid transparent` so transitioning to the sel
   - `[● ● ●] [◧] [<] [>]` stays fixed beside macOS traffic lights (sidebar toggle, history back, history forward).
   - **`[GOAT logo SVG]`** is right-aligned (`margin-left: auto`) flush to the sidebar right edge — **no `GOAT` text wordmark** and **no topbar notification bell**.
 - **Lineless Breadcrumb Separation:** Zero vertical divider line between left chrome and Main Well breadcrumb. Natural alignment + `26px` breathing room separates `[GOAT logo SVG]` from the `13px` breadcrumb (`project / thread title`, project `400` `--fg-muted`, title `500` `--fg-primary`), whose left edge tracks `44px + sidebarWidth` live during sidebar resize. Never render a 2-letter uppercase project monogram (`[AS]`) or duplicate folder icon in the breadcrumb (show a real project favicon if present, otherwise text only).
+- **Native window controls:** The desktop shell reserves the caption-button area reported by Electron. On macOS the left cluster follows the traffic lights. On Windows and Linux it follows the available titlebar rectangle. The chat header or the right panel tab row owns the trailing inset, whichever touches the window edge.
 - **Right 4-Chip Order (Frozen):** `[Side chat] [Thread details] [Terminal] [Right panel]`.
 
 ### 4.2 Far-Left Rail (`44px`) & 9-Screen Parity Map

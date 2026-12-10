@@ -1,10 +1,11 @@
+import { useTitlebarControlsLeft } from "../shell/titlebarGeometry.ts";
 import { useWebT } from "../i18n/index.ts";
 import { workspaceAreaProps } from "@v1/surfaces";
 import { HintTooltip } from "@v1/hint-tooltip";
 // Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
 // from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
-// AppSidebarLayout is lifted. Change from the generated copy: the fixed title bar control (left 91px, top 6px, after the
-// traffic lights) is a slot for v1's sidebar controls (seam goat2/ThreadSidebarTopBar.tsx) instead of a drawn toggle, and the
+// AppSidebarLayout is lifted. The title bar places v1's sidebar controls (seam goat2/ThreadSidebarTopBar.tsx)
+// inside the available native caption area, and the
 // sidebar column is sidebarWidth wide (v1 threadSidebarWidth.ts rule, seam useThreadSidebarWidth) instead of 256px; 0 while
 // collapsed, when the main pane spans the workspace and its header starts after the title bar controls (headerInset, like
 // v1's --workspace-collapsed-brand-inline-size).
@@ -42,6 +43,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
   /** Dismisses the narrow-window overlay drawer on backdrop click. */
   onDismissOverlay?: (() => void) | undefined }) {
   const t = useWebT();
+  const controlsLeft = useTitlebarControlsLeft();
   const inlineOpen = sidebarWidth > 0 && !sidebarOverlay;
   const mainLeft = inlineOpen ? `calc(44px + var(--goat2-sidebar-width, ${sidebarWidth}px))` : '44px';
   const sidebarColWidth = sidebarOverlay || inlineOpen ? `var(--goat2-sidebar-width, ${sidebarWidth}px)` : '0px';
@@ -57,7 +59,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
             <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: '14px', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '1px', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', overflow: 'clip', position: 'absolute', right: '0px', top: '40px' }}>
               {main}
             </div>
-            <div data-topbar="" data-chat-header="" style={{ alignItems: 'center', backgroundColor: 'var(--surface-shell)', color: 'var(--fg-primary)', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: '13px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
+            <div data-topbar="" data-chat-header="" style={{ alignItems: 'center', backgroundColor: 'var(--surface-shell)', color: 'var(--fg-primary)', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: '13px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: panelInline ? 0 : 'var(--goat2-titlebar-right, 0px)', top: '0px' }}>
               {/* P3-W: the header shrinks (its title ellipsizes) beside the window controls instead of running under them. */}
               <div data-header-slot="" style={{ display: 'flex', flex: '1 1 0%', minWidth: 0 }}>
                 {header}
@@ -104,7 +106,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
           {sidebar}
           {inlineOpen ? sidebarResizeHandle : null}
         </div>
-        <div data-thread-titlebar-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '28px', left: '91px', position: 'absolute', top: '6px', zIndex: 45 }}>
+        <div data-thread-titlebar-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '28px', left: controlsLeft, position: 'absolute', top: '6px', zIndex: 45 }}>
           {toggle}
         </div>
       </div>
