@@ -13,6 +13,8 @@
 //! three. Every upstream request goes through [Call::send], which checks the dispatch fence before
 //! the request leaves and scopes it to the admitted credential.
 
+pub(super) mod write_rules;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
