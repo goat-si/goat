@@ -1,7 +1,8 @@
 # Forge and pull requests (Part 3, P3-G): deliberate GOAT 2 differences
 
-P3-G runs the pinned v1 source-control drivers in a machine-wide forge helper behind the Rust host. Where
-GOAT 2 behaves differently from v1 on purpose, the owner decided it; each rule below names the decision.
+Forge providers run in the Rust host. The P3-G descriptions below record the earlier implementation and
+its parity decisions; native-provider behavior must be checked against the current host before relying on
+the implementation details. Where GOAT 2 differs from v1 on purpose, each rule names the decision.
 Every cited v1 file is byte-identical at the P3-G lift pin `25cd07b7ba5` and the parity pin `916b5ccc1b2`,
 so the refs resolve against either export.
 
