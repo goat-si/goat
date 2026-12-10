@@ -280,6 +280,8 @@ pub enum OpError {
     Timeout,
     #[error("the registration ended")]
     Closed,
+    #[error("the op could not be serialized")]
+    Serialization,
     #[error("invalid op: {0}")]
     Invalid(&'static str),
 }
@@ -347,7 +349,7 @@ impl Registration {
         if ops.broken {
             return Err(OpError::Closed);
         }
-        let mut bytes = serde_json::to_vec(&line).expect("a JSON value serializes");
+        let mut bytes = serde_json::to_vec(&line).map_err(|_| OpError::Serialization)?;
         bytes.push(b'\n');
         ops.broken = true;
         let Ops { write, answers, .. } = &mut *ops;
@@ -534,7 +536,7 @@ where
         port,
         key: key.text(),
     })
-    .expect("plain struct serializes");
+    .map_err(|e| ControlError::Io(std::io::Error::other(e)))?;
     req.push(b'\n');
     let answer = tokio::time::timeout(REGISTER_DEADLINE, async {
         write.write_all(&req).await?;
@@ -676,7 +678,7 @@ where
         op: "traffic.report",
         report,
     })
-    .expect("plain struct serializes");
+    .map_err(|e| ReportError::NotCounted(ControlError::Io(std::io::Error::other(e))))?;
     req.push(b'\n');
     match tokio::time::timeout_at(deadline, r.get_mut().write_all(&req)).await {
         Ok(Ok(())) => {}
@@ -737,7 +739,7 @@ where
     let mut req = serde_json::to_vec(
         &serde_json::json!({"op": "direct.set", "mode": mode.as_str(), "lan": lan}),
     )
-    .expect("plain value serializes");
+    .map_err(|e| ControlError::Io(std::io::Error::other(e)))?;
     req.push(b'\n');
     tokio::time::timeout_at(deadline, r.get_mut().write_all(&req))
         .await
@@ -802,7 +804,7 @@ where
     let mut req = serde_json::to_vec(
         &serde_json::json!({"op": "join.code.relay", "label": label.unwrap_or("")}),
     )
-    .expect("plain value serializes");
+    .map_err(|e| ControlError::Io(std::io::Error::other(e)))?;
     req.push(b'\n');
     tokio::time::timeout_at(deadline, r.get_mut().write_all(&req))
         .await

@@ -299,9 +299,18 @@ pub(crate) async fn open_with_gate(
     // made here, so no guarded spawn on another thread inherits them. Only the spawn runs inside it.
     let mut child = OwnedChild::spawn(&mut pipe).map_err(OpenError::Spawn)?;
     let (stdin, mut stdout, mut stderr) = (
-        child.stdin.take().expect("piped"),
-        child.stdout.take().expect("piped"),
-        child.stderr.take().expect("piped"),
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| OpenError::Spawn(std::io::Error::other("stdin was not piped")))?,
+        child
+            .stdout
+            .take()
+            .ok_or_else(|| OpenError::Spawn(std::io::Error::other("stdout was not piped")))?,
+        child
+            .stderr
+            .take()
+            .ok_or_else(|| OpenError::Spawn(std::io::Error::other("stderr was not piped")))?,
     );
     let want = format!("pen-ready v1 {} {}\n", target.node_id, target.noise_pub);
     let expiry = async {

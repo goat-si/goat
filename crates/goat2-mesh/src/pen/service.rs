@@ -116,7 +116,9 @@ pub enum ServiceLineError {
 }
 
 fn mac(key: &ServiceKey, label: &str, parts: &[&[u8]]) -> Hmac<Sha256> {
-    let mut h = <Hmac<Sha256>>::new_from_slice(key.bytes()).expect("HMAC takes any key length");
+    let mut padded_key = [0u8; 64];
+    padded_key[..32].copy_from_slice(key.bytes());
+    let mut h = <Hmac<Sha256> as hmac::digest::KeyInit>::new(&padded_key.into());
     h.update(label.as_bytes());
     for p in parts {
         h.update(p);
@@ -135,7 +137,7 @@ fn ascii(line: &[u8], cap: usize) -> Result<&str, ServiceLineError> {
     if !body.iter().all(|c| (32..=126).contains(c)) {
         return Err(ServiceLineError::NotAscii);
     }
-    Ok(std::str::from_utf8(body).expect("printable ASCII is UTF-8"))
+    std::str::from_utf8(body).map_err(|_| ServiceLineError::NotAscii)
 }
 
 /// Line 1, `PENSVC/1 Nd` LF: returns Nd (service.ts:63-69).

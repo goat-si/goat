@@ -463,8 +463,14 @@ async fn pump<S: CardSource>(
                 attempt = Some((Box::pin(async move { open.await.ok().flatten() }), epoch));
                 continue;
             }
-            candidate = async { attempt.as_mut().expect("guarded").0.as_mut().await }, if attempt.is_some() => {
-                let (_, epoch) = attempt.take().expect("guarded");
+            candidate = async {
+                match attempt.as_mut() {
+                    Some((future, epoch)) => Some((future.as_mut().await, epoch.clone())),
+                    None => None,
+                }
+            }, if attempt.is_some() => {
+                let Some((candidate, epoch)) = candidate else { continue };
+                attempt = None;
                 try_at = tokio::time::Instant::now() + upgrade_wait();
                 let Some(mut candidate) = candidate else {
                     continue;
