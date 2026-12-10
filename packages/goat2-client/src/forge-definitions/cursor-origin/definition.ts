@@ -1,4 +1,4 @@
-import { URL, parseUrl, type ForgeUrl } from "../url.ts";
+import { URL, type ForgeUrl } from "../url.ts";
 import {
   defineSourceControl,
   isChangeRequestInProjectRepository,
