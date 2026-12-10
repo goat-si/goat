@@ -190,18 +190,23 @@ public class GoatPenModule: Module {
         self?.emitAccountRoomEvent("onNetworkPathChanged", payload: ["summary": summary, "satisfied": satisfied])
       }
     }
+    // Expo runs an AsyncFunction without its own queue on "expo.modules.AsyncFunctionQueue": ONE serial queue shared by
+    // every Expo module (SecureStore, SQLite, expo-network, FileSystem...). A Go call there that waits (a lock a dial
+    // holds, a relay socket's close handshake after a background stay) holds all of them, and the app froze on
+    // foreground resume until a machine connected. Every call into Go that can wait runs on ioQueue
+    // (`.runOnQueue(self.ioQueue)`) or takes a Promise and dispatches to it (native-queue.test.ts).
     AsyncFunction("networkPathSummary") { () -> String? in
       self.networkPath.current()
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("localTailnet") { () -> Bool in
       PenbridgeLocalTailnet()
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("forgetRelayWinners") { () in
       PenbridgeForgetRelayWinners()
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("forgetNodeRelayWinner") { (nodeId: String) in
       PenbridgeForgetNodeRelayWinner(nodeId)
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("socketPath") { (id: String) -> String in
       self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
       return socket?.path() ?? ""
@@ -211,10 +216,10 @@ public class GoatPenModule: Module {
     }
     AsyncFunction("forgetDirectAddrs") { (nodeId: String) in
       PenbridgeForgetDirectAddrs(nodeId)
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("clearDirectAddrs") { () in
       PenbridgeClearDirectAddrs()
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("newIdentity") { () throws -> [String: String] in
       var error: NSError?
       guard let key = PenbridgeNewNoiseKey(&error) else { throw error ?? failed() }
@@ -230,9 +235,10 @@ public class GoatPenModule: Module {
     AsyncFunction("cancelOpen") { (requestId: String) in
       self.lock.lock(); let op = self.opens[requestId]; self.lock.unlock(); op?.cancel()
     }
+    // Called on every foreground resume and network change.
     AsyncFunction("evictPenTunnelSessions") { () -> Int in
       PenbridgeEvictTunnelSessions()
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("pair") { (options: [String: Any], promise: Promise) in
       guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }
       let op = PenbridgeNewOp()!
@@ -531,7 +537,7 @@ public class GoatPenModule: Module {
       let proxy = self.mediaProxy
       self.lock.unlock()
       proxy?.unregisterRoute(routeUrl)
-    }
+    }.runOnQueue(self.ioQueue)
 
     // Account Room
     AsyncFunction("subscribeAccountRoom") { (options: [String: Any]) throws -> String in
@@ -557,7 +563,7 @@ public class GoatPenModule: Module {
         throw failed("module destroyed")
       }
       return roomId
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("publishAccountRoomPresence") { (roomId: String, nodeId: String, name: String, online: Bool, relay: String, promise: Promise) in
       self.lock.lock(); let room = self.accountRooms[roomId]; self.lock.unlock()
       guard let room else { promise.reject("ERR_PEN_ACCOUNT_ROOM", "unknown account room"); return }
@@ -574,16 +580,16 @@ public class GoatPenModule: Module {
       self.lock.lock(); let room = self.accountRooms[roomId]; self.lock.unlock()
       guard let room else { throw failed("unknown account room") }
       try room.updateNetworkState(state)
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("accountRoomSnapshot") { (roomId: String) throws -> String in
       self.lock.lock(); let room = self.accountRooms[roomId]; self.lock.unlock()
       guard let room else { throw failed("unknown account room") }
       return room.snapshotJSON()
-    }
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("stopAccountRoom") { (roomId: String) in
       self.lock.lock(); let room = self.accountRooms.removeValue(forKey: roomId); self.lock.unlock()
       room?.stop()
-    }
+    }.runOnQueue(self.ioQueue)
 
     // Push Registration & Silent Badge Sync
     AsyncFunction("registerPushDevice") { (options: [String: Any], promise: Promise) in

@@ -120,6 +120,20 @@ class GoatPenModule : Module() {
     val dead = synchronized(lock) { destroyed }
     if (!dead) sendEvent(name, payload)
   }
+  // Expo runs an AsyncFunction without a Promise on "expo.modules.AsyncFunctionQueue": ONE thread shared by every Expo
+  // module (SecureStore, SQLite, expo-network, FileSystem...). A Go call there that waits (a lock a dial holds, a relay
+  // socket's close handshake after a background stay) holds all of them, and the app froze on foreground resume until
+  // a machine connected. Every call into Go that can wait takes a Promise and runs here, on ioExecutor
+  // (native-queue.test.ts).
+  private fun offModuleQueue(promise: Promise, code: String, block: () -> Any?) {
+    ioExecutor.execute {
+      try {
+        promise.resolve(block())
+      } catch (e: Exception) {
+        promise.reject(code, e.message, e)
+      }
+    }
+  }
   private fun normalizeFilePath(raw: String): String =
     if (raw.startsWith("file://")) Uri.parse(raw).path ?: raw else raw
   private fun encodeHeaders(raw: Any?): String {
@@ -175,14 +189,22 @@ class GoatPenModule : Module() {
         emitAccountRoomEvent("onNetworkPathChanged", mapOf("summary" to summary, "satisfied" to satisfied))
       }
     }
-    AsyncFunction("networkPathSummary") { networkPath?.current() }
-    AsyncFunction("localTailnet") { Penbridge.localTailnet() }
-    AsyncFunction("forgetRelayWinners") { Penbridge.forgetRelayWinners() }
-    AsyncFunction("forgetNodeRelayWinner") { nodeId: String -> Penbridge.forgetNodeRelayWinner(nodeId) }
+    AsyncFunction("networkPathSummary") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { networkPath?.current() } }
+    AsyncFunction("localTailnet") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.localTailnet() } }
+    AsyncFunction("forgetRelayWinners") { promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.forgetRelayWinners(); null }
+    }
+    AsyncFunction("forgetNodeRelayWinner") { nodeId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.forgetNodeRelayWinner(nodeId); null }
+    }
     AsyncFunction("socketPath") { id: String -> synchronized(lock) { sockets[id] }?.path() ?: "" }
     AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
-    AsyncFunction("forgetDirectAddrs") { nodeId: String -> useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId) }
-    AsyncFunction("clearDirectAddrs") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs() }
+    AsyncFunction("forgetDirectAddrs") { nodeId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId); null }
+    }
+    AsyncFunction("clearDirectAddrs") { promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs(); null }
+    }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()
       mapOf("noiseKey" to encode(key), "noisePub" to makeIdentity(key).noisePub())
@@ -190,7 +212,10 @@ class GoatPenModule : Module() {
     AsyncFunction("noisePubFromKey") { key: String -> makeIdentity(decode(key)).noisePub() }
     AsyncFunction("signPubFromKey") { key: String -> makeIdentity(decode(key)).signPub() }
     AsyncFunction("cancelOpen") { requestId: String -> synchronized(lock) { opens[requestId] }?.cancel(); Unit }
-    AsyncFunction("evictPenTunnelSessions") { Penbridge.evictTunnelSessions().toInt() }
+    // Called on every foreground resume and network change.
+    AsyncFunction("evictPenTunnelSessions") { promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_EVICT") { Penbridge.evictTunnelSessions().toInt() }
+    }
     AsyncFunction("pair") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String
       val op = Penbridge.newOp()
@@ -451,39 +476,43 @@ class GoatPenModule : Module() {
         }
       }
     }
-    AsyncFunction("unregisterMediaProxyRoute") { routeUrl: String ->
-      synchronized(lock) { mediaProxy }?.unregisterRoute(routeUrl)
-      Unit
+    AsyncFunction("unregisterMediaProxyRoute") { routeUrl: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_MEDIA_PROXY") {
+        synchronized(lock) { mediaProxy }?.unregisterRoute(routeUrl)
+        null
+      }
     }
 
     // Account Room
-    AsyncFunction("subscribeAccountRoom") { options: Map<String, Any> ->
-      val identity = makeIdentity(decode(options["noiseKey"] as String))
-      val accountId = options["accountId"] as String
-      val roomKey = decode(options["roomKey"] as String)
-      val relayUrl = options["relayUrl"] as String
-      val entitlement = (options["entitlement"] as? String) ?: ""
-      val roomId = UUID.randomUUID().toString()
-      val listener = object : AccountRoomListener {
-        override fun onPresence(snapshotJSON: String?) {
-          emitAccountRoomEvent("onAccountRoomPresence", mapOf("roomId" to roomId, "snapshotJson" to (snapshotJSON ?: "{}")))
+    AsyncFunction("subscribeAccountRoom") { options: Map<String, Any>, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_ACCOUNT_ROOM") {
+        val identity = makeIdentity(decode(options["noiseKey"] as String))
+        val accountId = options["accountId"] as String
+        val roomKey = decode(options["roomKey"] as String)
+        val relayUrl = options["relayUrl"] as String
+        val entitlement = (options["entitlement"] as? String) ?: ""
+        val roomId = UUID.randomUUID().toString()
+        val listener = object : AccountRoomListener {
+          override fun onPresence(snapshotJSON: String?) {
+            emitAccountRoomEvent("onAccountRoomPresence", mapOf("roomId" to roomId, "snapshotJson" to (snapshotJSON ?: "{}")))
+          }
+          override fun onState(state: String?) {
+            emitAccountRoomEvent("onAccountRoomState", mapOf("roomId" to roomId, "state" to (state ?: "")))
+          }
+          override fun onError(message: String?) {
+            emitAccountRoomEvent("onAccountRoomError", mapOf("roomId" to roomId, "message" to (message ?: "")))
+          }
         }
-        override fun onState(state: String?) {
-          emitAccountRoomEvent("onAccountRoomState", mapOf("roomId" to roomId, "state" to (state ?: "")))
+        val room = Penbridge.subscribeAccountRoom(identity, accountId, roomKey, relayUrl, entitlement, listener)
+        synchronized(lock) {
+          if (destroyed) {
+            room.stop()
+            error("module destroyed")
+          }
+          accountRooms[roomId] = room
         }
-        override fun onError(message: String?) {
-          emitAccountRoomEvent("onAccountRoomError", mapOf("roomId" to roomId, "message" to (message ?: "")))
-        }
+        roomId
       }
-      val room = Penbridge.subscribeAccountRoom(identity, accountId, roomKey, relayUrl, entitlement, listener)
-      synchronized(lock) {
-        if (destroyed) {
-          room.stop()
-          error("module destroyed")
-        }
-        accountRooms[roomId] = room
-      }
-      roomId
     }
     AsyncFunction("publishAccountRoomPresence") { roomId: String, nodeId: String, name: String, online: Boolean, relay: String, promise: Promise ->
       val room = synchronized(lock) { accountRooms[roomId] }
@@ -500,17 +529,24 @@ class GoatPenModule : Module() {
         }
       }
     }
-    AsyncFunction("updateAccountRoomNetworkState") { roomId: String, state: String ->
-      val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
-      room.updateNetworkState(state)
+    AsyncFunction("updateAccountRoomNetworkState") { roomId: String, state: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_ACCOUNT_ROOM") {
+        val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
+        room.updateNetworkState(state)
+        null
+      }
     }
-    AsyncFunction("accountRoomSnapshot") { roomId: String ->
-      val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
-      room.snapshotJSON()
+    AsyncFunction("accountRoomSnapshot") { roomId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_ACCOUNT_ROOM") {
+        val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
+        room.snapshotJSON()
+      }
     }
-    AsyncFunction("stopAccountRoom") { roomId: String ->
-      synchronized(lock) { accountRooms.remove(roomId) }?.stop()
-      Unit
+    AsyncFunction("stopAccountRoom") { roomId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_ACCOUNT_ROOM") {
+        synchronized(lock) { accountRooms.remove(roomId) }?.stop()
+        null
+      }
     }
 
     // Push Registration & Silent Badge Sync
