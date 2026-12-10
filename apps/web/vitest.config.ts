@@ -19,6 +19,7 @@ const playwrightProvider = playwright(
 const COMPILED_UNIT_TESTS = [
   "src/agents/AgentsSurface.test.ts",
   "src/agents/useProviderUsage.test.tsx",
+  "src/app/modeOverlays.test.tsx",
   "src/host/machineInterest.test.tsx",
   "src/lib/renderPhase.test.tsx",
   "src/providers/ModelChip.deferred.test.tsx",
