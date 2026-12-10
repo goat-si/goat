@@ -226,7 +226,6 @@ mod tests {
             assert!(!provider.supports(member));
         }
         let call = Call {
-            cwd: ".".into(),
             host: "origin.cursor.com".into(),
             repository: "a/b".into(),
             origin: "https://origin.cursor.com".into(),

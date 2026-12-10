@@ -1,5 +1,9 @@
 //! GitCafe response schemas from `gitCafePullRequestJson.ts:27-285`.
 //! Dates are strings in the v1 contract (`packages/v1/contracts/src/baseSchemas.ts:84`).
+#![allow(
+    dead_code,
+    reason = "GitCafe answers are decoded into these schemas to refuse malformed ones (gitCafePullRequestJson.ts); the mapping reads the checked JSON, so some fields are never read"
+)]
 
 use serde::{Deserialize, Deserializer, de::Error as _};
 
@@ -206,14 +210,6 @@ pub(crate) struct Page<T> {
     #[serde(deserialize_with = "nullable")]
     pub(crate) next: Option<String>,
 }
-pub(crate) type GitCafePulls = Page<GitCafePull>;
-pub(crate) type GitCafeComments = Page<GitCafeComment>;
-pub(crate) type GitCafeReviews = Page<Review>;
-pub(crate) type GitCafeLabels = Page<Label>;
-pub(crate) type GitCafeActorEntries = Page<ActorEntry>;
-pub(crate) type GitCafeReactions = Page<Reaction>;
-pub(crate) type GitCafeChecks = Page<Check>;
-pub(crate) type GitCafePeople = Page<Person>;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CommentCapabilities {
@@ -385,12 +381,6 @@ pub(crate) struct DiffLine {
     pub(crate) content: String,
 }
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct GitCafeDiff {
-    pub(crate) items: GitCafeDiffFiles,
-    #[serde(default, deserialize_with = "optional")]
-    pub(crate) truncated: Option<bool>,
-}
-#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Check {
     #[serde(default, deserialize_with = "optional_nullable")]
@@ -407,15 +397,6 @@ pub(crate) struct Check {
     pub(crate) summary: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub(crate) details_url: Option<String>,
-}
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Person {
-    pub(crate) handle: NonBlank,
-    #[serde(default, deserialize_with = "optional_nullable")]
-    pub(crate) display_name: Option<Option<String>>,
-    #[serde(default, deserialize_with = "optional_nullable")]
-    pub(crate) avatar_url: Option<Option<String>>,
 }
 
 #[cfg(test)]
@@ -484,25 +465,9 @@ mod tests {
     }
     #[test]
     fn envelope_and_variant_validation() {
-        assert!(
-            serde_json::from_value::<GitCafePeople>(
-                json!({"items":[{"handle":" h ","avatarUrl":null}],"next":null})
-            )
-            .is_ok()
-        );
-        assert!(serde_json::from_value::<GitCafePeople>(json!({"items":[]})).is_err());
+        assert!(serde_json::from_value::<Page<GitCafeComment>>(json!({"items":[]})).is_err());
         assert!(serde_json::from_value::<Actor>(json!({"kind":"github","actorId":"x","login":"h","avatarUrl":null,"linkedProfile":null})).is_ok());
         assert!(serde_json::from_value::<Actor>(json!({"kind":"local","actorId":"x","handle":"h","avatarUrl":null,"displayName":null,"bot":null})).is_err());
-        assert!(
-            serde_json::from_value::<GitCafeDiff>(
-                json!({"items":[{"path":"f","status":"typeChanged","hunks":[]}]})
-            )
-            .is_ok()
-        );
-        assert!(
-            serde_json::from_value::<GitCafeDiff>(json!({"items":[{"path":"f","status":null}]}))
-                .is_err()
-        );
         assert!(serde_json::from_value::<GitCafeStackEnvelope>(json!({"stack":null})).is_ok());
     }
 }

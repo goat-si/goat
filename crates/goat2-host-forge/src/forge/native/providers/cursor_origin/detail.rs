@@ -209,7 +209,6 @@ mod tests {
         ], "test-token").await;
         let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
         let call = Call {
-            cwd: ".".into(),
             host: "origin.cursor.com".into(),
             repository: "acme/web".into(),
             origin: "https://origin.cursor.com".into(),
@@ -253,7 +252,6 @@ mod tests {
         ], "test-token").await;
         let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
         let call = Call {
-            cwd: ".".into(),
             host: "origin.cursor.com".into(),
             repository: "acme/web".into(),
             origin: "https://origin.cursor.com".into(),

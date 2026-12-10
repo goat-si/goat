@@ -144,7 +144,6 @@ mod tests {
                     ClientPool::new(ForgeHttpConfig::default()).with_transport(&target.origin),
                 );
                 let call = Call {
-                    cwd: "/repo".into(),
                     host: "forgejo.example".into(),
                     repository: "acme/web".into(),
                     origin: "https://forgejo.example".into(),
@@ -187,7 +186,6 @@ mod tests {
             ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
         );
         let call = Call {
-            cwd: "/".into(),
             host: "example.test".into(),
             repository: "o/r".into(),
             origin: server.origin().into(),

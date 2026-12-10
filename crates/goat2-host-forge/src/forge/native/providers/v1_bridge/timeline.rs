@@ -285,7 +285,6 @@ pub(super) mod tests {
     }
     pub(crate) fn call() -> Call {
         Call {
-            cwd: "/repo".into(),
             host: "example".into(),
             repository: "a/b".into(),
             origin: "https://example".into(),

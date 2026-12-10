@@ -85,6 +85,10 @@ impl Int64 {
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ActorPerson {
+    #[allow(
+        dead_code,
+        reason = "decoded to refuse a malformed actor; the mapping names actors by handle"
+    )]
     pub id: Option<String>,
     pub email: Option<String>,
     pub display_name: Option<String>,
@@ -165,6 +169,10 @@ pub(super) struct Pull {
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(
+    dead_code,
+    reason = "decoded to refuse a malformed repository; only the merge settings are read"
+)]
 pub(super) struct Repository {
     pub name: String,
     pub full_name: Option<String>,
@@ -175,6 +183,7 @@ pub(super) struct Repository {
     pub allow_squash_merge: Option<bool>,
 }
 #[derive(Clone, Deserialize)]
+#[allow(dead_code, reason = "decoded to refuse a malformed repository owner")]
 pub(super) struct Owner {
     pub slug: String,
 }

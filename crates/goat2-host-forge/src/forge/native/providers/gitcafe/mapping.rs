@@ -107,14 +107,6 @@ pub(crate) fn to_actor(actor: &Value, host: &str) -> MappingResult<Value> {
     }
     Ok(result)
 }
-/// `toPeople`, gitCafePullRequestJson.ts:287.
-pub(crate) fn to_people(data: &Value, host: &str) -> MappingResult<Value> {
-    let mut out = Vec::new();
-    for p in page(data)? {
-        out.push(json!({"login":nonempty(p,"handle")?,"name":optional_string(p,"displayName")?,"avatarUrl":avatar(optional_string(p,"avatarUrl")?,host)?}));
-    }
-    Ok(json!(out))
-}
 /// `toReviewers`, gitCafePullRequestJson.ts:318.
 pub(crate) fn to_reviewers(pull: &Value, host: &str) -> MappingResult<Value> {
     let mut out = Vec::new();
@@ -297,25 +289,6 @@ pub(crate) fn to_reactions(
         }
     }
     Ok((reactions, by_comment))
-}
-/// `toStack`, gitCafePullRequestJson.ts:551.
-pub(crate) fn to_stack(stack: &Value, repository: &str, host: &str) -> MappingResult<Value> {
-    let id = nonempty(stack, "id")?;
-    let number = positive(stack, "number")?;
-    positive(stack, "revision")?;
-    let mut layers = Vec::new();
-    for m in array(stack, "members")? {
-        let pos = positive(m, "position")?;
-        let mut layer = json!({"number":positive(m,"pullRequestNumber")?,"title":string(m,"title")?,"headBranch":string(m,"sourceBranch")?,"state":state(m,"state")?,"isDraft":boolean(m,"draft")?});
-        if let Some(oid) = m.get("headOid") {
-            layer["headSha"] = json!(oid.as_str().ok_or(())?);
-        }
-        layers.push((pos, layer));
-    }
-    layers.sort_by_key(|x| x.0);
-    Ok(
-        json!({"id":id,"number":number,"url":format!("https://{host}/{repository}/stacks/{number}"),"base":string(stack,"landingBase")?,"layers":layers.into_iter().map(|x|x.1).collect::<Vec<_>>() }),
-    )
 }
 fn check_status(c: &Value) -> MappingResult<&'static str> {
     let status = string(c, "status")?;

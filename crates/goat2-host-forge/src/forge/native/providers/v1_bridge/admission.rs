@@ -22,11 +22,9 @@ pub(crate) fn admit<P: V1Provider>(
     fence: DispatchFence,
     missing: ForgeError,
 ) -> Result<Call, ForgeError> {
-    let cwd = scope
-        .cwd
-        .to_str()
-        .filter(|s| !s.is_empty())
-        .ok_or(ForgeError::Transport)?;
+    if scope.cwd.to_str().is_none_or(str::is_empty) {
+        return Err(ForgeError::Transport);
+    }
     if identity.is_gitlab_cli() {
         return Err(ForgeError::Unavailable);
     }
@@ -39,7 +37,6 @@ pub(crate) fn admit<P: V1Provider>(
     }
     let host = provider.admit(identity, token, scope.host, scope.repository)?;
     Ok(Call {
-        cwd: cwd.to_owned(),
         host,
         repository: scope.repository.unwrap_or_default().to_owned(),
         origin: identity.origin().to_owned(),

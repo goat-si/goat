@@ -15,6 +15,7 @@ use std::collections::HashSet;
 
 #[derive(Deserialize)]
 struct Listed {
+    #[allow(dead_code, reason = "decoded to refuse a candidate row without an id")]
     id: NonBlank,
 }
 
@@ -219,7 +220,6 @@ mod tests {
         })
         .with_transport(server.origin());
         let call = Call {
-            cwd: String::new(),
             host: "git.cafe".into(),
             repository: "a/b".into(),
             origin: "https://git.cafe".into(),
@@ -257,7 +257,6 @@ mod tests {
         })
         .with_transport(server.origin());
         let call = Call {
-            cwd: String::new(),
             host: "git.cafe".into(),
             repository: "a/b".into(),
             origin: "https://git.cafe".into(),

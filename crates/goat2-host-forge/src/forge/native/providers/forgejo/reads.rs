@@ -371,7 +371,6 @@ mod tests {
             ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
         );
         let call = Call {
-            cwd: "/".into(),
             host: "example.test".into(),
             repository: "o/r".into(),
             origin: server.origin().into(),
@@ -414,7 +413,6 @@ mod tests {
             ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
         );
         let call = Call {
-            cwd: "/".into(),
             host: "example.test".into(),
             repository: "o/r".into(),
             origin: server.origin().into(),
@@ -452,7 +450,6 @@ mod tests {
             ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
         );
         let call = Call {
-            cwd: "/".into(),
             host: "example.test".into(),
             repository: "o/r".into(),
             origin: server.origin().into(),
@@ -489,7 +486,6 @@ mod tests {
             ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
         );
         let call = Call {
-            cwd: "/".into(),
             host: "example.test".into(),
             repository: "o/r".into(),
             origin: server.origin().into(),

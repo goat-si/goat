@@ -139,7 +139,6 @@ mod tests {
 
     fn call() -> Call {
         Call {
-            cwd: String::new(),
             host: "git.cafe".into(),
             repository: "owner/repo".into(),
             origin: "https://git.cafe".into(),

@@ -189,7 +189,6 @@ mod tests {
             )
             .unwrap();
             let call = Call {
-                cwd: "/".into(),
                 host: "example.test".into(),
                 repository: "status/probe".into(),
                 origin: "https://example.test".into(),

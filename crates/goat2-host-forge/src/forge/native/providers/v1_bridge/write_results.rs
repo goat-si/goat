@@ -6,9 +6,6 @@ use serde_json::{Map, Value};
 fn len16(value: &str) -> usize {
     value.encode_utf16().count()
 }
-fn text(value: &Value, max: usize) -> bool {
-    value.as_str().is_some_and(|v| len16(v) <= max)
-}
 fn nonempty(value: &Value, max: usize) -> bool {
     value
         .as_str()

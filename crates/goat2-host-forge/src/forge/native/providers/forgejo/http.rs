@@ -98,7 +98,6 @@ mod tests {
 
     fn call(origin: &str) -> Call {
         Call {
-            cwd: "/".into(),
             host: "example.test".into(),
             repository: "o/r".into(),
             origin: origin.into(),

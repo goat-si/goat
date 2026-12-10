@@ -104,7 +104,6 @@ mod tests {
         })
         .with_transport(server.origin());
         let call = Call {
-            cwd: String::new(),
             host: "git.cafe".into(),
             repository: "a/b".into(),
             origin: "https://git.cafe".into(),
@@ -141,7 +140,6 @@ mod tests {
         })
         .with_transport(server.origin());
         let call = Call {
-            cwd: String::new(),
             host: "git.cafe".into(),
             repository: "a/b".into(),
             origin: "https://git.cafe".into(),

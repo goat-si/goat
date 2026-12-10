@@ -286,7 +286,6 @@ mod tests {
             Arc::new(|| "40404040-4040-4040-8040-404040404040".into()),
         );
         let call = Call {
-            cwd: "/repo".into(),
             host: "git.cafe".into(),
             repository: "acme/web".into(),
             origin: "https://git.cafe".into(),
@@ -380,7 +379,6 @@ mod tests {
         .with_transport(server.origin());
         let provider = GitCafeProvider::new(pool);
         let call = Call {
-            cwd: "/repo".into(),
             host: "git.cafe".into(),
             repository: "acme/web".into(),
             origin: "https://git.cafe".into(),
@@ -500,7 +498,6 @@ mod tests {
         .with_transport(server.origin());
         let provider = GitCafeProvider::new(pool);
         let call = Call {
-            cwd: "/repo".into(),
             host: "git.cafe".into(),
             repository: "acme/web".into(),
             origin: "https://git.cafe".into(),
@@ -604,7 +601,6 @@ mod tests {
         .with_transport(server.origin());
         let provider = GitCafeProvider::with_request_id(pool, Arc::new(|| "fixed".into()));
         let call = Call {
-            cwd: "/repo".into(),
             host: "git.cafe".into(),
             repository: "acme/web".into(),
             origin: "https://git.cafe".into(),
@@ -653,7 +649,6 @@ mod tests {
                 Arc::new(|| "40404040-4040-4040-8040-404040404040".into()),
             );
             let call = Call {
-                cwd: "/repo".into(),
                 host: "git.cafe".into(),
                 repository: "acme/web".into(),
                 origin: "https://git.cafe".into(),

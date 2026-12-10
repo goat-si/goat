@@ -175,7 +175,6 @@ impl<P: V1Provider> V1Backend<P> {
         let value = value.ok_or(ForgeError::Unavailable)?;
         let kind = self.provider.kind();
         let call = (identity.provider() == kind.slug()).then(|| Call {
-            cwd: cwd.clone(),
             host: host_of(identity.origin()).unwrap_or_default(),
             repository: String::new(),
             origin: identity.origin().to_owned(),
@@ -231,7 +230,6 @@ impl<P: V1Provider> NativeForgeBackend for V1Backend<P> {
             return Some(Err(CredentialError::Invalid));
         };
         let call = Call {
-            cwd: "/".to_owned(),
             host,
             repository: String::new(),
             origin: origin.to_owned(),

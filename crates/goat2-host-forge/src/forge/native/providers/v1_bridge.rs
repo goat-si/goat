@@ -75,8 +75,6 @@ pub(crate) enum FailureReason {
     Forbidden,
     RateLimited,
     NotFound,
-    PinnedAutoMerge,
-    PinnedHeadRefused,
     Failed,
 }
 
@@ -171,7 +169,6 @@ pub(crate) struct ContentsInput {
 /// ([NativeForgeBackend::token_account]), which runs with a bare token before it is stored.
 #[derive(Clone)]
 pub(crate) struct Call {
-    pub cwd: String,
     /// The requested host as the driver admitted it (GitCafe normalizes it).
     pub host: String,
     /// `owner/repo`; empty for a provider status probe.
@@ -232,6 +229,7 @@ impl Default for Clock {
 }
 
 impl Clock {
+    #[cfg(test)]
     pub(crate) fn fixed(value: &str) -> Self {
         let value = value.to_owned();
         Self(Arc::new(move || value.clone()))

@@ -68,7 +68,6 @@ mod tests {
             .json(json!({"number":7,"title":"Change","state":"open","body":"Body","webUrl":"https://cursor.com/codebase/acme/web/pull/7","head":{"ref":"feature","sha":"head"},"base":{"ref":"main","sha":"base"},"author":{"user":{"handle":"alice"}},"updatedAt":"2026-01-01T00:00:00Z"}))], "test-token").await;
         let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
         let call = Call {
-            cwd: ".".into(),
             host: "origin.cursor.com".into(),
             repository: "acme/web".into(),
             origin: "https://origin.cursor.com".into(),
