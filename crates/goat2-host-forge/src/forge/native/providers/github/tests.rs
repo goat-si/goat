@@ -567,3 +567,52 @@ fn the_credential_snapshot_matches_the_helper_view_without_the_value() {
         json!({"provider": "github", "origin": "https://github.com", "account": "octocat", "sourceFingerprint": "stable-fingerprint"})
     );
 }
+
+#[tokio::test]
+async fn calls_admitted_together_each_send_their_first_request() {
+    use super::transport::{Admission, Graphql, Rest};
+    use crate::forge::native::replay::{Exchange, ReplayServer};
+    let limited = Exchange::new("GET", "/user", 403)
+        .header("x-ratelimit-resource", "core")
+        .header("x-ratelimit-limit", "5000")
+        .header("x-ratelimit-remaining", "0")
+        .header("x-ratelimit-reset", "1796950800")
+        .json(json!({"message": "API rate limit exceeded"}));
+    let answered = Exchange::new("POST", "/graphql", 200)
+        .json(json!({"data": {"viewer": {"login": "octocat"}}}));
+    let server = ReplayServer::start(vec![limited, answered], TOKEN).await;
+    let backend = testkit::backend(server.origin(), None);
+    let cx = backend
+        .test_context(
+            &testkit::identity("github.com", "octocat"),
+            &SecretValue::new(TOKEN),
+            "github.com",
+        )
+        .unwrap();
+    let mut tickets = cx
+        .admit_together(&[Admission::rest("first"), Admission::rest("second")])
+        .into_iter();
+    let first = cx.with_ticket(tickets.next().unwrap());
+    let second = cx.with_ticket(tickets.next().unwrap());
+    assert!(matches!(
+        first.rest(Rest::get("first", "user")).await,
+        Err(super::transport::GhError::RateLimited { held: false, .. })
+    ));
+    // Admitted before the core limit landed: it is sent (here a GraphQL read on its own bucket).
+    let answer = second
+        .graphql(Graphql::new(
+            "second",
+            "query Probe{viewer{login}}",
+            "Probe",
+            json!({}),
+        ))
+        .await;
+    assert_eq!(answer.unwrap(), json!({"viewer": {"login": "octocat"}}));
+    // A later core read through the same context admits again and is held without sending.
+    assert!(matches!(
+        second.rest(Rest::get("third", "user")).await,
+        Err(super::transport::GhError::RateLimited { held: true, .. })
+    ));
+    server.finish().unwrap();
+    assert_eq!(server.received().len(), 2);
+}

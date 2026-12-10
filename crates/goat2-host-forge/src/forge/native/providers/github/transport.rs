@@ -438,6 +438,38 @@ pub(crate) struct Ctx {
     pinned: Pinned,
     pub shared: Arc<Shared>,
     fence: Option<DispatchFence>,
+    /// A slot admitted together with sibling requests ([Ctx::admit_together]); the first request
+    /// made through this context uses it instead of passing admission again.
+    ticket: std::sync::Mutex<Option<Ticket>>,
+}
+
+/// One request's admission, taken with its siblings before any of them was sent.
+#[derive(Debug)]
+pub(crate) struct Ticket(Result<super::policy::Leases, GhError>);
+
+/// What [Ctx::admit_together] admits: the quota the request spends and its operation label.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Admission {
+    pub resource: Resource,
+    pub operation: &'static str,
+    pub allow_reserve: bool,
+}
+
+impl Admission {
+    pub fn rest(operation: &'static str) -> Self {
+        Self {
+            resource: Resource::Core,
+            operation,
+            allow_reserve: false,
+        }
+    }
+    pub fn graphql(operation: &'static str) -> Self {
+        Self {
+            resource: Resource::Graphql,
+            operation,
+            allow_reserve: false,
+        }
+    }
 }
 
 impl std::fmt::Debug for Ctx {
@@ -463,6 +495,7 @@ impl Ctx {
             pinned,
             shared,
             fence,
+            ticket: std::sync::Mutex::new(None),
         }
     }
 
@@ -536,9 +569,15 @@ impl Ctx {
             .acquire()
             .await
             .map_err(|_| GhError::Request)?;
-        let leases = match admitted {
-            Some(leases) => leases,
-            None => self.admit(key)?,
+        let ticket = self
+            .ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let leases = match (admitted, ticket) {
+            (Some(leases), _) => leases,
+            (None, Some(Ticket(admitted))) => admitted?,
+            (None, None) => self.admit(key)?,
         };
         self.check_fence()?;
         let client = self.shared.client(api, &self.urls.origin)?;
@@ -573,6 +612,45 @@ impl Ctx {
                     GhError::Request
                 })
             }
+        }
+    }
+
+    /// Requests the helper started together (`Promise.all` over provider calls that each make
+    /// their own first request): admit all of them now, before any is sent, so a rate limit on
+    /// one never holds the others. Hand each ticket to its call with [Ctx::with_ticket] and run the
+    /// calls in the helper's recorded order; a held ticket fails its call's first request with the
+    /// helper's `held` refusal without sending it.
+    pub fn admit_together(&self, admissions: &[Admission]) -> Vec<Ticket> {
+        admissions
+            .iter()
+            .map(|admission| {
+                let key = RequestKey {
+                    host: self.host.clone(),
+                    scope: self.scope().to_owned(),
+                    operation: operation_label(admission.operation),
+                    resource: admission.resource,
+                    allow_reserve: admission.allow_reserve,
+                    route: None,
+                };
+                Ticket(self.admit(&key))
+            })
+            .collect()
+    }
+
+    /// The same call context whose first request uses `ticket` (later requests admit normally).
+    pub fn with_ticket(&self, ticket: Ticket) -> Ctx {
+        Ctx {
+            host: self.host.clone(),
+            urls: self.urls.clone(),
+            identity: self.identity.clone(),
+            pinned: Pinned {
+                host: self.pinned.host.clone(),
+                token: self.pinned.token.clone(),
+                fingerprint: self.pinned.fingerprint.clone(),
+            },
+            shared: self.shared.clone(),
+            fence: self.fence.clone(),
+            ticket: std::sync::Mutex::new(Some(ticket)),
         }
     }
 
