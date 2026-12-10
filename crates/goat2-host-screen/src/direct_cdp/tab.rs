@@ -64,6 +64,8 @@ pub(crate) struct TabEntry {
     pub(crate) surface_generation: u64,
     pub(crate) doc_generation: u64,
     pub(crate) controller: Controller,
+    /// A paired person's live-view hold on the tab (ops_live.rs).
+    pub(crate) live: super::ops_live::LiveState,
     pub(crate) needs_fresh_observe: bool,
     pub(crate) unknown_effect: bool,
     pub(crate) kept: Option<Option<String>>,

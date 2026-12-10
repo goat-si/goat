@@ -513,6 +513,7 @@ impl Browser {
                     surface_generation: 1,
                     doc_generation: 1,
                     controller: Controller::Agent,
+                    live: Default::default(),
                     needs_fresh_observe: false,
                     unknown_effect: false,
                     kept: None,

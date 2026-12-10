@@ -113,6 +113,18 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
     };
     assert_eq!(value.unwrap().as_value()["title"], "Wired");
     assert_eq!(tab.thread_id.as_str(), "env:t1");
+    // The host's live view reaches the direct backend through the fallback port too.
+    let frame: ScreenTabRequest =
+        serde_json::from_value(json!({"op": "live_frame", "tabRef": tab, "maxWidth": 320}))
+            .unwrap();
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        value: Some(frame), ..
+    }) = port.send(&thread, frame, deadline).await
+    else {
+        panic!("live_frame was not served");
+    };
+    assert_eq!(frame.as_value()["mimeType"], "image/jpeg");
+    assert_eq!(frame.as_value()["width"], 320);
     // A named-profile open and secret fills never reach the headless backend (the fallback refuses them).
     let named: ScreenTabRequest = serde_json::from_value(json!({"op": "open_with_profile", "url": server.url("/"), "profile": {"profileId": "work"}})).unwrap();
     assert!(matches!(

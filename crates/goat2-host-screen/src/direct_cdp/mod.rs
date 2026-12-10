@@ -25,6 +25,9 @@ pub(crate) mod ops_evaluate;
 pub(crate) mod ops_extra;
 pub(crate) mod ops_input;
 pub(crate) mod ops_keys;
+pub(crate) mod ops_live;
+#[cfg(test)]
+mod ops_live_tests;
 pub(crate) mod ops_nav;
 pub(crate) mod ops_wait;
 pub(crate) mod outcome;

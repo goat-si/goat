@@ -454,11 +454,21 @@ impl DirectCdpTabPort {
         let Ok(_guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
             return refused("expired");
         };
-        let Some((controller, unknown_effect, needs_fresh)) = browser.with_tab(tab_id, |t| {
-            (t.controller, t.unknown_effect, t.needs_fresh_observe)
+        let Some((controller, unknown_effect, needs_fresh, held)) = browser.with_tab(tab_id, |t| {
+            (
+                t.controller,
+                t.unknown_effect,
+                t.needs_fresh_observe,
+                t.live.active,
+            )
         }) else {
             return refused("tab_closed");
         };
+        // While a paired person holds the tab, every agent op waits, the close included
+        // (tabActions.ts takeover gate, tabManager.ts close).
+        if held && !super::ops_live::allowed_during_takeover(op, request) {
+            return refused("user_in_control");
+        }
         if op == "close" {
             if controller == Controller::Human {
                 return refused("user_in_control");
