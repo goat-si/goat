@@ -44,13 +44,16 @@ pub(super) async fn pages<T: DeserializeOwned>(
     let mut items = Vec::new();
     let mut next: Option<String> = None;
     for _ in 0..10 {
-        let mut query = url::form_urlencoded::Serializer::new(String::new());
-        query.append_pair("limit", "100");
-        if let Some(cursor) = &next {
-            query.append_pair("after", cursor);
-        }
+        let query = {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            query.append_pair("limit", "100");
+            if let Some(cursor) = &next {
+                query.append_pair("after", cursor);
+            }
+            query.finish()
+        };
         let page: Value =
-            read::<super::json::Page<T>>(pool, call, &format!("{path}?{}", query.finish())).await?;
+            read::<super::json::Page<T>>(pool, call, &format!("{path}?{query}")).await?;
         let batch = page["items"].as_array().ok_or_else(failed)?;
         let empty = batch.is_empty();
         items.extend(batch.iter().cloned());

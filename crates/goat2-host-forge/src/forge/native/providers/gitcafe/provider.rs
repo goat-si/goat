@@ -1,0 +1,273 @@
+//! GitCafe implementation of the shared v1 provider interface.
+
+use super::{action, activity, admission, detail, diff, listed, viewer, write};
+use crate::forge::native::providers::v1_bridge::{
+    Call, ClientPool, ContentsInput, DiffInput, Failure, FailureReason, Optional, ProviderKind,
+    V1Provider, V1Result,
+};
+use crate::forge::{ForgeError, credentials::CredentialIdentity};
+use crate::secrets::SecretValue;
+use async_trait::async_trait;
+use serde_json::{Map, Value, json};
+
+pub(crate) struct GitCafeProvider {
+    pool: ClientPool,
+}
+impl GitCafeProvider {
+    pub(crate) fn new(pool: ClientPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl V1Provider for GitCafeProvider {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Gitcafe
+    }
+    /// `capabilities`, GitCafePullRequestProvider.ts:27-50.
+    fn capabilities(&self) -> Value {
+        json!({"diff":true,"comment":true,"actions":["ready","draft","close","reopen","merge","update-branch"],"mergeMethods":["merge","squash","rebase"],"expectedHeadMergeMethods":["merge","squash","rebase"],"updateMethods":["rebase"],"search":true,"stacks":true,"stackActions":true,"reactions":true,"mentions":true,"labels":true,"review":{"inlineComment":false,"reply":true,"resolve":true,"verdicts":["approve","request-changes","comment"]},"reviewers":{"request":true,"listCandidates":true,"searchCandidates":false},"edit":{"changeRequest":true,"comment":true}})
+    }
+    fn supports(&self, member: Optional) -> bool {
+        matches!(
+            member,
+            Optional::Summary
+                | Optional::DiffFilePaths
+                | Optional::DiffFileContents
+                | Optional::UpdateChangeRequest
+                | Optional::UpdateComment
+                | Optional::LabelCandidates
+                | Optional::SetLabels
+        )
+    }
+    /// `safe`, apps/forge-helper/src/drivers/gitcafe.ts:19-22.
+    fn forge_error(&self, failure: Failure, _list: bool) -> ForgeError {
+        match failure.reason {
+            FailureReason::NotFound => ForgeError::NotFound,
+            FailureReason::MissingTool
+            | FailureReason::Unauthenticated
+            | FailureReason::Forbidden => ForgeError::Unavailable,
+            FailureReason::RateLimited => ForgeError::RateLimited {
+                retry_at: failure.retry_at,
+            },
+            _ => ForgeError::Transport,
+        }
+    }
+    fn admit(
+        &self,
+        identity: &CredentialIdentity,
+        token: &SecretValue,
+        host: &str,
+        _repository: Option<&str>,
+    ) -> Result<String, ForgeError> {
+        admission::admit(identity, token, host)
+    }
+    fn check_link(
+        &self,
+        origin: &str,
+        repository: &str,
+        number: u32,
+        url: &str,
+    ) -> Result<(), ForgeError> {
+        admission::check_link(origin, repository, number, url)
+    }
+    async fn status(&self, _cwd: &str, call: Option<&Call>) -> V1Result<Value> {
+        viewer::status(&self.pool, call).await
+    }
+    async fn viewer(&self, call: &Call) -> V1Result<String> {
+        viewer::viewer(&self.pool, call).await
+    }
+    async fn summary(&self, call: &Call, number: u32) -> V1Result<Value> {
+        detail::summary(&self.pool, call, number).await
+    }
+    async fn change_request(&self, call: &Call, number: u32) -> V1Result<Value> {
+        detail::detail(&self.pool, call, number).await
+    }
+    async fn activity(&self, call: &Call, number: u32) -> V1Result<Value> {
+        activity::activity(&self.pool, call, number).await
+    }
+    async fn viewer_permissions(
+        &self,
+        call: &Call,
+        number: u32,
+        _include_update_branch: bool,
+    ) -> V1Result<Value> {
+        activity::permissions(&self.pool, call, number).await
+    }
+    async fn diff(&self, call: &Call, input: &DiffInput) -> V1Result<Value> {
+        diff::diff(&self.pool, call, input).await
+    }
+    async fn diff_file_paths(
+        &self,
+        call: &Call,
+        number: u32,
+        cursor: Option<&str>,
+        commit: Option<&str>,
+    ) -> V1Result<Value> {
+        diff::paths(
+            &self.pool,
+            call,
+            &DiffInput {
+                number,
+                cursor: cursor.map(str::to_owned),
+                commit: commit.map(str::to_owned),
+                ..DiffInput::default()
+            },
+        )
+        .await
+    }
+    async fn diff_file_contents(&self, call: &Call, input: &ContentsInput) -> V1Result<Value> {
+        diff::contents(&self.pool, call, input).await
+    }
+    async fn run_action(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<Option<Value>> {
+        action::run(&self.pool, call, number, input).await
+    }
+    async fn update_change_request(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        write::update_change_request(&self.pool, call, number, input).await
+    }
+    async fn comment(&self, call: &Call, number: u32, body: &str) -> V1Result<()> {
+        write::comment(&self.pool, call, number, body).await
+    }
+    async fn update_comment(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        let comment = input
+            .get("commentId")
+            .and_then(Value::as_str)
+            .ok_or_else(super::read::failed)?;
+        let body = input
+            .get("body")
+            .and_then(Value::as_str)
+            .ok_or_else(super::read::failed)?;
+        write::update_comment(&self.pool, call, number, comment, body).await
+    }
+    async fn submit_review(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        write::submit_review(&self.pool, call, number, input).await
+    }
+    async fn reply_to_thread(
+        &self,
+        call: &Call,
+        number: u32,
+        thread: &str,
+        body: &str,
+    ) -> V1Result<()> {
+        write::reply(&self.pool, call, number, thread, body).await
+    }
+    async fn set_thread_resolution(
+        &self,
+        call: &Call,
+        number: u32,
+        thread: &str,
+        resolved: bool,
+    ) -> V1Result<()> {
+        write::resolve(&self.pool, call, number, thread, resolved).await
+    }
+    async fn set_reaction(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        write::reaction(&self.pool, call, number, input).await
+    }
+    async fn reviewer_candidates(
+        &self,
+        call: &Call,
+        number: u32,
+        _query: Option<&str>,
+    ) -> V1Result<Value> {
+        listed::reviewers(&self.pool, call, number).await
+    }
+    async fn set_reviewer_request(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        listed::set_reviewers(&self.pool, call, number, input).await
+    }
+    async fn label_candidates(&self, call: &Call, number: u32) -> V1Result<Value> {
+        listed::labels(&self.pool, call, number).await
+    }
+    async fn set_labels(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        listed::set_labels(&self.pool, call, number, input).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forge::native::ForgeHttpConfig;
+
+    #[test]
+    fn capabilities_optional_members_and_failure_mapping_match_driver() {
+        let provider = GitCafeProvider::new(ClientPool::new(ForgeHttpConfig::default()));
+        assert_eq!(provider.kind(), ProviderKind::Gitcafe);
+        assert_eq!(
+            provider.capabilities()["actions"],
+            json!([
+                "ready",
+                "draft",
+                "close",
+                "reopen",
+                "merge",
+                "update-branch"
+            ])
+        );
+        for member in [
+            Optional::Summary,
+            Optional::DiffFilePaths,
+            Optional::DiffFileContents,
+            Optional::UpdateChangeRequest,
+            Optional::UpdateComment,
+            Optional::LabelCandidates,
+            Optional::SetLabels,
+        ] {
+            assert!(provider.supports(member));
+        }
+        for member in [Optional::ReviewThreadComments, Optional::RoutingIdentity] {
+            assert!(!provider.supports(member));
+        }
+        assert_eq!(
+            provider.forge_error(Failure::new(FailureReason::NotFound), false),
+            ForgeError::NotFound
+        );
+        assert_eq!(
+            provider.forge_error(Failure::new(FailureReason::Unauthenticated), false),
+            ForgeError::Unavailable
+        );
+        assert_eq!(
+            provider.forge_error(
+                Failure {
+                    reason: FailureReason::RateLimited,
+                    retry_at: Some(42)
+                },
+                false
+            ),
+            ForgeError::RateLimited { retry_at: Some(42) }
+        );
+    }
+}

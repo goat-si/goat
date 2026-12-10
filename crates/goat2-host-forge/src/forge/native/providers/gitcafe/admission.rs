@@ -127,6 +127,44 @@ mod tests {
         }
     }
     #[test]
+    fn admission_binds_provider_token_and_origin() {
+        use crate::forge::credentials::{CredentialMetadata, CredentialSnapshot};
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "gitcafe".into(),
+                origin: "https://git.cafe".into(),
+                account: Some("viewer".into()),
+                secret_kind: None,
+            },
+            SecretValue::new("token"),
+        )
+        .unwrap();
+        assert_eq!(
+            admit(snapshot.identity(), &SecretValue::new("token"), "GIT.CAFE"),
+            Ok("git.cafe".into())
+        );
+        assert_eq!(
+            admit(snapshot.identity(), &SecretValue::new(" "), "git.cafe"),
+            Err(ForgeError::Unavailable)
+        );
+        assert_eq!(
+            admit(
+                snapshot.identity(),
+                &SecretValue::new("token"),
+                "staging.git.cafe"
+            ),
+            Err(ForgeError::Unavailable)
+        );
+        assert_eq!(
+            admit(
+                snapshot.identity(),
+                &SecretValue::new("token"),
+                "evil.example"
+            ),
+            Err(ForgeError::Unavailable)
+        );
+    }
+    #[test]
     fn links_are_origin_and_path_bound() {
         assert!(
             check_link(

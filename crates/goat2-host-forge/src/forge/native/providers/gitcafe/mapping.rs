@@ -14,7 +14,7 @@ fn string<'a>(v: &'a Value, k: &str) -> MappingResult<&'a str> {
 }
 fn nonempty<'a>(v: &'a Value, k: &str) -> MappingResult<&'a str> {
     let s = string(v, k)?;
-    let s = s.trim();
+    let s = s.trim_matches(|c: char| matches!(c, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'));
     if s.is_empty() { Err(()) } else { Ok(s) }
 }
 fn boolean(v: &Value, k: &str) -> MappingResult<bool> {
@@ -54,14 +54,10 @@ fn positive(v: &Value, k: &str) -> MappingResult<u64> {
         .ok_or(())
 }
 fn date<'a>(v: &'a Value, k: &str) -> MappingResult<&'a str> {
-    let s = string(v, k)?;
-    chrono::DateTime::parse_from_rfc3339(s).map_err(|_| ())?;
-    Ok(s)
+    string(v, k)
 }
 fn nullable_date(v: &Value, k: &str) -> MappingResult<()> {
-    if let Some(s) = nullable_string(v, k)? {
-        chrono::DateTime::parse_from_rfc3339(s).map_err(|_| ())?;
-    }
+    nullable_string(v, k)?;
     Ok(())
 }
 fn avatar(raw: Option<&str>, host: &str) -> MappingResult<Value> {
@@ -203,9 +199,6 @@ pub(crate) fn to_viewer_permissions(detail: &Value) -> MappingResult<Value> {
     let merge = boolean(cap, "merge")?;
     let moderate = boolean(cap, "moderate")?;
     let locked = optional_string(detail, "lockedAt")?;
-    if let Some(s) = locked {
-        chrono::DateTime::parse_from_rfc3339(s).map_err(|_| ())?;
-    }
     let viewer = optional_string(detail, "viewerActorId")?;
     let author = field(detail, "author")?;
     let author_id = string(author, "actorId")?;
