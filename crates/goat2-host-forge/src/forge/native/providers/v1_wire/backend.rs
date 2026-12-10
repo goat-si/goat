@@ -234,6 +234,21 @@ async fn rpc<P: WireProvider + ?Sized>(
     params: Value,
     credential: &Admitted,
 ) -> Result<Value, ForgeError> {
+    // The helper's `bad_request` reaches the host as Transport (helper/receive.rs).
+    answer(provider, method, params, credential)
+        .await
+        .map_err(|error| match error {
+            ForgeError::BadRequest => ForgeError::Transport,
+            other => other,
+        })
+}
+
+async fn answer<P: WireProvider + ?Sized>(
+    provider: &P,
+    method: &str,
+    params: Value,
+    credential: &Admitted,
+) -> Result<Value, ForgeError> {
     if is_write_method(method) {
         if github_only(method) {
             return Err(ForgeError::Unavailable);
