@@ -50,3 +50,34 @@ reachability script (not committed):
 - Kept for a follow-up after #5122 lands: `goatHome.ts`, `errorGuards.ts`, `codexAuthHandoff.ts` and
   `providerAuthReturnUrl.ts` are only reached from files #5122 deletes (`desktopAppServer.ts`, `codexAuthCallback.ts`).
 
+
+## Decisions (moves to @goat2/client)
+
+`@goat2/client` may import only its own files and `@goat2/contracts-rs`, with `lib: ["ESNext"]` and no ambient types,
+so a module moves only when nothing it reaches needs `@goat/contracts` values, Effect, npm packages or Node/DOM globals.
+Every other live module was scanned; most import `@goat/contracts` values, Effect or remark/unified and stay.
+
+Moved 22 modules into `packages/goat2-client/src/shared/`, each with a kebab-case subpath export. Each v1 file is now a
+re-export shim recorded with its SHA-256 in `scripts/v1-lift.d/cut3e_client.txt` or `cut3e_client_typed.txt`, so lifted
+web files stay byte-identical:
+
+| Group | Modules (subpath) | How |
+|---|---|---|
+| Pure (no outside imports) | `goat-bot-preview-text`, `semver`, `source-control`, `release-resource`, `cli-release`, `qr-code`, `array`, `keybinding-option-glyphs`, `goat-mcp-tool-label`, `theme-css-errors`, `cli-path` | copied as is; `cliPath` takes `string` and a plain env record for `NodeJS.Platform` / `ProcessEnv` |
+| Contract types only | `changed-file-kind`, `terminal-labels`, `inline-skills`, `opencodex-compat`, `goat-bot-names`, `goat-bot-templates`, `thread-pull-requests`, `composer-pull-request-matches`, `pull-request-composer-trigger` | local structural types, generic where a function returns its input; each shim has a compile-time `Assert` that the contract types still fit, and keeps v1's contract-typed `PullRequestCompletion`, `PullRequestCompletionSupport` and `ComposerPullRequestMatch` |
+| Contract values | `preview-viewport` (`PREVIEW_VIEWPORT_PRESET_IDS`), `orchestration-timing` (`isOrchestrationV2WorkActive`, subagent status union) | copied; `previewViewport.contract.test.ts` and `orchestrationTiming.contract.test.ts` in v1 pin them to the contract at runtime, and the shims assert the literal unions are equal both ways. Mutation check: dropping a preset id and the `waiting` status failed both tests and typecheck (3 errors); restored, they pass |
+
+- Tests of moved modules moved beside the client copy (`vitest` imports); `cliPath.test.ts` stays in v1 because it
+  drives v1 host helpers.
+- `apps/mobile/src`: 22 files (2 of them tests) now import the moved modules from `@goat2/client/*`.
+  `PullRequestMentionSuggestions.tsx` names `PullRequestCompletion<PullRequestActor, PullRequestReferenceCandidate>`
+  because its rows read the avatar and the reference state. `apps/desktop` keeps `@goat/shared` (it does not depend
+  on `@goat2/client`).
+- Skipped `orchestrationV2ManualContinuation`: its maps are keyed on branded `RunId`/`MessageId` over the whole v2
+  projection; a structural copy would have to re-type that projection. Also not moved: `gitPatchPath`
+  (`TextEncoder`), `parseUrl` (`URL`), `png` (`Buffer`), `chartJson` (1,805 lines, over the 750-line limit).
+- No moved module is imported by `scripts/*.ts` (those import only `mobileAppIdentity.ts`, `macosGit.ts`, `shell.ts`), so
+  the bare-Node guard does not apply.
+- Workers: two Codex `gpt-6.1-terra` (high) tasks in GOAT worktrees did slice A (all 11) and 4 of slice B; the lead
+  moved the other 7.
+
