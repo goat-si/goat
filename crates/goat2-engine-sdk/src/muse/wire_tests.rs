@@ -133,6 +133,24 @@ async fn errors_carry_their_kind_and_malformed_answers_are_protocol_errors() {
 }
 
 #[tokio::test]
+async fn a_response_with_both_result_and_error_also_fails_the_connection() {
+    let (client, mut rx, mut peer) = connect();
+    let call = tokio::spawn({
+        let client = client.clone();
+        async move { client.request("x/y", None, Duration::from_secs(5)).await }
+    });
+    let frame = peer.next().await;
+    peer.send(&json!({ "jsonrpc": "2.0", "id": frame["id"], "result": {}, "error": { "code": 1, "message": "m", "data": { "kind": "k" } } }).to_string()).await;
+    assert!(matches!(call.await.unwrap(), Err(MspError::Protocol(_))));
+    assert_eq!(
+        inbound(&mut rx).await,
+        MspInbound::ProtocolError(
+            "inbound frame dropped: response must carry exactly one of result or error".into()
+        )
+    );
+}
+
+#[tokio::test]
 async fn an_integer_id_never_answers_a_string_id_request() {
     let (client, mut rx, mut peer) = connect();
     let call = tokio::spawn({

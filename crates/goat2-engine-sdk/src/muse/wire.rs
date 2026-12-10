@@ -90,9 +90,15 @@ impl Dialect for MspDialect {
             (Some(Value::Object(result)), None) => Ok(Value::Object(result.clone())),
             (Some(_), None) => Err(protocol_violation("response result must be an object")),
             (None, Some(error)) => Err(remote_error(error)),
-            _ => Err(protocol_violation(
-                "response must carry exactly one of result or error",
-            )),
+            // connection.js `#response`: the caller is rejected and the connection reports a protocol error.
+            _ => {
+                let _ = self.ordered.send(Ordered::Malformed(
+                    "response must carry exactly one of result or error",
+                ));
+                Err(protocol_violation(
+                    "response must carry exactly one of result or error",
+                ))
+            }
         };
         Some((key, answer))
     }

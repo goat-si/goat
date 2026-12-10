@@ -134,6 +134,32 @@ enum Sent {
     WriteFailed(String),
 }
 
+/// [Connection::call_bounded]'s drop guard: abandons the record if its write has not begun, and then
+/// forgets its pending entry.
+struct BoundedAbandon<'a> {
+    connection: &'a Connection,
+    id: String,
+    state: Arc<AtomicU8>,
+}
+
+impl BoundedAbandon<'_> {
+    /// True when the record is now never written; false when the writer already began it.
+    fn abandon(&self) -> bool {
+        self.state
+            .compare_exchange(WAITING, ABANDONED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            || self.state.load(Ordering::SeqCst) == ABANDONED
+    }
+}
+
+impl Drop for BoundedAbandon<'_> {
+    fn drop(&mut self) {
+        if self.abandon() {
+            self.connection.forget(&self.id);
+        }
+    }
+}
+
 /// Marks a gated record abandoned when its caller stops waiting before the writer began it.
 struct Abandon(Arc<AtomicU8>);
 
@@ -433,8 +459,13 @@ impl Connection {
             self.forget(&id);
             return Err(CallError::NotSent("engine input closed".to_string()));
         }
-        // Dropped with this call (its caller went away): never written unless already begun.
-        let abandon = Abandon(state);
+        // Dropped with this call (its caller went away): never written unless already begun, and then
+        // its pending entry goes too (no answer can come for a record never written).
+        let abandon = BoundedAbandon {
+            connection: self,
+            id: id.clone(),
+            state,
+        };
         tokio::select! {
             biased;
             outcome = written => match outcome {
@@ -457,6 +488,9 @@ impl Connection {
                 return Err(CallError::Timeout(timeout));
             }
         }
+        // Written: from here a dropped call keeps its pending entry until the answer comes (the answer is
+        // then taken and dropped quietly) or the connection goes down (every pending entry is drained). Forgetting
+        // it would make a late answer look like a response to an unknown request.
         drop(abandon);
         match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(result)) => result,
@@ -799,6 +833,26 @@ mod tests {
         closer.await.unwrap();
         assert!(seen.contains(r#""first""#), "{seen}");
         assert!(!seen.contains(r#""second""#), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn an_aborted_bounded_call_never_written_leaves_no_pending_entry() {
+        let (stdin, _child_in) = tokio::io::duplex(64);
+        let (_child_out, stdout) = tokio::io::duplex(1024);
+        let (connection, _inbound) = Connection::start_io(stdin, stdout, Answers);
+        let big = json!({"id":"first","pad":"x".repeat(256)});
+        let small = json!({"id":"second"});
+        {
+            let first = connection.call_bounded("first".into(), &big, Duration::from_secs(30));
+            let second = connection.call_bounded("second".into(), &small, Duration::from_secs(30));
+            tokio::pin!(first, second);
+            // "first" alone first: it starts writing and blocks on the full pipe; then "second", which waits
+            // behind it in the queue.
+            let _ = tokio::time::timeout(Duration::from_millis(50), &mut first).await;
+            let _ = tokio::time::timeout(Duration::from_millis(50), &mut second).await;
+        }
+        let pending: Vec<String> = connection.pending.lock().unwrap().keys().cloned().collect();
+        assert_eq!(pending, ["first"], "the unwritten call left nothing behind");
     }
 
     #[tokio::test]
