@@ -33,7 +33,7 @@ import {
   type ThreadId,
 } from "@goat/contracts";
 import type { TimestampFormat } from "@goat/contracts/settings";
-import { deriveSubagentElapsedMs, formatDuration } from "@goat/shared/orchestrationTiming";
+import { deriveSubagentElapsedMs, formatDuration } from "../../goat2/agents/agentDuration";
 import {
   ArrowRightIcon,
   ArrowRightLeftIcon,

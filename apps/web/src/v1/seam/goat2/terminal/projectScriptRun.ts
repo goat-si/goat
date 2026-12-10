@@ -26,7 +26,6 @@ import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
-import { projectScriptTerminalInput } from "@goat/shared/projectScripts";
 import type { HostClient } from "../../../../host/client.ts";
 import { isElectron } from "../../../env";
 import { resolveChatShortcutCommand } from "../../../keybindings";
@@ -37,6 +36,7 @@ import { threadTerminals, type ThreadTerminals } from "../../state/threadTermina
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { getResolvedKeybindings } from "../keybindingsStore";
 import { environmentProjectsOf } from "../sidebar/sidebarProjects";
+import { projectScriptTerminalInput } from "./projectScriptInput";
 
 /** v1 useChatTerminalActions.ts:45-46. */
 export const SCRIPT_TERMINAL_GRID = { cols: 120, rows: 30 };

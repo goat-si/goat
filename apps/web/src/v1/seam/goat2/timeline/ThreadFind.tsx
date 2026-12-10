@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
-import type { InlineSkill } from "../../../../../../../packages/v1/shared/src/inlineSkills.ts";
+import type { InlineSkill } from "../composer/inlineSkills.ts";
 import { searchableMessageSegments, searchablePlanSegments } from "@goat/shared/threadFindText";
 import { countThreadSearchOccurrences } from "./threadSearchOccurrences";
 import { ThreadFindBar } from "../../../components/chat/ThreadFindBar.tsx";

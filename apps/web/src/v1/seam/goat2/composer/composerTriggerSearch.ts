@@ -3,7 +3,7 @@
 // `providerSkillSearch.ts` (`scoreProviderSkill`), plus prompt-position slash filtering
 // (`composerSlashCommandSearch.ts` @916b5ccc1b2).
 import type { ServerProviderSkill } from "@goat/contracts";
-import { formatProviderSkillDisplayName } from "../../../../../../../packages/v1/shared/src/inlineSkills.ts";
+import { formatProviderSkillDisplayName } from "./inlineSkills.ts";
 import { normalizeSearchQuery, scoreQueryMatch } from "../searchRanking";
 import { scoreProviderSkill } from "../../../providerSkillSearch.ts";
 

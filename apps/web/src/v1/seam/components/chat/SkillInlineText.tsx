@@ -6,9 +6,9 @@ import { useWebT } from "../../../../i18n/index.ts";
 // in place of gt-react; the timeline passes the thread's composer catalog (seam/goat2/timeline/messageSkills.ts),
 // so an unknown `$word` stays text. Code and links are left as written. Listed in docs/PROVENANCE.md.
 import type { ScopedThreadRef, ServerProviderSkill } from "@goat/contracts";
-import { formatProviderSkillDisplayName, matchInlineSkills } from "@goat/shared/inlineSkills";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 
+import { formatProviderSkillDisplayName, matchInlineSkills } from "../../goat2/composer/inlineSkills";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { ContextChip, ContextChipLabel, type ContextChipKind } from "../../../components/ContextChip";
 import { SKILL_CHIP_ICON_SVG } from "../../../components/composerInlineChip";
