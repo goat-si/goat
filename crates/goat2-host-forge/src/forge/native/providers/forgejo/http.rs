@@ -27,6 +27,26 @@ pub(super) async fn request(
     path: &str,
     body: Option<&Value>,
 ) -> V1Result<ForgeResponse> {
+    request_inner(pool, call, method, path, body, false).await
+}
+
+/// `listChangeRequests` treats a 400 from an unknown poster as an empty page.
+pub(super) async fn request_list_first(
+    pool: &ClientPool,
+    call: &Call,
+    path: &str,
+) -> V1Result<ForgeResponse> {
+    request_inner(pool, call, ForgeMethod::Get, path, None, true).await
+}
+
+async fn request_inner(
+    pool: &ClientPool,
+    call: &Call,
+    method: ForgeMethod,
+    path: &str,
+    body: Option<&Value>,
+    allow_bad_request: bool,
+) -> V1Result<ForgeResponse> {
     let client = pool.client(&call.origin)?;
     let path = path.trim_start_matches('/');
     let url = client.url(&format!("/api/v1/{path}")).map_err(failure)?;
@@ -47,6 +67,7 @@ pub(super) async fn request(
     // the response has quota headers. Do not copy provider-supplied text or retry time.
     let reason = match response.status() {
         200..=299 => None,
+        400 if allow_bad_request => None,
         401 => Some(FailureReason::Unauthenticated),
         403 => Some(FailureReason::Forbidden),
         404 => Some(FailureReason::NotFound),
