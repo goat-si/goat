@@ -78,3 +78,12 @@ NOT RUN: `hermesRuntimeSafety.test.ts` cannot run on Windows (its module walk co
 the moved modules runs only on macOS/Linux CI; the moved code is unchanged apart from the `!` rewrites and was already
 in the phone bundle through `@goat/shared`.
 
+## Merge with goat2 4809ad261f
+
+`origin/goat2` moved 7 commits (#5109-#5115) while the PR was open; merged once (no rebase). Conflicts:
+`apps/mobile/src/features/files/filePath.ts` and `apps/mobile/src/lib/markdownMedia.ts` (goat2's new imports kept, the
+moved modules on their client subpaths), `packages/goat2-client/package.json` (goat2's `./motion` export kept after the
+Cut 2C block), `docs/v1-lift-inventory.md` (regenerated). After the merge `pnpm -r typecheck`, the client tests,
+`check-ratchets` (298/300, 0/0, 0/0), `check:parity`, `check-discipline` and `v1-lift.py --check` pass again.
+`src/lib/markdownMedia.test.ts` (from #5115) fails 5 cases on this Windows machine on untouched `origin/goat2` too.
+
