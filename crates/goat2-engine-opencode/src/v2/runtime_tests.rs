@@ -138,3 +138,26 @@ async fn rejects_an_event_response_without_the_sse_media_type() {
     assert!(connect(options, classify).await.is_err());
     task.abort();
 }
+
+#[tokio::test]
+async fn rejects_info_with_an_unexpected_status() {
+    let app = Router::new().route(
+        "/api/info",
+        get(|| async { (StatusCode::CREATED, axum::Json(json!({"version":"2.0.28"}))) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let options = Options {
+        cwd: PathBuf::from("."),
+        launch: None,
+        external: Some(ExternalServer {
+            url: format!("http://{address}"),
+            password: String::new(),
+        }),
+        skill_dirs: vec![],
+        session: false,
+    };
+    assert!(connect(options, classify).await.is_err());
+    task.abort();
+}
