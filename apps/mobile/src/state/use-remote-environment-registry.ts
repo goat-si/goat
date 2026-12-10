@@ -8,7 +8,13 @@ import { useCallback } from "react";
 import { useSafeGT } from "../i18n/safeGT";
 import { useConnectionController } from "../features/connection/useConnectionController";
 import { environmentPresentations } from "./presentation";
-import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "./workspace";
+import {
+  useConnectionsReady,
+  useWorkspaceConnectionState,
+  useWorkspaceEnvironments,
+  workspaceConnections,
+} from "./workspace";
+import { hotShellEnvironmentsAtom } from "./shell";
 import type { SavedRemoteConnection } from "../lib/connection";
 import { appAtomRegistry } from "./atom-registry";
 import type { ConnectedEnvironmentSummary, EnvironmentRuntimeState } from "./remote-runtime-types";
@@ -113,6 +119,37 @@ export function useRemoteConnectionStatus() {
     connectionState: state.connectionState,
     connectionError: pendingConnectionError ?? state.connectionError,
   };
+}
+
+function connectedIn(
+  environments: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly connectionState: string }>,
+  environmentId: EnvironmentId | null,
+): boolean | null {
+  if (environments.length === 0) return null;
+  return (
+    environmentId !== null &&
+    environments.some(
+      (environment) =>
+        environment.environmentId === environmentId && environment.connectionState === "connected",
+    )
+  );
+}
+
+/**
+ * Whether one machine is connected, as useWorkspaceEnvironments lists it (the Frame-0 hot-shell machines until the
+ * catalog is ready). Each list is reduced to this machine's answer before React sees it, so a row renders again only
+ * when its own machine connects or drops, never when another computer does.
+ */
+export function useRemoteEnvironmentConnected(environmentId: EnvironmentId | null): boolean {
+  const isReady = useConnectionsReady();
+  const projected = useAtomValue(workspaceConnections.environmentsAtom, (environments) =>
+    connectedIn(environments, environmentId),
+  );
+  const hotShell = useAtomValue(hotShellEnvironmentsAtom, (environments) =>
+    connectedIn(environments, environmentId),
+  );
+  if (projected !== null) return projected;
+  return !isReady && hotShell !== null ? hotShell : false;
 }
 
 /** Non-subscribing reconnect action so thread routes do not subscribe to all environments. */

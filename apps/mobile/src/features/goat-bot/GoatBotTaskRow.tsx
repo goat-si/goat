@@ -4,7 +4,7 @@ import type { EnvironmentId } from "@goat/contracts";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
-import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
+import { useRemoteEnvironmentConnected } from "../../state/use-remote-environment-registry";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { GoatBotLinkedText } from "./GoatBotLinkedText";
 import { GoatBotMarkdown } from "./GoatBotMarkdown";
@@ -43,17 +43,11 @@ export function GoatBotTaskRow(props: {
   const titleText = useScaledTextRole("body");
   const metaText = useScaledTextRole("label");
   const target = card.target;
-  const { connectedEnvironments } = useRemoteConnectionStatus();
-  const unreachableHost =
-    target.kind === "thread" &&
-    target.host !== undefined &&
-    !connectedEnvironments.some(
-      (environment) =>
-        environment.environmentId === target.environmentId &&
-        environment.connectionState === "connected",
-    )
-      ? target.host
-      : null;
+  const remoteHost = target.kind === "thread" ? target.host : undefined;
+  const remoteConnected = useRemoteEnvironmentConnected(
+    target.kind === "thread" && remoteHost !== undefined ? target.environmentId : null,
+  );
+  const unreachableHost = remoteHost !== undefined && !remoteConnected ? remoteHost : null;
   const opensThread = target.kind === "thread" && unreachableHost === null;
   const taskClosed = props.onOpenTask !== undefined && props.offline === true;
   const action = props.onOpenTask

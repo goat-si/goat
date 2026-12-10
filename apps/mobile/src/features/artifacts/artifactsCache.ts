@@ -4,7 +4,7 @@ import type { ArtifactDetail, ArtifactRecord } from "./artifactsModel";
 // Offline copies of what this phone already read from a machine, in the hot-shell key-value store.
 // Versions are immutable, so a text is keyed by artifact, version id and content hash and never goes
 // stale; only its lifetime in the cache is bounded. Shown offline with a "Cached copy" badge. A live list
-// that leaves an artifact out (deleted on the machine) drops its cached versions and texts.
+// read to its last page that leaves an artifact out (deleted on the machine) drops its cached versions and texts.
 
 const PREFIX = "artifacts:v1";
 /** Texts kept per machine; the least recently read go first. */
@@ -32,7 +32,12 @@ function parse<T>(raw: string | null): T | null {
 
 export interface ArtifactCache {
   readonly readList: () => Cached<ReadonlyArray<ArtifactRecord>> | null;
-  readonly writeList: (list: ReadonlyArray<ArtifactRecord>, now: number) => void;
+  /** `complete`: the list holds every artifact on the machine, so cached copies of the others can go. */
+  readonly writeList: (
+    list: ReadonlyArray<ArtifactRecord>,
+    now: number,
+    options?: { readonly complete: boolean },
+  ) => void;
   readonly readDetail: (artifactId: string) => Cached<ArtifactDetail> | null;
   readonly writeDetail: (detail: ArtifactDetail, now: number) => void;
   readonly readText: (artifactId: string, versionId: string, sha: string) => Cached<string> | null;
@@ -71,13 +76,16 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
   };
   const cache: ArtifactCache = {
     readList: () => read<ReadonlyArray<ArtifactRecord>>(listKey),
-    writeList: (list, now) =>
+    writeList: (list, now, options) =>
       safe(() => {
         const listed = new Set(list.map((record) => record.artifactId));
+        // A list cut at the page cap leaves out artifacts that still exist: it removes nothing.
         const gone = new Set(
-          (read<ReadonlyArray<ArtifactRecord>>(listKey)?.value ?? [])
-            .map((record) => record.artifactId)
-            .filter((id) => !listed.has(id)),
+          options?.complete === true
+            ? (read<ReadonlyArray<ArtifactRecord>>(listKey)?.value ?? [])
+                .map((record) => record.artifactId)
+                .filter((id) => !listed.has(id))
+            : [],
         );
         kv.setStringSync(listKey, JSON.stringify({ value: list, savedAtMs: now }));
         if (gone.size === 0) return;
