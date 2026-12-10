@@ -205,10 +205,10 @@ struct Log(Arc<Mutex<PreparationLog>>);
 
 impl Log {
     fn note(&self, line: &str) {
-        self.0.lock().unwrap().append(line);
+        super::prep_log::append_shared(&self.0, line);
     }
     fn render(&self) -> Option<String> {
-        self.0.lock().unwrap().render()
+        super::prep_log::render_shared(&self.0)
     }
 }
 
@@ -385,6 +385,9 @@ fn stop_requested(cancel: &Cancel) -> bool {
 
 #[cfg(all(test, unix))]
 mod deferred_setup_tests;
+
+#[cfg(test)]
+mod log_tests;
 
 /// Resolves once a stop is requested; never without a cancel channel (or once its sender is gone).
 async fn stop_signal(cancel: Cancel) {

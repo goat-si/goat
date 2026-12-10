@@ -739,13 +739,17 @@ export function HomeScreen(props: HomeScreenProps) {
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const paneVisible =
     primaryColumn !== null ? tabActive && primaryColumn.presented : props.visible !== false;
-  // Bots' running coding work, which can exist when no row is listed (a bot's child thread), and other machines' live
-  // threads with no shell loaded here (#4502 live heads; they carry no project, so a project filter hides them).
+  // Bots' running coding work, which can exist when no row is listed (a bot's child thread), heads the list. Other
+  // machines' live threads with no shell loaded here (#4502 live heads; they carry no project, so a project filter hides
+  // them) follow the list, so Priority stays first.
   const pane = primaryColumn ? "sidebar" : "screen";
-  const botsFold = hasSearchQuery ? null : (<>
-    {v2ScopedProjectGroup === null ? <ThreadListLiveHeads visible={paneVisible} pane={pane} threads={props.threads} selectedEnvironmentId={props.selectedEnvironmentId} onSelectThread={onSelectThread} /> : null}
+  const botsFold = hasSearchQuery ? null : (
     <ThreadListBotsFold visible={paneVisible} pane={pane} onSelectThread={onSelectThread} />
-  </>);
+  );
+  const otherMachines =
+    hasSearchQuery || v2ScopedProjectGroup !== null ? null : (
+      <ThreadListLiveHeads visible={paneVisible} pane={pane} threads={props.threads} selectedEnvironmentId={props.selectedEnvironmentId} onSelectThread={onSelectThread} />
+    );
   const projectOptions = useMemo(
     () => props.projectOptions ?? homeProjectFilterOptions(projectScopes, props.threads),
     [props.projectOptions, projectScopes, props.threads],
@@ -826,6 +830,7 @@ export function HomeScreen(props: HomeScreenProps) {
         >
           {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
           {botsFold}
+          {otherMachines}
           {emptyState.showSkeleton ? (
             <View className="flex-1 pt-2">
               <ThreadListSkeleton rows={6} label={emptyState.title} />
@@ -949,6 +954,7 @@ export function HomeScreen(props: HomeScreenProps) {
           {threadFilters}
           {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
           {botsFold}
+          {otherMachines}
           <View className="flex-1 items-center justify-center">{v2ListEmpty}</View>
         </View>
       </View>
@@ -995,20 +1001,23 @@ export function HomeScreen(props: HomeScreenProps) {
                 extraData={v2ExtraData}
                 ListHeaderComponent={v2ListHeader}
                 ListFooterComponent={
-                  settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
-                    <ThreadListV2ShowMoreRow
-                      hiddenCount={threadListV2Layout.hiddenSettledCount}
-                      {...(olderSettledShelf.loading
-                        ? { state: "loading" as const }
-                        : olderSettledShelf.failed
-                          ? { state: "failed" as const }
-                          : {})}
-                      onPress={() => {
-                        olderSettledShelf.retry();
-                        showMoreSettled();
-                      }}
-                    />
-                  ) : null
+                  <>
+                    {settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
+                      <ThreadListV2ShowMoreRow
+                        hiddenCount={threadListV2Layout.hiddenSettledCount}
+                        {...(olderSettledShelf.loading
+                          ? { state: "loading" as const }
+                          : olderSettledShelf.failed
+                            ? { state: "failed" as const }
+                            : {})}
+                        onPress={() => {
+                          olderSettledShelf.retry();
+                          showMoreSettled();
+                        }}
+                      />
+                    ) : null}
+                    {otherMachines}
+                  </>
                 }
                 ListEmptyComponent={v2ListEmpty}
                 style={{ flex: 1 }}

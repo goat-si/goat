@@ -12,6 +12,14 @@ import {
 } from "./composerAttachmentPolicy.ts";
 
 describe("cyrb53 and attachment deduplication", () => {
+  it("keeps a file whose content hash differs even when its metadata matches", () => {
+    const item = { type: "file" as const, name: "a.txt", mimeType: "text/plain", sizeBytes: 4, lastModified: 1000 };
+    const existing = [{ ...item, contentHash: "first" }];
+    const incoming = [{ ...item, contentHash: "second" }, { ...item, contentHash: undefined }, { ...item, contentHash: "first" }];
+    const result = deduplicateAttachmentBatch(existing, incoming, composerAttachmentDedupKeys);
+    expect(result.accepted).toEqual(incoming.slice(0, 2));
+    expect(result.duplicates).toEqual([incoming[2]]);
+  });
   it("produces deterministic 53-bit hashes for strings and byte arrays", () => {
     expect(cyrb53("hello world")).toBe(cyrb53("hello world"));
     expect(cyrb53("hello world")).not.toBe(cyrb53("hello world!"));

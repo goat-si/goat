@@ -801,18 +801,17 @@ pub fn fit_compact_tool_output(meta: &mut CompactToolOutput) {
         }
     }
     while !compact_tool_output_is_writable(meta) {
-        let Some(calls) = meta
-            .screen_run
-            .as_mut()
-            .and_then(|screen| screen.calls.as_mut())
-        else {
+        let Some(screen) = meta.screen_run.as_mut() else {
+            break;
+        };
+        let Some(calls) = screen.calls.as_mut() else {
             break;
         };
         if calls.pop().is_none() {
             break;
         }
         if calls.is_empty() {
-            meta.screen_run.as_mut().unwrap().calls = None;
+            screen.calls = None;
         }
     }
     if !compact_tool_output_is_writable(meta) {

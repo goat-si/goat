@@ -41,8 +41,10 @@ cp "$repo/docs/v1-lift-inventory.md" "$tree/docs/"
 # Workspace packages whose lifted files the web uses in place (scripts/v1-lift.py WORKSPACE_PKG_RE): sources only,
 # plus schema/ (source-control-github/schema/github.graphql.ts, imported by the pinned GraphQL server modules).
 for pkg in "$repo"/packages/v1/contracts "$repo"/packages/v1/shared "$repo"/packages/v1/client-runtime "$repo"/packages/v1/provider-* "$repo"/packages/v1/source-control-*; do
+  [ -d "$pkg/src" ] || continue
   mkdir -p "$tree/packages/v1/$(basename "$pkg")"
   cp -R "$pkg/src" "$tree/packages/v1/$(basename "$pkg")/"
+  cp "$pkg/package.json" "$tree/packages/v1/$(basename "$pkg")/"
   if [ -d "$pkg/schema" ]; then cp -R "$pkg/schema" "$tree/packages/v1/$(basename "$pkg")/"; fi
 done
 if [ -d "$repo/apps/web/node_modules/@base-ui/react" ]; then
@@ -111,17 +113,18 @@ for gen in apps/web/src/v1/aliases.json apps/web/src/v1/workspace-bridges.json d
   cmp -s "$tree/$gen" "$keep" || fail "write mode restores $gen"
 done
 
-ws="packages/v1/source-control-github/src/shared/icon.ts"
+# A verbatim (never adapted) lifted file of a workspace package that outlives the forge packages.
+ws="packages/v1/contracts/src/sourceControl.ts"
 [ -f "$tree/$ws" ] || fail "fixture: workspace package file $ws exists"
 cp "$tree/$ws" "$keep"
 printf '// drift\n' >>"$tree/$ws"
 if lift --check; then fail "--check passes with a drifted workspace package file"; else
-  grep -qF "lifted file differs from v1: packages/source-control-github/src/shared/icon.ts (used in place at $ws" "$out" ||
+  grep -qF "lifted file differs from v1: packages/contracts/src/sourceControl.ts (used in place at $ws" "$out" ||
     fail "--check names the drifted workspace package file"; fi
 if lift; then fail "write mode exits 0 with a drifted workspace package file"; fi
 grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a workspace package file"
 cp "$keep" "$tree/$ws"
-[ ! -e "$tree/apps/web/src/v1/packages/source-control-github" ] || fail "write mode copied a workspace package under apps/web/src/v1/packages/"
+[ ! -e "$tree/apps/web/src/v1/packages/contracts" ] || fail "write mode copied a workspace package under apps/web/src/v1/packages/"
 lift --check || fail "--check after restoring the workspace package file"
 
 ws="packages/v1/contracts/src/acpRegistry.ts"
@@ -144,6 +147,33 @@ if lift; then fail "write mode exits 0 with a drifted client-runtime file"; fi
 grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a client-runtime file"
 cp "$keep" "$tree/$ws"
 [ ! -e "$tree/apps/web/src/v1/packages" ] || fail "write mode recreated apps/web/src/v1/packages/"
+
+# An alias-only package bridge needs no mirror; a relative import of the same module does.
+alias='@goat/provider-acp-registry/localPresets'
+mirror='apps/web/src/v1/packages/provider-acp-registry/src/localPresets.ts'
+adapted='apps/web/src/v1/components/settings/AddProviderInstanceDialog.tsx'
+list="$tree/scripts/v1-lift.d/providers.txt"
+grep -qF "\"$alias\"" "$tree/apps/web/src/v1/aliases.json" || fail "fixture: provider alias exists"
+[ ! -e "$tree/$mirror" ] || fail "alias-only bridge created a mirror"
+cp "$tree/$adapted" "$work/adapted"
+cp "$list" "$work/providers"
+printf '\nimport "../../../../../packages/provider-acp-registry/src/localPresets.ts";\n' >>"$tree/$adapted"
+digest="$(shasum -a 256 "$tree/$adapted" | cut -d' ' -f1)"
+python3 - "$list" "$digest" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s = re.sub(r'(adapted:apps/web/src/components/settings/AddProviderInstanceDialog\.tsx )\w+',
+           lambda m: m.group(1) + sys.argv[2], s)
+p.write_text(s)
+PY
+lift || fail "relative package bridge write mode"
+[ -f "$tree/$mirror" ] || fail "relative package bridge has no mirror"
+lift --check || fail "relative package bridge --check"
+cp "$work/adapted" "$tree/$adapted"
+cp "$work/providers" "$list"
+lift || fail "remove relative bridge mirror after restoring alias-only import"
+[ ! -e "$tree/$mirror" ] || fail "alias-only bridge kept its mirror"
 
 # A client-runtime module the web answers from the seam (bridge: line, or a module lifted files import but the lift
 # never copies) is listed in workspace-bridges.json; no re-export file is written inside packages/v1/client-runtime.

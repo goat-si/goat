@@ -52,6 +52,8 @@ function makeValidInfoPlistXml(
 <dict>
   <key>CFBundleIdentifier</key>
   <string>${bundleId}</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.5</string>
   <key>CFBundleShortVersionString</key>
   <string>${version}</string>
   <key>GOAT2Commit</key>
@@ -338,11 +340,12 @@ describe("XML plist, binary format, and bundled public key validators", () => {
   it("validates CFBundleIdentifier, metadata, entitlements, ELF, PE, NSIS, Mach-O, and bundled public key", async () => {
     const parsed = parseXmlPlist(makeValidInfoPlistXml(NIGHTLY_VERSION, TEST_SHA, "si.goat.goat2.nightly")) as Record<string, unknown>;
     assert.deepEqual(checkInfoPlistProblems(parsed, { version: NIGHTLY_VERSION, sha: TEST_SHA, bundleId: "si.goat.goat2.nightly" }), []);
+    assert.ok(checkInfoPlistProblems({ ...parsed, LSMinimumSystemVersion: "13.0" }, { version: NIGHTLY_VERSION, sha: TEST_SHA }).some((issue) => issue.includes("LSMinimumSystemVersion")));
     const badInfo = checkInfoPlistProblems(
       { CFBundleIdentifier: "si.goat.goat2.nightly", CFBundleShortVersionString: "0.0.1", GOAT2Commit: "deadbeef", GOAT2Dirty: true, NSCameraUsageDescription: "cam" },
       { version: STABLE_VERSION, sha: TEST_SHA, bundleId: "si.goat.goat2" },
     );
-    assert.equal(badInfo.length, 6);
+    assert.equal(badInfo.length, 7);
     assert.deepEqual(checkEntitlementsProblems(parseXmlPlist(VALID_ENTITLEMENTS_XML) as Record<string, unknown>), []);
     assert.equal(
       checkEntitlementsProblems({
@@ -424,7 +427,7 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
       assert.ok(report.checks.some((c) => c.includes("Contents/Resources/bin/goat2-pen Mach-O arm64")), "goat2-pen is a Mach-O arm64 binary");
       assert.ok(report.checks.some((c) => c.endsWith("Contents/Resources/bin/goat2-pen codesign")), "goat2-pen's own signature is verified");
       for (const archive of [".dmg", ".zip"]) {
-        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses: RunAsNode=ENABLE")), `${archive} app fuses checked`);
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses: RunAsNode=DISABLE")), `${archive} app fuses checked`);
         assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith(`ASAR integrity: Resources/app.asar SHA256=${MAC_ASAR_HASH}`)), `${archive} app.asar checked`);
       }
       assert.equal(state.attached, true);

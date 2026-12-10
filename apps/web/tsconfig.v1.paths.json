@@ -372,43 +372,43 @@
         "./../../packages/v1/contracts/src/settings.ts"
       ],
       "@goat/provider-acp-registry/client": [
-        "./../../packages/v1/provider-acp-registry/src/client.ts"
+        "./src/v1/seam/packages/provider-acp-registry/src/client.ts"
       ],
       "@goat/provider-acp-registry/localPresets": [
-        "./../../packages/v1/provider-acp-registry/src/localPresets.ts"
+        "./src/v1/seam/packages/provider-acp-registry/src/localPresets.ts"
       ],
       "@goat/provider-acp-registry/settings": [
-        "./../../packages/v1/provider-acp-registry/src/settings.ts"
+        "./src/v1/seam/packages/provider-acp-registry/src/settings.ts"
       ],
       "@goat/provider-claude-cloud/client": [
-        "./../../packages/v1/provider-claude-cloud/src/client.ts"
+        "./src/v1/seam/packages/provider-claude-cloud/src/client.ts"
       ],
       "@goat/provider-core/client": [
-        "./../../packages/v1/provider-core/src/client.ts"
+        "./src/v1/seam/packages/provider-core/src/client.ts"
       ],
       "@goat/provider-cursor/client": [
-        "./../../packages/v1/provider-cursor/src/client.ts"
+        "./src/v1/seam/packages/provider-cursor/src/client.ts"
       ],
       "@goat/provider-devin-cloud/client": [
-        "./../../packages/v1/provider-devin-cloud/src/client.ts"
+        "./src/v1/seam/packages/provider-devin-cloud/src/client.ts"
       ],
       "@goat/provider-fx/client": [
-        "./../../packages/v1/provider-fx/src/client.ts"
+        "./src/v1/seam/packages/provider-fx/src/client.ts"
       ],
       "@goat/provider-grok/client": [
-        "./../../packages/v1/provider-grok/src/client.ts"
+        "./src/v1/seam/packages/provider-grok/src/client.ts"
       ],
       "@goat/provider-muse/client": [
-        "./../../packages/v1/provider-muse/src/client.ts"
+        "./src/v1/seam/packages/provider-muse/src/client.ts"
       ],
       "@goat/provider-opencode/client": [
-        "./../../packages/v1/provider-opencode/src/client.ts"
+        "./src/v1/seam/packages/provider-opencode/src/client.ts"
       ],
       "@goat/provider-pi/client": [
-        "./../../packages/v1/provider-pi/src/client.ts"
+        "./src/v1/seam/packages/provider-pi/src/client.ts"
       ],
       "@goat/provider-pi/omo/client": [
-        "./../../packages/v1/provider-pi/src/omoClient.ts"
+        "./src/v1/seam/packages/provider-pi/src/omoClient.ts"
       ],
       "@goat/shared/Array": [
         "./../../packages/v1/shared/src/Array.ts"
@@ -709,9 +709,6 @@
       ],
       "@goat/source-control-core/shared/definition": [
         "./../../packages/v1/source-control-core/src/shared/definition.ts"
-      ],
-      "@goat/source-control-core/shared/threadPullRequests": [
-        "./../../packages/v1/source-control-core/src/shared/threadPullRequests.ts"
       ],
       "@goat/source-control-cursor-origin/shared/definition": [
         "./../../packages/v1/source-control-cursor-origin/src/shared/definition.ts"

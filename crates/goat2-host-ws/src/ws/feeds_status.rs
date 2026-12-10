@@ -123,7 +123,8 @@ pub(super) type ProvidersFlush =
 pub(super) async fn flush_providers(subs: &ProvidersFlush) {
     let waits: Vec<oneshot::Receiver<()>> = subs
         .lock()
-        .expect("providers subs")
+        // A map of flush senders: a panicking holder leaves at most one entry more or less.
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .values()
         .filter_map(|flush| {
             let (done, wait) = oneshot::channel();
@@ -803,3 +804,7 @@ mod account_join_feed_tests {
         assert!(visible_account_join_approvals(false, &host).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "feeds_status_poison_tests.rs"]
+mod poison_tests;

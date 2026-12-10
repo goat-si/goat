@@ -12,7 +12,11 @@ import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { filesThreadFolder } from "../goat2/files/hostFiles.ts";
-import { mintAssetResourceUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
+import {
+  isWaitingForDesktopHostHttpBase,
+  mintAssetResourceUrl,
+  type MintedAssetUrl,
+} from "../goat2/timeline/assetUrl.ts";
 import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../goat2/timeline/threadContext.ts";
 
 export type AssetUrlState = (
@@ -44,6 +48,10 @@ type CacheEntry =
 
 const assetUrlCache = new Map<string, CacheEntry>();
 const inFlightMints = new Map<string, Promise<MintedAssetUrl | null>>();
+// Keys a mounted consumer shows, counted per consumer. Eviction skips them: evicting a shown key makes its consumer mint
+// it again, which evicts the next shown key, an endless mint cycle once more than MAX_CACHED keys are on screen. The
+// cache can then exceed MAX_CACHED by at most the number of keys on screen.
+const heldKeys = new Map<string, number>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
@@ -69,6 +77,25 @@ function subscribeCache(listener: () => void): () => void {
 
 function getCacheVersion(): number {
   return cacheVersion;
+}
+
+function holdKeys(keys: ReadonlyArray<string>): () => void {
+  for (const key of keys) heldKeys.set(key, (heldKeys.get(key) ?? 0) + 1);
+  return () => {
+    for (const key of keys) {
+      const count = heldKeys.get(key) ?? 0;
+      if (count <= 1) heldKeys.delete(key);
+      else heldKeys.set(key, count - 1);
+    }
+  };
+}
+
+function evictOldestUnheld(justWritten: string): void {
+  for (const candidate of assetUrlCache.keys()) {
+    if (assetUrlCache.size <= MAX_CACHED) return;
+    if (candidate === justWritten || heldKeys.has(candidate)) continue;
+    assetUrlCache.delete(candidate);
+  }
 }
 
 function clearAssetUrlCacheEntries(): void {
@@ -166,10 +193,7 @@ function writeCachedEntry(key: string, entry: CacheEntry, expectedEpoch: number)
   }
   assetUrlCache.delete(key);
   assetUrlCache.set(key, entry);
-  if (assetUrlCache.size > MAX_CACHED) {
-    const oldest = assetUrlCache.keys().next().value;
-    if (oldest !== undefined) assetUrlCache.delete(oldest);
-  }
+  if (assetUrlCache.size > MAX_CACHED) evictOldestUnheld(key);
   emitCacheChange();
   return true;
 }
@@ -234,8 +258,10 @@ export function useAssetUrlState(
     (entry === null || (entry.kind === "ok" && !entryFresh));
 
   useEffect(() => {
-    if (!needsMint || key === null || client === null || resource === null) {
-      return;
+    if (key === null) return;
+    const release = holdKeys([key]);
+    if (!needsMint || client === null || resource === null) {
+      return release;
     }
     const epoch = currentCacheEpoch();
     let pending = inFlightMints.get(key);
@@ -249,13 +275,14 @@ export function useAssetUrlState(
           }
           if (minted !== null) {
             writeCached(key, minted, epoch);
-          } else {
+          } else if (!isWaitingForDesktopHostHttpBase()) {
             writeFailed(key, epoch);
           }
           return minted;
         });
       inFlightMints.set(key, pending);
     }
+    return release;
     // Deps on purpose: resource is serialized into key and deduplicated via inFlightMints.
   }, [needsMint, key, client, threadId, cwd]);
 
@@ -313,7 +340,8 @@ export function useAssetUrls(
   const signature = keys.join("\u0000");
 
   useEffect(() => {
-    if (resources.length === 0 || !client || !open) return;
+    const release = holdKeys(keys.filter((key): key is string => key !== null));
+    if (resources.length === 0 || !client || !open) return release;
 
     const missing = resources.flatMap((resource, index) => {
       const key = keys[index];
@@ -324,7 +352,7 @@ export function useAssetUrls(
       if (inFlightMints.has(key)) return [];
       return [{ key, resource }];
     });
-    if (missing.length === 0) return;
+    if (missing.length === 0) return release;
 
     const epoch = currentCacheEpoch();
     for (const { key, resource } of missing) {
@@ -339,7 +367,7 @@ export function useAssetUrls(
           }
           if (minted !== null) {
             writeCached(key, minted, epoch);
-          } else {
+          } else if (!isWaitingForDesktopHostHttpBase()) {
             writeFailed(key, epoch);
           }
           return minted;
@@ -351,8 +379,11 @@ export function useAssetUrls(
         });
       inFlightMints.set(key, promise);
     }
-    // Deps on purpose: keyed by the serialized resource signature and connection; inFlightMints deduplicates across sibling completions.
-  }, [signature, client, open, timelineThreadId, timelineCwd]);
+    return release;
+    // Deps on purpose: keyed by the serialized resource signature, the connection and the cache version. The version
+    // re-runs this scan when a mounted key's entry went stale (the host's one-hour token) or was evicted by newer assets,
+    // so the row mints it again instead of turning blank; inFlightMints keeps sibling completions from minting twice.
+  }, [signature, client, open, timelineThreadId, timelineCwd, version]);
 
   // Recomputed when the keys or the cache version change (the cache and the clock live outside React): React Compiler
   // caches this call on its arguments, the same inputs the hand-kept ref cache compared before.
