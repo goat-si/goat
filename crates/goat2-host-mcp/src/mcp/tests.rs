@@ -3533,6 +3533,76 @@ async fn concurrent_reservations_and_retryable_release() {
 }
 
 #[tokio::test]
+async fn thread_set_model_validates_before_reserving_key_and_rejects_blank_key() {
+    let (url, host) = serve().await;
+    // Malformed args (using `target` instead of `modelSelection`) must fail with a shape hint
+    // BEFORE reserving `clientRequestId`, so a corrected retry with the same key succeeds.
+    let bad = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({
+            "path": "thread.set_model",
+            "args": {
+                "threadId": "thr_1",
+                "target": { "model": "gpt-6.1-terra" },
+                "clientRequestId": "set-model-retry-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bad["status"], "error", "{bad}");
+    assert_eq!(bad["error"]["reason"], "invalid_params", "{bad}");
+    assert!(
+        bad["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("modelSelection")),
+        "expected model shape hint, got {bad}"
+    );
+    assert!(host.routes.lock().unwrap().is_empty());
+
+    // Blank clientRequestId must be rejected before reaching the host.
+    let blank = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({
+            "path": "thread.set_model",
+            "args": {
+                "threadId": "thr_1",
+                "modelSelection": { "model": "gpt-6.1-terra" },
+                "clientRequestId": "   "
+            }
+        }),
+    )
+    .await;
+    assert_eq!(blank["status"], "error", "{blank}");
+    assert_eq!(blank["error"]["reason"], "invalid_params", "{blank}");
+    assert!(host.routes.lock().unwrap().is_empty());
+
+    // Corrected retry using the exact same clientRequestId succeeds cleanly (key was not burned).
+    let ok = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({
+            "path": "thread.set_model",
+            "args": {
+                "threadId": "thr_1",
+                "modelSelection": { "model": "gpt-6.1-terra" },
+                "clientRequestId": "set-model-retry-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &["thread.set_model"]
+    );
+}
+
+#[tokio::test]
 async fn discovery_pages_and_method_authentication() {
     let (url, _) = serve().await;
     let client = reqwest::Client::new();

@@ -258,10 +258,7 @@ impl TurnProjector {
 pub fn content_text(content: Option<&Value>) -> Option<String> {
     let content = content?;
     if let Some(items) = content.as_array() {
-        let joined: Vec<String> = items
-            .iter()
-            .filter_map(content_block_text)
-            .collect();
+        let joined: Vec<String> = items.iter().filter_map(content_block_text).collect();
         return (!joined.is_empty()).then(|| joined.join("\n"));
     }
     content_block_text(content)

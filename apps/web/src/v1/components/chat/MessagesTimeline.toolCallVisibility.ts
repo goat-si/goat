@@ -138,9 +138,12 @@ export function entriesShownForToolCallVisibility(
       continue;
     }
     const runId = entry.message.runId ?? null;
+    const terminalAttemptId = entry.attempt?.id ?? null;
     for (let prevIndex = index - 1; prevIndex >= 0; prevIndex -= 1) {
       const prev = entries[prevIndex];
       if (!prev || timelineEntryIsSteer(prev) || timelineEntryStartsResponse(prev)) break;
+      if (prev.attempt?.status === "superseded") break;
+      if ((prev.attempt?.id ?? null) !== terminalAttemptId) break;
       if (prev.kind === "message") {
         if (prev.message.role !== "assistant" || prev.message.streaming) break;
         if ((prev.message.runId ?? null) !== runId) break;

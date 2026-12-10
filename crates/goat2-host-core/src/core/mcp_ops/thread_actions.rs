@@ -343,6 +343,17 @@ impl Host {
         caller: &Caller,
         args: crate::api::ThreadSetModelArgs,
     ) -> SurfaceResult {
+        if args.client_request_id.trim().is_empty() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "clientRequestId is required",
+            );
+        }
+        let fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
         let outside = outside_client_for_caller(caller);
         let (id, own, ceiling) = if let Some(ref client) = outside {
             let Some(id) = args.thread_id.clone() else {
@@ -392,24 +403,15 @@ impl Host {
             };
             (id, own, ceiling)
         };
-        let fenced = match self.fence(caller).await {
-            Ok(guard) => guard,
-            Err(e) => return *e,
-        };
         let _fenced = if own {
             drop(fenced);
             None
         } else {
             Some(fenced)
         };
-        self.apply_thread_set_model(
-            &id,
-            args.model_selection,
-            args.client_request_id,
-            ceiling,
-            own,
-        )
-        .await
+        let command_key = mcp_command_key(caller, "thread.set_model", &args.client_request_id);
+        self.apply_thread_set_model(&id, args.model_selection, command_key, ceiling, own)
+            .await
     }
 
     /// Shared local & remote-peer execution for `thread.set_model`, delegating to `ChangeThread`.
@@ -421,6 +423,13 @@ impl Host {
         ceiling: goat2_contracts::RuntimeMode,
         own_running_guard: bool,
     ) -> SurfaceResult {
+        if client_request_id.trim().is_empty() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "clientRequestId is required",
+            );
+        }
         let Some(card) = self.inner.store.card(id) else {
             return err(ErrorCode::NotFound, "thread_not_found", "thread not found");
         };
@@ -431,6 +440,13 @@ impl Host {
                 "Cannot change model on an archived thread.",
             );
         }
+        if crate::bot::registry::primary_bot_of_thread(self, id).is_some() {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Use bot.update to change a bot's primary default model.",
+            );
+        }
         if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) {
             return err(
                 ErrorCode::PermissionDenied,
@@ -438,18 +454,19 @@ impl Host {
                 "Target thread runtime mode exceeds caller ceiling.",
             );
         }
-        let selection = match patch.resolve_against(&card.engine.model_selection) {
-            Ok(sel) => sel,
-            Err(msg) => return err(ErrorCode::InvalidRequest, "invalid_params", msg),
-        };
-        if own_running_guard
+        let selection =
+            match goat2_host_ports::core::mcp_ops::resolve_thread_set_model_selection(&card, patch)
+            {
+                Ok(sel) => sel,
+                Err(msg) => return err(ErrorCode::InvalidRequest, "invalid_params", msg),
+            };
+        if (own_running_guard || card.active_run_id.is_some())
             && selection.instance_id != card.engine.provider_instance_id
-            && card.active_run_id.is_some()
         {
             return err(
                 ErrorCode::FailedPrecondition,
                 "provider_switch_busy",
-                "Cannot switch providers on an actively running thread.",
+                "Cannot switch providers while the thread has an active run; wait for idle or call thread.interrupt first.",
             );
         }
         let frame = crate::api::Command::ChangeThread {

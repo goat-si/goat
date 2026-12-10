@@ -128,10 +128,16 @@ pub(super) async fn handle_remote_surface(
                 Some(refused) => refused,
                 None => match serde_json::from_value::<crate::api::ThreadSetModelArgs>(args) {
                     Ok(d) => {
+                        let key = goat2_host_ports::remote_symmetry::remote_command_key(
+                            &peer.node_id,
+                            &caller_thread_id,
+                            "thread.set_model",
+                            &d.client_request_id,
+                        );
                         host.apply_thread_set_model(
                             &card.id,
                             d.model_selection,
-                            d.client_request_id,
+                            key,
                             ceiling,
                             false,
                         )

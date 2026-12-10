@@ -357,9 +357,12 @@ export function deriveTurnFolds(input: {
     // the substantive reply above it. Explicit `commentary` still folds.
     const trailingReplyEntryIds = new Set<string>();
     if (group.terminalEntry !== null && terminalEntryIndex > segmentStart) {
+      const terminalAttemptId = group.terminalEntry.attempt?.id ?? null;
       for (let index = terminalEntryIndex - 1; index >= segmentStart; index -= 1) {
         const prev = group.entries[index];
         if (!prev) break;
+        if (prev.attempt?.status === "superseded") break;
+        if ((prev.attempt?.id ?? null) !== terminalAttemptId) break;
         if (prev.kind === "message" && prev.message.role === "assistant" && !prev.message.streaming) {
           if (
             prev.projectedItem?.item.type === "assistant_message" &&

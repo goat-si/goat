@@ -332,3 +332,60 @@ pub fn normalize_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> goat2_cont
         other => other.clone(),
     }
 }
+
+/// Validates and resolves a `thread.set_model` patch against `card`:
+/// - refuses permission/Plan-mode option smuggling in `patch.options`, and
+/// - preserves option-based Plan-mode flags across model switches when `interaction_mode` is unset.
+pub fn resolve_thread_set_model_selection(
+    card: &goat2_contracts::ThreadCard,
+    patch: crate::api::ThreadModelSelectionPatch,
+) -> Result<goat2_contracts::ModelSelection, String> {
+    if let Some(opts) = &patch.options {
+        let is_bad =
+            |id: &str| crate::core::is_plan_mode_option_id(id) || is_plan_mode_option_id(id);
+        let bad = match opts {
+            crate::api::ThreadStartMcpOptions::List(list) => list
+                .iter()
+                .find(|opt| is_bad(&opt.id))
+                .map(|opt| opt.id.as_str()),
+            crate::api::ThreadStartMcpOptions::Map(map) => {
+                map.keys().find(|id| is_bad(id)).map(String::as_str)
+            }
+        };
+        if let Some(bad) = bad {
+            return Err(format!(
+                "modelSelection.options cannot modify interaction or permission mode option '{bad}'"
+            ));
+        }
+    }
+    let mut selection = patch.resolve_against(&card.engine.model_selection)?;
+    if crate::core::is_plan_mode_card(card) && card.engine.interaction_mode.is_none() {
+        let preserved: Vec<_> = card
+            .engine
+            .model_selection
+            .options
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .filter(|opt| {
+                crate::core::option_selects_plan_mode(opt)
+                    || (is_plan_mode_option_id(&opt.id)
+                        && matches!(
+                            &opt.value,
+                            goat2_contracts::ProviderOptionSelectionValue::Text(v)
+                                if is_plan_mode_key(v)
+                        ))
+            })
+            .cloned()
+            .collect();
+        if !preserved.is_empty() {
+            let target = selection.options.get_or_insert_with(Vec::new);
+            for opt in preserved {
+                if !target.iter().any(|existing| existing.id == opt.id) {
+                    target.push(opt);
+                }
+            }
+        }
+    }
+    Ok(selection)
+}

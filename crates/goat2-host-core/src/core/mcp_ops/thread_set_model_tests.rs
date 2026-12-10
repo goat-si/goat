@@ -320,3 +320,164 @@ async fn thread_set_model_refuses_archived_and_runtime_mode_escalation_and_allow
         "expected thread_archived, got {archived:?}"
     );
 }
+
+#[tokio::test]
+async fn thread_set_model_blocks_plan_option_smuggling_preserves_plan_mode_and_isolates_keys() {
+    let fx = fixture(|_| {}).await;
+    let caller = active_parent_caller(&fx).await;
+
+    // 1. Blank clientRequestId refused.
+    let blank = fx
+        .host
+        .thread_set_model(
+            &caller,
+            ThreadSetModelArgs {
+                thread_id: Some(fx.child.clone()),
+                host: None,
+                model_selection: patch(json!({"model": "gpt-6.1-terra"})),
+                client_request_id: "   ".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(blank, SurfaceResult::Error { ref error } if error.code == ErrorCode::InvalidRequest),
+        "expected InvalidRequest for blank key, got {blank:?}"
+    );
+
+    // 2. Plan / permission mode option smuggling is refused.
+    for key in ["mode", "permissionMode", "collaborationMode", "planMode"] {
+        let smuggle = fx
+            .host
+            .thread_set_model(
+                &caller,
+                ThreadSetModelArgs {
+                    thread_id: Some(fx.child.clone()),
+                    host: None,
+                    model_selection: patch(json!({
+                        "options": [{"id": key, "value": "default"}]
+                    })),
+                    client_request_id: format!("smuggle-{key}"),
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                smuggle,
+                SurfaceResult::Error { ref error } if error.code == ErrorCode::InvalidRequest
+            ),
+            "expected InvalidRequest smuggling {key}, got {smuggle:?}"
+        );
+    }
+
+    // 3. Option-based Plan mode on a target thread is preserved across a model switch.
+    fx.host
+        .command(ClientFrame::ChangeThread {
+            machine: None,
+            req_id: "seed-plan-opt".into(),
+            client_request_id: "seed-plan-opt".into(),
+            thread_id: fx.child.clone(),
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-5".into(),
+                options: Some(vec![ProviderOptionSelection {
+                    id: "permissionMode".into(),
+                    value: ProviderOptionSelectionValue::Text("plan".into()),
+                }]),
+            }),
+            runtime_mode: None,
+            interaction_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .expect("seed option-based plan mode");
+    let switched = fx
+        .host
+        .thread_set_model(
+            &caller,
+            ThreadSetModelArgs {
+                thread_id: Some(fx.child.clone()),
+                host: None,
+                model_selection: patch(json!({"model": "gpt-6.1-terra"})),
+                client_request_id: "plan-preserve-1".into(),
+            },
+        )
+        .await;
+    assert!(matches!(switched, SurfaceResult::Ok { .. }), "{switched:?}");
+    let after = fx.host.inner.store.card(&fx.child).unwrap();
+    assert!(
+        crate::core::is_plan_mode_card(&after),
+        "option-based Plan mode must survive a model switch: {:?}",
+        after.engine.model_selection
+    );
+
+    // 4. Cross-provider switch on an actively running child thread is refused with provider_switch_busy.
+    send_input_as(&fx.host, &fx.child, "child-active-run", "running work").await;
+    let child_run = tokio::time::timeout(HANG_GUARD, async {
+        loop {
+            if let Some(rt) = fx.host.runtime_of(&fx.child)
+                && let Some(run_id) = rt.active_run
+                && fx
+                    .host
+                    .inner
+                    .store
+                    .card(&fx.child)
+                    .is_some_and(|c| c.active_run_id.is_some())
+            {
+                break (rt.process_generation, run_id);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("child active run recorded");
+    let busy_switch = fx
+        .host
+        .thread_set_model(
+            &caller,
+            ThreadSetModelArgs {
+                thread_id: Some(fx.child.clone()),
+                host: None,
+                model_selection: patch(json!({
+                    "instanceId": "claude",
+                    "model": "claude-opus-5-5"
+                })),
+                client_request_id: "cross-provider-busy".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(
+            busy_switch,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::FailedPrecondition
+                    && error.reason == "provider_switch_busy"
+        ),
+        "expected provider_switch_busy on active child, got {busy_switch:?}"
+    );
+
+    // 5. Same clientRequestId from a different caller does not collide in host DedupeCache.
+    let other_caller = Caller {
+        process_generation: child_run.0,
+        thread_id: fx.child.clone(),
+        run_id: child_run.1,
+        kind: goat2_contracts::ThreadKind::Worker,
+    };
+    let reused_key_other_caller = fx
+        .host
+        .thread_set_model(
+            &other_caller,
+            ThreadSetModelArgs {
+                thread_id: None,
+                host: None,
+                model_selection: patch(
+                    json!({"options": [{"id": "reasoningEffort", "value": "low"}]}),
+                ),
+                client_request_id: "plan-preserve-1".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(reused_key_other_caller, SurfaceResult::Ok { .. }),
+        "namespaced command key must isolate callers: {reused_key_other_caller:?}"
+    );
+}

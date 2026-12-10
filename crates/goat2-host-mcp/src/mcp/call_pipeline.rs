@@ -380,6 +380,9 @@ impl Service {
                 serde_json::from_value::<goat2_contracts::MachineColorSetInput>(args.clone())
                     .map(|_| ())
             }
+            "thread.set_model" => {
+                serde_json::from_value::<api::ThreadSetModelArgs>(args.clone()).map(|_| ())
+            }
             _ if part5_ops::is_part5_path(path) => {
                 if let Err(message) = part5_ops::validate(path, &args) {
                     return invalid_args(e, &args, message);
@@ -528,6 +531,14 @@ impl Service {
             {
                 return invalid(e, "clientRequestId is required".into());
             }
+        }
+        if path == "thread.set_model"
+            && !args.get("clientRequestId").is_some_and(|v| {
+                v.as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 256)
+            })
+        {
+            return invalid(e, "clientRequestId is required".into());
         }
         if (path == "thread.organize"
             || path == "thread.resend"
