@@ -121,6 +121,8 @@ pub(crate) struct GitLabApi {
     identity: CredentialIdentity,
     fence: Option<DispatchFence>,
     binding: Option<std::sync::Arc<super::checkout::Binding>>,
+    /// Mutating requests of this call handed to the transport and not refused by its fence.
+    wrote: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl std::fmt::Debug for GitLabApi {
@@ -139,6 +141,7 @@ impl GitLabApi {
             identity,
             fence: None,
             binding: None,
+            wrote: Default::default(),
         }
     }
 
@@ -147,6 +150,12 @@ impl GitLabApi {
     pub fn with_fence(mut self, fence: DispatchFence) -> Self {
         self.fence = Some(fence);
         self
+    }
+
+    /// Whether a mutating request of this call may have been written: one was handed to the
+    /// transport and its fence did not refuse it. A failure before that is not an unknown outcome.
+    pub(crate) fn wrote(&self) -> bool {
+        self.wrote.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
 
     /// Re-prove the checkout binding before every request, as the helper re-read the folder's
@@ -252,7 +261,21 @@ impl GitLabApi {
         if let Some(fence) = &self.fence {
             fence.run(|| ()).map_err(GlError::Forge)?;
         }
-        let response = self.http.send(request).await.map_err(from_http)?;
+        let mutation = !method.is_read();
+        if mutation {
+            self.wrote.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let response = match self.http.send(request).await {
+            Ok(response) => response,
+            Err(ForgeHttpError::Fenced(error)) => {
+                // The connector refused it: it was never written.
+                if mutation {
+                    self.wrote.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                return Err(GlError::Forge(error));
+            }
+            Err(error) => return Err(from_http(error)),
+        };
         let status = response.status();
         if (200..300).contains(&status) {
             let headers = response.headers().clone();

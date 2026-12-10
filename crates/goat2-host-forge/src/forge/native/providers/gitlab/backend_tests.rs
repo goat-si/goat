@@ -412,8 +412,9 @@ async fn invalidation_between_requests_stops_the_next_one() {
         live,
     ))
     .await;
-    // A mutation method's failure after it started is an unknown outcome to the host.
-    assert_eq!(result.unwrap_err(), ForgeError::Transport);
+    // Only the GET left: the refused PUT was never written, so the answer is the fence's own
+    // error, not an unknown outcome (Step 6A review).
+    assert_eq!(result.unwrap_err(), ForgeError::Invalidated);
     assert_eq!(server.served(), 1, "the PUT must not leave");
 }
 
