@@ -179,6 +179,10 @@
     "./forge-definitions": {
       "types": "./src/forge-definitions/index.ts",
       "import": "./src/forge-definitions/index.ts"
+    },
+    "./provider-meta": {
+      "types": "./src/provider-meta/index.ts",
+      "import": "./src/provider-meta/index.ts"
     }
   },
   "scripts": {

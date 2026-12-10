@@ -98,7 +98,7 @@ WORKSPACE_PKG_RE = re.compile(r"^packages/((?:provider|source-control)-[a-z-]+|c
 
 def workspace_pkg(p):
     m = WORKSPACE_PKG_RE.match(p)
-    return m is not None and os.path.isdir(os.path.join(ROOT, "packages/v1", m.group(1)))
+    return m is not None and os.path.isfile(os.path.join(ROOT, "packages/v1", m.group(1), "package.json"))
 
 def mirror(p):
     """v1 apps/web/src/<X> -> <X>; v1 packages/... -> packages/... (layout shared with goat2_providers_ui).
@@ -321,6 +321,7 @@ def expand(lifted):
 def main(check):
     lifted = expand(lift_set())
     rows, aliases, bridges, problems, workspace_bridges = [], {}, {}, [], {}
+    relative_bridges = set()
     for p in sorted(BRIDGED):
         if p not in FILES: problems.append(f"bridge: line names no v1 file at {V1_REF}: {p}")
         if p in ADAPTED: problems.append(f"bridge: and adapted: lines both name {p}: a bridged module is never lifted")
@@ -363,7 +364,9 @@ def main(check):
                 if kind in ("SEAM", "GOAT2"):  # direct import of GOAT 2 code: nothing to generate
                     rows.append((f, spec, kind, tgt)); continue
                 kind = "LIFT" if tgt in lifted else "BRIDGE"
-                if kind == "BRIDGE": bridges.setdefault(tgt, set()).add(f)
+                if kind == "BRIDGE":
+                    bridges.setdefault(tgt, set()).add(f)
+                    relative_bridges.add(tgt)
                 rows.append((f, spec, kind, tgt))
             elif spec.startswith("@goat/"):
                 tgt = resolve_pkg(spec)
@@ -426,8 +429,8 @@ def main(check):
             problems.append(f"bridge not implemented: seam/{seam_rel(tgt)} (used by {', '.join(sorted(bridges[tgt]))})")
         if tgt.startswith("packages/"):
             if not os.path.exists(seam_file): problems.append(f"bridge not implemented: seam/{seam_rel(tgt)}")
-            # Lifted package files reach sibling bridges by relative path (./state/runtime.ts), which the alias map
-            # does not cover, so package bridges get the same mirrored re-export as app bridges.
+            # Aliases already resolve package imports; only relative imports need a mirror.
+            if tgt not in relative_bridges: continue
         mirror_path = os.path.join(OUT, mirror(tgt))
         if os.path.relpath(mirror_path, OUT).startswith((".." + os.sep, "seam" + os.sep)):
             problems.append(f"bridge re-export would land outside the v1 tree or in seam/: {os.path.relpath(mirror_path, ROOT)} ({tgt})"); continue

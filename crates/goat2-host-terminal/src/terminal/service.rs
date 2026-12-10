@@ -271,7 +271,11 @@ impl AttachHandle {
     /// The terminal's grid as the core last applied it, `at` the end of the buffer now (after a
     /// lagged subscription missed a [`TerminalEvent::Resized`]).
     pub fn grid(&self) -> GridChange {
-        self.0.state.lock().expect("terminal state").grid_now()
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .grid_now()
     }
 }
 
@@ -353,7 +357,10 @@ async fn queue_resize_frame(
     // Inside a gated call the client adds a deadline guard, so even an unguarded write may drop.
     let sure = allow.is_none() && goat2_engine_api::brain_deadline::call_brain_deadline().is_none();
     let id = {
-        let mut state = attached.state.lock().expect("terminal state");
+        let mut state = attached
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.settled_at((cols, rows)) {
             return Ok(());
         }
@@ -362,7 +369,11 @@ async fn queue_resize_frame(
     let queued = QueuedResize(attached.clone(), id);
     let on_sent: super::client::FrameCommit = Box::new(move || {
         let queued = queued;
-        let mut state = queued.0.state.lock().expect("terminal state");
+        let mut state = queued
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.applied(&queued.0.events, (cols, rows));
     });
     attached
@@ -388,7 +399,7 @@ impl Drop for QueuedResize {
         self.0
             .state
             .lock()
-            .expect("terminal state")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .unqueue_resize(self.1);
     }
 }
@@ -413,11 +424,18 @@ struct Attached {
 
 impl Attached {
     fn exited(&self) -> Option<Value> {
-        self.state.lock().expect("terminal state").exited.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .exited
+            .clone()
     }
 
     fn read(&self, from: Option<TerminalCursor>, max_bytes: usize) -> TerminalRead {
-        let state = self.state.lock().expect("terminal state");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.read_locked(&state, from, max_bytes)
     }
 
@@ -478,7 +496,10 @@ impl Registry {
             attached.revoked.store(true, Ordering::Release);
             let reason = json!({"reason": "not_owned"});
             {
-                let mut state = attached.state.lock().expect("terminal state");
+                let mut state = attached
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if state.exited.is_none() {
                     state.exited = Some(reason.clone());
                 }

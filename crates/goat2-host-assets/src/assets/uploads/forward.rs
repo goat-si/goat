@@ -92,7 +92,9 @@ impl AttachmentUploads {
         attachment_id: &str,
     ) -> Option<(ChatAttachment, String)> {
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = self.thread_dir(thread_id)?;
         let record = Self::read_record(&dir).ok()?;
         let upload = record.uploads.get(attachment_id)?;
@@ -110,7 +112,9 @@ impl AttachmentUploads {
         open_after: u64,
     ) -> KeyedUploads {
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = KeyedUploads::default();
         let Some(record) = self
             .thread_dir(thread_id)
@@ -144,7 +148,9 @@ impl AttachmentUploads {
     /// draft area's id for a draft): the receiver of an agent's files checks a granted upload by it.
     pub fn upload_key(&self, thread_id: &ThreadId, attachment_id: &str) -> Option<String> {
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = self.thread_dir(thread_id)?;
         let record = Self::read_record(&dir).ok()?;
         record

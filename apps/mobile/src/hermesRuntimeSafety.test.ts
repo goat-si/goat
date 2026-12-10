@@ -270,7 +270,7 @@ function workspacePackages(): ReadonlyArray<WorkspacePackage> {
       if (json.name) out.push({ name: json.name, dir: NodePath.dirname(manifest), exports: json.exports, main: json.main });
     }
   }
-  // Longest name first, so "@goat/provider-acp-registry" wins over "@goat/provider-acp".
+  // Longest names first, so a longer workspace package wins over a matching prefix.
   return out.sort((a, b) => b.name.length - a.name.length);
 }
 
