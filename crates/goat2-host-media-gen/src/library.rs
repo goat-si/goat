@@ -366,9 +366,11 @@ impl MediaLibrary {
                 "Invalid library blob path.".into(),
             ));
         }
+        // The host itself serves the file: a studio blob reads in studio scope, a thread blob in its
+        // own thread's scope (the parent check above already pins the folder).
         let roots = crate::inputs::InputRoots {
             workspace_root: None,
-            thread_blobs_dir: Some(expected_root),
+            thread_blobs_dir: (item.origin != MediaLibraryOrigin::Studio).then_some(expected_root),
             data_dir: Some(self.data_dir.clone()),
         };
         if item.kind == MediaKind::Image {

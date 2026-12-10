@@ -1,9 +1,10 @@
 //! Symlink-safe anchored input reader for reference images, masks, keyframes, and source videos.
 //!
 //! Walks every path component with `O_NOFOLLOW` on Unix (using `openat` + `O_DIRECTORY` for
-//! intermediate folders) and canonical-root containment on Windows. Under `<data_dir>`, only
-//! thread blobs, library blobs and previews, and uploaded media inputs are admitted; secret
-//! dotfiles and `.git/` remain blocked.
+//! intermediate folders) and canonical-root containment on Windows. Under `<data_dir>`, a thread
+//! caller reads only its own thread's `blobs/`; the thread-less studio caller (no
+//! `thread_blobs_dir`, owner scope) may also read library blobs and previews, uploaded media inputs
+//! and any thread's blobs. Secret dotfiles and `.git/` remain blocked.
 //! Computes SHA-256 on the original bytes BEFORE any vendor compression.
 
 use std::fs::File;
@@ -199,15 +200,24 @@ fn resolve_anchored(
             .or_else(|_| candidate.strip_prefix(&canonical))
         {
             let segments = collect_relative_segments(rel)?;
+            // A thread caller is confined to its own thread's blobs; only the studio caller (no
+            // thread) reaches the library, uploads and other threads' blobs.
+            let studio_scope = roots.thread_blobs_dir.is_none();
+            let own_blobs = |id: &str| {
+                roots
+                    .thread_blobs_dir
+                    .as_ref()
+                    .is_some_and(|dir| dir == &data_dir.join("threads").join(id).join("blobs"))
+            };
             let allowed = match segments.as_slice() {
                 [media, library, blobs, _]
                     if media == "media-gen"
                         && library == "library"
                         && (blobs == "blobs" || blobs == "thumbs") =>
                 {
-                    true
+                    studio_scope
                 }
-                [media, inputs, _] => media == "media-gen" && inputs == "inputs",
+                [media, inputs, _] => studio_scope && media == "media-gen" && inputs == "inputs",
                 [threads, id, blobs, _] => {
                     threads == "threads"
                         && blobs == "blobs"
@@ -215,6 +225,7 @@ fn resolve_anchored(
                             id.clone(),
                         ))
                         .is_ok()
+                        && (studio_scope || own_blobs(id))
                 }
                 _ => false,
             };

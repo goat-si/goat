@@ -163,6 +163,14 @@ impl MediaGenService {
         };
         let library_item_id = match library.and_then(|lib| lib.record(item, source_path)) {
             Ok(item) => Some(item.id),
+            // A studio output lives only in the library: without its record nobody can see it, so
+            // the request fails (the caller may retry). A chat output still has its thread copy.
+            Err(err) if ctx.thread_id.is_none() => {
+                tracing::warn!(error = %err, "Failed to record studio media in library");
+                return Err(MediaGenError::Storage(
+                    "The generated media could not be added to the library.".into(),
+                ));
+            }
             Err(err) => {
                 tracing::warn!(error = %err, "Failed to record generated media in library");
                 None

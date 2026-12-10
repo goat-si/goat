@@ -81,6 +81,7 @@ export interface MediaStudioStore {
   generate(request: MediaStudioGenerateRequest, count?: number): string[];
   cancel(jobId: string): void;
   dismiss(jobId: string): void;
+  /** Runs a failed job again with the same idempotency key (the host answers a finished one from its cache). */
   retry(jobId: string): string | null;
   /** Aborts every in-flight request (the view unmounting for good). */
   dispose(): void;
@@ -167,8 +168,9 @@ export function createMediaStudioStore<S extends MediaAbortSignal>(
     set({ items: state.items.map((item) => (item.id === id ? { ...item, ...patch } : item)) });
   }
 
-  function startJob(request: MediaStudioGenerateRequest): string {
-    const id = newRequestId();
+  /** `reuseId` keeps a retried job's idempotency key, so a request that did finish on the host is not run (or billed) again. */
+  function startJob(request: MediaStudioGenerateRequest, reuseId?: string): string {
+    const id = reuseId ?? newRequestId();
     const controller = createAbort();
     controllers.set(id, controller);
     const args = { ...request.args, clientRequestId: id } as MediaStudioGenerateRequest["args"];
@@ -282,7 +284,7 @@ export function createMediaStudioStore<S extends MediaAbortSignal>(
       const job = state.pending.find((p) => p.id === jobId && p.status === "failed");
       if (!job) return null;
       set({ pending: state.pending.filter((p) => p.id !== jobId) });
-      return startJob(job.request);
+      return startJob(job.request, job.id);
     },
     dispose() {
       disposed = true;

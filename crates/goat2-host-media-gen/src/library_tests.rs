@@ -231,3 +231,51 @@ fn input_upload_sniffs_and_is_confined() {
         .is_err()
     );
 }
+
+#[test]
+fn thread_callers_read_only_their_own_blobs_while_the_studio_reads_the_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = MediaLibrary::new(tmp.path()).unwrap();
+    let data_dir = fs::canonicalize(tmp.path()).unwrap();
+    let upload = lib.save_input(&png(false)).unwrap();
+    let studio_blob = lib
+        .write_blob(&format!("ml_{:032x}", 7), "png", &png(false))
+        .unwrap();
+    let own = data_dir.join("threads/thr_1/blobs/own.png");
+    let other = data_dir.join("threads/thr_2/blobs/other.png");
+    atomic_write(&own, &png(false)).unwrap();
+    atomic_write(&other, &png(false)).unwrap();
+    let read = |path: &Path, roots: &crate::inputs::InputRoots| {
+        crate::inputs::read_image_input(
+            &path.to_string_lossy(),
+            roots,
+            MEDIA_GENERATED_IMAGE_MAX_BYTES,
+        )
+        .is_ok()
+    };
+    let thread = crate::inputs::InputRoots {
+        workspace_root: None,
+        thread_blobs_dir: Some(data_dir.join("threads/thr_1/blobs")),
+        data_dir: Some(data_dir.clone()),
+    };
+    assert!(read(&own, &thread), "a thread reads its own blobs");
+    assert!(
+        !read(&other, &thread),
+        "a thread never reads another thread's blobs"
+    );
+    assert!(
+        !read(&studio_blob, &thread),
+        "a thread never reads studio library blobs"
+    );
+    assert!(
+        !read(Path::new(&upload.path), &thread),
+        "a thread never reads studio uploads"
+    );
+    let studio = crate::inputs::InputRoots {
+        workspace_root: None,
+        thread_blobs_dir: None,
+        data_dir: Some(data_dir.clone()),
+    };
+    assert!(read(&own, &studio) && read(&other, &studio));
+    assert!(read(&studio_blob, &studio) && read(Path::new(&upload.path), &studio));
+}

@@ -42,7 +42,9 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
   useFocusEffect(useCallback(() => {
     if (store.getState().status === "idle") void store.refresh(); else store.refreshIfStale();
     const subscription = AppState.addEventListener("change", (next) => { if (next === "active") store.refreshIfStale(); });
-    return () => subscription.remove();
+    // File links last an hour; an open gallery renews them before they lapse.
+    const timer = setInterval(() => store.refreshIfStale(), 60_000);
+    return () => { subscription.remove(); clearInterval(timer); };
   }, [store]));
   const columns = balanceMasonryColumns(state.items, 2, (item) => mediaAspect(item.aspectRatio, item.width, item.height));
   const labels = { all: gt("All"), images: gt("Images"), videos: gt("Videos"), saved: gt("Saved") };

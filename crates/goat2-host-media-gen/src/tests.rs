@@ -899,6 +899,21 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         "invalid_params"
     );
 
+    // A studio output lives only in the library: when it cannot be recorded the request fails
+    // instead of reporting a result nobody can find.
+    let blobs = data_dir.join("media-gen/library/blobs");
+    std::fs::remove_dir_all(&blobs).unwrap();
+    std::fs::write(&blobs, b"not a folder").unwrap();
+    studio_args.output_path = None;
+    assert_eq!(
+        svc.generate_image(&studio, &studio_args)
+            .await
+            .unwrap_err()
+            .code(),
+        "storage_error"
+    );
+    std::fs::remove_file(&blobs).unwrap();
+
     server.abort();
 }
 
