@@ -62,6 +62,9 @@ impl ForgejoProvider {
             }
             Err(error) => return Err(error),
         };
+        if !policy.is_object() {
+            return Err(Failure::new(FailureReason::Failed).into());
+        }
         let enabled = match policy.get("enable_status_check") {
             None => false,
             Some(value) => value
