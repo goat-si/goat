@@ -66,6 +66,8 @@ pub(crate) struct Shared {
     /// Tests: the source fingerprint the recorder's helper saw (`stable-fingerprint`); production
     /// uses the identity's own process-keyed fingerprint.
     pub source_fingerprint_override: Option<String>,
+    /// Whole-call deadline: a detail read makes several requests of 30 s each at most.
+    pub call_timeout: Duration,
     pub clock: Clock,
     pub gh_version: GhVersionProbe,
     gh_socket: GhSocketProbe,
@@ -97,6 +99,7 @@ impl Shared {
             config,
             origin_override,
             source_fingerprint_override: None,
+            call_timeout: Duration::from_secs(120),
             clock,
             gh_version,
             gh_socket,
@@ -441,6 +444,21 @@ pub(crate) struct Ctx {
     ticket: std::sync::Mutex<Option<Ticket>>,
     /// v1 `SourceControlRateLimit.Interactive`: every request of this call may use the reserve.
     interactive: bool,
+    /// What this call already got GitHub to accept, readable after its future is dropped.
+    receipts: Arc<Receipts>,
+}
+
+/// Mutations a call already got accepted (shared by every context derived from it), so a
+/// whole-call deadline can answer like the helper: result_unknown with `acceptedRuns`.
+#[derive(Debug, Default)]
+pub(crate) struct Receipts {
+    accepted_runs: std::sync::atomic::AtomicU8,
+}
+
+impl Receipts {
+    pub fn accepted_runs(&self) -> u8 {
+        self.accepted_runs.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// One request's admission, taken with its siblings before any of them was sent.
@@ -497,6 +515,7 @@ impl Ctx {
             fence,
             ticket: std::sync::Mutex::new(None),
             interactive: false,
+            receipts: Arc::new(Receipts::default()),
         }
     }
 
@@ -523,6 +542,21 @@ impl Ctx {
             snapshot["secretKind"] = serde_json::to_value(kind).unwrap_or(Value::Null);
         }
         snapshot
+    }
+
+    /// One workflow run re-run accepted by GitHub (rerun-all-checks).
+    pub fn record_accepted_run(&self) {
+        let runs = &self.receipts.accepted_runs;
+        let _ = runs.fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |n| n.checked_add(1),
+        );
+    }
+
+    /// The receipts of this call, kept by the caller across a deadline.
+    pub fn receipts(&self) -> Arc<Receipts> {
+        self.receipts.clone()
     }
 
     /// The pinned credential's scope (rate limits, quota, spend, caches).

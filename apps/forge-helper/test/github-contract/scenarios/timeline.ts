@@ -1,4 +1,4 @@
-import type { Scenario } from "../scenario.ts";
+import { at, patched, type Scenario } from "../scenario.ts";
 
 const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
 const activity = { data: { repository: { pullRequest: { author: null, commits: { nodes: [] }, comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } }, reviews: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } } };
@@ -6,48 +6,36 @@ const end = { hasNextPage: false, endCursor: null };
 const reviewPage = { data: { viewer: { login: "viewer" }, repository: { pullRequest: { reviewThreads: { totalCount: 0, pageInfo: end, nodes: [] }, viewerCanUpdate: true, viewerDidAuthor: false, author: null, reactionGroups: [], comments: { nodes: [] }, reviews: { nodes: [] }, reviewRequests: { nodes: [] }, latestReviews: { nodes: [] }, reviewDismissals: { pageInfo: end, nodes: [] }, commits: { nodes: [] } } } } };
 const oneThread = structuredClone(reviewPage);
 oneThread.data.repository.pullRequest.reviewThreads = { totalCount: 1, pageInfo: end, nodes: [{ id: "T1", path: "src/a.ts", line: 1, diffSide: "RIGHT", isResolved: false, isOutdated: false, comments: { totalCount: 1, pageInfo: end, nodes: [{ id: "TC1", body: "thread", createdAt: "2026-12-10T00:00:00Z", lastEditedAt: null, url: "https://github.com/acme/web/pull/7#discussion_1", isMinimized: false, author: null, pullRequestReview: null, reactionGroups: [], diffHunk: "@@ -1 +1 @@", originalStartLine: null, originalLine: 1 }] } }] } as typeof reviewPage.data.repository.pullRequest.reviewThreads;
-const tailThread = structuredClone(oneThread) as any;
-tailThread.data.repository.pullRequest.reviewThreads.nodes[0].comments.totalCount = 2;
-tailThread.data.repository.pullRequest.reviewThreads.nodes[0].comments.pageInfo = { hasNextPage: true, endCursor: "tail-1" };
-const tailComment = { ...tailThread.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[0], id: "TC2", body: "reply", createdAt: "2026-12-10T01:00:00Z" };
-const longTail = structuredClone(tailThread) as any;
-longTail.data.repository.pullRequest.reviewThreads.nodes[0].comments.pageInfo.endCursor = "0";
+const PR = ["data", "repository", "pullRequest"] as const;
+const THREAD = [...PR, "reviewThreads", "nodes", 0] as const;
+const tailThread = patched(oneThread, [[...THREAD, "comments", "totalCount"], 2], [[...THREAD, "comments", "pageInfo"], { hasNextPage: true, endCursor: "tail-1" }]);
+const tailComment = { ...(at(tailThread, [...THREAD, "comments", "nodes", 0]) as Record<string, unknown>), id: "TC2", body: "reply", createdAt: "2026-12-10T01:00:00Z" };
+const longTail = patched(tailThread, [[...THREAD, "comments", "pageInfo", "endCursor"], "0"]);
 const commitOid = "a".repeat(40);
-const commitActivity = structuredClone(activity) as any;
-commitActivity.data.repository.pullRequest.commits.nodes = [{ commit: { id: "COMMIT1", oid: commitOid, messageHeadline: "first", committedDate: "2026-12-10T00:00:00Z", parents: { totalCount: 1 }, authors: { nodes: [] } } }];
-const commitReviews = structuredClone(reviewPage) as any;
-commitReviews.data.repository.pullRequest.commits.nodes = [{ commit: { oid: commitOid, messageHeadline: "first", committedDate: "2026-12-10T00:00:00Z", authors: { nodes: [] } } }];
-const enriched = structuredClone(oneThread) as any;
+const commitActivity = patched(activity, [[...PR, "commits", "nodes"], [{ commit: { id: "COMMIT1", oid: commitOid, messageHeadline: "first", committedDate: "2026-12-10T00:00:00Z", parents: { totalCount: 1 }, authors: { nodes: [] } } }]]);
+const commitReviews = patched(reviewPage, [[...PR, "commits", "nodes"], [{ commit: { oid: commitOid, messageHeadline: "first", committedDate: "2026-12-10T00:00:00Z", authors: { nodes: [] } } }]]);
 const group = { content: "THUMBS_UP", viewerHasReacted: true, reactors: { totalCount: 2, nodes: [{ __typename: "User", login: "viewer" }, { __typename: "User", login: "alice" }] } };
-enriched.data.repository.pullRequest.reactionGroups = [group];
-enriched.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[0].reactionGroups = [group];
-enriched.data.repository.pullRequest.reviewRequests.nodes = [{ requestedReviewer: { __typename: "User", login: "alice", name: "Alice", avatarUrl: "https://example.com/a.png" } }];
-const pagedThreads = structuredClone(oneThread) as any;
-pagedThreads.data.repository.pullRequest.reviewThreads.pageInfo = { hasNextPage: true, endCursor: "threads-1" };
-const secondThread = structuredClone(oneThread) as any;
-secondThread.data.repository.pullRequest.reviewThreads.nodes[0].id = "T2";
-secondThread.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[0].id = "TC2";
-const dismissedActivity = structuredClone(activity) as any;
-dismissedActivity.data.repository.pullRequest.reviews.nodes = [{ id: "R1", body: "", state: "DISMISSED", submittedAt: "2026-12-10T00:00:00Z", lastEditedAt: null, url: "https://github.com/acme/web/pull/7#review-1", isMinimized: false, author: null }];
-const dismissedThreads = structuredClone(reviewPage) as any;
-dismissedThreads.data.repository.pullRequest.reviewDismissals.nodes = [{ __typename: "ReviewDismissedEvent", dismissalMessage: "superseded", review: { id: "R1" } }];
-dismissedThreads.data.repository.pullRequest.reviews.nodes = [{ id: "R1", lastEditedAt: "2026-12-10T01:00:00Z", author: null, reactionGroups: [group] }];
-const dismissalPages = structuredClone(dismissedThreads) as any;
-dismissalPages.data.repository.pullRequest.reviewDismissals = { pageInfo: { hasNextPage: true, endCursor: "dismissal-1" }, nodes: [] };
-const avatarActivity = structuredClone(activity) as any;
-avatarActivity.data.repository.pullRequest.author = { __typename: "User", login: "alice", name: "Alice", avatarUrl: "" };
-const avatarThreads = structuredClone(reviewPage) as any;
-avatarThreads.data.repository.pullRequest.author = { __typename: "User", login: "alice", avatarUrl: "https://example.com/alice.png" };
-const bothPages = structuredClone(activity) as any;
-bothPages.data.repository.pullRequest.comments.pageInfo = { hasNextPage: true, endCursor: "comments-1" };
-const commitPagedReviews = structuredClone(commitReviews) as any;
-commitPagedReviews.data.repository.pullRequest.reviewThreads = pagedThreads.data.repository.pullRequest.reviewThreads;
+const enriched = patched(oneThread,
+  [[...PR, "reactionGroups"], [group]],
+  [[...THREAD, "comments", "nodes", 0, "reactionGroups"], [group]],
+  [[...PR, "reviewRequests", "nodes"], [{ requestedReviewer: { __typename: "User", login: "alice", name: "Alice", avatarUrl: "https://example.com/a.png" } }]]);
+const pagedThreads = patched(oneThread, [[...PR, "reviewThreads", "pageInfo"], { hasNextPage: true, endCursor: "threads-1" }]);
+const secondThread = patched(oneThread, [[...THREAD, "id"], "T2"], [[...THREAD, "comments", "nodes", 0, "id"], "TC2"]);
+const dismissedActivity = patched(activity, [[...PR, "reviews", "nodes"], [{ id: "R1", body: "", state: "DISMISSED", submittedAt: "2026-12-10T00:00:00Z", lastEditedAt: null, url: "https://github.com/acme/web/pull/7#review-1", isMinimized: false, author: null }]]);
+const dismissedThreads = patched(reviewPage,
+  [[...PR, "reviewDismissals", "nodes"], [{ __typename: "ReviewDismissedEvent", dismissalMessage: "superseded", review: { id: "R1" } }]],
+  [[...PR, "reviews", "nodes"], [{ id: "R1", lastEditedAt: "2026-12-10T01:00:00Z", author: null, reactionGroups: [group] }]]);
+const dismissalPages = patched(dismissedThreads, [[...PR, "reviewDismissals"], { pageInfo: { hasNextPage: true, endCursor: "dismissal-1" }, nodes: [] }]);
+const avatarActivity = patched(activity, [[...PR, "author"], { __typename: "User", login: "alice", name: "Alice", avatarUrl: "" }]);
+const avatarThreads = patched(reviewPage, [[...PR, "author"], { __typename: "User", login: "alice", avatarUrl: "https://example.com/alice.png" }]);
+const bothPages = patched(activity, [[...PR, "comments", "pageInfo"], { hasNextPage: true, endCursor: "comments-1" }]);
+const commitPagedReviews = patched(commitReviews, [[...PR, "reviewThreads"], at(pagedThreads, [...PR, "reviewThreads"])]);
 export const scenarios: Scenario[] = [
   { file: "timeline/invalid-key.json", name: "timeline rejects an empty cwd", method: "pr.timeline", params: { ...key, cwd: "" }, answer: () => ({ status: 599 }) },
   { file: "timeline/enterprise-threads.json", name: "enterprise timeline with a review thread", method: "pr.timeline", params: { ...key, host: "ghe.example.com" }, answer: (request) => ({ body: request.query.includes("PullRequestActivity") ? activity : oneThread }) },
   { file: "timeline/commit-review-pages.json", name: "timeline interleaves commit stats and review pages", method: "pr.timeline", params: key, answer: (request) => ({ body: request.query.includes("PullRequestActivity") ? commitActivity : request.query.includes("PullRequestCommitStats") ? { data: { nodes: [{ __typename: "Commit", oid: commitOid, additions: 3, deletions: 1 }] } } : request.query.includes("ReviewThreadPages") ? secondThread : commitPagedReviews }) },
   { file: "timeline/concurrent-pages.json", name: "timeline pages activity and reviews", method: "pr.timeline", params: key, answer: (request) => ({ body: request.query.includes("PullRequestActivity") ? request.variables?.commentsAfter ? activity : bothPages : request.query.includes("ReviewThreadPages") ? secondThread : pagedThreads }) },
-  { file: "timeline/concurrent-multipage.json", name: "timeline interleaves three activity and review pages", method: "pr.timeline", params: key, answer: (request) => { const after = String(request.variables?.commentsAfter ?? request.variables?.after ?? ""); const intermediate = after === "comments-1" || after === "threads-1"; const last = after === "comments-2" || after === "threads-2"; if (request.query.includes("PullRequestActivity")) { const page = structuredClone(activity) as any; page.data.repository.pullRequest.comments.pageInfo = last ? end : { hasNextPage: true, endCursor: intermediate ? "comments-2" : "comments-1" }; return { body: page }; } const page = structuredClone(request.query.includes("ReviewThreadPages") ? secondThread : pagedThreads) as any; page.data.repository.pullRequest.reviewThreads.pageInfo = last ? end : { hasNextPage: true, endCursor: intermediate ? "threads-2" : "threads-1" }; return { body: page }; } },
+  { file: "timeline/concurrent-multipage.json", name: "timeline interleaves three activity and review pages", method: "pr.timeline", params: key, answer: (request) => { const after = String(request.variables?.commentsAfter ?? request.variables?.after ?? ""); const intermediate = after === "comments-1" || after === "threads-1"; const last = after === "comments-2" || after === "threads-2"; if (request.query.includes("PullRequestActivity")) return { body: patched(activity, [[...PR, "comments", "pageInfo"], last ? end : { hasNextPage: true, endCursor: intermediate ? "comments-2" : "comments-1" }]) }; return { body: patched(request.query.includes("ReviewThreadPages") ? secondThread : pagedThreads, [[...PR, "reviewThreads", "pageInfo"], last ? end : { hasNextPage: true, endCursor: intermediate ? "threads-2" : "threads-1" }]) }; } },
   { file: "timeline/avatars.json", name: "timeline restores author avatar", method: "pr.timeline", params: key, answer: (request) => ({ body: request.query.includes("PullRequestActivity") ? avatarActivity : avatarThreads }) },
   { file: "timeline/reviews-refused-reviewer.json", name: "timeline retries refused requested reviewer", method: "pr.timeline", params: key, answer: (request) => ({ body: request.query.includes("PullRequestActivity") ? activity : request.variables?.requestedReviewers === 50 ? { errors: [{ message: "forbidden", type: "FORBIDDEN", path: ["repository", "pullRequest", "reviewRequests", "nodes", 0, "requestedReviewer"] }] } : reviewPage }) },
   { file: "timeline/retry-while-paging.json", name: "timeline retries reviewer while activity pages", method: "pr.timeline", params: key, answer: (request) => ({ body: request.query.includes("PullRequestActivity") ? request.variables?.commentsAfter ? activity : bothPages : request.variables?.requestedReviewers === 50 ? { errors: [{ message: "forbidden", type: "FORBIDDEN", path: ["repository", "pullRequest", "reviewRequests", "nodes", 0, "requestedReviewer"] }] } : reviewPage }) },

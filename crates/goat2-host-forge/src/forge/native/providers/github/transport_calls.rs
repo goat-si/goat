@@ -40,6 +40,7 @@ impl Ctx {
             fence: self.fence.clone(),
             ticket: std::sync::Mutex::new(Some(ticket)),
             interactive: self.interactive,
+            receipts: self.receipts.clone(),
         }
     }
 
@@ -59,6 +60,7 @@ impl Ctx {
             fence: self.fence.clone(),
             ticket: std::sync::Mutex::new(None),
             interactive: true,
+            receipts: self.receipts.clone(),
         }
     }
 

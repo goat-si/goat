@@ -28,8 +28,6 @@ use crate::forge::{
 };
 use crate::secrets::SecretValue;
 
-/// Whole-call deadline: a detail read makes several requests of 30 s each at most.
-const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_IDENTITIES: usize = 64;
 
 type Dispatched<T> = Result<BoxFuture<'static, Result<T, ForgeBackendError>>, ForgeBackendError>;
@@ -143,6 +141,15 @@ impl GitHubBackend {
         }
     }
 
+    /// Tests: a shorter whole-call deadline.
+    #[cfg(test)]
+    pub(crate) fn with_call_timeout(mut self, deadline: Duration) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.call_timeout = deadline;
+        }
+        self
+    }
+
     /// Tests: report this source fingerprint in credential snapshots (the recorder's value).
     #[cfg(test)]
     pub(crate) fn with_source_fingerprint(mut self, fingerprint: &str) -> Self {
@@ -199,11 +206,24 @@ impl GitHubBackend {
         method: &'static str,
         params: Value,
     ) -> Result<Value, ForgeError> {
-        tokio::time::timeout(CALL_TIMEOUT, async move {
-            rpc::call(&cx, method, &params).await
-        })
+        let receipts = cx.receipts();
+        let deadline = cx.shared.call_timeout;
+        match tokio::time::timeout(
+            deadline,
+            async move { rpc::call(&cx, method, &params).await },
+        )
         .await
-        .unwrap_or(Err(ForgeError::Timeout))
+        {
+            Ok(answer) => answer,
+            // The helper never cancels a write it started: a mutating write cut by the deadline
+            // may have been applied, so it answers like the helper's result_unknown, with the
+            // re-runs GitHub already accepted.
+            Err(_) if wire::is_mutation(method) => Err(match receipts.accepted_runs() {
+                0 => ForgeError::Transport,
+                accepted_runs => ForgeError::PartialRerunUnknown { accepted_runs },
+            }),
+            Err(_) => Err(ForgeError::Timeout),
+        }
     }
 
     /// Tests: a context for `identity` without a fence.

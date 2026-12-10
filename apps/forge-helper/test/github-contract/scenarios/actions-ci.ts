@@ -49,6 +49,17 @@ export const scenarios: Scenario[] = [
    if (req.method === "GET") return { body: { ...run, id: req.path.includes("/43") ? 43 : 42, status: "completed", conclusion: "failure" } };
    return { status: req.path.includes("/43/") ? 403 : 201 };
  })),
+ scenario("rerun-all-checks-refused-first", "rerun-all-checks", (req) => {
+   if (req.query) {
+     const result = checkedCore("github.com");
+     const contexts = result.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes;
+     contexts.push({ ...contexts[0], context: "test", targetUrl: "https://github.com/acme/web/actions/runs/43" });
+     return { body: result };
+   }
+   if (req.method === "GET") return { body: { ...run, id: req.path.includes("/43") ? 43 : 42, status: "completed", conclusion: "failure" } };
+   // A definite refusal of the first run does not stop the batch; the second is accepted.
+   return { status: req.path.includes("/42/") ? 403 : 201 };
+ }),
  scenario("dispatch-yaml", "dispatch-workflow", (req) => req.path.includes("/contents/") ? { body: { encoding: "base64", content: Buffer.from("on:\n  workflow_dispatch:\n    inputs:\n      environment:\n        type: choice\n        required: true\n        options:\n          - dev\n          - prod\n").toString("base64") } } : dispatch()(req), { workflowId: 10, workflowInputs: { environment: "prod" } }),
  scenario("rerun-no-checks", "rerun-failed-checks", (req) => ({ body: core("github.com") })),
  scenario("rerun-wrong-run", "rerun-all-checks", (req) => req.query ? { body: checkedCore("github.com") } : { body: { ...run, id: 43, status: "completed", conclusion: "success" } }),

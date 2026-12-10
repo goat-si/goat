@@ -555,3 +555,60 @@ async fn credentialed_git_carries_the_token_only_in_the_child_environment() {
         super::transport::GhError::Request
     );
 }
+
+#[tokio::test]
+async fn a_write_cut_by_the_call_deadline_answers_unknown_with_accepted_reruns() {
+    use crate::forge::native::replay::{ContractFixture, ReplayServer, ResponseAction};
+    // rerun-all: run 42 accepted, then run 43's POST never answers while the call deadline passes.
+    let fixture = ContractFixture::load("github/actions-ci/rerun-all-checks-partial.json");
+    let mut exchanges = fixture.exchanges.clone();
+    let last = exchanges.len() - 1;
+    exchanges[last].response.action = Some(ResponseAction::Stall);
+    let server = ReplayServer::start(exchanges, TOKEN).await;
+    let backend = testkit::backend(server.origin(), None)
+        .with_call_timeout(std::time::Duration::from_secs(2));
+    let cx = backend
+        .test_context(
+            &testkit::identity("github.com", "octocat"),
+            &SecretValue::new(TOKEN),
+            "github.com",
+        )
+        .unwrap();
+    let error =
+        super::backend::GitHubBackend::call(cx, "pr.run_action", fixture.rpc.params.clone())
+            .await
+            .unwrap_err();
+    assert_eq!(error, ForgeError::PartialRerunUnknown { accepted_runs: 1 });
+    server.arrived(fixture.exchanges.len()).await;
+    // A read cut by the deadline stays a timeout; a write with nothing accepted is unknown.
+    let reads = ReplayServer::start(
+        vec![
+            crate::forge::native::replay::Exchange::new("GET", "/user", 200)
+                .action(ResponseAction::Stall),
+        ],
+        TOKEN,
+    )
+    .await;
+    let backend = testkit::backend(reads.origin(), None)
+        .with_call_timeout(std::time::Duration::from_millis(300));
+    let cx = backend
+        .test_context(
+            &testkit::identity("github.com", "octocat"),
+            &SecretValue::new(TOKEN),
+            "github.com",
+        )
+        .unwrap();
+    let params =
+        json!({"cwd": "/synthetic", "host": "github.com", "repository": "acme/web", "number": 7});
+    assert_eq!(
+        super::backend::GitHubBackend::call(cx, "pr.routing_identity", params)
+            .await
+            .unwrap_err(),
+        ForgeError::Timeout
+    );
+    assert!(super::wire::is_mutation("pr.run_action") && super::wire::is_mutation("issue.create"));
+    assert!(
+        !super::wire::is_mutation("pr.capabilities")
+            && !super::wire::is_mutation("pr.watch_fingerprints")
+    );
+}

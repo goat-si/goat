@@ -52,6 +52,26 @@ pub(crate) const WRITE_METHODS: [&str; 28] = [
     "pr.watch_fingerprints",
 ];
 
+/// `isMutationMethod` (apps/forge-helper/src/pr-writes.ts): write methods that may change GitHub.
+/// Any failure of one after it started is an unknown outcome, never a plain error or timeout.
+pub(crate) fn is_mutation(method: &str) -> bool {
+    WRITE_METHODS.contains(&method)
+        && !matches!(
+            method,
+            "issue.capabilities"
+                | "issue.candidates"
+                | "pr.capabilities"
+                | "pr.routing_identity"
+                | "pr.merge_hold"
+                | "pr.reviewer_candidates"
+                | "pr.label_candidates"
+                | "pr.base_candidates"
+                | "pr.assignee_candidates"
+                | "pr.milestone_candidates"
+                | "pr.watch_fingerprints"
+        )
+}
+
 pub(crate) fn cwd(path: &std::path::Path) -> Result<&str, ForgeError> {
     path.to_str()
         .filter(|s| !s.is_empty())

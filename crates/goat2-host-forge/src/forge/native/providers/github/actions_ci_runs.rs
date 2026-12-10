@@ -142,11 +142,26 @@ pub(super) async fn rerun(
             ))
             .await
         {
-            Ok(_) => rerun += 1,
-            Err(_) => {
-                failed += 1;
-                // Recorded helper HTTP failures here arrive without a refusal tag.
+            Ok(_) => {
+                rerun += 1;
                 if all {
+                    // Kept outside this future: a whole-call deadline still reports it.
+                    cx.record_accepted_run();
+                }
+            }
+            Err(error) => {
+                failed += 1;
+                // rerunAllChecks: a definite refusal (403, 404, 401) moves on to the next run;
+                // anything else may have been applied, so the batch stops as unknown.
+                let refused = matches!(
+                    error,
+                    super::super::super::transport::GhError::Failed {
+                        status: 403 | 404,
+                        ..
+                    } | super::super::super::transport::GhError::NotFound { .. }
+                        | super::super::super::transport::GhError::Unauthorized
+                );
+                if all && !refused {
                     return Err(ForgeError::PartialRerunUnknown {
                         accepted_runs: rerun,
                     });

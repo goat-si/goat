@@ -35,3 +35,25 @@ export interface Scenario {
   /** Answers for direct fetch() calls (check-log location/storage); answer on the API origin. */
   readonly fetch?: (request: Incoming) => Reply;
 }
+
+type Path = ReadonlyArray<string | number>;
+type Indexable = Record<string | number, unknown>;
+
+/** The JSON at `path` inside a scenario payload. */
+export function at(value: unknown, path: Path): unknown {
+  let node = value;
+  for (const key of path) node = (node as Indexable)[key];
+  return node;
+}
+
+/** A deep copy of a scenario payload with the JSON at each path replaced, in order. */
+export function patched<T>(value: T, ...edits: ReadonlyArray<readonly [Path, unknown]>): T {
+  const copy: unknown = structuredClone(value);
+  for (const [path, next] of edits) {
+    const parent = at(copy, path.slice(0, -1)) as Indexable;
+    const last = path[path.length - 1];
+    if (last === undefined) throw new Error("patched: empty path");
+    parent[last] = next;
+  }
+  return copy as T;
+}
