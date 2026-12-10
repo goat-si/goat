@@ -1233,23 +1233,45 @@ async fn an_updated_outcome_on_the_same_version_is_a_failure() {
 /// `update --desktop --json` moves it to 2.100.14 and reports `updated`.
 #[cfg(unix)]
 fn headless_desktop(m: &Machine, check: &str, check_code: i32) -> PathBuf {
+    headless_desktop_applying(
+        m,
+        check,
+        check_code,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"updated","exitCode":0,"installedVersion":"2.100.12","targetVersion":"2.100.14","message":"done"}"#,
+        "opencodex 2.100.14",
+    )
+}
+
+/// [headless_desktop] whose `update --desktop --json` prints `apply` and leaves `--version`
+/// answering `after`; [desktop_check] changes what its check answers.
+#[cfg(unix)]
+fn headless_desktop_applying(
+    m: &Machine,
+    check: &str,
+    check_code: i32,
+    apply: &str,
+    after: &str,
+) -> PathBuf {
     let cli = m.root.join("OpenCodex/ocx-cli");
     let state = cli.with_extension("version");
     std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
     std::fs::write(&state, "opencodex 2.100.12\n").unwrap();
     std::fs::write(cli.with_extension("role"), "{}").unwrap();
+    desktop_check(m, check, check_code);
     exe(
         &cli,
         &format!(
             "#!/bin/sh\nif [ \"$1\" = --version ]; then cat '{state}'; exit 0; fi\n\
              if [ \"$1\" = link ] || [ \"$1\" = status ]; then cat '{role}'; exit 0; fi\n\
              echo \"desktop-cli $*\" >> '{log}'\n\
-             if [ \"$*\" = 'update --desktop --check --json' ]; then echo '{check}'; exit {check_code}; fi\n\
-             if [ \"$*\" = 'update --desktop --json' ]; then echo 'opencodex 2.100.14' > '{state}'; \
-             echo '{{\"schema\":\"ocx.desktop.headless-update/1\",\"outcome\":\"updated\",\"exitCode\":0,\"installedVersion\":\"2.100.12\",\"targetVersion\":\"2.100.14\",\"message\":\"done\"}}'; exit 0; fi\n\
+             if [ \"$*\" = 'update --desktop --check --json' ]; then cat '{check}'; exit \"$(cat '{code}')\"; fi\n\
+             if [ \"$*\" = 'update --desktop --json' ]; then echo '{after}' > '{state}'; \
+             echo '{apply}'; exit 0; fi\n\
              exit 64\n",
             state = state.display(),
             role = cli.with_extension("role").display(),
+            check = cli.with_extension("check").display(),
+            code = cli.with_extension("code").display(),
             log = m.log.display(),
         ),
     );
@@ -1262,6 +1284,14 @@ fn headless_desktop(m: &Machine, check: &str, check_code: i32) -> PathBuf {
         ),
     );
     shim.parent().unwrap().to_path_buf()
+}
+
+/// What the fake Desktop of [headless_desktop_applying] answers to its check from now on.
+#[cfg(unix)]
+fn desktop_check(m: &Machine, check: &str, code: i32) {
+    let cli = m.root.join("OpenCodex/ocx-cli");
+    std::fs::write(cli.with_extension("check"), format!("{check}\n")).unwrap();
+    std::fs::write(cli.with_extension("code"), code.to_string()).unwrap();
 }
 
 /// An OpenCodex Desktop whose own ocx updates headlessly is offered with the release that updater
@@ -1287,15 +1317,17 @@ async fn a_desktop_opencodex_with_a_headless_updater_updates_through_it() {
     assert_eq!(m.changes(), "desktop-cli update --desktop --json\n");
 }
 
-/// Exit 2: OpenCodex installed the new version but its old runtime still serves; the row says so
-/// in OpenCodex's words and is not offered.
+/// Exit 2 on macOS or Linux: OpenCodex installed the new version but its old runtime still serves,
+/// and there `ocx update --desktop --json` only reports it again (OpenCodex src/desktop-update/
+/// headless.ts reports a stale POSIX runtime with its owner's command, never restarts it), so the
+/// row says so in OpenCodex's words, with its command, and is not offered.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_desktop_whose_old_runtime_still_serves_says_so() {
     let m = Machine::new();
     let bin = headless_desktop(
         &m,
-        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"old-runtime-serving","exitCode":2,"installedVersion":"2.100.12","targetVersion":"2.100.12","message":"OpenCodex Desktop 2.100.12 is installed, but the running proxy still serves 2.100.11."}"#,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"old-runtime-serving","exitCode":2,"platform":"linux","installedVersion":"2.100.12","targetVersion":"2.100.12","runtime":{"pid":7,"port":10100,"version":"2.100.11"},"message":"OpenCodex Desktop 2.100.12 is installed, but the running proxy still serves 2.100.11. Replace it: run 'ocx service restart' if a background service runs the proxy, otherwise quit and reopen OpenCodex Desktop."}"#,
         2,
     );
     m.record(&[&bin]);
@@ -1303,14 +1335,102 @@ async fn a_desktop_whose_old_runtime_still_serves_says_so() {
     let rows = rows(&live).await;
     let ocx = entry(&rows, OPENCODEX_RUNTIME);
     assert!(!ocx.selectable, "{ocx:?}");
-    assert!(
-        ocx.reason
-            .as_deref()
-            .unwrap_or("")
-            .contains("still serves 2.100.11"),
-        "{ocx:?}"
-    );
+    let reason = ocx.reason.as_deref().unwrap_or("");
+    assert!(reason.contains("still serves 2.100.11"), "{ocx:?}");
+    assert!(reason.contains("ocx service restart"), "{ocx:?}");
     assert_eq!(m.changes(), "");
+}
+
+/// Exit 2 on Windows: there `ocx update --desktop --json` itself replaces the old runtime (OpenCodex
+/// src/desktop-update/headless.ts restarts a stale Windows runtime and reports `runtime-replaced`),
+/// so the row offers exactly that, from the version still serving to the installed one, instead of
+/// a dead end (before: refused, and an installed version equal to the feed read as up to date).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_windows_desktop_whose_old_runtime_still_serves_is_offered_its_replacement() {
+    let m = Machine::new();
+    let bin = headless_desktop_applying(
+        &m,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"old-runtime-serving","exitCode":2,"platform":"windows","installedVersion":"2.100.12","targetVersion":"2.100.12","runtime":{"pid":7,"port":10100,"version":"2.100.11"},"message":"OpenCodex Desktop 2.100.12 is installed, but the running proxy still serves 2.100.11. Replace it with: ocx update --desktop"}"#,
+        2,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"runtime-replaced","exitCode":0,"platform":"windows","installedVersion":"2.100.12","targetVersion":"2.100.12","runtime":{"pid":8,"port":10100,"version":"2.100.12"},"message":"OpenCodex Desktop 2.100.12 is installed and the proxy on port 10100 serves 2.100.12."}"#,
+        "opencodex 2.100.12",
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable, "{ocx:?}");
+    assert_eq!(ocx.current_version.as_deref(), Some("2.100.11"));
+    assert_eq!(ocx.available_version.as_deref(), Some("2.100.12"));
+    let outcome = live.apply_runtime_update(&local(), ocx).await.unwrap();
+    assert_eq!(outcome.from_version.as_deref(), Some("2.100.11"));
+    assert_eq!(outcome.to_version.as_deref(), Some("2.100.12"));
+    assert_eq!(m.changes(), "desktop-cli update --desktop --json\n");
+}
+
+/// The same Windows offer at apply time: a check that no longer answers stops the apply (the
+/// installed version equals the offer, so reading it alone would call the old runtime current),
+/// and a check saying the runtime was replaced meanwhile makes it already current.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_windows_stale_runtime_offer_needs_its_check_again_at_apply() {
+    let m = Machine::new();
+    let bin = headless_desktop_applying(
+        &m,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"old-runtime-serving","exitCode":2,"platform":"windows","installedVersion":"2.100.12","targetVersion":"2.100.12","runtime":{"pid":7,"port":10100,"version":"2.100.11"},"message":"stale"}"#,
+        2,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"runtime-replaced","exitCode":0,"platform":"windows","installedVersion":"2.100.12","targetVersion":"2.100.12","message":"replaced"}"#,
+        "opencodex 2.100.12",
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable, "{ocx:?}");
+    desktop_check(&m, "not json", 3);
+    let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert!(err.contains("did not confirm"), "{err}");
+    assert_eq!(m.changes(), "");
+    desktop_check(
+        &m,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"up-to-date","exitCode":0,"platform":"windows","installedVersion":"2.100.12","targetVersion":"2.100.12","runtime":{"pid":8,"port":10100,"version":"2.100.12"},"message":"up to date"}"#,
+        0,
+    );
+    let outcome = live.apply_runtime_update(&local(), ocx).await.unwrap();
+    assert_eq!(outcome.status, FleetApplyItemStatus::AlreadyCurrent);
+    assert_eq!(m.changes(), "");
+}
+
+/// cc-01/03/04/05 through the live backend: a machine whose only OpenCodex is the `ocx-child` an
+/// OpenCodex Remote Link Home planted shows it as that Home's Child, with its link protocol version
+/// and no release to offer, and GOAT runs nothing on it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_planted_ocx_child_is_shown_as_a_child_and_never_offered() {
+    use crate::service::runtime_install::tests::link_child_cli;
+    let m = Machine::new();
+    exe(
+        &m.home.join(".cache/opencodex/bin/ocx-child"),
+        &link_child_cli(&m.log, "client", true),
+    );
+    m.record(&[]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(!ocx.selectable, "{ocx:?}");
+    assert_eq!(ocx.current_version.as_deref(), Some("2.98.0"));
+    assert_eq!(ocx.available_version, None, "{ocx:?}");
+    assert_eq!(ocx.open_codex_role, Some(OpenCodexRole::Child));
+    let reason = ocx.reason.clone().unwrap_or_default();
+    assert!(reason.contains("ocx-child"), "{ocx:?}");
+    // Nothing to offer: an apply asked anyway is refused before anything runs.
+    assert!(live.apply_runtime_update(&local(), ocx).await.is_err());
+    assert_eq!(
+        m.log(),
+        "",
+        "GOAT ran ocx-child beyond --version and status"
+    );
 }
 
 /// #4748 through the live backend: `claude update` refused by a loopback proxy is retried once

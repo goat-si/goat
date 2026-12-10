@@ -1,7 +1,7 @@
 //! The Windows install kinds (pure) and the probe's path rules.
 
 use super::*;
-use crate::service::runtime_install::{Candidate, InstallKind, NpmFacts, Source};
+use crate::service::runtime_install::{Candidate, InstallKind, LinkChildStatus, NpmFacts, Source};
 
 fn cand(runtime: &str, command: &str, real: &str, npm: Option<NpmFacts>) -> Candidate {
     Candidate {
@@ -12,6 +12,7 @@ fn cand(runtime: &str, command: &str, real: &str, npm: Option<NpmFacts>) -> Cand
         version_text: "0.170.0".to_owned(),
         npm,
         desktop_cli: None,
+        link_child: None,
         bun: None,
         windows: true,
     }
@@ -641,4 +642,78 @@ fn a_version_under_a_banner_line_is_kept() {
     assert_eq!(version_lines("\n \r\n"), "");
     // Blank lines count toward the five, as `head -n 5` counts them.
     assert_eq!(version_lines("\n\n\n\nTool\n1.2.3\n"), "Tool");
+}
+
+/// cc-01/03/04/05 on Windows: the `ocx-child.exe` OpenCodex Remote Link plants is the linking
+/// Home's agent wherever it sits, and the probe looks where OpenCodex puts it (src/link/
+/// remote-windows.ts: the hand-placed copy, then the planted one under %USERPROFILE%\.cache or
+/// %LOCALAPPDATA%).
+#[test]
+fn a_planted_ocx_child_exe_is_the_link_homes_agent() {
+    let planted = r"C:\Users\super\AppData\Local\opencodex\bin\ocx-child.exe";
+    let c = cand(OPENCODEX, planted, planted, None);
+    assert_eq!(
+        classify(OPENCODEX, &c),
+        InstallKind::OpenCodexLinkChild(LinkChildStatus::default())
+    );
+    let profile = Path::new(r"C:\Users\super");
+    let local = Path::new(r"C:\Users\super\AppData\Local");
+    let in_profile = [
+        profile.join(".local").join("bin").join("ocx-child.exe"),
+        profile
+            .join(".cache")
+            .join("opencodex")
+            .join("bin")
+            .join("ocx-child.exe"),
+    ];
+    let mut all = in_profile.to_vec();
+    all.push(local.join("opencodex").join("bin").join("ocx-child.exe"));
+    assert_eq!(
+        link_child_files(Some(local.as_os_str()), Some(profile.as_os_str())),
+        all
+    );
+    assert_eq!(
+        link_child_files(None, Some(profile.as_os_str())),
+        in_profile
+    );
+    assert!(link_child_files(None, None).is_empty());
+}
+
+/// The Windows probe reads a planted `ocx-child.exe` natively: its version and `status --json`.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_windows_probe_reads_a_planted_ocx_child() {
+    use crate::service::runtime_install::tests::{exe, fixture_tools, link_child_cli};
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let log = root.join("log");
+    std::fs::write(&log, "").unwrap();
+    let child = root.join("Local/opencodex/bin/ocx-child.exe");
+    exe(&child, &link_child_cli(&log, "client", false));
+    // The fake agent is a shell script: its PATH holds the tools it runs.
+    let tools = fixture_tools(&root);
+    let facts = probe_in(
+        tools.as_os_str(),
+        None,
+        None,
+        &[],
+        std::slice::from_ref(&child),
+    )
+    .await;
+    let rows = crate::service::runtime_install::installs(&facts);
+    let ocx = rows
+        .iter()
+        .find(|r| r.row == OPENCODEX)
+        .expect("an OpenCodex row");
+    assert_eq!(ocx.command, child.display().to_string());
+    assert_eq!(ocx.version_text, "opencodex 2.98.0");
+    assert_eq!(
+        ocx.kind,
+        InstallKind::OpenCodexLinkChild(LinkChildStatus {
+            attached: Some(true),
+            running: Some(false),
+            port: Some(10100),
+        })
+    );
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
 }

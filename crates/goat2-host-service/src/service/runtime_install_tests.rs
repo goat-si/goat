@@ -1220,6 +1220,7 @@ fn posix(runtime: &str, real: &str, npm_prefix: Option<&str>) -> InstallKind {
             writable: true,
         }),
         desktop_cli: None,
+        link_child: None,
         bun: None,
         windows: false,
     };
@@ -1524,5 +1525,141 @@ fn opencodex_beside_desktop_is_found_through_homebrews_npm_prefix() {
     assert_eq!(
         row(&rows, OPENCODEX_DESKTOP).command,
         shim.display().to_string()
+    );
+}
+
+/// A planted OpenCodex Remote Link agent (`ocx-child`): `--version` prints its link protocol
+/// version, `status --json` answers as OpenCodex native/ocx-child/src/cli.rs cmd_status does
+/// (pretty JSON over several lines), anything else is logged.
+#[cfg(unix)]
+pub(crate) fn link_child_cli(log: &Path, role: &str, running: bool) -> String {
+    format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'opencodex 2.98.0'; exit 0; fi\n\
+         if [ \"$1 $2\" = 'status --json' ]; then cat <<'EOF'\n\
+{{\n  \"schemaVersion\": 1,\n  \"ephemeralChild\": true,\n  \"runtimeRole\": \"{role}\",\n  \"proxy\": {{\n    \"running\": {running},\n    \"pid\": 4242,\n    \"health\": {{\n      \"ok\": {running},\n      \"url\": \"http://127.0.0.1:10100/healthz\"\n    }}\n  }},\n  \"listen\": {{\n    \"port\": 10100,\n    \"hostname\": \"127.0.0.1\"\n  }},\n  \"connection\": {{\n    \"state\": \"connected\",\n    \"link\": {{\n      \"linkId\": \"lnk_1\",\n      \"tunnelPort\": 61234\n    }}\n  }}\n}}\nEOF\nexit 0; fi\n\
+         echo \"ocx-child $*\" >> '{}'\nexit 1\n",
+        log.display()
+    )
+}
+
+/// cc-01/03/04/05 (2026-12-10): a machine linked through OpenCodex Remote Link's ephemeral Child has
+/// no `ocx` anywhere, only the `ocx-child` its Home planted in ~/.cache/opencodex/bin. GOAT shows
+/// it, with its attachment and proxy from `ocx-child status --json`, and never updates it.
+#[cfg(unix)]
+#[test]
+fn a_planted_ocx_child_is_shown_as_the_link_homes_agent_and_never_updated() {
+    let m = Machine::new();
+    let child = m.home.join(".cache/opencodex/bin/ocx-child");
+    exe(&child, &link_child_cli(&m.log, "client", true));
+    m.record(&[], &[]);
+    let rows = installs(&m.probe());
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let ocx = row(&rows, OPENCODEX);
+    assert_eq!(ocx.command, child.display().to_string());
+    assert_eq!(ocx.version_text, "opencodex 2.98.0");
+    assert_eq!(
+        ocx.kind,
+        InstallKind::OpenCodexLinkChild(LinkChildStatus {
+            attached: Some(true),
+            running: Some(true),
+            port: Some(10100),
+        })
+    );
+    let why = ocx
+        .refusal()
+        .expect("a link agent is never updated by GOAT");
+    assert!(why.contains("ocx-child"), "{why}");
+    assert!(why.contains("port 10100"), "{why}");
+    assert_eq!(
+        update_command(ocx, &m.login_path(), "2.100.14", None),
+        Err(why)
+    );
+    assert_eq!(m.log(), "", "the probe ran more than --version and status");
+}
+
+/// A copy placed by hand in ~/.local/bin wins over the planted one (OpenCodex tries it first),
+/// a detached agent says so, and a full OpenCodex install keeps the row: the cached agent beside
+/// it is not what runs.
+#[cfg(unix)]
+#[test]
+fn a_hand_placed_or_detached_ocx_child_is_read_and_a_full_install_wins() {
+    let m = Machine::new();
+    let placed = m.home.join(".local/bin/ocx-child");
+    exe(&placed, &link_child_cli(&m.log, "standalone", false));
+    exe(
+        &m.home.join(".cache/opencodex/bin/ocx-child"),
+        &link_child_cli(&m.log, "client", true),
+    );
+    m.record(&[], &[]);
+    let rows = installs(&m.probe());
+    let ocx = row(&rows, OPENCODEX);
+    assert_eq!(ocx.command, placed.display().to_string());
+    assert_eq!(
+        ocx.kind,
+        InstallKind::OpenCodexLinkChild(LinkChildStatus {
+            attached: Some(false),
+            running: Some(false),
+            port: Some(10100),
+        })
+    );
+    assert!(ocx.refusal().unwrap().contains("not attached"), "{ocx:?}");
+
+    let prefix = m.npm_prefix("node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
+    m.record(&[&prefix.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert!(
+        matches!(
+            row(&rows, OPENCODEX).kind,
+            InstallKind::OpenCodexPackage {
+                installer: "npm",
+                ..
+            }
+        ),
+        "{rows:#?}"
+    );
+    assert_eq!(m.log(), "");
+}
+
+/// An `ocx-child` that cannot answer `status` is still the link agent, with nothing known about it.
+#[test]
+fn an_ocx_child_without_a_readable_status_is_still_the_link_agent() {
+    let facts = parse_probe(
+        "REC_MISSING\nCAND\topencodex\tchild\t/h/.cache/opencodex/bin/ocx-child\t/h/.cache/opencodex/bin/ocx-child\topencodex 2.98.0\nCHILD\t/h/.cache/opencodex/bin/ocx-child\tnot json\n",
+    );
+    let rows = installs(&facts);
+    let ocx = rows
+        .iter()
+        .find(|r| r.row == OPENCODEX)
+        .expect("an OpenCodex row");
+    assert_eq!(
+        ocx.kind,
+        InstallKind::OpenCodexLinkChild(LinkChildStatus::default())
+    );
+    assert!(ocx.refusal().unwrap().contains("ocx-child"));
+}
+
+/// An `ocx-child` whose `status` never answers holds the probe for its bound only, and is still the
+/// link agent, with nothing known about it. Whether the agent started before the bound fired does
+/// not matter: either way its status is unknown.
+#[cfg(unix)]
+#[test]
+fn a_hanging_ocx_child_status_does_not_hold_the_probe() {
+    let m = Machine::new();
+    exe(
+        &m.home.join(".cache/opencodex/bin/ocx-child"),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'opencodex 2.98.0'; exit 0; fi\nexec sleep 60\n",
+    );
+    m.record(&[], &[]);
+    let started = std::time::Instant::now();
+    let rows = installs(&m.probe());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "the probe waited {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        row(&rows, OPENCODEX).kind,
+        InstallKind::OpenCodexLinkChild(LinkChildStatus::default())
     );
 }

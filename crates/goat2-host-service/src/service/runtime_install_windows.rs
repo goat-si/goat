@@ -28,7 +28,8 @@ use tokio::process::Command;
 
 use super::runtime_install::{
     Candidate, InstallKind, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS, RuntimeInstall,
-    RuntimeLocations, Source, npm_package, program_aliases, program_of,
+    RuntimeLocations, Source, link_child_kind, npm_package, parse_link_child_status,
+    program_aliases, program_of,
 };
 
 /// Why OpenCodex is not updated on Windows: its pinned update runs through its own POSIX
@@ -162,6 +163,10 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         ));
     }
     if runtime == OPENCODEX {
+        // OpenCodex Remote Link's planted ocx-child.exe: its Home's, never GOAT's to update.
+        if let Some(kind) = link_child_kind(cand) {
+            return kind;
+        }
         // OpenCodex Desktop's MSI puts its `ocx.exe` beside `opencodex-desktop.exe`; that
         // installation updates headlessly with `ocx update --desktop` (OpenCodex 2.100.4+).
         if cand.desktop_cli.is_some() {
@@ -730,6 +735,7 @@ async fn candidate(
         npm: None,
         desktop_cli: None,
         bun: None,
+        link_child: None,
         windows: true,
     };
     if real.is_empty() {
@@ -766,15 +772,50 @@ pub async fn probe(
     } else {
         Vec::new()
     };
-    probe_in(path, pathext, record, &std_folders).await
+    let link_children = if cfg!(windows) {
+        link_child_files(
+            std::env::var_os("LOCALAPPDATA").as_deref(),
+            std::env::var_os("USERPROFILE").as_deref(),
+        )
+    } else {
+        Vec::new()
+    };
+    probe_in(path, pathext, record, &std_folders, &link_children).await
+}
+
+/// Where OpenCodex Remote Link puts `ocx-child.exe`, in the order its Home tries them (OpenCodex
+/// src/link/remote-windows.ts): a copy placed by hand in `%USERPROFILE%\.local\bin`, then the planted
+/// one in `%USERPROFILE%\.cache\opencodex\bin` or `%LOCALAPPDATA%\opencodex\bin`. PATH comes after.
+#[must_use]
+pub fn link_child_files(
+    local_app_data: Option<&OsStr>,
+    user_profile: Option<&OsStr>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(profile) = user_profile.filter(|p| !p.is_empty()).map(Path::new) {
+        out.push(profile.join(".local").join("bin").join("ocx-child.exe"));
+        out.push(
+            profile
+                .join(".cache")
+                .join("opencodex")
+                .join("bin")
+                .join("ocx-child.exe"),
+        );
+    }
+    if let Some(local) = local_app_data.filter(|p| !p.is_empty()).map(Path::new) {
+        out.push(local.join("opencodex").join("bin").join("ocx-child.exe"));
+    }
+    out
 }
 
 /// [probe] with the folders std searches after PATH for a native `<program>.exe` ([launch_order]).
+/// `link_child_files` are the fixed places of OpenCodex Remote Link's `ocx-child.exe` ([link_child_files]).
 pub async fn probe_in(
     path: &OsStr,
     pathext: Option<&OsStr>,
     record: Option<RuntimeLocations>,
     std_folders: &[String],
+    link_child_files: &[PathBuf],
 ) -> ProbeFacts {
     let extensions = path_extensions(pathext);
     let mut facts = ProbeFacts {
@@ -809,6 +850,24 @@ pub async fn probe_in(
                 real_path(other),
             ));
         }
+    }
+    // OpenCodex Remote Link's agent: its fixed places, then PATH; each read natively (its
+    // version and `status --json`), never run otherwise.
+    let mut children: Vec<PathBuf> = link_child_files
+        .iter()
+        .filter(|file| file.is_file())
+        .cloned()
+        .collect();
+    for hit in launch_order("ocx-child", path, &extensions, std_folders) {
+        if extension_of(&hit) == "exe" && !children.contains(&hit) {
+            children.push(hit);
+        }
+    }
+    for file in children {
+        let mut cand = candidate(OPENCODEX, Source::LinkChild, &file, path, &extensions).await;
+        let status = read_output(&file, &[OsStr::new("status"), OsStr::new("--json")], path).await;
+        cand.link_child = Some(parse_link_child_status(status.as_deref().unwrap_or("")));
+        facts.candidates.push(cand);
     }
     facts
 }

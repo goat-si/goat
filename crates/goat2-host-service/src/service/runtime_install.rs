@@ -375,6 +375,28 @@ for pair in {programs}; do\n\
   fi\n\
 done\n\
 emit {OPENCODEX} desktop \"$HOME/.opencodex-desktop/bin/ocx\" ocx\n\
+lc_seen=\n\
+lc_skip=\n\
+case \"$(command -v ocx 2>/dev/null || true)\" in /*) lc_skip=1 ;; esac\n\
+[ -f \"$HOME/.opencodex-desktop/bin/ocx\" ] && lc_skip=1\n\
+for app in {apps}; do [ -d \"$app\" ] && lc_skip=1; done\n\
+[ -n \"$lc_skip\" ] || for lc in \"$HOME/.local/bin/ocx-child\" \"$HOME/.cache/opencodex/bin/ocx-child\" \"$(command -v ocx-child 2>/dev/null || true)\"; do\n\
+  case \"$lc\" in /*) ;; *) continue ;; esac\n\
+  [ -f \"$lc\" ] && [ -x \"$lc\" ] || continue\n\
+  case \"$lc_seen\" in *\"|$lc|\"*) continue ;; esac\n\
+  lc_seen=\"$lc_seen|$lc|\"\n\
+  emit {OPENCODEX} child \"$lc\" ocx-child\n\
+  lc_out=$(mktemp 2>/dev/null) || continue\n\
+  \"$lc\" status --json </dev/null >\"$lc_out\" 2>/dev/null &\n\
+  lc_pid=$!\n\
+  ( sleep 5; kill \"$lc_pid\" 2>/dev/null; sleep 1; kill -9 \"$lc_pid\" 2>/dev/null ) >/dev/null 2>&1 &\n\
+  lc_dog=$!\n\
+  wait \"$lc_pid\" 2>/dev/null\n\
+  kill \"$lc_dog\" 2>/dev/null\n\
+  st=$(head -c 8192 \"$lc_out\" | tr '\\t\\r\\n' '   ')\n\
+  rm -f \"$lc_out\"\n\
+  printf 'CHILD\\t%s\\t%s\\n' \"$lc\" \"$st\"\n\
+done\n\
 for app in {apps}; do\n\
   if [ -d \"$app\" ]; then\n\
     av=$(/usr/bin/defaults read \"$app/Contents/Info\" CFBundleShortVersionString 2>/dev/null | head -n 1)\n\
@@ -412,6 +434,8 @@ pub enum Source {
     Desktop,
     /// OpenCodex in the global packages of the npm on the login PATH.
     Npm,
+    /// OpenCodex Remote Link's lightweight agent (`ocx-child`), planted by the linking Home.
+    LinkChild,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -460,8 +484,22 @@ pub struct Candidate {
     pub desktop_cli: Option<String>,
     /// Set when the command sits in a Bun global bin folder.
     pub bun: Option<BunFacts>,
+    /// What an `ocx-child` answered to `status --json`; set only for an `ocx-child`.
+    pub link_child: Option<LinkChildStatus>,
     /// Found by the Windows probe (runtime_install_windows), classified by its rules.
     pub windows: bool,
+}
+
+/// What OpenCodex Remote Link's `ocx-child status --json` says (OpenCodex native/ocx-child/src/
+/// cli.rs `cmd_status`); None where it did not answer or the field was missing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinkChildStatus {
+    /// `runtimeRole`: `client` while attached to a Home's link, `standalone` when not.
+    pub attached: Option<bool>,
+    /// `proxy.running`: its relay answers its own `/healthz` as this attachment's.
+    pub running: Option<bool>,
+    /// `listen.port`: the loopback port Codex is pointed at.
+    pub port: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -503,6 +541,7 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     "path" => Source::Path,
                     "desktop" => Source::Desktop,
                     "npm" => Source::Npm,
+                    "child" => Source::LinkChild,
                     _ => continue,
                 };
                 if program_of(runtime).is_none() || !command.starts_with('/') {
@@ -517,6 +556,7 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     npm: None,
                     desktop_cli: None,
                     bun: None,
+                    link_child: None,
                     windows: false,
                 });
             }
@@ -568,6 +608,16 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     cand.desktop_cli.get_or_insert(cli.clone());
                 }
             }
+            ["CHILD", command, status] => {
+                let status = parse_link_child_status(status);
+                for cand in facts
+                    .candidates
+                    .iter_mut()
+                    .filter(|c| c.command == *command)
+                {
+                    cand.link_child.get_or_insert(status);
+                }
+            }
             ["APP", runtime, path, version] if *runtime == OPENCODEX => {
                 facts.apps.push(DesktopApp {
                     path: (*path).to_owned(),
@@ -587,6 +637,48 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
         }
     }
     facts
+}
+
+/// Reads `ocx-child status --json` (OpenCodex native/ocx-child/src/cli.rs `cmd_status`); an answer
+/// that is no JSON object leaves every field unknown.
+#[must_use]
+pub fn parse_link_child_status(stdout: &str) -> LinkChildStatus {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout.trim()) else {
+        return LinkChildStatus::default();
+    };
+    LinkChildStatus {
+        attached: match value.get("runtimeRole").and_then(serde_json::Value::as_str) {
+            Some("client") => Some(true),
+            Some("standalone") => Some(false),
+            _ => None,
+        },
+        running: value
+            .pointer("/proxy/running")
+            .and_then(serde_json::Value::as_bool),
+        port: value
+            .pointer("/listen/port")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok()),
+    }
+}
+
+/// Whether `cand` is OpenCodex Remote Link's lightweight agent: found where the Home plants it, or
+/// a file named `ocx-child` (`ocx-child.exe` on Windows).
+#[must_use]
+pub fn is_link_child(cand: &Candidate) -> bool {
+    let base = cand
+        .command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    cand.source == Source::LinkChild || base == "ocx-child" || base == "ocx-child.exe"
+}
+
+/// The kind of an OpenCodex candidate that is the Remote Link agent, None for any other.
+pub(crate) fn link_child_kind(cand: &Candidate) -> Option<InstallKind> {
+    is_link_child(cand)
+        .then(|| InstallKind::OpenCodexLinkChild(cand.link_child.unwrap_or_default()))
 }
 
 /// Reads one POSIX single-quoted word (`'a'"'"'b'` too); None for anything else.
@@ -671,6 +763,9 @@ pub enum InstallKind {
     /// GOAT runs its headless updater (`ocx update --desktop --json`, OpenCodex 2.100.4+ on a
     /// Windows MSI install) instead of leaving it to the app.
     OpenCodexDesktopHeadless,
+    /// OpenCodex Remote Link's lightweight agent (`ocx-child`): the Home that linked this machine
+    /// planted it and replaces it, so GOAT only shows it.
+    OpenCodexLinkChild(LinkChildStatus),
     /// GOAT does not update this install; the reason says who does.
     Refused(String),
 }
@@ -691,6 +786,7 @@ impl InstallKind {
         match self {
             Self::Refused(reason) => Some(reason),
             Self::OpenCodexDesktop => Some(DESKTOP_MANAGED),
+            Self::OpenCodexLinkChild(_) => Some(LINK_CHILD_MANAGED),
             _ => None,
         }
     }
@@ -698,6 +794,30 @@ impl InstallKind {
 
 pub const DESKTOP_MANAGED: &str =
     "Managed by OpenCodex Desktop: update it with Check for Updates\u{2026} in the app.";
+/// Why GOAT leaves OpenCodex Remote Link's `ocx-child` alone: the Home that linked the machine plants
+/// it (and plants a new one when it links again), and its `--version` is the link protocol it speaks
+/// (OpenCodex native/ocx-child `OCX_PROTOCOL_COMPAT_VERSION`), not an OpenCodex release.
+pub const LINK_CHILD_MANAGED: &str = "Managed by OpenCodex Remote Link: this is its lightweight agent (ocx-child), planted by the OpenCodex Home that linked this machine, which replaces it when it links again. Its version is the link protocol it speaks, not an OpenCodex release, so GOAT does not update it.";
+
+/// [LINK_CHILD_MANAGED] with what `ocx-child status --json` reported.
+#[must_use]
+pub fn link_child_refusal(status: &LinkChildStatus) -> String {
+    let state = match (status.attached, status.running, status.port) {
+        (Some(true), Some(true), Some(port)) => {
+            format!(" It is attached to a Home's link and its proxy runs on port {port}.")
+        }
+        (Some(true), Some(true), None) => {
+            " It is attached to a Home's link and its proxy runs.".to_owned()
+        }
+        (Some(true), Some(false), _) => {
+            " It is attached to a Home's link, but its proxy is not running.".to_owned()
+        }
+        (Some(true), None, _) => " It is attached to a Home's link.".to_owned(),
+        (Some(false), ..) => " It is not attached to a Home's link.".to_owned(),
+        (None, ..) => String::new(),
+    };
+    format!("{LINK_CHILD_MANAGED}{state}")
+}
 /// OpenCodex's pinned update (contract `update.orchestrated/1`, `ocx update --yes --json --version
 /// <v>`) exists since 2.97.0 for npm, pnpm and bun installs, run through the package's own `ocx`
 /// launcher (OpenCodex bin/ocx.mjs applyNodeOrchestratedUpdate for npm/pnpm, the Bun entry for bun).
@@ -1099,6 +1219,9 @@ fn is_desktop_path(cand: &Candidate) -> bool {
 }
 
 fn classify_opencodex(cand: &Candidate) -> InstallKind {
+    if let Some(kind) = link_child_kind(cand) {
+        return kind;
+    }
     if is_desktop_path(cand) {
         return InstallKind::OpenCodexDesktop;
     }
@@ -1177,6 +1300,9 @@ impl RuntimeInstall {
     /// OpenCodex package an installed version without the pinned update ([OCX_PINNED_SINCE]).
     #[must_use]
     pub fn refusal(&self) -> Option<String> {
+        if let InstallKind::OpenCodexLinkChild(status) = &self.kind {
+            return Some(link_child_refusal(status));
+        }
         if let Some(why) = self.kind.refusal() {
             return Some(why.to_owned());
         }
@@ -1270,6 +1396,10 @@ pub fn installs(facts: &ProbeFacts) -> Vec<RuntimeInstall> {
             (None, None) => {
                 if let Some(app) = facts.apps.first() {
                     out.push(app_install(OPENCODEX, app));
+                } else if let Some(child) = of(Source::LinkChild) {
+                    // OpenCodex Remote Link's agent, only where no OpenCodex install is: the
+                    // cached copy beside a full install is not what runs (cc-01/03/04/05).
+                    out.push(install_of(OPENCODEX, child));
                 }
             }
         }
@@ -1660,6 +1790,10 @@ pub struct DesktopHeadless {
     pub outcome: String,
     pub installed_version: String,
     pub target_version: Option<String>,
+    /// `platform`: `windows`, `macos` or `linux`, when it said.
+    pub platform: Option<String>,
+    /// `runtime.version`: the version the running proxy serves, when one answered.
+    pub serving_version: Option<String>,
     pub message: String,
 }
 
@@ -1685,6 +1819,13 @@ pub fn parse_desktop_headless(stdout: &str) -> Option<DesktopHeadless> {
         outcome: text("outcome")?,
         installed_version: text("installedVersion").unwrap_or_default(),
         target_version: text("targetVersion"),
+        platform: text("platform"),
+        serving_version: value
+            .pointer("/runtime/version")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         message: text("message").unwrap_or_default(),
     })
 }
