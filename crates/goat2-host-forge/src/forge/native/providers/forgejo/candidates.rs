@@ -122,6 +122,47 @@ mod tests {
         replay::{Exchange, ReplayServer},
     };
     use crate::secrets::SecretValue;
+
+    #[tokio::test]
+    async fn candidates_match_recorded_helper_contracts() {
+        use crate::forge::native::{
+            providers::v1_bridge::{V1Error, V1Provider},
+            replay::{ContractFixture, run_contract},
+        };
+        for recorded in [
+            include_str!("fixture-pr-reviewer-candidates-success.json"),
+            include_str!("fixture-pr-label-candidates-success.json"),
+        ] {
+            let fixture = ContractFixture::parse(recorded).unwrap();
+            let reviewer = fixture.rpc.method == "pr.reviewer_candidates";
+            run_contract(&fixture, "fixture-token", move |target| async move {
+                let provider = ForgejoProvider::new(
+                    ClientPool::new(ForgeHttpConfig::default()).with_transport(&target.origin),
+                );
+                let call = Call {
+                    cwd: "/repo".into(),
+                    host: "forgejo.example".into(),
+                    repository: "acme/web".into(),
+                    origin: "https://forgejo.example".into(),
+                    token: target.token,
+                    identity: None,
+                    fence: None,
+                    clock: Clock::fixed("2026-01-01T00:00:00.000Z"),
+                };
+                let result = if reviewer {
+                    provider.reviewer_candidates(&call, 7, None).await
+                } else {
+                    provider.label_candidates(&call, 7).await
+                };
+                result.map_err(|error| match error {
+                    V1Error::Provider(failure) => provider.forge_error(failure, false),
+                    V1Error::Forge(error) => error,
+                })
+            })
+            .await
+            .unwrap();
+        }
+    }
     #[tokio::test]
     async fn applies_found_label_ids() {
         let server = ReplayServer::start(

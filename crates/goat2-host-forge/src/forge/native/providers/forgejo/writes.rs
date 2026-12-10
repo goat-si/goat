@@ -359,6 +359,67 @@ mod tests {
     use crate::secrets::SecretValue;
 
     #[tokio::test]
+    async fn writes_match_recorded_helper_contracts() {
+        use crate::forge::native::{
+            providers::v1_bridge::{V1Error, V1Provider},
+            replay::{ContractFixture, run_contract},
+        };
+        for recorded in [
+            include_str!("fixture-pr-update-success.json"),
+            include_str!("fixture-pr-comment-success.json"),
+            include_str!("fixture-pr-submit-review-success.json"),
+            include_str!("fixture-pr-request-reviewers-success.json"),
+            include_str!("fixture-pr-set-reaction-success.json"),
+            include_str!("fixture-pr-set-labels-success.json"),
+            include_str!("fixture-pr-run-action-merge.json"),
+            include_str!("fixture-pr-run-action-update-branch.json"),
+        ] {
+            let fixture = ContractFixture::parse(recorded).unwrap();
+            let method = fixture.rpc.method.clone();
+            run_contract(&fixture, "fixture-token", move |target| async move {
+                let provider = ForgejoProvider::new(
+                    ClientPool::new(ForgeHttpConfig::default()).with_transport(&target.origin),
+                );
+                let call = Call {
+                    cwd: "/repo".into(),
+                    host: "forgejo.example".into(),
+                    repository: "acme/web".into(),
+                    origin: "https://forgejo.example".into(),
+                    token: target.token,
+                    identity: None,
+                    fence: None,
+                    clock: Clock::fixed("2026-01-01T00:00:00.000Z"),
+                };
+                let input = target.params.as_object().unwrap();
+                let result = match method.as_str() {
+                    "pr.update" => provider.update_change_request(&call, 7, input).await,
+                    "pr.comment" => {
+                        provider
+                            .comment(&call, 7, input["body"].as_str().unwrap())
+                            .await
+                    }
+                    "pr.submit_review" => provider.submit_review(&call, 7, input).await,
+                    "pr.request_reviewers" => provider.set_reviewer_request(&call, 7, input).await,
+                    "pr.set_reaction" => provider.set_reaction(&call, 7, input).await,
+                    "pr.set_labels" => provider.set_labels(&call, 7, input).await,
+                    "pr.run_action" => provider
+                        .run_action(&call, 7, input)
+                        .await
+                        .map(|value| assert!(value.is_none())),
+                    _ => unreachable!(),
+                };
+                result.map_err(|error| match error {
+                    V1Error::Provider(failure) => provider.forge_error(failure, false),
+                    V1Error::Forge(error) => error,
+                })?;
+                Ok(json!({}))
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn writes_send_the_expected_paths_and_json() {
         let server = ReplayServer::start(
             vec![

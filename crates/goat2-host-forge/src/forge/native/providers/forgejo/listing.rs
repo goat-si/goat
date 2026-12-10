@@ -209,6 +209,9 @@ mod tests {
         for recorded in [
             include_str!("fixture-list-all.json"),
             include_str!("fixture-list-cursor.json"),
+            include_str!("fixture-pr-list-head.json"),
+            include_str!("fixture-pr-list-head-fallback.json"),
+            include_str!("fixture-pr-list-authored.json"),
         ] {
             let fixture = ContractFixture::parse(recorded).unwrap();
             run_contract(&fixture, "fixture-token", |target| async move {
@@ -229,14 +232,22 @@ mod tests {
                     cwd: call.cwd.clone().into(),
                     host: call.host.clone(),
                     repository: call.repository.clone(),
-                    query: None,
+                    query: target
+                        .params
+                        .get("query")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     author: None,
                     draft: None,
                     review: None,
                     checks: None,
                     labels: None,
                     state: PullRequestListState::Open,
-                    involvement: PullRequestInvolvement::All,
+                    involvement: if target.params["involvement"] == "authored" {
+                        PullRequestInvolvement::Authored
+                    } else {
+                        PullRequestInvolvement::All
+                    },
                     limit: u8::try_from(target.params["limit"].as_u64().unwrap()).unwrap(),
                     cursor: target
                         .params
