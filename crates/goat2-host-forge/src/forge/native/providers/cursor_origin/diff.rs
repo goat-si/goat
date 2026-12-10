@@ -218,4 +218,47 @@ mod tests {
             "diff --git a/new name b/new name\nnew file mode 100644\n--- /dev/null\n+++ b/new name\n@@ -0,0 +1 @@\n+hi\ndiff --git a/old b/new\nsimilarity index 100%\nrename from old\nrename to new\n"
         );
     }
+    #[tokio::test]
+    async fn commit_diff_reads_recorded_files_path() {
+        use super::super::super::v1_bridge::Clock;
+        use crate::forge::native::{
+            ForgeHttpConfig,
+            replay::{Exchange, ReplayServer},
+        };
+        use crate::secrets::SecretValue;
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new(
+                    "GET",
+                    "/v1/origin/repos/acme/web/commits/abc/files?pageSize=100",
+                    200,
+                )
+                .expect_header("authorization", "Bearer test-token")
+                .json(json!({"files":[]})),
+            ],
+            "test-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            cwd: ".".into(),
+            host: "origin.cursor.com".into(),
+            repository: "acme/web".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let input = DiffInput {
+            number: 7,
+            commit: Some("abc".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            diff(&pool, &call, &input).await.unwrap(),
+            json!({"patch":"","truncated":false,"nextCursor":null})
+        );
+        server.finish().unwrap();
+    }
 }

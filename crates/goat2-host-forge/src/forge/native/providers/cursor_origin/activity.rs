@@ -83,19 +83,14 @@ pub(super) async fn activity(pool: &ClientPool, call: &Call, number: u32) -> V1R
             Err(error) => Err(error),
         }
     };
-    let ((comments, comments_truncated), (reviews, reviews_truncated), (commits, _), pull): (
-        (Vec<model::Comment>, bool),
-        (Vec<model::Review>, bool),
-        (Vec<model::Commit>, bool),
-        Option<model::Pull>,
-    ) = tokio::try_join!(
-        part(pool, call, number, "/comments", "comments"),
-        part(pool, call, number, "/reviews", "reviews"),
-        part(pool, call, number, "/commits", "commits"),
+    let ((comments, comments_truncated), (reviews, reviews_truncated), (commits, _), pull) = tokio::try_join!(
+        part::<model::Comment>(pool, call, number, "/comments", "comments"),
+        part::<model::Review>(pool, call, number, "/reviews", "reviews"),
+        part::<model::Commit>(pool, call, number, "/commits", "commits"),
         pull_read,
     )?;
     let review_threads = threads(&comments, pull.as_ref().and_then(|p| p.head.sha.as_deref()));
-    let mut discussion: Vec<Value> = comments.iter().filter(|c| !c.thread.as_ref().and_then(|t| t.path.as_deref()).is_some_and(|s| !s.is_empty())).map(|c| json!({"id":c.id,"kind":"issue-comment","author":model::actor(c.author.as_ref()),"body":c.body.as_deref().unwrap_or(""),"createdAt":c.created_at,"editedAt":edited(c),"url":null,"path":null,"reviewState":null})).collect();
+    let mut discussion: Vec<Value> = comments.iter().filter(|c| c.thread.as_ref().and_then(|t| t.path.as_deref()).is_none_or(|s| s.is_empty())).map(|c| json!({"id":c.id,"kind":"issue-comment","author":model::actor(c.author.as_ref()),"body":c.body.as_deref().unwrap_or(""),"createdAt":c.created_at,"editedAt":edited(c),"url":null,"path":null,"reviewState":null})).collect();
     discussion.extend(reviews.iter().map(|r| {
         let state = if r.dismissal.as_ref().and_then(|d| d.dismissed_at.as_deref()).is_some_and(|s| !s.is_empty()) { "DISMISSED" } else { match r.verdict.as_deref() { Some("approve") => "APPROVED", Some("request_changes") => "CHANGES_REQUESTED", _ => "COMMENTED" } };
         json!({"id":r.id,"kind":"review","author":model::actor(r.author.as_ref()),"body":r.body.as_deref().unwrap_or(""),"createdAt":r.submitted_at,"url":null,"path":null,"reviewState":state})
@@ -103,7 +98,14 @@ pub(super) async fn activity(pool: &ClientPool, call: &Call, number: u32) -> V1R
     discussion.sort_by(|a, b| a["createdAt"].as_str().cmp(&b["createdAt"].as_str()));
     let commits: Vec<Value> = commits.into_iter().map(|c| {
         let mut value = json!({"oid":c.sha,"messageHeadline":c.commit.message.split('\n').next().unwrap_or(""),"committedDate":c.commit.committer.as_ref().and_then(|p| p.date.as_deref()).or_else(|| c.commit.author.as_ref().and_then(|p| p.date.as_deref())).unwrap_or("1970-01-01T00:00:00.000Z")});
-        if let Some(stats) = c.stats { if let Some(additions) = stats.additions { value["additions"] = additions.value(); } if let Some(deletions) = stats.deletions { value["deletions"] = deletions.value(); } }
+        if let Some(stats) = c.stats {
+            if let Some(additions) = stats.additions {
+                value["additions"] = additions.value();
+            }
+            if let Some(deletions) = stats.deletions {
+                value["deletions"] = deletions.value();
+            }
+        }
         value
     }).collect();
     Ok(

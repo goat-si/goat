@@ -291,4 +291,76 @@ mod tests {
         resolution(&pool, &call, "t/1", true).await.unwrap();
         server.finish().unwrap();
     }
+    #[tokio::test]
+    async fn merge_checks_open_stack_parent_before_post() {
+        let pull = |number, state, stack| json!({"number":number,"title":"Change","state":state,"webUrl":"https://cursor.com/codebase/acme/web/pull/7","head":{"ref":"feature"},"base":{"ref":"main"},"stack":stack});
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/7", 200)
+                    .expect_header("authorization", "Bearer test-token")
+                    .json(pull(7, "open", json!({"parentPullRequest":{"number":6}}))),
+                Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/6", 200).json(pull(
+                    6,
+                    "open",
+                    Value::Null,
+                )),
+            ],
+            "test-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            cwd: ".".into(),
+            host: "origin.cursor.com".into(),
+            repository: "acme/web".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        assert!(
+            action(
+                &pool,
+                &call,
+                7,
+                json!({"action":"merge"}).as_object().unwrap()
+            )
+            .await
+            .is_err()
+        );
+        server.finish().unwrap();
+    }
+    #[tokio::test]
+    async fn squash_merge_matches_recorded_requests() {
+        let server = ReplayServer::start(vec![
+            Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/7", 200).expect_header("authorization", "Bearer test-token").json(json!({"number":7,"title":"Change","webUrl":"https://cursor.com/codebase/acme/web/pull/7","head":{"ref":"feature"},"base":{"ref":"main"}})),
+            Exchange::new("POST", "/v1/origin/repos/acme/web/pulls/7/merge", 200).expect_header("authorization", "Bearer test-token").expect_json(json!({"mergeMethod":"squash"})).json(json!({})),
+        ], "test-token").await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            cwd: ".".into(),
+            host: "origin.cursor.com".into(),
+            repository: "acme/web".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        assert_eq!(
+            action(
+                &pool,
+                &call,
+                7,
+                json!({"action":"merge","mergeMethod":"squash"})
+                    .as_object()
+                    .unwrap()
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        server.finish().unwrap();
+    }
 }

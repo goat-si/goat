@@ -66,6 +66,33 @@ pub(super) async fn api<T: DeserializeOwned>(
     serde_json::from_slice(body).map_err(|_| Failure::new(FailureReason::Failed).into())
 }
 
+#[derive(serde::Deserialize)]
+struct NamespaceList {
+    namespaces: Option<Vec<NamespaceEntry>>,
+}
+#[derive(serde::Deserialize)]
+struct NamespaceEntry {
+    namespace: Namespace,
+}
+#[derive(serde::Deserialize)]
+struct Namespace {
+    slug: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+/// `OriginCli.ts:362`: choose the first user namespace and reject a missing or empty slug.
+pub(super) async fn personal_namespace(pool: &ClientPool, call: &Call) -> V1Result<String> {
+    let list: NamespaceList =
+        api(pool, call, ForgeMethod::Get, "/v1/origin/namespaces", None).await?;
+    list.namespaces
+        .unwrap_or_default()
+        .into_iter()
+        .find(|entry| entry.namespace.kind == "user")
+        .map(|entry| entry.namespace.slug)
+        .filter(|slug| !slug.is_empty())
+        .ok_or_else(|| Failure::new(FailureReason::NotFound).into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +185,41 @@ mod tests {
             Err(super::super::super::v1_bridge::V1Error::Provider(Failure {
                 reason: FailureReason::RateLimited,
                 retry_at: Some(1767225720000)
+            }))
+        ));
+        server.finish().unwrap();
+    }
+    #[tokio::test]
+    async fn personal_namespace_uses_first_user_and_validates_schema() {
+        let server = ReplayServer::start(vec![
+            Exchange::new("GET", "/v1/origin/namespaces", 200).expect_header("authorization", "Bearer test-token").json(json!({"namespaces":[{"namespace":{"type":"team","slug":"group"}},{"namespace":{"type":"user","slug":"alice"}}]})),
+            Exchange::new("GET", "/v1/origin/namespaces", 200).json(json!({"namespaces":[]})),
+            Exchange::new("GET", "/v1/origin/namespaces", 200).json(json!({"namespaces":[{"namespace":{"type":"user","slug":42}}]})),
+        ], "test-token").await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            cwd: ".".into(),
+            host: "origin.cursor.com".into(),
+            repository: "a/b".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        assert_eq!(personal_namespace(&pool, &call).await.unwrap(), "alice");
+        assert!(matches!(
+            personal_namespace(&pool, &call).await,
+            Err(super::super::super::v1_bridge::V1Error::Provider(Failure {
+                reason: FailureReason::NotFound,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            personal_namespace(&pool, &call).await,
+            Err(super::super::super::v1_bridge::V1Error::Provider(Failure {
+                reason: FailureReason::Failed,
+                ..
             }))
         ));
         server.finish().unwrap();
