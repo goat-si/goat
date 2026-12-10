@@ -1,0 +1,174 @@
+import { useEffect, useState } from "react";
+import {
+  PROTECTED_SECRET_ARM_DELAY_MS,
+  PROTECTED_SECRET_AUTO_HIDE_MS,
+  armProtectedSecret,
+  createProtectedSecretState,
+  isAutoHideExpired,
+  isProtectedActionArmed,
+  maskProtectedSecret,
+  remainingArmDelayMs,
+  remainingAutoHideMs,
+  requestProtectedReveal,
+  type ProtectedSecretPhase,
+  type ProtectedSecretState,
+} from "@goat2/client";
+
+export interface UseProtectedSecretOptions {
+  /** Whether the protected surface is currently mounted and interactive. */
+  readonly active?: boolean | undefined;
+  /** Clickjacking-defense arming delay in ms (defaults to 500ms). */
+  readonly armDelayMs?: number | undefined;
+  /** Auto-hide duration in ms once revealed (defaults to 60s). */
+  readonly autoHideMs?: number | undefined;
+}
+
+export interface ProtectedSecretController {
+  readonly phase: ProtectedSecretPhase;
+  readonly armed: boolean;
+  readonly revealed: boolean;
+  readonly remainingAutoHideSeconds: number;
+  readonly toggleReveal: () => void;
+  readonly mask: (rearm?: boolean) => void;
+  readonly copyProtectedValue: (value: string) => Promise<boolean>;
+}
+
+async function writeProtectedClipboard(value: string): Promise<boolean> {
+  if (value.length === 0 || typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+    return false;
+  }
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 4-layer protected secret controller for Web secret and handoff surfaces:
+ * 1. 500ms clickjacking-defense arming settle after mount, blur, or visibility return.
+ * 2. 60s auto-hide timer with live second countdown while revealed.
+ * 3. Instant re-mask + re-arm on window blur or document visibility change to hidden.
+ * 4. Guarded clipboard copy that refuses calls while unarmed.
+ */
+export function useProtectedSecret(
+  options: UseProtectedSecretOptions = {},
+): ProtectedSecretController {
+  const active = options.active !== false;
+  const armDelayMs = options.armDelayMs ?? PROTECTED_SECRET_ARM_DELAY_MS;
+  const autoHideMs = options.autoHideMs ?? PROTECTED_SECRET_AUTO_HIDE_MS;
+
+  const [state, setState] = useState<ProtectedSecretState>(() =>
+    createProtectedSecretState(Date.now(), { armDelayMs, autoHideMs }),
+  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Re-arms the 500ms clickjacking guard when a protected secret surface becomes active or deactivates.
+  useEffect(() => {
+    const now = Date.now();
+    setNowMs(now);
+    setState(createProtectedSecretState(now, { armDelayMs, autoHideMs }));
+  }, [active, armDelayMs, autoHideMs]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Schedules the 500ms clickjacking-defense arming timer whenever the guard is in the arming phase.
+  useEffect(() => {
+    if (!active || state.phase !== "arming") return;
+    const delay = remainingArmDelayMs(state, Date.now());
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      setNowMs(now);
+      setState((prev) => armProtectedSecret(prev, now));
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [active, state.phase, state.armedAtMs]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Runs the 60s auto-hide timeout and 1s countdown ticker only while a secret is actively revealed.
+  useEffect(() => {
+    if (!active || !state.revealed || state.autoHideAtMs === null) return;
+    const now = Date.now();
+    if (isAutoHideExpired(state, now)) {
+      setNowMs(now);
+      setState((prev) => maskProtectedSecret(prev, now));
+      return;
+    }
+    const remaining = remainingAutoHideMs(state, now);
+    const hideTimer = setTimeout(() => {
+      const now = Date.now();
+      setNowMs(now);
+      setState((prev) => maskProtectedSecret(prev, now));
+    }, remaining);
+    const tickTimer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => {
+      clearTimeout(hideTimer);
+      clearInterval(tickTimer);
+    };
+  }, [active, state.revealed, state.autoHideAtMs]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Immediately masks and re-arms revealed secrets on window blur or backgrounding (visibilitychange).
+  useEffect(() => {
+    if (!active || typeof window === "undefined") return;
+    const handleConceal = () => {
+      const now = Date.now();
+      setNowMs(now);
+      setState((prev) => maskProtectedSecret(prev, now, { rearm: true }));
+    };
+    const handleVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        handleConceal();
+      }
+    };
+    window.addEventListener("blur", handleConceal);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility);
+    }
+    return () => {
+      window.removeEventListener("blur", handleConceal);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility);
+      }
+    };
+  }, [active]);
+
+  const armed = active && state.phase !== "arming";
+  const revealed = active && state.revealed;
+  const remainingAutoHideSeconds = revealed
+    ? Math.max(1, Math.ceil(remainingAutoHideMs(state, nowMs) / 1000))
+    : 0;
+
+  const toggleReveal = () => {
+    if (!active) return;
+    const now = Date.now();
+    setNowMs(now);
+    setState((prev) => {
+      if (prev.revealed) return maskProtectedSecret(prev, now);
+      if (!isProtectedActionArmed(prev, now)) return prev;
+      return requestProtectedReveal(prev, now);
+    });
+  };
+
+  const mask = (rearm = false) => {
+    const now = Date.now();
+    setNowMs(now);
+    setState((prev) => maskProtectedSecret(prev, now, { rearm }));
+  };
+
+  const copyProtectedValue = (value: string): Promise<boolean> => {
+    if (!active || !isProtectedActionArmed(state, Date.now())) {
+      return Promise.resolve(false);
+    }
+    return writeProtectedClipboard(value);
+  };
+
+  return {
+    phase: active ? state.phase : "masked",
+    armed,
+    revealed,
+    remainingAutoHideSeconds,
+    toggleReveal,
+    mask,
+    copyProtectedValue,
+  };
+}

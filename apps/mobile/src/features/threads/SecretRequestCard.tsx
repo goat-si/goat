@@ -210,6 +210,11 @@ function PendingSecretRequestForm(props: {
             editable={canAnswer && !submitting}
             onFocus={markOpened}
             secureTextEntry={key === "cvc"}
+            contextMenuHidden={key === "cvc" || key === "number"}
+            selectTextOnFocus={false}
+            accessibilityValue={
+              key === "cvc" || key === "number" ? { text: "Hidden" } : undefined
+            }
             autoCorrect={false}
             autoCapitalize="none"
             autoComplete="off"
@@ -260,6 +265,9 @@ function PendingSecretRequestForm(props: {
           editable={canAnswer && !submitting}
           onFocus={markOpened}
           secureTextEntry
+          contextMenuHidden
+          selectTextOnFocus={false}
+          accessibilityValue={{ text: "Hidden" }}
           autoCorrect={false}
           autoCapitalize="none"
           autoComplete="off"

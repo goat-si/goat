@@ -102,6 +102,7 @@ const item = {
 };
 
 async function renderRevealed(os = "android") {
+  vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.appState.length = 0;
   state.blur.length = 0;
@@ -122,6 +123,9 @@ async function renderRevealed(os = "android") {
     field().value = "sk-test-value";
     field().dispatchEvent(new Event("input", { bubbles: true }));
   });
+  await act(() => {
+    vi.advanceTimersByTime(500);
+  });
   await act(() =>
     container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!.click(),
   );
@@ -137,5 +141,6 @@ it("masks a revealed secret when the window loses focus to the app switcher", as
     expect(field().type).toBe("password");
   } finally {
     act(() => root.unmount());
+    vi.useRealTimers();
   }
 });

@@ -7,6 +7,7 @@ import { useState, type Dispatch, type SetStateAction } from "react";
 import { isHandoffPending, type EnvironmentId, type Handoff, type HandoffKind } from "@goat/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { useProtectedSecret } from "../../../../lib/useProtectedSecret.ts";
 import {
   CheckIcon,
   LockIcon,
@@ -21,6 +22,7 @@ import {
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { cn } from "../../../lib/utils";
+import { ProtectedSecretValue } from "./ProtectedSecretValue.tsx";
 
 export type HandoffResolveAction = "accept" | "cancel";
 
@@ -34,9 +36,19 @@ export interface HandoffCardProps {
   readonly layout?: "dock";
   readonly offline?: boolean;
   readonly location?: string | null;
+  /** Optional sensitive token/device code displayed behind the 4-layer protected reveal & copy guard. */
+  readonly sensitiveValue?: string | null;
+  readonly sensitiveLabel?: string | null;
   readonly onTakeOver?: () => Promise<void> | void;
   readonly onResolve?: (outcome: HandoffResolveAction) => Promise<void> | void;
 }
+
+const SENSITIVE_HANDOFF_KINDS: ReadonlySet<HandoffKind> = new Set([
+  "secret",
+  "device_code",
+  "mfa",
+  "oauth",
+]);
 
 type DisplayState = Handoff["state"] | "withdrawn";
 
@@ -164,6 +176,8 @@ function HandoffCardContent({
   layout,
   offline = false,
   location,
+  sensitiveValue,
+  sensitiveLabel,
   onTakeOver,
   onResolve,
 }: HandoffCardProps) {
@@ -180,8 +194,11 @@ function HandoffCardContent({
   const statusVariant = knownStatus?.variant ?? "secondary";
   const isPending =
     resolvedState === null && isHandoffPending(handoff.state);
-  const canAct = Boolean(onResolve || client);
   const isPhone = handoff.target.path === PHONE_HANDOFF_PATH;
+  const requiresClickjackArming = isPending && !isPhone && SENSITIVE_HANDOFF_KINDS.has(handoff.kind);
+  const protectedAction = useProtectedSecret({ active: requiresClickjackArming });
+  const confirmArmed = !requiresClickjackArming || protectedAction.armed;
+  const canAct = Boolean(onResolve || client);
   const Icon = isPhone
     ? SmartphoneIcon
     : handoff.target.path === "computer_use.grant"
@@ -202,6 +219,7 @@ function HandoffCardContent({
   const apps = handoff.apps ?? [];
   const reasonText = handoff.reason.trim();
   const locationText = location?.trim() ?? "";
+  const sensitiveText = sensitiveValue?.trim() ?? "";
   const resultNote = feedback ?? (handoff.resultMessage?.trim() || null);
 
   return (
@@ -258,6 +276,15 @@ function HandoffCardContent({
             </p>
           ) : null}
 
+          {isPending && sensitiveText.length > 0 ? (
+            <ProtectedSecretValue
+              value={sensitiveText}
+              label={sensitiveLabel ?? kindLabel}
+              allowCopy
+              disabled={offline || pendingAction !== null}
+            />
+          ) : null}
+
           {handoff.computerUseForeground?.purpose ? (
             <p className="text-xs text-muted-foreground">
               {t("handoff.desktopAccess", { purpose: handoff.computerUseForeground.purpose })}
@@ -308,7 +335,8 @@ function HandoffCardContent({
                   size="xs"
                   variant="default"
                   data-handoff-take-over=""
-                  disabled={offline || pendingAction !== null}
+                  data-protected-arming={!confirmArmed ? "true" : undefined}
+                  disabled={offline || pendingAction !== null || !confirmArmed}
                   onClick={() => void handleTakeOver()}
                 >
                   {pendingAction === "take_over"
@@ -322,7 +350,8 @@ function HandoffCardContent({
                     type="button"
                     size="xs"
                     variant="outline"
-                    disabled={offline || pendingAction !== null}
+                    data-protected-arming={!confirmArmed ? "true" : undefined}
+                    disabled={offline || pendingAction !== null || !confirmArmed}
                     onClick={() => void handleAction("accept")}
                   >
                     {acceptLabel}

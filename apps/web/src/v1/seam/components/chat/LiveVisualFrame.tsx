@@ -6,6 +6,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // exact snap on isFinal, enforces MAX_ACTIVE_WEB_WIDGETS=4 via widgetViewportLru, passes file drags
 // through via pointerEvents="none", and isolates runtime errors behind a 1-click "Fix visual" bar.
 import type { ScopedThreadRef } from "@goat/contracts";
+import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "@goat2/client";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,
   HTML_RENDER_DEFAULT_HEIGHT,
@@ -667,6 +668,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
               title={displayTitle}
               // Opaque-origin sandbox: strictly NO allow-same-origin.
               sandbox="allow-scripts allow-forms"
+              allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY}
               referrerPolicy="no-referrer"
               scrolling="no"
               onLoad={handleFrameLoad}

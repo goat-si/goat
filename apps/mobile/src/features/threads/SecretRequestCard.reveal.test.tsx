@@ -92,6 +92,7 @@ const item = {
 };
 
 async function renderRevealed(os = "android") {
+  vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.appState.length = 0;
   state.blur.length = 0;
@@ -111,6 +112,9 @@ async function renderRevealed(os = "android") {
   await act(() => {
     field().value = "sk-test-value";
     field().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => {
+    vi.advanceTimersByTime(500);
   });
   await act(() =>
     container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!.click(),
@@ -132,6 +136,7 @@ it("masks a revealed secret again when it is submitted", async () => {
     await act(async () => finish({ _tag: "Success", value: undefined }));
   } finally {
     act(() => root.unmount());
+    vi.useRealTimers();
   }
 });
 
@@ -150,6 +155,7 @@ it("keeps the value masked under the error when the save fails", async () => {
     expect(field().type).toBe("password");
   } finally {
     act(() => root.unmount());
+    vi.useRealTimers();
   }
 });
 
@@ -160,6 +166,7 @@ it("masks a revealed secret when the app leaves the foreground", async () => {
     expect(field().type).toBe("password");
   } finally {
     act(() => root.unmount());
+    vi.useRealTimers();
   }
 });
 
@@ -170,5 +177,6 @@ it("reveals and masks on iOS, which has no window focus events", async () => {
     expect(field().type).toBe("password");
   } finally {
     act(() => root.unmount());
+    vi.useRealTimers();
   }
 });

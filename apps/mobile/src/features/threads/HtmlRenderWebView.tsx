@@ -1,3 +1,4 @@
+import { scheduleDoubleRafReveal } from "@goat2/client";
 import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import {
@@ -128,11 +129,19 @@ export function HtmlRenderWebView(props: {
   const crashes = useRef(0);
   const lastTouchEndAt = useRef(0);
   const shownTheme = useRef<typeof theme | null>(null);
+  const cancelRevealRef = useRef<(() => void) | null>(null);
   const source = useMemo(() => ({ uri: props.uri }), [props.uri]);
   const bridgeSecretPreloadScript = useMemo(
     () => buildBridgeSecretPreloadScript(bridgeSecret),
     [bridgeSecret],
   );
+
+  useEffect(() => {
+    return () => {
+      cancelRevealRef.current?.();
+      cancelRevealRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (shownTheme.current === null || shownTheme.current === theme) return;
@@ -147,6 +156,8 @@ export function HtmlRenderWebView(props: {
       return;
     }
     shownTheme.current = null;
+    cancelRevealRef.current?.();
+    cancelRevealRef.current = null;
     setLoaded(false);
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
@@ -172,6 +183,12 @@ export function HtmlRenderWebView(props: {
         key={generation}
         ref={webView}
         source={source}
+        incognito
+        thirdPartyCookiesEnabled={false}
+        sharedCookiesEnabled={false}
+        geolocationEnabled={false}
+        mediaCapturePermissionGrantType="deny"
+        allowsBackForwardNavigationGestures={false}
         allowFileAccess={false}
         allowFileAccessFromFileURLs={false}
         allowUniversalAccessFromFileURLs={false}
@@ -179,7 +196,7 @@ export function HtmlRenderWebView(props: {
         javaScriptCanOpenWindowsAutomatically={false}
         setSupportMultipleWindows={true}
         accessibilityLabel={props.title}
-        style={{ flex: 1, backgroundColor: "transparent" }}
+        style={{ flex: 1, backgroundColor: "transparent", opacity: loaded ? 1 : 0 }}
         allowsInlineMediaPlayback
         contentInsetAdjustmentBehavior={props.nested ? "never" : "automatic"}
         bounces={!props.nested}
@@ -199,9 +216,13 @@ export function HtmlRenderWebView(props: {
           if (typeof url === "string" && /^https?:\/\//i.test(url)) void openLink(url);
         }}
         onLoadEnd={() => {
-          setLoaded(true);
           shownTheme.current = theme;
           postTheme(webView.current, theme);
+          cancelRevealRef.current?.();
+          cancelRevealRef.current = scheduleDoubleRafReveal(() => {
+            cancelRevealRef.current = null;
+            setLoaded(true);
+          });
         }}
         onError={props.onLoadError}
         onHttpError={props.onLoadError}

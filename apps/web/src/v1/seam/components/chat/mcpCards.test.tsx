@@ -327,6 +327,7 @@ describe("HandoffCard", () => {
 
 describe("SecretRequestCard", () => {
   it("masks secret input, toggles visibility, submits securely, and transitions to saved summary", async () => {
+    vi.useFakeTimers();
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const { container } = mount(
       <SecretRequestCard
@@ -345,6 +346,12 @@ describe("SecretRequestCard", () => {
 
     const toggleBtn = container.querySelector('button[aria-label="Show secret"]') as HTMLButtonElement;
     expect(toggleBtn.type).toBe("button");
+    expect(toggleBtn.disabled).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(toggleBtn.disabled).toBe(false);
 
     act(() => {
       toggleBtn.click();
@@ -355,6 +362,7 @@ describe("SecretRequestCard", () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Hide secret"]')?.click();
     });
     expect(input.type).toBe("password");
+    vi.useRealTimers();
 
     const submitBtn = container.querySelector('button[type="submit"]') as HTMLButtonElement;
     expect(submitBtn.disabled).toBe(true);

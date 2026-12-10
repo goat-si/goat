@@ -1,3 +1,8 @@
+import {
+  isBlockedSandboxEgressUrl,
+  SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
+  scheduleDoubleRafReveal,
+} from "@goat2/client";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as ReactNative from "react-native";
 import { Platform, Pressable, View } from "react-native";
@@ -133,6 +138,7 @@ export function shouldAllowLiveVisualNavigation(request: {
   readonly isTopFrame?: boolean | undefined;
 }): boolean {
   if (typeof request.url !== "string") return false;
+  if (isBlockedSandboxEgressUrl(request.url)) return false;
   return withoutFragment(request.url) === LIVE_VISUAL_BASE_URL;
 }
 
@@ -405,7 +411,7 @@ export function buildLiveVisualBootstrapShell(
   const encodedSecret = serializeScriptValue(bridgeSecret);
   const encodedContrastFallbacks = serializeScriptValue(LIVE_VISUAL_CONTRAST_FALLBACKS);
 
-  const runtimeScript = `(function(){
+  const runtimeScript = `${SANDBOX_EGRESS_LOCKDOWN_SNIPPET}(function(){
 var secret=${encodedSecret};
 var contrastFallbacks=${encodedContrastFallbacks};
 var MAX_BYTES=${WIDGET_STREAM_MAX_BYTES};
@@ -1320,12 +1326,15 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
   const generationRef = useRef(0);
   const runtimeInjectedGenRef = useRef(-1);
   const mountedRef = useRef(true);
+  const cancelRevealRef = useRef<(() => void) | null>(null);
   const themeScript = useMemo(() => buildGoatVizThemeInjectScript(props.theme), [props.theme]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      cancelRevealRef.current?.();
+      cancelRevealRef.current = null;
     };
   }, []);
 
@@ -1490,10 +1499,20 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
     }
     shellLoadedRef.current = false;
     lastInjectedThemeScriptRef.current = "";
+    cancelRevealRef.current?.();
+    cancelRevealRef.current = null;
     setReady(false);
     setOverflow({ x: false, y: false });
     generationRef.current += 1;
     setGeneration(generationRef.current);
+  }, []);
+
+  const revealAfterPaint = useCallback(() => {
+    if (cancelRevealRef.current !== null) return;
+    cancelRevealRef.current = scheduleDoubleRafReveal(() => {
+      cancelRevealRef.current = null;
+      if (mountedRef.current) setReady(true);
+    });
   }, []);
 
   const handleMessage = useCallback(
@@ -1508,11 +1527,11 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
       } = callbacksRef.current;
       switch (message.type) {
         case "goat/ready":
-          setReady(true);
+          revealAfterPaint();
           readyCb?.(message.height);
           break;
         case "goat/size":
-          setReady(true);
+          revealAfterPaint();
           heightChangeCb?.(message.height, message.isFinal);
           break;
         case "goat/overflow":
@@ -1537,7 +1556,7 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
           break;
       }
     },
-    [bridgeSecret],
+    [bridgeSecret, revealAfterPaint],
   );
 
   // Gesture arbitration:
@@ -1559,6 +1578,14 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
         ref={webViewRef}
         source={source}
         originWhitelist={[...LIVE_VISUAL_ORIGIN_WHITELIST]}
+        incognito
+        cacheEnabled={false}
+        domStorageEnabled={false}
+        thirdPartyCookiesEnabled={false}
+        sharedCookiesEnabled={false}
+        geolocationEnabled={false}
+        mediaCapturePermissionGrantType="deny"
+        allowsBackForwardNavigationGestures={false}
         javaScriptEnabled
         allowFileAccess={false}
         allowFileAccessFromFileURLs={false}
@@ -1567,7 +1594,7 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
         javaScriptCanOpenWindowsAutomatically={false}
         setSupportMultipleWindows={true}
         accessibilityLabel={props.title}
-        style={{ flex: 1, backgroundColor: "transparent" }}
+        style={{ flex: 1, backgroundColor: "transparent", opacity: ready ? 1 : 0 }}
         allowsInlineMediaPlayback
         contentInsetAdjustmentBehavior={props.fullscreen ? "automatic" : "never"}
         bounces={props.fullscreen}

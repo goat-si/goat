@@ -1,3 +1,4 @@
+import { sanitizeAccessibleSecretLabel } from "@goat2/client";
 import { requireNativeView } from "expo";
 import {
   processColor,
@@ -53,12 +54,17 @@ export function SecretTextInput(props: SecretTextInputProps) {
   const surface = theme["--color-input"];
   // Sizes in dp: scaled here as the plain field's text scales with the system font size.
   const { fontScale } = useWindowDimensions();
-  const [revealed, toggleRevealed] = useSecretReveal(props.editable, true);
+  const [revealed, toggleRevealed, revealMeta] = useSecretReveal(props.editable, true);
   if (NativeSecretInput === null) return <PlainSecretTextInput {...props} maskOnWindowBlur />;
+  const safeLabel = sanitizeAccessibleSecretLabel(
+    props.accessibilityLabel,
+    "Secret value",
+    props.value,
+  );
   return (
     <View className="min-h-13.5 flex-row items-center gap-1 rounded-2xl border border-input-border bg-input pr-1.5 pl-3.5">
       <NativeSecretInput
-        inputLabel={props.accessibilityLabel}
+        inputLabel={safeLabel}
         value={props.value}
         placeholder={props.placeholder}
         textColor={nativeColor(flattenThemeColor(theme["--color-foreground"], surface))}
@@ -72,7 +78,12 @@ export function SecretTextInput(props: SecretTextInputProps) {
         onInputFocus={() => props.onFocus?.()}
         style={{ flex: 1, height: LINE_HEIGHT * fontScale }}
       />
-      <SecretRevealButton revealed={revealed} disabled={!props.editable} onPress={toggleRevealed} />
+      <SecretRevealButton
+        revealed={revealed}
+        armed={revealMeta.armed}
+        disabled={!props.editable}
+        onPress={toggleRevealed}
+      />
     </View>
   );
 }
