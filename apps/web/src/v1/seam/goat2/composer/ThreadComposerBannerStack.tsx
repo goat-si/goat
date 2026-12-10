@@ -103,6 +103,9 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   const [usagePending, setUsagePending] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
   const [dismissedUsageTick, setDismissedUsageTick] = useState(0);
+  // A refused dismissal brings the banner back: the stack has already played the exit of the old item id, so the
+  // banner returns under a new id (the lifted ComposerBannerStack keeps no failure path of its own).
+  const [usageAttempt, setUsageAttempt] = useState(0);
   const usage = props.usageLimit;
   const usageKey = `${props.threadId}:${usage?.runId ?? ""}`;
   void dismissedUsageTick;
@@ -113,10 +116,11 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     setUsageError(null);
     try {
       const error = await action();
-      if (error) setUsageError(localizeHostError(error));
+      if (error) { setUsageError(localizeHostError(error)); setUsageAttempt((n) => n + 1); }
       else if (dismissLocal) { dismissedUsageForSession.add(usageKey); setDismissedUsageTick((tick) => tick + 1); }
     } catch (error) {
       setUsageError(localizeHostError(error instanceof Error ? error.message : String(error)));
+      setUsageAttempt((n) => n + 1);
     }
     setUsagePending(false);
   };
@@ -161,7 +165,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     const reset = Number.isFinite(parsed) ? t(shownUsage.resetUnknown ? "composer.usageLimitCheck" : "composer.usageLimitReset", { time: new Date(parsed).toLocaleString() }) : null;
     const onDismiss = dismiss ? () => usageAction(() => dismiss(shownUsage.requestId), shownUsage.requestId === null) : undefined;
     items.push({
-      id: `usage-limit:${props.threadId}`,
+      id: `usage-limit:${props.threadId}:${usageAttempt}`,
       variant: "warning", priority: "urgent", icon: <TriangleAlertIcon />,
       title: t("composer.usageLimitTitle"),
       description: <>{shownUsage.summary}{reset ? <><br />{reset}</> : null}{usageError ? <><br /><span role="alert">{usageError}</span></> : null}</>,

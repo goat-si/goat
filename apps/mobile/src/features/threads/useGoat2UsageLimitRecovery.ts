@@ -12,16 +12,19 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomCommand } from "../../state/use-atom-command";
 
+// undefined: this connection cannot tell (no session yet, or not a GOAT 2 host); null: a GOAT 2 host with no recovery.
+type Known = UsageLimitRecovery | null | undefined;
+
 const recoveryAtom = (environmentId: EnvironmentId, threadId: string) => connectionAtomRuntime.atom(
   Stream.unwrap(Effect.gen(function* () {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     return registry.followStream(environmentId, Stream.unwrap(Effect.gen(function* () {
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
       return SubscriptionRef.changes(supervisor.session).pipe(Stream.switchMap((session) => {
-        if (Option.isNone(session)) return Stream.succeed<UsageLimitRecovery | null>(null);
+        if (Option.isNone(session)) return Stream.succeed<Known>(undefined);
         const client = session.value.client as unknown as Record<string, ((input: { threadId: string }) => Stream.Stream<UsageLimitRecovery | null, unknown>) | undefined>;
         const subscribe = client["goat2.subscribeUsageLimitRecovery"];
-        return subscribe ? subscribe({ threadId }) : Stream.succeed<UsageLimitRecovery | null>(null);
+        return subscribe ? subscribe({ threadId }) : Stream.succeed<Known>(undefined);
       }));
     })));
   })),
@@ -42,11 +45,11 @@ const recoveryCommand = createEnvironmentCommand(connectionAtomRuntime, {
 
 export function useGoat2UsageLimitRecovery(environmentId: EnvironmentId, threadId: string) {
   const atom = useMemo(() => recoveryAtom(environmentId, threadId), [environmentId, threadId]);
-  const [current, setCurrent] = useState<{ atom: typeof atom; value: UsageLimitRecovery | null } | null>(null);
+  const [current, setCurrent] = useState<{ atom: typeof atom; value: Known } | null>(null);
   const command = useAtomCommand(recoveryCommand, { reportFailure: false });
   useEffect(() => {
-    const apply = (result: AsyncResult.AsyncResult<UsageLimitRecovery | null, unknown>) => {
-      setCurrent({ atom, value: AsyncResult.isSuccess(result) ? result.value : null });
+    const apply = (result: AsyncResult.AsyncResult<Known, unknown>) => {
+      setCurrent({ atom, value: AsyncResult.isSuccess(result) ? result.value : undefined });
     };
     apply(appAtomRegistry.get(atom));
     return appAtomRegistry.subscribe(atom, apply);
@@ -59,7 +62,7 @@ export function useGoat2UsageLimitRecovery(environmentId: EnvironmentId, threadI
     }
   }
   return {
-    recovery: current?.atom === atom ? current.value : null,
+    recovery: current?.atom === atom ? current.value : undefined,
     retry: (runId: string) => run({ threadId, runId, action: "retry" }),
     dismiss: (requestId: string) => run({ threadId, requestId, action: "dismiss" }),
   };

@@ -22,7 +22,7 @@ export interface ComposerBannerStackItem {
   readonly children?: ReactNode;
   readonly actions?: ReactNode;
   readonly dismissLabel?: string;
-  readonly onDismiss?: () => void | Promise<void>;
+  readonly onDismiss?: () => void;
 }
 
 export type ComposerBannerStackContent = Pick<
@@ -99,10 +99,7 @@ export function ComposerBannerStack({ className, items, attachedAbove }: Compose
     setExitingItemId(item.id);
     // A timer, not transitionend: the dismissal must commit even when the stack unmounts
     // (thread switch) or a collapsed composer hides it mid-exit, and transitionend never fires then.
-    setTimeout(() => {
-      const result = item.onDismiss?.();
-      if (result instanceof Promise) void result.finally(() => setExitingItemId(null));
-    }, DISMISS_TRANSITION_MS);
+    setTimeout(() => item.onDismiss?.(), DISMISS_TRANSITION_MS);
   };
 
   return (

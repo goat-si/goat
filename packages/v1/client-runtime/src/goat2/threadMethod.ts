@@ -317,15 +317,16 @@ export function recoveryForGoat2ThreadState(state: Goat2ThreadState): UsageLimit
   return usageLimitRecovery([...requests.values()], state.lines);
 }
 
+/** The thread's usage-limit recovery: null when there is none, undefined while no live subscription holds the thread. */
 export function subscribeGoat2UsageLimitRecovery(wire: Goat2Wire, input: { threadId: string }) {
-  return Stream.callback<UsageLimitRecovery | null, never>((queue) => Effect.acquireRelease(
+  return Stream.callback<UsageLimitRecovery | null | undefined, never>((queue) => Effect.acquireRelease(
     Effect.sync(() => {
       let byThread = recoveryListeners.get(wire);
       if (!byThread) { byThread = new Map(); recoveryListeners.set(wire, byThread); }
       let listeners = byThread.get(input.threadId);
       if (!listeners) { listeners = new Set(); byThread.set(input.threadId, listeners); }
       const publish = (state: Goat2ThreadState | null) => {
-        if (!state) { Queue.offerUnsafe(queue, null); return; }
+        if (!state) { Queue.offerUnsafe(queue, undefined); return; }
         Queue.offerUnsafe(queue, recoveryForGoat2ThreadState(state));
       };
       listeners.add(publish);
@@ -1117,7 +1118,8 @@ export function subscribeGoat2Thread(
             cancelTextFlush();
             if (ephemeral) return;
             unregisterActiveController(wire, input.threadId, controller);
-            notifyRecovery(wire, input.threadId, null);
+            // Another live subscription of the thread may still hold it: its state stays the answer.
+            notifyRecovery(wire, input.threadId, activeThreadControllers.get(wire)?.get(input.threadId)?.getState() ?? null);
             const key = liveThreadKey(envId, input.threadId);
             const count = (liveThreadSubscriptions.get(key) ?? 1) - 1;
             if (count > 0) liveThreadSubscriptions.set(key, count);

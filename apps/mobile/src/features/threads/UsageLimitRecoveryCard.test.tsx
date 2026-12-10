@@ -248,3 +248,21 @@ it("hides a withdrawn request locally for its run", async () => {
   expect(dismiss).not.toHaveBeenCalled();
   expect(container.textContent).toBe("");
 });
+
+it("stays hidden after a GOAT 2 host closed the limit, whatever the failed run's runtime says", () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<UsageLimitRecoveryCard thread={failedThread(null)} environmentId={"env-1" as EnvironmentId}
+    goat2Recovery={null} onRetry={vi.fn()} onDismiss={vi.fn()} />));
+  expect(container.textContent).toBe("");
+});
+
+it("keeps the ChatGPT plan guidance when the GOAT 2 host has no recovery", () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<UsageLimitRecoveryCard thread={failedThread(null, CHATGPT_USAGE_LIMIT_CODE)} environmentId={"env-1" as EnvironmentId}
+    goat2Recovery={null} onRetry={vi.fn()} onDismiss={vi.fn()} />));
+  expect(container.textContent).toContain("Manage usage");
+});

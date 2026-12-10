@@ -32,7 +32,8 @@ export function UsageLimitRecoveryCard({
 }: {
   thread: EnvironmentThreadShell;
   environmentId: EnvironmentId;
-  goat2Recovery?: UsageLimitRecovery | null;
+  /** undefined: not known on this connection (not a GOAT 2 host, or not subscribed yet); null: none to show. */
+  goat2Recovery?: UsageLimitRecovery | null | undefined;
   onRetry?: (runId: string) => Promise<void>;
   onDismiss?: (requestId: string) => Promise<void>;
 }) {
@@ -69,6 +70,9 @@ export function UsageLimitRecoveryCard({
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
   const visibleRecovery = goat2Recovery && (goat2Recovery.requestId !== null || hiddenRun !== goat2Recovery.runId) ? goat2Recovery : null;
   if (goat2Recovery?.requestId === null && goat2Recovery.runId !== null && hiddenRun === goat2Recovery.runId) return null;
+  // A GOAT 2 host said there is nothing to recover (dismissed with Not now, retried, or a newer run): the failed run's
+  // runtime fields must not bring the card back. Only a ChatGPT plan limit keeps its own guidance.
+  if (goat2Recovery === null && !chatGptLimit) return null;
   if (
     !visibleRecovery && (thread.runtime?.status !== "failed" ||
     (thread.runtime.lastErrorClass !== "usage_limit" && !chatGptLimit) ||
