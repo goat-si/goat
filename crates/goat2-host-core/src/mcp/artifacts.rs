@@ -512,6 +512,7 @@ pub(crate) async fn ui_command(
         | Command::ArtifactReadText { machine, .. }
         | Command::ArtifactCreate { machine, .. }
         | Command::ArtifactPromote { machine, .. }
+        | Command::ArtifactSetPinned { machine, .. }
         | Command::ArtifactRestore { machine, .. } => machine,
         _ => {
             return Err(crate::api::command_error(
@@ -636,6 +637,34 @@ pub(crate) async fn ui_command(
                     version: out.version,
                     replayed: out.replayed,
                 }),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactSetPinned {
+            artifact_id,
+            version,
+            pinned,
+            ..
+        } => {
+            let detail = committed(
+                host,
+                move || {
+                    if pinned {
+                        store.pin_version(&artifact_id, version)?;
+                    } else {
+                        store.unpin_version(&artifact_id, version)?;
+                    }
+                    let artifact = store.get(&artifact_id)?;
+                    let mut versions = store.versions(&artifact_id)?;
+                    versions.reverse();
+                    Ok(ArtifactDetailValue { artifact, versions })
+                },
+                |out| Some((out.artifact.clone(), false)),
+            )
+            .await
+            .map_err(convert)?;
+            CommandValue {
+                artifact_detail: Some(detail),
                 ..Default::default()
             }
         }

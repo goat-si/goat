@@ -763,6 +763,24 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Change the retention pin for one immutable version.
+            #[serde(deserialize_with = "closed_artifact_set_pinned")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactSetPinned {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                version: u32,
+                pinned: bool,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             #[serde(deserialize_with = "closed_artifact_restore")]
             #[schemars(extend("additionalProperties" = false))]
             ArtifactRestore {

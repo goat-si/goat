@@ -1560,3 +1560,46 @@ it("closes the wire when a probe cannot be sent on a socket that still reports o
   expect(closed._tag).toBe("Some");
   expect(host.socket.readyState).toBe(3);
 });
+
+it("registers artifact commands and returns the host's values", async () => {
+  const { goat2Methods } = await import("./session.ts");
+  const { makeGoat2Wire } = await import("./wire.ts");
+  const values = {
+    artifact_list: { artifactList: { artifacts: [], nextCursor: null } },
+    artifact_get: { artifactDetail: { artifact: { title: "A" }, versions: [] } },
+    artifact_read_text: { artifactText: { text: "one" } },
+    artifact_render_open: { artifactRender: { url: "/render" } },
+    artifact_set_pinned: { artifactDetail: { artifact: { title: "A" }, versions: [{ pinned: true }] } },
+  };
+  const host = makeHostDouble({ command: (frame) => ({ type: "command_result", ok: true, value: values[frame.type as keyof typeof values] as never }) });
+  const calls = [
+    ["goat2.artifactList", {}],
+    ["goat2.artifactGet", { artifactId: "a" }],
+    ["goat2.artifactReadText", { artifactId: "a", version: 1 }],
+    ["goat2.artifactRenderOpen", { artifactId: "a", version: 1, shell: { kind: "mobile" } }],
+    ["goat2.artifactSetPinned", { artifactId: "a", version: 1, pinned: true }],
+  ] as const;
+  const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    return yield* Effect.all(calls.map(([name, input]) => goat2Methods[name]!(wire, input) as Effect.Effect<unknown, unknown>));
+  })));
+  expect(result).toEqual(Object.values(values).map((value) => Object.values(value)[0]));
+  expect(host.sent.map((frame) => frame.type)).toEqual(Object.keys(values));
+});
+
+it("preserves artifact refusals and rejects missing result payloads", async () => {
+  const { goat2Methods } = await import("./session.ts");
+  const { makeGoat2Wire } = await import("./wire.ts");
+  const host = makeHostDouble({ command: (frame) => frame.type === "artifact_set_pinned"
+    ? { type: "command_result", ok: false, error: { code: "resource_exhausted", reason: "pinned_version_limit_exceeded", message: "Pin limit reached", retryable: false } }
+    : { type: "command_result", ok: true, value: {} } });
+  const errors = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    return yield* Effect.all([
+      Effect.flip(goat2Methods["goat2.artifactSetPinned"]!(wire, { artifactId: "a", version: 1, pinned: true }) as Effect.Effect<unknown, unknown>),
+      Effect.flip(goat2Methods["goat2.artifactGet"]!(wire, { artifactId: "a" }) as Effect.Effect<unknown, unknown>),
+    ]);
+  })));
+  expect(errors[0]).toMatchObject({ reason: "pinned_version_limit_exceeded", message: "Pin limit reached" });
+  expect(errors[1]).toMatchObject({ message: "Host did not return artifactDetail" });
+});

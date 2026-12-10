@@ -68,6 +68,7 @@ macro_rules! forwarded {
             | ClientFrame::ArtifactReadText { machine: $bind, .. }
             | ClientFrame::ArtifactCreate { machine: $bind, .. }
             | ClientFrame::ArtifactPromote { machine: $bind, .. }
+            | ClientFrame::ArtifactSetPinned { machine: $bind, .. }
             | ClientFrame::ArtifactRestore { machine: $bind, .. } => {
                 $body(ThreadCommandKind::Artifacts)
             }
