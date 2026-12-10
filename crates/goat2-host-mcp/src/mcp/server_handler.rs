@@ -225,12 +225,7 @@ impl ServerHandler for CircuitGuardedService {
                             e["description"].as_str().unwrap_or("").to_owned(),
                             e["inputSchema"].as_object().cloned().unwrap_or_default(),
                         );
-                        tool.meta = Some(rmcp::model::MetaObject(
-                            json!({"anthropic/alwaysLoad": true})
-                                .as_object()
-                                .unwrap()
-                                .clone(),
-                        ));
+                        tool.meta = Some(always_load_meta());
                         tool
                     }),
             );
@@ -247,12 +242,7 @@ impl ServerHandler for CircuitGuardedService {
                             e["description"].as_str().unwrap_or("").to_owned(),
                             e["inputSchema"].as_object().cloned().unwrap_or_default(),
                         );
-                        tool.meta = Some(rmcp::model::MetaObject(
-                            json!({"anthropic/alwaysLoad": true})
-                                .as_object()
-                                .unwrap()
-                                .clone(),
-                        ));
+                        tool.meta = Some(always_load_meta());
                         tool
                     }),
             );
@@ -430,9 +420,8 @@ impl ServerHandler for CircuitGuardedService {
             }
         }
         let mut output = tool_result_with_policy(result, max_bytes, is_write)?;
-        if frame {
+        if frame && let Some((target, args)) = framing_target {
             output.structured_content = None;
-            let (target, args) = framing_target.expect("checked framing target");
             let mut hash = Sha256::new();
             hash.update(target.as_bytes());
             hash.update([0]);

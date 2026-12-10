@@ -45,6 +45,9 @@ pub const CLOSE_INPUT_BOUND: Duration = Duration::from_secs(2);
 pub trait Dialect: Send + Sync + 'static {
     /// `Some((id, result))` when `record` answers request `id`.
     fn response(&self, record: &Value) -> Option<(String, Result<Value, RemoteError>)>;
+
+    /// Called when a nonempty malformed record is dropped. Existing dialects ignore it.
+    fn malformed(&self, _reason: &'static str) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +109,9 @@ enum Out {
         bytes: Vec<u8>,
         ack: oneshot::Sender<std::io::Result<()>>,
         permit: Option<SendPermit>,
+        /// [Connection::call_bounded]: the record's progress, so a caller that stops waiting before the
+        /// write begins keeps it from ever being written. None for every other plain record.
+        state: Option<Arc<AtomicU8>>,
     },
     Gated(Gated),
 }
@@ -126,6 +132,32 @@ enum Sent {
     Refused,
     /// The write failed part way: it may have reached the child.
     WriteFailed(String),
+}
+
+/// [Connection::call_bounded]'s drop guard: abandons the record if its write has not begun, and then
+/// forgets its pending entry.
+struct BoundedAbandon<'a> {
+    connection: &'a Connection,
+    id: String,
+    state: Arc<AtomicU8>,
+}
+
+impl BoundedAbandon<'_> {
+    /// True when the record is now never written; false when the writer already began it.
+    fn abandon(&self) -> bool {
+        self.state
+            .compare_exchange(WAITING, ABANDONED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            || self.state.load(Ordering::SeqCst) == ABANDONED
+    }
+}
+
+impl Drop for BoundedAbandon<'_> {
+    fn drop(&mut self) {
+        if self.abandon() {
+            self.connection.forget(&self.id);
+        }
+    }
 }
 
 /// Marks a gated record abandoned when its caller stops waiting before the writer began it.
@@ -224,15 +256,24 @@ impl Connection {
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
-                if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&line) {
-                    let record = Value::Object(map);
-                    let delivered = dialect.response(&record).is_some_and(|(id, result)| {
-                        self.complete(&id, result.map_err(CallError::Remote))
-                    });
-                    if !delivered {
-                        let _ = tx.send(Inbound::Record(record));
+                if !line.iter().all(u8::is_ascii_whitespace) {
+                    match serde_json::from_slice::<Value>(&line) {
+                        Ok(Value::Object(map)) => {
+                            let record = Value::Object(map);
+                            let delivered =
+                                dialect.response(&record).is_some_and(|(id, result)| {
+                                    self.complete(&id, result.map_err(CallError::Remote))
+                                });
+                            if !delivered {
+                                let _ = tx.send(Inbound::Record(record));
+                            }
+                        }
+                        Ok(_) => dialect.malformed("record is not an object"),
+                        Err(_) => dialect.malformed("record is not JSON"),
                     }
                 }
+            } else {
+                dialect.malformed("record exceeds size limit");
             }
             line.clear();
             dropping = false;
@@ -298,7 +339,12 @@ impl Connection {
         }
         let bytes = encode(record)?;
         let (ack, written) = oneshot::channel();
-        if !self.enqueue(Out::Plain { bytes, ack, permit }) {
+        if !self.enqueue(Out::Plain {
+            bytes,
+            ack,
+            permit,
+            state: None,
+        }) {
             return Err(CallError::Transport("engine input closed".to_string()));
         }
         match written.await {
@@ -370,6 +416,90 @@ impl Connection {
                 self.forget(&id);
                 Err(CallError::Timeout(timeout))
             }
+        }
+    }
+
+    /// [Self::call] under one deadline that covers the queue, the write and the answer. A record whose
+    /// caller stops waiting (the deadline passes, the call is dropped) before its write begins is never
+    /// written ([CallError::NotSent]); one whose write began times out as [CallError::Timeout]. It never
+    /// waits behind gated records waiting for their permit. Plain [Self::call] times out only after its
+    /// write, and its queued record is written whenever the writer gets to it (the native Muse driver needs
+    /// the bounded form: a host that stops reading must not hold a command, nor run it after the session
+    /// gave up).
+    pub async fn call_bounded(
+        &self,
+        id: String,
+        record: &Value,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.insert(id.clone(), tx);
+        }
+        if let Some(reason) = self.down_reason() {
+            self.forget(&id);
+            return Err(CallError::NotSent(reason));
+        }
+        let bytes = match encode(record) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.forget(&id);
+                return Err(error);
+            }
+        };
+        let state = Arc::new(AtomicU8::new(WAITING));
+        let (ack, written) = oneshot::channel();
+        if !self.enqueue(Out::Plain {
+            bytes,
+            ack,
+            permit: None,
+            state: Some(Arc::clone(&state)),
+        }) {
+            self.forget(&id);
+            return Err(CallError::NotSent("engine input closed".to_string()));
+        }
+        // Dropped with this call (its caller went away): never written unless already begun, and then
+        // its pending entry goes too (no answer can come for a record never written).
+        let abandon = BoundedAbandon {
+            connection: self,
+            id: id.clone(),
+            state,
+        };
+        tokio::select! {
+            biased;
+            outcome = written => match outcome {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    self.forget(&id);
+                    return Err(CallError::Transport(format!("writing to engine failed: {error}")));
+                }
+                // The writer ended before this record: it was never written.
+                Err(_) => {
+                    self.forget(&id);
+                    return Err(CallError::NotSent("engine input closed".to_string()));
+                }
+            },
+            () = tokio::time::sleep_until(deadline) => {
+                // Not begun: abandoned, and the guard forgets its entry. Begun: the entry stays for a late answer.
+                if abandon.abandon() {
+                    return Err(CallError::NotSent(format!("not written within {timeout:?}")));
+                }
+                return Err(CallError::Timeout(timeout));
+            }
+        }
+        // Written: from here a dropped call keeps its pending entry until the answer comes (the answer is
+        // then taken and dropped quietly) or the connection goes down (every pending entry is drained). Forgetting
+        // it would make a late answer look like a response to an unknown request.
+        drop(abandon);
+        match tokio::time::timeout_at(deadline, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(CallError::Transport(
+                "engine connection dropped".to_string(),
+            )),
+            // Written: the entry stays, so a late answer is taken and dropped quietly (never reported as a
+            // response to an unknown request).
+            Err(_) => Err(CallError::Timeout(timeout)),
         }
     }
 
@@ -571,7 +701,15 @@ async fn write_records<W: AsyncWrite + Unpin>(
                 }
             }
             out = queue.recv() => match out {
-                Some(Out::Plain { bytes, ack, permit }) => {
+                Some(Out::Plain { bytes, ack, permit, state }) => {
+                    if let Some(state) = state
+                        && state
+                            .compare_exchange(WAITING, WRITING, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_err()
+                    {
+                        // Its caller stopped waiting before the write began: never written.
+                        continue;
+                    }
                     let written = write_record(&mut stdin, &bytes).await;
                     // Across the write and its flush only.
                     drop(permit);
@@ -600,222 +738,5 @@ async fn write_record<W: AsyncWrite + Unpin>(stdin: &mut W, bytes: &[u8]) -> std
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, DuplexStream};
-    use tokio::sync::{RwLock, Semaphore};
-
-    /// `{"id": "...", "result": ...}` answers its request.
-    struct Answers;
-
-    impl Dialect for Answers {
-        fn response(&self, record: &Value) -> Option<(String, Result<Value, RemoteError>)> {
-            Some((
-                record.get("id")?.as_str()?.to_owned(),
-                Ok(record.get("result")?.clone()),
-            ))
-        }
-    }
-
-    /// Permits once `allow` has one; each permit holds a read guard of `fence` (the host's
-    /// memory send fence), so a pause (`fence.write()`) waits for it.
-    struct FenceGate {
-        allow: Semaphore,
-        fence: Arc<RwLock<()>>,
-    }
-
-    #[async_trait::async_trait]
-    impl SendGate for FenceGate {
-        async fn acquire(&self) -> Result<SendPermit, SendRefused> {
-            self.allow.acquire().await.expect("open").forget();
-            Ok(SendPermit::new(Arc::clone(&self.fence).read_owned().await))
-        }
-    }
-
-    fn gate(permits: usize) -> (Arc<FenceGate>, Arc<RwLock<()>>) {
-        let fence = Arc::new(RwLock::new(()));
-        let gate = Arc::new(FenceGate {
-            allow: Semaphore::new(permits),
-            fence: Arc::clone(&fence),
-        });
-        (gate, fence)
-    }
-
-    /// A connection whose child is this test: it reads what was written (`child_in`) and
-    /// answers on `child_out`.
-    fn connection(buffer: usize) -> (Arc<Connection>, DuplexStream, DuplexStream) {
-        let (stdin, child_in) = tokio::io::duplex(buffer);
-        let (child_out, stdout) = tokio::io::duplex(1 << 16);
-        let (connection, _inbound) = Connection::start_io(stdin, stdout, Answers);
-        (connection, child_in, child_out)
-    }
-
-    async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(10), future)
-            .await
-            .unwrap_or_else(|_| panic!("timed out: {what}"))
-    }
-
-    /// A gated call whose deadline passes while it waits for its permit is never written, also
-    /// once the gate permits later; it answers NotSent (nothing reached the child).
-    #[tokio::test]
-    async fn a_gated_call_past_its_deadline_is_never_written() {
-        let (connection, child_in, _child_out) = connection(1 << 16);
-        let (gate, _fence) = gate(0);
-        let answer = connection
-            .call_gated(
-                "g".into(),
-                &json!({"id": "g", "method": "gated"}),
-                Arc::clone(&gate) as Arc<dyn SendGate>,
-                Duration::from_millis(50),
-            )
-            .await;
-        assert!(matches!(answer, Err(CallError::NotSent(_))), "{answer:?}");
-        gate.allow.add_permits(1);
-        connection.send(&json!({"method": "plain"})).await.unwrap();
-        connection.close_input().await;
-        let mut lines = tokio::io::BufReader::new(child_in).lines();
-        assert_eq!(
-            bounded("the plain line", lines.next_line()).await.unwrap(),
-            Some(json!({"method": "plain"}).to_string())
-        );
-        assert_eq!(
-            bounded("EOF", lines.next_line()).await.unwrap(),
-            None,
-            "only the plain line was written"
-        );
-    }
-
-    /// Turning memory off while a gated write is under way (the child reads it slowly) waits
-    /// for that write and its flush: the pause queues behind the permit and gets the fence only
-    /// once the whole record is written.
-    #[tokio::test]
-    async fn a_memory_pause_waits_for_a_slow_gated_write() {
-        // A pipe much shorter than the record: the write waits for the child to read.
-        let (connection, mut child_in, mut child_out) = connection(64);
-        let (gate, fence) = gate(1);
-        let record = json!({"id": "g", "method": "gated", "pad": "x".repeat(8192)});
-        let call = tokio::spawn({
-            let connection = Arc::clone(&connection);
-            let gate = Arc::clone(&gate) as Arc<dyn SendGate>;
-            let record = record.clone();
-            async move {
-                connection
-                    .call_gated("g".into(), &record, gate, Duration::from_secs(30))
-                    .await
-            }
-        });
-        let mut first = [0u8; 16];
-        let read = bounded("the gated write to begin", child_in.read(&mut first))
-            .await
-            .unwrap();
-        assert!(read > 0);
-        assert!(fence.try_read().is_ok(), "no pause yet");
-        let pause = tokio::spawn({
-            let fence = Arc::clone(&fence);
-            async move { drop(fence.write_owned().await) }
-        });
-        // The pause queued: it holds the fence's free permits and waits for the write's one.
-        bounded("the pause to queue", async {
-            while fence.try_read().is_ok() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await;
-        assert!(
-            !pause.is_finished(),
-            "the pause waits for the write under way"
-        );
-        // The child reads the rest: the write and its flush end, the permit goes, the pause runs.
-        let mut rest = Vec::new();
-        let mut reader = tokio::io::BufReader::new(child_in);
-        bounded(
-            "the rest of the record",
-            reader.read_until(b'\n', &mut rest),
-        )
-        .await
-        .unwrap();
-        let mut whole = first[..read].to_vec();
-        whole.extend_from_slice(&rest);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&whole).unwrap(),
-            record,
-            "the whole record was written"
-        );
-        bounded("the pause after the write", pause).await.unwrap();
-        child_out
-            .write_all(b"{\"id\":\"g\",\"result\":true}\n")
-            .await
-            .unwrap();
-        assert_eq!(
-            bounded("the answer", call).await.unwrap(),
-            Ok(Value::Bool(true))
-        );
-    }
-
-    /// P0-01.8 review P3: a permit sent with a plain record ([Connection::send_with_permit]) is
-    /// held by the writer across that record's write and flush, also when its caller goes away
-    /// while the write is under way: a pause waits for the whole record.
-    #[tokio::test]
-    async fn a_permit_sent_with_a_record_is_held_across_its_whole_write() {
-        let (connection, mut child_in, _child_out) = connection(64);
-        let (gate, fence) = gate(1);
-        let permit = gate.acquire().await.expect("permitted");
-        let record = json!({"type": "prompt", "pad": "x".repeat(8192)});
-        let caller = tokio::spawn({
-            let connection = Arc::clone(&connection);
-            let record = record.clone();
-            async move { connection.send_with_permit(&record, permit).await }
-        });
-        let mut first = [0u8; 16];
-        let read = bounded("the write to begin", child_in.read(&mut first))
-            .await
-            .unwrap();
-        assert!(read > 0);
-        // The caller goes away mid-write (its turn start was dropped).
-        caller.abort();
-        assert!(caller.await.unwrap_err().is_cancelled());
-        assert!(
-            fence.try_write().is_err(),
-            "the permit stays with the write under way"
-        );
-        let mut rest = Vec::new();
-        let mut reader = tokio::io::BufReader::new(child_in);
-        bounded(
-            "the rest of the record",
-            reader.read_until(b'\n', &mut rest),
-        )
-        .await
-        .unwrap();
-        let mut whole = first[..read].to_vec();
-        whole.extend_from_slice(&rest);
-        assert_eq!(serde_json::from_slice::<Value>(&whole).unwrap(), record);
-        bounded("the permit to go after the write", async {
-            drop(fence.write().await);
-        })
-        .await;
-    }
-
-    /// P0-01.8 review P3: closing the input while a write is stuck (the child stopped reading
-    /// its stdin) gives up after a bound, so a stop goes on to the kill.
-    #[tokio::test(start_paused = true)]
-    async fn closing_the_input_gives_up_on_a_stuck_write() {
-        let (connection, mut child_in, _child_out) = connection(64);
-        let stuck = tokio::spawn({
-            let connection = Arc::clone(&connection);
-            async move {
-                connection
-                    .send(&json!({"type": "prompt", "pad": "x".repeat(8192)}))
-                    .await
-            }
-        });
-        // The write began; the child reads no more of it.
-        let mut first = [0u8; 16];
-        assert!(child_in.read(&mut first).await.unwrap() > 0);
-        tokio::time::timeout(Duration::from_secs(60), connection.close_input())
-            .await
-            .expect("close_input is bounded");
-        stuck.abort();
-    }
-}
+#[path = "jsonl_tests.rs"]
+mod tests;

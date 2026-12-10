@@ -407,6 +407,11 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
 
     await clickRange("Today");
     expect(host.textContent).toContain("350K");
+    // Single-day Today range MUST render visible plotted chart geometry (not an empty SVG!).
+    const todayChart = host.querySelector("[data-usage-daily-chart]");
+    expect(todayChart).not.toBeNull();
+    const plottedTodayShapes = todayChart?.querySelectorAll("[data-usage-chart-bar], path[d]:not([d=''])") ?? [];
+    expect(plottedTodayShapes.length).toBeGreaterThan(0);
 
     await clickRange("30d");
     expect(host.textContent).toContain("3.50M");

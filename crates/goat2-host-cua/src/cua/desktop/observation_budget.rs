@@ -31,6 +31,10 @@ pub struct Viewport {
     pub width: f64,
     pub height: f64,
 }
+#[allow(
+    clippy::unwrap_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\s*)- (?:\[([0-9]+)\] )?([A-Za-z0-9_]+)").unwrap());
 const TABLES: &[&str] = &["AXTable", "AXOutline", "AXList", "AXBrowser", "AXGrid"];
@@ -393,5 +397,13 @@ mod tests {
                 .count()
                 <= 200
         );
+    }
+}
+
+#[cfg(test)]
+mod literal_pattern_tests {
+    #[test]
+    fn literal_patterns_compile() {
+        std::sync::LazyLock::force(&super::LINE);
     }
 }

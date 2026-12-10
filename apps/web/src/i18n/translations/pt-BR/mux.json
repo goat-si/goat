@@ -17,6 +17,7 @@
   "mux.pane.zoomed": "Ampliado ({index}/{total}) · {shortcut}",
   "mux.quickTerminal.failed": "Não foi possível abrir um terminal.",
   "mux.quickTerminal.label": "Novo terminal",
+  "mux.quickTerminal.newChat": "Novo terminal neste novo chat",
   "mux.quickTerminal.unavailable": "Abra um chat primeiro: os terminais rodam na pasta de um chat.",
   "mux.spaces.cap": "O GOAT mantém no máximo 8 Spaces.",
   "mux.spaces.capAction": "Desfazer o Space mais antigo e dividir",

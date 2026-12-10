@@ -24,7 +24,13 @@ impl HelperRedaction {
     /// Collect all session-owned secrets (GOAT MCP bearer token, redactable external MCP secrets +
     /// bare bearer tokens >= 8 chars, external server password, and optional private instance home).
     pub fn from_spec(spec: &SessionSpec) -> Self {
-        let mut extra = Vec::new();
+        Self::from_spec_with(spec, &[])
+    }
+
+    /// [Self::from_spec] plus further exact-match secrets (the native Muse driver adds the launch
+    /// environment's secret-named values the engine helper's own redactor collected, redact.ts).
+    pub(crate) fn from_spec_with(spec: &SessionSpec, more: &[String]) -> Self {
+        let mut extra: Vec<String> = more.to_vec();
         for value in spec
             .external_mcp_servers
             .iter()
@@ -32,9 +38,13 @@ impl HelperRedaction {
         {
             extra.push(value.to_owned());
             let trimmed = value.trim();
-            if trimmed.len() > 7
-                && trimmed[..7].eq_ignore_ascii_case("bearer ")
-                && let Some(token) = trimmed[7..].split_whitespace().next()
+            // Byte 7 can fall inside a multibyte character: never slice there.
+            if trimmed
+                .get(..7)
+                .is_some_and(|head| head.eq_ignore_ascii_case("bearer "))
+                && let Some(token) = trimmed
+                    .get(7..)
+                    .and_then(|rest| rest.split_whitespace().next())
                 && token.len() >= 8
             {
                 extra.push(token.to_owned());
@@ -604,6 +614,41 @@ mod tests {
             .collect();
         assert!(!text.contains(secret));
         assert!(text.contains("[redacted]"));
+    }
+
+    #[test]
+    fn a_multibyte_external_secret_does_not_break_the_bearer_split() {
+        use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert("Authorization".to_string(), "é".repeat(8));
+        let mut spec = SessionSpec::new(
+            goat2_contracts::ThreadId::from("t"),
+            goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "muse".into(),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: "muse".into(),
+                    model: "m".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "tok".into(),
+            },
+        );
+        spec.external_mcp_servers.push(ResolvedExternalMcpServer {
+            name: "ext".into(),
+            provider_name: "ext".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://e".into(),
+                headers,
+            },
+        });
+        let redaction = HelperRedaction::from_spec(&spec);
+        assert!(!redaction.scrub_text(&"é".repeat(8)).contains('é'));
     }
 
     #[test]

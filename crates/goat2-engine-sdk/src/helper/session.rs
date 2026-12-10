@@ -342,6 +342,10 @@ fn transport_error(error: CallError, redaction: &HelperRedaction) -> EngineError
 
 #[async_trait]
 impl EngineSession for HelperSession {
+    /// The helper supplies the turn id in its reply, after it may have sent events.
+    fn reports_turn_started(&self) -> bool {
+        false
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,

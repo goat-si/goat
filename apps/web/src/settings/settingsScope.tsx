@@ -17,8 +17,6 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { t, useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 
-export const ALL_ENVIRONMENTS_VALUE = "__all__";
-
 /** Device-local or host-only settings routes where the machine scope sentence stays hidden. */
 export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",

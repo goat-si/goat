@@ -28,6 +28,8 @@ pub const HEAD_HASH_MAX_BYTES: usize = 4096;
 pub struct CodexCumulativeTotals {
     pub input_tokens: u64,
     pub cached_input_tokens: u64,
+    #[serde(default)]
+    pub cache_write_input_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_output_tokens: u64,
     pub total_tokens: u64,

@@ -1,13 +1,5 @@
-import { NotesRouteScreen } from "./features/notes/NotesRouteScreen";
-import { NoteRouteScreen } from "./features/notes/NoteRouteScreen";
-import { NoteConflictRouteScreen } from "./features/notes/NoteConflictRouteScreen";
-import { NoteStartWorkRouteScreen } from "./features/notes/NoteStartWorkRouteScreen";
 import { useNotesOutboxWorker } from "./features/notes/notes-state";
 import { isDraftThreadRoute } from "./features/threads/thread-route-state";
-import { ComponentCatalogScreen } from "./features/development/ComponentCatalogScreen";
-import { PullRequestGuideStopScreen } from "./features/pull-requests/guide/PullRequestGuideScreen";
-import { PullRequestInlineCommentScreen } from "./features/pull-requests/PullRequestInlineCommentScreen";
-import { PullRequestDiscussionScreen } from "./features/pull-requests/PullRequestDiscussionScreen";
 import { createWorkspaceStackNavigator } from "./features/layout/createWorkspaceStackNavigator";
 import {
   createPathConfigForStaticNavigation,
@@ -29,112 +21,24 @@ import { getCompactBrandHeaderOptions } from "./components/CompactBrandTitle";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/workspace/WorkspaceRootScreen";
 import { AndroidWorkspaceTabsProvider } from "./features/workspace/AndroidWorkspaceTabsProvider";
-import { PullRequestsRouteScreen } from "./features/pull-requests/PullRequestsRouteScreen";
-import {
-  PullRequestRouteScreen,
-  PullRequestFileRouteScreen,
-} from "./features/pull-requests/PullRequestRouteScreen";
-import { PullRequestFilesSheet } from "./features/pull-requests/PullRequestFiles";
-import { PullRequestReviewSheet } from "./features/pull-requests/PullRequestReviewSheet";
-import { PullRequestReviewersScreen } from "./features/pull-requests/PullRequestReviewersScreen";
-import { PullRequestLabelsScreen } from "./features/pull-requests/PullRequestLabelsScreen";
-import { PullRequestEditScreen } from "./features/pull-requests/PullRequestEditScreen";
-import { PullRequestFilterSearchScreen } from "./features/pull-requests/PullRequestFilterSearchScreen";
 import {
   RenderErrorBoundary,
   RenderFailureView,
   type RenderFailureProps,
 } from "./components/RenderErrorBoundary";
-import { ArchivedThreadsRouteScreen } from "./features/archive/ArchivedThreadsRouteScreen";
-import { DecisionsRouteScreen } from "./features/decisions/DecisionsRouteScreen";
 import { useAgentNotificationNavigation } from "./features/agent-awareness/notificationNavigation";
-import { AttachmentFileScreen } from "./features/files/AttachmentFileScreen";
-import { ThreadFilesTreeScreen, ThreadFileScreen } from "./features/files/ThreadFilesRouteScreen";
 import { AdaptiveWorkspaceLayout } from "./features/layout/AdaptiveWorkspaceLayout";
 import { selectedPullRequestKey } from "./features/pull-requests/pullRequestSelection";
 import {
   HardwareKeyboardCommandOverlay,
   HardwareKeyboardCommandProvider,
 } from "./features/keyboard/HardwareKeyboardCommandProvider";
-import { ReviewCommentComposerSheet } from "./features/review/ReviewCommentComposerSheet";
-import { ReviewSheet } from "./features/review/ReviewSheet";
-import { ThreadTerminalRouteScreen } from "./features/terminal/ThreadTerminalRouteScreen";
-import { DevicePreviewRouteScreen } from "./features/devices/DevicePreviewRouteScreen";
-import { BrowserPreviewRouteScreen } from "./features/browser/BrowserPreviewRouteScreen";
-import { GitBranchesSheet } from "./features/threads/git/GitBranchesSheet";
-import { GitCommitSheet } from "./features/threads/git/GitCommitSheet";
-import { GitConfirmSheet } from "./features/threads/git/GitConfirmSheet";
-import { GitOverviewSheet } from "./features/threads/git/GitOverviewSheet";
-import { ThreadPullRequestsSheet } from "./features/threads/ThreadPullRequestsSheet";
-import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
-import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
-import { ThreadQueueSheet } from "./features/threads/ThreadQueueControl";
-import { FullscreenThreadRouteScreen } from "./features/threads/FullscreenThreadRouteScreen";
-import { ThreadRouteScreen } from "./features/threads/ThreadRouteScreen";
-import { McpAppFullscreenScreen } from "./features/threads/McpAppFullscreenScreen";
-import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
-import { ConnectionsNewRouteScreen } from "./features/connection/ConnectionsNewRouteScreen";
-import { AddProjectDestinationRoute } from "./features/projects/AddProjectDestinationRoute";
-import { AddProjectLocalRoute } from "./features/projects/AddProjectLocalRoute";
-import { AddProjectNewRoute } from "./features/projects/AddProjectNewRoute";
-import { AddProjectRepositoryRoute } from "./features/projects/AddProjectRepositoryRoute";
-import { AddProjectSourceRoute } from "./features/projects/AddProjectSourceRoute";
-import {
-  NewTaskBranchPickerRouteScreen,
-  NewTaskEnvironmentPickerRouteScreen,
-} from "./features/threads/NewTaskContextPickerScreens";
-import {
-  ExistingThreadSettingsRouteProvider,
-  ExistingThreadModelPickerRouteScreen,
-  ExistingThreadSettingsRouteScreen,
-  NewTaskModelPickerRouteScreen,
-  NewTaskThreadSettingsRouteScreen,
-} from "./features/threads/ThreadSettingsSheet";
+import { ExistingThreadSettingsRouteProvider } from "./features/threads/ThreadSettingsSheet";
 import { draftRouteFlowProps } from "./draft-route-flow";
+import * as Deferred from "./deferred-route-screens";
 import { NewTaskFlowProvider } from "./features/threads/new-task-flow-provider";
-import { NewTaskRouteScreen } from "./features/threads/NewTaskRouteScreen";
-import { SettingsNavigationRouteScreen } from "./features/settings/SettingsNavigationRouteScreen";
-import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppearanceRouteScreen";
-import { SettingsClientStorageRouteScreen } from "./features/settings/SettingsClientStorageRouteScreen";
-import { SettingsDiagnosticsRouteScreen } from "./features/diagnostics/SettingsDiagnosticsRouteScreen";
-import { SettingsProviderAccountsRouteScreen } from "./features/settings/SettingsProviderAccountsRouteScreen";
-import { SettingsEnvironmentDetailRouteScreen } from "./features/settings/SettingsEnvironmentDetailRouteScreen";
-import { SettingsEnvironmentsRouteScreen } from "./features/settings/SettingsEnvironmentsRouteScreen";
-import { SettingsFollowUpRouteScreen } from "./features/settings/SettingsFollowUpRouteScreen";
-import { SettingsLanguageRouteScreen } from "./features/settings/SettingsLanguageRouteScreen";
-import {
-  SettingsEnvironmentAgentBehaviorRouteScreen,
-  SettingsEnvironmentMaintenanceRouteScreen,
-  SettingsEnvironmentNewThreadsRouteScreen,
-  SettingsEnvironmentSourceControlRouteScreen,
-} from "./features/settings/SettingsServerControlsRouteScreen";
-import {
-  SettingsScheduledTasksRouteScreen,
-  SettingsScheduledTaskNewRouteScreen,
-  SettingsScheduledTaskEditRouteScreen,
-} from "./features/settings/SettingsScheduledTasksRouteScreen";
-import {
-  ScheduledTaskModelPickerRouteScreen,
-  ScheduledTaskBranchPickerRouteScreen,
-} from "./features/settings/ScheduledTaskPickerScreens";
-import { SettingsKeyboardRouteScreen } from "./features/settings/SettingsKeyboardRouteScreen";
-import { SettingsLegalRouteScreen } from "./features/settings/SettingsLegalRouteScreen";
-import { SettingsMicrophoneRouteScreen } from "./features/settings/SettingsMicrophoneRouteScreen";
-import {
-  SettingsOpenSourceLicenseRouteScreen,
-  SettingsOpenSourceLicensesRouteScreen,
-} from "./features/settings/SettingsOpenSourceLicensesRouteScreen";
-import { SettingsProjectGroupingRouteScreen } from "./features/settings/SettingsProjectGroupingRouteScreen";
-import { SettingsProjectOverviewRouteScreen } from "./features/settings/SettingsProjectOverviewRouteScreen";
-import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
-import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
-import { SettingsAboutRouteScreen } from "./features/settings/SettingsAboutRouteScreen";
-import { SettingsNotificationsRouteScreen } from "./features/settings/SettingsNotificationsRouteScreen";
-import { GoatBotRouteScreen } from "./features/goat-bot/GoatBotRouteScreen";
 import { MobileGoatBotHomeWorker } from "./features/goat-bot/MobileGoatBotHomeWorker";
 import { goatSettingsScreens } from "./features/settings/goat-settings-screens";
-import { SettingsRouteScreen } from "./features/settings/SettingsRouteScreen";
-import { SettingsThreadsRouteScreen } from "./features/settings/SettingsThreadsRouteScreen";
 import { SettingsEnvironmentFilterProvider } from "./features/settings/settings-environment-filter";
 import { openSettings, settingsOpenIn } from "./features/settings/settings-navigation";
 import { DEFAULT_SETTINGS_PAGE } from "./features/workspace/workspace-tab-navigation";
@@ -265,7 +169,7 @@ const SETTINGS_PAGE_OPTIONS = SHEET_GLASS_HEADER_OPTIONS;
 
 const SETTINGS_SCREENS = {
   Settings: createNativeStackScreen({
-    screen: SettingsRouteScreen,
+    screen: Deferred.SettingsRouteScreen,
     linking: "settings",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -278,7 +182,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsEnvironments: createNativeStackScreen({
-    screen: SettingsEnvironmentsRouteScreen,
+    screen: Deferred.SettingsEnvironmentsRouteScreen,
     linking: "settings/environments",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -286,52 +190,52 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsEnvironmentDetail: createNativeStackScreen({
-    screen: SettingsEnvironmentDetailRouteScreen,
+    screen: Deferred.SettingsEnvironmentDetailRouteScreen,
     linking: "settings/environments/:environmentId",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Environment" },
   }),
   SettingsEnvironmentNewThreads: createNativeStackScreen({
-    screen: SettingsEnvironmentNewThreadsRouteScreen,
+    screen: Deferred.SettingsEnvironmentNewThreadsRouteScreen,
     linking: "settings/new-threads",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "New threads" },
   }),
   SettingsEnvironmentSourceControl: createNativeStackScreen({
-    screen: SettingsEnvironmentSourceControlRouteScreen,
+    screen: Deferred.SettingsEnvironmentSourceControlRouteScreen,
     linking: "settings/source-control",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Source control" },
   }),
   SettingsEnvironmentAgentBehavior: createNativeStackScreen({
-    screen: SettingsEnvironmentAgentBehaviorRouteScreen,
+    screen: Deferred.SettingsEnvironmentAgentBehaviorRouteScreen,
     linking: "settings/agent-behavior",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Agent behavior" },
   }),
   SettingsProviderAccounts: createNativeStackScreen({
-    screen: SettingsProviderAccountsRouteScreen,
+    screen: Deferred.SettingsProviderAccountsRouteScreen,
     linking: "settings/provider-accounts",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Provider accounts" },
   }),
   SettingsEnvironmentMaintenance: createNativeStackScreen({
-    screen: SettingsEnvironmentMaintenanceRouteScreen,
+    screen: Deferred.SettingsEnvironmentMaintenanceRouteScreen,
     linking: "settings/maintenance",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Maintenance" },
   }),
   SettingsNotifications: createNativeStackScreen({
-    screen: SettingsNotificationsRouteScreen,
+    screen: Deferred.SettingsNotificationsRouteScreen,
     linking: "settings/notifications",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Notifications" },
   }),
   SettingsThreads: createNativeStackScreen({
-    screen: SettingsThreadsRouteScreen,
+    screen: Deferred.SettingsThreadsRouteScreen,
     linking: "settings/thread-preferences",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Thread behavior" },
   }),
   SettingsAbout: createNativeStackScreen({
-    screen: SettingsAboutRouteScreen,
+    screen: Deferred.SettingsAboutRouteScreen,
     linking: "settings/about",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "About GOAT 2" },
   }),
   SettingsEnvironmentNew: createNativeStackScreen({
-    screen: ConnectionsNewRouteScreen,
+    screen: Deferred.ConnectionsNewRouteScreen,
     linking: "settings/environment-new",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -339,7 +243,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsArchive: createNativeStackScreen({
-    screen: ArchivedThreadsRouteScreen,
+    screen: Deferred.ArchivedThreadsRouteScreen,
     linking: "settings/archive",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -347,12 +251,12 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsNavigation: createNativeStackScreen({
-    screen: SettingsNavigationRouteScreen,
+    screen: Deferred.SettingsNavigationRouteScreen,
     linking: "settings/navigation-tabs",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Navigation tabs" },
   }),
   SettingsAppearance: createNativeStackScreen({
-    screen: SettingsAppearanceRouteScreen,
+    screen: Deferred.SettingsAppearanceRouteScreen,
     linking: "settings/appearance",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -360,7 +264,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsProjectGrouping: createNativeStackScreen({
-    screen: SettingsProjectGroupingRouteScreen,
+    screen: Deferred.SettingsProjectGroupingRouteScreen,
     linking: "settings/project-grouping",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -368,7 +272,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsOrganization: createNativeStackScreen({
-    screen: SettingsProjectGroupingRouteScreen,
+    screen: Deferred.SettingsProjectGroupingRouteScreen,
     linking: "settings/organization",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -376,17 +280,17 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsLanguage: createNativeStackScreen({
-    screen: SettingsLanguageRouteScreen,
+    screen: Deferred.SettingsLanguageRouteScreen,
     linking: "settings/language",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Language" },
   }),
   SettingsProjectOverview: createNativeStackScreen({
-    screen: SettingsProjectOverviewRouteScreen,
+    screen: Deferred.SettingsProjectOverviewRouteScreen,
     linking: "settings/project",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Project overview" },
   }),
   SettingsKeyboard: createNativeStackScreen({
-    screen: SettingsKeyboardRouteScreen,
+    screen: Deferred.SettingsKeyboardRouteScreen,
     linking: "settings/keyboard",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -394,7 +298,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsMicrophone: createNativeStackScreen({
-    screen: SettingsMicrophoneRouteScreen,
+    screen: Deferred.SettingsMicrophoneRouteScreen,
     linking: "settings/microphone",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -402,7 +306,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsFollowUp: createNativeStackScreen({
-    screen: SettingsFollowUpRouteScreen,
+    screen: Deferred.SettingsFollowUpRouteScreen,
     linking: "settings/follow-ups",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -410,7 +314,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsScheduledTasks: createNativeStackScreen({
-    screen: SettingsScheduledTasksRouteScreen,
+    screen: Deferred.SettingsScheduledTasksRouteScreen,
     linking: "settings/scheduled-tasks",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -419,20 +323,20 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsScheduledTaskNew: createNativeStackScreen({
-    screen: SettingsScheduledTaskNewRouteScreen,
+    screen: Deferred.SettingsScheduledTaskNewRouteScreen,
     linking: "settings/scheduled-tasks/new",
     options: { ...SETTINGS_PAGE_OPTIONS, title: "New scheduled task" },
   }),
   SettingsScheduledTaskEdit: createNativeStackScreen({
-    screen: SettingsScheduledTaskEditRouteScreen,
+    screen: Deferred.SettingsScheduledTaskEditRouteScreen,
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Edit scheduled task" },
   }),
   SettingsScheduledTaskBranch: createNativeStackScreen({
-    screen: ScheduledTaskBranchPickerRouteScreen,
+    screen: Deferred.ScheduledTaskBranchPickerRouteScreen,
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Base branch" },
   }),
   SettingsScheduledTaskModel: createNativeStackScreen({
-    screen: ScheduledTaskModelPickerRouteScreen,
+    screen: Deferred.ScheduledTaskModelPickerRouteScreen,
     options: {
       ...SETTINGS_PAGE_OPTIONS,
       headerShown: false,
@@ -444,7 +348,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsClientStorage: createNativeStackScreen({
-    screen: SettingsClientStorageRouteScreen,
+    screen: Deferred.SettingsClientStorageRouteScreen,
     linking: "settings/client-storage",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -452,7 +356,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsDiagnostics: createNativeStackScreen({
-    screen: SettingsDiagnosticsRouteScreen,
+    screen: Deferred.SettingsDiagnosticsRouteScreen,
     linking: "settings/diagnostics",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -462,11 +366,11 @@ const SETTINGS_SCREENS = {
   // These params snapshot the tap time, local filters, and freshly aggregated pools.
   // A linking path would round-trip them as URL query strings and preserve stale values.
   SettingsUsageAccount: createNativeStackScreen({
-    screen: UsageLimitAccountScreen,
+    screen: Deferred.UsageLimitAccountScreen,
     options: { ...SETTINGS_PAGE_OPTIONS, title: "Account" },
   }),
   SettingsOpenSourceLicenses: createNativeStackScreen({
-    screen: SettingsOpenSourceLicensesRouteScreen,
+    screen: Deferred.SettingsOpenSourceLicensesRouteScreen,
     linking: "settings/open-source-licenses",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -474,7 +378,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsOpenSourceLicense: createNativeStackScreen({
-    screen: SettingsOpenSourceLicenseRouteScreen,
+    screen: Deferred.SettingsOpenSourceLicenseRouteScreen,
     linking: "settings/open-source-licenses/:entryKey",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -482,7 +386,7 @@ const SETTINGS_SCREENS = {
     },
   }),
   SettingsUsage: createNativeStackScreen({
-    screen: UsageRouteScreen,
+    screen: Deferred.UsageRouteScreen,
     linking: "settings/usage",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
@@ -627,7 +531,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ...(__DEV__
       ? {
           ComponentCatalog: createNativeStackScreen({
-            screen: ComponentCatalogScreen,
+            screen: Deferred.ComponentCatalogScreen,
             linking: "dev/components",
             options: { title: "UI components" },
           }),
@@ -646,21 +550,21 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     Notes: createNativeStackScreen({
-      screen: NotesRouteScreen,
+      screen: Deferred.NotesRouteScreen,
       linking: "notes",
       options: { ...SOLID_HEADER_OPTIONS, title: "Notes" },
     }),
     Note: createNativeStackScreen({
-      screen: NoteRouteScreen,
+      screen: Deferred.NoteRouteScreen,
       linking: "notes/:environmentId/:path",
       options: { ...SOLID_HEADER_OPTIONS, title: "Note" },
     }),
     NoteConflict: createNativeStackScreen({
-      screen: NoteConflictRouteScreen,
+      screen: Deferred.NoteConflictRouteScreen,
       options: { ...SOLID_HEADER_OPTIONS, title: "Compare versions" },
     }),
     NoteStartWork: createNativeStackScreen({
-      screen: NoteStartWorkRouteScreen,
+      screen: Deferred.NoteStartWorkRouteScreen,
       options: {
         ...SHEET_SOLID_HEADER_OPTIONS,
         title: "Start work",
@@ -670,17 +574,17 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     Decisions: createNativeStackScreen({
-      screen: DecisionsRouteScreen,
+      screen: Deferred.DecisionsRouteScreen,
       linking: "decisions",
       options: { ...SOLID_HEADER_OPTIONS, title: "Decisions" },
     }),
     PullRequests: createNativeStackScreen({
-      screen: PullRequestsRouteScreen,
+      screen: Deferred.PullRequestsRouteScreen,
       linking: "pull-requests",
       options: { ...GLASS_HEADER_OPTIONS, title: "Pull requests" },
     }),
     PullRequest: createNativeStackScreen({
-      screen: PullRequestRouteScreen,
+      screen: Deferred.PullRequestRouteScreen,
       linking: {
         path: "pull-requests/:environmentId/:projectId/:repository/:number",
         parse: { number: Number },
@@ -688,15 +592,15 @@ const RootStackConfig = createWorkspaceStackNavigator({
       options: { ...DETAIL_HEADER_OPTIONS, ...FIXED_DUO_HEADER },
     }),
     PullRequestGuideStop: createNativeStackScreen({
-      screen: PullRequestGuideStopScreen,
+      screen: Deferred.PullRequestGuideStopScreen,
       options: DETAIL_HEADER_OPTIONS,
     }),
     PullRequestFile: createNativeStackScreen({
-      screen: PullRequestFileRouteScreen,
+      screen: Deferred.PullRequestFileRouteScreen,
       options: DETAIL_HEADER_OPTIONS,
     }),
     PullRequestFiles: createNativeStackScreen({
-      screen: PullRequestFilesSheet,
+      screen: Deferred.PullRequestFilesSheet,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
         ...ANDROID_FORM_SHEET_OPTIONS,
@@ -705,7 +609,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     PullRequestReviewers: createNativeStackScreen({
-      screen: PullRequestReviewersScreen,
+      screen: Deferred.PullRequestReviewersScreen,
       options: {
         ...DETAIL_HEADER_OPTIONS,
         ...FIXED_DUO_HEADER,
@@ -716,7 +620,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     PullRequestLabels: createNativeStackScreen({
-      screen: PullRequestLabelsScreen,
+      screen: Deferred.PullRequestLabelsScreen,
       // Presented like PullRequestFilterSearch, whose search sheet it shares.
       options:
         Platform.OS === "android"
@@ -730,7 +634,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
             },
     }),
     PullRequestFilterSearch: createNativeStackScreen({
-      screen: PullRequestFilterSearchScreen,
+      screen: Deferred.PullRequestFilterSearchScreen,
       // Android pushes it like the branch picker; a formSheet there leaves the list's header
       // peeking above it once the keyboard opens.
       options:
@@ -745,11 +649,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
             },
     }),
     PullRequestDiscussion: createNativeStackScreen({
-      screen: PullRequestDiscussionScreen,
+      screen: Deferred.PullRequestDiscussionScreen,
       options: DETAIL_HEADER_OPTIONS,
     }),
     PullRequestInlineComment: createNativeStackScreen({
-      screen: PullRequestInlineCommentScreen,
+      screen: Deferred.PullRequestInlineCommentScreen,
       options: {
         ...(Platform.OS === "android"
           ? { presentation: "fullScreenModal" as const }
@@ -759,7 +663,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     PullRequestReview: createNativeStackScreen({
-      screen: PullRequestReviewSheet,
+      screen: Deferred.PullRequestReviewSheet,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
         ...ANDROID_FORM_SHEET_OPTIONS,
@@ -768,7 +672,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     PullRequestEdit: createNativeStackScreen({
-      screen: PullRequestEditScreen,
+      screen: Deferred.PullRequestEditScreen,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
         ...ANDROID_FORM_SHEET_OPTIONS,
@@ -778,32 +682,32 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     GoatBot: createNativeStackScreen({
       linking: "bot",
-      screen: GoatBotRouteScreen,
+      screen: Deferred.GoatBotRouteScreen,
       options: { ...DETAIL_HEADER_OPTIONS, title: "GOAT Bot" },
     }),
     Thread: createNativeStackScreen({
-      screen: ThreadRouteScreen,
+      screen: Deferred.ThreadRouteScreen,
       linking: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
       options: THREAD_HEADER_OPTIONS,
     }),
     NewTaskProject: createNativeStackScreen({
-      screen: NewTaskRouteScreen,
+      screen: Deferred.NewTaskRouteScreen,
       linking: { path: "new", alias: ["new/project"] },
       options: { ...GLASS_HEADER_OPTIONS, title: "Choose project" },
     }),
     NewTaskEnvironment: createNativeStackScreen({
       linking: "new/draft/environment",
-      screen: NewTaskEnvironmentPickerRouteScreen,
+      screen: Deferred.NewTaskEnvironmentPickerRouteScreen,
       options: { ...GLASS_HEADER_OPTIONS, title: "Environment" },
     }),
     NewTaskBranch: createNativeStackScreen({
       linking: "new/draft/branch",
-      screen: NewTaskBranchPickerRouteScreen,
+      screen: Deferred.NewTaskBranchPickerRouteScreen,
       options: { ...GLASS_HEADER_OPTIONS, title: "Branch" },
     }),
     AddProject: createNativeStackScreen({
       linking: "new/add-project",
-      screen: AddProjectSourceRoute,
+      screen: Deferred.AddProjectSourceRoute,
 
       options: {
         ...GLASS_HEADER_OPTIONS,
@@ -812,62 +716,62 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     AddProjectRepository: createNativeStackScreen({
       linking: "new/add-project/repository",
-      screen: AddProjectRepositoryRoute,
+      screen: Deferred.AddProjectRepositoryRoute,
       options: GLASS_HEADER_OPTIONS,
     }),
     AddProjectDestination: createNativeStackScreen({
       linking: "new/add-project/destination",
-      screen: AddProjectDestinationRoute,
+      screen: Deferred.AddProjectDestinationRoute,
       options: GLASS_HEADER_OPTIONS,
     }),
     AddProjectLocal: createNativeStackScreen({
       linking: "new/add-project/local",
-      screen: AddProjectLocalRoute,
+      screen: Deferred.AddProjectLocalRoute,
       options: GLASS_HEADER_OPTIONS,
     }),
     AddProjectNew: createNativeStackScreen({
       linking: "new/add-project/new",
-      screen: AddProjectNewRoute,
+      screen: Deferred.AddProjectNewRoute,
       options: GLASS_HEADER_OPTIONS,
     }),
     NewTaskFiles: createNativeStackScreen({
       linking: "new/draft/files",
-      screen: ThreadFilesTreeScreen,
+      screen: Deferred.ThreadFilesTreeScreen,
       options: SOLID_HEADER_OPTIONS,
     }),
     NewTaskFile: createNativeStackScreen({
       linking: "new/draft/files/:path*",
-      screen: ThreadFileScreen,
+      screen: Deferred.ThreadFileScreen,
       options: SOLID_HEADER_OPTIONS,
     }),
     NewTaskAttachment: createNativeStackScreen({
-      screen: AttachmentFileScreen,
+      screen: Deferred.AttachmentFileScreen,
       linking: "new/draft/attachments/:attachmentId",
       options: SOLID_HEADER_OPTIONS,
     }),
     NewTaskThreadSettings: createNativeStackScreen({
-      screen: NewTaskThreadSettingsRouteScreen,
+      screen: Deferred.NewTaskThreadSettingsRouteScreen,
       linking: "new/draft/settings",
       options: THREAD_TRAITS_SHEET_OPTIONS,
     }),
     NewTaskModelPicker: createNativeStackScreen({
-      screen: NewTaskModelPickerRouteScreen,
+      screen: Deferred.NewTaskModelPickerRouteScreen,
       options: THREAD_MODEL_PICKER_OPTIONS,
     }),
     ThreadTerminal: createNativeStackScreen({
-      screen: ThreadTerminalRouteScreen,
+      screen: Deferred.ThreadTerminalRouteScreen,
       linking: `${THREAD_LINKING_PREFIX}/terminal`,
       options: SOLID_HEADER_OPTIONS,
     }),
     ThreadInspectorFullscreen: createNativeStackScreen({
-      screen: FullscreenThreadRouteScreen,
+      screen: Deferred.FullscreenThreadRouteScreen,
       options: {
         ...THREAD_HEADER_OPTIONS,
         presentation: "fullScreenModal",
       },
     }),
     ThreadDevicePreview: createNativeStackScreen({
-      screen: DevicePreviewRouteScreen,
+      screen: Deferred.DevicePreviewRouteScreen,
       linking: `${THREAD_LINKING_PREFIX}/devices`,
       options: {
         presentation: "fullScreenModal",
@@ -878,7 +782,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ThreadBrowserPreview: createNativeStackScreen({
-      screen: BrowserPreviewRouteScreen,
+      screen: Deferred.BrowserPreviewRouteScreen,
       linking: `${THREAD_LINKING_PREFIX}/browser`,
       options: {
         presentation: "fullScreenModal",
@@ -887,12 +791,12 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ThreadReview: createNativeStackScreen({
-      screen: ReviewSheet,
+      screen: Deferred.ReviewSheet,
       linking: `${THREAD_LINKING_PREFIX}/review`,
       options: GLASS_HEADER_OPTIONS,
     }),
     ThreadReviewComment: createNativeStackScreen({
-      screen: ReviewCommentComposerSheet,
+      screen: Deferred.ReviewCommentComposerSheet,
       linking: `${THREAD_LINKING_PREFIX}/review-comment`,
       options: {
         // Android formSheets cannot host the keyboard-driven comment composer.
@@ -904,7 +808,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ProjectFiles: createNativeStackScreen({
-      screen: ThreadFilesTreeScreen,
+      screen: Deferred.ThreadFilesTreeScreen,
       linking: "projects/:environmentId/:projectId/files",
       options: {
         ...GLASS_HEADER_OPTIONS,
@@ -912,7 +816,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ThreadFiles: createNativeStackScreen({
-      screen: ThreadFilesTreeScreen,
+      screen: Deferred.ThreadFilesTreeScreen,
       linking: `${THREAD_LINKING_PREFIX}/files`,
       options: {
         ...GLASS_HEADER_OPTIONS,
@@ -920,12 +824,12 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ThreadFile: createNativeStackScreen({
-      screen: ThreadFileScreen,
+      screen: Deferred.ThreadFileScreen,
       linking: `${THREAD_LINKING_PREFIX}/files/:path*`,
       options: GLASS_HEADER_OPTIONS,
     }),
     ThreadMcpApp: createNativeStackScreen({
-      screen: McpAppFullscreenScreen,
+      screen: Deferred.McpAppFullscreenScreen,
       linking: `${THREAD_LINKING_PREFIX}/apps/:itemId`,
       options: {
         presentation: "fullScreenModal",
@@ -934,20 +838,20 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ThreadAttachment: createNativeStackScreen({
-      screen: AttachmentFileScreen,
+      screen: Deferred.AttachmentFileScreen,
       linking: `${THREAD_LINKING_PREFIX}/attachments/:attachmentId`,
       options: SOLID_HEADER_OPTIONS,
     }),
     ThreadSettingsSheet: createNativeStackScreen({
-      screen: ExistingThreadSettingsRouteScreen,
+      screen: Deferred.ExistingThreadSettingsRouteScreen,
       options: THREAD_TRAITS_SHEET_OPTIONS,
     }),
     ThreadModelPicker: createNativeStackScreen({
-      screen: ExistingThreadModelPickerRouteScreen,
+      screen: Deferred.ExistingThreadModelPickerRouteScreen,
       options: THREAD_MODEL_PICKER_OPTIONS,
     }),
     ThreadQueue: createNativeStackScreen({
-      screen: ThreadQueueSheet,
+      screen: Deferred.ThreadQueueSheet,
       options: {
         ...ANDROID_FORM_SHEET_OPTIONS,
         headerShown: false,
@@ -956,7 +860,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ThreadBackgroundWork: createNativeStackScreen({
-      screen: ThreadBackgroundWorkSheet,
+      screen: Deferred.ThreadBackgroundWorkSheet,
       options: {
         ...ANDROID_FORM_SHEET_OPTIONS,
         headerShown: false,
@@ -965,7 +869,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ThreadAgents: createNativeStackScreen({
-      screen: ThreadAgentsSheet,
+      screen: Deferred.ThreadAgentsSheet,
       options: {
         ...ANDROID_FORM_SHEET_OPTIONS,
         headerShown: false,
@@ -974,7 +878,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     GitOverview: createNativeStackScreen({
-      screen: GitOverviewSheet,
+      screen: Deferred.GitOverviewSheet,
       linking: `${THREAD_LINKING_PREFIX}/git`,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
@@ -984,7 +888,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ThreadPullRequests: createNativeStackScreen({
-      screen: ThreadPullRequestsSheet,
+      screen: Deferred.ThreadPullRequestsSheet,
       linking: `${THREAD_LINKING_PREFIX}/pull-requests`,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
@@ -994,7 +898,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     GitCommit: createNativeStackScreen({
-      screen: GitCommitSheet,
+      screen: Deferred.GitCommitSheet,
       linking: `${THREAD_LINKING_PREFIX}/git/commit`,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
@@ -1004,7 +908,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     GitBranches: createNativeStackScreen({
-      screen: GitBranchesSheet,
+      screen: Deferred.GitBranchesSheet,
       linking: `${THREAD_LINKING_PREFIX}/git/branches`,
       options: {
         ...(Platform.OS === "ios" ? SHEET_GLASS_HEADER_OPTIONS : undefined),
@@ -1014,7 +918,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     GitConfirm: createNativeStackScreen({
-      screen: GitConfirmSheet,
+      screen: Deferred.GitConfirmSheet,
       linking: `${THREAD_LINKING_PREFIX}/git-confirm`,
       options: {
         ...ANDROID_FORM_SHEET_OPTIONS,
@@ -1024,7 +928,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     ...SETTINGS_SCREENS,
     SettingsLegal: createNativeStackScreen({
-      screen: SettingsLegalRouteScreen,
+      screen: Deferred.SettingsLegalRouteScreen,
       linking: "settings/legal",
       options: {
         ...LEGAL_DOCUMENT_HEADER_OPTIONS,
@@ -1032,7 +936,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     Connections: createNativeStackScreen({
-      screen: ConnectionsRouteScreen,
+      screen: Deferred.ConnectionsRouteScreen,
       linking: "connections",
       options: {
         title: "Environments",
@@ -1046,7 +950,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     ConnectionsNew: createNativeStackScreen({
-      screen: ConnectionsNewRouteScreen,
+      screen: Deferred.ConnectionsNewRouteScreen,
       linking: "connections/new",
       options: {
         // Mount the iOS header immediately to avoid remounting the pairing form.
@@ -1058,7 +962,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       },
     }),
     Pair: createNativeStackScreen({
-      screen: ConnectionsNewRouteScreen,
+      screen: Deferred.ConnectionsNewRouteScreen,
       linking: "pair",
       options: {
         // Keep the iOS header visible from the first render so the sheet's

@@ -131,11 +131,18 @@ pub(crate) fn error_probe(
             profile_id: None,
             workspace_id: None,
             endpoint: None,
+            login_state: None,
+            source: None,
+            plan_tier: None,
+            plan_required: None,
+            expired: None,
         },
         models: Vec::new(),
         slash_commands: None,
         skills: None,
         checked_at: iso_now(),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         message: Some(message.to_owned()),
     }
 }

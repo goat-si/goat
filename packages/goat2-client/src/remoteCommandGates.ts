@@ -20,6 +20,7 @@ export const REMOTE_PANEL_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([
   "issue_get", "issue_comments", "issue_search", "issue_write",
   "pull_request_timeline", "pull_request_viewed_files", "pull_request_diff", "pull_request_diff_file_contents",
   "pull_request_linked_threads", "thread_pull_request", "link_thread_pull_request", "unlink_thread_pull_request",
+  "watch_thread_pull_request",
 ]);
 /** Settings of another machine (host_status.remoteSettings). */
 export const REMOTE_SETTINGS_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([

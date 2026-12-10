@@ -162,9 +162,10 @@ A `<a target="_blank">` link or `window.open` popup opened from an agent tab bec
 `<openerTabId>:popup:<n>` (`PopupLifecycle.ts`): each opener numbers its popups from 1, never reuses a number, and a
 popup opened by a popup counts against the same top-level opener. It shows up in `list_tabs` with `isPopup`,
 `openerTabId`, `adopted` and `hidden`, and `select_tab` by its `tabId` (or URL) adopts it so the returned tab ref
-drives every tab op. There are no separate popup list or adopt ops. The headless server browser
-(`apps/browser-helper`, Playwright) names, lists and adopts its popups the same way, without `hidden` since it has no
-windows to show (`apps/browser-helper/PROTOCOL.md`).
+drives every tab op. There are no separate popup list or adopt ops. The headless server browser names, lists and
+adopts its popups the same way, without `hidden` since it has no windows to show: the Rust DirectCDP backend that
+real hosts run by default (`crates/goat2-host-screen/src/direct_cdp/popup.rs`) and the Node `apps/browser-helper`
+(`apps/browser-helper/PROTOCOL.md`) that `GOAT2_HEADLESS_CDP_DIRECT=0` brings back while it is retired.
 
 ### Reload chords (2026-12-10, GOAT 2 addition)
 

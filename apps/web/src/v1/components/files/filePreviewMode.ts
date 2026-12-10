@@ -99,6 +99,10 @@ export function workspaceMediaPreviewUrl(
   workspaceMutationId: string | null,
   refreshId: string | number,
 ): string {
+  // Never append query strings to `blob:` or `data:` URLs (invalidates object URLs and corrupts data URIs).
+  if (/^(?:blob|data):/i.test(url)) {
+    return url;
+  }
   const revision =
     workspaceMutationId === null
       ? ""

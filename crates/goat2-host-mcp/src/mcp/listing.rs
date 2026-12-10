@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// The `_meta` keys MCP clients read as "load this tool's schema up front" instead of deferring it
+/// behind their tool search: one key per client family, each `true`. A client ignores keys it does
+/// not know, so every eager tool carries all of them.
+pub(super) const ALWAYS_LOAD_META_KEYS: [&str; 2] =
+    ["anthropic/alwaysLoad", "antigravity/alwaysLoad"];
+
+/// The `_meta` of an eager tool: every [ALWAYS_LOAD_META_KEYS] key set to `true`.
+pub(super) fn always_load_meta() -> rmcp::model::MetaObject {
+    rmcp::model::MetaObject(
+        ALWAYS_LOAD_META_KEYS
+            .iter()
+            .map(|key| ((*key).to_owned(), serde_json::Value::Bool(true)))
+            .collect(),
+    )
+}
+
 /// The tools `tools/list` shows for `listing` (GOAT 1 apps/server/src/mcp/toolListing.ts:59-88 at
 /// 98ff572b9c2), before the gated `screen` and `code_mode` tiers the caller appends. `Core` lists
 /// the entries whose registry listing is `core`; `Full` adds every untiered entry `available`
@@ -34,12 +50,7 @@ pub(super) fn listed_tools(
                 e["inputSchema"].as_object().cloned().unwrap_or_default(),
             );
             if e["listing"] == "core" {
-                tool.meta = Some(rmcp::model::MetaObject(
-                    json!({"anthropic/alwaysLoad": true})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                ));
+                tool.meta = Some(always_load_meta());
             }
             tool
         })

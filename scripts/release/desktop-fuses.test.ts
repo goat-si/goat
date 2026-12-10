@@ -135,13 +135,13 @@ describe("desktop Electron fuses (Linux, Windows)", () => {
         }
         const missing = await verifyDesktopFuses(platform, appDir, exe);
         assert.ok(missing.issues.some((issue) => /^engine-helper needs the shipped Node/u.test(issue)), missing.issues.join("; "));
-        assert.ok(missing.issues.some((issue) => /^forge-helper starts on the app's binary as Node/u.test(issue)), missing.issues.join("; "));
+        assert.ok(missing.issues.some((issue) => /^forge-helper needs the shipped Node/u.test(issue)), missing.issues.join("; "));
         const node = platform === "windows" ? join(appDir, "resources", "node", "node.exe") : join(appDir, "resources", "node", "bin", "node");
         await mkdir(join(node, ".."), { recursive: true });
         await writeFile(node, "node");
         const shipped = await verifyDesktopFuses(platform, appDir, exe);
         assert.ok(!shipped.issues.some((issue) => issue.startsWith("engine-helper")), shipped.issues.join("; "));
-        assert.ok(shipped.issues.some((issue) => issue.startsWith("forge-helper")), shipped.issues.join("; "));
+        assert.ok(!shipped.issues.some((issue) => issue.startsWith("forge-helper")), shipped.issues.join("; "));
       } finally {
         await rm(work, { recursive: true, force: true });
       }
@@ -220,7 +220,7 @@ describe("verify-release-artifacts platform: Electron fuses of the shipped deskt
   it("linux: the extracted tarball's exe is checked; an unfused one is refused", async () => {
     const ok = await report("linux", true);
     assert.deepEqual(ok.problems.filter((p) => /Electron fuse|app\.asar/u.test(p)), []);
-    assert.ok(ok.checks.some((c) => /linux-x64\.tar\.gz: Electron fuses: RunAsNode=ENABLE, EnableCookieEncryption=ENABLE/u.test(c)), ok.checks.join("\n"));
+    assert.ok(ok.checks.some((c) => /linux-x64\.tar\.gz: Electron fuses: RunAsNode=DISABLE, EnableCookieEncryption=ENABLE/u.test(c)), ok.checks.join("\n"));
     const bad = await report("linux", false);
     assert.match(bad.problems.join("\n"), /linux-x64\.tar\.gz: Electron fuse OnlyLoadAppFromAsar: actual DISABLE, expected ENABLE/u);
   });
@@ -250,7 +250,7 @@ describe("macOS .app Electron fuses and ASAR integrity (release verification)", 
       const { app, hash } = await stage(work);
       const report = await verifyMacDesktopFuses(app, plistOf(hash));
       assert.deepEqual(report.issues, []);
-      assert.ok(report.checks.some((c) => c.startsWith("Electron fuses: RunAsNode=ENABLE, EnableCookieEncryption=ENABLE")));
+      assert.ok(report.checks.some((c) => c.startsWith("Electron fuses: RunAsNode=DISABLE, EnableCookieEncryption=ENABLE")));
       assert.ok(report.checks.includes(`ASAR integrity: Resources/app.asar SHA256=${hash}`));
     } finally {
       await rm(work, { recursive: true, force: true });

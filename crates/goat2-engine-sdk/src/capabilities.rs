@@ -44,6 +44,11 @@ pub fn opencode2() -> ProviderCapabilities {
     parse(OPENCODE2)
 }
 
+/// The v1 Muse flags (the native Muse driver, crate::muse).
+pub fn muse() -> ProviderCapabilities {
+    parse(MUSE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

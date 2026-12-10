@@ -101,6 +101,12 @@ export function restoreArtifactVersion(client: HostClient, ref: ArtifactRef, ver
     .then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, "The version could not be restored."));
 }
 
+/** Holds a version through retention (pinned) or lets retention drop it again; answers the versions as they now are. */
+export function setArtifactVersionPinned(client: HostClient, ref: ArtifactRef, version: number, pinned: boolean): Promise<ArtifactAnswer<ArtifactDetail>> {
+  return send(client, { type: "artifact_set_pinned", artifactId: ref.artifactId, version, pinned, ...machineField(ref.machine) })
+    .then((r) => answer<ArtifactDetail>(r, (v) => v.artifactDetail, "The pin could not be changed."));
+}
+
 /** The runtime this window's shell runs in, for the frame's frame-ancestors (P1-C section 3). */
 export function artifactRenderShell(): ArtifactRenderShell {
   const desktop = typeof window !== "undefined" && window.goat2Desktop !== undefined;

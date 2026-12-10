@@ -4,7 +4,7 @@ import {
 effectiveThreadCwd
 } from "../threadCwd.ts";
 import type { StorageCleanupReport,StorageCleanupRun } from "../wire.ts";
-import type { BotWorkRow,ProjectCloneSnapshot,WorktreeInventory } from "@goat2/contracts-rs";
+import type { BotWorkRow,ProjectCloneSnapshot,StorageMeasurement,WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState } from "../transport.ts";
 import { type InheritedHistory,type InheritedHistoryCursor,type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
@@ -161,6 +161,8 @@ export abstract class FakeHostState {
   /** A worker starts a new run (its stall notice is about the old one). */
   protected runSeq = 0;
   protected diskUsageSceneLevel: "ok" | "elevated" | "critical" | null = null;
+  /** Scene "storage-measure": host_status.storageMeasure and the measure_storage answer (null: a host without it). */
+  protected storageMeasurement: StorageMeasurement | null = null;
   protected memory: FakeMemory | null = null;
   /** GOAT Artifacts P1-D (scene "artifacts"): host_status.artifacts and remoteArtifacts, the artifact frames and feed
    * answered from fakeArtifacts.ts. Off until enabled, as on a host without the store. */

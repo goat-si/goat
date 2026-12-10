@@ -1,0 +1,449 @@
+//! `muse serve` launch (arguments, environment) and the MSP handshake (`initialize`, `initialized`).
+//!
+//! Arguments and environment follow engine-helper muse/sdk.ts (`museServeArgs`, `museEnvironment`, the
+//! read-only launch) and the provider launch the helper receives (`launch_json` / `launch_json_with_skills`
+//! in helper/session.rs). The handshake follows `@muse-code/sdk` 1.4.6 `spawn.js` (`initialize` result needs a
+//! string `schema.fingerprint`, then the `initialized` notification) and sdk.ts (`schema.version` must be 1,
+//! `sessionMcp` requested for sessions, nothing for read-only hosts). Shutdown follows `spawn.js`: end the
+//! child's input, let it drain (the helper passes `shutdownTimeoutMs: 10_000`), then end the process group
+//! (TERM, a grace, KILL).
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use goat2_engine_api::LaunchSpec;
+use goat2_engine_api::agent_memory_limit::MemoryLimit;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::wire::{MspClient, MspError, MspInbound, ServerRequests};
+use crate::process::{ChildProcess, Launch};
+
+/// sdk.ts: the session host's handshake deadline.
+pub(crate) const SESSION_INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The drain a closing host gets after its input ends (engine-helper sdk.ts `shutdownTimeoutMs`).
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// spawn.js `SIGTERM_GRACE_MS`: TERM to KILL.
+const TERM_GRACE: Duration = Duration::from_secs(2);
+
+/// The client identity the helper sends (sdk.ts `clientInfo`).
+fn client_info() -> Value {
+    json!({ "name": "t3_code", "title": "T3 Code", "version": "1" })
+}
+
+/// How `muse serve` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServeMode {
+    /// A thread session: trusted workspace, sandbox off under full access, `sessionMcp` requested.
+    Session { full_access: bool },
+    /// Probe and text generation: no shell, no writes; session logging only when turn events are needed.
+    ReadOnly { session_logging: bool },
+}
+
+impl ServeMode {
+    /// sdk.ts `museServeArgs` and the read-only arguments.
+    pub(crate) fn args(self) -> Vec<&'static str> {
+        match self {
+            Self::Session { full_access } => {
+                let mut args = vec!["serve", "--trust-workspace"];
+                if full_access {
+                    args.push("--disable-sandbox");
+                }
+                args
+            }
+            Self::ReadOnly { session_logging } => {
+                let mut args = vec!["serve", "--disable-shell", "--disable-write"];
+                if !session_logging {
+                    args.push("--no-session-log");
+                }
+                args
+            }
+        }
+    }
+
+    /// How this host's server requests are answered: receipts for sessions, refusals for text
+    /// generation (the read-only host with session logging), `methodNotFound` for the probe.
+    fn server_requests(self) -> ServerRequests {
+        match self {
+            Self::Session { .. } => ServerRequests::Receipt,
+            Self::ReadOnly {
+                session_logging: true,
+            } => ServerRequests::Refuse,
+            Self::ReadOnly {
+                session_logging: false,
+            } => ServerRequests::MethodNotFound,
+        }
+    }
+
+    fn requested_capabilities(self) -> Value {
+        match self {
+            Self::Session { .. } => json!(["sessionMcp"]),
+            Self::ReadOnly { .. } => json!([]),
+        }
+    }
+}
+
+/// The Muse CLI and its environment, from the provider instance's launch settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MuseLaunch {
+    /// None: `muse` from the child's PATH (sdk.ts `params.launch?.binary || "muse"`).
+    pub(crate) binary: Option<PathBuf>,
+    /// Launch arguments, before `serve`.
+    pub(crate) args: Vec<String>,
+    /// Variables set over the inherited environment (instance launch env, plus allowlisted skill env for
+    /// sessions; the instance's value wins).
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) cwd: Option<PathBuf>,
+}
+
+impl MuseLaunch {
+    /// The instance's launch settings as the helper received them (`launch_json`).
+    pub(crate) fn from_spec(launch: Option<&LaunchSpec>) -> Self {
+        let Some(launch) = launch else {
+            return Self::default();
+        };
+        Self {
+            binary: launch.binary.clone(),
+            args: launch.args.clone(),
+            env: launch
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            cwd: None,
+        }
+    }
+
+    /// A session's launch: allowlisted skill env under the instance's own (`launch_json_with_skills`).
+    pub(crate) fn for_session(
+        launch: Option<&LaunchSpec>,
+        skills: &goat2_engine_api::SessionSkills,
+    ) -> Self {
+        let mut merged: std::collections::BTreeMap<String, String> =
+            skills.safe_env().into_iter().collect();
+        let mut out = Self::from_spec(launch);
+        for (key, value) in out.env.drain(..) {
+            merged.insert(key, value);
+        }
+        out.env = merged.into_iter().collect();
+        out
+    }
+
+    pub(crate) fn with_cwd(mut self, cwd: Option<PathBuf>) -> Self {
+        self.cwd = cwd;
+        self
+    }
+
+    /// The program the child runs.
+    pub(crate) fn program(&self) -> PathBuf {
+        self.binary.clone().unwrap_or_else(|| PathBuf::from("muse"))
+    }
+
+    /// The process launch for `mode`, or for `extra` arguments (`--version`) when `mode` is None.
+    /// Environment as sdk.ts `museEnvironment`: no `META_API_KEY` under any case, `MUSE_NO_AUTO_UPDATE=1`.
+    pub(crate) fn command(&self, mode: Option<ServeMode>, extra: &[&str]) -> Launch {
+        let mut launch = Launch::new(self.program()).without_host_identity();
+        launch.args = self.args.iter().map(OsString::from).collect();
+        if let Some(mode) = mode {
+            launch
+                .args
+                .extend(mode.args().into_iter().map(OsString::from));
+        }
+        launch.args.extend(extra.iter().map(OsString::from));
+        launch.cwd = self.cwd.clone();
+        launch.env_set = self
+            .env
+            .iter()
+            .filter(|(key, _)| !is_meta_api_key(key))
+            .map(|(key, value)| (OsString::from(key), OsString::from(value)))
+            .collect();
+        launch.env_remove.extend(
+            std::env::vars_os()
+                .map(|(key, _)| key)
+                .filter(|key| key.to_str().is_some_and(is_meta_api_key)),
+        );
+        launch.env_remove.push("META_API_KEY".into());
+        launch
+            .env_set
+            .push(("MUSE_NO_AUTO_UPDATE".into(), "1".into()));
+        launch
+    }
+}
+
+fn is_meta_api_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("META_API_KEY")
+}
+
+/// Why a host did not come up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaunchError {
+    /// The CLI is not installed (spawn answered not found).
+    NotFound,
+    /// The process could not start.
+    Spawn(String),
+    /// The handshake failed or timed out; the child was stopped.
+    Handshake(MspError),
+    /// The host answered with a protocol envelope this driver does not speak.
+    Unsupported(String),
+}
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("Muse CLI was not found"),
+            Self::Spawn(reason) => write!(f, "Muse could not start: {reason}"),
+            Self::Handshake(error) => write!(f, "Muse SDK initialization failed: {error}"),
+            Self::Unsupported(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl LaunchError {
+    /// The handshake error looked like a sign-in problem (index.ts start's auth_required check).
+    pub(crate) fn looks_like_auth(&self) -> bool {
+        match self {
+            Self::Handshake(error) => error.looks_like_auth(),
+            _ => false,
+        }
+    }
+}
+
+/// A running, initialized `muse serve`.
+pub(crate) struct MuseHost {
+    pub(crate) client: MspClient,
+    pub(crate) inbound: mpsc::UnboundedReceiver<MspInbound>,
+    pub(crate) process: ChildProcess,
+    /// `initialize` result `grantedCapabilities`.
+    pub(crate) granted_capabilities: Vec<String>,
+}
+
+impl MuseHost {
+    /// Whether the host granted `capability` (e.g. `sessionMcp`).
+    pub(crate) fn granted(&self, capability: &str) -> bool {
+        self.granted_capabilities.iter().any(|c| c == capability)
+    }
+
+    /// spawn.js shutdown: end the input, let the host drain, then end the process group.
+    pub(crate) async fn close(self) {
+        close_parts(&self.client, self.process).await;
+    }
+}
+
+/// [MuseHost::close] over parts a session already split.
+pub(crate) async fn close_parts(client: &MspClient, mut process: ChildProcess) {
+    client.close_input().await;
+    let _ = tokio::time::timeout(DRAIN_TIMEOUT, process.wait()).await;
+    process.terminate_group().await;
+}
+
+/// Start `muse serve` in `mode` and complete the handshake within `timeout`. On any failure the child is
+/// stopped before this returns.
+pub(crate) async fn spawn_and_initialize(
+    launch: &MuseLaunch,
+    mode: ServeMode,
+    memory_limit: MemoryLimit,
+    timeout: Duration,
+) -> Result<MuseHost, LaunchError> {
+    let mut command = launch.command(Some(mode), &[]);
+    command.memory_limit = memory_limit;
+    command.kill_grace = TERM_GRACE;
+    let mut process = ChildProcess::spawn(&command).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            LaunchError::NotFound
+        } else {
+            LaunchError::Spawn(error.to_string())
+        }
+    })?;
+    let (Some(stdin), Some(stdout)) = (process.take_stdin(), process.take_stdout()) else {
+        process.kill_group();
+        return Err(LaunchError::Spawn("Muse has no stdio".to_string()));
+    };
+    let (client, inbound) = MspClient::start(stdin, stdout, mode.server_requests());
+    match handshake(&client, mode, timeout).await {
+        Ok(granted_capabilities) => Ok(MuseHost {
+            client,
+            inbound,
+            process,
+            granted_capabilities,
+        }),
+        Err(error) => {
+            close_parts(&client, process).await;
+            Err(error)
+        }
+    }
+}
+
+/// `initialize` -> checks -> `initialized`. Returns the granted capabilities. A fingerprint other than the
+/// one the SDK pins is accepted (MSP evolves additively; the helper ignored the SDK's warning too).
+async fn handshake(
+    client: &MspClient,
+    mode: ServeMode,
+    timeout: Duration,
+) -> Result<Vec<String>, LaunchError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let params = json!({
+        "clientInfo": client_info(),
+        "capabilities": { "requestedCapabilities": mode.requested_capabilities() },
+    });
+    let result = client
+        .request("initialize", Some(params), timeout)
+        .await
+        .map_err(LaunchError::Handshake)?;
+    let schema = result.get("schema");
+    let Some(_fingerprint) = schema
+        .and_then(|schema| schema.get("fingerprint"))
+        .and_then(Value::as_str)
+    else {
+        return Err(LaunchError::Unsupported(
+            "Muse initialize result has no schema fingerprint".to_string(),
+        ));
+    };
+    if schema
+        .and_then(|schema| schema.get("version"))
+        .and_then(Value::as_i64)
+        != Some(1)
+    {
+        return Err(LaunchError::Unsupported(
+            "Muse SDK returned an unsupported protocol envelope version.".to_string(),
+        ));
+    }
+    let granted = result
+        .get("grantedCapabilities")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    match tokio::time::timeout(
+        remaining.max(Duration::from_millis(1)),
+        client.notify("initialized"),
+    )
+    .await
+    {
+        Ok(Ok(())) => Ok(granted),
+        Ok(Err(error)) => Err(LaunchError::Handshake(error)),
+        Err(_) => Err(LaunchError::Handshake(MspError::Timeout)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_arguments_match_the_helper() {
+        assert_eq!(
+            ServeMode::Session { full_access: true }.args(),
+            ["serve", "--trust-workspace", "--disable-sandbox"]
+        );
+        assert_eq!(
+            ServeMode::Session { full_access: false }.args(),
+            ["serve", "--trust-workspace"]
+        );
+        assert_eq!(
+            ServeMode::ReadOnly {
+                session_logging: false
+            }
+            .args(),
+            [
+                "serve",
+                "--disable-shell",
+                "--disable-write",
+                "--no-session-log"
+            ]
+        );
+        assert_eq!(
+            ServeMode::ReadOnly {
+                session_logging: true
+            }
+            .args(),
+            ["serve", "--disable-shell", "--disable-write"]
+        );
+    }
+
+    #[test]
+    fn command_puts_launch_args_first_and_drops_meta_api_key() {
+        let launch = MuseLaunch {
+            binary: Some(PathBuf::from("/opt/muse")),
+            args: vec!["--base-url".into(), "https://m".into()],
+            env: vec![
+                ("meta_api_key".into(), "secret".into()),
+                ("MUSE_HOME".into(), "/h".into()),
+            ],
+            cwd: Some(PathBuf::from("/w")),
+        };
+        let command = launch.command(Some(ServeMode::Session { full_access: false }), &[]);
+        assert_eq!(command.program, PathBuf::from("/opt/muse"));
+        let args: Vec<_> = command
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            ["--base-url", "https://m", "serve", "--trust-workspace"]
+        );
+        assert_eq!(command.cwd, Some(PathBuf::from("/w")));
+        let set: Vec<_> = command
+            .env_set
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            set,
+            [
+                ("MUSE_HOME".to_string(), "/h".to_string()),
+                ("MUSE_NO_AUTO_UPDATE".to_string(), "1".to_string())
+            ]
+        );
+        assert!(command.env_remove.iter().any(|k| k == "META_API_KEY"));
+        let version = MuseLaunch::default().command(None, &["--version"]);
+        assert_eq!(version.program, PathBuf::from("muse"));
+        assert_eq!(version.args, [OsString::from("--version")]);
+    }
+
+    #[test]
+    fn session_launch_merges_skill_env_under_the_instance_env() {
+        let mut skills = goat2_engine_api::SessionSkills::default();
+        let keys: Vec<&str> = goat2_engine_api::ALLOWED_SKILL_ENV_KEYS
+            .iter()
+            .copied()
+            .take(2)
+            .collect();
+        if keys.len() < 2 {
+            return;
+        }
+        assert!(skills.set_safe_env(keys[0], "skill"));
+        assert!(skills.set_safe_env(keys[1], "skill"));
+        let spec = LaunchSpec {
+            binary: None,
+            args: Vec::new(),
+            env: [(keys[1].to_string(), "instance".to_string())]
+                .into_iter()
+                .collect(),
+        };
+        let launch = MuseLaunch::for_session(Some(&spec), &skills);
+        assert!(
+            launch
+                .env
+                .contains(&(keys[0].to_string(), "skill".to_string()))
+        );
+        assert!(
+            launch
+                .env
+                .contains(&(keys[1].to_string(), "instance".to_string()))
+        );
+    }
+}

@@ -31,6 +31,7 @@ pub mod gitea_credentials;
 pub mod github_app;
 pub mod helper;
 pub mod host;
+pub mod native;
 pub mod pr_watch;
 pub mod protocol;
 mod read_flight;

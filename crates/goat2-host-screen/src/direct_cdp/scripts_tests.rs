@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn sensitive_values_collect_short_password_and_secure_text() {
+    let js = r#"
+        const make = (type, value, secure, hint) => ({
+          tagName: 'INPUT', value, secure,
+          getAttribute: n => n === 'type' ? type : n === 'name' ? hint : null,
+          closest: () => null
+        });
+        const els = [make('password', 'x', false, ''), make('text', 'ab', true, ''),
+                     make('text', 'z', false, 'password'), make('text', 'abc', false, 'password')];
+        global.document = {querySelectorAll: q => q === '*' ? [] : els, querySelector: () => null};
+        global.getComputedStyle = el => ({getPropertyValue: () => el.secure ? 'disc' : 'none'});
+        const result = (new Function('return ' + process.argv[1]))()();
+        if (JSON.stringify(result) !== JSON.stringify({values: ['x','ab','abc'], complete:true})) {
+          throw new Error(JSON.stringify(result));
+        }
+    "#;
+    match std::process::Command::new("node")
+        .args(["-e", js, include_str!("js/sensitive_values.js")])
+        .status()
+    {
+        Ok(status) => assert!(status.success()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("node unavailable; sensitive values collector check skipped");
+        }
+        Err(e) => panic!("node failed to start: {e}"),
+    }
+}
+
+#[test]
 fn wait_result_rejects_invalid_and_accepts_valid() {
     assert!(parse_page_wait_result(&serde_json::json!({"met": true, "elapsedMs": 1})).is_some());
     assert!(parse_page_wait_result(&serde_json::json!({"met": "true", "elapsedMs": 1})).is_none());

@@ -217,6 +217,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   camera: IconCamera,
   car: IconCar,
   "character.cursor.ibeam": IconCursorText,
+  // "Paste inline" in the attached text file's menu (AttachmentFileScreen).
+  "text.insert": IconCursorText,
   "chart.bar.xaxis": IconChartBar,
   checkmark: IconCheck,
   "checkmark.circle": IconCircleCheck,
@@ -339,6 +341,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   tablecells: IconTable,
   target: IconTarget,
   terminal: IconTerminal2,
+  // The thread header's terminal button while a terminal runs; Android marks it selected instead of filling the glyph.
+  "terminal.fill": IconTerminal2,
   "text.alignleft": IconAlignLeft,
   "text.bubble": IconMessage,
   "questionmark.bubble": IconMessageCircleQuestion,

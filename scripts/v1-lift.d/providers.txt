@@ -12,9 +12,6 @@ packages/client-runtime/src/goatBot/botWork.ts
 packages/client-runtime/src/goatBot/remoteWork.ts
 packages/client-runtime/src/goatBot/activity.ts
 packages/client-runtime/src/sourceControlClients.ts
-pkg:@goat/source-control-core/shared/threadPullRequests
-pkg:@goat/source-control-core/shared/definition
-pkg:@goat/source-control-definitions/registry
 # wp01 model picker
 apps/web/src/components/chat/ProviderModelPicker.tsx
 apps/web/src/components/chat/ProviderModelPicker.logic.ts
@@ -42,17 +39,6 @@ apps/web/src/components/ui/input.tsx
 apps/web/src/components/ui/kbd.tsx
 apps/web/src/components/settings/AcpRegistryIcon.tsx
 apps/web/src/components/settings/providerDriverMeta.ts
-pkg:@goat/provider-core/client
-pkg:@goat/provider-acp-registry/client
-pkg:@goat/provider-cursor/client
-pkg:@goat/provider-devin-cloud/client
-pkg:@goat/provider-claude-cloud/client
-pkg:@goat/provider-fx/client
-pkg:@goat/provider-grok/client
-pkg:@goat/provider-muse/client
-pkg:@goat/provider-opencode/client
-pkg:@goat/provider-pi/client
-pkg:@goat/provider-pi/omo/client
 # pure helpers the picker imports (no stores)
 apps/web/src/commandPaletteBus.ts
 apps/web/src/lib/announce.ts
@@ -65,15 +51,6 @@ pkg:@goat/client-runtime/model-short-name
 pkg:@goat/client-runtime/providerUpdateRequiredModels
 pkg:@goat/client-runtime/state/provider-instance-display
 # contracts closure (generated from the roots above with /tmp closure walk; pure effect/Schema, only npm dep is effect). @goat/contracts resolves to the lifted v1 index.ts
-packages/provider-acp-registry/src/settings.ts
-packages/provider-cursor/src/settings.ts
-packages/provider-devin-cloud/src/settings.ts
-packages/provider-fx/src/settings.ts
-packages/provider-grok/src/settings.ts
-packages/provider-muse/src/settings.ts
-packages/provider-opencode/src/settings.ts
-packages/provider-pi/src/omoSettings.ts
-packages/provider-pi/src/settings.ts
 
 # picker helpers lifted with their small deps
 apps/web/src/keybindings.ts
@@ -118,7 +95,6 @@ apps/web/src/components/ui/draft-input.tsx
 apps/web/src/components/ui/refresh-icon.tsx
 
 # small pure pieces lifted instead of bridged
-apps/web/src/components/AnimatedHeight.tsx
 apps/web/src/components/EnvironmentMachineIcon.tsx
 apps/web/src/components/ProviderUpdateLaunchNotification.logic.ts
 apps/web/src/components/settings/FoldedSettingsSection.tsx
@@ -138,7 +114,6 @@ apps/web/src/hooks/useRelativeTimeState.ts
 apps/web/src/browser/webUrl.ts
 apps/web/src/modelSelection.ts
 pkg:@goat/client-runtime/errors
-packages/provider-acp-registry/src/localPresets.ts
 apps/web/src/components/WorkspacePageContainer.tsx
 apps/web/src/components/settings/useCustomModelSaves.ts
 apps/web/src/lib/color.ts
@@ -160,3 +135,19 @@ apps/web/src/components/settings/CodexSetupSection.logic.ts
 apps/web/src/components/ui/menu.tsx
 apps/web/src/components/chat/useComposerMenuState.ts
 apps/web/src/components/settings/CodexSetupSection.types.ts
+
+# Provider metadata and settings seams: devlog 2026-12-11-v1-provider-meta-prune.
+# Seam clients import their settings schemas from their own seam folder; ACP registry settings is the one a lifted file imports.
+bridge:packages/provider-core/src/client.ts
+bridge:packages/provider-cursor/src/client.ts
+bridge:packages/provider-claude-cloud/src/client.ts
+bridge:packages/provider-grok/src/client.ts
+bridge:packages/provider-fx/src/client.ts
+bridge:packages/provider-muse/src/client.ts
+bridge:packages/provider-opencode/src/client.ts
+bridge:packages/provider-pi/src/client.ts
+bridge:packages/provider-acp-registry/src/client.ts
+bridge:packages/provider-acp-registry/src/settings.ts
+bridge:packages/provider-devin-cloud/src/client.ts
+bridge:packages/provider-pi/src/omoClient.ts
+bridge:packages/provider-acp-registry/src/localPresets.ts

@@ -24,6 +24,7 @@ goat2-engine-acp.workspace = true
 goat2-engine-api.workspace = true
 goat2-engine-claude.workspace = true
 goat2-engine-codex.workspace = true
+goat2-engine-cursor.workspace = true
 goat2-engine-sdk.workspace = true
 goat2-engine-opencode.workspace = true
 goat2-host-kit.workspace = true

@@ -44,12 +44,16 @@ pub(crate) enum Sent {
     Written,
     /// The gate refused it: nothing was written.
     Refused,
+    /// Its caller withdrew it right before the write (the turn it starts is being stopped):
+    /// nothing was written.
+    Withdrawn,
     /// The write failed part way (the agent's stdin is gone): it may have reached the agent.
     WriteFailed,
 }
 
 pub(crate) struct Waiting {
-    gate: Arc<dyn SendGate>,
+    gate: Option<Arc<dyn SendGate>>,
+    before_write: Option<Box<dyn FnOnce() -> bool + Send>>,
     /// Dropped without an answer when the line is never written (the connection closed).
     verdict: oneshot::Sender<Sent>,
 }
@@ -82,10 +86,26 @@ impl GatedRequests {
     /// written for another reason (the connection closed). Dropping it means the caller stopped
     /// waiting: the line is then never written.
     pub(crate) fn register(&self, id: String, gate: Arc<dyn SendGate>) -> oneshot::Receiver<Sent> {
+        self.register_before_write(id, Some(gate), None)
+    }
+
+    pub(crate) fn register_before_write(
+        &self,
+        id: String,
+        gate: Option<Arc<dyn SendGate>>,
+        before_write: Option<Box<dyn FnOnce() -> bool + Send>>,
+    ) -> oneshot::Receiver<Sent> {
         let (verdict, rx) = oneshot::channel();
         let mut inner = self.lock();
         inner.unwritten.insert(id.clone());
-        inner.registered.insert(id, Waiting { gate, verdict });
+        inner.registered.insert(
+            id,
+            Waiting {
+                gate,
+                before_write,
+                verdict,
+            },
+        );
         rx
     }
 
@@ -186,7 +206,7 @@ type Acquiring = BoxFuture<
         String,
         String,
         Waiting,
-        Option<Result<SendPermit, SendRefused>>,
+        Option<Result<Option<SendPermit>, SendRefused>>,
     ),
 >;
 
@@ -206,10 +226,10 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
             && let Some((id, line, mut next)) = waiting.pop_front()
         {
             acquiring = Some(Box::pin(async move {
-                let gate = Arc::clone(&next.gate);
+                let gate = next.gate.clone();
                 // A caller that stops waiting ends the wait: its line is never written.
                 let permit = tokio::select! {
-                    permit = gate.acquire() => Some(permit),
+                    permit = async { match gate { Some(gate) => gate.acquire().await.map(Some), None => Ok(None) } } => Some(permit),
                     () = next.verdict.closed() => None,
                 };
                 (id, line, next, permit)
@@ -217,7 +237,7 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
         }
         tokio::select! {
             biased;
-            (id, line, next, permit) = async {
+            (id, line, mut next, permit) = async {
                 match acquiring.as_mut() {
                     Some(acquire) => acquire.await,
                     None => std::future::pending().await,
@@ -240,6 +260,11 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
                         if next.verdict.is_closed() {
                             // Its deadline passed while it waited: never written.
                             drop(permit);
+                            continue;
+                        }
+                        if next.before_write.take().is_some_and(|before_write| !before_write()) {
+                            drop(permit);
+                            let _ = next.verdict.send(Sent::Withdrawn);
                             continue;
                         }
                         let result = write_line(&mut stdin, &line).await;
@@ -425,6 +450,42 @@ mod tests {
             written.contains(&request("u", "session/set_mode")),
             "{written:?}"
         );
+    }
+
+    /// The check right before the write runs once, with no gate as with one; a line it withdraws
+    /// is never written and its caller learns it was withdrawn, not refused by a gate.
+    #[tokio::test]
+    async fn a_line_withdrawn_right_before_its_write_is_never_written() {
+        for gated in [false, true] {
+            let mut pipe = pipe();
+            let allow = Arc::new(Semaphore::new(1));
+            let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = Arc::clone(&checks);
+            let verdict = pipe.gated.register_before_write(
+                "\"g\"".into(),
+                gated.then(|| gate(&allow, false)),
+                Some(Box::new(move || {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    false
+                })),
+            );
+            pipe.sink
+                .send(request("g", "session/prompt"))
+                .await
+                .unwrap();
+            assert_eq!(verdict.await, Ok(Sent::Withdrawn), "gated: {gated}");
+            assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 1);
+            pipe.sink
+                .send(request("u", "session/set_mode"))
+                .await
+                .unwrap();
+            let mut read = pipe.end();
+            assert_eq!(
+                read_line(&mut read).await.unwrap(),
+                request("u", "session/set_mode")
+            );
+            assert_eq!(read_line(&mut read).await, None);
+        }
     }
 
     #[tokio::test]

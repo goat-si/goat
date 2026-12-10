@@ -3,10 +3,10 @@
 // while the primary computer is asleep or offline. The host sends poolBrain only while the Pool switch (GOAT2_POOL) is
 // on and this machine is in a Pool, so with the Pool off every reader here answers null and nothing is drawn.
 import { useSyncExternalStore } from "react";
-import type { FleetSnapshot, PoolBrainStatus, PoolFailoverNotice } from "@goat2/contracts-rs";
+import type { PoolBrainStatus, PoolFailoverNotice } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import type { HostStatus } from "../host/hostStatus.ts";
-import { fleetMachineState } from "../fleet/machineState.ts";
+import { addDismissedFailover, MAX_DISMISSED_FAILOVERS, parseDismissedFailovers, poolPrimaryFailure, poolPrimaryOutcomeFromValue, poolPrimarySetFrame, visibleFailover, type PoolPrimaryOutcome } from "@goat2/client/pool-brain";
 
 type BrainClient = Pick<HostClient, "watchHostStatus">;
 
@@ -70,7 +70,6 @@ export function usePoolBrain(client: Partial<BrainClient> | null | undefined): P
 // Dismissed failover notices by id, kept across reloads. A notice id changes with every new brain lease, so a dismissal
 // hides that failover only; the next one shows again.
 const DISMISSED_KEY = "goat2.poolFailoverDismissed.v1";
-const MAX_DISMISSED = 16;
 // The parsed list is kept for the stored text it came from, so another window's dismissal (or a cleared store) is read.
 let dismissed: { readonly raw: string | null; readonly ids: readonly string[] } | null = null;
 // Dismissals the store could not keep (private mode, a full store): they still hold for this page.
@@ -91,32 +90,22 @@ function readStoredDismissed(): readonly string[] {
     return dismissed?.ids ?? [];
   }
   if (dismissed !== null && dismissed.raw === raw) return dismissed.ids;
-  let ids: readonly string[] = [];
-  try {
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    ids = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string").slice(-MAX_DISMISSED) : [];
-  } catch {
-    ids = [];
-  }
+  const ids = parseDismissedFailovers(raw);
   dismissed = { raw, ids };
   return ids;
-}
-
-export function failoverDismissed(id: string): boolean {
-  return readDismissed().includes(id);
 }
 
 /** Hides the failover notice with this id here (and in the tray) until a new failover. */
 export function dismissFailover(id: string): void {
   const current = readDismissed();
   if (current.includes(id)) return;
-  const ids = [...current, id].slice(-MAX_DISMISSED);
+  const ids = addDismissedFailover(current, id);
   const raw = JSON.stringify(ids);
   dismissed = { raw, ids };
   try {
     localStorage.setItem(DISMISSED_KEY, raw);
   } catch {
-    unsaved = [...unsaved, id].slice(-MAX_DISMISSED);
+    unsaved = [...unsaved, id].slice(-MAX_DISMISSED_FAILOVERS);
   }
   for (const listener of [...dismissListeners]) listener();
 }
@@ -127,59 +116,21 @@ export function subscribeFailoverDismissals(listener: () => void): () => void {
 }
 
 /** The failover notice to show: the status's notice unless it was dismissed. */
-export function visibleFailover(brain: PoolBrainStatus | null): PoolFailoverNotice | null {
-  const notice = brain?.failover ?? null;
-  return notice && !failoverDismissed(notice.id) ? notice : null;
+export function visibleFailoverHere(brain: PoolBrainStatus | null): PoolFailoverNotice | null {
+  return visibleFailover(brain, readDismissed());
 }
 
 export function useVisibleFailover(brain: PoolBrainStatus | null): PoolFailoverNotice | null {
-  return useSyncExternalStore(subscribeFailoverDismissals, () => visibleFailover(brain), () => null);
+  return useSyncExternalStore(subscribeFailoverDismissals, () => visibleFailoverHere(brain), () => null);
 }
-
-/** Machine names by node id from the fleet feed; a machine it does not list shows its id. */
-export function poolMachineName(snapshot: FleetSnapshot | null, nodeId: string): string {
-  return snapshot?.machines.find((m) => m.status.machine.nodeId === nodeId)?.status.machine.name ?? nodeId;
-}
-
-export interface PoolPrimaryChoice {
-  readonly nodeId: string;
-  readonly name: string;
-  readonly online: boolean;
-  readonly local: boolean;
-}
-
-/** The desktops the primary computer can be set to: this machine and the online machines of the fleet, plus the
- * current primary even while it sleeps (so it stays visible as the selection). This machine first, then online, by
- * name. A worker machine is refused by the Pool's record when picked. */
-export function poolPrimaryChoices(brain: PoolBrainStatus, snapshot: FleetSnapshot | null): PoolPrimaryChoice[] {
-  const byId = new Map<string, PoolPrimaryChoice>();
-  for (const machine of snapshot?.machines ?? []) {
-    const ref = machine.status.machine;
-    const online = fleetMachineState(machine.status) === "online";
-    const local = ref.nodeId === brain.machine;
-    if (online || local) byId.set(ref.nodeId, { nodeId: ref.nodeId, name: ref.name, online, local });
-  }
-  for (const nodeId of [brain.machine, brain.primarySet, brain.primary]) {
-    if (nodeId && !byId.has(nodeId)) {
-      byId.set(nodeId, { nodeId, name: poolMachineName(snapshot, nodeId), online: nodeId === brain.machine, local: nodeId === brain.machine });
-    }
-  }
-  return [...byId.values()].sort(
-    (a, b) => Number(b.local) - Number(a.local) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name),
-  );
-}
-
-export type PoolPrimaryOutcome =
-  | { readonly ok: true; readonly primarySet: string | null }
-  | { readonly ok: false; readonly message: string | null };
 
 /** pool_primary_set: names the primary computer, or Auto with null. message null: the host gave no reason. */
 export async function setPoolPrimary(client: Pick<HostClient, "command">, machine: string | null): Promise<PoolPrimaryOutcome> {
   try {
-    const res = await client.command(machine === null ? { type: "pool_primary_set" } : { type: "pool_primary_set", primary: machine });
+    const res = await client.command(poolPrimarySetFrame(machine));
     if (!res.ok) return { ok: false, message: res.error?.message ?? null };
-    return { ok: true, primarySet: res.value?.poolPrimary?.primarySet ?? null };
+    return poolPrimaryOutcomeFromValue(res.value);
   } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : null };
+    return poolPrimaryFailure(error);
   }
 }

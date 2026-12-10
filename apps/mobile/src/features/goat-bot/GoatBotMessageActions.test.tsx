@@ -124,7 +124,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark" }),
 }));
 // The rest of a row (memory link, pages, files, task cards, model caption) is other tests'.
-vi.mock("../settings/SettingsMemoryRouteScreen", () => ({ MemoryReportLink: () => null }));
+vi.mock("../settings/SettingsMemoryEntryPoints", () => ({ MemoryReportLink: () => null }));
 vi.mock("./GoatBotHtmlRender", () => ({ GoatBotHtmlRenderRow: () => null }));
 vi.mock("./GoatBotModelDock", () => ({ GoatBotReplyExecutionCaption: () => null }));
 vi.mock("./GoatBotProposalCard", () => ({ GoatBotProposalCard: () => null }));

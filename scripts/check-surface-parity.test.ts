@@ -167,6 +167,33 @@ test("capabilities: comments and type declarations are not evidence; shared code
   assert.deepEqual(reached([...local]), ["list_bot_notes", "pin_thread"]);
 });
 
+test("capabilities: a function's local binding is never a surface's way in", () => {
+  const reach = indexSharedReach([
+    {
+      path: "packages/goat2-client/src/forge.ts",
+      text: [
+        'const TARGETS = { watch: { type: "watch_thread_pull_request" } };',
+        "export function createForge() {",
+        "  const targets = TARGETS;",
+        "  return targets;",
+        "}",
+        "export const api = {",
+        '  pin() { return { type: "pin_thread" }; },',
+        "};",
+      ].join("\n"),
+    },
+  ]);
+  const reached = (names: string[]) => {
+    const set = reachedDeclarations(reach, new Set(names));
+    return [...reach.owners].filter(([, owners]) => [...owners].some((o) => set.has(o))).map(([tag]) => tag).sort();
+  };
+  // A surface reading some.targets does not reach createForge's local; naming createForge does.
+  assert.deepEqual(reached(["targets"]), []);
+  assert.deepEqual(reached(["createForge"]), ["watch_thread_pull_request"]);
+  // Object and class members stay reachable by the property a surface reads.
+  assert.deepEqual(reached(["pin"]), ["pin_thread"]);
+});
+
 test("capabilities: the baseline only shrinks, claims need evidence, values are checked", () => {
   const ops = ["client:old_gap", "client:desktop_only", "client:other"];
   const grown = checkCapabilities({ ...caps, operations: { ...caps.operations, "client:other": { mobile: "tracked:baseline" } } }, ops, evidence(ops.map((o) => o.slice(7)), []));

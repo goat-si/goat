@@ -694,8 +694,53 @@ function normalizedMarkdown(markdown: string): string {
   return normalized;
 }
 
+/**
+ * Native MD4C parsers can drop empty GFM table cells written as adjacent pipes (`||`), shifting
+ * subsequent columns or dropping embedded images in following cells. Insert a single space inside
+ * empty table cells outside inline code spans while keeping code fences and prose untouched.
+ */
+function markdownWithNonEmptyTableCells(markdown: string): string {
+  if (!markdown.includes("||")) return markdown;
+  const [, source] = splitLeadingBom(markdown);
+  const edits: MarkdownEdit[] = [];
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "tableRow") {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start !== undefined && end !== undefined) {
+        let codeTicks = 0;
+        for (let i = start; i < end; i += 1) {
+          const ch = source[i];
+          if (ch === "`") {
+            let run = 1;
+            while (i + run < end && source[i + run] === "`") run += 1;
+            if (codeTicks === 0) codeTicks = run;
+            else if (codeTicks === run) codeTicks = 0;
+            i += run - 1;
+            continue;
+          }
+          if (codeTicks > 0) continue;
+          if (ch === "\\") {
+            i += 1;
+            continue;
+          }
+          if (ch === "|" && i + 1 < end && source[i + 1] === "|") {
+            edits.push({ start: i + 1, end: i + 1, content: " " });
+          }
+        }
+      }
+      return;
+    }
+    if ("children" in node) {
+      for (const child of node.children) visit(child);
+    }
+  };
+  visit(parse(markdown));
+  return applyMarkdownEdits(markdown, edits);
+}
+
 export function markdownForNativeParsing(markdown: string): string {
-  return markdownWithImageParagraphs(normalizedMarkdown(markdown));
+  return markdownWithImageParagraphs(markdownWithNonEmptyTableCells(normalizedMarkdown(markdown)));
 }
 
 export function parseMarkdownDocument(markdown: string): Root {

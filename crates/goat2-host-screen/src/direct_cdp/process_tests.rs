@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use serde_json::json;
 
 fn spec(executable: PathBuf) -> LaunchSpec {
@@ -23,6 +23,7 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
         "--remote-debugging-port=0",
         "--remote-debugging-address=127.0.0.1",
         "--user-data-dir=/p",
+        "--disable-breakpad",
         "--proxy-server=socks5://127.0.0.1:9",
         "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -30,6 +31,8 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
     ] {
         assert!(args.iter().any(|a| a == wanted), "{wanted}");
     }
+    // Popups are adopted as guarded tabs (popup.rs), so the browser may create them.
+    assert!(!args.iter().any(|a| a == "--block-new-web-contents"));
     assert!(!args.iter().any(|a| a == "--no-sandbox"));
     let mut unsandboxed = spec(PathBuf::from("chrome"));
     unsandboxed.sandbox = false;
@@ -98,6 +101,9 @@ fn group_members(pgid: u32) -> usize {
 
 /// Real browser smoke: the browser answers Browser.getVersion and leave zero processes
 /// behind after shutdown and after a plain drop. Skips (with a note) where no browser exists.
+/// The sandbox follows the host's switch ([sandbox_disabled]), as the direct port's launches do:
+/// a machine whose kernel refuses Chromium's sandbox (Ubuntu 23.10+ AppArmor user-namespace rule,
+/// the lidge CI runners) sets GOAT2_BROWSER_HELPER_SANDBOX=0 there and here alike.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn real_browser_launches_answers_and_leaves_no_orphans() {
@@ -105,13 +111,16 @@ async fn real_browser_launches_answers_and_leaves_no_orphans() {
         eprintln!("NOT RUN: no Chromium on this machine");
         return;
     };
+    let host_spec = LaunchSpec {
+        sandbox: !sandbox_disabled(&|key| std::env::var_os(key)),
+        ..spec(executable)
+    };
     {
         for graceful in [true, false] {
             let deadline = Instant::now() + Duration::from_secs(30);
-            let (process, connection, _events) =
-                BrowserProcess::launch(&spec(executable.clone()), deadline)
-                    .await
-                    .unwrap_or_else(|e| panic!("{e}"));
+            let (process, connection, _events) = BrowserProcess::launch(&host_spec, deadline)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
             let version = connection
                 .call(None, "Browser.getVersion", json!({}), deadline)
                 .await
@@ -141,5 +150,127 @@ async fn real_browser_launches_answers_and_leaves_no_orphans() {
                 .await
                 .unwrap();
         }
+    }
+}
+
+/// Live processes whose command line names `profile` (its unique `goat2-cdp-<hex>` folder name):
+/// the browser and every renderer, GPU and utility process it started. Windows has no process
+/// group to read, so this asks CIM and prints only the count, never a command line.
+#[cfg(windows)]
+fn processes_using_profile(profile: &Path) -> usize {
+    let marker = profile
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("profile folder name");
+    assert!(
+        marker.starts_with("goat2-cdp-")
+            && marker
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        "unexpected profile folder name"
+    );
+    let script = format!(
+        // The query's own command line holds the marker too: $PID leaves it out. A process that
+        // has ended stays listed (with no threads) while anything, CIM included, holds a handle to
+        // it: only processes with threads still run.
+        "@(Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.ThreadCount -gt 0 -and $_.CommandLine -and $_.CommandLine.Contains('{marker}') }}).Count"
+    );
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .expect("powershell runs");
+    assert!(output.status.success(), "process count query failed");
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .expect("a process count")
+}
+
+/// For a failure message: each process naming `profile` as `<pid> <--type or browser> <threads>`
+/// (the type value only, never the command line).
+#[cfg(windows)]
+fn profile_process_kinds(profile: &Path) -> String {
+    let marker = profile.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let script = format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('{marker}') }} | ForEach-Object {{ $t = if ($_.CommandLine -match '--type=([a-z-]+)') {{ $Matches[1] }} else {{ 'browser' }}; \"$($_.ProcessId) $t threads=$($_.ThreadCount)\" }}"
+    );
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .replace("\r\n", "; ")
+        })
+        .unwrap_or_default()
+}
+
+/// Windows real browser: shutdown and a plain drop both end every process of the tree (the
+/// kill-on-close job, not only the browser process) and remove the profile folder. Skips (with a
+/// note) where no browser exists.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_real_browser_leaves_no_orphans_or_profile() {
+    let Some(executable) = resolve_browser(None, None) else {
+        eprintln!("NOT RUN: no Chromium on this machine");
+        return;
+    };
+    for graceful in [true, false] {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let (process, connection, _events) =
+            BrowserProcess::launch(&spec(executable.clone()), deadline)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+        // A page makes the browser start a renderer (a second process in the tree).
+        connection
+            .call(
+                None,
+                "Target.createTarget",
+                json!({"url": "about:blank"}),
+                deadline,
+            )
+            .await
+            .unwrap();
+        let profile = process.profile_dir.clone();
+        let mut started = 0;
+        // Each count is one CIM query (about a second), so these polls stay short.
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        for _ in 0..30 {
+            started = processes_using_profile(&profile);
+            if started >= 2 {
+                break;
+            }
+            tick.tick().await;
+        }
+        assert!(started >= 2, "browser tree did not start: {started}");
+        if graceful {
+            process.shutdown().await;
+        } else {
+            drop(process);
+        }
+        let mut left = usize::MAX;
+        let mut profile_left = true;
+        for _ in 0..30 {
+            left = processes_using_profile(&profile);
+            profile_left = profile.exists();
+            if left == 0 && !profile_left {
+                break;
+            }
+            tick.tick().await;
+        }
+        assert_eq!(
+            left,
+            0,
+            "graceful={graceful}: {}",
+            profile_process_kinds(&profile)
+        );
+        assert!(
+            !profile_left,
+            "profile left, graceful={graceful}: {}",
+            profile_process_kinds(&profile)
+        );
+        tokio::time::timeout(Duration::from_secs(5), connection.closed())
+            .await
+            .unwrap();
     }
 }
