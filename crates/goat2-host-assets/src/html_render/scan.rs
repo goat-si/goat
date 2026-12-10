@@ -78,6 +78,25 @@ fn blank(out: &mut [u8], from: usize, to: usize, keep_newlines: bool) {
     }
 }
 
+/// Build the blanked text from the original characters, preserving byte offsets. Blanking
+/// starts and ends at ASCII delimiters (or the end of the input), so each multibyte character
+/// is either unchanged or replaced entirely by spaces.
+fn blanked_string(original: &str, blanked: &[u8]) -> String {
+    let mut text = String::with_capacity(original.len());
+    for (i, ch) in original.char_indices() {
+        if ch.is_ascii() {
+            text.push(char::from(blanked[i]));
+        } else if blanked[i] == b' ' {
+            for _ in 0..ch.len_utf8() {
+                text.push(' ');
+            }
+        } else {
+            text.push(ch);
+        }
+    }
+    text
+}
+
 /// After a tag name at p: `(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?` then `/?>` (self_close) or `>`.
 fn closed_tag_end(s: &str, p: usize, self_close: bool) -> Option<usize> {
     let b = s.as_bytes();
@@ -152,7 +171,7 @@ pub(crate) fn blank_non_markup(html: &str) -> String {
         i += 1;
     }
     // Whole template elements, nested ones included, on the blanked text.
-    let scan = String::from_utf8(out.clone()).expect("blanking keeps UTF-8");
+    let scan = blanked_string(html, &out);
     let mut depth = 0usize;
     let mut start = 0usize;
     let mut i = 0;
@@ -188,7 +207,7 @@ pub(crate) fn blank_non_markup(html: &str) -> String {
     if depth > 0 {
         blank(&mut out, start, n, false);
     }
-    String::from_utf8(out).expect("blanking keeps UTF-8")
+    blanked_string(html, &out)
 }
 
 /// End of the first `</name\s*>` (case-insensitive) at or after from.
@@ -537,7 +556,8 @@ fn image_span(s: &str, start: usize, end: usize, abs: usize) -> bool {
 /// backtick) or in CSS url(), outside comments, as byte spans of html.
 pub(crate) fn find_local_images(html: &str) -> Vec<(usize, usize)> {
     let blanked = blank_comments(html);
-    let scan = std::str::from_utf8(&blanked).expect("blanking keeps UTF-8");
+    let scan = blanked_string(html, &blanked);
+    let scan = scan.as_str();
     let b = blanked.as_slice();
     let n = b.len();
     let mut spans = Vec::new();
@@ -833,6 +853,18 @@ pub fn strip_external_chart_scripts(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blanking_preserves_multibyte_offsets_and_image_spans() {
+        let html = "앞<!-- 가🌱\n -->뒤<img src=\"/한.png\">";
+        let blanked = blank_non_markup(html);
+        assert_eq!(blanked.len(), html.len());
+        assert!(blanked.starts_with("앞"));
+        assert!(blanked.ends_with("뒤<img src=\"/한.png\">"));
+        let spans = find_local_images(html);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(&html[spans[0].0..spans[0].1], "/한.png");
+    }
 
     #[test]
     fn local_images_skip_comments_but_not_scripts() {
