@@ -1,5 +1,5 @@
 import { coreResponse } from "../../../../../packages/v1/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
-import type { Scenario } from "../scenario.ts";
+import { at, type Scenario } from "../scenario.ts";
 const sha = "a".repeat(40);
 const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
 const run = { id: 42, head_sha: sha, status: "waiting", conclusion: null, event: "pull_request", head_branch: "feature", head_repository: { full_name: "acme/web" }, repository: { full_name: "acme/web" }, pull_requests: [{ number: 7 }] };
@@ -42,8 +42,10 @@ export const scenarios: Scenario[] = [
  ...["rerun-failed-checks", "rerun-all-checks"].map((action) => scenario(`${action}-partial`, action, (req) => {
    if (req.query) {
      const result = checkedCore("github.com");
-     const contexts = result.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes;
-     contexts.push({ ...contexts[0], context: "test", targetUrl: "https://github.com/acme/web/actions/runs/43" });
+     const contexts = at(result, ["data", "repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes"]) as Array<Record<string, unknown>>;
+     const first = contexts[0];
+     if (first === undefined) throw new Error("scenario: the checked core has no check context");
+     contexts.push({ ...first, context: "test", targetUrl: "https://github.com/acme/web/actions/runs/43" });
      return { body: result };
    }
    if (req.method === "GET") return { body: { ...run, id: req.path.includes("/43") ? 43 : 42, status: "completed", conclusion: "failure" } };
@@ -52,8 +54,10 @@ export const scenarios: Scenario[] = [
  scenario("rerun-all-checks-refused-first", "rerun-all-checks", (req) => {
    if (req.query) {
      const result = checkedCore("github.com");
-     const contexts = result.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes;
-     contexts.push({ ...contexts[0], context: "test", targetUrl: "https://github.com/acme/web/actions/runs/43" });
+     const contexts = at(result, ["data", "repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes"]) as Array<Record<string, unknown>>;
+     const first = contexts[0];
+     if (first === undefined) throw new Error("scenario: the checked core has no check context");
+     contexts.push({ ...first, context: "test", targetUrl: "https://github.com/acme/web/actions/runs/43" });
      return { body: result };
    }
    if (req.method === "GET") return { body: { ...run, id: req.path.includes("/43") ? 43 : 42, status: "completed", conclusion: "failure" } };

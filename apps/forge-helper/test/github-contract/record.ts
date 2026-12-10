@@ -138,7 +138,7 @@ export async function record(scenario: Scenario): Promise<Record<string, unknown
       const reply = answer(incoming);
       recorded.push({ incoming, reply });
       if (reply === "close") throw new TypeError("fetch failed");
-      return new Response(reply.body === undefined ? null : typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body), { status: reply.status ?? 200, headers: reply.headers });
+      return new Response(reply.body === undefined ? null : typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body), { status: reply.status ?? 200, ...(reply.headers === undefined ? {} : { headers: reply.headers }) });
     }) as typeof fetch;
   }
   const host = String(scenario.params.host ?? scenario.credential?.host ?? "github.com");

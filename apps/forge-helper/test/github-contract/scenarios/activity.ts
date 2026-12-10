@@ -27,9 +27,7 @@ export const scenarios: Scenario[] = [
  scenario("bad-head", r => r.query.includes("PullRequestCore") ? { body: coreResponse({ state: "CLOSED", headRefOid: "bad", url: "https://github.com/acme/web/pull/7" }) } : answer(r)),
  scenario("activity-pages", r => {
    if (!r.query.includes("PullRequestActivity")) return answer(r);
-   const page = structuredClone(activity);
-   page.data.repository.pullRequest.comments.pageInfo = r.variables?.commentsAfter ? end : { hasNextPage: true, endCursor: "next" };
-   return { body: page };
+   return { body: patched(activity, [["data", "repository", "pullRequest", "comments", "pageInfo"], r.variables?.commentsAfter ? end : { hasNextPage: true, endCursor: "next" }]) };
  }),
  scenario("happy", r => answer(r)),
  scenario("enterprise", r => answer(r, "ghe.example.com"), "ghe.example.com"),
