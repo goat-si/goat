@@ -4,7 +4,9 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::json;
 
 use super::api::{ApiUrls, bind, normalize_destination, verify_pr_url};
-use super::policy::{AnswerTag, LimitKind, Policy, RequestKey, Resource, rest_route_template};
+use super::policy::{
+    Answer, AnswerTag, LimitKind, Policy, RequestKey, Resource, rest_route_template,
+};
 use super::testkit::{self, FIXED_NOW, TOKEN};
 use crate::forge::ForgeError;
 use crate::secrets::SecretValue;
@@ -182,10 +184,12 @@ fn the_ten_percent_reserve_holds_unless_a_call_may_use_it() {
         .settle(
             &key(Resource::Core),
             leases,
-            AnswerTag::Ok,
-            200,
-            &quota_headers(499),
-            None,
+            Answer {
+                tag: AnswerTag::Ok,
+                status: 200,
+                headers: &quota_headers(499),
+                graphql_cost: None,
+            },
             FIXED_NOW,
         )
         .unwrap();
@@ -215,10 +219,12 @@ fn the_ten_percent_reserve_holds_unless_a_call_may_use_it() {
     open.settle(
         &key(Resource::Core),
         leases,
-        AnswerTag::Ok,
-        200,
-        &HeaderMap::new(),
-        None,
+        Answer {
+            tag: AnswerTag::Ok,
+            status: 200,
+            headers: &HeaderMap::new(),
+            graphql_cost: None,
+        },
         FIXED_NOW,
     )
     .unwrap();
@@ -233,10 +239,12 @@ fn a_secondary_limit_pauses_the_host_with_backoff() {
         .settle(
             &key(Resource::Core),
             leases,
-            AnswerTag::RateLimited(LimitKind::Secondary),
-            403,
-            &HeaderMap::new(),
-            None,
+            Answer {
+                tag: AnswerTag::RateLimited(LimitKind::Secondary),
+                status: 403,
+                headers: &HeaderMap::new(),
+                graphql_cost: None,
+            },
             FIXED_NOW,
         )
         .unwrap_err();
@@ -269,10 +277,12 @@ fn spend_counts_calls_routes_and_held_requests() {
         .settle(
             &rest,
             leases,
-            AnswerTag::Ok,
-            200,
-            &quota_headers(0),
-            None,
+            Answer {
+                tag: AnswerTag::Ok,
+                status: 200,
+                headers: &quota_headers(0),
+                graphql_cost: None,
+            },
             FIXED_NOW,
         )
         .unwrap();

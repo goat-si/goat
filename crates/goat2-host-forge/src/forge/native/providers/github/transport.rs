@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use super::api::{ApiUrls, Pinned};
 use super::policy::{
-    AnswerTag, GraphqlErrorView, Policy, RequestKey, Resource, is_rate_limited, operation_label,
-    rate_limit_kind, rest_route_template,
+    Answer, AnswerTag, GraphqlErrorView, Policy, RequestKey, Resource, is_rate_limited,
+    operation_label, rate_limit_kind, rest_route_template,
 };
 use crate::forge::credentials::CredentialIdentity;
 use crate::forge::native::{
@@ -605,7 +605,17 @@ impl Ctx {
         let policy_status = if not_modified { 304 } else { status };
         self.shared
             .policy
-            .settle(&key, leases, tag, policy_status, &headers, None, self.now())
+            .settle(
+                &key,
+                leases,
+                Answer {
+                    tag,
+                    status: policy_status,
+                    headers: &headers,
+                    graphql_cost: None,
+                },
+                self.now(),
+            )
             .map_err(|paused| GhError::RateLimited {
                 retry_at: Some(paused.retry_at),
                 held: false,
@@ -722,7 +732,17 @@ impl Ctx {
         }
         self.shared
             .policy
-            .settle(&key, leases, tag, status, &headers, cost, self.now())
+            .settle(
+                &key,
+                leases,
+                Answer {
+                    tag,
+                    status,
+                    headers: &headers,
+                    graphql_cost: cost,
+                },
+                self.now(),
+            )
             .map_err(|paused| GhError::RateLimited {
                 retry_at: Some(paused.retry_at),
                 held: false,

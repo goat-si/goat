@@ -97,6 +97,17 @@ pub(crate) enum LimitKind {
     Secondary,
 }
 
+/// One answer as [Policy::settle] records it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Answer<'a> {
+    pub tag: AnswerTag,
+    /// HTTP status; 304 for a revalidated read.
+    pub status: u16,
+    pub headers: &'a HeaderMap,
+    /// GitHub's `rateLimit.cost` for a GraphQL query that named it.
+    pub graphql_cost: Option<u64>,
+}
+
 /// How GitHub answered, classified like v1 `GitHubAnswer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AnswerTag {
@@ -282,12 +293,15 @@ impl Policy {
         &self,
         key: &RequestKey,
         leases: Leases,
-        tag: AnswerTag,
-        status: u16,
-        headers: &HeaderMap,
-        graphql_cost: Option<u64>,
+        answer: Answer<'_>,
         now: u64,
     ) -> Result<(), Paused> {
+        let Answer {
+            tag,
+            status,
+            headers,
+            graphql_cost,
+        } = answer;
         let mut state = self.lock();
         observe_quota(&mut state, key, headers);
         let event = match tag {

@@ -161,7 +161,7 @@ pub(crate) fn verify_pr_url(
         .map(|segments| {
             segments
                 .filter(|s| !s.is_empty())
-                .map(|s| percent_decode(s))
+                .map(percent_decode)
                 .collect()
         })
         .unwrap_or_default();

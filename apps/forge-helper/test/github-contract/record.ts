@@ -97,9 +97,21 @@ function hostCode(error: { code: string; acceptedRuns?: number }): string {
   return error.code;
 }
 
-function placeholders<T>(value: T, base: string): T {
-  const text = JSON.stringify(value).split(TOKEN).join("{{token}}").split(base).join("{{origin}}");
+/**
+ * The API origin as fixture text: `{{origin}}` stands for the replay server. On github.com and
+ * `*.ghe.com` the API has its own host, so the whole origin is replaced. On GitHub Enterprise Server
+ * the API shares the web host, so only API URLs (`/api/...`) are replaced and web URLs such as a
+ * pull request's canonical `https://<host>/<owner>/<repo>/pull/<n>` stay as GitHub wrote them.
+ */
+function placeholders<T>(value: T, base: string, host: string): T {
+  let text = JSON.stringify(value).split(TOKEN).join("{{token}}");
+  text = isEnterpriseServer(host) ? text.split(base + "/api/").join("{{origin}}/api/") : text.split(base).join("{{origin}}");
   return JSON.parse(text) as T;
+}
+
+function isEnterpriseServer(host: string): boolean {
+  const h = host.toLowerCase();
+  return h !== "github.com" && !h.endsWith(".ghe.com");
 }
 
 export async function record(scenario: Scenario): Promise<Record<string, unknown>> {
@@ -173,7 +185,7 @@ export async function record(scenario: Scenario): Promise<Record<string, unknown
   const rpc: Record<string, unknown> = { method: scenario.method, params: scenario.params };
   if (frame!.error) rpc.error = hostCode(frame!.error); else rpc.result = frame!.result;
   const fixture: Record<string, unknown> = { name: scenario.name, provider: "github", rpc, exchanges };
-  return placeholders(fixture, base);
+  return placeholders(fixture, base, host);
 }
 
 async function main() {
