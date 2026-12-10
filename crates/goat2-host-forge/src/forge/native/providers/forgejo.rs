@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::super::{NativeContext, NativeForgeBackend};
 
+mod json;
 mod required_checks;
 
 /// No native backend yet: while this returns `None`, selecting the provider refuses its calls.
