@@ -7,6 +7,7 @@ import {
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { highlightCommand, type HighlightedLines } from "../../lib/highlights";
+import { MAX_CHAT_HIGHLIGHT_CHARACTERS } from "../../native/codeBlockMarkdown";
 import { useMarkdownCodeHighlight } from "./markdownCodeHighlightState";
 
 export function ReplCodeText({
@@ -33,8 +34,12 @@ function CommandCodeText({
   readonly theme: "light" | "dark";
 }) {
   const code = withVisibleControlCharacters(command.trim());
+  // A command that writes a whole file through a heredoc stays plain, like a large fence.
   const lines = useMemo(
-    () => highlightCommand(code, commandHighlightLanguage(code), theme),
+    () =>
+      code.length <= MAX_CHAT_HIGHLIGHT_CHARACTERS
+        ? highlightCommand(code, commandHighlightLanguage(code), theme)
+        : null,
     [code, theme],
   );
   return <HighlightedCodeText code={code} lines={lines} />;
