@@ -4,6 +4,7 @@
 //! backend port replaces their bodies. They refuse until then, so nothing half-built runs.
 
 mod config;
+pub(crate) mod server;
 mod turn_usage;
 
 use std::sync::Arc;
