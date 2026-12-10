@@ -187,6 +187,50 @@
     "./provider-meta": {
       "types": "./src/provider-meta/index.ts",
       "import": "./src/provider-meta/index.ts"
+    },
+    "./goat-bot-preview-text": {
+      "types": "./src/shared/goatBotPreviewText.ts",
+      "import": "./src/shared/goatBotPreviewText.ts"
+    },
+    "./semver": {
+      "types": "./src/shared/semver.ts",
+      "import": "./src/shared/semver.ts"
+    },
+    "./source-control": {
+      "types": "./src/shared/sourceControl.ts",
+      "import": "./src/shared/sourceControl.ts"
+    },
+    "./release-resource": {
+      "types": "./src/shared/releaseResource.ts",
+      "import": "./src/shared/releaseResource.ts"
+    },
+    "./cli-release": {
+      "types": "./src/shared/cliRelease.ts",
+      "import": "./src/shared/cliRelease.ts"
+    },
+    "./qr-code": {
+      "types": "./src/shared/qrCode.ts",
+      "import": "./src/shared/qrCode.ts"
+    },
+    "./array": {
+      "types": "./src/shared/Array.ts",
+      "import": "./src/shared/Array.ts"
+    },
+    "./keybinding-option-glyphs": {
+      "types": "./src/shared/keybindingOptionGlyphs.ts",
+      "import": "./src/shared/keybindingOptionGlyphs.ts"
+    },
+    "./goat-mcp-tool-label": {
+      "types": "./src/shared/goatMcpToolLabel.ts",
+      "import": "./src/shared/goatMcpToolLabel.ts"
+    },
+    "./theme-css-errors": {
+      "types": "./src/shared/themeCssErrors.ts",
+      "import": "./src/shared/themeCssErrors.ts"
+    },
+    "./cli-path": {
+      "types": "./src/shared/cliPath.ts",
+      "import": "./src/shared/cliPath.ts"
     }
   },
   "scripts": {
