@@ -43,8 +43,8 @@ fn home(host: &Host) -> Option<PathBuf> {
     })
 }
 
-/// The calling thread's roots: its workspace (resolved cwd), its thread folder's `blobs/` and
-/// `artifacts/`, and its `GOAT_SCRATCH` folder.
+/// The calling thread's roots: its workspace (resolved cwd), its thread folder (with `blobs/` and
+/// `artifacts/`, without the host's own state in it) and its `GOAT_SCRATCH` folder.
 pub(crate) async fn thread_root_candidates(host: &Host, thread: &ThreadId) -> Vec<RootCandidate> {
     let mut out = Vec::new();
     let Some(card) = host.inner.store.card(thread) else {
@@ -61,16 +61,15 @@ pub(crate) async fn thread_root_candidates(host: &Host, thread: &ThreadId) -> Ve
             kind: RootKind::Workspace,
         });
     }
-    // Each must resolve inside this thread's own folder (never a sibling thread's).
+    // The refusal tells agents to copy a file into the thread folder: a file there (or in its
+    // `blobs/` and `artifacts/`) is admitted; the store's log, card, checkpoints and temp files are
+    // not (agent_files::is_host_owned_entry). It must resolve to this thread's own folder by name,
+    // never a sibling thread's.
     let own = threads.join(thread.as_str());
-    for sub in ["blobs", "artifacts"] {
-        out.push(RootCandidate {
-            path: own.join(sub),
-            kind: RootKind::Owned {
-                parent: own.clone(),
-            },
-        });
-    }
+    out.push(RootCandidate {
+        path: own,
+        kind: RootKind::ThreadFolder { threads },
+    });
     let home = home(host);
     if let Some(scratch) = crate::core::actor::resolve_thread_scratch_dir(
         card.workspace.as_ref(),
@@ -135,7 +134,7 @@ pub(crate) fn admit_refusal(raw: &str, error: AdmitError) -> SurfaceResult {
         | AdmitError::Empty
         | AdmitError::TooLarge { .. } => ErrorCode::InvalidRequest,
         AdmitError::NotFound => ErrorCode::NotFound,
-        AdmitError::Outside | AdmitError::Symlink | AdmitError::Secret => {
+        AdmitError::Outside | AdmitError::Symlink | AdmitError::Secret | AdmitError::HostFile => {
             ErrorCode::PermissionDenied
         }
         AdmitError::Unreadable => ErrorCode::FailedPrecondition,

@@ -1,8 +1,9 @@
 //! Files an agent names by path to send to another thread or machine (lane AT,
 //! docs/design/agent-attachments.md "Boundary").
 //!
-//! A thread may send only files inside its own roots: its workspace or worktree, its thread folder's
-//! `blobs/` and `artifacts/`, and its `GOAT_SCRATCH` folder. [Roots::hold] resolves each root once,
+//! A thread may send only files inside its own roots: its workspace or worktree, its own thread folder
+//! (with `blobs/` and `artifacts/`, but never the host's own state in it: [is_host_owned_entry]) and
+//! its `GOAT_SCRATCH` folder. [Roots::hold] resolves each root once,
 //! checks where it really is (a data folder must stay inside the host's own folder, a workspace must
 //! not be a filesystem root, the home folder, a temp folder, a GOAT data folder or a credential
 //! store) and, on Unix, holds it open along its link-free path ([crate::files::anchored::open_root]),
@@ -35,6 +36,10 @@ pub enum RootKind {
     /// A folder the host owns (`blobs/`, `artifacts/`, the scratch folder): its real location must
     /// stay inside the real location of `parent`.
     Owned { parent: PathBuf },
+    /// The calling thread's own folder (`<data>/threads/<thread>`): its real location must be a
+    /// direct child of the real `threads` folder, and the host's own state in it
+    /// ([is_host_owned_entry]) is never admitted.
+    ThreadFolder { threads: PathBuf },
 }
 
 /// One root as the host knows it (before it is resolved).
@@ -61,6 +66,8 @@ struct HeldRoot {
     lexical: PathBuf,
     /// Its real, link-free location (no verbatim prefix).
     real: PathBuf,
+    /// A thread folder root: its first segment must not name host state.
+    thread_folder: bool,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
 }
@@ -79,6 +86,8 @@ pub enum AdmitError {
     Outside,
     Symlink,
     Secret,
+    /// The host's own state in the thread folder (its log, card, checkpoints, uploads, temp files).
+    HostFile,
     NotAFile,
     Empty,
     TooLarge {
@@ -97,6 +106,7 @@ impl AdmitError {
             Self::Outside => "attachment_outside_boundary",
             Self::Symlink => "attachment_symlink",
             Self::Secret => "attachment_secret_path",
+            Self::HostFile => "attachment_host_file",
             Self::NotAFile => "not_a_file",
             Self::Empty => "empty_file",
             Self::TooLarge { .. } => "payload_too_large",
@@ -120,6 +130,9 @@ impl AdmitError {
             Self::Secret => {
                 format!("'{name}' looks like a secret or credential file and is never sent")
             }
+            Self::HostFile => format!(
+                "'{name}' is GOAT's own record of this thread and is never sent; copy what you need to another file name"
+            ),
             Self::NotAFile => format!("'{name}' is not a regular file (archive a folder first)"),
             Self::Empty => format!("'{name}' is empty"),
             Self::TooLarge { limit } => {
@@ -263,6 +276,31 @@ fn is_secret_name(name: &str) -> bool {
         .is_some_and(|ext| SECRET_EXTENSIONS.contains(&ext))
 }
 
+/// Entries the host keeps at the top of a thread folder (thread store, assets, checkpoints, uploads,
+/// terminal); a name starting with `goat.` is the log or one of its sealed segments.
+const HOST_OWNED_ENTRIES: &[&str] = &[
+    "card.json",
+    "assets.json",
+    "uploads.json",
+    "uploads",
+    "checkpoints",
+    "terminal-sessions.json",
+    "store.lock",
+];
+
+/// Whether the first name below a thread folder is the host's own state: listed above, the log
+/// (`goat.jsonl`, `goat.<n>.jsonl.zst`), or any dot name (the host's temp files and markers).
+/// Compared lower-case on every platform (stricter than the file system on Linux).
+pub fn is_host_owned_entry(first: &OsStr) -> bool {
+    let name = first.to_string_lossy().to_lowercase();
+    // Windows opens `card.json.` and `card.json ` as `card.json`.
+    let name = name.trim_end_matches(['.', ' ']);
+    name.is_empty()
+        || first.to_string_lossy().starts_with('.')
+        || name.starts_with("goat.")
+        || HOST_OWNED_ENTRIES.contains(&name)
+}
+
 fn components_eq(a: &OsStr, b: &OsStr) -> bool {
     if cfg!(any(target_os = "macos", windows)) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
@@ -336,10 +374,22 @@ impl Roots {
                 RootKind::Owned { parent } => {
                     real_of(parent).is_some_and(|parent| inside(&real, &parent) && real != parent)
                 }
+                // Its real location is `<real threads>/<its own name>`: a thread folder that is a
+                // link (even to a sibling thread's folder) is dropped.
+                RootKind::ThreadFolder { threads } => {
+                    let own = candidate.path.file_name();
+                    real_of(threads)
+                        .and_then(|threads| below(&real, &threads))
+                        .is_some_and(|rest| match (rest.as_slice(), own) {
+                            ([name], Some(own)) => components_eq(name, own),
+                            _ => false,
+                        })
+                }
             };
             if !allowed {
                 continue;
             }
+            let thread_folder = matches!(candidate.kind, RootKind::ThreadFolder { .. });
             #[cfg(unix)]
             {
                 // Walks the checked real path from `/` without following any link: a root (or an
@@ -350,6 +400,7 @@ impl Roots {
                 held.push(HeldRoot {
                     lexical: candidate.path.clone(),
                     real,
+                    thread_folder,
                     fd,
                 });
             }
@@ -357,6 +408,7 @@ impl Roots {
             held.push(HeldRoot {
                 lexical: candidate.path.clone(),
                 real,
+                thread_folder,
             });
         }
         Self { held }
@@ -457,6 +509,9 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
     let relative: PathBuf = rest.iter().collect();
     if is_secret_path(&relative) {
         return Err(AdmitError::Secret);
+    }
+    if root.thread_folder && rest.first().is_some_and(|first| is_host_owned_entry(first)) {
+        return Err(AdmitError::HostFile);
     }
     let mut file = open_below(root, &rest)?;
     let meta = file.metadata().map_err(|_| AdmitError::Unreadable)?;
@@ -586,11 +641,19 @@ fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, Admi
             .map_err(|_| AdmitError::Unreadable)?
             .to_string_lossy(),
     ));
-    if !inside(&real, &root.real) {
+    let Some(below_root) = below(&real, &root.real) else {
         return Err(AdmitError::Outside);
-    }
+    };
     if is_secret_path(&real) {
         return Err(AdmitError::Secret);
+    }
+    // A junction, short name or trailing dot that reaches the host's own state by another spelling.
+    if root.thread_folder
+        && below_root
+            .first()
+            .is_none_or(|first| is_host_owned_entry(first))
+    {
+        return Err(AdmitError::HostFile);
     }
     Ok(file)
 }
