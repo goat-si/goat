@@ -1,0 +1,137 @@
+{
+  "name": "issue.search: account fenced created-since search",
+  "provider": "github",
+  "rpc": {
+    "method": "issue.search",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "page": 1,
+      "state": "open",
+      "query": "",
+      "labels": [],
+      "assignedToMe": false,
+      "createdSince": "2026-12-01T00:00:00Z",
+      "expectedAccountId": "USER_42"
+    },
+    "result": {
+      "items": [
+        {
+          "host": "github.com",
+          "repository": "acme/web",
+          "number": 7,
+          "url": "https://github.com/acme/web/issues/7",
+          "title": "A bug",
+          "state": "open",
+          "stateReason": null,
+          "commentCount": 1,
+          "author": {
+            "login": "octocat",
+            "name": null,
+            "avatarUrl": null
+          },
+          "labels": [
+            {
+              "name": "bug",
+              "color": "ff0000"
+            }
+          ],
+          "assignees": [],
+          "updatedAt": "2026-12-10T00:00:00Z"
+        }
+      ],
+      "hasMore": false,
+      "incomplete": false
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query IssueWritePermissions($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){viewerPermission viewerCanCreateIssues issue(number:$number){viewerCanUpdate viewerCanUpdateMetadata viewerCanClose viewerCanReopen}}viewer{id}}",
+          "operationName": "IssueWritePermissions",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "viewer": {
+              "id": "USER_42"
+            },
+            "repository": {
+              "viewerPermission": "WRITE",
+              "viewerCanCreateIssues": true,
+              "issue": {
+                "viewerCanUpdate": true,
+                "viewerCanUpdateMetadata": true,
+                "viewerCanClose": true,
+                "viewerCanReopen": true
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/search/issues?q=repo%3Aacme%2Fweb+is%3Aissue+author%3A%40me+created%3A%3E%3D2026-12-01T00%3A00%3A00Z&per_page=30&page=1&sort=created&order=desc",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "total_count": 1,
+          "incomplete_results": false,
+          "items": [
+            {
+              "number": 7,
+              "html_url": "https://github.com/acme/web/issues/7",
+              "title": "A bug",
+              "state": "open",
+              "state_reason": null,
+              "body": "description",
+              "comments": 1,
+              "user": {
+                "login": "octocat",
+                "name": null,
+                "avatar_url": null
+              },
+              "labels": [
+                {
+                  "name": "bug",
+                  "color": "ff0000"
+                }
+              ],
+              "assignees": [],
+              "updated_at": "2026-12-10T00:00:00Z"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
