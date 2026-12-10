@@ -295,8 +295,10 @@ impl Git {
         let mut child = cmd.spawn().map_err(GitError::Spawn)?;
         let mut group = goat2_engine_api::GroupGuard::new(child.id());
         let stdin = child.stdin.take();
-        let mut stdout = child.stdout.take().expect("piped stdout");
-        let mut stderr = child.stderr.take().expect("piped stderr");
+        let not_piped =
+            |stream| GitError::Spawn(std::io::Error::other(format!("git {stream} was not piped")));
+        let mut stdout = child.stdout.take().ok_or_else(|| not_piped("stdout"))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| not_piped("stderr"))?;
         let input = self.stdin.clone();
         let max_output = self.max_output;
         let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
