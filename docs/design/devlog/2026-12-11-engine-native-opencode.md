@@ -69,3 +69,22 @@ OpenCode 1.x/2.x run.
 
 1. Slices common, core, v1, v2 (in flight).
 2. Live verification against real `opencode` 1.x and 2.x before the switch can become the default.
+
+## v1-session slice (`goat2_opencode_native_v1session`)
+
+- Ported `engines/opencode/session.ts` to `src/v1/session/` (`start` create/resume, `route` bus events, `turns`
+  admission/steer/continuations, `finish` turn ends, `requests` approvals/questions/detached children,
+  `control` stream/interrupt/shutdown), plus `permissions.ts`, `project.ts` and `redact.ts`; `v1::start` opens
+  the server through `v1::server::open` with `MemoryLimit::Own`. The TS single-thread model became one state lock
+  never held across an await, serial numbers for the TS identity checks, and spawned tasks for `void` /
+  `setImmediate`. The event stream keeps the pinned SDK's reconnect rule (3 s doubling to 30 s, `Last-Event-ID`).
+- Decision: `HttpError::Interrupted` (a dropped connection after the request went out) is split from `Connect`
+  (never reached the server), so a prompt lost mid-request stays uncertain as in `promptRejected`.
+- Proof: `cargo test -p goat2-engine-opencode` 205 passed (v1 session scenarios against an axum OpenCode 1.x
+  double ported from `test/fakes/opencode-sdk.ts`); the v1 session tests 20/20 under CPU load
+  (`RUST_TEST_THREADS=4`, busy loops on all 16 cores, lidge); `cargo clippy -p goat2-engine-opencode --all-targets` has no
+  finding in the v1 session files (remaining dead code belongs to the v2 slice); `check-layers --manifests` ok.
+- Not ported (reason in `src/v1/session/tests/admission.rs`): `busy supersedes an uncertain steer's deferred idle callback`
+  depends on JS microtask-before-`setImmediate` ordering; the re-check it guards is covered by another scenario.
+
+NOT RUN: live OpenCode 1.x run of the native session; `cargo clippy -p goat2-host-engines` (untouched by this slice).

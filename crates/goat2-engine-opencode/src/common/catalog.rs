@@ -9,7 +9,11 @@ pub(crate) fn probe_catalog_fields(catalog: Result<ProbeCatalog, String>) -> Pro
 }
 /// apps/engine-helper/src/catalog.ts:43: built-in compact command.
 pub(crate) fn compact_slash_command() -> ProviderSlashCommand {
-    serde_json::from_value(serde_json::json!({"name":"compact","description":"Summarize the conversation and reduce context usage"})).unwrap_or_else(|_| unreachable!("fixed command"))
+    ProviderSlashCommand {
+        name: "compact".into(),
+        description: Some("Summarize the conversation and reduce context usage".into()),
+        input: None,
+    }
 }
 /// apps/engine-helper/src/catalog.ts:49: trim optional values.
 pub(crate) fn trim_optional(value: Option<&str>) -> Option<&str> {

@@ -106,3 +106,106 @@ async fn event_streams_keep_their_head_and_strict_streams_refuse_other_media() {
         Err(HttpError::Status { status: 503, .. })
     ));
 }
+
+/// A refused connection never reached the server (definite, [HttpError::Connect]); a connection
+/// the server dropped after accepting the request may have been acted on ([HttpError::Interrupted]).
+#[tokio::test]
+async fn refused_and_dropped_connections_are_told_apart() {
+    let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = refused.local_addr().unwrap().port();
+    drop(refused);
+    let http = Http::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+    assert!(matches!(
+        http.call(Request::post("/x")).await,
+        Err(HttpError::Connect)
+    ));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            use tokio::io::AsyncReadExt;
+            let mut buffer = [0u8; 1024];
+            let _ = socket.read(&mut buffer).await;
+            drop(socket);
+        }
+    });
+    let http = Http::new(&format!("http://{address}"), None).unwrap();
+    let error = http.call(Request::post("/x")).await.unwrap_err();
+    assert!(matches!(error, HttpError::Interrupted), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "The connection to the OpenCode server was interrupted."
+    );
+}
+
+#[tokio::test]
+async fn pumped_streams_count_silence_from_raw_bytes_and_end_cleanly() {
+    use axum::body::Body;
+    use axum::response::Response;
+    use std::time::Duration;
+    let app = axum::Router::new()
+        .route(
+            "/keepalive",
+            get(|| async {
+                // A comment every 100 ms keeps a 400 ms silence bound happy; one event after 600 ms.
+                let stream = async_stream_like(vec![
+                    (0, ": hi\n\n"),
+                    (100, ": ping\n\n"),
+                    (100, ": ping\n\n"),
+                    (100, ": ping\n\n"),
+                    (100, ": ping\n\n"),
+                    (100, ": ping\n\n"),
+                    (100, "data: {\"n\":1}\n\n"),
+                ]);
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(stream))
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/silent",
+            get(|| async {
+                let stream =
+                    async_stream_like(vec![(0, "data: {\"n\":0}\n\n"), (5_000, "data: {}\n\n")]);
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(stream))
+                    .unwrap()
+            }),
+        );
+    let base = serve(app).await;
+    let http = Http::new(&base, None).unwrap();
+    let mut alive = http
+        .sse_strict(Request::get("/keepalive"))
+        .await
+        .unwrap()
+        .pump(Some(Duration::from_millis(400)));
+    let event = alive.next().await.unwrap().unwrap();
+    assert_eq!(event.json().unwrap()["n"], 1);
+    assert!(alive.next().await.is_none(), "server end is None");
+
+    let mut silent = http
+        .sse_strict(Request::get("/silent"))
+        .await
+        .unwrap()
+        .pump(Some(Duration::from_millis(300)));
+    assert_eq!(
+        silent.next().await.unwrap().unwrap().json().unwrap()["n"],
+        0
+    );
+    assert!(matches!(silent.next().await, Some(Err(HttpError::Timeout))));
+    assert!(silent.next().await.is_none(), "nothing follows an error");
+}
+
+/// A body stream that yields each chunk after its delay (ms).
+fn async_stream_like(
+    chunks: Vec<(u64, &'static str)>,
+) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> {
+    futures_util::stream::unfold(chunks.into_iter(), |mut rest| async move {
+        let (delay, text) = rest.next()?;
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        Some((Ok(axum::body::Bytes::from_static(text.as_bytes())), rest))
+    })
+}
