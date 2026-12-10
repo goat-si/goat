@@ -10,9 +10,22 @@ use super::macos_diagnostics::{AutomationDiagnostics, PermissionDiagnostics};
 #[cfg(target_os = "macos")]
 use super::signature::signature_of_main_executable;
 use super::signature::{
-    BundleTrustMode, GOAT_APP_BUNDLE_IDS, GOAT_DEVELOPER_ID_TEAM, evaluate_goat_identity,
-    is_dev_goat_bundle_id,
+    BundleTrustMode, CodeSignatureInfo, GOAT_APP_BUNDLE_IDS, GOAT_DEVELOPER_ID_TEAM,
+    evaluate_goat_identity, is_dev_goat_bundle_id,
 };
+
+/// Result of resolving the on-disk executable path for a running PID (`proc_pidpath`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecutableLookup {
+    /// Executable path exists on disk.
+    Path(std::path::PathBuf),
+    /// Executable or enclosing bundle was unlinked/moved on disk (`ENOENT`).
+    Unlinked { errno: i32 },
+    /// Process no longer exists (`ESRCH`).
+    MissingProcess { errno: i32 },
+    /// Lookup failed with another OS error.
+    Failed { errno: i32 },
+}
 
 /// Whose TCC grants count for this host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +42,10 @@ pub enum HostTcc {
         bundle_id: Option<String>,
         team_id: Option<String>,
     },
+    /// macOS: the responsible process's app bundle or main executable was unlinked/moved on disk
+    /// while running (typically after an in-place update while an old instance stayed open).
+    /// Fails closed until the user quits and reopens the app cleanly.
+    UnlinkedBundle { pid: u32, last_errno: i32 },
     /// macOS, but the host could not read its own responsible process: nothing is accepted.
     Unknown,
     /// Not macOS: there is no TCC responsibility chain to prove; only the grants are read.
@@ -42,8 +59,44 @@ unsafe extern "C" {
 }
 
 impl HostTcc {
-    /// This process's own answer.
-    pub fn current() -> Self {
+    /// Pure classification from a responsible PID and its [ExecutableLookup] (deterministic across all OSes).
+    pub fn from_responsible_lookup(
+        pid: u32,
+        lookup: ExecutableLookup,
+        read_sig: impl FnOnce(&std::path::Path) -> Option<CodeSignatureInfo>,
+    ) -> (Self, Option<std::path::PathBuf>) {
+        match lookup {
+            ExecutableLookup::Path(exe) => {
+                let sig = read_sig(&exe);
+                (
+                    HostTcc::Responsible {
+                        pid,
+                        bundle_id: sig.as_ref().map(|s| s.bundle_id.clone()),
+                        team_id: sig.and_then(|s| s.team_id),
+                    },
+                    Some(exe),
+                )
+            }
+            ExecutableLookup::Unlinked { errno } => (
+                HostTcc::UnlinkedBundle {
+                    pid,
+                    last_errno: errno,
+                },
+                None,
+            ),
+            ExecutableLookup::MissingProcess { .. } | ExecutableLookup::Failed { .. } => (
+                HostTcc::Responsible {
+                    pid,
+                    bundle_id: None,
+                    team_id: None,
+                },
+                None,
+            ),
+        }
+    }
+
+    /// Reads this process's own answer along with its responsible executable path (for cache re-verification).
+    pub fn current_with_path() -> (Self, Option<std::path::PathBuf>) {
         #[cfg(target_os = "macos")]
         {
             // SAFETY: both calls only read kernel state for a pid; getpid cannot fail and a
@@ -51,20 +104,21 @@ impl HostTcc {
             let responsible = unsafe { responsibility_get_pid_responsible_for_pid(libc::getpid()) };
             match u32::try_from(responsible) {
                 Ok(pid) if pid > 1 => {
-                    let sig = executable_of(pid).and_then(|exe| signature_of_main_executable(&exe));
-                    HostTcc::Responsible {
-                        pid,
-                        bundle_id: sig.as_ref().map(|s| s.bundle_id.clone()),
-                        team_id: sig.and_then(|s| s.team_id),
-                    }
+                    let lookup = lookup_executable_of(pid);
+                    Self::from_responsible_lookup(pid, lookup, signature_of_main_executable)
                 }
-                _ => HostTcc::Unknown,
+                _ => (HostTcc::Unknown, None),
             }
         }
         #[cfg(not(target_os = "macos"))]
         {
-            HostTcc::NotApplicable
+            (HostTcc::NotApplicable, None)
         }
+    }
+
+    /// This process's own answer.
+    pub fn current() -> Self {
+        Self::current_with_path().0
     }
 }
 
@@ -121,21 +175,51 @@ impl HostTcc {
     }
 }
 
-/// The executable of a running process (proc_pidpath).
+/// Typed executable lookup for a running process (`proc_pidpath`), distinguishing unlinked
+/// bundles (`ENOENT`) from missing processes (`ESRCH`) and other OS failures.
 #[cfg(target_os = "macos")]
-pub(super) fn executable_of(pid: u32) -> Option<std::path::PathBuf> {
+pub(super) fn lookup_executable_of(pid: u32) -> ExecutableLookup {
     use std::os::unix::ffi::OsStrExt;
-    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: the buffer is writable for its full length, which is passed as the size.
-    let len = unsafe {
-        libc::proc_pidpath(
-            i32::try_from(pid).ok()?,
-            buffer.as_mut_ptr().cast(),
-            u32::try_from(buffer.len()).ok()?,
-        )
+    let Ok(pid_i32) = i32::try_from(pid) else {
+        return ExecutableLookup::Failed {
+            errno: libc::EINVAL,
+        };
     };
-    let len = usize::try_from(len).ok().filter(|n| *n > 0)?;
-    Some(std::ffi::OsStr::from_bytes(&buffer[..len]).into())
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let Ok(buf_len) = u32::try_from(buffer.len()) else {
+        return ExecutableLookup::Failed {
+            errno: libc::EINVAL,
+        };
+    };
+    // SAFETY: the buffer is writable for its full length, which is passed as the size.
+    let len = unsafe { libc::proc_pidpath(pid_i32, buffer.as_mut_ptr().cast(), buf_len) };
+    if len <= 0 {
+        let errno = std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO);
+        return match errno {
+            libc::ENOENT => ExecutableLookup::Unlinked { errno },
+            libc::ESRCH => ExecutableLookup::MissingProcess { errno },
+            _ => ExecutableLookup::Failed { errno },
+        };
+    }
+    let path: std::path::PathBuf = std::ffi::OsStr::from_bytes(&buffer[..(len as usize)]).into();
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => ExecutableLookup::Path(path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ExecutableLookup::Unlinked {
+            errno: err.raw_os_error().unwrap_or(libc::ENOENT),
+        },
+        Err(_) => ExecutableLookup::Path(path),
+    }
+}
+
+/// The executable of a running process (proc_pidpath).
+#[cfg(all(target_os = "macos", test))]
+pub(super) fn executable_of(pid: u32) -> Option<std::path::PathBuf> {
+    match lookup_executable_of(pid) {
+        ExecutableLookup::Path(path) => Some(path),
+        _ => None,
+    }
 }
 
 /// A macOS privacy grant computer use needs.
@@ -437,6 +521,11 @@ impl PermissionStatus {
         host: &HostTcc,
         os: &str,
     ) -> Option<SurfaceError> {
+        // Route UnlinkedBundle explicitly BEFORE generic host_attributed denial so an updated or
+        // moved bundle never reports the misleading terminal-launch error.
+        if let HostTcc::UnlinkedBundle { pid, last_errno } = *host {
+            return Some(unlinked_bundle_error(pid, last_errno, app_name));
+        }
         if *host != HostTcc::NotApplicable && !self.host_attributed(host) {
             return Some(identity_unverified_error(self.source.as_ref(), app_name));
         }
@@ -446,6 +535,27 @@ impl PermissionStatus {
         }
         Some(not_ready_error_for_os(&missing, app_name, os))
     }
+}
+
+/// `computer_use_bundle_unlinked`: the app bundle was updated or moved on disk while running,
+/// so `proc_pidpath` returned `ENOENT` or the binary path no longer exists on disk. Fails closed
+/// until the user quits and reopens the app cleanly.
+pub fn unlinked_bundle_error(pid: u32, last_errno: i32, app_name: &str) -> SurfaceError {
+    let mut error = SurfaceError::new(
+        ErrorCode::Unavailable,
+        "computer_use_bundle_unlinked",
+        format!(
+            "{app_name} was updated or moved on disk while running, so its screen permissions cannot be verified; no app was touched."
+        ),
+        false,
+    );
+    error.details = Some(json!({
+        "reason": "bundle_unlinked_or_moved",
+        "pid": pid,
+        "lastErrno": last_errno,
+        "nextStep": format!("{app_name} was updated or moved on disk while running. Quit and reopen {app_name} to restore Computer Use permissions."),
+    }));
+    error
 }
 
 /// `computer_use_identity_unverified`: the driver is not running inside `app_name`'s
