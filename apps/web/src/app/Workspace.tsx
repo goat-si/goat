@@ -28,7 +28,7 @@ import { poolMainCard, usePoolMain, withPoolMainRow } from "../bot-home/poolMain
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
 import { BotInspector } from "../bot-home/BotInspector.tsx";
 import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
-import { needsYouCount } from "../requests/needsYouCount.ts";
+import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
 import { RailThreadsButton } from "../shell/RailThreadsButton.tsx";
 import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
@@ -185,7 +185,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const toggleDesktopSidebar = () => setUi((s) => ({ sidebarOpen: !s.sidebarOpen }));
   const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar);
   const toggleSidebar = responsiveSidebar.toggle;
-  const globalNeedsYouCount = useHostSelector((s) => needsYouCount(Object.values(s.state.cards)), Object.is);
+  const globalNeedsYouCount = useNeedsYouCount();
   const sharedSidebarWidth = useThreadSidebarWidth({
     insetLeft: TITLEBAR_INSET_LEFT,
     railWidth: RAIL_WIDTH,
