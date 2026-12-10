@@ -113,11 +113,13 @@ export function useThreadComposerState(input: {
     ReadonlyArray<ComposerContextRecord>
   >([]);
 
-  // Clear ephemeral side-chat pastes and context records when switching side chat thread.
-  useEffect(() => {
+  // Clear ephemeral side-chat pastes and context records when switching side chat thread, in the render that sees it.
+  const [sideThreadId, setSideThreadId] = useState(threadId);
+  if (sideThreadId !== threadId) {
+    setSideThreadId(threadId);
     setSidePastes([]);
     setSideContextRecords([]);
-  }, [threadId]);
+  }
 
   const draft = sideChatDraft ? sideChatDraft.draft : persisted.text;
   const largePastes = sideChatDraft ? sidePastes : persisted.largePastes;
@@ -200,18 +202,10 @@ export function useThreadComposerState(input: {
     [sideChatDraft, setPersistedDraft],
   );
 
-  // Prompt history cursor (per mounted thread/bot; resets on scope switch).
-  const historyCursorRef = useRef<PromptHistoryCursor | null>(null);
-  useEffect(() => {
-    historyCursorRef.current = null;
-  }, [historyScopeKey]);
-
-  // If the user edits text away from the recalled history entry, exit history browsing.
-  useEffect(() => {
-    if (historyCursorRef.current && historyCursorRef.current.recalledText !== draft) {
-      historyCursorRef.current = null;
-    }
-  }, [draft]);
+  // Prompt history cursor, tagged with the thread/bot scope it browses: another scope's cursor counts as none.
+  // Editing away from the recalled entry also leaves history browsing: stepPromptHistory ignores a cursor whose
+  // recalledText is not the current text.
+  const historyCursorRef = useRef<{ readonly scopeKey: string | null; readonly cursor: PromptHistoryCursor } | null>(null);
 
   const handleLargePaste = useCallback(
     (pastedText: string) => {
@@ -400,12 +394,12 @@ export function useThreadComposerState(input: {
     const step = stepPromptHistory({
       direction,
       entries,
-      cursor: historyCursorRef.current,
+      cursor: historyCursorRef.current?.scopeKey === historyScopeKey ? historyCursorRef.current.cursor : null,
       currentText: draftRef.current,
       currentLargePastes: pastesRef.current,
     });
     if (!step) return false;
-    historyCursorRef.current = step.cursor;
+    historyCursorRef.current = { scopeKey: historyScopeKey, cursor: step.cursor };
     setDraftWithPastes(step.text, step.largePastes);
     requestAnimationFrame(() => {
       editorRef.current?.focusAtEnd();
@@ -468,12 +462,8 @@ export function useThreadComposerState(input: {
     deleteStashAction(entry.id);
   };
 
-  // Close stash menu automatically if stash becomes empty.
-  useEffect(() => {
-    if (stashEntries.length === 0 && stashMenuOpen) {
-      setStashMenuOpen(false);
-    }
-  }, [stashEntries.length, stashMenuOpen]);
+  // Close stash menu automatically if stash becomes empty (settled in the render that sees it empty).
+  if (stashEntries.length === 0 && stashMenuOpen) setStashMenuOpen(false);
 
   const hasContent = draft.trim().length > 0 || largePastes.length > 0;
 

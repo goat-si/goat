@@ -270,12 +270,15 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const handleCiteAssistantText = (citation: AssistantCitation): boolean =>
     composerHandleRef.current?.replyToResponse(citation) ?? false;
 
-  // Close the fork popover, edit-from-here popover, and rollback dialog when switching threads.
-  useEffect(() => {
+  // Close the fork popover, edit-from-here popover, and rollback dialog when switching threads (in the render that sees
+  // the new thread, so the old thread's popover never paints over it).
+  const [menusThreadId, setMenusThreadId] = useState(threadId);
+  if (menusThreadId !== threadId) {
+    setMenusThreadId(threadId);
     setForkMenu(null);
     setEditFromHereMenu(null);
     setRollbackDialog(null);
-  }, [threadId]);
+  }
 
   // The expanded inspector & workspace file actions read/write through this host (get_turn_item, workspace_write_file).
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.

@@ -3,7 +3,7 @@
 // apps/web/src/v1/components/settings/{DiagnosticsStatsGrid,diagnosticsDuration} (@916b5ccc1b2)
 // inside GOAT 1's SettingsPageContainer / SettingsSection / SettingsGroup visual system,
 // backed by live GOAT 2 client, store, build, and provider health data.
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { CheckIcon, CopyIcon } from "../../components/solar";
 import { StatsGrid } from "../../components/settings/DiagnosticsStatsGrid";
 import { formatDuration } from "../../components/settings/diagnosticsDuration";
@@ -95,20 +95,29 @@ export interface DeveloperSettingsScreenProps {
   readonly onSnapshotCopied?: (json: string) => void;
 }
 
+/** How long the screen has been open, as an external store that moves every 5 s while someone reads it. */
+function createElapsedClock() {
+  const mountedAt = Date.now();
+  let elapsedMs = 0;
+  return {
+    read: () => elapsedMs,
+    subscribe: (onChange: () => void) => {
+      const timer = window.setInterval(() => {
+        elapsedMs = Date.now() - mountedAt;
+        onChange();
+      }, 5_000);
+      return () => window.clearInterval(timer);
+    },
+  };
+}
+
 export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSettingsScreenProps) {
   const webT = useWebT();
   const locale = useWebLocale();
   const numberFormat = new Intl.NumberFormat(locale);
   const formatCount = (value: number): string => numberFormat.format(value);
-  const [mountedAt] = useState(() => Date.now());
-  const [elapsedMs, setElapsedMs] = useState(0);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setElapsedMs(Date.now() - mountedAt);
-    }, 5_000);
-    return () => window.clearInterval(timer);
-  }, [mountedAt]);
+  const [clock] = useState(createElapsedClock);
+  const elapsedMs = useSyncExternalStore(clock.subscribe, clock.read, clock.read);
 
   const connectionStatus = resolveConnectionStatus({
     transportState: data.transportState,

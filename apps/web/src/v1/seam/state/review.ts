@@ -48,7 +48,7 @@ let hostGeneration = 0;
 /** Reads that failed (no connection, or it dropped before the answer): retried when the connection opens again. */
 const failedReads = new Set<() => void>();
 
-/** The Changes tab calls this each time the host connection opens: every failed list or patch read is read again
+/** Runs each time the installed host's connection opens again: every failed list or patch read is read again
  * (v1's environment queries re-ran on reconnect; review r1 P2). */
 export function retryFailedReviewReads() {
   const reruns = [...failedReads];
@@ -56,12 +56,20 @@ export function retryFailedReviewReads() {
   for (const rerun of reruns) rerun();
 }
 
-/** The Changes tab installs the app's host client while it is shown (as the terminal seam does). */
+/** The Changes tab installs the app's host client while it is shown (as the terminal seam does). While installed, a
+ * connection that opens again retries the reads that failed while it was down, after the client's notification. */
 export function installReviewHost(client: HostClient) {
   host = client;
   hostGeneration += 1;
   for (const cb of hostListeners) cb();
+  let wasOpen = client.getSnapshot().connection === "open";
+  const stopWatching = client.subscribe(() => {
+    const open = client.getSnapshot().connection === "open";
+    if (open && !wasOpen) queueMicrotask(retryFailedReviewReads);
+    wasOpen = open;
+  });
   return () => {
+    stopWatching();
     if (host === client) host = null;
   };
 }

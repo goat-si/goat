@@ -32,7 +32,6 @@ import {
 import {
   goat2DiffPreviewInput,
   installReviewHost,
-  retryFailedReviewReads,
   useChangesScopeStore,
   useGoat2DiffList,
 } from "../../state/review";
@@ -312,14 +311,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
   const client = useClient();
   const [rollbackDialog, setRollbackDialog] = useState<CheckpointRollbackDialogRequest | null>(null);
   useLayoutEffect(() => installReviewHost(client), [client]);
-  // Each time the connection opens again, reads that failed while it was down are read again (review r1 P2).
-  const connection = useSyncExternalStore(client.subscribe, () => client.getSnapshot().connection);
-  const wasOpen = useRef(connection === "open");
-  useEffect(() => {
-    const open = connection === "open";
-    if (open && !wasOpen.current) retryFailedReviewReads();
-    wasOpen.current = open;
-  }, [connection]);
+  // installReviewHost also reads again, each time the connection opens again, what failed while it was down (review r1 P2).
   const activeRollbackDialog = rollbackDialog?.threadId === threadId ? rollbackDialog : null;
 
   const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);

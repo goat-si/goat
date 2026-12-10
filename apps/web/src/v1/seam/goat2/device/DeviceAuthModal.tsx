@@ -107,8 +107,8 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     const timer = window.setInterval(() => void refresh(), 10_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [open, tab, state.hostStatus, environmentId]);
-  useEffect(() => { if (!open) setPairingCode(""); }, [open]);
-  useEffect(() => () => { setPairingCode(""); }, []);
+  // A closed dialog holds no pairing code, however it was closed (the code dies with the dialog's state on unmount).
+  if (!open && pairingCode !== "") setPairingCode("");
   const resetFeedback = () => { setConfirmWifiOff(false); setError(null); setInvalidField(null); setPairedStatus(null); setDuplicate(false); };
   // The guide link follows the document language; subscribeWebLocale watches its lang attribute.
   const documentLanguage = useSyncExternalStore(subscribeWebLocale, readDocumentLanguage, NO_DOCUMENT_LANGUAGE);
