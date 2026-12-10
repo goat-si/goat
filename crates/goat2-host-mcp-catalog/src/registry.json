@@ -99,7 +99,7 @@
         }
       }
     ],
-    "guide": "Find paths with goat_describe. Accepts {path, args} as well as aliases {name, arguments}, {tool, input}, and {resource, verb}; conflicting aliases are refused. An invalid_request for an argument the path does not take, or one that does not decode, carries details.expectedSignature, the path's arguments on one line.",
+    "guide": "Find paths with goat_describe. The listed schema is {path, args} with path required. Older callers' aliases {name, arguments}, {tool, input} and {resource, verb} still resolve but are not listed, so a client that validates against the schema must send path; conflicting aliases are refused. An invalid_request for an argument the path does not take, or one that does not decode, carries details.expectedSignature, the path's arguments on one line.",
     "idempotencyReason": "Dispatches through the target tool's own authorization and idempotency admission; args.clientRequestId belongs to that target. Caching the dispatcher would bypass target replay checks and freeze call-again flows.",
     "annotations": {
       "idempotentHint": false,

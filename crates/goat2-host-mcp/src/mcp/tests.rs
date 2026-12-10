@@ -5770,7 +5770,13 @@ async fn goat_call_lists_only_required_path_and_args_and_still_resolves_legacy_a
     );
 
     // A call with no target is still refused before dispatch.
-    let res = call(&url, "good", "goat_call", json!({"args": {"threadId": "child"}})).await;
+    let res = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"args": {"threadId": "child"}}),
+    )
+    .await;
     assert_eq!(res["error"]["reason"], "invalid_params", "{res}");
     assert_eq!(host.routes.lock().unwrap().len(), 3);
 }
