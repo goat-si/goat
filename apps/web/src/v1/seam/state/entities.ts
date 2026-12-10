@@ -11,7 +11,7 @@ import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } fr
 import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, subscribeNewThreadDraft, useListedProjects, useNewThreadDraft } from "../goat2/newThreadDraft";
 import { InNewThreadHero } from "../goat2/inNewThreadHero";
 import { parseScopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { useContext, useMemo, useRef, useSyncExternalStore } from "react";
+import { useContext, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../../../host/client.ts";
 import { getActiveHostClient, useHostSelector, useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -160,17 +160,20 @@ export function useThreadShells(enabled = true): ReadonlyArray<EnvironmentThread
     readThreadOpensVersion,
   );
   const cards = enabled ? (client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS)) : EMPTY_CARDS;
-  return useMemo(() => {
-    if (!enabled) return EMPTY_SHELLS;
-    void opensVersion;
-    const out: EnvironmentThreadShell[] = [];
-    for (const card of Object.values(cards)) {
-      if (card.kind === "bot" || card.kind === "worker") continue;
-      const shell = cardShell(card, cards);
-      if (shell !== null) out.push(shell);
-    }
-    return out;
-  }, [enabled, cards, opensVersion]);
+  if (!enabled) return EMPTY_SHELLS;
+  // React Compiler caches the list on its arguments; opensVersion is among them so a recorded open rebuilds it.
+  return threadShellsOf(cards, opensVersion);
+}
+
+function threadShellsOf(cards: Readonly<Record<string, ThreadCard>>, opensVersion: number): ReadonlyArray<EnvironmentThreadShell> {
+  void opensVersion;
+  const out: EnvironmentThreadShell[] = [];
+  for (const card of Object.values(cards)) {
+    if (card.kind === "bot" || card.kind === "worker") continue;
+    const shell = cardShell(card, cards);
+    if (shell !== null) out.push(shell);
+  }
+  return out;
 }
 
 export async function waitForProject(

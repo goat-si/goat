@@ -2,7 +2,7 @@ import { useLatestRef, useStableCallback } from "../../lib/useLatest.ts";
 // One thread: its timeline and composer column (split from ThreadMode.tsx).
 import { localizeHostError } from "../../i18n/hostErrors";
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
 import { useV1ProviderCommands } from "@v1/surfaces";
@@ -179,18 +179,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   }));
   const { currentCheckoutBranch, restoringBranch, handleRestoreBranch } = useLocalCheckoutBranch({ client, card, snap, mounted, setError });
   const desktopCursor = useDesktopAgentCursor(client, viewId);
-  const outbox = useMemo(
-    () =>
-      card
-        ? snap.outbox.filter(
-            (o) =>
-              o.target.threadId === card.id &&
-              (!o.target.machine || !card.machine || o.target.machine.nodeId === card.machine.nodeId) &&
-              !thread.acceptedClientRequestIds.has(o.clientRequestId),
-          )
-        : [],
-    [snap.outbox, card, thread.acceptedClientRequestIds],
-  );
+  const outbox = card
+    ? snap.outbox.filter(
+        (o) =>
+          o.target.threadId === card.id &&
+          (!o.target.machine || !card.machine || o.target.machine.nodeId === card.machine.nodeId) &&
+          !thread.acceptedClientRequestIds.has(o.clientRequestId),
+      )
+    : [];
   // Unlogged messages (outbox), messages the host admitted to start the next run and steers on their way into the
   // running turn render as v1's optimistic user message (a steer with its inline Steer marker); only inputs the host
   // keeps waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
@@ -289,21 +285,17 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       inputRef.current?.focusAtEnd();
     });
   });
-  const pending = useMemo(
-    () =>
-      buildPendingTimelineMessages({
-        starting: thread.starting,
-        steering: handoff.steering,
-        running,
-        outbox,
-        fenced,
-        connection: snap.connection,
-        onRetry: (id) => client.resend(id),
-        onCopyToComposer: (o) => copyOutboxToComposer(o.text),
-        onDiscard: (id) => client.discard(id),
-      }),
-    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, copyOutboxToComposer],
-  );
+  const pending = buildPendingTimelineMessages({
+    starting: thread.starting,
+    steering: handoff.steering,
+    running,
+    outbox,
+    fenced,
+    connection: snap.connection,
+    onRetry: (id) => client.resend(id),
+    onCopyToComposer: (o) => copyOutboxToComposer(o.text),
+    onDiscard: (id) => client.discard(id),
+  });
   const { effectiveCuaStop, handleStopComputerUse, handleResumeComputerUse, showCuaStrip, handleReturnToBot } = useThreadComputerUse({ card, viewId, client, snap, desktopCursor, dock, thread, run, setError, locale });
   const followUpBehavior = useFollowUpBehavior();
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);

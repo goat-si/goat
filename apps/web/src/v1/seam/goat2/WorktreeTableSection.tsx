@@ -14,7 +14,7 @@ import { AlertDialog, AlertDialogPopup, AlertDialogHeader, AlertDialogTitle, Ale
 import { useWorktreeInventory, type WorktreeRefusal } from "./worktreeInventory";
 import { restoreWorkspace } from "./workspaceRestore";
 import type { HostClient } from "../../../host/client";
-import { useRenderPhase } from "../../../lib/renderPhase.ts";
+import { useNowMinute } from "../../hooks/useNowMinute.ts";
 
 const refusalKey = {
   busy: "settings.storage.worktrees.refusal.busy", main_checkout: "settings.storage.worktrees.refusal.mainCheckout",
@@ -70,8 +70,8 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
   const actions: InventoryActions = { remove, refresh, client, t, setPending, setConfirmation, setErrors, setRemovalUnavailable, fail };
   const removeRow = (row: WorktreeInventoryRow, force: boolean) => removeInventoryRow(row, force, actions);
   const restoreRow = (row: WorktreeInventoryRow, threadId: string) => restoreInventoryRow(row, threadId, actions);
-  // Relative times read the clock on every render, as they did before this component compiled.
-  const nowMs = useRenderPhase(() => Date.now());
+  // Relative times follow the subscribed minute tick, so they move on while the table stays open.
+  const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
   if (state.status === "unavailable" || state.status === "loading") return null;
   const inventory = state.status === "ready" ? state.inventory : null;
   return <SettingsSection title={t("settings.storage.worktrees.title")} headerAction={<Button size="xs" variant="outline" onClick={() => void refresh()}>{gt("Refresh")}</Button>}>

@@ -5,9 +5,9 @@
 // P3-F: a Files tab's viewer mints its images, PDFs and large-file pages here, with the tab's folder.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
-import { useRenderPhase } from "../../../lib/renderPhase.ts";
+import { useDeadlinePassed } from "../../hooks/useDeadline.ts";
 import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { filesThreadFolder } from "../goat2/files/hostFiles.ts";
@@ -136,6 +136,13 @@ function isFresh(minted: MintedAssetUrl): boolean {
   return minted.expiresAt - Date.now() > MIN_LIFE_MS;
 }
 
+// The cached fresh URL per key. `version` is the cache's change counter: it is unused here, and passing it is what makes a
+// compiled caller recompute these reads when the cache changes.
+function freshCachedUrls(keys: ReadonlyArray<string | null>, version: number): ReadonlyArray<string | null> {
+  void version;
+  return keys.map((key) => (key ? (readFreshCached(key)?.url ?? null) : null));
+}
+
 function readFreshCached(key: string): MintedAssetUrl | null {
   const hit = assetUrlCache.get(key);
   if (!hit || hit.kind !== "ok") return null;
@@ -200,8 +207,10 @@ export function useAssetUrlState(
     () => (key !== null ? (assetUrlCache.get(key) ?? null) : null),
   );
 
-  // Freshness reads the clock: decide it on every render, as before this hook compiled.
-  const entryFresh = useRenderPhase(() => entry?.kind === "ok" && isFresh(entry.value));
+  // Fresh until MIN_LIFE_MS before expiry (isFresh): a subscribed deadline, so the hook also re-renders and mints again
+  // when a shown URL goes stale with nothing else re-rendering it.
+  const stale = useDeadlinePassed(entry?.kind === "ok" ? entry.value.expiresAt - MIN_LIFE_MS : null);
+  const entryFresh = entry?.kind === "ok" && !stale;
   const needsMint =
     key !== null &&
     client !== null &&
@@ -319,15 +328,9 @@ export function useAssetUrls(
     // Deps on purpose: keyed by the serialized resource signature and the cache version.
   }, [signature, client, open, timelineThreadId, timelineCwd, version]);
 
-  // Recomputed when the keys or the cache version change (the cache and the clock live outside React).
-  const urlsRef = useRef<{ readonly keys: typeof keys; readonly version: number; readonly urls: ReadonlyArray<string | null> } | null>(null);
-  return useRenderPhase(() => {
-    const cached = urlsRef.current;
-    if (cached !== null && cached.keys === keys && cached.version === version) return cached.urls;
-    const urls = keys.map((key) => (key ? (readFreshCached(key)?.url ?? null) : null));
-    urlsRef.current = { keys, version, urls };
-    return urls;
-  });
+  // Recomputed when the keys or the cache version change (the cache and the clock live outside React): React Compiler
+  // caches this call on its arguments, the same inputs the hand-kept ref cache compared before.
+  return freshCachedUrls(keys, version);
 }
 
 /** Mints a fresh URL for a thread attachment or workspace/media file (bypasses cache and notifies subscribers). */

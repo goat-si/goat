@@ -14,7 +14,7 @@ import { threadKey } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { HintTooltip } from "../../goat2/HintTooltip.tsx";
-import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useNowMinute } from "../../../hooks/useNowMinute.ts";
 
 // React Compiler cannot compile a component holding try/finally, so the stop request runs in this module function.
 async function stopOpenSubagent(
@@ -47,8 +47,9 @@ export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread:
   // v1 SidebarOpenSubagent.tsx:33-43: the status word comes from the delegated-child state P5-U ports
   // (delegatedChildState, v1 sidebarDelegatedChildState), so the open row and the owner's Priority lift agree.
   const state = card ? delegatedChildState(card, cards, localNodeId) : null;
-  // The relative label reads the clock on every render, as it did before this component compiled.
-  const nowMs = useRenderPhase(() => Date.now());
+  // The relative label follows the subscribed minute tick (as the sidebar's RelativeTimeLabel does), so it also moves on
+  // while nothing else re-renders the row.
+  const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
   const label = state === "attention" ? t("sidebar.subagent.needsInput") : state === "working" ? t("sidebar.subagent.running") : state === "queued" ? t("sidebar.subagent.queued")
     : formatRelativeTimeLabel(card?.updatedAt ?? thread.updatedAt, nowMs);
   const stop = async () => {
