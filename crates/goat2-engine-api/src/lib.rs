@@ -1351,6 +1351,19 @@ pub trait EngineFactory: Send + Sync + 'static {
         Err(EngineError::Unsupported("generate_text".into()))
     }
 
+    /// What [Self::generate_text] for `target` can reach, derived from the launch the driver
+    /// would make now (GOAT Artifacts P3 `IsolatedTextCompletion`). An artifact's AI bridge runs
+    /// only on a driver that answers `Some` with no tools, no MCP servers, no file or shell access
+    /// and no hooks, in a private empty working directory ([TextCompletionIsolation::is_tool_free]).
+    /// Default `None`: the driver proves nothing, so the bridge refuses it.
+    fn text_completion_isolation(
+        &self,
+        target: &ProviderTarget,
+    ) -> Option<TextCompletionIsolation> {
+        let _ = target;
+        None
+    }
+
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
     // driver owns the provider-specific steps; the host routes commands, shows the latest state
     // on the provider entry and re-probes after a success. Stream rule for every flow: the
@@ -1475,6 +1488,37 @@ pub struct ProviderTarget {
     pub server_url: Option<String>,
     /// Optional external server password (e.g. OpenCode `serverPassword`). Redacted in `Debug`.
     pub server_password: Option<String>,
+}
+
+/// What one driver's [EngineFactory::generate_text] launch can reach
+/// ([EngineFactory::text_completion_isolation]). Every field is read off the launch the driver
+/// builds, never assumed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextCompletionIsolation {
+    /// Tools the model may call (names as the provider spells them); empty when none.
+    pub tools: Vec<String>,
+    /// MCP servers may load (a managed or user MCP configuration is not shut out).
+    pub mcp_servers: bool,
+    /// The model can read or write files.
+    pub file_access: bool,
+    /// The model can run commands.
+    pub shell: bool,
+    /// Provider hooks (user scripts) may run around the call.
+    pub hooks: bool,
+    /// The call runs in a private, empty working directory the driver made for it.
+    pub private_empty_cwd: bool,
+}
+
+impl TextCompletionIsolation {
+    /// No tool, MCP server, file or shell access or hook, in a private empty folder.
+    pub fn is_tool_free(&self) -> bool {
+        self.tools.is_empty()
+            && !self.mcp_servers
+            && !self.file_access
+            && !self.shell
+            && !self.hooks
+            && self.private_empty_cwd
+    }
 }
 
 /// One [EngineFactory::generate_text] call (v1 `TextGenerationOperations.Request`).
