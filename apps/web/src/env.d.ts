@@ -274,6 +274,10 @@ export interface Goat2DesktopBridge {
   closeNotification?(id: string): Promise<void>;
   dismissNotifications?(threadId: string, kind: "ask" | "other"): Promise<number>;
   onNotificationClick?(listener: (click: { id: string; threadId: string }) => void): () => void;
+  /** N-3: what the OS allows for GOAT's notifications (parse with notifications/osNotificationStatus.ts). */
+  getNotificationStatus?(): Promise<unknown>;
+  /** N-3: opens the OS notification settings; false when none could be opened. */
+  openNotificationSettings?(): Promise<boolean>;
   openExternal?(url: string): Promise<boolean>;
   getPrimaryPasteEnabled?(): boolean;
   getSystemLocale?(): string | null;

@@ -136,6 +136,7 @@ import { createMainQuit } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
 import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, protocolClientOptions, setDesktopAboutPanel } from "./mainReady.ts";
 import { desktopSettingsDeps } from "./mainSettingsBridge.ts";
+import { desktopAppUserModelId } from "./notifications/desktopPlatformIdentity.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
 import { createAfterFirstPaint, FIRST_PAINT_CAP_MS } from "./app/afterFirstPaint.ts";
 import { createAppWindowLoader } from "./window/appWindowLoader.ts";
@@ -724,6 +725,7 @@ const mainIpc = createMainIpcHandlers({
   reveal,
   subsystemsInstalled: () => subsystemsInstalled,
   applicationUrl,
+  appUserModelId: desktopAppUserModelId(CHANNEL),
 });
 ipcMain.on(IPC_CHANNELS.UI_STRINGS, (event, payload) => mainIpc.onUiStrings(event, payload));
 ipcMain.on(PREVIEW_PERMISSION_DOCK_READY_CHANNEL, (event, payload) => mainIpc.onPermissionDockReady(event, payload));

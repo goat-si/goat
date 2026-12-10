@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { DesktopNotificationLike } from "./desktopNotificationService.ts";
-import { installDesktopNotificationIpc, parseNotificationRequest, type NotificationContents } from "./desktopNotificationIpc.ts";
+import {
+  installDesktopNotificationIpc,
+  parseNotificationRequest,
+  type NotificationContents,
+  type NotificationIpcDeps,
+  type NotificationWindow,
+} from "./desktopNotificationIpc.ts";
 
 class Contents implements NotificationContents {
   readonly id: number;
@@ -31,7 +37,7 @@ class Contents implements NotificationContents {
   }
 }
 
-function setup() {
+function setup(overrides: Partial<NotificationIpcDeps<NotificationWindow>> = {}) {
   const handlers = new Map<string, (event: never, payload?: unknown) => unknown>();
   const clicks: Array<() => void> = [];
   const revealed: number[] = [];
@@ -59,6 +65,12 @@ function setup() {
       isAppUrl: () => true,
       reveal: (w) => revealed.push(w.webContents.id),
       log: () => {},
+      supported: () => true,
+      appUserModelId: "si.goat.goat2.dev",
+      openExternal: async () => assert.fail("no settings opened"),
+      run: async () => assert.fail("no probe run"),
+      launch: async () => assert.fail("no program launched"),
+      ...overrides,
     },
   );
   const call = (channel: string, sender: Contents, payload?: unknown) => handlers.get(channel)?.({ sender } as never, payload);
@@ -124,5 +136,33 @@ describe("desktopNotificationIpc", () => {
     assert.equal(s.call(IPC_CHANNELS.NOTIFICATION_DISMISS, w.webContents, { threadId: "t1", kind: "other" }), 0);
     assert.equal(s.call(IPC_CHANNELS.NOTIFICATION_DISMISS, w.webContents, { threadId: "t1", kind: "ask" }), 1);
     assert.equal(s.call(IPC_CHANNELS.NOTIFICATION_DISMISS, w.webContents, { threadId: "t1", kind: "nope" }), 0);
+  });
+
+  it("answers the OS notification status and opens its settings only for a trusted renderer (N-3)", async () => {
+    const opened: string[] = [];
+    const trusted = { value: false };
+    const s = setup({
+      platform: "win32",
+      trusted: () => trusted.value,
+      openExternal: async (url) => {
+        opened.push(url);
+      },
+      run: async (file) => (file === "powershell.exe" ? { code: 0, stdout: "DisabledForUser\r\n", stderr: "" } : null),
+    });
+    const w = s.window(1);
+    assert.equal(await s.call(IPC_CHANNELS.NOTIFICATION_STATUS, w.webContents), null);
+    assert.equal(await s.call(IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS, w.webContents), false);
+    assert.deepEqual(opened, []);
+    trusted.value = true;
+    assert.deepEqual(await s.call(IPC_CHANNELS.NOTIFICATION_STATUS, w.webContents), { state: "denied", reason: "system-off", canOpenSettings: true });
+    assert.equal(await s.call(IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS, w.webContents), true);
+    assert.deepEqual(opened, ["ms-settings:notifications"]);
+  });
+
+  it("keeps Electron's support answer apart from the OS answer (N-3)", async () => {
+    const s = setup({ platform: "darwin", supported: () => false });
+    assert.deepEqual(await s.call(IPC_CHANNELS.NOTIFICATION_STATUS, s.window(1).webContents), { state: "unavailable", reason: "unsupported", canOpenSettings: true });
+    const linux = setup({ platform: "linux", currentDesktop: "KDE", launch: async (file) => file === "systemsettings" });
+    assert.equal(await linux.call(IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS, linux.window(1).webContents), true);
   });
 });

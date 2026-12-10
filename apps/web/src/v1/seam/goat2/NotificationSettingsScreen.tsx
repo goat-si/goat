@@ -35,6 +35,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../../components/ui/switch";
 import { ensureNotificationModeSynced } from "./notifications";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
+import { SystemNotificationsRow } from "./SystemNotificationsRow.tsx";
 import type { HostNotificationSettings, QuietHoursSettings, TurnCompleteNotificationMode } from "@goat2/contracts-rs";
 import type * as Api from "./surfaces.types.ts";
 
@@ -71,6 +72,7 @@ export function NotificationSettingsScreen(props: Props) {
         <SettingsPageContainer>
           <SettingsSection id="behavior" title={t("settings.notifications.sectionTitle")}>
             <AlertStyleRow />
+            <SystemNotificationsRow />
             <SoundPresetRow kind="completed" />
             <SoundPresetRow kind="needs-input" />
             <AllowNotificationsRow />

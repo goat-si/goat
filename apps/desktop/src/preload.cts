@@ -964,6 +964,9 @@ contextBridge.exposeInMainWorld(
     closeNotification: (id: string): Promise<void> => ipcRenderer.invoke("goat2:notification-close", id),
     dismissNotifications: (threadId: string, kind: "ask" | "other"): Promise<number> =>
       ipcRenderer.invoke("goat2:notification-dismiss", { threadId, kind }),
+    // N-3: what the OS says about GOAT's notifications, and its notification settings.
+    getNotificationStatus: (): Promise<unknown> => ipcRenderer.invoke("goat2:notification-status"),
+    openNotificationSettings: (): Promise<boolean> => ipcRenderer.invoke("goat2:open-notification-settings"),
     onNotificationClick: (listener: (click: { id: string; threadId: string }) => void): (() => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, click: { id: string; threadId: string }) => listener(click);
       ipcRenderer.on("goat2:notification-click", wrapped);
