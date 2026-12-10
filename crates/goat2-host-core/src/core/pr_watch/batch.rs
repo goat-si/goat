@@ -9,24 +9,14 @@
 //! [flush_soon] once it is idle.
 
 use super::{
-    Host, Msg, NewInput, PROGRESS_NOTE, Pending, Watch, commands, eligible, path, read,
-    remove_generation, save_and_sync,
+    Host, Msg, NewInput, Pending, commands, eligible, path, read, remove_generation, save_and_sync,
 };
 use goat2_contracts::{InputMode, InputSource, LogEvent, ThreadId};
 use std::collections::HashSet;
 
-/// The actor's refusal of a watch update while the thread's turn runs: the update waits.
-pub(crate) const HELD: &str = "pull request watch updates wait until the turn ends";
-/// The actor's refusal while another task holds the watch lock (it never waits for it).
-pub(crate) const BUSY: &str = "pull request watch is busy";
-/// The actor's refusal of a block of several PRs while a person holds the thread's queue: there
-/// each update queues alone, under its own id, so unwatching a PR cancels exactly its update.
-pub(crate) const SPLIT: &str = "pull request watch updates queue one by one while held";
-
-/// Whether a watch input carries the updates of several PRs.
-pub(crate) fn is_block(id: &str) -> bool {
-    id.starts_with("pr-watch:") && id.contains(":batch_")
-}
+// The refusal reasons, the input text and the delivery record live in goat2-host-forge (Wave F).
+pub(crate) use goat2_host_forge::pr_watch::delivery::{BUSY, HELD, SPLIT, is_block};
+use goat2_host_forge::pr_watch::delivery::{compose, record};
 
 /// What one send did.
 enum Sent {
@@ -114,66 +104,6 @@ impl Drop for Flushing<'_> {
                 .remove(&self.thread);
         }
     }
-}
-
-/// The text of one input carrying `texts` (oldest first). Several updates share one closing note.
-fn compose(texts: &[&str]) -> String {
-    if let [only] = texts {
-        return (*only).to_owned();
-    }
-    let mut note = false;
-    let parts: Vec<&str> = texts
-        .iter()
-        .map(|text| match text.strip_suffix(PROGRESS_NOTE) {
-            Some(body) => {
-                note = true;
-                body.trim_end()
-            }
-            None => text,
-        })
-        .collect();
-    let mut out = format!(
-        "Updates on {} pull requests GOAT is watching for you, oldest first:\n\n{}",
-        texts.len(),
-        parts.join("\n\n")
-    );
-    if note {
-        out.push_str("\n\nLook into each item and act on it as your task requires. These PRs stay linked and watched, so do not link, watch, or list them again. End your turn when you are done, and GOAT wakes you on the next change. When you hand the work back to the user, call goat_pull_request_unwatch for each watched PR first so the thread returns to their inbox.");
-    }
-    out
-}
-
-/// Records the thread's updates whose input `delivered` names as delivered. Returns whether
-/// anything changed and whether a watch ended.
-fn record(
-    watches: &mut Vec<Watch>,
-    thread: &ThreadId,
-    delivered: impl Fn(&Pending) -> bool,
-) -> (bool, bool) {
-    let (mut changed, mut ended) = (false, false);
-    let mut index = 0;
-    while index < watches.len() {
-        let w = &mut watches[index];
-        if &w.thread_id == thread
-            && let Some(pending) = w.pending.take_if(|p| delivered(p))
-        {
-            changed = true;
-            if pending.ended {
-                watches.remove(index);
-                ended = true;
-                continue;
-            }
-            let id = pending.delivery().to_owned();
-            w.retained_context
-                .retain(|event| !pending.context_ids.contains(&event.id));
-            w.cursor = pending.cursor;
-            if !w.delivered_wakes.contains(&id) {
-                w.delivered_wakes.push(id);
-            }
-        }
-        index += 1;
-    }
-    (changed, ended)
 }
 
 async fn after_record(host: &Host, thread: &ThreadId, ended: bool) {

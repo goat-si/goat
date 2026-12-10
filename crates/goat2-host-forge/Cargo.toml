@@ -20,6 +20,8 @@ unicode-segmentation.workspace = true
 goat2-contracts.workspace = true
 # process::{current_exe_dir, bundled_helper_entry, bundled_node}: helpers and Node beside a headless install.
 goat2-engine-api.workspace = true
+# util::now_rfc3339 for the pull request watch cursor (pr_watch, Wave F).
+goat2-host-kit.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-worktree.workspace = true
 async-trait.workspace = true
@@ -30,6 +32,8 @@ tempfile.workspace = true
 hmac.workspace = true
 notify.workspace = true
 rand.workspace = true
+# The CodeRabbit acknowledgement pattern of the pull request watch (pr_watch, Wave F).
+regex.workspace = true
 # GitHub App sign-in (forge/github_app.rs): OAuth device flow over https, refresh token sealed with AES-256-GCM.
 reqwest.workspace = true
 ring.workspace = true

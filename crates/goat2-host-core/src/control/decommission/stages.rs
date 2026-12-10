@@ -1,0 +1,494 @@
+//! The decommission stages the hub runs one by one (drain, wait for runs, finalize, Pen leave, fleet
+//! forget, power-off). Split out of control/decommission.rs (Wave F).
+
+use super::*;
+
+#[allow(clippy::result_large_err)] // reason: a stage outcome is built once per stage, as SurfaceResult in machine::resolve_drain_node
+pub(super) fn answer_failure(answer: MachineDrainAnswer) -> Result<Value, Outcome> {
+    match answer {
+        MachineDrainAnswer::Answered(res) => match *res {
+            SurfaceResult::Ok { value, .. } => Ok(value),
+            SurfaceResult::Error { error } => Err(Outcome::failed(&error.reason, error.message)),
+            _ => Err(Outcome::failed(
+                "unexpected_answer",
+                "The machine gave an answer GOAT cannot use.",
+            )),
+        },
+        MachineDrainAnswer::Outdated => Err(Outcome::failed(
+            "remote_outdated",
+            "The machine runs an older GOAT 2 that cannot decommission itself; update it, then call again.",
+        )),
+        MachineDrainAnswer::Unreachable(m) => Err(Outcome::failed(
+            "peer_unreachable",
+            format!(
+                "The machine was not reached ({}); call again once it is online.",
+                clamp(&m)
+            ),
+        )),
+        MachineDrainAnswer::Unknown(m) => Err(Outcome::failed(
+            "unknown_outcome",
+            format!(
+                "The request reached the machine but no answer came back ({}); calling again is safe (the machine answers a repeated request with its first receipt).",
+                clamp(&m)
+            ),
+        )),
+    }
+}
+
+pub(super) async fn machine_call(
+    host: &Host,
+    rec: &MachineDecommissionRecord,
+    step: MachineDecommissionStep,
+    request: MachineDecommissionTargetRequest,
+) -> MachineDrainAnswer {
+    fleet_peer_call(
+        host,
+        &rec.node_id,
+        FleetPeerCap::Decommission,
+        PeerRpcBody::MachineDecommission {
+            step,
+            confirm_device_id: rec.node_id.clone(),
+            request,
+        },
+    )
+    .await
+}
+
+pub(super) async fn run_stage(
+    host: &Host,
+    rec: &MachineDecommissionRecord,
+    stage: Stage,
+) -> Outcome {
+    match stage {
+        Stage::Drain => stage_drain(host, rec).await,
+        Stage::WaitRuns => stage_wait_runs(host, rec).await,
+        Stage::UninstallWipe => {
+            stage_finalize(host, rec, target_request(&rec.options, rec.created_at_ms)).await
+        }
+        Stage::PenLeave => stage_pen_leave(host, rec).await,
+        Stage::FleetForget => stage_fleet_forget(host, rec).await,
+        Stage::PoweroffHook => stage_poweroff(host, rec).await,
+    }
+}
+
+pub(super) async fn stage_drain(host: &Host, rec: &MachineDecommissionRecord) -> Outcome {
+    match crate::control::machine::set_machine_drain(host, &rec.node_id, MachineDrainAction::Drain)
+        .await
+    {
+        SurfaceResult::Ok { value, .. } => {
+            // The machine tears itself down only once it no longer takes work: a drain that stayed on this hub
+            // (an older or unreachable machine) is not enough, and a later call retries it.
+            if value.get("fleetWide").and_then(Value::as_bool) == Some(false) {
+                let why = value
+                    .get("fallbackMessage")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the machine was not reached")
+                    .to_owned();
+                return Outcome {
+                    update: StageUpdate::detail(format!(
+                        "Only this hub stopped placing work there ({}); the machine must drain itself before it can be torn down. Call again once it is reachable and up to date.",
+                        clamp(&why)
+                    ))
+                    .with_reason("drain_not_fleet_wide")
+                    .with_data(value),
+                    ..Outcome::failed("drain_not_fleet_wide", "")
+                };
+            }
+            Outcome::done(
+                StageUpdate::detail("Drained for the whole fleet: no hub places new work there.")
+                    .with_data(value),
+            )
+        }
+        SurfaceResult::Error { error } if error.reason == "already_drained" => {
+            Outcome::done(StageUpdate::detail("Already drained."))
+        }
+        SurfaceResult::Error { error } => Outcome::failed(&error.reason, error.message),
+        _ => Outcome::failed("unexpected_answer", "The drain needs a person's answer."),
+    }
+}
+
+pub(super) async fn stage_wait_runs(host: &Host, rec: &MachineDecommissionRecord) -> Outcome {
+    let now = now_ms();
+    let deadline = rec
+        .wait_deadline_ms
+        .unwrap_or_else(|| now.saturating_add(rec.options.wait_timeout_secs.saturating_mul(1000)));
+    let answer = machine_call(
+        host,
+        rec,
+        MachineDecommissionStep::Plan,
+        target_request(&rec.options, rec.created_at_ms),
+    )
+    .await;
+    let waiting = |detail: String, reason: &str, runs: Option<u32>| Outcome {
+        status: Status::Waiting,
+        update: StageUpdate::detail(detail).with_reason(reason),
+        active_runs: runs,
+        wait_deadline_ms: Some(deadline),
+    };
+    let value = match answer {
+        MachineDrainAnswer::Unreachable(m) | MachineDrainAnswer::Unknown(m)
+            if rec.options.mode == MachineDecommissionMode::WaitForActiveRuns && now < deadline =>
+        {
+            return waiting(
+                format!(
+                    "The machine is not reachable now ({}); checking again.",
+                    clamp(&m)
+                ),
+                "peer_unreachable",
+                None,
+            );
+        }
+        other => match answer_failure(other) {
+            Ok(v) => v,
+            Err(o) => return o,
+        },
+    };
+    let runs = value
+        .get("activeRuns")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0);
+    if runs == 0 {
+        let mut o = Outcome::done(StageUpdate::detail("No active run is left on the machine."));
+        o.active_runs = Some(0);
+        return o;
+    }
+    let mut out = match rec.options.mode {
+        MachineDecommissionMode::FailIfBusy => Outcome::failed(
+            "active_runs_remaining",
+            format!(
+                "The machine still has {runs} active run(s) (fail_if_busy); call again once they ended."
+            ),
+        ),
+        MachineDecommissionMode::InterruptAndStop => Outcome::done(
+            StageUpdate::detail(format!(
+                "{runs} active run(s) will be interrupted by the machine before it stops."
+            ))
+            .with_reason("interrupting"),
+        ),
+        MachineDecommissionMode::WaitForActiveRuns if now >= deadline => Outcome::failed(
+            "wait_timeout",
+            format!(
+                "The machine still has {runs} active run(s) after {} s; it stays drained. Call again to wait longer, or use interrupt_and_stop.",
+                rec.options.wait_timeout_secs
+            ),
+        ),
+        MachineDecommissionMode::WaitForActiveRuns => waiting(
+            format!(
+                "Draining: waiting on {runs} active run(s), then the machine is wiped and shut down."
+            ),
+            "active_runs_remaining",
+            Some(runs),
+        ),
+    };
+    out.active_runs = Some(runs);
+    out
+}
+
+pub(super) async fn stage_finalize(
+    host: &Host,
+    rec: &MachineDecommissionRecord,
+    request: MachineDecommissionTargetRequest,
+) -> Outcome {
+    if let Err(o) =
+        answer_failure(machine_call(host, rec, MachineDecommissionStep::Finalize, request).await)
+    {
+        return o;
+    }
+    // The machine accepted: follow its own receipt (read with `plan`) until it has done its wipes and started its
+    // finalizer. Reading it is also the machine's sign to leave the mesh.
+    let hooks = hooks_for(host);
+    let until = tokio::time::Instant::now() + hooks.finalize_wait();
+    loop {
+        let answer = machine_call(host, rec, MachineDecommissionStep::Plan, request).await;
+        let receipt = match answer_failure(answer) {
+            Ok(v) => v.get("finalize").cloned().unwrap_or(Value::Null),
+            Err(o) => {
+                return Outcome::failed(
+                    "unknown_outcome",
+                    format!(
+                        "The machine accepted its teardown but its receipt could not be read ({}); calling again is safe.",
+                        o.update.detail.unwrap_or_default()
+                    ),
+                );
+            }
+        };
+        match receipt.get("phase").and_then(Value::as_str) {
+            Some("handed_off") => return handed_off(request, receipt),
+            Some("failed") => {
+                let reason = receipt
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("teardown_failed")
+                    .to_owned();
+                let message = receipt
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("The machine's teardown did not start.")
+                    .to_owned();
+                let mut o = Outcome::failed(&reason, message);
+                o.update.data = Some(receipt);
+                return o;
+            }
+            _ if tokio::time::Instant::now() >= until => {
+                return Outcome::failed(
+                    "teardown_timeout",
+                    "The machine has not finished its own wipes in time; call again to keep following it.",
+                );
+            }
+            _ => tokio::time::sleep(hooks.poll_interval()).await,
+        }
+    }
+}
+
+pub(super) async fn stage_pen_leave(host: &Host, rec: &MachineDecommissionRecord) -> Outcome {
+    // Without the uninstall/wipe stage nothing asked the machine to leave yet.
+    if rec
+        .stage(Stage::UninstallWipe)
+        .is_some_and(|s| s.status == Status::Skipped)
+    {
+        let request = MachineDecommissionTargetRequest {
+            leave_mesh: true,
+            interrupt_runs: rec.options.mode == MachineDecommissionMode::InterruptAndStop,
+            operation: rec.created_at_ms,
+            ..Default::default()
+        };
+        let ask = stage_finalize(host, rec, request).await;
+        if ask.status != Status::Done && ask.update.reason.as_deref() != Some("peer_unreachable") {
+            return ask;
+        }
+    }
+    let Some(pen) = rec.pen_node_id.as_deref() else {
+        return Outcome::failed(
+            "pen_node_unknown",
+            "This hub does not know the machine's Pen node.",
+        );
+    };
+    let hooks = hooks_for(host);
+    let until = tokio::time::Instant::now() + hooks.pen_leave_wait();
+    loop {
+        match hooks.pen_member_present(host, pen).await {
+            Ok(false) => {
+                return Outcome::done(
+                    StageUpdate::detail("The machine left the Pen 2 mesh.")
+                        .with_reason("left")
+                        .with_data(json!({"penNodeId": pen})),
+                );
+            }
+            Ok(true) if tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_secs(1).min(hooks.pen_leave_wait())).await;
+            }
+            Ok(true) => break,
+            Err(e) => {
+                return Outcome::failed(
+                    "pen_unavailable",
+                    format!("This hub's Pen did not answer ({e}); call again once it runs."),
+                );
+            }
+        }
+    }
+    match hooks.pen_revoke(host, pen).await {
+        Ok(()) => Outcome::done(
+            StageUpdate::detail(
+                "The machine had not left the mesh in time, so this hub revoked it.",
+            )
+            .with_reason("revoked")
+            .with_data(json!({"penNodeId": pen})),
+        ),
+        Err(e) => Outcome::failed(
+            "revoke_failed",
+            format!("The machine is still in the mesh and this hub could not revoke it ({e})."),
+        ),
+    }
+}
+
+pub(super) async fn stage_fleet_forget(host: &Host, rec: &MachineDecommissionRecord) -> Outcome {
+    let mut hubs = Vec::new();
+    let mut unreached = 0;
+    let mut outdated = 0;
+    for hub in other_hubs(host, &rec.node_id) {
+        let outcome = match peer_forget(host, &hub, &rec.node_id).await {
+            MachineDrainAnswer::Answered(res) => match *res {
+                SurfaceResult::Ok { value, .. } => {
+                    if value.get("forgotten").and_then(Value::as_bool) == Some(true) {
+                        "forgotten"
+                    } else {
+                        "not_bound"
+                    }
+                }
+                _ => {
+                    unreached += 1;
+                    "refused"
+                }
+            },
+            MachineDrainAnswer::Outdated => {
+                outdated += 1;
+                "outdated"
+            }
+            MachineDrainAnswer::Unreachable(_) | MachineDrainAnswer::Unknown(_) => {
+                unreached += 1;
+                "unreachable"
+            }
+        };
+        hubs.push(json!({"deviceId": hub, "outcome": outcome}));
+    }
+    let local = forget_locally(host, &rec.node_id);
+    let data = json!({"hubs": hubs, "local": local});
+    if unreached > 0 {
+        return Outcome {
+            update: StageUpdate::detail(format!(
+                "This hub forgot the machine, but {unreached} other machine(s) were not reached; call again to retry them."
+            ))
+            .with_reason("forget_incomplete")
+            .with_data(data),
+            ..Outcome::failed("forget_incomplete", "")
+        };
+    }
+    if outdated > 0 {
+        // An older hub cannot forget a machine from another one; it keeps the binding until a person forgets it
+        // there (machine.forget) or it is updated. Retrying would not change that.
+        return Outcome::done(
+            StageUpdate::detail(format!(
+                "Every current hub forgot the machine; {outdated} hub(s) run an older GOAT 2 and still list it until machine.forget runs there."
+            ))
+            .with_reason("forgot_partially")
+            .with_data(data),
+        );
+    }
+    Outcome::done(StageUpdate::detail("Every hub of the fleet forgot the machine.").with_data(data))
+}
+
+/// Asks the bound machine `hub` to forget `device_id` (`PeerRpcBody::MachineForget`, #4437): its answer, or
+/// `<reason>: <message>` (`remote_outdated`, `peer_unreachable`, `unknown_outcome` or the machine's refusal).
+pub async fn ask_peer_to_forget(host: &Host, hub: &str, device_id: &str) -> Result<Value, String> {
+    match peer_forget(host, hub, device_id).await {
+        MachineDrainAnswer::Answered(res) => match *res {
+            SurfaceResult::Ok { value, .. } => Ok(value),
+            SurfaceResult::Error { error } => Err(format!("{}: {}", error.reason, error.message)),
+            _ => Err("unexpected_answer: no answer".to_owned()),
+        },
+        MachineDrainAnswer::Outdated => Err("remote_outdated: older GOAT 2".to_owned()),
+        MachineDrainAnswer::Unreachable(m) => Err(format!("peer_unreachable: {m}")),
+        MachineDrainAnswer::Unknown(m) => Err(format!("unknown_outcome: {m}")),
+    }
+}
+
+pub(super) async fn peer_forget(host: &Host, hub: &str, device_id: &str) -> MachineDrainAnswer {
+    fleet_peer_call(
+        host,
+        hub,
+        FleetPeerCap::Forget,
+        PeerRpcBody::MachineForget {
+            device_id: device_id.to_owned(),
+        },
+    )
+    .await
+}
+
+/// Forgets `device_id` on this host: its binding (and hidden flag) and this host's own drain entry for it.
+pub(super) fn forget_locally(host: &Host, device_id: &str) -> bool {
+    let links = host.inner.mesh.pen_links();
+    let forgotten = links.is_some_and(|l| l.forget(device_id));
+    let registry = crate::control::machine::drain_registry_for_host(host);
+    if registry.state(device_id) != DrainState::Active
+        && let Err(e) = registry.uncordon(device_id)
+    {
+        tracing::warn!(node = %device_id, %e, "could not drop a forgotten machine's drain entry");
+    }
+    host.inner.sched.touch();
+    forgotten
+}
+
+pub(super) async fn stage_poweroff(host: &Host, rec: &MachineDecommissionRecord) -> Outcome {
+    let (hook, argv) = match poweroff_command(
+        &host.inner.opts.data_dir,
+        &rec.node_id,
+        rec.name.as_deref(),
+        rec.pen_node_id.as_deref(),
+    ) {
+        Ok(found) => found,
+        Err((reason, message)) => return Outcome::failed(reason, message),
+    };
+    // The VM stops only once the machine's own teardown is known to be under way: it left the mesh by itself, which
+    // it does only after its finalizer started and was released. A machine this hub had to revoke may never have
+    // started its finalizer, so its power-off waits for a person.
+    let unverified = rec.options.uninstall || rec.options.wipe.goat_data;
+    let left_itself = rec
+        .stage(Stage::PenLeave)
+        .is_some_and(|s| s.status == Status::Done && s.reason.as_deref() == Some("left"));
+    if unverified && rec.options.leave_mesh && !left_itself {
+        return Outcome::failed(
+            "teardown_unconfirmed",
+            "The machine did not leave the mesh by itself, so this hub cannot tell whether its finalizer (uninstall, data folder) started. Check the machine, then power it off in its provider.",
+        );
+    }
+    // Give the machine's finalizer time to finish after it left the mesh before its VM stops.
+    if let Some(left) = rec
+        .stage(Stage::PenLeave)
+        .filter(|s| s.status == Status::Done)
+        .and_then(|s| s.finished_at_ms)
+    {
+        let ready = left.saturating_add(hook.grace_secs.saturating_mul(1000));
+        let now = now_ms();
+        if ready > now {
+            tokio::time::sleep(Duration::from_millis(ready - now)).await;
+        }
+    }
+    let mut std_cmd = std::process::Command::new(&argv[0]);
+    std_cmd.args(&argv[1..]);
+    goat2_engine_api::process::scrub_host_runtime_env(&mut std_cmd);
+    std_cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        std_cmd.no_console_window();
+    }
+    let mut cmd = tokio::process::Command::from(std_cmd);
+    cmd.kill_on_drop(true);
+    let run = tokio::time::timeout(
+        Duration::from_secs(hook.timeout_secs),
+        goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+    )
+    .await;
+    let data = |exit: Option<i32>, out: &[u8], err: &[u8]| {
+        let mut d = json!({"provider": hook.provider, "argv": argv, "exitCode": exit, "stdout": tail(out), "stderr": tail(err)});
+        crate::control::redact_host_value(host, &mut d);
+        d
+    };
+    match run {
+        Err(_) => Outcome::failed(
+            "poweroff_timeout",
+            format!(
+                "The {} power-off hook did not finish within {} s; check the VM in its provider.",
+                hook.provider, hook.timeout_secs
+            ),
+        ),
+        Ok(Err(e)) => Outcome::failed(
+            "poweroff_failed",
+            format!("The power-off hook could not start: {e}"),
+        ),
+        Ok(Ok(out)) if out.status.success() => Outcome::done(
+            StageUpdate::detail(format!(
+                "The {} power-off hook finished, {} s after the machine left the mesh (its finalizer's own end is not visible from this hub).",
+                hook.provider, hook.grace_secs
+            ))
+                .with_data(data(out.status.code(), &out.stdout, &out.stderr)),
+        ),
+        Ok(Ok(out)) => {
+            let d = data(out.status.code(), &out.stdout, &out.stderr);
+            Outcome {
+                update: StageUpdate::detail(format!(
+                    "The {} power-off hook failed (exit {:?}): {}. The machine is already torn down; power it off in its provider, or fix the hook and call again.",
+                    hook.provider,
+                    out.status.code(),
+                    clamp(d["stderr"].as_str().unwrap_or(""))
+                ))
+                .with_reason("poweroff_failed")
+                .with_data(d),
+                ..Outcome::failed("poweroff_failed", "")
+            }
+        }
+    }
+}

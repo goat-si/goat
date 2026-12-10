@@ -1137,6 +1137,23 @@ fn notification_policy_and_silent_sentinel_matrix() {
         false,
         Some("[SILENT]")
     ));
+    // ImportantUpdates honors a final standalone DONT_NOTIFY decision on success only (#4885).
+    let dont_notify = "Checked the queue.\n<decision>DONT_NOTIFY</decision>";
+    assert!(!should_notify_for_run(
+        StoredNotificationPolicy::ImportantUpdates,
+        true,
+        Some(dont_notify)
+    ));
+    assert!(should_notify_for_run(
+        StoredNotificationPolicy::ImportantUpdates,
+        false,
+        Some(dont_notify)
+    ));
+    assert!(should_notify_for_run(
+        StoredNotificationPolicy::AllRuns,
+        true,
+        Some(dont_notify)
+    ));
 }
 
 #[tokio::test]
