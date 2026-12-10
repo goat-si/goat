@@ -607,6 +607,7 @@ impl CuaAppEngine {
             let now = now_ms();
             bound.input_driven_at = Some(now);
             bound.last_input_at = Some(now);
+            bound.pending_paint_freeze_check = true;
         }
         drop(_resumed_cursor_guard);
         Ok(reply.envelope)

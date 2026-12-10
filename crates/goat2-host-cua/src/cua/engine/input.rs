@@ -519,6 +519,13 @@ impl CuaAppEngine {
         }
         .and_then(Value::as_str)
         .map(str::to_owned);
+        if tool == "bring_to_front" {
+            // Clear any prior foreground lease for this run BEFORE dispatching so early returns
+            // (`Err` / unknown outcome or `PassThroughRefusal`) never leave a stale window leased.
+            inner
+                .foreground_window_leases
+                .retain(|(t, r, _)| !(t == &ctx.thread && r == &ctx.run_id));
+        }
         let reply = match self
             .send_input(
                 inner,
@@ -556,24 +563,20 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = None;
         }
         let mut result = driver_result(tool, &reply);
-        if tool == "bring_to_front" {
-            inner
-                .foreground_window_leases
-                .retain(|(t, r, _)| !(t == &ctx.thread && r == &ctx.run_id));
-            if bound_window_id > 0
-                && driver_error(&reply, Some("bring_to_front"), None).is_none()
-                && result.category == DispatchCategory::Confirmed
-                && replied.and_then(|v| v.get("activated")) == Some(&Value::Bool(true))
-            {
-                if inner.foreground_window_leases.len() >= 4096 {
-                    inner.foreground_window_leases.clear();
-                }
-                inner.foreground_window_leases.insert((
-                    ctx.thread.clone(),
-                    ctx.run_id.clone(),
-                    bound_window_id,
-                ));
+        if tool == "bring_to_front"
+            && bound_window_id > 0
+            && driver_error(&reply, Some("bring_to_front"), None).is_none()
+            && result.category == DispatchCategory::Confirmed
+            && replied.and_then(|v| v.get("activated")) == Some(&Value::Bool(true))
+        {
+            if inner.foreground_window_leases.len() >= 4096 {
+                inner.foreground_window_leases.clear();
             }
+            inner.foreground_window_leases.insert((
+                ctx.thread.clone(),
+                ctx.run_id.clone(),
+                bound_window_id,
+            ));
         }
         let hit_close = hit_close_button(tool, result.value.as_ref());
         let mut verified_windows_report: Option<Value> = None;

@@ -964,9 +964,13 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
         "first non-occluded shot should not emit freeze hint"
     );
 
-    // Simulate an input having been driven before taking the next identical screenshot.
-    bound.input_driven_at = Some(1000);
-    bound.last_input_at = Some(1000);
+    // Simulate the real post-input state (`gate.rs` sets settle + timestamps + pending freeze
+    // check) before taking the next identical screenshot.
+    let input_at = fake.now_ms();
+    bound.needs_settle_before_capture = true;
+    bound.input_driven_at = Some(input_at);
+    bound.last_input_at = Some(input_at);
+    bound.pending_paint_freeze_check = true;
     let shot2 = observe(
         &fake,
         &mut observations,

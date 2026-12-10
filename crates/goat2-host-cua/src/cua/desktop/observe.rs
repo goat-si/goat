@@ -1524,7 +1524,8 @@ pub async fn run_observe(
     if state_has_ax_web_area(&state) {
         bound.has_ax_web_area = true;
     }
-    let had_unconsumed_input = bound.input_driven_at.take().is_some();
+    let had_unconsumed_input = std::mem::take(&mut bound.pending_paint_freeze_check)
+        || bound.input_driven_at.take().is_some();
     if bound.has_ax_web_area
         && (state_is_occluded(&state) || (prev_hash == Some(shot_hash) && had_unconsumed_input))
         && let Some(obj) = metadata.as_object_mut()

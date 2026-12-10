@@ -928,9 +928,21 @@ async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_le
             elif seq == 4:
                 # Affirmatively confirmed + activated: true -> acquires lease.
                 send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
-            else:
+            elif seq == 5:
                 # Subsequent unconfirmed bring_to_front clears any previously held lease.
                 send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"unverifiable","activated":True})})
+            elif seq == 6:
+                # Re-acquire lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            elif seq == 7:
+                # Pass-through Tier 2 refusal early-return clears prior lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({"effect":"refused","code":"window_not_key","activated":False,"request_accepted":False},"window not key")})
+            elif seq == 8:
+                # Re-acquire lease again.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            else:
+                # Error / possible-commit unknown outcome (`Err` early-return) clears prior lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({"code":"delivery_failed"},"bring_to_front failed")})
             handled = True
         elif name == "click":
             send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","delivery_mode":args.get("delivery_mode")})})
@@ -960,12 +972,16 @@ async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_le
     .expect("bind");
 
     let mut ctx = bound_ctx();
-    for step in 1..=5 {
+    for step in 1..=9 {
         ctx.call_id = step * 2 - 1;
-        engine
+        let btf = engine
             .call(ctx.clone(), AppMethod::BringToFront, json!({"settle": false}))
-            .await
-            .expect("bring_to_front reply");
+            .await;
+        if step == 9 {
+            assert!(btf.is_err(), "step 9 bring_to_front should return Err");
+        } else {
+            btf.expect("bring_to_front reply");
+        }
         ctx.call_id = step * 2;
         engine
             .call(
@@ -992,7 +1008,11 @@ async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_le
             "background",
             "foreground",
             "background",
+            "foreground",
+            "background",
+            "foreground",
+            "background",
         ],
-        "only affirmatively confirmed + activated:true bring_to_front may hold the foreground lease"
+        "only affirmatively confirmed + activated:true bring_to_front may hold the foreground lease, and pass-through/error outcomes must clear any prior lease"
     );
 }
