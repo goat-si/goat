@@ -250,6 +250,33 @@ pub fn precheck_thread_send(args: &ThreadSendArgs) -> Result<(), SurfaceResult> 
     Ok(())
 }
 
+/// Pre-reservation validation for `origin.report`.
+#[allow(clippy::result_large_err)]
+pub fn precheck_origin_report(args: &OriginReportArgs) -> Result<(), SurfaceResult> {
+    let summary = args.summary.trim();
+    if summary.is_empty() || summary.encode_utf16().count() > MAX_ORIGIN_REPORT_SUMMARY_UTF16 {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "summary must be 1 to 4000 characters",
+            false,
+        ));
+    }
+    if args
+        .client_request_id
+        .as_deref()
+        .is_some_and(|k| !valid_id_token(k))
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "clientRequestId must be 1 to 256 non-control characters",
+            false,
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,31 +335,4 @@ mod tests {
         };
         assert!(check(None, None, None, Some(&blank)).is_some());
     }
-}
-
-/// Pre-reservation validation for `origin.report`.
-#[allow(clippy::result_large_err)]
-pub fn precheck_origin_report(args: &OriginReportArgs) -> Result<(), SurfaceResult> {
-    let summary = args.summary.trim();
-    if summary.is_empty() || summary.encode_utf16().count() > MAX_ORIGIN_REPORT_SUMMARY_UTF16 {
-        return Err(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "summary must be 1 to 4000 characters",
-            false,
-        ));
-    }
-    if args
-        .client_request_id
-        .as_deref()
-        .is_some_and(|k| !valid_id_token(k))
-    {
-        return Err(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "clientRequestId must be 1 to 256 non-control characters",
-            false,
-        ));
-    }
-    Ok(())
 }
