@@ -324,20 +324,50 @@ mod tests {
             }
         };
     }
-    action_fixture_test!(recorded_close, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-close.json");
-    action_fixture_test!(recorded_draft, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-draft.json");
-    action_fixture_test!(recorded_ready, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-ready.json");
-    action_fixture_test!(recorded_reopen, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-reopen.json");
+    action_fixture_test!(
+        recorded_close,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-close.json"
+    );
+    action_fixture_test!(
+        recorded_draft,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-draft.json"
+    );
+    action_fixture_test!(
+        recorded_ready,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-ready.json"
+    );
+    action_fixture_test!(
+        recorded_reopen,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-reopen.json"
+    );
     action_fixture_test!(
         recorded_restack,
         "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-update-branch.json"
     );
-    action_fixture_test!(recorded_unauthorized, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-401.json");
-    action_fixture_test!(recorded_not_found, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-404.json");
-    action_fixture_test!(recorded_rate_limit, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-429.json");
-    action_fixture_test!(recorded_server_error, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-500.json");
-    action_fixture_test!(recorded_malformed, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-malformed.json");
-    action_fixture_test!(recorded_write_failure, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-comment-500.json");
+    action_fixture_test!(
+        recorded_unauthorized,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-401.json"
+    );
+    action_fixture_test!(
+        recorded_not_found,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-404.json"
+    );
+    action_fixture_test!(
+        recorded_rate_limit,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-429.json"
+    );
+    action_fixture_test!(
+        recorded_server_error,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-500.json"
+    );
+    action_fixture_test!(
+        recorded_malformed,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-malformed.json"
+    );
+    action_fixture_test!(
+        recorded_write_failure,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-comment-500.json"
+    );
 
     async fn recorded_read(text: &str) {
         let fixture = ContractFixture::parse(text).unwrap();
@@ -430,9 +460,18 @@ mod tests {
             }
         };
     }
-    read_fixture_test!(recorded_summary, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-success.json");
-    read_fixture_test!(recorded_detail, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-detail-success.json");
-    read_fixture_test!(recorded_diff, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-diff-empty.json");
+    read_fixture_test!(
+        recorded_summary,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-get-success.json"
+    );
+    read_fixture_test!(
+        recorded_detail,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-detail-success.json"
+    );
+    read_fixture_test!(
+        recorded_diff,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-diff-empty.json"
+    );
     read_fixture_test!(
         recorded_diff_file_contents,
         "../../../../../tests/fixtures/forge-contract/gitcafe/pr-diff-file-contents-success.json"
@@ -445,7 +484,10 @@ mod tests {
         recorded_reviewer_candidates,
         "../../../../../tests/fixtures/forge-contract/gitcafe/pr-reviewer-candidates-empty.json"
     );
-    read_fixture_test!(recorded_timeline, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-timeline-empty.json");
+    read_fixture_test!(
+        recorded_timeline,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-timeline-empty.json"
+    );
 
     async fn recorded_write(text: &str) {
         let fixture = ContractFixture::parse(text).unwrap();
@@ -501,19 +543,34 @@ mod tests {
             }
         };
     }
-    write_fixture_test!(recorded_comment, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-comment-success.json");
-    write_fixture_test!(recorded_reply, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-reply-thread-success.json");
+    write_fixture_test!(
+        recorded_comment,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-comment-success.json"
+    );
+    write_fixture_test!(
+        recorded_reply,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-reply-thread-success.json"
+    );
     write_fixture_test!(
         recorded_update_comment,
         "../../../../../tests/fixtures/forge-contract/gitcafe/pr-update-comment-success.json"
     );
-    write_fixture_test!(recorded_update_pull, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-update-success.json");
+    write_fixture_test!(
+        recorded_update_pull,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-update-success.json"
+    );
     write_fixture_test!(
         recorded_reviewers,
         "../../../../../tests/fixtures/forge-contract/gitcafe/pr-request-reviewers-success.json"
     );
-    write_fixture_test!(recorded_labels, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-set-labels-success.json");
-    write_fixture_test!(recorded_reaction, "../../../../../tests/fixtures/forge-contract/gitcafe/pr-set-reaction-success.json");
+    write_fixture_test!(
+        recorded_labels,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-set-labels-success.json"
+    );
+    write_fixture_test!(
+        recorded_reaction,
+        "../../../../../tests/fixtures/forge-contract/gitcafe/pr-set-reaction-success.json"
+    );
     write_fixture_test!(
         recorded_resolution,
         "../../../../../tests/fixtures/forge-contract/gitcafe/pr-set-thread-resolution-success.json"
@@ -521,8 +578,10 @@ mod tests {
 
     #[tokio::test]
     async fn stack_restack_uses_injected_request_id() {
-        let fixture =
-            ContractFixture::parse(include_str!("../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-merge.json")).unwrap();
+        let fixture = ContractFixture::parse(include_str!(
+            "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-merge.json"
+        ))
+        .unwrap();
         let pull = fixture.exchanges[0].response.json.clone().unwrap();
         let head = pull["headOid"].as_str().unwrap();
         let stack = json!({"stack":{"id":"stack_1","number":8,"revision":2,"landingBase":"main","members":[{"pullRequestNumber":7,"title":"Change","state":"open","draft":false,"sourceBranch":"feature","headOid":head,"position":1}]}});
@@ -568,9 +627,16 @@ mod tests {
     #[tokio::test]
     async fn recorded_merge_and_review_use_injected_request_id() {
         for (text, merge) in [
-            (include_str!("../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-merge.json"), true),
             (
-                include_str!("../../../../../tests/fixtures/forge-contract/gitcafe/pr-submit-review-success.json"),
+                include_str!(
+                    "../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-merge.json"
+                ),
+                true,
+            ),
+            (
+                include_str!(
+                    "../../../../../tests/fixtures/forge-contract/gitcafe/pr-submit-review-success.json"
+                ),
                 false,
             ),
         ] {

@@ -8,7 +8,7 @@ use super::{
     Call, Optional, ProviderKind, V1Error, V1Provider,
     backend::{decode_summary, forge_error},
     credential_guard::contains_credential,
-    mapping, write_rules, write_scope,
+    hold, mapping, write_results, write_rules, write_scope,
 };
 use crate::forge::{ForgeError, PullRequestRef};
 
@@ -36,7 +36,7 @@ pub(super) async fn write<P: V1Provider>(
             .get("summary")
             .filter(|summary| summary.is_object())
             .is_none_or(|summary| decode_summary(summary.clone(), request).is_ok());
-    if !write_rules::is_write_result(method, &result)
+    if !write_results::is_write_result(method, &result)
         || contains_credential(&result, call.token.expose())
         || !summary_ok
     {
@@ -117,7 +117,7 @@ async fn run<P: V1Provider>(
         "pr.merge_hold" => {
             let detail = provider.change_request(call, number).await?;
             link(provider, call, request, &detail)?;
-            return Ok(json!({"reason": write_rules::hold_reason(&detail)}));
+            return Ok(json!({"reason": hold::hold_reason(&detail)}));
         }
         "pr.run_action" => {
             let Some(result) = provider.run_action(call, number, input).await? else {
