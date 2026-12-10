@@ -73,7 +73,8 @@ Two `gpt-6.1-terra` (high) rounds on `origin/goat2...HEAD`, read only.
   the first byte leaves. This is the same boundary the merged native GitLab provider uses
   (`gitlab/api.rs` `with_fence`) and the helper path has (the host fences the frame write; the helper
   then fetches). Closing it needs a fence hook inside the shared `ForgeHttpClient` connector, which every
-  native provider uses; it is left to an owner decision rather than changed from this lane.
+  native provider uses. Owner decision (2026-12-11, option a): #5167 keeps this boundary, and the
+  connector-level fence lands for all seven native providers in Forge Track B Step 6.
 
 ## Known differences from the helper
 
