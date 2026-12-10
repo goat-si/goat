@@ -42,6 +42,8 @@ pub(crate) struct Exchange {
     content_type: Option<&'static str>,
     /// The helper may or may not have reached it (recorder `optional`); unused is fine.
     optional: bool,
+    /// Tests only: match, then never answer (an operation left in flight).
+    stall: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +140,7 @@ impl Fixture {
                     body,
                     content_type,
                     optional: exchange["optional"] == Value::Bool(true),
+                    stall: false,
                 }
             })
             .collect();
@@ -251,6 +254,45 @@ impl Server {
     pub(crate) fn on_served(&self, hook: impl Fn(usize) + Send + 'static) {
         self.state.lock().expect("replay state").on_served = Some(Box::new(hook));
     }
+
+    /// Also answer one bodiless `method path` request with `status`, which may go unused.
+    pub(crate) fn allow(&self, method: &str, path: &str, status: u16) {
+        let exchange = Exchange {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            json: None,
+            status,
+            headers: Vec::new(),
+            body: Vec::new(),
+            content_type: None,
+            optional: true,
+            stall: false,
+        };
+        self.state
+            .lock()
+            .expect("replay state")
+            .exchanges
+            .push((exchange, false));
+    }
+
+    /// Match `method path` but never answer it.
+    pub(crate) fn stall(&self, method: &str, path: &str) {
+        for (exchange, _) in &mut self.state.lock().expect("replay state").exchanges {
+            if exchange.method == method && exchange.path == path {
+                exchange.stall = true;
+            }
+        }
+    }
+
+    /// Whether a `method path` exchange was served.
+    pub(crate) fn was_served(&self, method: &str, path: &str) -> bool {
+        self.state
+            .lock()
+            .expect("replay state")
+            .exchanges
+            .iter()
+            .any(|(e, used)| *used && e.method == method && e.path == path)
+    }
 }
 
 impl Drop for Server {
@@ -335,6 +377,9 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
             }
         }
     };
+    if answer.as_ref().is_some_and(|exchange| exchange.stall) {
+        std::future::pending::<()>().await;
+    }
     let (status, extra, body, content_type) = match answer {
         Some(exchange) => (
             exchange.status,

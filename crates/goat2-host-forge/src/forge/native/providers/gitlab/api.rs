@@ -209,6 +209,10 @@ impl GitLabApi {
         if method.is_read() {
             return Err(GlError::Transport);
         }
+        // gitlab.ts `validCommand` refused any mutation path containing `..`, even inside a name.
+        if path.split('?').next().unwrap_or("").contains("..") {
+            return Err(GlError::Transport);
+        }
         self.send(method, &rest_path(path)?, body).await
     }
 

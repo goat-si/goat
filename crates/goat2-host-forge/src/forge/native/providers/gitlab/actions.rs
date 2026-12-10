@@ -186,6 +186,17 @@ async fn revert(call: &Call) -> Result<(), GlError> {
             Some(&json!({"branch":branch,"ref":target})),
         )
         .await?;
+    let removable = branch.len() == 15 && branch[7..].bytes().all(|b| b.is_ascii_hexdigit());
+    // v1 removes the branch on any failure, interruption included (`Effect.onError`): if this
+    // future is dropped (cancelled, or past the operation budget) the guard sends the DELETE.
+    let mut guard = BranchCleanup {
+        api: call.api.clone(),
+        path: format!(
+            "{project}/repository/branches/{}",
+            encode_component(&branch)
+        ),
+        armed: removable,
+    };
     let result = async {
         if !(40..=64).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(GlError::Decode);
@@ -194,26 +205,42 @@ async fn revert(call: &Call) -> Result<(), GlError> {
         call.api.mutate(ForgeMethod::Post, &format!("{project}/merge_requests"), Some(&json!({"source_branch":branch,"target_branch":target,"title":format!("Revert \"{title}\""),"description":format!("This reverts merge request !{}",call.key.number),"remove_source_branch":true}))).await?;
         Ok::<(), GlError>(())
     }.await;
+    guard.armed = false;
     if matches!(result, Err(GlError::Forge(_))) {
         return result;
     }
-    if result.is_err() && branch.len() == 15 && branch[7..].bytes().all(|b| b.is_ascii_hexdigit()) {
+    if result.is_err() && removable {
         let cleanup = call
             .api
-            .mutate(
-                ForgeMethod::Delete,
-                &format!(
-                    "{project}/repository/branches/{}",
-                    encode_component(&branch)
-                ),
-                None,
-            )
+            .mutate(ForgeMethod::Delete, &guard.path, None)
             .await;
         if let Err(GlError::Forge(error)) = cleanup {
             return Err(GlError::Forge(error));
         }
     }
     result
+}
+
+/// Deletes the revert branch when the revert is dropped half way (`gitLabRevert.ts` onError).
+struct BranchCleanup {
+    api: super::api::GitLabApi,
+    path: String,
+    armed: bool,
+}
+
+impl Drop for BranchCleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let api = self.api.clone();
+            let path = std::mem::take(&mut self.path);
+            runtime.spawn(async move {
+                let _ = api.mutate(ForgeMethod::Delete, &path, None).await;
+            });
+        }
+    }
 }
 
 /// v1 `runMergeRequestAction` over `gitlab-direct.ts` `gitLabDirectAction`.

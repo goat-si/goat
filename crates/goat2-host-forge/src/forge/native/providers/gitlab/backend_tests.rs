@@ -470,3 +470,63 @@ async fn the_checkout_binding_refuses_before_any_request() {
     );
     assert!(server.problems().is_empty(), "{:?}", server.problems());
 }
+
+/// A revert dropped after its branch exists still removes the branch, as v1's `onError` did on
+/// interruption (`gitLabRevert.ts`): otherwise every retry fails on creating it again.
+#[tokio::test]
+async fn a_cancelled_revert_removes_its_branch() {
+    let fixture = Fixture::load("action-revert");
+    let server = Arc::new(super::testkit::Server::start_fixture(&fixture).await);
+    let delete = "/api/v4/projects/team%2Frepo/repository/branches/revert-abcdef12";
+    server.allow("DELETE", delete, 204);
+    let repo = checkout(&format!("{}/team/repo.git", server.origin));
+    let backend = GitLabBackend::for_tests(Glab::from_path());
+    let snap = snapshot(&server.origin);
+    let value = SecretValue::new(TOKEN);
+    let dispatched = backend
+        .dispatch_pr_write(
+            &request_in(repo.path(), &server.host),
+            "pr.run_action",
+            &json!({"action": "revert"}),
+            snap.identity(),
+            Some(&value),
+            fence(&snap),
+        )
+        .unwrap();
+    let revert = "/api/v4/projects/team%2Frepo/repository/commits/abcdef1234567890abcdef1234567890abcdef12/revert";
+    server.stall("POST", revert);
+    let task = tokio::spawn(dispatched);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    // The revert request is in flight (and stalled): the branch exists and the guard is armed.
+    while !server.was_served("POST", revert) {
+        assert!(tokio::time::Instant::now() < deadline, "revert never sent");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    task.abort();
+    let _ = task.await;
+    while !server.was_served("DELETE", delete) {
+        assert!(tokio::time::Instant::now() < deadline, "branch left behind");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+/// gitlab.ts `validCommand` refused a mutation whose path holds `..`, even inside a project name:
+/// nothing is sent (the closed port would fail the connect otherwise).
+#[tokio::test]
+async fn a_mutation_path_with_dot_dot_is_refused_before_sending() {
+    let backend = GitLabBackend::for_tests(Glab::from_path());
+    let snap = snapshot("http://127.0.0.1:9");
+    let api = super::api::GitLabApi::new(
+        backend.shared.client("http://127.0.0.1:9").unwrap(),
+        SecretValue::new(TOKEN),
+        snap.identity().clone(),
+    );
+    let refused = api
+        .mutate(
+            crate::forge::native::ForgeMethod::Post,
+            "projects/group%2Ffoo..bar/merge_requests/7/notes",
+            Some(&json!({"body": "x"})),
+        )
+        .await;
+    assert_eq!(refused.err(), Some(super::api::GlError::Transport));
+}
