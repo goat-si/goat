@@ -280,7 +280,9 @@ fn handle_line(line: &str, pending: &Pending, events: &mpsc::UnboundedSender<Sla
     }
 }
 
-fn transport_error(error: &Value) -> SlackTransportError {
+/// The error object of a helper answer as the host's transport error (the native runtime maps
+/// its own failures through the same function).
+pub(crate) fn transport_error(error: &Value) -> SlackTransportError {
     let code = error
         .get("code")
         .and_then(Value::as_str)

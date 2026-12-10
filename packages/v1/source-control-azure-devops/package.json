@@ -21,7 +21,8 @@
     "@goat/shared": "workspace:*",
     "@goat/source-control-core": "workspace:*",
     "diff": "8.0.3",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "@goat2/client": "workspace:*"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",
