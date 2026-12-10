@@ -11,6 +11,7 @@ use crate::seam::{Backend, ProbeParams, ProbeReport, Sink, StartParams, TextPara
 
 mod config_content;
 mod model_ref;
+mod permissions;
 
 pub(crate) async fn start(
     params: StartParams,
