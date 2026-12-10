@@ -481,7 +481,7 @@ impl Connection {
                 }
             },
             () = tokio::time::sleep_until(deadline) => {
-                self.forget(&id);
+                // Not begun: abandoned, and the guard forgets its entry. Begun: the entry stays for a late answer.
                 if abandon.abandon() {
                     return Err(CallError::NotSent(format!("not written within {timeout:?}")));
                 }
@@ -497,10 +497,9 @@ impl Connection {
             Ok(Err(_)) => Err(CallError::Transport(
                 "engine connection dropped".to_string(),
             )),
-            Err(_) => {
-                self.forget(&id);
-                Err(CallError::Timeout(timeout))
-            }
+            // Written: the entry stays, so a late answer is taken and dropped quietly (never reported as a
+            // response to an unknown request).
+            Err(_) => Err(CallError::Timeout(timeout)),
         }
     }
 
@@ -853,6 +852,53 @@ mod tests {
         }
         let pending: Vec<String> = connection.pending.lock().unwrap().keys().cloned().collect();
         assert_eq!(pending, ["first"], "the unwritten call left nothing behind");
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_to_a_timed_out_bounded_call_is_taken_quietly() {
+        let (stdin, child_in) = tokio::io::duplex(1 << 16);
+        let (mut child_out, stdout) = tokio::io::duplex(1 << 16);
+        let (connection, mut inbound) = Connection::start_io(stdin, stdout, Answers);
+        let late = connection
+            .call_bounded(
+                "late".into(),
+                &json!({"id":"late"}),
+                Duration::from_millis(100),
+            )
+            .await;
+        assert!(matches!(late, Err(CallError::Timeout(_))), "{late:?}");
+        let mut lines = tokio::io::BufReader::new(child_in).lines();
+        assert_eq!(
+            lines.next_line().await.unwrap().unwrap(),
+            r#"{"id":"late"}"#
+        );
+        child_out
+            .write_all(br#"{"id":"late","result":1}"#)
+            .await
+            .unwrap();
+        child_out
+            .write_all(
+                b"
+",
+            )
+            .await
+            .unwrap();
+        child_out.write_all(br#"{"note":"after"}"#).await.unwrap();
+        child_out
+            .write_all(
+                b"
+",
+            )
+            .await
+            .unwrap();
+        // The late answer completed nothing visible; the next record is the first one handed on.
+        match tokio::time::timeout(Duration::from_secs(5), inbound.recv())
+            .await
+            .unwrap()
+        {
+            Some(Inbound::Record(record)) => assert_eq!(record, json!({"note":"after"})),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[tokio::test]
