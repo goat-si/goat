@@ -67,9 +67,6 @@ packages/contracts/src/agentSurface/resolve.ts
 packages/contracts/src/agentSurface/settingsAccess.ts
 packages/contracts/src/agentSurface/surfaceEntries.ts
 packages/contracts/src/agentSurface/types.ts
-packages/contracts/src/agentTerminal.ts
-packages/contracts/src/agentWorkspace.ts
-packages/contracts/src/applicationEvent.ts
 packages/contracts/src/assets.ts
 packages/contracts/src/assistantCitations.ts
 packages/contracts/src/assistantMessagePhase.ts
@@ -95,14 +92,12 @@ packages/contracts/src/channelBotNotes.ts
 packages/contracts/src/channelBrief.ts
 packages/contracts/src/channelChildWork.ts
 packages/contracts/src/channelCommon.ts
-packages/contracts/src/channelDeliverableRetry.ts
 packages/contracts/src/channelDeliverables.ts
-adapted:packages/contracts/src/channelGateway.ts a63be4ba51a6e9691385defc249c867f8d721501ee7226e8848724e74f2a04b6  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory on channel.updateBot; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
+adapted:packages/contracts/src/channelGateway.ts c40190c66a4518ed3db457ee0d8f3d823b7b9b18e7d856f2b3d7a373b2e22f1c  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory on channel.updateBot; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2); GOAT 2 v1 contracts prune: drops re-export of dead channelTaskReport.ts
 packages/contracts/src/channelLedger.ts
 packages/contracts/src/channelReception.ts
 adapted:packages/contracts/src/channelRpc.ts 111e069ee5140584cdc991af63f4a6230116327bf819fe7f0a5a6c7d1648a0ee  # channel.botChatTab RPC (#4246)
 packages/contracts/src/channelSkillProposal.ts
-packages/contracts/src/channelTaskReport.ts
 packages/contracts/src/channelWorkerObservation.ts
 packages/contracts/src/chatAttachment.ts
 packages/contracts/src/checkpointDiff.ts
@@ -125,13 +120,11 @@ packages/contracts/src/confirmDialog.ts
 packages/contracts/src/connectAssurance.ts
 packages/contracts/src/connectionCatalog.ts
 packages/contracts/src/contextMenu.ts
-packages/contracts/src/cua.ts
-packages/contracts/src/cuaCallReservation.ts
+adapted:packages/contracts/src/cua.ts 2ecd2100117be15bf5d5edacef4ac4693a8bfa60e5795fbfed632db00c3f7c8a  # GOAT 2 v1 contracts prune: drops re-export of dead cuaCallReservation.ts
 packages/contracts/src/cuaPrimitives.ts
 packages/contracts/src/decisionRpc.ts
 packages/contracts/src/decisions.ts
 packages/contracts/src/desktopAppActivation.ts
-packages/contracts/src/desktopBootstrap.ts
 packages/contracts/src/desktopBridgeParts.ts
 packages/contracts/src/desktopBrowser.ts
 packages/contracts/src/desktopCaptureConfig.ts
@@ -140,17 +133,15 @@ packages/contracts/src/desktopPermissions.ts
 packages/contracts/src/desktopPreviewFind.ts
 packages/contracts/src/desktopPreviewSessionStack.ts
 packages/contracts/src/desktopSshTarget.ts
-packages/contracts/src/desktopStopIntent.ts
 packages/contracts/src/desktopTray.ts
 packages/contracts/src/desktopWindowMaterial.ts
 adapted:packages/contracts/src/device.ts 8c4fb8c2aea935f1ef06264f4030932b182f11b8b45012b94752934ba8686a4e  # make DeviceToolOpenResult.agentDevice optional after retiring external agent CLI
 packages/contracts/src/disposableMachines.ts
 packages/contracts/src/editor.ts
 adapted:packages/contracts/src/environment.ts 62c9ff9a1c157bd724f4f8c6d8fd71f51f99d278a6ac0f0650c4eaeecee81264  # GOAT 2 ab50b64a3e + 967deac896: optional goatBotMemoryIsolation and hostProviderEnablement capabilities + Part 6A-4 blockedBrowserHosts; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
-packages/contracts/src/environmentHttp.ts
+adapted:packages/contracts/src/environmentHttp.ts 9ea4c9a135e14ff8c9cd7815ed75945e300eadd108125f8eefe2880878a575c4  # GOAT 2 v1 contracts prune: drops re-export of dead runtimeSessionRequest.ts
 packages/contracts/src/environmentSpeechHttp.ts
 packages/contracts/src/filesystem.ts
-packages/contracts/src/fleetGoal.ts
 packages/contracts/src/fleetHealth.ts
 packages/contracts/src/fleetResources.ts
 adapted:packages/contracts/src/git.ts 919ce473fecb5824aebe074e7a7154d8d46e318e69982bc7a0d905d8e605f2fe  # GOAT 2 9d37699aad (PR checkout): optional threadId on two git inputs; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
@@ -161,9 +152,7 @@ packages/contracts/src/goatBotSessionRouting.ts
 packages/contracts/src/goatBotSessionThread.ts
 packages/contracts/src/goatProjectFile.ts
 packages/contracts/src/goatSettingsFields.ts
-packages/contracts/src/goatclawLanes.ts
 packages/contracts/src/guestShare.ts
-packages/contracts/src/guestStream.ts
 packages/contracts/src/handoff.ts
 packages/contracts/src/handoffTransitionCommand.ts
 packages/contracts/src/hostPressure.ts
@@ -178,7 +167,7 @@ packages/contracts/src/hubParity.ts
 packages/contracts/src/hubProxy.ts
 packages/contracts/src/hubSettings.ts
 packages/contracts/src/humanStepResult.ts
-packages/contracts/src/index.ts
+adapted:packages/contracts/src/index.ts 3fc6aeb7ae00f87fdf649fed447cc93d0ed976bb8760d3f0ff5a3b6429d13770  # GOAT 2 v1 contracts prune: barrel drops 20 dead modules
 adapted:packages/contracts/src/ipc.ts e01f21db79041ca8138b09cb96fd96c4ff06f5cbd55024e6f102e243f3601d5a  # GOAT 2 browser2150 + perf1800 + verdict92 + slice-u1 + G2-1: idle close IPC, responsiveness, downloading/slow-loading, agentActive rendering signal, and cross-OS update staging/restart states
 adapted:packages/contracts/src/keybindings.ts 16f8de4627afc6d8dbe70d400b2f3e4046f854c8c19fe6e7cb0a8c69edb5dd7a  # GOAT 2 shortcut commands and labels
 packages/contracts/src/legacyT3Names.ts
@@ -190,12 +179,8 @@ packages/contracts/src/memoryAdministrationTools.ts
 packages/contracts/src/memoryCheckpointValidation.ts
 packages/contracts/src/memoryCodec.ts
 packages/contracts/src/memoryFloor.ts
-packages/contracts/src/memoryForget.ts
 packages/contracts/src/memoryGeneration.ts
 packages/contracts/src/memoryLimits.ts
-packages/contracts/src/memoryMcpTools.ts
-packages/contracts/src/memoryRecall.ts
-packages/contracts/src/memoryRemember.ts
 packages/contracts/src/memoryRpc.ts
 packages/contracts/src/memoryStoreBudget.ts
 packages/contracts/src/memorySuggestions.ts
@@ -227,14 +212,12 @@ packages/contracts/src/orchestrationV2ThreadFields.ts
 packages/contracts/src/orchestrationV2ThreadSubscription.ts
 packages/contracts/src/orchestrationV2WorkActive.ts
 packages/contracts/src/orchestrationV2WorkflowFileErrors.ts
-packages/contracts/src/orchestratorMcp.ts
-packages/contracts/src/orchestratorMcpCapabilities.ts
+adapted:packages/contracts/src/orchestratorMcp.ts e79c455356188c8756375f357a744acb4fd7dcca654041bb9ef5970067f92a14  # GOAT 2 v1 contracts prune: drops re-exports of dead orchestratorMcpCapabilities.ts and secretRequestTool.ts
 packages/contracts/src/orchestratorMcpCloudTask.ts
 packages/contracts/src/orchestratorMcpFailure.ts
 packages/contracts/src/orchestratorMcpReconcile.ts
 packages/contracts/src/orchestratorMcpScheduledTask.ts
 packages/contracts/src/orchestratorMcpStop.ts
-packages/contracts/src/orchestratorMcpThreadConfiguration.ts
 packages/contracts/src/orchestratorMcpThreadLineage.ts
 packages/contracts/src/orchestratorMcpThreadPullRequest.ts
 packages/contracts/src/orchestratorMcpThreadRun.ts
@@ -247,10 +230,9 @@ packages/contracts/src/piExtensionStatus.ts
 packages/contracts/src/preview.ts
 packages/contracts/src/previewActionFields.ts
 packages/contracts/src/previewAnnotationVoice.ts
-packages/contracts/src/previewAutomation.ts
+adapted:packages/contracts/src/previewAutomation.ts d38c44f4c5d22e09212e7fabe32ad56f85b74ea79bf9ee98eeb8b47a42858d65  # GOAT 2 v1 contracts prune: drops re-exports of dead previewAutomationInputHold.ts and previewUrlResolution.ts
 packages/contracts/src/previewAutomationControl.ts
 packages/contracts/src/previewAutomationDiagnostics.ts
-packages/contracts/src/previewAutomationInputHold.ts
 packages/contracts/src/previewAutomationOperations.ts
 packages/contracts/src/previewAutomationPrimitives.ts
 packages/contracts/src/previewAutomationRead.ts
@@ -258,20 +240,16 @@ packages/contracts/src/previewAutomationScreen.ts
 packages/contracts/src/previewAutomationSession.ts
 packages/contracts/src/previewAutomationSnapshot.ts
 packages/contracts/src/previewCapture.ts
-packages/contracts/src/previewHandoff.ts
 packages/contracts/src/previewLogsFilters.ts
 packages/contracts/src/previewSession.ts
-packages/contracts/src/previewUrlResolution.ts
 packages/contracts/src/previewWaitState.ts
 adapted:packages/contracts/src/project.ts 85e10ca449ddb69f2f5d3d296c5f771ce1bad710e0d8e891c836cd46f60a948e  # GOAT 2 DF3 2367d73141 (P0): ProjectWriteFileInput requires threadId and carries the optional machine so the host binds the write to the thread
 packages/contracts/src/projectClone.ts
 packages/contracts/src/provider.ts
 packages/contracts/src/providerCapabilityParts.ts
 packages/contracts/src/providerDiagnosis.ts
-packages/contracts/src/providerHomeRequest.ts
 packages/contracts/src/providerHostSync.ts
 packages/contracts/src/providerInstance.ts
-packages/contracts/src/providerManagement.ts
 packages/contracts/src/providerOnboarding.ts
 packages/contracts/src/providerPolicy.ts
 packages/contracts/src/providerReplay.ts
@@ -293,20 +271,17 @@ packages/contracts/src/remoteAccess.ts
 packages/contracts/src/remoteLaunchesRpc.ts
 packages/contracts/src/remoteReports.ts
 packages/contracts/src/repositoryInventory.ts
-packages/contracts/src/repositoryReference.ts
 packages/contracts/src/resourceTelemetry.ts
 packages/contracts/src/review.ts
 packages/contracts/src/reviewLedger.ts
 packages/contracts/src/rpc.ts
 packages/contracts/src/rpcPreviewSessions.ts
-packages/contracts/src/runtimeSessionRequest.ts
 packages/contracts/src/scheduledTask.ts
 packages/contracts/src/scheduledTaskRecentRuns.ts
 packages/contracts/src/screenCode.ts
 packages/contracts/src/screenTargetApi.ts
 packages/contracts/src/secretReference.ts
 packages/contracts/src/secretRequest.ts
-packages/contracts/src/secretRequestTool.ts
 packages/contracts/src/server.ts
 packages/contracts/src/serverActivity.ts
 packages/contracts/src/serverCapabilityFields.ts
@@ -337,7 +312,6 @@ packages/contracts/src/textGenerators.ts
 packages/contracts/src/themeRpc.ts
 packages/contracts/src/threadFamilyLookup.ts
 packages/contracts/src/threadFork.ts
-packages/contracts/src/threadMetadataMcp.ts
 packages/contracts/src/threadPullRequest.ts
 packages/contracts/src/threadReplica.ts
 packages/contracts/src/threadResult.ts
@@ -353,8 +327,6 @@ packages/contracts/src/vcs.ts
 packages/contracts/src/vcsStatusRpc.ts
 packages/contracts/src/voice.ts
 packages/contracts/src/voiceWav.ts
-packages/contracts/src/worktreeHolderLimits.ts
-packages/contracts/src/worktreeMcp.ts
 packages/contracts/src/worktreePreparation.ts
 packages/contracts/src/worktreeRetention.ts
 packages/contracts/src/worktreeSetup.ts
