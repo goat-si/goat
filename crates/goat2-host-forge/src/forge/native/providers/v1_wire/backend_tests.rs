@@ -511,3 +511,53 @@ fn selecting_the_lane_providers_routes_them_natively_and_leaves_the_rest_on_the_
     );
     assert_eq!(router.route("bitbucket"), Route::Helper);
 }
+
+#[tokio::test]
+async fn the_helper_servers_provider_rules_refuse_before_the_provider() {
+    let cases = [
+        (
+            "pr.run_action",
+            json!({"action": "close", "headSha": "abc"}),
+            ForgeError::WritePrecondition,
+        ),
+        (
+            "pr.run_action",
+            json!({"action": "merge", "headSha": "abc", "stackNumber": 2}),
+            ForgeError::WritePrecondition,
+        ),
+        (
+            "pr.run_action",
+            json!({"action": "dismiss-review", "reviewId": "1", "message": "m"}),
+            ForgeError::Transport,
+        ),
+        (
+            "pr.run_action",
+            json!({"action": "rerun-all-checks"}),
+            ForgeError::Transport,
+        ),
+        (
+            "pr.submit_review",
+            json!({"verdict": "approve", "body": "", "comments": [], "revision": {"headSha": "a"}}),
+            ForgeError::WritePrecondition,
+        ),
+        (
+            "pr.update_comment",
+            json!({"commentId": "1", "kind": "delete-issue-comment", "body": ""}),
+            ForgeError::Transport,
+        ),
+    ];
+    for (method, input, expected) in cases {
+        let backend = backend(Scripted::new(|_, _| Ok(json!({}))));
+        let answer = backend.rpc(method, input.clone(), &admitted()).await;
+        assert_eq!(answer, Err(expected), "{method} {input}");
+        assert!(backend.provider().calls.lock().unwrap().is_empty());
+    }
+    let backend = backend(Scripted::new(|_, _| Ok(json!({}))));
+    let merge = json!({"action": "merge", "headSha": "abc", "mergeMethod": "squash"});
+    assert!(
+        backend
+            .rpc("pr.run_action", merge, &admitted())
+            .await
+            .is_ok()
+    );
+}

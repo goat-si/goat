@@ -9,6 +9,7 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "../../../../../..");
 const fixtures = path.resolve(import.meta.dirname, "..");
 const token = "replay-wire-token-CANARY";
+const { extraScenarios, zipStored, zipDeflated } = await import("./scenarios.ts");
 const scenarios = [
   { provider: "azure-devops", name: "pr-diff-one-file", method: "pr.diff", status: 200, success: true, azureDiff: true },
   { provider: "bitbucket", name: "pr-diff-one-file", method: "pr.diff", status: 200, success: true, diff: true },
@@ -32,6 +33,7 @@ const scenarios = [
   ...[401, 403, 404, 429].flatMap(status => ["azure-devops", "bitbucket"].map(provider => ({ provider, name: `pr-get-http-${status}`, status }))),
   ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-get-malformed-json", status: 200, body: "{broken" })),
   ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-get-redirect", status: 302, location: "http://127.0.0.1:1/redirected" })),
+  ...extraScenarios,
 ];
 
 const selected = scenarios.filter(item => process.argv.length <= 2 || process.argv.slice(2).includes(item.name));
@@ -59,6 +61,18 @@ for (const scenario of selected) {
     try { parsed = headers["content-type"]?.split(";")[0]?.trim() === "application/json" && body ? JSON.parse(body) : undefined; } catch { parsed = undefined; }
     if (parsed === undefined) request.body = body; else request.json = parsed;
     let responseBody = scenario.body ?? "";
+    let routed: { status: number; body: string; type: string; headers?: Array<[string, string]> } | undefined;
+    if (scenario.routes) {
+      const line = `${req.method} ${req.url}`;
+      const used = scenario.used ??= new Map();
+      // A route answers once per listed occurrence; the last occurrence answers again.
+      const index = scenario.routes.findIndex((route, at) => new RegExp(route[0]).test(line) && (used.get(at) ?? 0) < (route[4]?.times ?? Infinity));
+      if (index === -1) throw new Error(`${scenario.name}: no route for ${line}`);
+      used.set(index, (used.get(index) ?? 0) + 1);
+      const [, status, bodyValue, type, options] = scenario.routes[index];
+      const text = typeof bodyValue === "string" ? bodyValue : bodyValue instanceof Uint8Array ? null : JSON.stringify(bodyValue);
+      routed = { status, body: text === null ? Buffer.from(bodyValue).toString("latin1") : text.replaceAll("@ORIGIN@", origin), type: type ?? "application/json", headers: options?.headers };
+    }
     if (scenario.success) {
       const url = req.url ?? "";
       const bitbucket = scenario.provider === "bitbucket";
@@ -89,14 +103,18 @@ for (const scenario of selected) {
         : JSON.stringify(/pullrequests\/7(?:\?|$)/i.test(url) ? pullRequest : bitbucket ? { values: [] } : { value: [] });
     }
     const negotiate = scenario.negotiate && exchanges.length === 0;
-    const response = { status: negotiate ? 400 : scenario.azureDiff && (req.url ?? "").includes("/blobs") ? 404 : scenario.status,
+    const response = routed ? { status: routed.status, headers: [["content-type", routed.type], ...(routed.headers ?? [])], body: routed.body } : { status: negotiate ? 400 : scenario.azureDiff && (req.url ?? "").includes("/blobs") ? 404 : scenario.status,
       headers: [["content-type", scenario.html ? "text/html" : "application/json"]],
       body: negotiate ? JSON.stringify({ typeKey: "VssVersionOutOfRangeException" }) : responseBody };
-    if (scenario.location) response.headers.push(["location", scenario.location]);
-    if (scenario.status === 429) response.headers.push(["retry-after", "30"]);
+    if (!routed && scenario.location) response.headers.push(["location", scenario.location]);
+    if (!routed && scenario.status === 429) response.headers.push(["retry-after", "30"]);
     exchanges.push({ request, response });
     res.writeHead(response.status, Object.fromEntries(response.headers));
-    res.end(response.body);
+    if (routed && response.headers[0][1] === "application/zip") {
+      const bytes = Buffer.from(response.body, "latin1");
+      exchanges[exchanges.length - 1].response = { status: response.status, headers: response.headers, bodyBase64: bytes.toString("base64") };
+      res.end(bytes);
+    } else res.end(response.body);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -124,11 +142,14 @@ for (const scenario of selected) {
     const settings = bitbucket ? { trustedHosts: { bitbucket: [host] } } : {};
     const initialized = await call(1, "initialize", { protocol: 1, driver: "v1", settings });
     if (!initialized.result) throw new Error(`initialize failed: ${JSON.stringify(initialized)}`);
-    const params = { cwd: "/", host, repository: bitbucket ? "acme/web" : "coll/proj/_git/repo", ...(scenario.list ? { scopeId: "scope", state: "open", involvement: "all", limit: 10 } : { number: 7 }),
-      credential: { provider: scenario.provider, origin, account: "person@example.test", sourceFingerprint: "fixture", value: token, ...(bitbucket ? { secretKind: scenario.apiToken ? "apiToken" : "accessToken" } : {}) }, ...(scenario.write ? (scenario.input ?? { body: "Hello from fixture" }) : {}) };
+    const credential = { provider: scenario.provider, origin, account: "person@example.test", sourceFingerprint: "fixture", value: token, ...(bitbucket ? { secretKind: scenario.apiToken ? "apiToken" : "accessToken" } : {}) };
+    const params = scenario.providers ? { cwd: "/", credential } : { cwd: "/", host, repository: bitbucket ? "acme/web" : "coll/proj/_git/repo", ...(scenario.list ? { scopeId: "scope", state: "open", involvement: "all", limit: 10, ...(scenario.listParams ?? {}) } : { number: 7 }),
+      credential, ...(scenario.write ? (scenario.input ?? { body: "Hello from fixture" }) : {}), ...(scenario.extra ?? {}) };
     const method = scenario.method ?? "pr.get";
     const reply = await call(2, method, params);
-    if (!exchanges.length) throw new Error(`${scenario.name}: helper made no upstream request`);
+    if (!exchanges.length && !scenario.noRequest) throw new Error(`${scenario.name}: helper made no upstream request`);
+    if (exchanges.length && scenario.noRequest) throw new Error(`${scenario.name}: helper made an upstream request`);
+    if (scenario.expect && (reply.error?.code ?? "result") !== scenario.expect) throw new Error(`${scenario.name}: expected ${scenario.expect}, got ${JSON.stringify(reply.error ?? reply.result).slice(0, 300)}`);
     if (scenario.wrong && !reply.error) throw new Error(`${scenario.name}: helper accepted the wrong number`);
     const rpc = { method, params };
     if ((scenario.success || scenario.write) && !scenario.wrong && reply.error) throw new Error(`${scenario.name}: helper failed: ${reply.error.code}`);
