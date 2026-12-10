@@ -6,7 +6,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { useTerminalSummariesAcross } from "../terminal/lens/useTerminalSummariesAcross";
+import { useTerminalSummariesAcross } from "../terminal/useTerminalSummariesAcross";
 import { setThreadsTabFilter, useThreadsTabFilter } from "./threadsTabFilter";
 import { WORKSPACE_TAB_HEADER } from "./WorkspaceTabHeader";
 

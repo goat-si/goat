@@ -5,7 +5,6 @@ import {
   machineChips,
   recentFolderChips,
   resolveTerminalSheetFolder,
-  type NewSheetMode,
 } from "@goat2/client";
 import { AuthTerminalOperateScope, type EnvironmentId } from "@goat/contracts";
 import { useNavigation } from "@react-navigation/native";
@@ -13,6 +12,7 @@ import { useState } from "react";
 import { Pressable, ScrollView, TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -20,14 +20,14 @@ import { readEnvironmentScope } from "../../state/session";
 import { useProjects, useThreadShells } from "../../state/entities";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { openTerminalInThread } from "../terminal/lens/openTerminalInThread";
-import { useTerminalSummariesAcross } from "../terminal/lens/useTerminalSummariesAcross";
+import { openTerminalInThread } from "../terminal/openThreadTerminal";
+import { useTerminalSummariesAcross } from "../terminal/useTerminalSummariesAcross";
 
 /**
- * The phone's unified "+" sheet (Part 7 MUX-4): [Chat | Terminal]. Chat starts the usual new chat. Terminal picks a
- * machine (online first; offline ones are disabled) and a folder (up to six recent ones, home, or a typed path) and
- * opens a terminal there. Terminals run inside a chat on the host, so the terminal joins the machine's most recent chat
- * in that folder, else its most recent chat.
+ * The phone's unified "+" sheet (Part 7 MUX-4): two named choices. New chat starts the usual new chat in one tap. New
+ * terminal unfolds its machine (online first; offline ones are disabled) and folder (up to six recent ones, home, or a
+ * typed path), both already filled in, so Open terminal is one more tap. Terminals run inside a chat on the host, so the
+ * terminal joins the machine's most recent chat in that folder, else its most recent chat.
  */
 export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; readonly onClose: () => void }) {
   const gt = useSafeGT();
@@ -37,7 +37,7 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
   const surface = themeVariables["--color-card"];
   const border = themeVariables["--color-border"];
   const muted = themeVariables["--color-foreground-muted"];
-  const [mode, setMode] = useState<NewSheetMode>("chat");
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const environments = useWorkspaceEnvironments();
   const chips = machineChips(
     environments.map((environment) => ({
@@ -120,23 +120,64 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
     </Pressable>
   );
 
+  const choice = (input: {
+    readonly testID: string;
+    readonly icon: AppSymbolName;
+    readonly title: string;
+    readonly detail: string;
+    readonly expanded?: boolean;
+    readonly onPress: () => void;
+  }) => (
+    <Pressable
+      testID={input.testID}
+      accessibilityRole="button"
+      accessibilityLabel={input.title}
+      accessibilityHint={input.detail}
+      {...(input.expanded === undefined ? {} : { accessibilityState: { expanded: input.expanded } })}
+      onPress={input.onPress}
+      style={{
+        minHeight: 64,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: input.expanded ? ink : border,
+        backgroundColor: surface,
+      }}
+    >
+      <SymbolView name={input.icon} size={20} tintColor={ink} type="monochrome" />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={{ color: ink, fontSize: 16, fontWeight: "600" }}>{input.title}</Text>
+        <Text style={{ color: muted, fontSize: 13 }}>{input.detail}</Text>
+      </View>
+    </Pressable>
+  );
+
   return (
     <Sheet title={gt("New")} onClose={props.onClose}>
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} keyboardShouldPersistTaps="handled">
-        <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 8 }}>
-          {chip("chat", gt("Chat"), mode === "chat", false, () => setMode("chat"), "new-sheet-chat")}
-          {chip("terminal", gt("Terminal"), mode === "terminal", false, () => setMode("terminal"), "new-sheet-terminal")}
-        </View>
-        {mode === "chat" ? (
-          <Button
-            tone="primary"
-            label={gt("Start chat")}
-            onPress={() => {
-              props.onClose();
-              props.onNewChat();
-            }}
-          />
-        ) : (
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="handled">
+        {choice({
+          testID: "new-sheet-chat",
+          icon: { ios: "bubble.left", android: "chat_bubble" },
+          title: gt("New chat"),
+          detail: gt("Ask an agent in a new conversation"),
+          onPress: () => {
+            props.onClose();
+            props.onNewChat();
+          },
+        })}
+        {choice({
+          testID: "new-sheet-terminal",
+          icon: "terminal",
+          title: gt("New terminal"),
+          detail: gt("Open a shell on one of your machines"),
+          expanded: terminalOpen,
+          onPress: () => setTerminalOpen((open) => !open),
+        })}
+        {terminalOpen ? (
           <>
             <Text style={{ color: muted, fontSize: 13 }}>{gt("Machine")}</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
@@ -194,7 +235,7 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
               }}
             />
           </>
-        )}
+        ) : null}
       </ScrollView>
     </Sheet>
   );

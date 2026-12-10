@@ -13,10 +13,10 @@ export const LINUX_MAX_GLIBCXX_VERSION: readonly [number, number, number] = [3, 
 export const LINUX_MAX_GLIBCXX_VERSION_STRING = "3.4.25";
 export const LINUX_MAX_CXXABI_VERSION: readonly [number, number, number] = [1, 3, 11];
 export const LINUX_MAX_CXXABI_VERSION_STRING = "1.3.11";
-export const MACOS_MAX_MINOS_VERSION: readonly [number, number] = [13, 0];
-export const MACOS_MAX_MINOS_VERSION_STRING = "13.0";
+export const MACOS_MAX_MINOS_VERSION: readonly [number, number] = [13, 5];
+export const MACOS_MAX_MINOS_VERSION_STRING = "13.5";
 // Upstream Node.js v26.x darwin-arm64 official binary ships with LC_BUILD_VERSION minos 13.5 (sdk 15.5);
-// GOAT's own macOS binaries and Electron .app remain strictly <= 13.0.
+// The desktop app declares the same minimum, so every bundled binary must run on macOS 13.5.
 export const MACOS_SERVER_NODE_MAX_MINOS_VERSION: readonly [number, number] = [13, 5];
 export const MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING = "13.5";
 

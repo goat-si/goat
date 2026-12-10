@@ -15,6 +15,8 @@ import { copyThreadShell } from "../../lib/copyThreadReference";
 import { useSafeGT } from "../../i18n/safeGT";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { openConversationFind } from "../conversation-find/conversationFindStore";
+import { terminalButtonActive, terminalButtonLabel } from "./ThreadGitControls";
+import { projectScriptMenuLabel } from "@goat/shared/projectScripts";
 
 export function ThreadHeader(
   props: Parameters<typeof useThreadHeaderOptions>[0] & {
@@ -34,7 +36,7 @@ export function ThreadHeader(
   const gt = useSafeGT();
   const { layout, panes, toggleAuxiliaryPane, composerKeyboardActive } =
     useAdaptiveWorkspaceLayout();
-  const { onOpenTerminal, onMergeBack } = props.gitControls;
+  const { onOpenTerminal, onMergeBack, terminalButton } = props.gitControls;
   const native = useThreadHeaderOptions({
     ...props,
     subtitle: props.subtitle,
@@ -66,8 +68,18 @@ export function ThreadHeader(
           onPress: () => openConversationFind(scopedThreadKey(environmentId, threadId)),
         },
       ];
+  // Phones' [>_] is a plain button, so the project's scripts sit here; each opens its run on the terminal screen.
+  const scriptActions: ReadonlyArray<SideChatHeaderAction> =
+    terminalButton && props.gitControls.canOperateTerminal
+      ? props.gitControls.projectScripts.map((script) => ({
+          id: "project-script:" + script.id,
+          title: gt("Run {script}", { script: projectScriptMenuLabel(script) }),
+          onPress: () => void props.gitControls.onRunProjectScript(script),
+        }))
+      : [];
   const historyActions = [
     ...copyThreadAction,
+    ...scriptActions,
     ...(props.sideChatActions ?? []),
     ...(props.draft || props.remoteManagementReason
       ? []
@@ -132,11 +144,21 @@ export function ThreadHeader(
       });
     }
     if (props.hasWorkspaceRoot && props.gitControls.canOpenTerminal) {
-      actions.push({
-        accessibilityLabel: "Open terminal",
-        icon: "terminal",
-        onPress: () => onOpenTerminal(null),
-      });
+      // Phones: one tap to the thread's terminal screen, selected while a terminal runs.
+      actions.push(
+        terminalButton
+          ? {
+              accessibilityLabel: terminalButtonLabel(terminalButton, gt),
+              icon: "terminal",
+              selected: terminalButtonActive(terminalButton),
+              onPress: terminalButton.onPress,
+            }
+          : {
+              accessibilityLabel: "Open terminal",
+              icon: "terminal",
+              onPress: () => onOpenTerminal(null),
+            },
+      );
     }
     if (props.localWorkspaceAvailable !== false) {
       actions.push({
@@ -158,6 +180,8 @@ export function ThreadHeader(
     panes.auxiliaryPaneVisible,
     props.onOpenFilesInspector,
     onOpenTerminal,
+    terminalButton,
+    gt,
     onMergeBack,
     props.onOpenGitInspector,
     toggleAuxiliaryPane,
@@ -180,6 +204,7 @@ export function ThreadHeader(
           props.remoteManagementReason,
           historyActions.length,
           props.sideChatActions?.map((action) => action.title).join("\n"),
+          scriptActions.map((action) => action.id).join("\n"),
           props.title,
           history.select,
           follow.select,
