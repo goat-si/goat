@@ -721,7 +721,14 @@ pub fn cli_scope_args(
 const MAX_AUTH_STATE_BYTES: u64 = 4_096;
 const MAX_OAUTH_TOKEN_BYTES: u64 = 64 * 1024;
 
-/// Check whether `dir` is a real directory (never a symlink) without following links on Unix.
+/// `FILE_FLAG_OPEN_REPARSE_POINT`: open a symlink or junction itself, never its target.
+#[cfg(windows)]
+const WINDOWS_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// `FILE_FLAG_BACKUP_SEMANTICS`: required to open a directory handle at all on Windows.
+#[cfg(windows)]
+const WINDOWS_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+/// Check whether `dir` is a real directory (never a symlink or junction) without following links.
 fn is_real_dir_no_follow(dir: &Path) -> bool {
     let mut options = std::fs::File::options();
     options.read(true);
@@ -733,7 +740,7 @@ fn is_real_dir_no_follow(dir: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
+        options.custom_flags(WINDOWS_OPEN_REPARSE_POINT | WINDOWS_BACKUP_SEMANTICS);
     }
     match options.open(dir) {
         Ok(file) => file.metadata().is_ok_and(|meta| meta.file_type().is_dir()),
@@ -756,7 +763,7 @@ fn read_regular_file_no_follow(path: &Path, max_bytes: u64) -> Result<Option<Vec
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
+        options.custom_flags(WINDOWS_OPEN_REPARSE_POINT);
     }
     let file = match options.open(path) {
         Ok(file) => file,
@@ -990,6 +997,37 @@ pub fn spawn_args(harness_path: Option<&Path>, profile: &AntigravityProfile) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_real_dir_no_follow_accepts_real_dirs_and_refuses_links_files_and_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+
+        assert!(is_real_dir_no_follow(&real), "a plain directory is real");
+        assert!(!is_real_dir_no_follow(&file), "a file is not a directory");
+        assert!(!is_real_dir_no_follow(&dir.path().join("missing")));
+
+        let link = dir.path().join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // A junction needs no privilege on Windows, unlike a directory symlink.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&real)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(link.is_dir(), "the link resolves to the real directory");
+        assert!(!is_real_dir_no_follow(&link), "a link is never followed");
+    }
 
     const LOOPBACK: &str = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_type=code&state=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A43123%2F";
 
