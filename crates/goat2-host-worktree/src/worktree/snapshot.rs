@@ -648,7 +648,10 @@ impl SnapshotStore {
     /// Read, change and write the ledger under its lock; an unreadable ledger is never
     /// overwritten.
     fn update<R>(&self, f: impl FnOnce(&mut Vec<SnapshotRow>) -> R) -> Result<R, String> {
-        let _g = self.lock.lock().unwrap();
+        let _g = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut rows = self.read()?;
         let out = f(&mut rows);
         self.write(rows)?;
@@ -656,7 +659,10 @@ impl SnapshotStore {
     }
 
     pub fn rows(&self) -> Result<Vec<SnapshotRow>, String> {
-        let _g = self.lock.lock().unwrap();
+        let _g = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.read()
     }
 

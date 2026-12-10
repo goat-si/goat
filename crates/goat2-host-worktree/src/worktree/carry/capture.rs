@@ -414,7 +414,10 @@ pub async fn capture_snapshot(git: &Git, source: &Path) -> Result<Snapshot, GitC
     .await?;
     #[cfg(test)]
     {
-        let pause = test_hooks::AFTER_ADD.lock().unwrap().remove(&root);
+        let pause = test_hooks::AFTER_ADD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&root);
         if let Some(pause) = pause {
             pause.ready.notify_one();
             pause.release.notified().await;

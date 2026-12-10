@@ -113,7 +113,9 @@ pub async fn try_recover_from_trash(
     if candidates.len() != 1 {
         return Ok(None);
     }
-    let (candidate, admin_real) = candidates.into_iter().next().expect("checked len == 1");
+    let Some((candidate, admin_real)) = candidates.into_iter().next() else {
+        return Ok(None);
+    };
 
     // Serialize with `removal.rs::forget_entry` under the repository's admin lock, re-verifying
     // that the admin entry is still intact and the destination is still absent.
