@@ -281,3 +281,11 @@ describe("windows-signing CLI", () => {
     }
   });
 });
+
+describe("signing result", () => {
+  it("counts unsigned parts and blocks enforced dry runs", async () => {
+    const lines: string[] = [];
+    assert.equal(await runCli(["result"], { env: { GOAT2_SIGNPATH_ENABLED: "on", DRY_RUN: "true", MATRIX_KEY: "win-x64" }, write: (s) => lines.push(s), runner: authenticodeRunner({}) }), 0);
+    assert.match(lines.join(""), /::error::/u);
+  });
+});
