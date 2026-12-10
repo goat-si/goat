@@ -353,19 +353,79 @@ impl AccountUsage {
         })
     }
 
-    /// Latest future `resets_at` across exhausted rate-limit windows at `now_ms`.
+    /// When every exhausted window has reset (GOAT 1 codexUsageLimitResetAt,
+    /// codexUsageLimits.ts:231-244): the latest `resets_at` among them, if it is after `now_ms`.
+    /// An exhausted window without a reset makes the whole reset unknown, so a resume never
+    /// fires at one window's reset while another is still spent.
     pub fn usage_limit_reset_at(&self, now_ms: i64) -> Option<String> {
         let windows = self.merged.as_ref().map(windows)?;
-        windows
+        let mut latest: Option<(i64, String)> = None;
+        for w in windows
             .into_iter()
             .filter(|w| w.exhausted.unwrap_or(w.used_percent >= 100.0))
-            .filter_map(|w| {
-                let at = w.resets_at?;
-                let ms = goat2_engine_api::parse_rfc3339_ms(&at)?;
-                (ms > now_ms).then_some((ms, at))
-            })
-            .max_by_key(|(ms, _)| *ms)
-            .map(|(_, at)| at)
+        {
+            let at = w.resets_at?;
+            let ms = goat2_engine_api::parse_rfc3339_ms(&at)?;
+            if latest.as_ref().is_none_or(|(best, _)| ms > *best) {
+                latest = Some((ms, at));
+            }
+        }
+        latest.filter(|(ms, _)| *ms > now_ms).map(|(_, at)| at)
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+
+    fn window(used_percent: f64, resets_at: Option<i64>) -> Option<Option<RateLimitWindow>> {
+        Some(Some(
+            serde_json::from_value(serde_json::json!({
+                "usedPercent": used_percent,
+                "resetsAt": resets_at,
+            }))
+            .unwrap(),
+        ))
+    }
+
+    fn usage(
+        primary: Option<Option<RateLimitWindow>>,
+        secondary: Option<Option<RateLimitWindow>>,
+    ) -> AccountUsage {
+        let mut snapshot: RateLimitSnapshot =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        snapshot.primary = primary;
+        snapshot.secondary = secondary;
+        let mut usage = AccountUsage::default();
+        usage.on_update(snapshot);
+        usage
+    }
+
+    /// GOAT 1 codexUsageLimitResetAt: every exhausted window must reset first, and an exhausted
+    /// window without a reset leaves the reset unknown.
+    #[test]
+    fn the_reset_waits_for_every_exhausted_window_and_is_unknown_when_one_has_none() {
+        let now = 1_900_000_000_000;
+        let both = usage(
+            window(100.0, Some(1_900_003_600)),
+            window(100.0, Some(1_900_090_000)),
+        );
+        assert_eq!(
+            both.usage_limit_reset_at(now),
+            Some(crate::items::rfc3339_ms(1_900_090_000_000))
+        );
+        let one_spent = usage(
+            window(100.0, Some(1_900_003_600)),
+            window(40.0, Some(1_900_090_000)),
+        );
+        assert_eq!(
+            one_spent.usage_limit_reset_at(now),
+            Some(crate::items::rfc3339_ms(1_900_003_600_000))
+        );
+        let unknown = usage(window(100.0, Some(1_900_003_600)), window(100.0, None));
+        assert_eq!(unknown.usage_limit_reset_at(now), None);
+        let past = usage(window(100.0, Some(1_800_000_000)), None);
+        assert_eq!(past.usage_limit_reset_at(now), None);
     }
 }
 

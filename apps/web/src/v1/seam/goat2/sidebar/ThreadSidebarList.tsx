@@ -11,7 +11,8 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
-import { DndContext, closestCenter, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
+import { usePinnedRowsDnd } from "./usePinnedRowsDnd.ts";
+import { DndContext, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import * as Schema from "effect/Schema";
@@ -40,7 +41,7 @@ import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
 import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
-import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
+import { SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardEnvironmentId, cardShell, effectiveWokeAt, projectFolderOf, resolveCardWokeAt, type Goat2EnvironmentThreadShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { useUiStateStore } from "../../uiStateStore.ts";
@@ -408,25 +409,14 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   if (pinDropLanded) setPinDrop(null);
   // One motion instance for the list's lifetime (declared before finishPinDrag, which releases it).
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
-  // v1 Sidebar.tsx:1479-1492 (pointerSensorOptions without the context drag) and 1428-1431 (modifiers).
+  // v1 Sidebar.tsx:1428-1431 (modifiers); the pointer sensor's options are in usePinnedRowsDnd.
   const finishPinDrag = (started: boolean) => {
     if (started) motion.current?.release();
   };
-  // One options object (finishPinDrag never changes): useSensor memoizes on it, and new sensors give DndContext new
-  // activators, which re-rendered every row.
-  const [pointerSensorOptions] = useState(() => ({ distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }));
-  const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
-  // The same keys keep the same array and collision function (PERF-P0-05): dnd-kit's SortableContext and DndContext
-  // hand every row a new context value when either changes, which re-rendered every row on each card frame.
+  // The same keys keep the same sortable ids and collision function, and the sensors never change (PERF-P0-05):
+  // dnd-kit's SortableContext and DndContext hand every row a new context value when any of them changes.
   const pinnedSortableKeys = (isGroupedNonActivity || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf).join("\n");
-  // React Compiler caches both on pinnedSortableKeys.
-  const pinnedSortable = pinnedSortableKeys === "" ? [] : pinnedSortableKeys.split("\n");
-  // Only another shown pinned row is a target: every other row is a sortable that never drags (GOAT 2 has no drag
-  // into or out of Pinned yet).
-  const pinnedCollision: CollisionDetection = (args) => {
-    const pinnedSortableSet = new Set(pinnedSortable);
-    return closestCenter({ ...args, droppableContainers: args.droppableContainers.filter((c) => pinnedSortableSet.has(String(c.id))) });
-  };
+  const { dndSensors, pinnedSortable, pinnedCollision } = usePinnedRowsDnd(pinnedSortableKeys, finishPinDrag);
   // v1 handleThreadDragEnd, plan "reorder-pinned" (Sidebar.tsx:1796-1945, planPinnedReorder): the moved row gets a
   // key between its new neighbours, or the shown pins get spread keys when there is no room; the writes go one by one
   // and stop at the first refusal.
