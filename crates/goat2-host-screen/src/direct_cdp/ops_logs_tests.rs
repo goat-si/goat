@@ -12,7 +12,7 @@ console.warn("careful");
 console.log("see https://user:pass@example.com/cb?code=abc123&state=x#frag:12:3 now");
 console.log("pw:" + document.getElementById("pw").value);
 fetch("/missing").catch(() => {});
-setTimeout(() => { throw new Error("boom"); }, 0);
+queueMicrotask(() => { throw new Error("boom"); });
 </script></body></html>"#;
 
 fn entries(logs: &Value) -> Vec<Value> {
@@ -86,13 +86,15 @@ async fn logs_carry_console_exceptions_and_failed_requests_redacted() {
         all.iter().any(|e| e["kind"] == "exception")
             && all.iter().any(|e| e["kind"] == "network_failed")
     };
-    let mut logs = read().await;
+    // Bounded poll (10 s) until the asynchronous entries (exception, failed request) arrived.
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+    let mut logs = Value::Null;
     for _ in 0..200 {
+        tick.tick().await;
+        logs = read().await;
         if complete(&logs) {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        logs = read().await;
     }
     assert!(complete(&logs), "{logs}");
     assert_eq!(logs["version"], 1);
