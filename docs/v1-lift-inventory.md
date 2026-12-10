@@ -549,6 +549,7 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | apps/web/src/components/BranchToolbarEnvironmentSelector.tsx | ./EnvironmentMachineIcon | LIFT | apps/web/src/components/EnvironmentMachineIcon.tsx |
 | apps/web/src/components/BranchToolbarEnvironmentSelector.tsx | ./chat/composerEventScope | LIFT | apps/web/src/components/chat/composerEventScope.ts |
 | apps/web/src/components/BranchToolbarEnvironmentSelector.tsx | ./ui/select | LIFT | apps/web/src/components/ui/select.tsx |
+| apps/web/src/components/ChatMarkdown.tsx | ~/seam/goat2/motion/index | SEAM | apps/web/src/v1/seam/goat2/motion/index.ts |
 | apps/web/src/components/ChatMarkdown.tsx | ./chat/selectInlineCode | LIFT | apps/web/src/components/chat/selectInlineCode.ts |
 | apps/web/src/components/ChatMarkdown.tsx | ../env | LIFT | apps/web/src/env.ts |
 | apps/web/src/components/ChatMarkdown.tsx | @goat/shared/path | LIFT | packages/shared/src/path.ts |

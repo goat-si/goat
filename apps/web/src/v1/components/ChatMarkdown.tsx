@@ -1,3 +1,4 @@
+import { StreamingWordReveal } from "~/seam/goat2/motion/index";
 import { selectInlineCode } from "./chat/selectInlineCode";
 import { isElectronRenderer } from "../env";
 import { resolveWorkspaceFilePath } from "@goat/shared/path";
@@ -233,6 +234,7 @@ interface ChatMarkdownProps {
   environmentId?: EnvironmentId | undefined;
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
   isStreaming?: boolean;
+  revealStreamingTail?: boolean;
   /** Identifies a streaming reply across remounts, so text already shown does not fade in again. */
   streamingId?: string | undefined;
   skills?: ReadonlyArray<ServerProviderSkill>;
@@ -899,6 +901,7 @@ const ChatMarkdownRendererContext = React.createContext<
 >(null!);
 // Isolate streamed source text from the renderer context; only offset-based renderers need it.
 const ChatMarkdownTextContext = React.createContext("");
+const StreamingTailContext = React.createContext(false);
 const ChatMarkdownBlockIndexContext = React.createContext(0);
 // A quote card is a block. These say nothing else shares its paragraph or list item on that side.
 const LIST_MARKER = String.raw`(?:[-*+]|\d+[.)])[ \t]+`;
@@ -940,9 +943,14 @@ const CHAT_MARKDOWN_COMPONENTS = {
     }
     return <div {...props}>{children}</div>;
   },
-  p: function MarkdownParagraph({ node: _node, children, ...props }) {
+  p: function MarkdownParagraph({ node, children, ...props }) {
     const { skills, threadRef } = use(ChatMarkdownRendererContext);
-    return <p {...props}>{renderSkillInlineMarkdownChildren(children, skills, threadRef)}</p>;
+    const source = use(ChatMarkdownTextContext);
+    const reveal = use(StreamingTailContext);
+    const rendered = renderSkillInlineMarkdownChildren(children, skills, threadRef);
+    const plain = node?.children.length === 1 && node.children[0]?.type === "text" &&
+      typeof children === "string" && rendered === children && source.trim() === children;
+    return <p {...props}>{reveal && plain ? <StreamingWordReveal text={children} active /> : rendered}</p>;
   },
   blockquote: function MarkdownBlockquote({ node: _node, children, ...props }) {
     const alertKind = String((props as Record<string, unknown>)["data-alert"] ?? "");
@@ -1744,6 +1752,7 @@ function ChatMarkdown({
   parseRawHtml = true,
   extraRemarkPlugins = EMPTY_REMARK_PLUGINS,
   renderInsights = false,
+  revealStreamingTail = false,
   visualScopeKey,
   ...props
 }: ChatMarkdownProps) {
@@ -1851,6 +1860,7 @@ function ChatMarkdown({
         {blocks.map((source, index) => (
           // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
           <ChatMarkdownBlockIndexContext key={index} value={index}>
+            <StreamingTailContext value={revealStreamingTail && props.isStreaming === true && streamingBlocks !== null && index === blocks.length - 1}>
             <MarkdownSource
               text={source}
               remarkPlugins={remarkPlugins}
@@ -1863,6 +1873,7 @@ function ChatMarkdown({
               // Every block before the last is finished, so its parse can be reused.
               cache={!props.isStreaming || index < blocks.length - 1}
             />
+            </StreamingTailContext>
           </ChatMarkdownBlockIndexContext>
         ))}
       </MarkdownEnvironmentContext>
