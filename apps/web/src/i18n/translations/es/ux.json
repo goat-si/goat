@@ -193,6 +193,7 @@
   "ux.runtime.summary.watch-pr.one": "Solicitudes de extracción en seguimiento: {count}",
   "ux.runtime.summary.watch-pr.other": "Solicitudes de extracción en seguimiento: {count}",
   "ux.runtime.waitingTitle": "Esperando · {title}",
+  "ux.sidebar.markAllRead": "Marcar todo como leído",
   "ux.sidebar.newChat": "Nuevo chat",
   "ux.sidebar.priority": "Prioridad ({count})",
   "ux.sidebar.priorityActions": "Acciones de prioridad",

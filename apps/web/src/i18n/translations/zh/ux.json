@@ -193,6 +193,7 @@
   "ux.runtime.summary.watch-pr.one": "正在关注 {count} 个拉取请求",
   "ux.runtime.summary.watch-pr.other": "正在关注 {count} 个拉取请求",
   "ux.runtime.waitingTitle": "等待中 · {title}",
+  "ux.sidebar.markAllRead": "全部标为已读",
   "ux.sidebar.newChat": "新聊天",
   "ux.sidebar.priority": "优先级 ({count})",
   "ux.sidebar.priorityActions": "优先级操作",

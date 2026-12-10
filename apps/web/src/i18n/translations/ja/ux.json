@@ -193,6 +193,7 @@
   "ux.runtime.summary.watch-pr.one": "プルリクエストを{count}件監視中",
   "ux.runtime.summary.watch-pr.other": "プルリクエストを{count}件監視中",
   "ux.runtime.waitingTitle": "待機中 · {title}",
+  "ux.sidebar.markAllRead": "すべて既読にする",
   "ux.sidebar.newChat": "新しいチャット",
   "ux.sidebar.priority": "優先度 ({count})",
   "ux.sidebar.priorityActions": "優先度の操作",

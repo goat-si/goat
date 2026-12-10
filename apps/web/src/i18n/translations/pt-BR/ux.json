@@ -193,6 +193,7 @@
   "ux.runtime.summary.watch-pr.one": "Pull requests acompanhados: {count}",
   "ux.runtime.summary.watch-pr.other": "Pull requests acompanhados: {count}",
   "ux.runtime.waitingTitle": "Aguardando · {title}",
+  "ux.sidebar.markAllRead": "Marcar tudo como lido",
   "ux.sidebar.newChat": "Nova conversa",
   "ux.sidebar.priority": "Prioridade ({count})",
   "ux.sidebar.priorityActions": "Ações de prioridade",

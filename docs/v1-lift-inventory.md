@@ -3941,9 +3941,9 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/components/sidebar/SidebarListMarkers.tsx | ./SidebarThreadRow | LIFT | apps/web/src/components/sidebar/SidebarThreadRow.tsx |
 | apps/web/src/components/sidebar/SidebarListMarkers.tsx | ./SidebarThreadUndoNotice | BRIDGE | apps/web/src/components/sidebar/SidebarThreadUndoNotice.tsx |
 | apps/web/src/components/sidebar/SidebarPriorityHeader.tsx | ~/seam/goat2/sidebar/webI18n | SEAM | apps/web/src/v1/seam/goat2/sidebar/webI18n.ts |
+| apps/web/src/components/sidebar/SidebarPriorityHeader.tsx | ~/seam/goat2/sidebar/SidebarOrganizePopover | SEAM | apps/web/src/v1/seam/goat2/sidebar/SidebarOrganizePopover.tsx |
 | apps/web/src/components/sidebar/SidebarPriorityHeader.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
 | apps/web/src/components/sidebar/SidebarPriorityHeader.tsx | ../ui/button | LIFT | apps/web/src/components/ui/button.tsx |
-| apps/web/src/components/sidebar/SidebarPriorityHeader.tsx | ../ui/menu | LIFT | apps/web/src/components/ui/menu.tsx |
 | apps/web/src/components/sidebar/SidebarPriorityHeader.tsx | ../ui/tooltip | LIFT | apps/web/src/components/ui/tooltip.tsx |
 | apps/web/src/components/sidebar/SidebarPriorityHeader.tsx | ./SidebarListMarkers | LIFT | apps/web/src/components/sidebar/SidebarListMarkers.tsx |
 | apps/web/src/components/sidebar/SidebarProjectScope.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |

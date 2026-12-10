@@ -193,6 +193,7 @@
   "ux.runtime.summary.watch-pr.one": "Demandes de tirage suivies : {count}",
   "ux.runtime.summary.watch-pr.other": "Demandes de tirage suivies : {count}",
   "ux.runtime.waitingTitle": "En attente · {title}",
+  "ux.sidebar.markAllRead": "Tout marquer comme lu",
   "ux.sidebar.newChat": "Nouvelle discussion",
   "ux.sidebar.priority": "Priorité ({count})",
   "ux.sidebar.priorityActions": "Actions de priorité",

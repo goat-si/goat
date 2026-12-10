@@ -27,7 +27,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
   projectScope: ReactNode;
-  activityToggle?: ReactNode;
+  /** Row 2's 32x32 slot beside + New chat (GOAT 2 MUX-2: the [>_] quick terminal keycap). */
+  rowAction?: ReactNode;
   newChatLabel?: string;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
@@ -48,7 +49,7 @@ export interface SidebarThreadHeaderProps {
 export function SidebarThreadHeader({
   hasProjects,
   projectScope,
-  activityToggle,
+  rowAction,
   newChatLabel: providedNewChatLabel,
   onNewThread,
   newThreadDisabled,
@@ -120,7 +121,7 @@ export function SidebarThreadHeader({
         ) : null}
       </div>
 
-      {/* Row 2: + New chat tactile keycap CTA (⌘N auto-hides <= 205px) + Activity View toggle aligned 1:1 under Folder */}
+      {/* Row 2: + New chat tactile keycap CTA (⌘N auto-hides <= 205px) + the [>_] quick terminal keycap */}
       <div className="flex items-center gap-1">
         <Tooltip>
           <TooltipTrigger
@@ -164,8 +165,8 @@ export function SidebarThreadHeader({
             )}
           </TooltipPopup>
         </Tooltip>
-        {activityToggle ? (
-          <div className="flex shrink-0 items-center">{activityToggle}</div>
+        {rowAction ? (
+          <div className="flex shrink-0 items-center">{rowAction}</div>
         ) : null}
       </div>
     </div>

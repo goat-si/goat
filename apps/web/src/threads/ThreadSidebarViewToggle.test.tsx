@@ -238,9 +238,12 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
     expect(activeThreadsBtn?.getAttribute("data-active")).toBe("true");
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
-    // 2. Topbar Bell is retired; Row 2 sidebar Organize trigger opens popover (starts in GOAT Activity view)
+    // 2. Topbar Bell is retired; the Organize trigger (MUX-2: in the Priority header, or the view's header row when the
+    // view has none) opens the popover (starts in GOAT Activity view). It moves between those rows, so it is queried
+    // again after a view change.
     expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
-    const organizeBtn = host.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
+    const organizeTrigger = () => host.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
+    const organizeBtn = organizeTrigger();
     expect(organizeBtn).not.toBeNull();
     expect(organizeBtn?.getAttribute("aria-label")).toBe("Organize sidebar");
     expect(host.querySelector("[data-sidebar-organize-indicator]")).toBeNull();
@@ -296,7 +299,7 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
 
     // Re-open Organize popover and select GOAT to return to Activity view
     await act(async () => {
-      organizeBtn?.click();
+      organizeTrigger()?.click();
       await Promise.resolve();
     });
     await act(async () => {
@@ -310,7 +313,7 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
     expect(host.querySelector("[data-sidebar-organize-indicator]")).toBeNull();
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
     await act(async () => {
-      organizeBtn?.click();
+      organizeTrigger()?.click();
       await Promise.resolve();
     });
 

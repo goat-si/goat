@@ -193,6 +193,7 @@
   "ux.runtime.summary.watch-pr.one": "Watching {count} pull request",
   "ux.runtime.summary.watch-pr.other": "Watching {count} pull requests",
   "ux.runtime.waitingTitle": "Waiting · {title}",
+  "ux.sidebar.markAllRead": "Mark all as read",
   "ux.sidebar.newChat": "New chat",
   "ux.sidebar.priority": "Priority ({count})",
   "ux.sidebar.priorityActions": "Priority actions",

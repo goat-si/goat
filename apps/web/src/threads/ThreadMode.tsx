@@ -57,6 +57,8 @@ import { AgentsPanel, NativeAgentView } from "./thread-mode/agentsPanel.tsx";
 import { RemoteThreadPending } from "./thread-mode/remotePending.tsx";
 import { projectNamesOf, ThreadSidebarCards } from "./thread-mode/sidebarCards.tsx";
 import { ThreadColumn } from "./thread-mode/ThreadColumn.tsx";
+import { useThreadMux } from "./thread-mode/useThreadMux.tsx";
+import { SidebarOrganizeProvider } from "@v1/surfaces";
 
 export { FROM_SIDE_CHAT_PREFIX } from "./thread-mode/constants.ts";
 export { remotePendingRedirectKey, RemoteThreadPending } from "./thread-mode/remotePending.tsx";
@@ -243,7 +245,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   }, [ui.threadId, selectedLoaded]);
   const parentColumn = useRef<HTMLDivElement>(null);
   const parentScroll = useRef<{ threadId: string; offset: number; atEnd: boolean } | null>(null);
-  const open = (id: string) => { setUi({ threadId: id, nativeAgent: null }); if (sidebarOverlay) onDismissOverlay?.(); };
+  // MUX-2: a Space's chat panes are split thread columns; the thread opened in the single view stays the canvas below.
+  const mux = useThreadMux({
+    ui, setUi, selectedKey, writableCwd: effectiveWritableThreadCwd(selected).cwd, cardsSettled: snap.cardsCaughtUp,
+    renderChat: (key, card, machine, cards, hidden) => <ThreadColumn key={key} card={card} cards={cards} onStarted={open} onOpenThreadKey={openThreadKey}
+      onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} splitPane hidden={hidden}
+      {...(card === null ? { pendingThread: { id: threadKeyParts(key)?.threadId ?? key, machine } } : {})} />,
+  });
+  const open = (id: string) => { mux.openThread(id); setUi({ threadId: id, nativeAgent: null }); if (sidebarOverlay) onDismissOverlay?.(); };
   // A thread id opened from the open thread's own surfaces (its timeline, agents panel, right panel, details): on that
   // thread's machine first, then on the one other machine holding it, else on that machine (a thread on another
   // machine starts its children there; owner bug 2026-12-04, GOAT 1 resolveThreadLinkRef threadLinks.ts:171).
@@ -530,14 +539,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           projectsUnavailable={hostProjects.unavailable}
           onNewThread={() => { setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }}
           onOpenThread={open}
-          activityActive={effectiveActivityActive}
-          onToggleActivity={effectiveToggleActivity}
-          activityShortcutLabel={effectiveActivityShortcutLabel}
+          quickTerminal={mux.quickTerminalButton}
         />
       </V1Boundary>
       {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
       <BotCodingFold activeThreadId={ui.threadId} foldKeys={botFoldKeys} projectNames={projectNames} onOpenThread={open} /></>}
-      list={<><V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
+      list={<>{mux.spacesSection}<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
+        <SidebarOrganizeProvider activityActive={effectiveActivityActive} onToggleActivity={effectiveToggleActivity} activityShortcutLabel={effectiveActivityShortcutLabel}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
         <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} botFoldKeys={botFoldKeys} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
           sidebarView={effectiveActivityActive ? "activity" : "projects"}
@@ -581,7 +589,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           }}
           onError={setSidebarError}
           onMarkRead={markRead} />
+        </SidebarOrganizeProvider>
       </V1Boundary>
+      {mux.terminalsDock}
       {sidebarSyncStatus !== null && (
         <div
           data-sidebar-sync-status={sidebarSyncStatus}
@@ -693,7 +703,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         }} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, visibility: nativePlace ? "hidden" : "visible" }}>
         {/* P4-C frame 1: an opening thread renders the started canvas with the thread's own composer (ThreadColumn
             pendingThread), keyed like the loaded view, so text typed before the card arrives stays in the same editor. */}
-        {!opening && selected === null && pendingRemote !== null
+        {mux.stage(!opening && selected === null && pendingRemote !== null
           ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} inferred={isInferredThreadKey(ui.threadId)}
               onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }} />
           : canvasKey === null
@@ -710,7 +720,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
                 ...(contextRecords && contextRecords.length > 0 ? { contextRecords } : {}),
               });
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
-          </V1StartedThreadCanvas>}
+          </V1StartedThreadCanvas>)}
         </div>
         {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
         <V1ThreadTerminal threadId={selectedKey} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />

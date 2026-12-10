@@ -9,6 +9,7 @@ import type { ProviderPortShape } from "../../../providers/providerPortTypes.ts"
 import type { CuaLocale } from "./surfaces.screens.types.ts";
 export * from "./surfaces.composer.types.ts";
 export * from "./surfaces.screens.types.ts";
+export * from "./surfaces.mux.types.ts";
 export declare const V1Alert: import("react").ComponentType<import("react").PropsWithChildren>;
 export declare const V1AlertDescription: import("react").ComponentType<import("react").PropsWithChildren>;
 
@@ -218,7 +219,7 @@ export declare const V1ProjectCloneToastCoordinator: ComponentType;
 export declare function setHostProjectClones(clones: ReadonlyArray<import("@goat2/contracts-rs").ProjectCloneSnapshot>): void;
 export declare function projectCloneProgressSummary(clone: Pick<import("@goat2/contracts-rs").ProjectCloneSnapshot, "stage" | "percent" | "detail" | "stalled">): string;
 /** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
-export declare const NewThreadToolbar: ComponentType;
+export declare const NewThreadToolbar: ComponentType<{ readonly trailing?: ReactNode }>;
 /** The new thread's v1 chat canvas with the floating thread details card (workspace, Open in, scripts, Select ref). */
 export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNode }>;
 /** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
@@ -264,9 +265,15 @@ export declare const ThreadSidebarHeader: ComponentType<{
   readonly projectsUnavailable?: string | null;
   readonly onNewThread: () => void;
   readonly onOpenThread: (threadId: string) => void;
+  /** Row 2's slot beside + New chat: the [>_] quick terminal (MUX-2). */
+  readonly quickTerminal?: ReactNode;
+}>;
+/** The organize (Sort/Filter) trigger's activity state for the Priority (N) header (MUX-2). */
+export declare const SidebarOrganizeProvider: ComponentType<{
   readonly activityActive?: boolean | undefined;
   readonly onToggleActivity?: (() => void) | undefined;
   readonly activityShortcutLabel?: string | null | undefined;
+  readonly children: ReactNode;
 }>;
 /** Persisted, clamped second-sidebar width shared across Threads, Bots, and Settings (G23 Item B). Render `probe` inside a V1Boundary in Thread mode. */
 export declare function useThreadSidebarWidth(input: {

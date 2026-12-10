@@ -5,6 +5,7 @@
 // start_thread's workspaceStrategy. GOAT 2 difference: v1 offers workspace modes only for a git project
 // (offersWorkspaceModes, BranchToolbar.logic.ts:77); GOAT 2 cannot tell a git folder until the host lists refs
 // (lane C list_refs), so every chosen project offers them and the host's answer says when it cannot.
+import type { ReactNode } from "react";
 import { EnvironmentId, ProjectId } from "@goat/contracts";
 import { BranchToolbar } from "../../components/BranchToolbar";
 import { BranchToolbarBranchSelector } from "../../components/BranchToolbarBranchSelector";
@@ -23,7 +24,7 @@ import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { setGoat2RefsClient } from "../state/vcs";
 import { useWebT } from "../../../i18n/index.ts";
 
-function NewThreadToolbarContent({ hasHostClient, hasMachinePicker }: { readonly hasHostClient: boolean; readonly hasMachinePicker: boolean }) {
+function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing }: { readonly hasHostClient: boolean; readonly hasMachinePicker: boolean; readonly trailing?: ReactNode }) {
   const draft = useNewThreadDraft();
   const t = useWebT();
   const project = newThreadProject(draft);
@@ -38,7 +39,11 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker }: { readonly
 
   // Omit the sub-tray completely when there are no visible controls (e.g. No project on a single-machine host).
   if (!hasMachinePicker && !remoteOffersWorktree && !missingProject && !showGitControls) {
-    return null;
+    return trailing ? (
+      <div data-new-thread-toolbar="" className="pointer-events-auto">
+        <ComposerSurface.ContextStrip className="items-center gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground">{trailing}</ComposerSurface.ContextStrip>
+      </div>
+    ) : null;
   }
 
   return (
@@ -79,12 +84,13 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker }: { readonly
         envLocked={false}
         availableEnvironments={environments}
       /></div> : null}
+      {trailing}
       </ComposerSurface.ContextStrip>
     </div>
   );
 }
 
-function NewThreadToolbarWithHost() {
+function NewThreadToolbarWithHost({ trailing }: { readonly trailing?: ReactNode }) {
   const draft = useNewThreadDraft();
   const t = useWebT();
   const { snapshot, live } = useFleetFeed();
@@ -95,15 +101,16 @@ function NewThreadToolbarWithHost() {
     t("newThread.thisMachine"),
   );
   const hasMachinePicker = draft.machine !== null || rows.length > 1;
-  return <NewThreadToolbarContent hasHostClient hasMachinePicker={hasMachinePicker} />;
+  return <NewThreadToolbarContent hasHostClient hasMachinePicker={hasMachinePicker} trailing={trailing} />;
 }
 
-export function NewThreadToolbar() {
+/** trailing: the composer footer's right end (MUX-2: the quiet "Open terminal (⌘J)" ghost, ml-auto). */
+export function NewThreadToolbar({ trailing }: { readonly trailing?: ReactNode } = {}) {
   // The machine picker talks to the host; a toolbar rendered without one (tests, previews) shows only this machine.
   const hostClient = useOptionalHostClient();
   if (hostClient) {
     setGoat2RefsClient(hostClient);
-    return <NewThreadToolbarWithHost />;
+    return <NewThreadToolbarWithHost trailing={trailing} />;
   }
-  return <NewThreadToolbarContent hasHostClient={false} hasMachinePicker={false} />;
+  return <NewThreadToolbarContent hasHostClient={false} hasMachinePicker={false} trailing={trailing} />;
 }

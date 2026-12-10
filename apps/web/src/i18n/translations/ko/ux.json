@@ -193,6 +193,7 @@
   "ux.runtime.summary.watch-pr.one": "주시 중인 풀 리퀘스트 {count}개",
   "ux.runtime.summary.watch-pr.other": "주시 중인 풀 리퀘스트 {count}개",
   "ux.runtime.waitingTitle": "대기 중 · {title}",
+  "ux.sidebar.markAllRead": "모두 읽음으로 표시",
   "ux.sidebar.newChat": "새 대화",
   "ux.sidebar.priority": "우선순위 ({count})",
   "ux.sidebar.priorityActions": "우선순위 작업",
