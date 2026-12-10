@@ -224,7 +224,17 @@ mod tests {
             "missing"
         );
         set_program("#!/bin/sh\n[ \"$1\" = --version ] && [ \"$NO_COLOR\" = 1 ]\n");
-        assert_eq!(status(path, cwd).await["status"], "available");
+        // Executing a script just written can fail with ETXTBSY while another test thread forks
+        // (it briefly holds the write handle): wait, bounded, for the fake to prove it runs.
+        let mut available = false;
+        for _ in 0..50 {
+            if status(path, cwd).await["status"] == "available" {
+                available = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(available, "the fake origin CLI never answered --version");
         set_program("#!/bin/sh\nexit 1\n");
         assert_eq!(status(path, cwd).await["status"], "missing");
     }

@@ -416,6 +416,59 @@ mod tests {
         assert_eq!(server.received().len(), 1);
     }
 
+    /// The Forgejo token account check (helper/backend.rs:91-138 natively): the viewer read with
+    /// the bare token, refused for a bad origin or token, absent for other providers.
+    #[tokio::test]
+    async fn forgejo_token_account_reads_the_viewer_with_the_bare_token() {
+        use crate::forge::credentials::CredentialError;
+        use crate::forge::native::NativeForgeBackend;
+        use crate::forge::native::providers::v1_bridge::{Clock, backend::V1Backend};
+        use crate::forge::native::replay::{Exchange, ReplayServer};
+        use crate::secrets::SecretValue;
+
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/v1/user", 200)
+                    .expect_header("authorization", &format!("token {}", super::TOKEN))
+                    .json(serde_json::json!({"login": "alice"})),
+            ],
+            super::TOKEN,
+        )
+        .await;
+        let forgejo = V1Backend::new(
+            ForgejoProvider::new(pool(server.origin(), FORGEJO)),
+            Clock::fixed(super::NOW),
+        );
+        let token = SecretValue::new(super::TOKEN);
+        assert_eq!(
+            forgejo
+                .token_account("https://forgejo.example", &token)
+                .await,
+            Some(Ok("alice".to_owned()))
+        );
+        server.finish().unwrap();
+        assert_eq!(
+            forgejo.token_account("ftp://forgejo.example", &token).await,
+            Some(Err(CredentialError::Invalid))
+        );
+        assert_eq!(
+            forgejo
+                .token_account("https://forgejo.example", &SecretValue::new("has space"))
+                .await,
+            Some(Err(CredentialError::Invalid))
+        );
+        let gitcafe = V1Backend::new(
+            GitCafeProvider::new(pool(server.origin(), GITCAFE)),
+            Clock::fixed(super::NOW),
+        );
+        assert!(
+            gitcafe
+                .token_account("https://git.cafe", &token)
+                .await
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn forgejo_answers_every_recorded_helper_rpc_alike() {
         let failures = replay_dir("forgejo", "forgejo", |origin| {
