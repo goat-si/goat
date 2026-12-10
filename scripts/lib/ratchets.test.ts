@@ -115,7 +115,7 @@ test('a listed runtime wait state is exempt once, in its own file, on the line t
   const placeholders = (findings: readonly { ratchet: string; line: number }[]) =>
     findings.filter(x => x.ratchet === 'unwired-stub-placeholders').map(x => x.line);
   const bounds = 'fn b() -> E { E::new("stale_reference", "Window bounds are not available yet for pointer input.") }\n';
-  const cua = 'crates/goat2-host-cua/src/cua/live_control.rs';
+  const cua = 'crates/goat2-host-cua/src/cua/live_control/plan.rs';
   assert.deepEqual(placeholders(analyzeRustSource(cua, bounds)), []);
   assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', bounds)), [1], 'the same sentence elsewhere counts');
   assert.deepEqual(placeholders(analyzeRustSource(cua, bounds + bounds)), [2], 'a second copy counts');

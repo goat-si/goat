@@ -187,7 +187,7 @@ async fn shutdown_sweeps_detached_background_jobs_carrying_cli_marker() {
         "import os, time\n\
          open({pid:?}, 'w').write(str(os.getpid()))\n\
          open({ready:?}, 'w').write('ready')\n\
-         time.sleep(60)\n",
+         time.sleep(60)\n", // discipline-allow: test-fixed-sleep the fake child idles until the test kills it (moved unchanged from process.rs)
         pid = pid_file.to_string_lossy(),
         ready = ready_file.to_string_lossy(),
     );
@@ -207,7 +207,7 @@ async fn shutdown_sweeps_detached_background_jobs_carrying_cli_marker() {
     // Bounded wait for the detached child's pid file before arming assertions (AGENTS.md).
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !ready_file.exists() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop (moved unchanged from process.rs)
     }
     assert!(ready_file.exists(), "detached helper did not signal ready");
     let detached_pid: i32 = std::fs::read_to_string(&pid_file)
@@ -237,7 +237,7 @@ async fn shutdown_sweeps_detached_background_jobs_carrying_cli_marker() {
             alive = false;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop (moved unchanged from process.rs)
     }
     if !alive {
         guard.0 = None;
@@ -311,7 +311,7 @@ async fn drop_without_shutdown_sweeps_detached_background_jobs_carrying_cli_mark
         "import os, time\n\
          open({pid:?}, 'w').write(str(os.getpid()))\n\
          open({ready:?}, 'w').write('ready')\n\
-         time.sleep(60)\n",
+         time.sleep(60)\n", // discipline-allow: test-fixed-sleep the fake child idles until the test kills it (moved unchanged from process.rs)
         pid = pid_file.to_string_lossy(),
         ready = ready_file.to_string_lossy(),
     );
@@ -330,7 +330,7 @@ async fn drop_without_shutdown_sweeps_detached_background_jobs_carrying_cli_mark
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !ready_file.exists() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop (moved unchanged from process.rs)
     }
     assert!(ready_file.exists(), "detached helper did not signal ready");
     let detached_pid: i32 = std::fs::read_to_string(&pid_file)
@@ -351,7 +351,7 @@ async fn drop_without_shutdown_sweeps_detached_background_jobs_carrying_cli_mark
             alive = false;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop (moved unchanged from process.rs)
     }
     if !alive {
         guard.0 = None;

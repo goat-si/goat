@@ -295,6 +295,7 @@ impl SyncDb {
 
     /// Appends a newly minted local operation to `sync_ops` and immediately enforces journal cap.
     /// NEVER fails due to journal cap (evicts oldest ops and flags `snapshot_needed` instead).
+    // discipline-allow: suppression-reason moved unchanged from sync_db.rs
     #[allow(clippy::too_many_arguments)]
     pub fn append_local_op(
         &mut self,

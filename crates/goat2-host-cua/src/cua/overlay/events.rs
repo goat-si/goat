@@ -243,6 +243,7 @@ impl NativeOverlayBridge {
     ///
     /// Never overwrites or emits an unscoped `show` while a scoped owner is live, keeping Rust and
     /// Swift `OverlayOrder` ownership invariants identical (v1 `CursorStateOrdering.ts:60-70`).
+    // discipline-allow: suppression-reason moved unchanged from overlay.rs
     #[allow(clippy::too_many_arguments)]
     pub fn show_direct(
         &mut self,
