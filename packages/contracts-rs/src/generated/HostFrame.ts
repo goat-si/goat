@@ -53,6 +53,7 @@ import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhonePushTarget } from "./PhonePushTarget.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
 import type { PhoneTrustLevel } from "./PhoneTrustLevel.ts";
+import type { PoolMainBot } from "./PoolMainBot.ts";
 import type { PreviewFrameEvent } from "./PreviewFrameEvent.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
@@ -497,6 +498,13 @@ accountJoinApprovals?: Array<AccountJoinApprovalRequest>,
  * `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
  */
 botTools?: boolean,
+/**
+ * The Pool's main bot when it lives on another machine ([crate::PoolMainBot]): sent while
+ * the Pool switch (`GOAT2_POOL`) is on and this machine lost the main claim, so it has no
+ * main bot of its own. The Bot home then opens that machine's main bot conversation.
+ * Omitted otherwise, as a host before this field sends.
+ */
+poolMain?: PoolMainBot,
 /**
  * True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
  * Omitted when false, as a host before this field sends.

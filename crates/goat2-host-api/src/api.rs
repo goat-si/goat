@@ -317,6 +317,8 @@ pub struct HostStatusValue {
     pub git_text_generation: bool,
     /// Folders whose disk checks do not answer in time (fs_gate), oldest first, at most 32.
     pub folders_not_responding: Vec<goat2_contracts::HostFolderNotResponding>,
+    /// The Pool's main bot when it lives on another machine (host_status.poolMain).
+    pub pool_main: Option<goat2_contracts::PoolMainBot>,
 }
 
 /// A card index change, broadcast to every `subscribe_cards`. `Reset`: the host's card relay fell

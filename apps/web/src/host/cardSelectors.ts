@@ -45,6 +45,12 @@ export function sortBotTasks(cards: ReadonlyArray<ThreadCard>): ThreadCard[] {
 }
 
 export type BotState = "needs-you" | "working" | "idle";
+
+/** A bot row's state from its session card. A queued card whose workspace preparation failed (P5-W) waits for Retry:
+ * nothing works on it. */
+export function botStateOf(card: ThreadCard | null): BotState {
+  return card?.status === "needs_you" ? "needs-you" : card?.status === "running" || (card?.status === "queued" && !preparationFailed(card)) ? "working" : "idle";
+}
 export interface BotRowData {
   botId: string;
   threadId: string | null;
@@ -155,8 +161,7 @@ export function botRows(state: HostState): BotRowData[] {
   for (const botId of ids) {
     const bot = state.bots[botId];
     const card = (bot ? state.cards[bot.sessionThreadId] : undefined) ?? cardsByBot.get(botId) ?? null;
-    // A queued card whose workspace preparation failed (P5-W) waits for Retry: nothing works on it.
-    const st: BotState = card?.status === "needs_you" ? "needs-you" : card?.status === "running" || (card?.status === "queued" && !preparationFailed(card)) ? "working" : "idle";
+    const st = botStateOf(card);
     rows.push({
       botId,
       threadId: bot?.sessionThreadId ?? card?.id ?? null,

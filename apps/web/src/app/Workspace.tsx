@@ -24,6 +24,7 @@ import { openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel } fr
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
+import { poolMainCard, usePoolMain, withPoolMainRow } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
 import { BotInspector } from "../bot-home/BotInspector.tsx";
 import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
@@ -93,11 +94,15 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // PERF-P0-05: the workspace subscribes to what it draws from the cards (bot rows, the needs-you count), never to the
   // cards map itself, so a running thread's card change re-renders the screens that show cards, not the whole app.
   // Card-driven effects (read baselines, remote read marks, desktop bridges) run in WorkspaceCardSync below.
-  const rows = useHostSelector((s) => botRows(s.state), botRowsEqual);
+  const localRows = useHostSelector((s) => botRows(s.state), botRowsEqual);
   const hostBots = useHostSelector((s) => s.state.bots, Object.is);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();
+  // W2-Pool: on a desktop whose Pool main bot lives on another machine, that bot is the main row (host_status.poolMain).
+  const poolMain = usePoolMain(client);
+  const poolCard = useHostSelector((s) => poolMainCard(s.state.cards, poolMain), Object.is);
+  const rows = withPoolMainRow(localRows, hostBots, poolMain, poolCard);
   const { desktop, build, now } = useHostContext();
   const { projects, unavailable: projectsUnavailable } = useHostProjects();
   // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).
@@ -154,7 +159,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const main = rows.find((r) => r.role === "main") ?? null;
   const selectedBot = rows.find((r) => r.botId === ui.botId) ?? main;
   // Bot chat tabs (#4246): the bot view shows the remembered chat of the bot, its session thread by default.
-  const selectedProfile = selectedBot ? hostBots[selectedBot.botId] : undefined;
+  // A bot on another machine is never this host's profile of the same id (every machine's main bot is `goat`).
+  const selectedProfile = selectedBot && !selectedBot.card?.machine ? hostBots[selectedBot.botId] : undefined;
   const rememberedChat = useRememberedBotChat(selectedBot?.botId ?? "");
   const activeChat = selectedProfile ? activeBotChat(selectedProfile, rememberedChat) : null;
   const tabCard = useHostSelector(

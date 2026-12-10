@@ -383,6 +383,18 @@ pub(crate) async fn reconcile_with(
     ctx: &JoinCtx,
     crash: &(dyn Fn(Point) -> bool + Sync),
 ) -> Result<JoinReport, String> {
+    let report = join_run(host, record, ctx, crash).await;
+    // Finished or cut off: clients learn where the Pool's main bot is as soon as the journal says.
+    super::pool_view::refresh(host);
+    report
+}
+
+async fn join_run(
+    host: &Host,
+    record: &impl PoolRecord,
+    ctx: &JoinCtx,
+    crash: &(dyn Fn(Point) -> bool + Sync),
+) -> Result<JoinReport, String> {
     let _one_run = host.inner.bot.state().pool_join.lock().await;
     let data_dir = host.options().data_dir.clone();
     let mut j = read_journal(&data_dir).map_err(|e| e.to_string())?;
@@ -872,6 +884,8 @@ pub(crate) fn start_with(host: &Host, enabled: bool) {
     if !enabled {
         return;
     }
+    // Where the last run left the Pool's main, before this run's first answer.
+    super::pool_view::refresh(host);
     super::pool_brain::start(host);
     let h = host.clone();
     let task = tokio::spawn(async move {

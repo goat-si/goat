@@ -113,6 +113,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         keep_awake_while_agents_work: false,
         artifacts: false,
         lan_connections: None,
+        pool_main: None,
         computer_use_apps: false,
         desktop_apps: false,
         computer_use_permissions: false,
