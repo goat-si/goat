@@ -8,7 +8,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
-import { PEN_UPGRADE_SCHEDULE_MS, PEN_UPGRADE_TRIGGER_DELAY_MS } from "./connectedLease.ts";
+import { PEN_UPGRADE_JITTER, PEN_UPGRADE_SCHEDULE_MS, PEN_UPGRADE_TRIGGER_DELAY_MS } from "./connectedLease.ts";
 import { Goat2PenConnectionTarget } from "./model.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import { PREPARED_CONNECTION, awaitState, makeHarness, transient } from "./supervisorTestSupport.ts";
@@ -31,7 +31,8 @@ const penEntry = { target: PEN_TARGET, profile: Option.none(), enabled: true };
 const connectedPen = Effect.fn("PenUpgradeTest.connectedPen")(function* (
   options: Parameters<typeof makeHarness>[0],
 ) {
-  const harness = yield* makeHarness({ ...options, prepare: () => Effect.succeed(PEN_PREPARED) });
+  // random 0.5: no jitter on the probe delays (PEN_UPGRADE_JITTER), so the steps land on their nominal times.
+  const harness = yield* makeHarness({ random: 0.5, ...options, prepare: () => Effect.succeed(PEN_PREPARED) });
   const supervisor = yield* EnvironmentSupervisor.make(penEntry, { initiallyDesired: true }).pipe(
     Effect.provide(harness.dependencies),
   );
@@ -151,6 +152,17 @@ describe("Pen upgrade probe", () => {
       expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 2 });
       expect(yield* openSessions(h)).toBe(1);
       expect(yield* Ref.get(h.maxOpenSessions)).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("probe delays are jittered within PEN_UPGRADE_JITTER", () =>
+    Effect.gen(function* () {
+      const h = yield* connectedPen({ random: 1 - Number.EPSILON, penPath: () => "relay", replacement: () => Effect.void, upgrade: () => Effect.void });
+      const latest = Math.round(PEN_UPGRADE_SCHEDULE_MS[0] * (1 + PEN_UPGRADE_JITTER));
+      yield* TestClock.adjust(ms(PEN_UPGRADE_SCHEDULE_MS[0]));
+      expect(yield* Ref.get(h.upgradeCount)).toBe(0);
+      yield* TestClock.adjust(ms(latest - PEN_UPGRADE_SCHEDULE_MS[0]));
+      expect(yield* Ref.get(h.upgradeCount)).toBe(1);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 

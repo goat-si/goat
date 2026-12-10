@@ -5,6 +5,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -40,6 +41,11 @@ const REPLACEMENT_OPEN_TIMEOUT = "15 seconds";
  */
 export const PEN_UPGRADE_SCHEDULE_MS = [30_000, 300_000] as const;
 export const PEN_UPGRADE_TRIGGER_DELAY_MS = 2_000;
+/**
+ * Each probe delay moves by up to this share either way, so the leases of several machines (and many phones after one
+ * network event) do not dial in step and keep the radio awake longer than one dial needs.
+ */
+export const PEN_UPGRADE_JITTER = 0.2;
 /** How long a session's path may take to read; a path still unknown counts as neither direct nor relay. */
 const PEN_PATH_READ_TIMEOUT = "2 seconds";
 
@@ -376,8 +382,9 @@ export function makeConnectedLeaseMonitor<
       Effect.gen(function* () {
         if (!upgradable) return;
         if (upgradeTimer !== undefined) yield* Fiber.interrupt(upgradeTimer);
+        const jittered = Math.round(delayMs * (1 + PEN_UPGRADE_JITTER * (2 * (yield* Random.next) - 1)));
         upgradeTimer = yield* Effect.forkChild(
-          Effect.sleep(Duration.millis(delayMs)).pipe(Effect.andThen(Queue.offer(upgradeDue, undefined)), Effect.asVoid),
+          Effect.sleep(Duration.millis(jittered)).pipe(Effect.andThen(Queue.offer(upgradeDue, undefined)), Effect.asVoid),
         );
       });
     /**

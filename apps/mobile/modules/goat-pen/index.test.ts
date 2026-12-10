@@ -97,6 +97,8 @@ import {
   forgetDirectAddrs,
   getPenErrorCloseCode,
   getSocketBackpressure,
+  lanDiscoveryStatus,
+  addLanCandidateListener,
   isMachineSocketCapEnforced,
   isMediaProxyAvailable,
   isPenOverCapError,
@@ -337,6 +339,26 @@ describe("Pen native wrapper", () => {
     expect(message.mock.calls.map(([event]) => event.text)).toEqual(["early", "hello"]);
     expect(close).toHaveBeenCalledTimes(1); expect(close).toHaveBeenCalledWith(expect.objectContaining({code: 1000}));
     a.remove(); b.remove();
+  });
+  it("reads LAN discovery's status for a node and reports resolved candidates, and is inert without them", async () => {
+    const nativeMock = mock as unknown as Record<string, unknown>;
+    expect(await lanDiscoveryStatus("node-a")).toBeNull();
+    const inert = vi.fn();
+    addLanCandidateListener(inert).remove();
+    expect(mock.listeners.has("onLanCandidateResolved")).toBe(false);
+    nativeMock.lanDiscoveryStatus = vi.fn(async () => ({ permission: "denied", browsing: true, advertised: false, resolved: false, lastResult: "bogus" }));
+    try {
+      expect(await lanDiscoveryStatus("node-a")).toEqual({ permission: "denied", browsing: true, advertised: false, resolved: false, lastResult: "" });
+      const seen = vi.fn();
+      const subscription = addLanCandidateListener(seen);
+      mock.listeners.get("onLanCandidateResolved")!({ nodeId: "node-a" });
+      mock.listeners.get("onLanCandidateResolved")!({ nodeId: "" });
+      expect(seen.mock.calls).toEqual([[{ nodeId: "node-a" }]]);
+      subscription.remove();
+      await expect(lanDiscoveryStatus("")).rejects.toThrow(TypeError);
+    } finally {
+      delete nativeMock.lanDiscoveryStatus;
+    }
   });
   it("drops what it queued for a socket the app closed before listening (a race loser, a pairing probe)", () => {
     const deliver = mock.listeners.get("onSocketMessage")!;

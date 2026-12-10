@@ -283,6 +283,20 @@ interface NativeSocketOptions extends NodeOptions { path: string }
 export interface NetworkPathEvent { summary: string; satisfied: boolean }
 /** A socket's winning path: a direct session, one a relay carries, or "" while unknown. */
 export type SocketPathKind = "direct" | "relay" | "";
+/** A direct address LAN discovery resolved for a node (iOS; debounced natively). */
+export interface LanCandidateEvent { nodeId: string }
+/**
+ * What iOS LAN discovery (mDNS _pen._tcp) knows of one node, for the Direct connection diagnosis.
+ * permission: "denied" when iOS Local Network access is off for GOAT (the browse waits with PolicyDenied), "granted"
+ * once a browse ran, "unknown" before. lastResult: how the node's latest resolution ended ("" none yet).
+ */
+export interface LanDiscoveryStatus {
+  permission: "unknown" | "granted" | "denied";
+  browsing: boolean;
+  advertised: boolean;
+  resolved: boolean;
+  lastResult: "" | "resolved" | "timeout" | "unusable" | "denied";
+}
 interface NativeAccountRoomPresenceEvent { roomId: string; snapshotJson: string }
 
 interface NativePen {
@@ -342,12 +356,15 @@ interface NativePen {
   addListener(event: "onAccountRoomState", listener: (value: AccountRoomStateEvent) => void): Subscription;
   addListener(event: "onAccountRoomError", listener: (value: AccountRoomErrorEvent) => void): Subscription;
   addListener(event: "onNetworkPathChanged", listener: (value: NetworkPathEvent) => void): Subscription;
+  addListener(event: "onLanCandidateResolved", listener: (value: LanCandidateEvent) => void): Subscription;
   // Part 8 TS-4; absent on a native build older than this JS (the callers treat that as unknown).
   socketPath?(id: string): Promise<string>;
   localTailnet?(): Promise<boolean>;
   forgetRelayWinners?(): Promise<void>;
   forgetNodeRelayWinner?(nodeId: string): Promise<void>;
   networkPathSummary?(): Promise<string | null>;
+  // iOS LAN discovery diagnostics; absent on Android and on native builds older than this JS.
+  lanDiscoveryStatus?(nodeId: string): Promise<Partial<LanDiscoveryStatus>>;
 }
 const native = requireNativeModule<NativePen>("GoatPen");
 
@@ -549,6 +566,28 @@ export async function networkPathSummary(): Promise<string | null> {
 /** Native path changes (VPN and Tailscale included). */
 export function addNetworkPathListener(listener: (event: NetworkPathEvent) => void): Subscription {
   return native.addListener("onNetworkPathChanged", listener);
+}
+const LAN_PERMISSIONS = new Set(["unknown", "granted", "denied"]);
+const LAN_RESULTS = new Set(["", "resolved", "timeout", "unusable", "denied"]);
+/** LAN discovery's view of one node; null on a native build without discovery diagnostics (Android, older iOS). */
+export async function lanDiscoveryStatus(nodeId: string): Promise<LanDiscoveryStatus | null> {
+  if (typeof nodeId !== "string" || !nodeId) throw new TypeError("nodeId is required");
+  if (typeof native.lanDiscoveryStatus !== "function") return null;
+  const raw = await native.lanDiscoveryStatus(nodeId);
+  return {
+    permission: LAN_PERMISSIONS.has(String(raw.permission)) ? (raw.permission as LanDiscoveryStatus["permission"]) : "unknown",
+    browsing: raw.browsing === true,
+    advertised: raw.advertised === true,
+    resolved: raw.resolved === true,
+    lastResult: LAN_RESULTS.has(String(raw.lastResult ?? "")) ? ((raw.lastResult ?? "") as LanDiscoveryStatus["lastResult"]) : "",
+  };
+}
+/** A new direct address resolved on the LAN for a node; nothing on a native build without the event. */
+export function addLanCandidateListener(listener: (event: LanCandidateEvent) => void): Subscription {
+  if (typeof native.lanDiscoveryStatus !== "function") return { remove() {} };
+  return native.addListener("onLanCandidateResolved", (event) => {
+    if (typeof event?.nodeId === "string" && event.nodeId) listener({ nodeId: event.nodeId });
+  });
 }
 export function pair(options: PairOptions) { checkNode(options); checkKey(options.inviteSecret, 32); return open(options.requestId, () => native.pair(options)); }
 export function pairRequest(id: string, method: "GET" | "POST", path: string, body: string, timeoutMs: number) {

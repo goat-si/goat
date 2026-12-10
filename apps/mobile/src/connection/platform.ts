@@ -59,6 +59,8 @@ export interface CreateMobilePenSocketOptions {
   readonly loadNoiseKey?: (phoneKeyRef: string) => Promise<string>;
   /** A resume-race replacement: the governor lets it wait beside the resumed socket. */
   readonly racing?: boolean;
+  /** The upgrade probe's dial: direct candidates first, and never while the app is in the background. */
+  readonly preferDirect?: boolean;
 }
 
 /**
@@ -92,8 +94,48 @@ export function createMobilePenSocket(
     ...(target.direct !== undefined && target.direct.length > 0 ? { direct: [...target.direct] } : {}),
     ...(governor !== undefined ? { governor } : {}),
     ...(options.racing === true ? { racing: true } : {}),
+    ...(options.preferDirect === true
+      ? { preferDirect: true, isForeground: () => AppState.currentState === "active" }
+      : {}),
     loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),
   });
+}
+
+/** What the platform hands the connection runtime for a Pen socket open (the replacement and upgrade dials included). */
+export function penSocketOpenOptions(
+  options: ClientCapabilities.Goat2PenSocketOpenOptions | undefined,
+): CreateMobilePenSocketOptions {
+  if (options?.replacement !== true) return {};
+  return options.preferDirect === true ? { racing: true, preferDirect: true } : { racing: true };
+}
+
+/**
+ * Emits each time iOS LAN discovery resolves a new direct address for the node (debounced natively); a lease on a
+ * relay then runs its upgrade probe soon. Silent on a native build without the event.
+ */
+export function penDirectCandidates(nodeId: string): Stream.Stream<void> {
+  return Stream.callback<void>((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        let active = true;
+        let subscription: { remove(): void } | null = null;
+        void loadPenNative()
+          .then((Pen) => {
+            if (!active || typeof Pen.addLanCandidateListener !== "function") return;
+            subscription = Pen.addLanCandidateListener((event) => {
+              if (event.nodeId === nodeId) Queue.offerUnsafe(queue, undefined);
+            });
+          })
+          .catch(() => undefined);
+        return () => {
+          active = false;
+          subscription?.remove();
+          subscription = null;
+        };
+      }),
+      (stop) => Effect.sync(stop),
+    ).pipe(Effect.asVoid),
+  );
 }
 
 function networkStatus(state: Network.NetworkState): "unknown" | "offline" | "online" {
@@ -448,8 +490,8 @@ const layerCapabilities = Layer.effectContext(
     ).pipe(
       Context.add(Goat2MachineIdentity, mobileGoat2MachineIdentity),
       Context.add(ClientCapabilities.Goat2PenSocket, {
-        open: (target, options) =>
-          createMobilePenSocket(target, options?.replacement === true ? { racing: true } : {}),
+        open: (target, options) => createMobilePenSocket(target, penSocketOpenOptions(options)),
+        directCandidates: penDirectCandidates,
       }),
       Context.add(
         ClientCapabilities.PrimaryEnvironmentAuth,

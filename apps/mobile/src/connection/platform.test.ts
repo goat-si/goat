@@ -14,6 +14,8 @@ const native = vi.hoisted(() => ({
   networkPathSummary: vi.fn(async (): Promise<string | null> => "wifi"),
   localTailnet: vi.fn(async (): Promise<boolean | null> => false),
   forgetRelayWinners: vi.fn(async () => {}),
+  lanCandidateListeners: new Set<(event: { nodeId: string }) => void>(),
+  addLanCandidateListener: vi.fn(),
 }));
 
 const platformHooks = vi.hoisted(() => ({
@@ -109,6 +111,8 @@ import {
   createMobilePenSocket,
   layerConnectivity,
   layerWakeups,
+  penDirectCandidates,
+  penSocketOpenOptions,
   resolvePenSocketGovernor,
 } from "./platform";
 
@@ -243,6 +247,37 @@ describe("mobile connection platform PenSocket governor gating", () => {
 });
 
 describe("mobile connection platform wakeups and network transitions", () => {
+  it("maps the runtime's open options: a replacement races, an upgrade races with direct first", () => {
+    expect(penSocketOpenOptions(undefined)).toEqual({});
+    expect(penSocketOpenOptions({ replacement: true })).toEqual({ racing: true });
+    expect(penSocketOpenOptions({ replacement: true, preferDirect: true })).toEqual({ racing: true, preferDirect: true });
+    expect(penSocketOpenOptions({ preferDirect: true })).toEqual({});
+  });
+
+  it("emits the machine's resolved LAN candidates only, and stops listening when the lease ends", async () => {
+    native.addLanCandidateListener.mockReset().mockImplementation((listener: (event: { nodeId: string }) => void) => {
+      native.lanCandidateListeners.add(listener);
+      return { remove: () => void native.lanCandidateListeners.delete(listener) };
+    });
+    let seen = 0;
+    const fiber = Effect.runFork(
+      Stream.runForEach(penDirectCandidates("node-a"), () =>
+        Effect.sync(() => {
+          seen += 1;
+        }),
+      ),
+    );
+    try {
+      await vi.waitFor(() => expect(native.lanCandidateListeners.size).toBe(1));
+      for (const listener of native.lanCandidateListeners) listener({ nodeId: "node-b" });
+      for (const listener of native.lanCandidateListeners) listener({ nodeId: "node-a" });
+      await vi.waitFor(() => expect(seen).toBe(1));
+    } finally {
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    }
+    expect(native.lanCandidateListeners.size).toBe(0);
+  });
+
   beforeEach(() => {
     platformHooks.networkListeners.clear();
     platformHooks.appStateListeners.clear();
