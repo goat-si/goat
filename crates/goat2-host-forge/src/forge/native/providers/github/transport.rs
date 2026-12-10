@@ -438,6 +438,38 @@ pub(crate) struct Ctx {
     pinned: Pinned,
     pub shared: Arc<Shared>,
     fence: Option<DispatchFence>,
+    /// A slot admitted together with sibling requests ([Ctx::admit_together]); the first request
+    /// made through this context uses it instead of passing admission again.
+    ticket: std::sync::Mutex<Option<Ticket>>,
+}
+
+/// One request's admission, taken with its siblings before any of them was sent.
+#[derive(Debug)]
+pub(crate) struct Ticket(Result<super::policy::Leases, GhError>);
+
+/// What [Ctx::admit_together] admits: the quota the request spends and its operation label.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Admission {
+    pub resource: Resource,
+    pub operation: &'static str,
+    pub allow_reserve: bool,
+}
+
+impl Admission {
+    pub fn rest(operation: &'static str) -> Self {
+        Self {
+            resource: Resource::Core,
+            operation,
+            allow_reserve: false,
+        }
+    }
+    pub fn graphql(operation: &'static str) -> Self {
+        Self {
+            resource: Resource::Graphql,
+            operation,
+            allow_reserve: false,
+        }
+    }
 }
 
 impl std::fmt::Debug for Ctx {
@@ -463,6 +495,7 @@ impl Ctx {
             pinned,
             shared,
             fence,
+            ticket: std::sync::Mutex::new(None),
         }
     }
 
@@ -536,9 +569,15 @@ impl Ctx {
             .acquire()
             .await
             .map_err(|_| GhError::Request)?;
-        let leases = match admitted {
-            Some(leases) => leases,
-            None => self.admit(key)?,
+        let ticket = self
+            .ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let leases = match (admitted, ticket) {
+            (Some(leases), _) => leases,
+            (None, Some(Ticket(admitted))) => admitted?,
+            (None, None) => self.admit(key)?,
         };
         self.check_fence()?;
         let client = self.shared.client(api, &self.urls.origin)?;
@@ -574,6 +613,102 @@ impl Ctx {
                 })
             }
         }
+    }
+
+    /// Requests the helper started together (`Promise.all` over provider calls that each make
+    /// their own first request): admit all of them now, before any is sent, so a rate limit on
+    /// one never holds the others. Hand each ticket to its call with [Ctx::with_ticket] and run the
+    /// calls in the helper's recorded order; a held ticket fails its call's first request with the
+    /// helper's `held` refusal without sending it.
+    pub fn admit_together(&self, admissions: &[Admission]) -> Vec<Ticket> {
+        admissions
+            .iter()
+            .map(|admission| {
+                let key = RequestKey {
+                    host: self.host.clone(),
+                    scope: self.scope().to_owned(),
+                    operation: operation_label(admission.operation),
+                    resource: admission.resource,
+                    allow_reserve: admission.allow_reserve,
+                    route: None,
+                };
+                Ticket(self.admit(&key))
+            })
+            .collect()
+    }
+
+    /// The same call context whose first request uses `ticket` (later requests admit normally).
+    pub fn with_ticket(&self, ticket: Ticket) -> Ctx {
+        Ctx {
+            host: self.host.clone(),
+            urls: self.urls.clone(),
+            identity: self.identity.clone(),
+            pinned: Pinned {
+                host: self.pinned.host.clone(),
+                token: self.pinned.token.clone(),
+                fingerprint: self.pinned.fingerprint.clone(),
+            },
+            shared: self.shared.clone(),
+            fence: self.fence.clone(),
+            ticket: std::sync::Mutex::new(Some(ticket)),
+        }
+    }
+
+    /// `fetchLogLocation`: GET an API route with the pinned token and the redirect answered, not
+    /// followed: `(status, Location of a 302)`. Like the helper's direct `fetch` it bypasses the
+    /// request policy (no admission, no spend) and has its own 15 s deadline.
+    pub async fn log_location(&self, route: &str) -> Result<(u16, Option<String>), GhError> {
+        if self.shared.socket_configured().await {
+            return Err(GhError::SocketUnsupported);
+        }
+        let path = self.urls.rest_path(route);
+        let request = self
+            .request(Api::Rest, ForgeMethod::Get, &path)?
+            .header("accept", REST_ACCEPT)
+            .redirect_answer();
+        self.check_fence()?;
+        let client = self.shared.client(Api::Rest, &self.urls.origin)?;
+        let response = tokio::time::timeout(Duration::from_secs(15), client.send(request))
+            .await
+            .map_err(|_| GhError::Request)?
+            .map_err(|_| GhError::Request)?;
+        let location = (response.status() == 302)
+            .then(|| response.header("location").map(str::to_owned))
+            .flatten();
+        Ok((response.status(), location))
+    }
+
+    /// The helper's `storage` fetch: one unauthenticated GET of a signed storage URL, never
+    /// redirected, 15 s deadline, answer cut at `max_bytes` (`truncated` set). Only http(s) URLs
+    /// without credentials are accepted; the caller decides which hosts are allowed.
+    pub async fn storage_get(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>, bool), GhError> {
+        let parsed = url::Url::parse(url).map_err(|_| GhError::Request)?;
+        if !matches!(parsed.scheme(), "https" | "http")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(GhError::Request);
+        }
+        let origin = parsed.origin().ascii_serialization();
+        let config = ForgeHttpConfig {
+            timeout: Duration::from_secs(15),
+            read_retries: 0,
+            ..self.shared.config.clone()
+        };
+        let client = ForgeHttpClient::new(&origin, config).map_err(|_| GhError::Request)?;
+        let response = client
+            .send(ForgeRequest::get(parsed))
+            .await
+            .map_err(|_| GhError::Request)?;
+        let status = response.status();
+        let mut body = response.into_body();
+        let truncated = body.len() > max_bytes;
+        body.truncate(max_bytes);
+        Ok((status, body, truncated))
     }
 
     /// Pass the reserve and pauses for one request now (a refusal counts as held spend).

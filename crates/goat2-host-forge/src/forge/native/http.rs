@@ -251,6 +251,7 @@ pub struct ForgeRequest {
     scope: Option<String>,
     conditional: bool,
     priority: QuotaPriority,
+    redirect_answer: bool,
     invalid: bool,
 }
 
@@ -265,6 +266,7 @@ impl ForgeRequest {
             scope: None,
             conditional: false,
             priority: QuotaPriority::Background,
+            redirect_answer: false,
             invalid: false,
         }
     }
@@ -347,6 +349,14 @@ impl ForgeRequest {
     /// The person is waiting on this request: it may spend the 10% quota reserve.
     pub fn interactive(mut self) -> Self {
         self.priority = QuotaPriority::Interactive;
+        self
+    }
+
+    /// GET only: answer a redirect (3xx other than 304) as the response, with its headers, instead
+    /// of [ForgeHttpError::Redirected]. It is still never followed and never cached; the caller
+    /// decides what the `Location` may be used for (GitHub's signed log storage URL).
+    pub fn redirect_answer(mut self) -> Self {
+        self.redirect_answer = true;
         self
     }
 }
@@ -623,6 +633,8 @@ impl ForgeHttpClient {
     /// Send under the rules in the module docs.
     pub async fn send(&self, request: ForgeRequest) -> Result<ForgeResponse, ForgeHttpError> {
         if request.invalid
+            || (request.redirect_answer
+                && (request.method != ForgeMethod::Get || request.conditional))
             || (request.conditional
                 && (request.method != ForgeMethod::Get || request.scope.is_none()))
             || (self.quota.is_some() && request.scope.is_none())
@@ -726,7 +738,16 @@ impl ForgeHttpClient {
                 return Err(ForgeHttpError::UnknownOutcome);
             }
             if (300..400).contains(&status) && status != 304 {
-                return Err(ForgeHttpError::Redirected { status });
+                if !request.redirect_answer {
+                    return Err(ForgeHttpError::Redirected { status });
+                }
+                return Ok(ForgeResponse {
+                    status,
+                    headers,
+                    body: Vec::new(),
+                    from_cache: false,
+                    attempts: attempt,
+                });
             }
             let body = if request.method == ForgeMethod::Head {
                 Ok(Vec::new())
