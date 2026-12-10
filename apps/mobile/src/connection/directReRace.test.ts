@@ -147,4 +147,48 @@ describe("startMobileDirectReRace (Part 8 TS-4)", () => {
     expect(f.calls).toEqual(["forget", "wakeup"]);
     race.dispose();
   });
+
+  // forgetRelayWinners is a GoatPen AsyncFunction: it waits behind whatever holds the module's serial
+  // native queue (a dead tunnel's WebSocket close took 5 s + 5 s each). A run must still send the
+  // wakeup within a bound, and a forget that never answers must not end every later re-race.
+  it("sends the wakeup within a bound while forgetRelayWinners is stuck, and later changes still re-race", async () => {
+    const f = fakes();
+    let answerForget: (() => void) | null = null;
+    f.deps.pen.forgetRelayWinners = () => {
+      f.calls.push("forget");
+      return new Promise<void>((resolve) => {
+        answerForget = resolve;
+      });
+    };
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    f.state.tailnet = true;
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0");
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget"]);
+    await f.advance(3_000);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+
+    f.state.tailnet = false;
+    f.path("satisfied|wifi|wifi:en0");
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS + 3_000);
+    expect(f.calls).toEqual(["forget", "wakeup", "forget", "wakeup"]);
+
+    // The first forget answering late sends nothing more.
+    answerForget!();
+    await f.advance(10_000);
+    expect(f.calls).toHaveLength(4);
+    race.dispose();
+  });
+
+  it("sends the wakeup as soon as forgetRelayWinners answers", async () => {
+    const f = fakes();
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    f.state.tailnet = true;
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0");
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    race.dispose();
+  });
 });
