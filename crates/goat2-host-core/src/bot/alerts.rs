@@ -292,7 +292,8 @@ pub fn flush(host: &Host) {
 
 /// Load the events once at host start (reads attention.jsonl), so the publish path never does,
 /// and start the settle timer: while events wait for a sequence it retries every 2 s, so a
-/// store that could not be read at start catches up without any client reading the feed.
+/// store that could not be read at start catches up without any client reading the feed. While
+/// nothing waits it is parked with no timer (P4-B 0 Hz idle); [noted] wakes it.
 pub(crate) fn preload(host: &Host) {
     if let Err(err) = ensure_loaded(host) {
         tracing::warn!(%err, "attention events not loaded; retried every 2 s while events wait");
@@ -300,14 +301,14 @@ pub(crate) fn preload(host: &Host) {
     let newest = host.inner.bot.state().alerts.lock().expect("alerts").newest;
     host.inner.bot.state().alerts_seq.send_replace(newest);
     let h = host.clone();
+    let wake = host.inner.bot.state().alerts_wake.clone();
     let task = tokio::spawn(async move {
-        let mut every = tokio::time::interval(std::time::Duration::from_secs(2));
+        let mut every =
+            goat2_host_kit::util::GatedInterval::new(std::time::Duration::from_secs(2), wake);
         loop {
-            every.tick().await;
-            if waiting(&h) {
-                let s = h.clone();
-                let _ = tokio::task::spawn_blocking(move || settle(&s)).await;
-            }
+            every.tick(|| waiting(&h)).await;
+            let s = h.clone();
+            let _ = tokio::task::spawn_blocking(move || settle(&s)).await;
         }
     });
     host.track(&task);
@@ -808,6 +809,9 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
     let writer = writer_of(host, &mut a);
     let written = admit(&mut a, writer.as_ref(), incoming);
     commit(host, a, writer, written);
+    if waiting(host) {
+        host.inner.bot.state().alerts_wake.notify_one();
+    }
 }
 
 /// Events after `sequence`, oldest first, at most [PAGE_SIZE] (v1 attention feed page).

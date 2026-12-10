@@ -850,6 +850,8 @@ type EngineGroupsHook = Box<dyn Fn(u64, Vec<i32>) + Send + Sync>;
 struct EngineGroupsNotifier {
     hook: Option<EngineGroupsHook>,
     seq: u64,
+    /// Wakes the memory sampler, which parks while no engine session is registered (P4-B).
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl Drop for Inner {

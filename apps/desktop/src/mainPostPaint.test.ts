@@ -19,7 +19,7 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
     const sync = body("function syncCliShimsOnce(", "\n}\n");
     const gate = sync.indexOf("afterFirstPaint.run(");
     assert.ok(gate > 0, "syncCliShimsOnce must queue the sync on afterFirstPaint");
-    assert.ok(sync.indexOf("lazy.syncCliShimsAtStartup(") > gate, "the synchronous shim sync runs inside the gated task");
+    assert.ok(sync.indexOf("lazy.syncCliShimsAtStartup(") > gate, "the shim sync runs inside the gated task");
     assert.equal([...main.matchAll(/lazy\.syncCliShimsAtStartup\(/gu)].length, 1);
   });
 
@@ -62,8 +62,7 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
   it("reads whether a service host runs when the deferred shim sync runs, not when the host first was ready", () => {
     const sync = body("function syncCliShimsOnce(", "\n}\n");
     const task = sync.slice(sync.indexOf("afterFirstPaint.run("));
-    assert.match(task, /const current = supervisor\.state/u);
-    assert.match(task, /runningServiceHost: current\.mode === "attached" && current\.owner === "service"/u);
+    assert.match(task, /runningServiceHost: \(\) => \{\s*const current = supervisor\.state;\s*return current\.mode === "attached" && current\.owner === "service";/u);
   });
 
   it("drops startup work still waiting for the first paint once the quit goes ahead", () => {
