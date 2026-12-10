@@ -755,6 +755,14 @@ async fn disabled_code_mode_skill_keeps_goat_run_out_of_a_new_process_listing() 
     use crate::api::McpHost;
     let dir = TempDir::new().unwrap();
     let (host, caller, _client) = helper_only_host(&dir).await;
+    // Windows keeps goat_run hidden until its sandbox probe is verified (win_sandbox.rs gate_reason); this test is
+    // about the code-mode skill switch, so it starts from a verified probe there.
+    #[cfg(windows)]
+    host.sandbox_probe().record(
+        "active",
+        "current",
+        crate::screen::win_sandbox::SandboxProbeOutcome::Ok,
+    );
     let grant = |process_generation| crate::api::McpGrant {
         thread_id: caller.thread_id.clone(),
         process_generation,

@@ -34,10 +34,12 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     git_with(cwd, &[], args)
 }
 
-/// A temporary folder by its real path (the cleanup compares real paths).
+/// A temporary folder by its real path (the cleanup compares real paths), in the plain form git for Windows can
+/// open (std::fs::canonicalize gives \\?\ verbatim paths there).
 fn base_dir() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let base = goat2_host_worktree::verbatim::plain_path(&std::fs::canonicalize(dir.path()).unwrap())
+        .into_owned();
     (dir, base)
 }
 
@@ -106,11 +108,14 @@ fn add_card(
 
 /// Git commands the cleanup started under `base`, by operation.
 fn git_runs(base: &Path, operation: &str) -> usize {
+    // The cleanup records runs under canonical folders, verbatim on Windows; base is the plain form.
     GIT_RUNS
         .lock()
         .unwrap()
         .iter()
-        .filter(|((root, op), _)| root.starts_with(base) && *op == operation)
+        .filter(|((root, op), _)| {
+            goat2_host_worktree::verbatim::plain_path(root).starts_with(base) && *op == operation
+        })
         .map(|(_, count)| count)
         .sum()
 }

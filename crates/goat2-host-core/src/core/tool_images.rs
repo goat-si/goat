@@ -391,7 +391,10 @@ mod tests {
     #[test]
     fn skips_base64_blob_storage_only_when_viewed_image_path_is_serveable() {
         let ws = tempfile::tempdir().unwrap();
-        let ws_root = std::fs::canonicalize(ws.path()).unwrap();
+        // The plain form, as tools report it (std::fs::canonicalize gives \\?\ verbatim paths on Windows).
+        let ws_root =
+            goat2_host_worktree::verbatim::plain_path(&std::fs::canonicalize(ws.path()).unwrap())
+                .into_owned();
         let shots_dir = ws_root.join("screenshots");
         std::fs::create_dir_all(&shots_dir).unwrap();
         let page_path = shots_dir.join("page.png");

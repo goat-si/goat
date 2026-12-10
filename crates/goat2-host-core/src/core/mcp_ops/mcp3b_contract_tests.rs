@@ -1412,7 +1412,9 @@ fn make_host_with_plan(
 
 #[tokio::test]
 async fn thread_turn_diff_reads_checkpoints_and_enforces_access_and_budget() {
-    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+    // Windows sets USERPROFILE, not HOME.
+    let scratch = goat2_engine_api::install_lock::user_home()
+        .expect("user home")
         .join(".cache/goat2/scratch/l4/turn-diff");
     std::fs::create_dir_all(&scratch).unwrap();
     let (dir, host, id, caller) = make_host_in(tempfile::tempdir_in(&scratch).unwrap());
