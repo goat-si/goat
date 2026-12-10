@@ -57,15 +57,10 @@ impl Inner {
     async fn next_event(&self, runtime: &mut Runtime) -> Option<Pumped> {
         tokio::select! {
             _ = self.shutdown.cancelled() => None,
-            next = runtime.next() => Some(match next {
-                Ok(event) => match event.json() {
-                    Some(value) => Pumped::Event(value),
-                    // The SDK's decoder failed on a non-JSON event: the stream is lost.
-                    None => {
-                        runtime.abandon_stream();
-                        Pumped::Ended
-                    }
-                },
+            // An event that is not JSON (the SDK decoder's `MalformedResponse`) fails the stream in
+            // the runtime, which then allows a reconnect.
+            next = runtime.next_value() => Some(match next {
+                Ok(value) => Pumped::Event(value),
                 Err(_) => Pumped::Ended,
             }),
         }

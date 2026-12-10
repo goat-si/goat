@@ -4,10 +4,9 @@
 //! `provider-opencode/src/server/v2/capabilities.ts` at 916b5ccc1b): the static 2.x set, with
 //! native goals switched on from OpenCode 2.2.5 (`driver.ts:197-209`).
 
-use std::sync::OnceLock;
+use std::cmp::Ordering;
 
 use goat2_contracts::ProviderCapabilities;
-use regex::Regex;
 use serde_json::{Value, json};
 
 /// `capabilities.ts:4-101` `openCode2Capabilities`.
@@ -28,65 +27,61 @@ fn base() -> Value {
     })
 }
 
-/// Whether `version` is OpenCode 2.2.5 or newer (a 2.2.5 pre-release is not).
-fn native_goals(version: &str) -> bool {
-    static SEMVER: OnceLock<Option<Regex>> = OnceLock::new();
-    let Some(pattern) = SEMVER
-        .get_or_init(|| Regex::new(r"^(\d+)\.(\d+)\.(\d+)(?:-([^+]+))?(?:\+.*)?$").ok())
-        .as_ref()
-    else {
+/// `capabilities.ts:105-106`: whether `version` is OpenCode 2.2.5 or newer (a 2.2.5 pre-release is
+/// not). The TS regex is matched by hand: only ASCII digits count (JS `\d`), and a build suffix may
+/// not hold a line break (JS `.`); numbers of any length compare without overflow.
+pub(super) fn supports_native_goals(version: &str) -> bool {
+    let value = version.trim().strip_prefix('v').unwrap_or(version.trim());
+    if value.split_once('+').is_some_and(|(_, build)| {
+        build
+            .chars()
+            .any(|ch| matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+    }) {
         return false;
+    }
+    let without_build = value.split_once('+').map_or(value, |(version, _)| version);
+    let (numbers, prerelease) = match without_build.split_once('-') {
+        Some((numbers, suffix)) if !suffix.is_empty() => (numbers, true),
+        Some(_) => return false,
+        None => (without_build, false),
     };
-    let trimmed = version.trim();
-    let trimmed = trimmed.strip_prefix('v').unwrap_or(trimmed);
-    let Some(found) = pattern.captures(trimmed) else {
+    let parts: Vec<&str> = numbers.split('.').collect();
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
         return false;
+    }
+    let compare = |value: &str, baseline: &str| {
+        let value = value.trim_start_matches('0');
+        value
+            .len()
+            .cmp(&baseline.len())
+            .then_with(|| value.cmp(baseline))
     };
-    let part = |index: usize| {
-        found
-            .get(index)
-            .and_then(|m| m.as_str().parse::<f64>().ok())
-            .unwrap_or(0.0)
-    };
-    let (major, minor, patch) = (part(1), part(2), part(3));
-    let prerelease = found.get(4).is_some();
-    major > 2.0
-        || (major == 2.0
-            && (minor > 2.0 || (minor == 2.0 && (patch > 5.0 || (patch == 5.0 && !prerelease)))))
+    match compare(parts[0], "2") {
+        Ordering::Greater => true,
+        Ordering::Less => false,
+        Ordering::Equal => match compare(parts[1], "2") {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => match compare(parts[2], "5") {
+                Ordering::Greater => true,
+                Ordering::Less => false,
+                Ordering::Equal => !prerelease,
+            },
+        },
+    }
 }
 
 /// `capabilities.ts:104-108` `capabilitiesForOpenCode2`.
 pub(super) fn for_version(version: &str) -> Option<ProviderCapabilities> {
     let mut value = base();
-    value["turns"]["supportsNativeGoals"] = json!(native_goals(version));
+    value["turns"]["supportsNativeGoals"] = json!(supports_native_goals(version));
     serde_json::from_value(value).ok()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_goals_start_at_2_2_5() {
-        for on in ["2.2.5", "v2.2.5", "2.2.6", "2.3.0", "3.0.0", "2.2.5+build"] {
-            assert!(native_goals(on), "{on}");
-        }
-        for off in ["2.2.4", "2.2.5-beta.1", "2.0.28", "1.15.13", "nonsense"] {
-            assert!(!native_goals(off), "{off}");
-        }
-    }
-
-    #[test]
-    fn the_flags_parse_into_the_contract_with_the_goal_switch() {
-        let on = for_version("2.2.5").expect("capabilities parse");
-        assert_eq!(on.turns.supports_native_goals, Some(true));
-        let off = for_version("2.0.28").expect("capabilities parse");
-        assert_eq!(off.turns.supports_native_goals, Some(false));
-        let round = serde_json::to_value(&off).unwrap();
-        assert_eq!(
-            round["approvals"]["approvalsCanOriginateFromSubagents"],
-            true
-        );
-        assert_eq!(round["sessions"]["ownsProcess"], false);
-    }
-}
+#[path = "capabilities_tests.rs"]
+mod tests;

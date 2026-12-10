@@ -19,9 +19,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::Session;
-use crate::runtime::server::Server;
-use crate::seam::{ExternalServer, Input, Settings, StartParams};
-use crate::v2::runtime::{Options, connect};
+use crate::runtime::server::{Server, SharedServer};
+use crate::seam::{Input, Settings, StartParams};
+use crate::v2::runtime::{Launcher, Options, Startup, connect_with};
 use crate::v2::test_support::RecordingSink;
 use crate::v2::timing::{Cancelled, Delay, Signal};
 
@@ -244,22 +244,28 @@ impl Fake {
         let options = Options {
             cwd: params.cwd.clone(),
             launch: None,
-            external: Some(ExternalServer {
-                url: self.url.clone(),
-                password: String::new(),
-            }),
+            external: None,
             skill_dirs: Vec::new(),
             session: false,
         };
         let classify = |version: &str| Some((version.starts_with('2'), version.to_owned()));
-        let mut runtime = connect(options, classify)
-            .await
-            .map_err(EngineError::StartFailed)?;
-        runtime.server = Arc::new(FakeServer {
+        // The runtime's launcher seam hands out the fake owned server instead of `opencode serve`.
+        let server: SharedServer = Arc::new(FakeServer {
             url: self.url.clone(),
             state: self.state.clone(),
             exited: self.exited.clone(),
         });
+        let launcher: Launcher = Arc::new(move |_| {
+            let server = server.clone();
+            Box::pin(async move { Ok(server) })
+        });
+        let startup = Startup {
+            launcher: Some(launcher),
+            ..Startup::default()
+        };
+        let runtime = connect_with(options, classify, startup)
+            .await
+            .map_err(EngineError::StartFailed)?;
         Session::from_runtime(runtime, params, sink, timer).await
     }
 }

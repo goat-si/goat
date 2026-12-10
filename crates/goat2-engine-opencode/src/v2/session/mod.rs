@@ -70,9 +70,8 @@ use serde_json::{Value, json};
 use super::goat_entry::GoatEntry;
 use super::model_ref::{ModelRef, model_ref};
 use super::permissions::{Rule, session_rules};
-use super::runtime::Runtime;
+use super::runtime::{Closer, Runtime};
 use super::timing::{Delay, Signal, bounded};
-use crate::runtime::server::SharedServer;
 use crate::seam::{Backend, Input, Settings, Sink, StartParams};
 use api::{Api, ApiError};
 use state::State;
@@ -96,7 +95,10 @@ pub(super) struct Config {
 pub(super) struct Inner {
     pub engine_ref: String,
     pub api: Api,
-    pub server: SharedServer,
+    /// The owned server's process group (None for an external server).
+    pub process_group: Option<i32>,
+    /// Closes the runtime (`runtime.close()`): its stream and an owned server.
+    pub closer: Closer,
     pub version: String,
     pub sink: Arc<dyn Sink>,
     pub cfg: Config,
@@ -148,7 +150,7 @@ impl Inner {
         *self
             .closing
             .get_or_init(|| async {
-                tokio::time::timeout(Duration::from_secs(10), self.server.close())
+                tokio::time::timeout(Duration::from_secs(10), self.closer.close())
                     .await
                     .is_ok()
             })
@@ -236,11 +238,11 @@ impl Session {
         sink: Arc<dyn Sink>,
         timer: Delay,
     ) -> Result<Self, EngineError> {
-        let server = runtime.server.clone();
+        let closer = runtime.closer();
         match Self::open(runtime, params, sink, timer).await {
             Ok(session) => Ok(session),
             Err(error) => {
-                if tokio::time::timeout(10 * SECOND, server.close())
+                if tokio::time::timeout(10 * SECOND, closer.close())
                     .await
                     .is_err()
                 {
@@ -387,7 +389,8 @@ impl Session {
             engine_ref: id.clone(),
             goat_entry: GoatEntry::new(api.clone(), id.clone()),
             api,
-            server: runtime.server.clone(),
+            process_group: runtime.process_group_id(),
+            closer: runtime.closer(),
             version: runtime.version.clone(),
             sink,
             cfg: Config {
@@ -431,7 +434,7 @@ impl Session {
         if let Some(kind) = cancelled_request {
             inner.wait_for_cancelled_form(kind, cancelled_ids);
         }
-        inner.watch_exit();
+        inner.watch_exit(runtime.failure());
         tokio::spawn(inner.clone().consume(runtime));
         Ok(Self { inner })
     }
@@ -466,7 +469,7 @@ impl Backend for Session {
         super::capabilities::for_version(&self.inner.version)
     }
     fn process_group_id(&self) -> Option<i32> {
-        self.inner.server.process_group_id()
+        self.inner.process_group
     }
     async fn start_turn(&self, inputs: Vec<Input>, settings: Settings) -> TurnStartResult {
         self.inner.start_turn(inputs, settings).await

@@ -16,6 +16,7 @@ use super::mcp;
 use super::state::{ChildStatus, State, is_in};
 use crate::seam::{LogLevel, Settings};
 use crate::v2::model_ref::{ModelRef, model_ref, same_model};
+use crate::v2::runtime::Failure as RuntimeFailure;
 use crate::v2::timing::{Cancelled, Signal, bounded};
 
 /// How long shutdown waits for its interrupt and MCP removals before closing (`session.ts:29`).
@@ -128,13 +129,13 @@ impl Inner {
     }
 
     /// `session.ts:145`: an owned server that exits fails only this session.
-    pub(super) fn watch_exit(self: &Arc<Self>) {
+    pub(super) fn watch_exit(self: &Arc<Self>, failure: RuntimeFailure) {
         let inner = self.clone();
         tokio::spawn(async move {
             tokio::select! {
-                _ = inner.server.exited() => {
+                exited = failure.wait() => {
                     let mut st = inner.st();
-                    if !st.closed {
+                    if exited.is_some() && !st.closed {
                         inner.broken(&mut st, "OpenCode 2 server exited");
                     }
                 }

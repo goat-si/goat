@@ -1,8 +1,9 @@
 //! OpenCode 2.x: ported from `apps/engine-helper/src/engines/opencode2/`.
 //!
 //! The three entry points below are the seam the core calls ([crate::seam]). [start] opens the
-//! runtime ([runtime]) and drives one native session ([session]); probe and text generation are
-//! the runtime slice's.
+//! runtime ([runtime]) and drives one native session ([session], session.ts); `probe` and
+//! `generate_text` run the standalone probe ([probe], probe.ts) and the one-shot generation
+//! ([text_generation], textGeneration.ts) over [runtime].
 
 use std::sync::Arc;
 
@@ -12,29 +13,24 @@ use crate::seam::{Backend, ProbeParams, ProbeReport, Sink, StartParams, TextPara
 
 mod attachments;
 mod capabilities;
+mod collate;
 mod config_content;
 mod events;
 mod forms;
 mod goat_entry;
 mod model_ref;
 mod permissions;
+mod probe;
 mod project;
 mod runtime;
+mod sdk_call;
 mod session;
 #[cfg(test)]
 mod test_support;
+mod text_generation;
 mod timing;
 mod usage;
-
-/// The runtime's version check: the 2.x generation and the exact version token.
-fn classify(version: &str) -> Option<(bool, String)> {
-    crate::select::classify_cli(version).map(|probed| {
-        (
-            probed.generation == crate::select::Generation::V2,
-            probed.version,
-        )
-    })
-}
+mod usage_limits;
 
 /// Start (or resume) one thread's OpenCode 2 session: an owned server in the session's memory
 /// scope (or the configured external one), its credentials registered for redaction, then the
@@ -55,22 +51,21 @@ pub(crate) async fn start(
             .collect(),
         session: true,
     };
-    let runtime = runtime::connect(options, classify)
+    let runtime = runtime::connect(options, runtime::classify)
         .await
         .map_err(EngineError::StartFailed)?;
-    sink.add_secrets(&runtime.server.redaction_secrets());
+    sink.add_secrets(&runtime.redaction_secrets());
     let session = session::Session::from_runtime(runtime, params, sink, timing::delay()).await?;
     Ok(Box::new(session))
 }
 
+/// probe.ts `probeOpenCode2` standalone: it selects the generation itself and its 25-second budget
+/// starts here.
 pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineError> {
-    let _ = params;
-    Err(EngineError::Unsupported("OpenCode 2.x native probe".into()))
+    probe::probe(params, probe::Deps::default()).await
 }
 
+/// textGeneration.ts `generateOpenCode2Text`.
 pub(crate) async fn generate_text(params: TextParams) -> Result<serde_json::Value, EngineError> {
-    let _ = params;
-    Err(EngineError::Unsupported(
-        "OpenCode 2.x native text generation".into(),
-    ))
+    text_generation::generate(params).await
 }
