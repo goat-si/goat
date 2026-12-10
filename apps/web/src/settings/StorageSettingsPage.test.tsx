@@ -108,6 +108,7 @@ describe("StorageSettingsMain WorktreeTableSection integration", () => {
       "Disk usage",
       "Worktrees",
       "Worktrees on this Mac",
+      "Worktree agent rules",
       "Artifacts and logs",
       "Cleanup",
       "Database",
@@ -135,6 +136,7 @@ describe("StorageSettingsMain WorktreeTableSection integration", () => {
     expect(headings).toEqual([
       "Disk usage",
       "Worktrees",
+      "Worktree agent rules",
       "Artifacts and logs",
       "Cleanup",
       "Database",
