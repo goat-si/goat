@@ -6,6 +6,11 @@
     "summary": "Post a message in the current Slack thread",
     "description": "Post a message in the Slack thread this bot conversation answers, before the final reply. Only in a thread that came from Slack.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Acts only in the Slack conversation the caller's thread answers, and only while this host's Slack connection runs.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "slack.thread_read",
     "requires": "thread",
     "hostRoutable": false,
     "inputSchema": {
@@ -17,17 +22,25 @@
           "minLength": 1,
           "maxLength": 12000,
           "description": "Message text (Slack mrkdwn)."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Reuse on a retry: the same key never posts twice."
         }
       },
       "required": [
-        "text"
+        "text",
+        "clientRequestId"
       ]
     },
     "examples": [
       {
         "title": "Post a progress note",
         "args": {
-          "text": "Tests are running; I will report back in a few minutes."
+          "text": "Tests are running; I will report back in a few minutes.",
+          "clientRequestId": "slack-reply-1"
         }
       }
     ],
@@ -82,6 +95,11 @@
     "summary": "Add or remove an emoji reaction in the current Slack thread",
     "description": "Add (or with remove: true, remove) an emoji reaction on a message of the current Slack thread; by default the message the bot is answering.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Acts only in the Slack conversation the caller's thread answers, and only while this host's Slack connection runs.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "slack.thread_read",
     "requires": "thread",
     "hostRoutable": false,
     "inputSchema": {
@@ -100,17 +118,25 @@
         },
         "remove": {
           "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Reuse on a retry: the same key never posts twice."
         }
       },
       "required": [
-        "name"
+        "name",
+        "clientRequestId"
       ]
     },
     "examples": [
       {
         "title": "Mark the request done",
         "args": {
-          "name": "white_check_mark"
+          "name": "white_check_mark",
+          "clientRequestId": "slack-react-1"
         }
       }
     ],
@@ -128,6 +154,11 @@
     "summary": "Upload a file to the current Slack thread",
     "description": "Upload one local file (up to 50 MB) into the Slack thread this bot conversation answers, with an optional comment.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Acts only in the Slack conversation the caller's thread answers, and only while this host's Slack connection runs.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "slack.thread_read",
     "requires": "thread",
     "hostRoutable": false,
     "inputSchema": {
@@ -148,10 +179,17 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4000
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Reuse on a retry: the same key never posts twice."
         }
       },
       "required": [
-        "path"
+        "path",
+        "clientRequestId"
       ]
     },
     "examples": [
@@ -159,7 +197,8 @@
         "title": "Share a report",
         "args": {
           "path": "/Users/me/repo/report.pdf",
-          "comment": "Here is the report."
+          "comment": "Here is the report.",
+          "clientRequestId": "slack-upload-1"
         }
       }
     ],

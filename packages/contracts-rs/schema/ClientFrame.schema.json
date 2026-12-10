@@ -5283,6 +5283,30 @@
           "type": "object"
         },
         {
+          "description": "Save only the Slack tool opt-ins: carries no token and restarts nothing, so a paired\nphone may send it.",
+          "properties": {
+            "connectionId": {
+              "description": "Absent: this host's one Slack connection.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "set_tool_opt_ins",
+              "type": "string"
+            },
+            "toolOptIns": {
+              "$ref": "#/$defs/SlackToolOptIns"
+            }
+          },
+          "required": [
+            "op",
+            "toolOptIns"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Verify the stored tokens with Slack and report readiness.",
           "properties": {
             "connectionId": {

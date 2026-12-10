@@ -1858,7 +1858,8 @@ pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFrameP
         Op::TestPing { .. }
         | Op::Reconnect { .. }
         | Op::IssueLinkCode { .. }
-        | Op::UnlinkUser { .. } => PhoneFramePolicy::Scope("settings:write"),
+        | Op::UnlinkUser { .. }
+        | Op::SetToolOptIns { .. } => PhoneFramePolicy::Scope("settings:write"),
         Op::Configure { .. } | Op::Disconnect { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }

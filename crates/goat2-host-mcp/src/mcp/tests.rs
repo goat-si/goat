@@ -2486,8 +2486,11 @@ fn registry_examples_decode() {
                     serde_json::from_value::<pending_request::PendingRequestRespondArgs>(a)
                         .map(|_| ())
                 }
-                // These meta tools use JSON values directly instead of dedicated serde types.
-                "surface.describe" | "surface.call" => {
+                // These meta tools use JSON values directly instead of dedicated serde types; the
+                // Slack tools are decoded by goat2-host-channels slack::tools behind McpHost.
+                "surface.describe" | "surface.call" | "slack.reply" | "slack.thread_read"
+                | "slack.react" | "slack.upload" | "slack.members_list" | "slack.user_lookup"
+                | "slack.history" | "slack.search" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
                     assert!(
                         validator.is_valid(&a),
@@ -3168,8 +3171,11 @@ fn registry_schema_fields_match_structs() {
                 )
             ),
             "bot.proposals" => fields::<api::BotProposalsArgs>(e),
-            // The meta tools have no dedicated serde input structs.
+            // The meta tools have no dedicated serde input structs; goat2-host-channels decodes the
+            // Slack tools (slack::tools_tests covers their arguments).
             "surface.describe" | "surface.call" => (),
+            "slack.reply" | "slack.thread_read" | "slack.react" | "slack.upload"
+            | "slack.members_list" | "slack.user_lookup" | "slack.history" | "slack.search" => (),
             path => panic!("no schema comparison for {path}"),
         }
     }
@@ -3507,6 +3513,15 @@ async fn every_canonical_example_reaches_a_handler() {
                 "pending_request.read" | "pending_request.respond" => {
                     assert_eq!(result["status"], "error", "{path}: {result}");
                     assert_eq!(&recorded[before..], &["decision.read"]);
+                }
+                // The fake host's Slack is not connected: refused before the host is asked.
+                "slack.reply" | "slack.thread_read" | "slack.react" | "slack.upload"
+                | "slack.members_list" | "slack.user_lookup" | "slack.history" | "slack.search" => {
+                    assert_eq!(
+                        result["error"]["reason"], "slack_not_connected",
+                        "{path}: {result}"
+                    );
+                    assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");
                 }
                 _ => panic!("no dispatch expectation for {path}"),
             }

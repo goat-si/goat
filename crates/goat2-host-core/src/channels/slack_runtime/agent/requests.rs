@@ -81,6 +81,7 @@ pub(crate) fn reconcile_cards(
 ) {
     let ids: Vec<String> = open.iter().map(|r| r.request_id.to_string()).collect();
     let thread = &conversation.thread_id;
+    rt.follow_progress(thread, progress::ProgressEdge::Waiting(!open.is_empty()));
     for id in rt.agent.retain_open_cards(&rt.conversations, thread, &ids) {
         request_resolved(rt, &conversation.connection_id, lease_seq, &id);
     }

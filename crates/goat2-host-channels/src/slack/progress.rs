@@ -265,6 +265,38 @@ pub async fn follow_run(
     }
 }
 
+/// A change the progress message follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressEdge {
+    /// A run of the conversation's bot started (`true`) or ended.
+    Run(bool),
+    /// The run waits for a person (`true`: an open request card) or works again.
+    Waiting(bool),
+}
+
+/// Follows one [ProgressEdge] of `thread_id` ([follow_run], [set_phase]).
+pub async fn follow(
+    io: &dyn SlackToolIo,
+    agent: &AgentState,
+    thread_id: &str,
+    edge: ProgressEdge,
+    lease: impl Fn(&str) -> Option<u64>,
+) {
+    match edge {
+        ProgressEdge::Run(busy) => {
+            follow_run(io, agent, thread_id, busy, PROGRESS_AFTER, lease).await
+        }
+        ProgressEdge::Waiting(waiting) => {
+            let phase = if waiting {
+                ProgressPhase::WaitingForYou
+            } else {
+                ProgressPhase::Working
+            };
+            set_phase(io, agent, thread_id, phase, lease).await;
+        }
+    }
+}
+
 /// The running run of `thread_id` changed phase: the posted message (if any) is edited in place.
 pub async fn set_phase(
     io: &dyn SlackToolIo,

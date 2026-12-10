@@ -18,7 +18,7 @@ use goat2_contracts::{
     SecretDelivery, SecretRequestKind, SecretRequestKindKnown, StartMode, ThreadCard, ThreadId,
     ThreadKind, ThreadStatus, UserNotified,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::actor::{InputAck, Msg, NewInput};
 use super::commands::{NewThread, ask};
@@ -333,6 +333,20 @@ impl McpHost for Host {
     }
     fn artifacts_enabled(&self) -> bool {
         self.artifact_store().is_some()
+    }
+    fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
+        let rt = crate::channels::slack_runtime::runtime(self);
+        rt.map_or_else(Default::default, |rt| rt.tools().gate())
+    }
+    async fn slack_tool(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
+        let ran = match crate::channels::slack_runtime::runtime(self) {
+            Some(rt) => rt.tools().run(caller.thread_id.as_str(), path, args).await,
+            None => Err(goat2_host_channels::slack::tools::SlackToolError::not_connected()),
+        };
+        ran.map_or_else(
+            |e| SurfaceResult::err(e.surface_code(), e.code, e.message, e.retryable),
+            SurfaceResult::ok,
+        )
     }
     async fn provider_list(
         &self,

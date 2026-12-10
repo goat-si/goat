@@ -300,6 +300,15 @@ pub enum SlackChannelOp {
         #[ts(optional)]
         tool_opt_ins: Option<crate::SlackToolOptIns>,
     },
+    /// Save only the Slack tool opt-ins: carries no token and restarts nothing, so a paired
+    /// phone may send it.
+    SetToolOptIns {
+        /// Absent: this host's one Slack connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        connection_id: Option<String>,
+        tool_opt_ins: crate::SlackToolOptIns,
+    },
     /// Verify the stored tokens with Slack and report readiness.
     TestPing { connection_id: String },
     /// Drop and re-establish the Socket Mode connection.

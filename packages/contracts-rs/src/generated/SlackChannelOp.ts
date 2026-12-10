@@ -18,7 +18,11 @@ connectionId?: string, enabled: boolean, authMode: SlackAuthMode, unlinkedRuntim
 /**
  * Absent: the saved opt-ins stay.
  */
-toolOptIns?: SlackToolOptIns, } | { "op": "test_ping", connectionId: string, } | { "op": "reconnect", connectionId: string, } | { "op": "disconnect", connectionId: string, } | { "op": "issue_link_code", connectionId: string, } | { "op": "unlink_user", connectionId: string, slackUserId: string, } | { "op": "list_channels",
+toolOptIns?: SlackToolOptIns, } | { "op": "set_tool_opt_ins",
+/**
+ * Absent: this host's one Slack connection.
+ */
+connectionId?: string, toolOptIns: SlackToolOptIns, } | { "op": "test_ping", connectionId: string, } | { "op": "reconnect", connectionId: string, } | { "op": "disconnect", connectionId: string, } | { "op": "issue_link_code", connectionId: string, } | { "op": "unlink_user", connectionId: string, slackUserId: string, } | { "op": "list_channels",
 /**
  * Absent: this host's one Slack connection.
  */

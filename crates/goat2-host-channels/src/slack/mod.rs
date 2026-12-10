@@ -14,6 +14,7 @@ mod manager_connections;
 mod manager_inbound;
 mod manager_outbox;
 mod manager_tools;
+mod manager_views;
 pub mod outbox;
 pub mod progress;
 #[cfg(test)]

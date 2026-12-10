@@ -27,8 +27,8 @@ use goat2_host_channels::slack::auth::SlackAuthDenyReason;
 use goat2_host_channels::slack::conversations::{SlackConversation, SlackConversationStore};
 use goat2_host_channels::slack::lease::InMemoryControlLeaseBackend;
 use goat2_host_channels::slack::{
-    AcceptedSlackInput, SlackChannelManager, SlackConfigureRequest, SlackCredentialsUpdate,
-    SlackInboundEvent, SlackIngestOutcome, SlackLeaseRenewOutcome, SlackManagerError,
+    AcceptedSlackInput, SlackChannelManager, SlackConfigureRequest, SlackInboundEvent,
+    SlackIngestOutcome, SlackLeaseRenewOutcome, SlackManagerError, progress, tools,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -142,6 +142,29 @@ impl SlackRuntime {
             .map(|b| b.lease_seq)
     }
 
+    /// The conversation's live progress message follows `edge` ([progress]).
+    pub(crate) fn follow_progress(self: &Arc<Self>, thread_id: &str, edge: progress::ProgressEdge) {
+        let (rt, id) = (self.clone(), thread_id.to_owned());
+        self.spawn_owned(async move {
+            let lease = |c: &str| rt.running_lease(c);
+            progress::follow(rt.slot.as_ref(), &rt.agent, &id, edge, lease).await;
+        });
+    }
+
+    /// The `slack.*` agent tools on this host's connection ([tools]).
+    pub(crate) fn tools(&self) -> tools::SlackToolRuntime<'_> {
+        let lease_seq = self.running_lease(DEFAULT_CONNECTION_ID);
+        let (manager, slot, agent) = (&*self.manager, &*self.slot, &*self.agent);
+        let connection_id = DEFAULT_CONNECTION_ID;
+        tools::SlackToolRuntime {
+            manager,
+            slot,
+            agent,
+            connection_id,
+            lease_seq,
+        }
+    }
+
     fn closing(&self) -> bool {
         self.closing.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -205,13 +228,7 @@ pub fn runtime(host: &Host) -> Option<Arc<SlackRuntime>> {
 
 /// Fail closed when a Slack sender is not currently linked or the link store is unavailable.
 pub(crate) fn sender_is_linked(host: &Host, connection: &str, team: &str, user: &str) -> bool {
-    runtime(host).is_some_and(|rt| {
-        rt.manager.list_linked_users(connection).is_ok_and(|links| {
-            links
-                .iter()
-                .any(|link| link.team_id == team && link.slack_user_id == user)
-        })
-    })
+    runtime(host).is_some_and(|rt| rt.manager.is_linked_user(connection, team, user))
 }
 
 /// Hook (host start): open the Slack state, start the bridge of every enabled connection, and

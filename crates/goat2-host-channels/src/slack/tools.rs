@@ -112,11 +112,39 @@ impl SlackToolError {
                 "slack_refused",
                 format!("Slack answered {slack_error}: {message}"),
             ),
+            err @ (SlackTransportError::Lost(_) | SlackTransportError::Timeout(_)) => Self::new(
+                SlackToolErrorKind::Failed,
+                "slack_outcome_unknown",
+                format!("{err}; it may or may not have reached Slack"),
+            ),
             other => Self::new(
                 SlackToolErrorKind::Failed,
                 "slack_failed",
                 other.to_string(),
             ),
+        }
+    }
+
+    /// Slack is not connected (no runtime or no running bridge).
+    pub fn not_connected() -> Self {
+        Self::new(
+            SlackToolErrorKind::Unavailable,
+            "slack_not_connected",
+            "Slack is not connected on this host.",
+        )
+    }
+
+    /// The MCP envelope code of this failure.
+    pub fn surface_code(&self) -> goat2_contracts::AgentSurfaceErrorCode {
+        use goat2_contracts::AgentSurfaceErrorCode as Code;
+        match self.kind {
+            SlackToolErrorKind::InvalidArguments => Code::InvalidRequest,
+            SlackToolErrorKind::Refused => Code::FailedPrecondition,
+            SlackToolErrorKind::Unavailable => Code::Unavailable,
+            SlackToolErrorKind::Failed if self.code == "slack_outcome_unknown" => {
+                Code::UnknownOutcome
+            }
+            SlackToolErrorKind::Failed => Code::Internal,
         }
     }
 }
@@ -138,66 +166,80 @@ pub struct SlackToolCall<'a> {
     pub user_token: Option<&'a str>,
 }
 
-/// Runs `path` for the caller's thread `thread_id` on the running connection.
-#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason the host passes its Slack parts one by one
-pub async fn run_for_thread(
-    manager: &SlackChannelManager,
-    io: &dyn SlackToolIo,
-    agent: &AgentState,
-    connection_id: &str,
-    lease_seq: Option<u64>,
-    thread_id: &str,
-    path: &str,
-    args: Value,
-) -> Result<Value, SlackToolError> {
-    let Some(lease_seq) = lease_seq else {
-        return Err(SlackToolError::new(
-            SlackToolErrorKind::Unavailable,
-            "slack_not_connected",
-            "Slack is not connected on this host.",
-        ));
-    };
-    let (target, bot_name, no_customize) = {
-        let inner = agent.lock();
-        let state = inner.threads.get(thread_id);
-        (
-            state.and_then(|s| s.target.clone()),
-            state.and_then(|s| s.bot_name.clone()),
-            inner.no_customize.contains(connection_id),
-        )
-    };
-    let opt_ins = manager.tool_opt_ins(connection_id);
-    let requester_linked = target
-        .as_ref()
-        .is_some_and(|t| manager.is_linked_user(connection_id, &t.team_id, &t.user_id));
-    let user_token = if path == "slack.search" {
-        manager.user_token(connection_id).map_err(|err| {
-            SlackToolError::new(
-                SlackToolErrorKind::Failed,
-                "slack_secret_unreadable",
-                err.to_string(),
+/// The host's Slack parts the tools use: its one connection and that connection's running lease.
+pub struct SlackToolRuntime<'a> {
+    pub manager: &'a SlackChannelManager,
+    pub slot: &'a dyn SlackToolIo,
+    pub agent: &'a AgentState,
+    pub connection_id: &'a str,
+    /// None: the connection's bridge is not running (Tier 0).
+    pub lease_seq: Option<u64>,
+}
+
+impl SlackToolRuntime<'_> {
+    /// What the connection turns on for agents now.
+    pub fn gate(&self) -> SlackToolGate {
+        self.manager
+            .tool_gate(self.connection_id, self.lease_seq.is_some())
+    }
+
+    /// Runs `path` for the caller's thread `thread_id`.
+    pub async fn run(
+        &self,
+        thread_id: &str,
+        path: &str,
+        args: Value,
+    ) -> Result<Value, SlackToolError> {
+        let (manager, io, agent, connection_id) =
+            (self.manager, self.slot, self.agent, self.connection_id);
+        let Some(lease_seq) = self.lease_seq else {
+            return Err(SlackToolError::not_connected());
+        };
+        let (target, bot_name, no_customize) = {
+            let inner = agent.lock();
+            let state = inner.threads.get(thread_id);
+            (
+                state.and_then(|s| s.target.clone()),
+                state.and_then(|s| s.bot_name.clone()),
+                inner.no_customize.contains(connection_id),
             )
-        })?
-    } else {
-        None
-    };
-    let call = SlackToolCall {
-        connection_id,
-        lease_seq,
-        target: target.as_ref(),
-        bot_name: bot_name.as_deref(),
-        no_customize,
-        opt_ins: &opt_ins,
-        requester_linked,
-        user_token: user_token.as_deref(),
-    };
-    run(io, &call, path, args).await
+        };
+        let opt_ins = manager.tool_opt_ins(connection_id);
+        let requester_linked = target
+            .as_ref()
+            .is_some_and(|t| manager.is_linked_user(connection_id, &t.team_id, &t.user_id));
+        let user_token = if path == "slack.search" {
+            manager.user_token(connection_id).map_err(|err| {
+                SlackToolError::new(
+                    SlackToolErrorKind::Failed,
+                    "slack_secret_unreadable",
+                    err.to_string(),
+                )
+            })?
+        } else {
+            None
+        };
+        let call = SlackToolCall {
+            connection_id,
+            lease_seq,
+            target: target.as_ref(),
+            bot_name: bot_name.as_deref(),
+            no_customize,
+            opt_ins: &opt_ins,
+            requester_linked,
+            user_token: user_token.as_deref(),
+        };
+        run(io, &call, path, args).await
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplyArgs {
     text: String,
+    /// The router keeps the key; this side only accepts it.
+    #[serde(rename = "clientRequestId")]
+    _client_request_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -213,6 +255,8 @@ struct ReactArgs {
     message_ts: Option<String>,
     #[serde(default)]
     remove: bool,
+    #[serde(rename = "clientRequestId")]
+    _client_request_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -221,6 +265,8 @@ struct UploadArgs {
     path: String,
     title: Option<String>,
     comment: Option<String>,
+    #[serde(rename = "clientRequestId")]
+    _client_request_id: Option<String>,
 }
 
 #[derive(Deserialize)]
