@@ -1119,6 +1119,10 @@ impl McpHost for Fake {
         }
         SurfaceResult::ok(json!({}))
     }
+    async fn thread_set_model(&self, _: &api::Caller, _: api::ThreadSetModelArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.set_model");
+        SurfaceResult::ok(json!({}))
+    }
     async fn handoff_create(
         &self,
         _: &api::Caller,
@@ -2460,6 +2464,9 @@ fn registry_examples_decode() {
                     serde_json::from_value::<artifacts::ArtifactPromoteArgs>(a).map(|_| ())
                 }
                 "storage.usage" => serde_json::from_value::<api::StorageUsageArgs>(a).map(|_| ()),
+                "thread.set_model" => {
+                    serde_json::from_value::<api::ThreadSetModelArgs>(a).map(|_| ())
+                }
                 "storage.clean" => serde_json::from_value::<api::StorageCleanArgs>(a)
                     .map_err(|e| e.to_string())
                     .and_then(|a| a.check())
@@ -3156,6 +3163,7 @@ fn registry_schema_fields_match_structs() {
                 )
             ),
             "bot.proposals" => fields::<api::BotProposalsArgs>(e),
+            "thread.set_model" => fields_host::<api::ThreadSetModelArgs>(e),
             // The meta tools have no dedicated serde input structs.
             "surface.describe" | "surface.call" => (),
             path => panic!("no schema comparison for {path}"),
@@ -3473,6 +3481,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "project.clone"
                 | "project.delete"
                 | "thread.diff"
+                | "thread.set_model"
                 | "queue.promote_to_steer" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
@@ -3521,6 +3530,76 @@ async fn concurrent_reservations_and_retryable_release() {
     );
     assert_eq!(call(&url, "good", "goat_call", args).await["status"], "ok");
     assert_eq!(host.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn thread_set_model_validates_before_reserving_key_and_rejects_blank_key() {
+    let (url, host) = serve().await;
+    // Malformed args (using `target` instead of `modelSelection`) must fail with a shape hint
+    // BEFORE reserving `clientRequestId`, so a corrected retry with the same key succeeds.
+    let bad = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({
+            "path": "thread.set_model",
+            "args": {
+                "threadId": "thr_1",
+                "target": { "model": "gpt-6.1-terra" },
+                "clientRequestId": "set-model-retry-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bad["status"], "error", "{bad}");
+    assert_eq!(bad["error"]["reason"], "invalid_params", "{bad}");
+    assert!(
+        bad["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("modelSelection")),
+        "expected model shape hint, got {bad}"
+    );
+    assert!(host.routes.lock().unwrap().is_empty());
+
+    // Blank clientRequestId must be rejected before reaching the host.
+    let blank = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({
+            "path": "thread.set_model",
+            "args": {
+                "threadId": "thr_1",
+                "modelSelection": { "model": "gpt-6.1-terra" },
+                "clientRequestId": "   "
+            }
+        }),
+    )
+    .await;
+    assert_eq!(blank["status"], "error", "{blank}");
+    assert_eq!(blank["error"]["reason"], "invalid_params", "{blank}");
+    assert!(host.routes.lock().unwrap().is_empty());
+
+    // Corrected retry using the exact same clientRequestId succeeds cleanly (key was not burned).
+    let ok = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({
+            "path": "thread.set_model",
+            "args": {
+                "threadId": "thr_1",
+                "modelSelection": { "model": "gpt-6.1-terra" },
+                "clientRequestId": "set-model-retry-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &["thread.set_model"]
+    );
 }
 
 #[tokio::test]

@@ -1306,3 +1306,73 @@ fn steer_closes_open_assistant_reply_as_final_answer_and_preserves_commentary() 
         Some(goat2_contracts::AssistantMessagePhase::FinalAnswer)
     );
 }
+
+#[test]
+fn usage_update_does_not_bump_deferred_finalize_generation() {
+    let (shared, _rx) = test_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        let (settled_tx, _) = tokio::sync::watch::channel(false);
+        state.turn = Some(ActiveTurn {
+            turn_id: "turn-1".into(),
+            continuation: false,
+            projector: TurnProjector::new(
+                ThreadId::new("t-1"),
+                "antigravity",
+                "sess-1",
+                "turn-1",
+                1,
+            ),
+            prompt_seq: 1,
+            interrupted: false,
+            settled_tx,
+            work_accepted: true,
+            prompt_settled: Some(Ok(json!({"stopReason": "end_turn"}))),
+            finalize_generation: 7,
+            last_deferred_update: std::time::Instant::now(),
+            background_hold_armed: false,
+            preserve_runtime: false,
+            outgoing_prompt: None,
+            consumed_prompt_message_id: None,
+            consumed_prompt_without_id: false,
+            schedule_tool_calls: HashSet::new(),
+            schedule_settle_ready: false,
+            background_command_tasks: HashSet::new(),
+            unnamed_background_command_tasks: HashSet::new(),
+            processed_task_kills: HashSet::new(),
+            background_only_deferral: false,
+            idle_generation: 0,
+            idle_timer: None,
+            transcript_baseline: None,
+            transcript_settle_armed: false,
+            transcript_generation: 0,
+            transcript_timer: None,
+            token_usage_emitted: false,
+            pending_token_usage: None,
+            prompt_aborts: Vec::new(),
+            in_flight_prompts: BTreeSet::new(),
+            active_prompts: BTreeSet::new(),
+            succeeded_prompts: HashSet::new(),
+            prompt_rpc_ids: HashMap::new(),
+            steered_inputs: Vec::new(),
+            permission_decline: None,
+        });
+    }
+    let active = shared.on_session_update(&json!({
+        "sessionId": "sess-1",
+        "update": {"sessionUpdate": "usage_update", "used": 1200, "size": 1_000_000}
+    }));
+    assert!(!active);
+    let gen_after_usage = shared
+        .state
+        .lock()
+        .expect("state")
+        .turn
+        .as_ref()
+        .expect("turn")
+        .finalize_generation;
+    assert_eq!(
+        gen_after_usage, 7,
+        "non-activity usage_update must not invalidate pending deferred finalize timer"
+    );
+}

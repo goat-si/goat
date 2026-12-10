@@ -349,6 +349,36 @@ export function deriveTurnFolds(input: {
     const terminalEntryIndex = group.terminalEntry
       ? group.entries.findIndex((entry) => entry.id === group.terminalEntry?.id)
       : group.entries.length;
+    const segmentStart =
+      group.steerSegments.findLast((segment) => segment.startIndex <= terminalEntryIndex)
+        ?.startIndex ?? 0;
+    // Retain contiguous unphased trailing assistant messages (e.g. multi-step replies with no
+    // intervening tool call) within the same steer segment so a short final tail never swallows
+    // the substantive reply above it. Explicit `commentary` still folds.
+    const trailingReplyEntryIds = new Set<string>();
+    if (group.terminalEntry !== null && terminalEntryIndex > segmentStart) {
+      const terminalAttemptId = group.terminalEntry.attempt?.id ?? null;
+      for (let index = terminalEntryIndex - 1; index >= segmentStart; index -= 1) {
+        const prev = group.entries[index];
+        if (!prev) break;
+        if (prev.attempt?.status === "superseded") break;
+        if ((prev.attempt?.id ?? null) !== terminalAttemptId) break;
+        if (prev.kind === "message" && prev.message.role === "assistant" && !prev.message.streaming) {
+          if (
+            prev.projectedItem?.item.type === "assistant_message" &&
+            prev.projectedItem.item.phase === "commentary"
+          ) {
+            break;
+          }
+          trailingReplyEntryIds.add(prev.id);
+          continue;
+        }
+        if (prev.kind === "work" && prev.entry.itemType === "reasoning") {
+          continue;
+        }
+        break;
+      }
+    }
     // Folded dividers lose their place in the turn, so only the latest stays visible.
     const visibleCompactionId = group.entries.findLast(timelineEntryIsCompaction)?.id;
     for (const [index, entry] of group.entries.entries()) {
@@ -367,7 +397,8 @@ export function deriveTurnFolds(input: {
         entry.id === visibleCompactionId ||
         timelineEntryIsPersistentResourceCard(entry) ||
         input.liveSubagentEntryIds.has(entry.id) ||
-        input.retainedAssistantReplyEntryIds.has(entry.id)
+        input.retainedAssistantReplyEntryIds.has(entry.id) ||
+        trailingReplyEntryIds.has(entry.id)
       ) {
         continue;
       }

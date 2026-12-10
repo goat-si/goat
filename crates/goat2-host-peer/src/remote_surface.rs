@@ -6,7 +6,7 @@
 
 use crate::peer::{
     MESH_CAP_REMOTE_DIFF, MESH_CAP_REMOTE_PULL_REQUESTS, MESH_CAP_REMOTE_SCHEDULES,
-    MESH_CAP_REMOTE_WORKSPACES,
+    MESH_CAP_REMOTE_SET_MODEL, MESH_CAP_REMOTE_WORKSPACES,
 };
 
 /// What a remote surface path reaches on the owning machine.
@@ -44,6 +44,15 @@ const fn write(path: &'static str) -> SurfacePath {
         capability: MESH_CAP_REMOTE_SCHEDULES,
         write: true,
         scope: SurfaceScope::Schedules,
+    }
+}
+
+const fn write_thread(path: &'static str, capability: &'static str) -> SurfacePath {
+    SurfacePath {
+        path,
+        capability,
+        write: true,
+        scope: SurfaceScope::Thread,
     }
 }
 
@@ -114,6 +123,7 @@ pub const SURFACE_PATHS: &[SurfacePath] = &[
     write("schedule.create"),
     write("schedule.update"),
     write("schedule.delete"),
+    write_thread("thread.set_model", MESH_CAP_REMOTE_SET_MODEL),
 ];
 
 /// The remote surface entry of `path`, if it has one.
@@ -142,11 +152,10 @@ mod tests {
             assert!(MESH_CAPABILITIES.contains(&p.capability), "{}", p.path);
             assert_eq!(
                 p.write,
-                p.path.starts_with("schedule.")
-                    && matches!(
-                        p.path,
-                        "schedule.create" | "schedule.update" | "schedule.delete"
-                    ),
+                matches!(
+                    p.path,
+                    "schedule.create" | "schedule.update" | "schedule.delete" | "thread.set_model"
+                ),
                 "{}",
                 p.path
             );
