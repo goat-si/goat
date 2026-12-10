@@ -71,7 +71,11 @@ fn a_failed_install_is_retryable_and_never_leaks_paths_or_hashes() {
         assert!(refused.error.retryable);
         assert!(refused.passing);
         let msg = &refused.error.message;
-        assert!(!msg.contains("/home/me") && !msg.contains("aaaa") && !msg.contains("bbbb"), "{msg}");
+        assert!(
+            !msg.contains("/home/me") && !msg.contains("aaaa") && !msg.contains("bbbb"),
+            "{msg}"
+        );
+        assert!(msg.contains("select Install driver again"), "{msg}");
     }
 }
 
@@ -141,7 +145,11 @@ async fn install_runs_the_verified_installer_and_never_turns_computer_use_on() {
         .expect_err("offline install fails");
         assert_eq!(err.reason, "computer_use_driver_install_failed", "{err:?}");
         assert!(err.retryable);
-        assert_eq!(ops.downloads.load(Ordering::SeqCst), attempt, "the installer ran again");
+        assert_eq!(
+            ops.downloads.load(Ordering::SeqCst),
+            attempt,
+            "the installer ran again"
+        );
     }
     assert!(
         !host.inner.settings.get().computer_use_enabled,

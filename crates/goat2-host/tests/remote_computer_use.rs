@@ -270,9 +270,7 @@ async fn install_driver_runs_on_the_target_with_thread_control_only() {
     .await;
     mac_b_setup(&mesh).await;
     let mut ws = mesh.connect().await;
-    let install = |key: &str| {
-        json!({"type": "computer_use_install_driver", "clientRequestId": key, "machine": remote_machine()})
-    };
+    let install = |key: &str| json!({"type": "computer_use_install_driver", "clientRequestId": key, "machine": remote_machine()});
 
     let res = command(&mut ws, "i-1", install("i-k1")).await;
     assert_eq!(res["ok"], false, "{res}");
@@ -306,4 +304,3 @@ async fn install_driver_runs_on_the_target_with_thread_control_only() {
     );
     mesh.close().await;
 }
-

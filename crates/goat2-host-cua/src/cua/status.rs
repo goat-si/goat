@@ -470,7 +470,8 @@ pub fn answer_with_meta_for_os(
     };
     let (mut state, accessibility, screen_recording, mut next_step) = match probe {
         Probe::NoDriver
-            if meta.driver_missing == Some(super::driver_setup::DriverMissingCause::NotInstalled) =>
+            if meta.driver_missing
+                == Some(super::driver_setup::DriverMissingCause::NotInstalled) =>
         {
             (
                 ComputerUseReadiness::DriverUnavailable,

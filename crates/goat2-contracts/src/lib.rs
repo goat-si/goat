@@ -130,9 +130,9 @@ pub use computer_use_permissions::{
     ComputerUseApp, ComputerUseApps, ComputerUseControlState, ComputerUseDisplayServer,
     ComputerUseDisplayServerKnown, ComputerUseDriverInstall, ComputerUseDriverSource,
     ComputerUseDriverSourceKnown, ComputerUseDriverState, ComputerUseDriverStateKnown,
-    ComputerUseGrant, ComputerUseGrantKnown, ComputerUseHelperSource,
-    ComputerUseHelperSourceKnown, ComputerUseLinuxSession, ComputerUsePane, ComputerUsePanes,
-    ComputerUsePermissions, ComputerUsePlatform, ComputerUsePlatformKnown, ComputerUseProbeStatus,
+    ComputerUseGrant, ComputerUseGrantKnown, ComputerUseHelperSource, ComputerUseHelperSourceKnown,
+    ComputerUseLinuxSession, ComputerUsePane, ComputerUsePanes, ComputerUsePermissions,
+    ComputerUsePlatform, ComputerUsePlatformKnown, ComputerUseProbeStatus,
     ComputerUseProbeStatusKnown, ComputerUseReadiness, ComputerUseReadinessKnown,
 };
 pub use connect::*;

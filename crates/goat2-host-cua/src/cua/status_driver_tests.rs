@@ -45,11 +45,18 @@ fn an_installable_linux_host_offers_the_install_and_never_claims_the_build_has_n
             os,
         );
         assert_eq!(p.state, ComputerUseReadiness::DriverUnavailable, "{os}");
-        assert_eq!(p.driver_state, Some(ComputerUseDriverState::NotInstalled), "{os}");
+        assert_eq!(
+            p.driver_state,
+            Some(ComputerUseDriverState::NotInstalled),
+            "{os}"
+        );
         let step = p.next_step.as_deref().unwrap();
         assert!(!step.contains("has no computer use driver"), "{os}: {step}");
         assert!(step.contains("Install driver"), "{os}: {step}");
-        assert!(step.contains("does not turn computer use on"), "{os}: {step}");
+        assert!(
+            step.contains("does not turn computer use on"),
+            "{os}: {step}"
+        );
         serde_json::to_value(&p).expect("contract accepts the answer");
     }
 }
@@ -69,7 +76,11 @@ fn a_host_that_cannot_install_keeps_the_no_driver_answer_as_missing() {
             &meta(cause),
             "linux",
         );
-        assert_eq!(p.driver_state, Some(ComputerUseDriverState::Missing), "{cause:?}");
+        assert_eq!(
+            p.driver_state,
+            Some(ComputerUseDriverState::Missing),
+            "{cause:?}"
+        );
         assert!(
             !p.next_step.as_deref().unwrap().contains("Install driver"),
             "{cause:?}"

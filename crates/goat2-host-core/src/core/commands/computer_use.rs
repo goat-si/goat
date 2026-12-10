@@ -426,10 +426,11 @@ pub(super) async fn install_computer_use_driver(host: &Host) -> Executed {
     let _turn = ONE_AT_A_TIME.lock().await;
     let host_exe = std::env::current_exe().ok();
     let system = crate::cua::provision::SystemProvisionOps;
-    let ops: &dyn crate::cua::provision::ProvisionOps = match host.inner.opts.cua_driver_provision_ops.as_deref() {
-        Some(ops) => ops,
-        None => &system,
-    };
+    let ops: &dyn crate::cua::provision::ProvisionOps =
+        match host.inner.opts.cua_driver_provision_ops.as_deref() {
+            Some(ops) => ops,
+            None => &system,
+        };
     let result = crate::cua::driver_setup::install_pinned_driver(
         &host.inner.opts.data_dir,
         host_exe.as_deref(),
@@ -475,7 +476,18 @@ pub(super) fn driver_install_outcome(
             })
         }
         Err(err) => {
-            let message = format!("{} {}", err.safe_summary(), err.next_step());
+            // From Settings the retry is the button, not the CLI command the shared next step names.
+            let next_step = match &err {
+                DriverInstallError::Failed(
+                    crate::cua::provision::ProvisionError::PackagedDriverUnavailable(_),
+                )
+                | DriverInstallError::Unsupported(_)
+                | DriverInstallError::HostNotFound => err.next_step(),
+                DriverInstallError::Failed(_) => {
+                    "Check that this host can reach github.com over HTTPS, then select Install driver again."
+                }
+            };
+            let message = format!("{} {next_step}", err.safe_summary());
             match err {
                 DriverInstallError::Unsupported(_) | DriverInstallError::HostNotFound => {
                     Err(Refused::passing(Reason::NotAvailable, message))
@@ -501,7 +513,6 @@ pub(super) fn driver_install_outcome(
 
 /// The refusal reason of a failed driver install (download, SHA-256, extraction, files).
 pub(crate) const DRIVER_INSTALL_FAILED: &str = "computer_use_driver_install_failed";
-
 
 #[cfg(any(test, feature = "test-support"))]
 impl Host {
