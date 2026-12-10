@@ -1,0 +1,147 @@
+use super::*;
+use crate::direct_cdp::test_support::*;
+use base64::Engine as _;
+use std::sync::Arc;
+
+#[test]
+fn emulation_requests_are_checked_and_only_changes_are_sent() {
+    assert!(parse_emulation(Some(&json!({}))).is_err());
+    assert!(parse_emulation(Some(&json!({"reset": true, "offline": true}))).is_err());
+    assert!(parse_emulation(Some(&json!({"viewport": {"width": 50, "height": 500}}))).is_err());
+    assert!(parse_emulation(Some(&json!({"colorScheme": "purple"}))).is_err());
+    assert!(parse_emulation(Some(&json!({"latencyMs": 10_001}))).is_err());
+    assert_eq!(parse_emulation(Some(&json!({"reset": true}))), Ok(None));
+    let dark = parse_emulation(Some(&json!({"colorScheme": "dark"}))).unwrap();
+    let steps = emulation_steps(None, dark.as_ref());
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].0, "Emulation.setEmulatedMedia");
+    // Same state again: nothing to send. Reset from a viewport + touch + network state: all undone.
+    assert!(emulation_steps(dark.as_ref(), dark.as_ref()).is_empty());
+    let busy = parse_emulation(Some(
+        &json!({"viewport": {"width": 400, "height": 800, "hasTouch": true}, "offline": true}),
+    ))
+    .unwrap();
+    let undo: Vec<&str> = emulation_steps(busy.as_ref(), None)
+        .iter()
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(
+        undo,
+        [
+            "Emulation.setDeviceMetricsOverride",
+            "Emulation.setTouchEmulationEnabled",
+            "Network.emulateNetworkConditions"
+        ]
+    );
+}
+
+#[test]
+fn foreign_frames_and_secrets_block_printing() {
+    let tree = json!({"frame": {"securityOrigin": "https://a.example", "url": "https://a.example/"}, "childFrames": [
+        {"frame": {"securityOrigin": "https://a.example", "url": "https://a.example/inner"}},
+        {"frame": {"securityOrigin": "://", "url": "about:blank"}},
+    ]});
+    assert!(!has_foreign_frame(&tree));
+    let foreign = json!({"frame": {"securityOrigin": "https://a.example"}, "childFrames": [
+        {"frame": {"securityOrigin": "https://ads.example", "url": "https://ads.example/x"}},
+    ]});
+    assert!(has_foreign_frame(&foreign));
+    assert!(holds_secret("card 4111 1111 1111 1111", &[]));
+    assert!(holds_secret("session abcdef123", &["abcdef123".to_owned()]));
+    assert!(!holds_secret("a plain page", &["abc".to_owned()]));
+}
+
+const PAGE: &str = r#"<html><body><p id="m">-</p><script>
+const q = matchMedia('(prefers-color-scheme: dark)');
+const show = () => { document.getElementById('m').textContent = 'scheme:' + (q.matches ? 'dark' : 'light') + ' width:' + innerWidth; };
+q.addEventListener('change', show); addEventListener('resize', show); show();
+</script></body></html>"#;
+
+async fn page_text(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) -> String {
+    let (_, page) = ok_parts(send(port, json!({"op": "read_page", "tabRef": tab})).await);
+    page.unwrap().to_string()
+}
+
+async fn shot_size(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) -> (u64, u64) {
+    let (_, shot) = ok_parts(send(port, json!({"op": "screenshot", "tabRef": tab})).await);
+    let shot = shot.unwrap();
+    (
+        shot["width"].as_u64().unwrap(),
+        shot["height"].as_u64().unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn emulate_applies_and_resets_on_a_real_page() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|_| {
+        ("text/html".to_owned(), Vec::new(), PAGE.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    assert!(
+        page_text(&port, &tab)
+            .await
+            .contains("scheme:light width:1440")
+    );
+    let applied = send(&port, json!({"op": "emulate", "tabRef": tab, "emulation": {"viewport": {"width": 800, "height": 600}, "colorScheme": "dark"}})).await;
+    assert!(
+        matches!(
+            applied,
+            goat2_contracts::screen_relay::ScreenTabOutcome::Ok { .. }
+        ),
+        "{applied:?}"
+    );
+    assert!(read_until(&port, &tab, "scheme:dark width:800").await);
+    assert_eq!(shot_size(&port, &tab).await, (800, 600));
+    let reset = send(
+        &port,
+        json!({"op": "emulate", "tabRef": tab, "emulation": {"reset": true}}),
+    )
+    .await;
+    assert!(
+        matches!(
+            reset,
+            goat2_contracts::screen_relay::ScreenTabOutcome::Ok { .. }
+        ),
+        "{reset:?}"
+    );
+    assert!(read_until(&port, &tab, "scheme:light width:1440").await);
+    assert_eq!(shot_size(&port, &tab).await, (1440, 900));
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn pdf_prints_plain_pages_and_refuses_pages_with_secrets() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path: &str| {
+        let body = if path == "/card" {
+            "<html><body><p>Pay with 4111 1111 1111 1111</p></body></html>"
+        } else {
+            "<html><body><h1>Report</h1><p>Plain words only.</p></body></html>"
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let (_, printed) = ok_parts(
+        send(
+            &port,
+            json!({"op": "pdf", "tabRef": tab, "pdf": {"paper": "a4"}}),
+        )
+        .await,
+    );
+    let printed = printed.unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(printed["base64"].as_str().unwrap())
+        .unwrap();
+    assert!(bytes.starts_with(b"%PDF"));
+    assert_eq!(printed["pages"], 1);
+    assert_eq!(printed["bytes"].as_u64().unwrap() as usize, bytes.len());
+    let card = open(&port, &server.url("/card")).await;
+    assert_eq!(
+        refusal(send(&port, json!({"op": "pdf", "tabRef": card, "pdf": {}})).await),
+        "redaction_refused"
+    );
+    port.shutdown().await;
+}
