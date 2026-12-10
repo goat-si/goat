@@ -16,12 +16,13 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::{WorkspaceEntry, WorkspaceEntryKind, WorkspaceListing};
 
-use super::file_io;
+use super::file_io::{self, CandidateHit};
 use super::ignore_rules::{IgnoreCache, IndexState, Repo, git_check_ignore};
 use super::paths::{
     FilesError, expand_home, is_same_or_inside, lexical, normalize_root, relative_slash,
     resolve_within_root,
 };
+use super::policy::{self, AccessPurpose, ThreadInternalScope};
 
 /// A folder of the workspace (or an outside-repo host folder), checked before listing.
 pub(crate) struct Folder {
@@ -173,22 +174,43 @@ fn folder_for_listing(
     cwd: &str,
     directory_path: &str,
     guard: &file_io::InternalGuard,
+    scope: Option<&ThreadInternalScope>,
 ) -> Result<Folder, FilesError> {
     let ws_root = normalize_root(cwd)?;
     if !is_host_directory_request(directory_path) {
         let allowed_network_root = file_io::is_network_path(&ws_root).then_some(ws_root.as_path());
-        if guard.hits_candidate(&ws_root, allowed_network_root) {
+        if guard.hits_candidate_for(
+            &ws_root,
+            allowed_network_root,
+            AccessPurpose::WorkspaceDocumentRead,
+            scope,
+        ) != CandidateHit::None
+        {
             return Err(FilesError::DirectoryRestricted);
         }
         if !directory_path.is_empty()
             && let Some((absolute, _)) = resolve_within_root(&ws_root, directory_path)
-            && guard.hits_candidate(&absolute, allowed_network_root)
+            && guard.hits_candidate_for(
+                &absolute,
+                allowed_network_root,
+                AccessPurpose::WorkspaceDocumentRead,
+                scope,
+            ) != CandidateHit::None
         {
             return Err(FilesError::DirectoryRestricted);
         }
         let resolved = folder(cwd, directory_path)?;
-        if guard.is_blocked_resolved(&resolved.real_root)
-            || guard.is_blocked_resolved(&resolved.directory)
+        if policy::is_sensitive_path(&resolved.directory, AccessPurpose::WorkspaceDocumentRead)
+            || guard.is_blocked_resolved_for(
+                &resolved.real_root,
+                AccessPurpose::WorkspaceDocumentRead,
+                scope,
+            )
+            || guard.is_blocked_resolved_for(
+                &resolved.directory,
+                AccessPurpose::WorkspaceDocumentRead,
+                scope,
+            )
         {
             return Err(FilesError::DirectoryRestricted);
         }
@@ -217,9 +239,6 @@ fn folder_for_listing(
     } else {
         host_path
     };
-    if guard.hits_candidate(&host_path, allowed_network_root.as_deref()) {
-        return Err(FilesError::DirectoryRestricted);
-    }
     let has_git = if cfg!(windows) {
         has_git_segment(&trimmed.replace('\\', "/"))
     } else {
@@ -228,8 +247,22 @@ fn folder_for_listing(
     if inside_git_dir(&host_path) || has_git {
         return Err(FilesError::DirectoryReadFailed);
     }
+    if guard.hits_candidate_for(
+        &host_path,
+        allowed_network_root.as_deref(),
+        AccessPurpose::ExternalDocumentRead,
+        scope,
+    ) != CandidateHit::None
+    {
+        return Err(FilesError::DirectoryRestricted);
+    }
     let directory = std::fs::canonicalize(&host_path).map_err(io_error)?;
-    if guard.is_blocked_resolved(&directory) {
+    if inside_git_dir(&directory) {
+        return Err(FilesError::DirectoryReadFailed);
+    }
+    if policy::is_sensitive_path(&directory, AccessPurpose::ExternalDocumentRead)
+        || guard.is_blocked_resolved_for(&directory, AccessPurpose::ExternalDocumentRead, scope)
+    {
         return Err(FilesError::DirectoryRestricted);
     }
     if file_io::is_network_path(&directory) {
@@ -240,9 +273,6 @@ fn folder_for_listing(
         if !allowed {
             return Err(FilesError::DirectoryRestricted);
         }
-    }
-    if inside_git_dir(&directory) {
-        return Err(FilesError::DirectoryReadFailed);
     }
     match std::fs::metadata(&directory) {
         Ok(meta) if meta.is_dir() => {}
@@ -260,23 +290,60 @@ fn folder_for_listing(
     })
 }
 
-/// v1 `resolveSymlinkKind` (:480-503), also excluding symlinks targeting the host data folder
-/// or `/dev/fd`.
+#[derive(Clone, Copy)]
+struct ListPolicy<'a> {
+    guard: Option<&'a file_io::InternalGuard>,
+    purpose: AccessPurpose,
+    scope: Option<&'a ThreadInternalScope>,
+    allow_external_files: bool,
+}
+
+/// v1 `resolveSymlinkKind` (:480-503), also excluding symlinks targeting sensitive credential
+/// paths, the host data folder, or `/dev/fd`. When `allow_external_files` is true (owner viewer
+/// `list_excluding`), regular-file symlinks targeting non-secret external files are listed while
+/// external directory symlinks stay excluded to prevent cross-root tree cycles.
 fn symlink_kind(
     folder: &Folder,
     link: &Path,
     held: Option<&HeldRoot>,
-    guard: Option<&file_io::InternalGuard>,
+    list_policy: ListPolicy<'_>,
     visited: &mut Option<Vec<PathBuf>>,
 ) -> Option<WorkspaceEntryKind> {
-    if guard.is_some_and(|g| g.hits_candidate(link, None)) {
+    if list_policy.guard.is_some_and(|g| {
+        g.hits_candidate_for(link, None, list_policy.purpose, list_policy.scope)
+            != CandidateHit::None
+    }) {
         return None;
     }
     let resolved = std::fs::canonicalize(link).ok()?;
-    if !is_same_or_inside(&folder.real_root, &resolved)
-        || relative_slash(&folder.real_root, &resolved).is_some_and(|r| has_git_segment(&r))
-        || inside_git_dir(&resolved)
-        || guard.is_some_and(|g| g.is_blocked_resolved(&resolved))
+    if inside_git_dir(&resolved) {
+        return None;
+    }
+    if !is_same_or_inside(&folder.real_root, &resolved) {
+        if !list_policy.allow_external_files || file_io::is_network_path(&resolved) {
+            return None;
+        }
+        if policy::is_sensitive_path(&resolved, AccessPurpose::ExternalDocumentRead)
+            || list_policy.guard.is_some_and(|g| {
+                g.is_blocked_resolved_for(
+                    &resolved,
+                    AccessPurpose::ExternalDocumentRead,
+                    list_policy.scope,
+                )
+            })
+        {
+            return None;
+        }
+        return std::fs::metadata(&resolved)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|_| WorkspaceEntryKind::File);
+    }
+    if relative_slash(&folder.real_root, &resolved).is_some_and(|r| has_git_segment(&r))
+        || policy::is_sensitive_path(&resolved, list_policy.purpose)
+        || list_policy.guard.is_some_and(|g| {
+            g.is_blocked_resolved_for(&resolved, list_policy.purpose, list_policy.scope)
+        })
     {
         return None;
     }
@@ -439,21 +506,44 @@ pub fn list(
     {
         return Err(FilesError::DirectoryRestricted);
     }
-    list_resolved(cache, &folder, None, Some(&guard))
+    list_resolved(
+        cache,
+        &folder,
+        None,
+        Some(&guard),
+        AccessPurpose::WorkspaceConfined,
+        None,
+        false,
+    )
 }
 
-/// [list] with host `internal` data folder enforcement (outside `MANAGED_WORKTREES`) and support
-/// for outside-repo absolute / `~/` host folder listings.
+/// [list] with host `internal` data folder enforcement (outside `MANAGED_WORKTREES` and
+/// user-readable internal zones) and support for outside-repo absolute / `~/` host folder listings.
 pub fn list_excluding(
     cache: &IgnoreCache,
     cwd: &str,
     directory_path: &str,
     internal: Option<&Path>,
 ) -> Result<WorkspaceListing, FilesError> {
+    list_excluding_with_scope(cache, cwd, directory_path, internal, None)
+}
+
+pub fn list_excluding_with_scope(
+    cache: &IgnoreCache,
+    cwd: &str,
+    directory_path: &str,
+    internal: Option<&Path>,
+    scope: Option<&ThreadInternalScope>,
+) -> Result<WorkspaceListing, FilesError> {
     let guard =
         file_io::InternalGuard::new(internal).map_err(|_| FilesError::DirectoryRestricted)?;
-    let folder = folder_for_listing(cwd, directory_path, &guard)?;
-    list_resolved(cache, &folder, None, Some(&guard))
+    let folder = folder_for_listing(cwd, directory_path, &guard, scope)?;
+    let purpose = if folder.is_host_outside {
+        AccessPurpose::ExternalDocumentRead
+    } else {
+        AccessPurpose::WorkspaceDocumentRead
+    };
+    list_resolved(cache, &folder, None, Some(&guard), purpose, scope, true)
 }
 
 /// [list] reading through an already held root (search's walk), else holding one per call.
@@ -464,7 +554,15 @@ pub(crate) fn list_held(
     held: Option<&HeldRoot>,
 ) -> Result<WorkspaceListing, FilesError> {
     let folder = folder(cwd, directory_path)?;
-    list_resolved(cache, &folder, held, None)
+    list_resolved(
+        cache,
+        &folder,
+        held,
+        None,
+        AccessPurpose::WorkspaceConfined,
+        None,
+        false,
+    )
 }
 
 fn list_resolved(
@@ -472,6 +570,9 @@ fn list_resolved(
     folder: &Folder,
     held: Option<&HeldRoot>,
     guard: Option<&file_io::InternalGuard>,
+    purpose: AccessPurpose,
+    scope: Option<&ThreadInternalScope>,
+    allow_external_files: bool,
 ) -> Result<WorkspaceListing, FilesError> {
     // One held root for the folder read and the link kinds (Unix).
     #[cfg(unix)]
@@ -497,20 +598,31 @@ fn list_resolved(
         let child_path = folder.directory.join(raw);
         let kind = match child_kind {
             Kind::Directory => {
-                if guard.is_some_and(|g| g.blocks_entry(&child_path)) {
+                if guard.is_some_and(|g| g.blocks_entry_for(&child_path, purpose, scope)) {
                     None
                 } else {
                     Some(WorkspaceEntryKind::Directory)
                 }
             }
             Kind::File => {
-                if guard.is_some_and(|g| g.blocks_entry(&child_path)) {
+                if guard.is_some_and(|g| g.blocks_entry_for(&child_path, purpose, scope)) {
                     None
                 } else {
                     Some(WorkspaceEntryKind::File)
                 }
             }
-            Kind::Symlink => symlink_kind(folder, &child_path, held, guard, &mut visited),
+            Kind::Symlink => symlink_kind(
+                folder,
+                &child_path,
+                held,
+                ListPolicy {
+                    guard,
+                    purpose,
+                    scope,
+                    allow_external_files,
+                },
+                &mut visited,
+            ),
             Kind::Other => None,
         };
         let Some(kind) = kind else { continue };

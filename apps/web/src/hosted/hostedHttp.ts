@@ -5,8 +5,8 @@
 /** The Pen service origin requests to the host are made against (hostedPenTransport.ts PEN_SERVICE_HTTP_ORIGIN). */
 export const HOSTED_HTTP_ORIGIN = "http://goat2.pen";
 
-/** Maximum asset payload buffered into a browser Blob URL over the hosted Pen tunnel (50 MiB). */
-export const HOSTED_ASSET_MAX_BYTES = 50 * 1024 * 1024;
+/** Maximum asset payload buffered into a browser Blob URL over the hosted Pen tunnel (64 MiB). */
+export const HOSTED_ASSET_MAX_BYTES = 64 * 1024 * 1024;
 
 /** Bounded blob LRU size (> combined upper cache capacities: assetUrls 256 + longLived 200 + surfaceIcons 256 = 712). */
 const MAX_HOSTED_ASSET_BLOBS = 768;

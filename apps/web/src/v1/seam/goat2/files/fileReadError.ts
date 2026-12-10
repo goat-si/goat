@@ -73,6 +73,10 @@ export function formatWorkspaceFileReadError(error: unknown): string {
     return "This file is too large to display here.";
   }
 
+  if (tag === "sensitive_path_blocked") {
+    return "Access to credential and secret files is restricted.";
+  }
+
   if (
     meta.failure === "workspace_path_outside_root" ||
     meta.failure === "resolved_path_outside_root" ||

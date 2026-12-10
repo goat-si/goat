@@ -12,7 +12,11 @@ import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { filesThreadFolder } from "../goat2/files/hostFiles.ts";
-import { mintAssetResourceUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
+import {
+  isWaitingForDesktopHostHttpBase,
+  mintAssetResourceUrl,
+  type MintedAssetUrl,
+} from "../goat2/timeline/assetUrl.ts";
 import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../goat2/timeline/threadContext.ts";
 
 export type AssetUrlState = (
@@ -245,7 +249,7 @@ export function useAssetUrlState(
           if (epoch !== currentCacheEpoch()) return null;
           if (minted !== null) {
             writeCached(key, minted, epoch);
-          } else {
+          } else if (!isWaitingForDesktopHostHttpBase()) {
             writeFailed(key, epoch);
           }
           return minted;
@@ -332,7 +336,7 @@ export function useAssetUrls(
         if (cancelled || epoch !== currentCacheEpoch()) return;
         if (minted !== null) {
           writeCached(key, minted, epoch);
-        } else {
+        } else if (!isWaitingForDesktopHostHttpBase()) {
           writeFailed(key, epoch);
         }
       }),

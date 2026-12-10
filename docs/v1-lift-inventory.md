@@ -552,7 +552,6 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/components/ChatMarkdown.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/ChatMarkdown.tsx | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |
 | apps/web/src/components/ChatMarkdown.tsx | @goat/shared/codexArtifactTemplates | LIFT | packages/shared/src/codexArtifactTemplates.ts |
-| apps/web/src/components/ChatMarkdown.tsx | @goat/client-runtime/markdown-images | LIFT | packages/client-runtime/src/markdownImages.ts |
 | apps/web/src/components/ChatMarkdown.tsx | @goat/shared/mediaPreview | LIFT | packages/shared/src/mediaPreview.ts |
 | apps/web/src/components/ChatMarkdown.tsx | ./files/InlineAudioPreview | BRIDGE | apps/web/src/components/files/InlineAudioPreview.tsx |
 | apps/web/src/components/ChatMarkdown.tsx | effect/Cause | EXTERNAL | effect |

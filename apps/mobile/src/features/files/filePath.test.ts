@@ -7,6 +7,7 @@ import {
   needsWorkspaceFileContents,
   resolveFileLinkPath,
   resolveMarkdownFileLinkPath,
+  resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
 } from "./filePath";
 
@@ -20,9 +21,12 @@ describe("resolveFileLinkPath", () => {
     expect(fileRoutePathSegments(expected).join("/")).toBe(expected);
   });
 
-  it("does not turn an unresolved home into a workspace path", () => {
-    expect(resolveFileLinkPath("/repo", "~/notes.md")).toBeNull();
-    expect(resolveFileLinkPath(null, "~/notes.md")).toBeNull();
+  it("preserves unresolved home paths for host expansion without prefixing workspace root", () => {
+    expect(resolveFileLinkPath("/repo", "~/notes.md")).toBe("~/notes.md");
+    expect(resolveFileLinkPath(null, "~/notes.md")).toBe("~/notes.md");
+    expect(resolveWorkspaceFilePath("/repo", "~/notes.md")).toBe("~/notes.md");
+    expect(resolveWorkspaceRelativeFilePath("/repo", "~/notes.md")).toBeNull();
+    expect(resolveFileLinkPath("/repo", "~/../secret.txt")).toBeNull();
     expect(resolveFileLinkPath("/repo", "../notes.md")).toBeNull();
   });
 });

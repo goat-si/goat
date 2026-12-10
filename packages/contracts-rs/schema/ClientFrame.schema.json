@@ -12349,7 +12349,7 @@
           "$ref": "#/$defs/WorkspaceFileRange"
         },
         "relativePath": {
-          "maxLength": 512,
+          "maxLength": 4096,
           "minLength": 1,
           "pattern": "^[^\\x00]*$",
           "type": "string"
@@ -12403,7 +12403,7 @@
           "description": "The thread's machine; omitted for the current host."
         },
         "relativePath": {
-          "maxLength": 512,
+          "maxLength": 4096,
           "minLength": 1,
           "pattern": "^[^\\x00]*$",
           "type": "string"
@@ -12516,7 +12516,7 @@
           "$ref": "#/$defs/ClosedMachineRef"
         },
         "relativePath": {
-          "maxLength": 512,
+          "maxLength": 4096,
           "minLength": 1,
           "pattern": "^[^\\x00]*$",
           "type": "string"

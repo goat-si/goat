@@ -44,10 +44,6 @@ import {
   squashAtomCommandFailure,
 } from "@goat/client-runtime/state/runtime";
 import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
-import {
-  classifyMarkdownImageSource,
-  markdownImageSourceFragment,
-} from "@goat/client-runtime/markdown-images";
 import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@goat/shared/mediaPreview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
 import * as Cause from "effect/Cause";
@@ -188,9 +184,12 @@ import {
   ChatMarkdownAssetImage,
   ChatMarkdownDirectMedia,
   ChatMarkdownImageFallback,
+  classifyMarkdownImageSource,
   MarkdownLinkContext,
   MarkdownEnvironmentContext,
+  MarkdownTableCellContext,
   markdownImageCopy,
+  markdownImageSourceFragment,
   withLinkedImagePage,
 } from "./chat/ChatMarkdownMedia";
 import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
@@ -768,7 +767,7 @@ function useChatMarkdownState({
       ) !== null;
     const panelPath =
       fileLinkMeta.workspaceRelativePath ??
-      (!canPreviewMedia && isHostPath(fileLinkMeta.filePath) ? fileLinkMeta.filePath : null);
+      (isHostPath(fileLinkMeta.filePath) ? fileLinkMeta.filePath : null);
     return (
       <MarkdownFileLink
         environmentId={environmentId}
@@ -1355,6 +1354,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       resolvedTheme,
     } = use(ChatMarkdownRendererContext);
     const imageExpand = use(MarkdownLinkContext) ? undefined : expandMedia;
+    const inTableCell = use(MarkdownTableCellContext);
     const contextReference = typeof src === "string" ? parseComposerContextHref(src) : null;
     if (contextReference) {
       const label = alt || contextReference.contextId;
@@ -1368,7 +1368,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const themeSrc = node?.properties?.[resolvedTheme === "dark" ? "dataDarkSrc" : "dataLightSrc"];
     const localSrc = typeof themeSrc === "string" ? undefined : node?.properties?.dataLocalSrc;
     const markdownTitle = node?.properties?.dataMarkdownTitle;
-    const standalone = node?.properties?.dataStandalone === true;
+    const standalone = node?.properties?.dataStandalone === true && !inTableCell;
     const authoredSrc =
       typeof themeSrc === "string" ? themeSrc : typeof localSrc === "string" ? localSrc : src;
     const authoredTitle = typeof markdownTitle === "string" ? markdownTitle : title;
@@ -1403,7 +1403,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   _tag: "media-file" as const,
                   threadId: threadRef.threadId,
                   path: filePath,
-                  ...(imageSource._tag === "WorkspaceFile" && imageSource.relative
+                  ...(imageSource._tag === "WorkspaceFile" &&
+                  imageSource.relative &&
+                  workspaceRelativeFilePath(filePath, cwd) !== null
                     ? { hostOnly: true as const }
                     : {}),
                 },
@@ -1446,6 +1448,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           kind={kind}
           copyMarkdown={copyMarkdown}
           standalone={standalone}
+          inTableCell={inTableCell}
           className={className}
           style={authoredSizeStyle}
           imageProps={imageProps}
@@ -1468,6 +1471,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           alt={altText}
           copyMarkdown={copyMarkdown}
           standalone={standalone}
+          inTableCell={inTableCell}
           className={className}
           style={authoredSizeStyle}
           imageProps={imageProps}
@@ -1484,13 +1488,16 @@ const CHAT_MARKDOWN_COMPONENTS = {
             _tag: "media-file",
             threadId: threadRef.threadId,
             path: imageSource.path,
-            ...(imageSource.relative ? { hostOnly: true as const } : {}),
+            ...(imageSource.relative && workspaceRelativeFilePath(imageSource.path, cwd) !== null
+              ? { hostOnly: true as const }
+              : {}),
           }}
           alt={altText}
           kind={kind}
           copyMarkdown={copyMarkdown}
           srcFragment={markdownImageSourceFragment(classifiedSrc)}
           standalone={standalone}
+          inTableCell={inTableCell}
           style={authoredSizeStyle}
           workspaceRoot={cwd}
           workspaceMutationId={workspaceMutationId}
@@ -1498,10 +1505,31 @@ const CHAT_MARKDOWN_COMPONENTS = {
         />
       );
     }
-    return <ChatMarkdownImageFallback alt={altText} copyMarkdown={copyMarkdown} kind={kind} />;
+    return (
+      <ChatMarkdownImageFallback
+        alt={altText}
+        copyMarkdown={copyMarkdown}
+        kind={kind}
+        inTableCell={inTableCell}
+      />
+    );
   },
   table: function MarkdownTableRenderer({ node: _node, ...props }) {
     return <MarkdownTable {...props} />;
+  },
+  td: function MarkdownTableCell({ node: _node, children, ...props }) {
+    return (
+      <td {...props}>
+        <MarkdownTableCellContext value={true}>{children}</MarkdownTableCellContext>
+      </td>
+    );
+  },
+  th: function MarkdownTableHeaderCell({ node: _node, children, ...props }) {
+    return (
+      <th {...props}>
+        <MarkdownTableCellContext value={true}>{children}</MarkdownTableCellContext>
+      </th>
+    );
   },
   details: function MarkdownDetailsRenderer({ node: _node, children, open: detailsOpen, dir }) {
     return (

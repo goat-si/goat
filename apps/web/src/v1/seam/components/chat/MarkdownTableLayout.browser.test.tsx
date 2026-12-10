@@ -140,6 +140,70 @@ describe("Markdown tables in a 672px chat lane", () => {
     expect(bitmap.width).toBeGreaterThanOrEqual(Math.floor(table.getBoundingClientRect().width));
     expect(bitmap.height).toBeGreaterThan(table.getBoundingClientRect().height);
   });
+
+  it("renders high-resolution images inside Markdown table cells without collapsing or overflowing the lane", async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1600;
+    canvas.height = 900;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#27272a";
+    ctx.fillRect(0, 0, 1600, 900);
+    ctx.fillStyle = "#fafafa";
+    ctx.fillRect(120, 120, 1360, 660);
+    const dataUrl = canvas.toDataURL("image/png");
+
+    const tableMd = [
+      "| Target | Preview | Status |",
+      "|---|---|---|",
+      "| Hidden dot-folder | ![Stitched Sheet](/Users/alex/.gestalt/stitched-sheet.png) | Verified |",
+    ].join("\n");
+
+    const host = new FakeHost(demoWorld(), {});
+    const box = document.createElement("div");
+    document.body.append(box);
+    const root = createRoot(box);
+    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
+    client.workspaceAssetUrl = async () => ({
+      ok: true as const,
+      value: {
+        assetUrl: {
+          relativeUrl: dataUrl,
+          expiresAt: Date.now() + 3_600_000,
+          imageDimensions: { width: 1600, height: 900 },
+        },
+      },
+    });
+    cleanups.push(() => {
+      act(() => root.unmount());
+      box.remove();
+    });
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1Boundary style={{ width: 672 }}>
+            <ChatMarkdown
+              text={tableMd}
+              cwd="/Users/alex/repo"
+              threadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "thr-table-img" as never }}
+              environmentId={GOAT2_ENVIRONMENT_ID}
+              isStreaming={false}
+            />
+          </V1Boundary>
+        </HostProvider>,
+      );
+    });
+    await expect.poll(() => box.querySelector("table td img")).not.toBeNull();
+    const table = box.querySelector("table")!;
+    const img = table.querySelector("td img") as HTMLImageElement;
+    await expect.poll(() => img.complete && img.naturalWidth > 0).toBe(true);
+
+    const imgRect = img.getBoundingClientRect();
+    expect(imgRect.width).toBeGreaterThanOrEqual(48);
+    expect(imgRect.width).toBeLessThanOrEqual(290);
+    expect(imgRect.height).toBeGreaterThan(0);
+    expect(imgRect.height).toBeLessThanOrEqual(194);
+    expect(table.getBoundingClientRect().width).toBeLessThanOrEqual(672.5);
+  });
 });
 
 describe("Markdown in a 320px right panel", () => {
