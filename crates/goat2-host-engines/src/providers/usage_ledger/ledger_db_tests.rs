@@ -710,3 +710,245 @@ fn fifty_thousand_events_keep_nothing_resident_and_total_like_the_in_memory_ledg
         "a snapshot loads nothing into the store"
     );
 }
+
+#[test]
+fn incremental_scan_skips_unchanged_historical_dated_dirs_and_detects_new_files() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let old_dir = home.join(".codex/sessions/2025/05/10");
+    let today = chrono::Utc::now().date_naive();
+    let today_dir = home.join(format!(
+        ".codex/sessions/{:04}/{:02}/{:02}",
+        today.format("%Y"),
+        today.format("%m"),
+        today.format("%d")
+    ));
+    write_file(&old_dir.join("rollout-old.jsonl"), &codex_lines(1, 3));
+    write_file(&today_dir.join("rollout-today.jsonl"), &codex_lines(2, 2));
+
+    let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+    let first = ledger.scan().unwrap();
+    assert_eq!(first.events_added, 5);
+
+    // Incremental scan skips the unchanged historical `2025/05/10` dir without pruning its cursor.
+    let second = ledger.scan_incremental().unwrap();
+    assert_eq!(second.files_pruned, 0);
+    assert_eq!(second.files_skipped_unchanged, 2);
+    assert_eq!(ledger.snapshot_at(now()).all.totals.event_count, 5);
+
+    // Appending in-place to an existing file in the old `2025/05/10` dir does NOT change the dir's
+    // mtime, yet `scan_incremental` still stats known files and picks up the resumed session!
+    append(&old_dir.join("rollout-old.jsonl"), &codex_lines(5, 2));
+    let third_a = ledger.scan_incremental().unwrap();
+    assert_eq!(third_a.files_pruned, 0);
+    assert_eq!(ledger.snapshot_at(now()).all.totals.event_count, 7);
+
+    // Appending to today's file is picked up immediately by incremental scan.
+    append(&today_dir.join("rollout-today.jsonl"), &codex_lines(3, 1));
+    let third = ledger.scan_incremental().unwrap();
+    assert_eq!(third.files_pruned, 0);
+    assert_eq!(ledger.snapshot_at(now()).all.totals.event_count, 8);
+
+    // Adding a brand-new file in the old dir updates the dir's mtime, so incremental scan catches it.
+    let before_dir_mtime = fs::metadata(&old_dir).unwrap().modified().unwrap();
+    write_file(&old_dir.join("rollout-old-new.jsonl"), &codex_lines(4, 2));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while fs::metadata(&old_dir).unwrap().modified().unwrap() == before_dir_mtime
+        && std::time::Instant::now() < deadline
+    {
+        let marker = old_dir.join(".mtime-bump");
+        let _ = fs::write(&marker, b"");
+        let _ = fs::remove_file(&marker);
+        std::thread::yield_now();
+    }
+    let fourth = ledger.scan_incremental().unwrap();
+    assert_eq!(fourth.files_pruned, 0);
+    assert_eq!(ledger.snapshot_at(now()).all.totals.event_count, 10);
+
+    // Replacing a historical file with a symlink pointing outside the provider root MUST NOT
+    // follow the symlink on incremental scan (even if dir mtime matches).
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside-secret.jsonl");
+        write_file(&outside, &codex_lines(99, 5));
+        let old_file = old_dir.join("rollout-old.jsonl");
+        fs::remove_file(&old_file).unwrap();
+        std::os::unix::fs::symlink(&outside, &old_file).unwrap();
+        let fifth = ledger.scan_incremental().unwrap();
+        assert_eq!(
+            fifth.events_added, 0,
+            "symlink replacement outside provider root must never be read"
+        );
+        assert_eq!(ledger.snapshot_at(now()).all.totals.event_count, 10);
+    }
+}
+
+#[test]
+fn persisted_direct_events_survive_legacy_checkpoint_reimport() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 2, 1, 2);
+
+    let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+    ledger.scan().unwrap();
+    ledger.record_event(UsageEvent {
+        provider: UsageProvider::Other,
+        model: "custom-acp-model".to_owned(),
+        session_id: "thr_direct_keep".to_owned(),
+        dedup_key: Some("host-run:thr_direct_keep:run_1".to_owned()),
+        timestamp: Some(now()),
+        tokens: TokenCounts {
+            input_tokens: 420,
+            output_tokens: 80,
+            ..TokenCounts::default()
+        },
+        reported_cost_usd: Some(0.12),
+    });
+    let before = ledger.snapshot_at(now());
+    assert!(
+        before
+            .all
+            .by_provider
+            .iter()
+            .any(|p| p.provider == UsageProvider::Other && p.aggregate.total_tokens == 500)
+    );
+    drop(ledger);
+
+    // Simulate an older build rewriting the legacy JSON checkpoint file, triggering `reconcile_legacy`.
+    let mut legacy_store = CursorStore::default();
+    super::scanner::scan_all(&config(&home, None), &mut legacy_store);
+    legacy_store.save_atomic(&legacy_path(&data)).unwrap();
+
+    // Reopen: `reconcile_legacy` re-imports file cursors while preserving `active = -1` direct events!
+    let reopened = UsageLedger::open(config(&home, Some(&data)));
+    let after = reopened.snapshot_at(now());
+    let other = after
+        .all
+        .by_provider
+        .iter()
+        .find(|p| p.provider == UsageProvider::Other)
+        .expect("persisted direct event must survive legacy checkpoint reimport");
+    assert_eq!(other.aggregate.total_tokens, 500);
+    assert_eq!(other.aggregate.reported_cost_usd, Some(0.12));
+}
+
+#[test]
+fn rollup_query_matches_full_scan_and_is_fast_on_250k_events() {
+    use std::time::Instant;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let ledger = UsageLedger::open(config(&home, Some(&data)));
+    assert!(ledger.uses_database());
+
+    // Populate 250,000 realistic events across 100 cursors and 90 days (mix of Codex, Claude, Grok,
+    // keyed and unkeyed) directly into SQLite, then build materialized rollups once.
+    let end_ts = now();
+    let start_secs = end_ts.timestamp() - 90 * 86_400;
+    let db_path = db_path_for(&legacy_path(&data));
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut cursor_stmt = conn
+            .prepare("INSERT INTO cursors (active, file_key, archived_ord, state) VALUES (1, ?1, NULL, '{}')")
+            .unwrap();
+        let mut ev_stmt = conn
+            .prepare(
+                "INSERT INTO events (
+                    cursor_id, seq, provider, model, session_id, dedup_key, ts_secs, ts_nanos,
+                    input_tokens, cache_read_tokens, cache_write_tokens, cache_write_5m_tokens,
+                    cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, NULL, NULL, ?11, ?12, NULL)",
+            )
+            .unwrap();
+        let providers = [
+            ("codex", "gpt-5.4"),
+            ("claude", "claude-sonnet-4-5"),
+            ("grok", "grok-4.6-build"),
+        ];
+        for c in 0..100i64 {
+            let key = format!("/synthetic/session-{c:03}.jsonl");
+            cursor_stmt.execute([&key]).unwrap();
+            let cid = conn.last_insert_rowid();
+            let (prov, model) = providers[(c as usize) % providers.len()];
+            let session_id = format!("sess-{c:03}");
+            // Spread each cursor across a realistic 4-hour cluster inside the 90-day span.
+            let cluster_start = start_secs + (c * 90 * 86_400) / 100;
+            for seq in 0..2_500i64 {
+                let ts = cluster_start + (seq * 5);
+                let dk: Option<String> = (prov == "claude").then(|| format!("cl:{c}:{seq}"));
+                ev_stmt
+                    .execute(rusqlite::params![
+                        cid,
+                        seq,
+                        prov,
+                        model,
+                        session_id,
+                        dk,
+                        ts,
+                        100i64 + (seq % 50),
+                        500i64,
+                        20i64,
+                        40i64,
+                        10i64
+                    ])
+                    .unwrap();
+            }
+        }
+        drop(cursor_stmt);
+        drop(ev_stmt);
+        conn.execute_batch("COMMIT").unwrap();
+    }
+    drop(ledger);
+
+    // Reopen and warm rollups once (simulating post-migration / steady state).
+    let reopened = UsageLedger::open(config(&home, Some(&data)));
+    let warmup = reopened.snapshot_at(end_ts);
+    assert_eq!(warmup.all.totals.event_count, 250_000);
+
+    // Measure materialized rollup query latency (average of 5 runs).
+    let t_rollup = Instant::now();
+    let mut rollup_snap = warmup.clone();
+    for _ in 0..5 {
+        rollup_snap = reopened.snapshot_at(end_ts);
+    }
+    let rollup_avg_ms = t_rollup.elapsed().as_secs_f64() * 1000.0 / 5.0;
+
+    // Measure legacy full-scan `visit_deduped` latency on the exact same 250,000-row SQLite DB.
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let t_legacy = Instant::now();
+    let mut acc = super::aggregate::SnapshotAccumulator::new(
+        end_ts,
+        super::aggregate::start_of_day_in_tz(end_ts, &chrono::Utc),
+        &chrono::Utc,
+        Some(reopened.pricing_catalog()),
+    );
+    visit_deduped(
+        &conn,
+        None,
+        &[],
+        Grouping::ProviderAndKey,
+        false,
+        &mut |ev| acc.add(ev),
+    )
+    .unwrap();
+    let legacy_snap = acc.finish();
+    let legacy_ms = t_legacy.elapsed().as_secs_f64() * 1000.0;
+
+    eprintln!(
+        "250k-event SQLite benchmark: rollup={rollup_avg_ms:.2}ms vs legacy_full_scan={legacy_ms:.2}ms (speedup={:.1}x)",
+        legacy_ms / rollup_avg_ms.max(0.01)
+    );
+
+    assert_eq!(
+        rollup_snap, legacy_snap,
+        "250k-event materialized rollup must match legacy full-scan bit-for-bit"
+    );
+    assert!(
+        rollup_avg_ms * 5.0 < legacy_ms,
+        "expected materialized rollup ({rollup_avg_ms:.2}ms) to be >5x faster than legacy full scan ({legacy_ms:.2}ms)"
+    );
+}
