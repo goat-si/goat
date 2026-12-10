@@ -499,16 +499,24 @@ impl DeviceService {
                 .ok_or_else(|| DeviceError::not_found(host, &booted_id))?;
             if !device.physical {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                // A simulator that discovery now lists stopped was stopped by someone else right
-                // after the boot (discovery pruned its record): it is not recorded again. Read
-                // under the same lock as the write, so no discovery lands in between.
-                let running = device.platform == DevicePlatform::Android
-                    || inner
+                // A simulator keeps GOAT's ownership only while the record written right after the
+                // boot is still there and it is still listed running: a discovery that saw it
+                // stopped pruned that record, and a later boot is the person's. Read under the same
+                // lock as the write, so no discovery lands in between.
+                let still_owned = device.platform == DevicePlatform::Android
+                    || (inner
                         .state
-                        .devices
+                        .booted_by
+                        .as_deref()
+                        .unwrap_or(&[])
                         .iter()
-                        .any(|d| d.host_id == host && d.id == booted_id && d.booted);
-                if running {
+                        .any(|r| r.host_id == host && r.device_id == booted_id)
+                        && inner
+                            .state
+                            .devices
+                            .iter()
+                            .any(|d| d.host_id == host && d.id == booted_id && d.booted));
+                if still_owned {
                     let records = inner.state.booted_by.get_or_insert_with(Vec::new);
                     records.retain(|r| !(r.host_id == host && r.device_id == booted_id));
                     records.push(DeviceBootRecord {
