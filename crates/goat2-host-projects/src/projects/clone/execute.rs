@@ -349,8 +349,10 @@ async fn execute_clone_inner(
     .await
     {
         Ok(()) => remote_url.clone(),
-        Err(ssh_error) if ssh_error.ssh_rejection && https_fallback.is_some() => {
-            let https = https_fallback.clone().expect("checked above");
+        Err(ssh_error) => {
+            let Some(https) = https_fallback.clone().filter(|_| ssh_error.ssh_rejection) else {
+                return Err(ssh_error.with_effect(CloneEffect::Unknown));
+            };
             match run_clone(&folder, &https, &options, &mut process, cancel.as_mut()).await {
                 Ok(()) => https,
                 Err(https_error) => {
@@ -362,7 +364,6 @@ async fn execute_clone_inner(
                 }
             }
         }
-        Err(error) => return Err(error.with_effect(CloneEffect::Unknown)),
     };
     drop(process);
     if auto_publish
