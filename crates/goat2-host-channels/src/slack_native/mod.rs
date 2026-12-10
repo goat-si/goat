@@ -1,7 +1,7 @@
 //! Native Rust Slack runtime: the Socket Mode bridge, Web API client, rate limiter and event
 //! routing that `apps/engine-helper/src/slack/` ran in Node, served in-process behind the same
-//! [crate::slack_helper::SlackTransport] seam and `slack/*` contract. The host picks it with
-//! `GOAT2_SLACK_NATIVE=1` ([crate::slack_bridge::helper_factory_from_env]).
+//! [crate::slack_helper::SlackTransport] seam and `slack/*` contract. The host uses it by default;
+//! `GOAT2_SLACK_NATIVE=0` goes back to the helper ([crate::slack_bridge::helper_factory_from_env]).
 
 pub mod agent_api;
 pub mod agent_routing;
