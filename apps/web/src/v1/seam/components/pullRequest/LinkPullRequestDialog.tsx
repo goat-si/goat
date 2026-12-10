@@ -5,7 +5,7 @@ import { useWebT } from "../../../../i18n/index";
 // carry no repositoryIdentity), and the link goes through the host's link_thread_pull_request (usePullRequestLinking).
 import type { ScopedThreadRef } from "@goat/contracts";
 import { resolveLinkPullRequestInput } from "@goat/client-runtime/pull-request-link-input";
-import { builtInSourceControlDefinitions } from "@goat/source-control-definitions/registry";
+import { builtInSourceControlDefinitions } from "@goat2/client/forge-definitions";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";

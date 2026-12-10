@@ -1,0 +1,323 @@
+use super::*;
+
+impl ThreadStore for LaneAStore {
+    fn append_recovery_decided(
+        &self,
+        id: &ThreadId,
+        boundary: &ThreadCursor,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        self.store
+            .append_recovery_decided(id, boundary, build)
+            .map(|out| {
+                out.map(|result| Appended {
+                    lines: result.lines,
+                    card: result.card,
+                    fold: result.fold,
+                })
+            })
+    }
+    fn recovery_boundary(&self, id: &ThreadId) -> StoreResult<ThreadCursor> {
+        self.store.recovery_boundary(id)
+    }
+    fn recovery_scan(
+        &self,
+        id: &ThreadId,
+        lower: &ThreadCursor,
+    ) -> StoreResult<(ThreadCursor, Vec<Vec<u8>>)> {
+        self.store.recovery_scan(id, lower)
+    }
+    fn append_recovery_checked(
+        &self,
+        id: &ThreadId,
+        boundary: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        let result = self.store.append_recovery_checked(id, boundary, events)?;
+        Ok(Appended {
+            lines: result.lines,
+            card: result.card,
+            fold: result.fold,
+        })
+    }
+    fn index_epoch(&self) -> Epoch {
+        self.store.index_epoch()
+    }
+
+    fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let card = self.store.create_thread(Some(id.clone()), created)?;
+        let lines = self.store.read(id, None)?.lines;
+        let fold = self.store.fold(id)?.unwrap_or_default();
+        Ok(Appended { lines, card, fold })
+    }
+
+    fn restore_from_staged_dir(
+        &self,
+        id: &ThreadId,
+        staged_dir: &std::path::Path,
+    ) -> StoreResult<ThreadCard> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store.restore_thread_dir(id, staged_dir)
+    }
+
+    fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.append_locked(id, events)
+    }
+
+    fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        // A store error (a failed first-touch read) is returned, not taken for a change.
+        if self.store.card(id)?.map(|c| card_cursor(&c)).as_ref() != Some(expected) {
+            return Ok(None);
+        }
+        self.append_locked(id, events).map(Some)
+    }
+
+    fn append_decided(
+        &self,
+        id: &ThreadId,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let card = self
+            .store
+            .card(id)?
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let events = build(&card);
+        if events.is_empty() {
+            return Ok(None);
+        }
+        self.append_locked(id, events).map(Some)
+    }
+
+    fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+        self.store.card(id).ok().flatten()
+    }
+
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        self.store.card(id)
+    }
+
+    fn fold(&self, id: &ThreadId) -> Option<Fold> {
+        self.store.fold(id).ok().flatten()
+    }
+
+    fn card_and_fold(&self, id: &ThreadId) -> Option<(ThreadCard, Fold)> {
+        self.store.card_and_fold(id).ok().flatten()
+    }
+
+    fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
+        self.store.fold(id)
+    }
+
+    fn cards(&self) -> Vec<ThreadCard> {
+        self.store.cards_after(None).cards
+    }
+
+    fn card_count(&self) -> usize {
+        self.store.card_count()
+    }
+
+    fn local_open_asks_count(&self) -> u32 {
+        self.store.local_open_asks_count()
+    }
+
+    fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
+        let read = self.store.cards_after(after);
+        CardsAfter {
+            reset: read.reset,
+            cards: read.cards,
+            cursor: read.cursor,
+        }
+    }
+
+    fn card_head(&self) -> u64 {
+        self.store.card_head()
+    }
+
+    fn subscribe_cards(
+        &self,
+        after: Option<&CardCursor>,
+    ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>) {
+        let (read, rx) = self.store.subscribe_cards(after);
+        (
+            CardsAfter {
+                reset: read.reset,
+                cards: read.cards,
+                cursor: read.cursor,
+            },
+            rx,
+        )
+    }
+
+    fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+        self.delete_seq(id).1
+    }
+
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store.delete_thread_seq(id)
+    }
+
+    fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+        self.card(id).map(|c| c.epoch)
+    }
+
+    fn thread_incarnation(&self, id: &ThreadId) -> Option<u64> {
+        self.store.incarnation(id)
+    }
+
+    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+        self.card(id).map(|c| c.applied_seq)
+    }
+
+    fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
+        let Some(head) = self.last_seq(id) else {
+            return Err(StoreError::ThreadMissing(id.to_string()));
+        };
+        let mut pages: Vec<Vec<LogLine>> = Vec::new();
+        let mut total_len = 0usize;
+        let mut before = head.saturating_add(1);
+        while before > after.saturating_add(1) {
+            let page = self.store.read_page(id, before, PAGE)?;
+            // The oldest seq scanned, skipped lines included: a page of only lines this build
+            // skips still pages on.
+            let Some(first) = page.first_seq.filter(|f| *f < before) else {
+                break;
+            };
+            let lines: Vec<LogLine> = page.lines.into_iter().filter(|l| l.seq > after).collect();
+            total_len += lines.len();
+            if !lines.is_empty() {
+                pages.push(lines);
+            }
+            if !page.has_more || first <= after.saturating_add(1) {
+                break;
+            }
+            before = first;
+        }
+        let mut out = Vec::with_capacity(total_len);
+        for page in pages.into_iter().rev() {
+            out.extend(page);
+        }
+        Ok(out)
+    }
+
+    fn read_page(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool)> {
+        let (lines, has_more, _) = self.read_page_cursor(id, before, limit)?;
+        Ok((lines, has_more))
+    }
+
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        let head = self.last_seq(id).unwrap_or(0);
+        let page = self.store.read_page(
+            id,
+            before.min(head + 1),
+            limit.clamp(1, PAGE as usize) as u32,
+        )?;
+        Ok((page.lines, page.has_more, page.first_seq))
+    }
+
+    fn read_page_sized(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<SizedPageResult> {
+        let head = self.last_seq(id).unwrap_or(0);
+        let page = self.store.read_page_sized(
+            id,
+            before.min(head + 1),
+            limit.clamp(1, PAGE as usize) as u32,
+        )?;
+        let lines = page.lines.into_iter().zip(page.line_bytes).collect();
+        Ok((lines, page.has_more, page.first_seq))
+    }
+
+    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+        self.store.read_blob(id, blob)
+    }
+
+    fn read_blob_bounded(
+        &self,
+        id: &ThreadId,
+        blob: &BlobRef,
+        max_bytes: usize,
+    ) -> StoreResult<Vec<u8>> {
+        self.store.read_blob_bounded(id, blob, max_bytes)
+    }
+
+    fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> StoreResult<BlobRef> {
+        self.store.put_blob(id, name_hint, bytes)
+    }
+
+    fn with_thread_write_gate(
+        &self,
+        id: &ThreadId,
+        write: &mut dyn FnMut(&Path),
+    ) -> StoreResult<()> {
+        self.store.with_thread_write_gate(id, |dir| write(dir))
+    }
+
+    fn write_refusal(&self) -> Option<String> {
+        self.store.write_refusal()
+    }
+
+    fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
+        self.latest_line(id, |l| {
+            matches!(l.event, LogEvent::Checkpoint(_)).then_some(l.seq)
+        })
+    }
+
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
+        self.latest_line(id, |l| match &l.event {
+            LogEvent::RunStarted(started) => Some(started.run_id.clone()),
+            _ => None,
+        })
+    }
+
+    fn backfill_launched_by(
+        &self,
+        id: &ThreadId,
+        launched_by: goat2_contracts::LaunchLineage,
+    ) -> StoreResult<Option<ThreadCard>> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store.backfill_launched_by(id, launched_by)
+    }
+
+    fn index_complete(&self) -> bool {
+        self.store.index_complete()
+    }
+
+    fn flush(&self) -> StoreResult<()> {
+        self.store.flush()
+    }
+
+    fn set_flush_waker(&self, waker: StoreFlushWaker) -> bool {
+        self.store.set_flush_waker(waker);
+        true
+    }
+}

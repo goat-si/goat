@@ -95,7 +95,9 @@ async fn drop_stops_listener_and_connections() {
     let mut response = [0; 2];
     stream.read_exact(&mut response).await.unwrap();
     drop(proxy);
-    tokio::time::timeout(Duration::from_secs(2), async {
+    // A connect to a closed loopback port is refused at once on Unix but only after about 2 s on
+    // Windows (it retries the SYN), so the bound leaves room for a few attempts there.
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if TcpStream::connect(addr).await.is_err() {
                 break;

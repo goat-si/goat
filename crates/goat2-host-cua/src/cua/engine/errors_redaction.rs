@@ -194,6 +194,16 @@ pub fn app_error(error: &ScreenRunError) -> AppError {
     out
 }
 
+/// A call whose bound target is missing when it is used (the binding went away between the
+/// lookup that admitted the call and its use) is refused as not bound instead of panicking.
+pub(super) fn not_bound() -> AppError {
+    not_sent(
+        "stale_reference",
+        "The target is not bound on this host.",
+        "Bind the window again with screen.app(...).",
+    )
+}
+
 pub(super) fn not_sent(
     code: &'static str,
     message: &'static str,

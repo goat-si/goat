@@ -11,10 +11,12 @@ import {
   evaluateAuthenticode,
   firstPartyWindowsBinaries,
   formatPlanOutputs,
+  isSigningEnforced,
   parseAuthenticodeScopes,
   planWindowsSigning,
   rebuildInstaller,
   runCli,
+  signingResult,
 } from "./windows-signing.ts";
 
 const ORG = "0b7b5e8e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -276,6 +278,68 @@ describe("windows-signing CLI", () => {
       assert.deepEqual((await readdir(out)).sort(), [...names].sort());
       await rm(join(binDir, "goat2-pen.exe"));
       await assert.rejects(() => runCli(["stage", "--bin-dir", binDir, "--out", out], io), /missing first-party binary .*goat2-pen\.exe/u);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("signing result", () => {
+  it("counts unsigned parts and blocks enforced dry runs", async () => {
+    const lines: string[] = [];
+    assert.equal(await runCli(["result"], { env: { GOAT2_SIGNPATH_ENABLED: "on", DRY_RUN: "true", MATRIX_KEY: "win-x64" }, write: (s) => lines.push(s), runner: authenticodeRunner({}) }), 0);
+    assert.match(lines.join(""), /::error::/u);
+  });
+
+  it("counts the desktop exe only when the installer was rebuilt around it", () => {
+    const signed = { SIGNED_BIN: "true", SIGNED_EXE: "true", REBUILT_INSTALLER: "true", SIGNED_SETUP: "true" };
+    assert.equal(signingResult(signed).signedCount, 3);
+    assert.equal(signingResult({ ...signed, REBUILT_INSTALLER: "false" }).desktopExe, false);
+    assert.equal(signingResult({ ...signed, REBUILT_INSTALLER: "false" }).signedCount, 2);
+    assert.equal(signingResult({ ...signed, SIGNED_EXE: "" }).signedCount, 2);
+    assert.equal(signingResult({}).signedCount, 0);
+  });
+
+  it("enforces 3/3 exactly when signing is on and the run is a dry run or GOAT2_SIGNPATH_REQUIRED is on", () => {
+    const cases: Array<[string, string, string, boolean]> = [
+      ["on", "true", "", true],
+      ["on", "false", "", false],
+      ["on", "false", "on", true],
+      ["on", "", "", true],
+      [" on ", "false", " on ", true],
+      ["off", "true", "on", false],
+      ["", "true", "on", false],
+      ["on", "false", "yes", false],
+    ];
+    for (const [enabled, dryRun, required, enforced] of cases) {
+      const label = JSON.stringify({ enabled, dryRun, required });
+      assert.equal(isSigningEnforced({ enabled, dryRun, required }), enforced, label);
+      const result = signingResult({ GOAT2_SIGNPATH_ENABLED: enabled, DRY_RUN: dryRun, GOAT2_SIGNPATH_REQUIRED: required, SIGNED_BIN: "true" });
+      assert.equal(result.blocking, enforced, label);
+      assert.equal(signingResult({
+        GOAT2_SIGNPATH_ENABLED: enabled, DRY_RUN: dryRun, GOAT2_SIGNPATH_REQUIRED: required,
+        SIGNED_BIN: "true", SIGNED_EXE: "true", REBUILT_INSTALLER: "true", SIGNED_SETUP: "true",
+      }).blocking, false, label + " fully signed");
+    }
+  });
+
+  it("writes the outputs and summary, always exits 0, and never echoes a malformed key", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-sign-result-"));
+    try {
+      const out = join(work, "out");
+      const summary = join(work, "summary");
+      await writeFile(out, "");
+      await writeFile(summary, "");
+      const lines: string[] = [];
+      const env = {
+        GOAT2_SIGNPATH_ENABLED: "on", DRY_RUN: "false", MATRIX_KEY: "win-x64\n::set-output name=x::y", SIGNED_BIN: "true",
+        GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary,
+      };
+      assert.equal(await runCli(["result"], { env, write: (s) => lines.push(s), runner: authenticodeRunner({}) }), 0);
+      assert.equal(await readFile(out, "utf8"), "signed_count=1\nsigned_total=3\nblocking=false\n");
+      assert.equal(await readFile(summary, "utf8"), "- signpath_signed_count=1/3 (unknown); unsigned: desktopExe, installer\n");
+      assert.match(lines.join(""), /^::warning::signpath_signed_count=1\/3 \(unknown\)/u);
+      assert.doesNotMatch(lines.join(""), /set-output/u);
     } finally {
       await rm(work, { recursive: true, force: true });
     }

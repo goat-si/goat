@@ -3243,13 +3243,14 @@ async fn structured_compact_is_sent_as_a_normal_prompt_with_image_and_context() 
         {
             frame["params"]["input"] = json!([
                 {"type":"text", "text_elements":[], "text":format!("{rendered}\n\n[Attached image \"a.png\" is saved at: {}]", file.display())},
-                {"type":"image", "url":"data:image/png;base64,Zm9v"}
+                {"type":"localImage", "path":file}
             ]);
         }
     }
     let resolved = file.clone();
     let mut h = start(&recording, RuntimeMode::ApprovalRequired, None, move |o| {
         o.attachment_resolver = Some(Arc::new(move |_, _, bytes| {
+            assert!(!bytes);
             Some(goat2_engine_codex::attachments::ResolvedAttachment {
                 path: resolved.clone(),
                 bytes: bytes.then(|| std::fs::read(&resolved).unwrap()),
@@ -3292,7 +3293,7 @@ async fn an_image_that_cannot_be_found_declines_before_sending() {
 }
 
 #[tokio::test]
-async fn an_image_attachment_is_sent_as_a_data_url_with_its_path_in_the_text() {
+async fn an_image_attachment_is_sent_as_a_local_image_with_its_path_in_the_text() {
     let dir = std::env::temp_dir().join(format!("goat2-attach-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.png");
@@ -3306,7 +3307,7 @@ async fn an_image_attachment_is_sent_as_a_data_url_with_its_path_in_the_text() {
                 {"type": "text", "text_elements": [], "text": format!(
                     "Reply with exactly: GOAT2-OK\n\n[Attached image \"a.png\" is saved at: {}]",
                     file.display())},
-                {"type": "image", "url": "data:image/png;base64,Zm9v"}
+                {"type": "localImage", "path": file}
             ]);
         }
     }
@@ -3314,6 +3315,7 @@ async fn an_image_attachment_is_sent_as_a_data_url_with_its_path_in_the_text() {
     let mut h = start(&t, RuntimeMode::ApprovalRequired, None, move |o| {
         o.attachment_resolver = Some(Arc::new(move |thread, attachment, want_bytes| {
             assert_eq!(thread, &ThreadId::new("goat-thread-1"));
+            assert!(!want_bytes);
             (attachment.id == "att-1").then(|| {
                 goat2_engine_codex::attachments::ResolvedAttachment {
                     path: resolved.clone(),

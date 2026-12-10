@@ -12,9 +12,6 @@ packages/client-runtime/src/goatBot/botWork.ts
 packages/client-runtime/src/goatBot/remoteWork.ts
 packages/client-runtime/src/goatBot/activity.ts
 packages/client-runtime/src/sourceControlClients.ts
-pkg:@goat/source-control-core/shared/threadPullRequests
-pkg:@goat/source-control-core/shared/definition
-pkg:@goat/source-control-definitions/registry
 # wp01 model picker
 apps/web/src/components/chat/ProviderModelPicker.tsx
 apps/web/src/components/chat/ProviderModelPicker.logic.ts

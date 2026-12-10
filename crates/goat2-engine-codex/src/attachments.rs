@@ -1,6 +1,6 @@
 //! Codex input items for a turn start or steer, ported from GOAT v1 (origin/dev 916b5ccc):
 //! - `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:2636-2696` (`toCodexInput`,
-//!   `resolveCodexAttachment`): text item when non-empty, then every native image as a data URL;
+//!   `resolveCodexAttachment`): text item when non-empty, then every native image as a local path;
 //!   an unresolvable or unreadable image is an error before anything is sent.
 //! - `packages/provider-core/src/server/attachmentPrompt.ts:154-176`
 //!   (`isProviderNativeImageAttachment`, `providerMessageTextWithAttachmentPaths`): every
@@ -21,8 +21,7 @@ use goat2_engine_api::EngineInput;
 use crate::protocol::client::UserInput;
 
 /// A saved attachment the host found: where it is (named in the text) and, when the driver asked
-/// for them, its bytes, read by the host (safely, from its own store) so the driver never opens a
-/// host path itself.
+/// for them, its bytes, read by the host from its own store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedAttachment {
     pub path: PathBuf,
@@ -30,7 +29,7 @@ pub struct ResolvedAttachment {
 }
 
 /// Finds the saved file of an attachment (the host knows the thread folder; v1
-/// `resolveAttachmentPath`). The flag asks for the bytes too (native images are sent inline).
+/// `resolveAttachmentPath`). The flag asks for the bytes too when needed.
 /// `None` means it cannot be found or read.
 pub type AttachmentResolver =
     Arc<dyn Fn(&ThreadId, &ChatAttachment, bool) -> Option<ResolvedAttachment> + Send + Sync>;
@@ -90,14 +89,18 @@ pub fn codex_input(
         items.push(UserInput::text(text));
     }
     for attachment in attachments.into_iter().filter(|a| is_native_image(a)) {
-        let found = resolve(attachment, true)
+        let found = resolve(attachment, false)
             .ok_or_else(|| format!("Invalid attachment id '{}'", attachment.id))?;
-        let bytes = found
-            .bytes
-            .ok_or_else(|| format!("Failed to read attachment '{}'.", attachment.id))?;
-        items.push(UserInput::Image {
-            url: format!("data:{};base64,{}", attachment.mime_type, base64(&bytes)),
-        });
+        // Codex opens the file itself; check here that it can, so an unreadable image declines
+        // the turn before anything is sent.
+        let readable = found.path.is_absolute()
+            && std::fs::File::open(&found.path)
+                .and_then(|file| file.metadata())
+                .is_ok_and(|meta| meta.is_file());
+        if !readable {
+            return Err(format!("Failed to read attachment '{}'.", attachment.id));
+        }
+        items.push(UserInput::LocalImage { path: found.path });
     }
     if items.is_empty() {
         return Err("Turn requires non-empty text or attachments.".into());
@@ -207,6 +210,48 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_image_declines_missing_directory_and_relative_paths() {
+        let directory = std::env::temp_dir();
+        for path in [
+            directory.join("goat2-nonexistent-attachment-test.png"),
+            directory,
+            PathBuf::from("relative.png"),
+        ] {
+            let resolver: AttachmentResolver = Arc::new(move |_, _, _| {
+                Some(ResolvedAttachment {
+                    path: path.clone(),
+                    bytes: Some(vec![1]),
+                })
+            });
+            let input = EngineInput {
+                kind: goat2_engine_api::classify_input(
+                    &goat2_contracts::EngineDriver::Codex,
+                    "look",
+                    false,
+                ),
+                input_id: goat2_contracts::InputId::new("input"),
+                text: "look".into(),
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                attachments: vec![ChatAttachment {
+                    kind: ChatAttachmentType::Image,
+                    id: "att-1".into(),
+                    name: "a.png".into(),
+                    mime_type: "image/png".into(),
+                    size_bytes: 1,
+                    blob: None,
+                }],
+            };
+            assert_eq!(
+                codex_input(&ThreadId::new("thread"), &[input], Some(&resolver)),
+                Err("Failed to read attachment 'att-1'.".into())
+            );
+        }
+    }
 
     #[test]
     fn base64_matches_rfc4648_vectors() {

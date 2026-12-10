@@ -680,25 +680,11 @@ fn admit_desktop_input_checks(input: &GuardInput<'_>) -> Admission {
     let e = input.element;
     let token = input.element_token;
     let guard = input.strict != Some(false);
-    if let Some(error) = super::webapp_shim::refusal(input.bundle_id) {
+    if let Some(error) = shortcuts::refusal(m, a, input.bundle_id) {
         return Admission {
             refused: Some(error),
             ..Admission::default()
         };
-    }
-    if matches!(m, "press_key" | "hotkey")
-        && a.get("destructive") != Some(&Value::Bool(true))
-        && let Some(action) = shortcuts::destructive_action(a)
-    {
-        const MSG: &str = "This shortcut can quit an app, log out, lock, restart or shut down the machine, or open system controls; nothing was sent.";
-        return refuse(
-            "permission_denied",
-            "destructive_shortcut_requires_flag",
-            MSG,
-            format!(
-                "This shortcut can {action}. Retry with {{ destructive: true }} only if the person asked for that action."
-            ),
-        );
     }
     if m == "type_text" && a.get("replace") == Some(&Value::Bool(true)) {
         const MSG: &str = "Use setValue(target, text) to replace a field's whole value; type() inserts at the cursor.";

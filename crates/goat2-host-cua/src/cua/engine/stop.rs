@@ -1,6 +1,7 @@
 //! Disable, shutdown, emergency stop, driver drop, the stop fence and the typed refusals they answer.
 
 use super::*;
+use std::sync::PoisonError;
 
 impl CuaAppEngine {
     /// Host shutdown, each step bounded: the live frames hub this engine built stops its capture
@@ -195,7 +196,7 @@ impl CuaAppEngine {
     pub fn resume_from_emergency_stop(&self) -> bool {
         let resumed = self.pause().resume_from_emergency_stop(now_ms());
         if resumed {
-            *self.ready.lock().expect("ready cache") = None;
+            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
             self.stop_handle()
                 .publish_state(goat2_contracts::ComputerUseControlState::default());
             self.live_frames_signal.bump();
@@ -221,7 +222,7 @@ impl CuaAppEngine {
 
     pub(super) async fn handle_driver_drop_locked(&self, inner: &mut Inner) {
         self.live_control_state.revoke_all();
-        *self.ready.lock().expect("ready cache") = None;
+        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.record_zero_rt_crash(inner);
         inner.timeout_suspect = false;
         inner.consecutive_desktop_busy = 0;
@@ -280,7 +281,7 @@ impl CuaAppEngine {
     }
 
     pub(super) fn mark_unconfirmed_stop_locked(&self, inner: &mut Inner) {
-        *self.ready.lock().expect("ready cache") = None;
+        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self
             .embedded_callbacks
             .lock()
@@ -333,7 +334,7 @@ impl CuaAppEngine {
         inner.unconfirmed_stop_fence = false;
         self.unconfirmed_stop_fenced
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        *self.ready.lock().expect("ready cache") = None;
+        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.sync_overlay_settings();
         self.live_frames_signal.bump();
     }
