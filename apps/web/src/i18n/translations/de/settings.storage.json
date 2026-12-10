@@ -17,6 +17,7 @@
   "settings.storage.worktreeRules.description": "GOAT fügt diese Regeln den Anweisungen jedes Agenten hinzu, der in einem von GOAT verwalteten Worktree arbeitet. Threads im gemeinsamen Checkout erhalten sie nicht.",
   "settings.storage.worktreeRules.previewLabel": "Vorschau der Agentenregeln für Worktrees",
   "settings.storage.worktreeRules.projectRules": "Ein Repository kann unter {field} in {file} eigene Regeln hinzufügen. Sie erscheinen nach diesen, eine pro Zeile.",
+  "settings.storage.worktreeRules.remoteNote": "Das ausgewählte Gerät fügt die Regeln seiner eigenen GOAT-Version hinzu; diese Vorschau zeigt die Regeln dieser Version.",
   "settings.storage.worktreeRules.title": "Agentenregeln für Worktrees",
   "settings.storage.worktrees.badgeBusy": "Belegt",
   "settings.storage.worktrees.badgeMain": "Haupt-Checkout",

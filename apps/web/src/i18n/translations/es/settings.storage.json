@@ -17,6 +17,7 @@
   "settings.storage.worktreeRules.description": "GOAT añade estas reglas a las instrucciones de cada agente que trabaja en un worktree gestionado por GOAT. Los hilos en el checkout compartido no las reciben.",
   "settings.storage.worktreeRules.previewLabel": "Vista previa de las reglas de agentes para worktrees",
   "settings.storage.worktreeRules.projectRules": "Un repositorio puede añadir sus propias reglas en {field} dentro de {file}. Aparecen después de estas, una por línea.",
+  "settings.storage.worktreeRules.remoteNote": "La máquina seleccionada añade las reglas de la versión de GOAT que ejecuta; esta vista previa muestra las reglas de esta versión.",
   "settings.storage.worktreeRules.title": "Reglas de agentes para worktrees",
   "settings.storage.worktrees.badgeBusy": "Ocupado",
   "settings.storage.worktrees.badgeMain": "Copia principal",

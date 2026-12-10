@@ -7,7 +7,7 @@ import { SettingsSection } from "../../components/settings/settingsLayout";
 
 const BUILT_IN_PREVIEW = formatPinnedWorktreeInstructions([]);
 
-export function WorktreeAgentRulesPreview() {
+export function WorktreeAgentRulesPreview({ remote = false }: { readonly remote?: boolean }) {
   const t = useWebT();
   return (
     <SettingsSection id="storage-worktree-rules" title={t("settings.storage.worktreeRules.title")}>
@@ -23,6 +23,11 @@ export function WorktreeAgentRulesPreview() {
         <p className="text-xs text-muted-foreground">
           {t("settings.storage.worktreeRules.projectRules", { field: "worktree.agentRules", file: "goat.json" })}
         </p>
+        {remote ? (
+          <p data-worktree-rules-remote="" className="text-xs text-muted-foreground">
+            {t("settings.storage.worktreeRules.remoteNote")}
+          </p>
+        ) : null}
       </div>
     </SettingsSection>
   );

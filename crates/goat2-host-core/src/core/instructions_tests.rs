@@ -1550,7 +1550,7 @@ fn pinned_worktree_block_is_added_only_for_worktree_sessions() {
         repository: None,
         same_repository: None,
     };
-    let block = goat2_host_worktree::agent_rules::pinned_worktree_instructions(Some(&managed))
+    let block = goat2_host_worktree::agent_rules::read_pinned_worktree_instructions(Some(&managed))
         .expect("managed worktree");
     let local = goat2_contracts::ThreadWorkspace {
         mode: goat2_contracts::ThreadEnvMode::Local,
@@ -1559,7 +1559,7 @@ fn pinned_worktree_block_is_added_only_for_worktree_sessions() {
         ..managed.clone()
     };
     assert_eq!(
-        goat2_host_worktree::agent_rules::pinned_worktree_instructions(Some(&local)),
+        goat2_host_worktree::agent_rules::read_pinned_worktree_instructions(Some(&local)),
         None
     );
 

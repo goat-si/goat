@@ -17,6 +17,7 @@
   "settings.storage.worktreeRules.description": "GOAT 会把这些规则加入每个在 GOAT 管理的工作树中工作的代理的指令。共享检出中的线程不会收到这些规则。",
   "settings.storage.worktreeRules.previewLabel": "工作树代理规则预览",
   "settings.storage.worktreeRules.projectRules": "仓库可以在 {file} 的 {field} 下添加自己的规则。它们会显示在这些规则之后，每行一条。",
+  "settings.storage.worktreeRules.remoteNote": "所选机器会添加其运行的 GOAT 版本的规则；此预览显示当前版本的规则。",
   "settings.storage.worktreeRules.title": "工作树代理规则",
   "settings.storage.worktrees.badgeBusy": "使用中",
   "settings.storage.worktrees.badgeMain": "主检出",

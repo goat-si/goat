@@ -17,6 +17,7 @@
   "settings.storage.worktreeRules.description": "GOAT が管理するワークツリーで作業するすべてのエージェントの指示に、GOAT がこれらのルールを追加します。共有チェックアウトのスレッドには追加されません。",
   "settings.storage.worktreeRules.previewLabel": "ワークツリーのエージェントルールのプレビュー",
   "settings.storage.worktreeRules.projectRules": "リポジトリは {file} の {field} に独自のルールを追加できます。これらのルールの後に 1 行ずつ表示されます。",
+  "settings.storage.worktreeRules.remoteNote": "選択したマシンは、そのマシンで動いている GOAT のバージョンのルールを追加します。このプレビューはこのバージョンのルールです。",
   "settings.storage.worktreeRules.title": "ワークツリーのエージェントルール",
   "settings.storage.worktrees.badgeBusy": "使用中",
   "settings.storage.worktrees.badgeMain": "メインのチェックアウト",

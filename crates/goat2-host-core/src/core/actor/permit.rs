@@ -644,7 +644,8 @@ impl Actor {
                         worktree_block:
                             goat2_host_worktree::agent_rules::pinned_worktree_instructions(
                                 card_workspace.as_ref(),
-                            ),
+                            )
+                            .await,
                     };
                     let screen_listed = has_goat_tools && crate::mcp::listed("screen.run");
                     let code_run_listed = has_goat_tools && crate::mcp::listed("code.run");

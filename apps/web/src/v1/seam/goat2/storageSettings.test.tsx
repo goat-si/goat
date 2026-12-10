@@ -23,6 +23,7 @@ import { setGoat2Location } from "../npm/tanstack-react-router.tsx";
 import { installDiskUsagePort } from "./diskUsage.ts";
 import { V1I18n } from "./i18n.tsx";
 import { StorageSettingsScreen } from "./StorageSettingsScreen.tsx";
+import { WorktreeAgentRulesPreview } from "./WorktreeAgentRulesPreview.tsx";
 import { installCleanupPort, installStorageCleanupSettingsWrite } from "./worktreeCleanup.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -474,6 +475,7 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(preview?.getAttribute("aria-label")).toBe("Preview of the worktree agent rules");
     expect(section?.textContent).toContain("A repository can add its own rules under worktree.agentRules in goat.json.");
     expect(section?.querySelectorAll("input, button, textarea")).toHaveLength(0);
+    expect(section?.querySelector("[data-worktree-rules-remote]")).toBeNull();
 
     cleanupRender?.();
     cleanupRender = null;
@@ -484,6 +486,23 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(koSection?.querySelector("h2")?.textContent).toBe("워크트리 에이전트 규칙");
     expect(koSection?.textContent).toContain("goat.json의 worktree.agentRules에");
     expect(koSection?.querySelector("pre")?.textContent).toBe(builtInOnly.expected);
+  });
+
+  it("notes on a remote machine's Storage page that the preview shows this version's rules", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(createElement(WorktreeAgentRulesPreview, { remote: true })));
+    cleanupRender = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    expect(container.querySelector("[data-worktree-rules-remote]")?.textContent).toBe(
+      "The selected machine adds the rules of the GOAT version it runs; this preview shows this version's rules.",
+    );
+    expect(container.querySelector("pre[data-worktree-rules-preview]")?.textContent).toBe(formatPinnedWorktreeInstructions([]));
+    act(() => root.render(createElement(WorktreeAgentRulesPreview, { remote: false })));
+    expect(container.querySelector("[data-worktree-rules-remote]")).toBeNull();
   });
 
   it("renders calm unavailable state when mounted without a HostProvider", async () => {

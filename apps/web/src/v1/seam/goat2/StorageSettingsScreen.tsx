@@ -331,8 +331,8 @@ export function StorageSettingsScreen({
             {!isRemoteScope ? <V1WorktreeTableSection /> : null}
           </>
         )}
-        {/* P5-10: the pinned rules this machine's host adds to agents in managed worktrees (same build as this page). */}
-        {!isRemoteScope ? <WorktreeAgentRulesPreview /> : null}
+        {/* P5-10: the pinned rules a host of this build adds to agents in managed worktrees; a remote machine runs its own build. */}
+        <WorktreeAgentRulesPreview remote={isRemoteScope} />
 
         {/* GOAT 1 StorageSettings.tsx:764-798 — Artifacts and logs */}
         <SettingsSection id="storage-artifacts" title={gt("Artifacts and logs")}>

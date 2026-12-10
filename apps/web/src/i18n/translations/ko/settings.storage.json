@@ -17,6 +17,7 @@
   "settings.storage.worktreeRules.description": "GOAT가 관리하는 워크트리에서 일하는 모든 에이전트의 지침에 GOAT가 이 규칙을 더해요. 공유 체크아웃의 스레드에는 더하지 않아요.",
   "settings.storage.worktreeRules.previewLabel": "워크트리 에이전트 규칙 미리보기",
   "settings.storage.worktreeRules.projectRules": "저장소는 {file}의 {field}에 자체 규칙을 더할 수 있어요. 이 규칙 뒤에 한 줄에 하나씩 나와요.",
+  "settings.storage.worktreeRules.remoteNote": "선택한 기기는 그 기기에서 실행 중인 GOAT 버전의 규칙을 더해요. 이 미리보기는 지금 버전의 규칙이에요.",
   "settings.storage.worktreeRules.title": "워크트리 에이전트 규칙",
   "settings.storage.worktrees.badgeBusy": "사용 중",
   "settings.storage.worktrees.badgeMain": "메인 체크아웃",
