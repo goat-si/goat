@@ -252,6 +252,149 @@ mod tests {
         replay::{Exchange, ReplayServer},
     };
 
+    #[tokio::test]
+    async fn reads_match_recorded_helper_contracts() {
+        use crate::forge::native::{
+            providers::v1_bridge::{V1Error, mapping},
+            replay::{ContractFixture, run_contract},
+        };
+        for recorded in [
+            include_str!("fixture-pr-get-success.json"),
+            include_str!("fixture-pr-get-401.json"),
+            include_str!("fixture-pr-get-404.json"),
+            include_str!("fixture-pr-get-429.json"),
+            include_str!("fixture-pr-get-500.json"),
+            include_str!("fixture-pr-get-malformed.json"),
+            include_str!("fixture-pr-detail-success.json"),
+        ] {
+            let fixture = ContractFixture::parse(recorded).unwrap();
+            let detail = fixture.rpc.method == "pr.detail";
+            run_contract(&fixture, "fixture-token", move |target| async move {
+                let config = ForgeHttpConfig {
+                    read_retries: 0,
+                    ..ForgeHttpConfig::default()
+                };
+                let provider =
+                    ForgejoProvider::new(ClientPool::new(config).with_transport(&target.origin));
+                let call = Call {
+                    cwd: "/repo".into(),
+                    host: "forgejo.example".into(),
+                    repository: "acme/web".into(),
+                    origin: "https://forgejo.example".into(),
+                    token: target.token,
+                    identity: None,
+                    fence: None,
+                    clock: Clock::fixed("2026-01-01T00:00:00.000Z"),
+                };
+                let result = if detail {
+                    provider.change_request(&call, 7).await
+                } else {
+                    provider.summary(&call, 7).await
+                };
+                let value = result.map_err(|error| match error {
+                    V1Error::Provider(failure) => provider.forge_error(failure, false),
+                    V1Error::Forge(error) => error,
+                })?;
+                driver::check_link(
+                    &call.origin,
+                    &call.repository,
+                    7,
+                    value["url"].as_str().unwrap_or(""),
+                )?;
+                if detail {
+                    mapping::to_detail(&call.host, &call.repository, 7, &value, &call.now_iso())
+                } else {
+                    mapping::to_summary(&call.host, &call.repository, 7, &value, &call.now_iso())
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn diff_matches_recorded_helper_contracts() {
+        use crate::forge::native::{
+            providers::v1_bridge::V1Error,
+            replay::{ContractFixture, run_contract},
+        };
+        for recorded in [
+            include_str!("fixture-pr-diff-success.json"),
+            include_str!("fixture-pr-diff-commit.json"),
+            include_str!("fixture-pr-diff-file-contents-success.json"),
+        ] {
+            let mut fixture = ContractFixture::parse(recorded).unwrap();
+            let commit_diff = fixture.name == "pr-diff-commit";
+            // The helper resolves abbreviated commit IDs before invoking the provider. Replay
+            // only the provider's final exchange here; the lead owns that bridge resolution.
+            if commit_diff {
+                fixture.exchanges.drain(..6);
+            }
+            let contents = fixture.rpc.method == "pr.diff_file_contents";
+            run_contract(&fixture, "fixture-token", move |target| async move {
+                let provider = ForgejoProvider::new(
+                    ClientPool::new(ForgeHttpConfig::default()).with_transport(&target.origin),
+                );
+                let call = Call {
+                    cwd: "/repo".into(),
+                    host: "forgejo.example".into(),
+                    repository: "acme/web".into(),
+                    origin: "https://forgejo.example".into(),
+                    token: target.token,
+                    identity: None,
+                    fence: None,
+                    clock: Clock::fixed("2026-01-01T00:00:00.000Z"),
+                };
+                let commit = target
+                    .params
+                    .get("commit")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .map(|value| {
+                        if commit_diff {
+                            "0123456789abcdef0123456789abcdef01234567".to_owned()
+                        } else {
+                            value
+                        }
+                    });
+                let convert = |error| match error {
+                    V1Error::Provider(failure) => provider.forge_error(failure, false),
+                    V1Error::Forge(error) => error,
+                };
+                let diff = provider
+                    .diff(
+                        &call,
+                        &DiffInput {
+                            number: 7,
+                            commit: commit.clone(),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(convert)?;
+                if contents {
+                    provider
+                        .diff_file_contents(
+                            &call,
+                            &ContentsInput {
+                                number: 7,
+                                commit,
+                                change_type: target.params["changeType"].as_str().unwrap().into(),
+                                old_path: target.params["oldPath"].as_str().unwrap().into(),
+                                new_path: target.params["newPath"].as_str().unwrap().into(),
+                            },
+                        )
+                        .await
+                        .map_err(convert)
+                } else {
+                    Ok(diff)
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
     #[test]
     fn optional_members_match_forgejo_v1_surface() {
         let provider = ForgejoProvider::new(ClientPool::new(ForgeHttpConfig::default()));
