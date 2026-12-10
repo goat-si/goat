@@ -1213,6 +1213,7 @@ async fn peer_providers_redact_plan_mode_reason_plan_tier_and_catalog_time() {
                 ))
                 .collect::<Vec<_>>())
         );
+        // discipline-allow: test-fixed-sleep bounded poll (10 s cap) for the refreshed row; nothing is read after a fixed wait
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 

@@ -132,11 +132,10 @@ fn probe_version_line(path: &Path) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn cursor_rejects_grok_symlink_and_grok_version_banner() {
         use std::os::unix::fs::{PermissionsExt, symlink};

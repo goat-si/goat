@@ -81,6 +81,7 @@ async fn uploads_attach_verified_files_and_refuse_everything_else() {
         std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("link.txt")).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("linkdir")).unwrap();
     }
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut refusals: Vec<(&str, Vec<PathBuf>, Vec<PathBuf>, &str)> = vec![
         (
             "#one",
