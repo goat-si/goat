@@ -1381,6 +1381,7 @@ dependencies = [
  "goat2-fleet",
  "goat2-host-api",
  "goat2-host-assets",
+ "goat2-host-bot",
  "goat2-host-channels",
  "goat2-host-checkpoint",
  "goat2-host-cli",
@@ -1491,6 +1492,37 @@ dependencies = [
  "url",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "goat2-host-bot"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-control",
+ "goat2-engine-api",
+ "goat2-fleet",
+ "goat2-host-core",
+ "goat2-host-kit",
+ "goat2-host-memory",
+ "goat2-host-peer",
+ "goat2-host-ports",
+ "goat2-host-store",
+ "goat2-host-testkit",
+ "goat2-memory",
+ "goat2-secret-redaction",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

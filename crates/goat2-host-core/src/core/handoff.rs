@@ -91,7 +91,7 @@ pub(crate) struct PreparedHandoff {
 
 /// Redact live P3-V secret values first (exact value matches before partial regex rewrites), then
 /// apply the shared credential/token/private-home ruleset.
-pub(crate) fn redact_handoff_text(values: &ApprovalValues, text: &str) -> String {
+pub fn redact_handoff_text(values: &ApprovalValues, text: &str) -> String {
     let without_live = values.redact(text);
     crate::secrets::redact::redact_text(&without_live)
 }

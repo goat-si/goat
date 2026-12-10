@@ -18,7 +18,7 @@ pub(crate) use goat2_host_ports::scheduled_tasks::quiet_endings::*;
 
 /// A bot run's final answer is a silent marker that no one should see in the chat: the run
 /// completed, its answer is a silent marker, and it carried only scheduled firings.
-pub(crate) fn silent_scheduled_bot_answer(
+pub fn silent_scheduled_bot_answer(
     host: &Host,
     thread: &ThreadId,
     run: &RunId,

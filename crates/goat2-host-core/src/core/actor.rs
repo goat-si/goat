@@ -552,7 +552,7 @@ mod screen_driver_tests;
 /// A new input for a thread.
 #[derive(Debug, Clone)]
 pub struct NewInput {
-    pub(crate) caller_run: Option<super::commands::CallerRun>,
+    pub caller_run: Option<super::commands::CallerRun>,
     pub from: InputSource,
     /// Authenticated caller attribution (`Actor::Agent` for MCP/inter-agent sends, `None` for
     /// user UI sends; persisted in `InputAccepted` and folded into `QueuedInput`).
@@ -1520,10 +1520,7 @@ pub(crate) fn resolve_owning_bot_status(host: &Host, card: &ThreadCard) -> Ownin
 
 /// Resolves the owning [`goat2_contracts::BotProfile`] for a thread, returning `None` for both
 /// non-bot threads and orphaned bot lineages.
-pub(crate) fn resolve_owning_bot(
-    host: &Host,
-    card: &ThreadCard,
-) -> Option<goat2_contracts::BotProfile> {
+pub fn resolve_owning_bot(host: &Host, card: &ThreadCard) -> Option<goat2_contracts::BotProfile> {
     match resolve_owning_bot_status(host, card) {
         OwningBotResolution::Found(bot) => Some(*bot),
         OwningBotResolution::OrphanedBot | OwningBotResolution::NotABot => None,
@@ -2738,7 +2735,7 @@ mod started;
 mod steer;
 mod stop;
 mod switch;
-pub(crate) mod usage_limit;
+pub mod usage_limit;
 pub use usage_limit::AutoResumeOutcome;
 mod waits;
 

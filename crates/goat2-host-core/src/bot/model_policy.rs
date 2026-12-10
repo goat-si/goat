@@ -318,7 +318,7 @@ pub(crate) enum OverrideRefusal {
 
 /// An explicit pick (`create_bot`, `update_bot`, `change_thread`): with the policy on, options the
 /// model does not offer are refused as `options_unsupported`; off, they are dropped as before.
-pub(crate) fn explicit_pick(
+pub fn explicit_pick(
     host: &Host,
     selection: &ModelSelection,
     cross_provider: bool,
@@ -359,7 +359,7 @@ pub(crate) fn actual_execution(
 }
 
 /// A [ModelUnavailable] as a command refusal: `not_available` with the refusal in `details`.
-pub(crate) fn command_refusal(unavailable: &ModelUnavailable) -> goat2_contracts::CommandError {
+pub fn command_refusal(unavailable: &ModelUnavailable) -> goat2_contracts::CommandError {
     let mut error =
         crate::api::command_error(crate::api::Reason::NotAvailable, describe(unavailable));
     error.details = serde_json::to_value(unavailable).ok();

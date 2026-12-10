@@ -132,7 +132,7 @@ static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Validate that a `bot_id` is a single normal path segment so `<dataDir>/bots/<botId>` can
 /// never traverse outside the bots directory.
-pub(crate) fn is_safe_bot_id(bot_id: &BotId) -> bool {
+pub fn is_safe_bot_id(bot_id: &BotId) -> bool {
     let s = bot_id.as_str();
     if s.is_empty() || s.contains('\0') || s.contains('/') || s.contains('\\') {
         return false;
@@ -358,7 +358,7 @@ fn create_bot_chosen_by(
 
 /// A proposal uses a durable ID so a retry after a partially completed create reuses its bot.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn create_bot_with_id(
+pub fn create_bot_with_id(
     host: &Host,
     bot_id: BotId,
     name: String,
@@ -500,7 +500,7 @@ fn create_bot_with_id_chosen_by(
 }
 
 /// Replace a bot's profile (fields not given stay). Saved, then broadcast as `bot_changed`.
-pub(crate) fn update_bot(
+pub fn update_bot(
     host: &Host,
     bot_id: &BotId,
     change: impl FnOnce(&mut BotProfile),
@@ -510,7 +510,7 @@ pub(crate) fn update_bot(
 
 /// [update_bot]; `model_selected` = a person chose the default model in this change, so it
 /// counts as theirs even when it equals the current (host-picked) one.
-pub(crate) fn update_bot_selecting(
+pub fn update_bot_selecting(
     host: &Host,
     bot_id: &BotId,
     model_selected: bool,
@@ -530,7 +530,7 @@ pub(crate) fn update_bot_selecting(
 /// [update_bot] when `change` returns true on the current profile (decided under the write
 /// lock); false leaves the profile as it is (returned unchanged). A changed default model counts
 /// as picked by a person.
-pub(crate) fn update_bot_if(
+pub fn update_bot_if(
     host: &Host,
     bot_id: &BotId,
     change: impl FnOnce(&mut BotProfile) -> bool,
@@ -645,7 +645,7 @@ fn update_bot_record_if(
 
 /// Permanently remove an archived member bot's profile file, data directory, and in-memory
 /// entry under the profile write lock, then broadcast `bot_removed`.
-pub(crate) fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfile>, StoreError> {
+pub fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfile>, StoreError> {
     if !is_safe_bot_id(bot_id) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -699,7 +699,7 @@ pub(crate) fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfil
 /// brief, memory ceiling, notes and recent conversation follow the chat the person is in. Use
 /// [primary_bot_of_thread] where only the bot's own session thread counts, and never save or
 /// broadcast the returned profile (read the stored one with `host.bot`).
-pub(crate) fn bot_of_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<BotProfile> {
+pub fn bot_of_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<BotProfile> {
     host.inner
         .bot
         .lock_bots()
@@ -729,7 +729,7 @@ pub(crate) fn primary_bot_of_thread(
 
 /// Whether `thread` is one of a bot's chats, its session thread or a chat tab (memory only,
 /// nothing cloned: called for every append in Host::publish).
-pub(crate) fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> bool {
+pub fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> bool {
     host.inner
         .bot
         .lock_bots()
@@ -744,7 +744,7 @@ pub(crate) fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> 
 /// 3. Fall back to `codex` / `DEFAULT_CODEX_MODEL` only when no catalog is loaded yet or no
 ///    enabled provider has models (`models::reconcile` moves an unstarted fallback bot once the
 ///    catalog arrives).
-pub(crate) fn initial_main_bot_selection(host: &Host) -> ModelSelection {
+pub fn initial_main_bot_selection(host: &Host) -> ModelSelection {
     if let Some(list) = host.inner.providers.current()
         && let Some(selection) = super::models::best_provider_selection(&list)
     {

@@ -116,7 +116,7 @@ impl Host {
     /// asks the actor of each thread with a live session to withdraw that session's memory if its
     /// policy no longer holds. Sends messages only: it never waits for an engine, so a caller may
     /// still hold the memory send fence. A session that starts after this checks on its own.
-    pub(crate) fn withdraw_live_memory(&self, thread: Option<&ThreadId>) {
+    pub fn withdraw_live_memory(&self, thread: Option<&ThreadId>) {
         let threads: Vec<ThreadId> = match thread {
             Some(thread) => vec![thread.clone()],
             None => self

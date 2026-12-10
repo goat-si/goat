@@ -122,7 +122,7 @@ pub fn sanitize_options_for_descriptors(
 
 /// Sanitize a `ModelSelection`'s `options` against the live provider catalog for its target
 /// instance and model. Leaves options untouched when no catalog is loaded yet.
-pub(crate) fn sanitize_selection_options(
+pub fn sanitize_selection_options(
     host: &Host,
     selection: &ModelSelection,
     cross_provider: bool,
@@ -803,14 +803,14 @@ async fn reconcile_locked(host: &Host) {
 }
 
 /// Reconcile once soon (a bot was created after the catalog was published).
-pub(crate) fn request(host: &Host) {
+pub fn request(host: &Host) {
     let h = host.clone();
     let task = tokio::spawn(async move { reconcile_locked(&h).await });
     host.track(&task);
 }
 
 /// Reconcile now and whenever the provider list changes.
-pub(crate) fn start(host: &Host) {
+pub fn start(host: &Host) {
     // Subscribed first, so a list published during the first pass is not missed.
     let mut rx = host.inner.providers.subscribe();
     let h = host.clone();

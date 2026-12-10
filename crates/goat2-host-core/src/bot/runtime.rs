@@ -1,0 +1,370 @@
+//! The bot runtime seam (docs/design/adr-host-core-upward-mcp-bot-split.md, Wave B S3). The bot
+//! services (briefs, receipt guards, waits, the Pool, the work ledger and watchdog, proposals, bot
+//! notes over MCP, bot chat tabs and the bot commands) live in goat2-host-bot, above this crate.
+//! Host-core calls them only through [BotRuntime], which the facade installs through
+//! `HostOptions.bot_runtime`; the stay-side code keeps calling the same
+//! `crate::bot::<module>::<fn>` paths, which forward here.
+//!
+//! Every method mirrors the free function it forwards to (same arguments after `host`, same
+//! answer). Host-core keeps the policy kernel and the host-wide feed (`capabilities`, `registry`,
+//! `routing`, `escalation`, `asks`, `models`, `model_policy`, `attention`, `alerts`, `decisions`,
+//! `expiry`), so a host without the bot runtime (`NoBots`, tests only) still serves every thread
+//! that is not a bot's.
+
+use std::any::Any;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
+use goat2_contracts::{
+    BotChatTabAction, BotId, BotProposal, CommandError, CommandValue, EngineRef, InputId,
+    InputSource, LogLine, ModelSelection, NotifyKind, PoolBrainStatus, PoolMainBot,
+    PoolPrimaryResult, QueuedInput, RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
+};
+
+use super::brief::HandoffContext;
+use super::commands::BotChange;
+use super::fast_tier::TurnTier;
+use super::pool_brain::{BrainPermit, BrainRefusal, PeerFenceRefusal};
+use super::pool_sync::ReplicaRefusal;
+use super::pool_view::PrimarySetError;
+use super::work_ledger::{LaneHold, RemoteLaneHold};
+use crate::api::{
+    BotCancelWaitArgs, BotListWaitsArgs, BotNotesChangeArgs, BotNotesReadArgs, BotProposeArgs,
+    BotWaitUntilArgs, Caller, CommandReply, OriginReportStatus, SurfaceResult,
+};
+use crate::core::{ChildOutcome, Host};
+use crate::engine::EngineInput;
+
+/// Builds one host's bot runtime (`HostOptions.bot_runtime`): every `Host::open` gets its own.
+pub type BotRuntimeFactory = fn() -> Arc<dyn BotRuntime>;
+
+/// The bot services host-core calls (see the module docs). Implemented by
+/// `goat2_host_bot::BotService`.
+#[async_trait]
+pub trait BotRuntime: Send + Sync + 'static {
+    /// The implementing value, for the runtime's own state.
+    fn as_any(&self) -> &dyn Any;
+
+    // Lifecycle and the actor's turn hooks (crate::bot::{start, shutdown, ...}).
+    fn start(&self, host: &Host);
+    fn shutdown(&self, host: &Host);
+    fn input_accepted(
+        &self,
+        host: &Host,
+        card: &ThreadCard,
+        input: &InputId,
+        from: &InputSource,
+        text: &str,
+    );
+    async fn output_allowed(&self, host: &Host, thread: &ThreadId) -> Result<(), String>;
+    fn output_still_valid(&self, host: &Host, thread: &ThreadId) -> Result<(), String>;
+    fn inputs_bound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
+    fn inputs_unbound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
+    fn inputs_dropped(&self, host: &Host, run: &RunId, inputs: &[InputId]);
+    fn rotation_due(
+        &self,
+        host: &Host,
+        card: &ThreadCard,
+        session_ref: Option<&EngineRef>,
+    ) -> Option<&'static str>;
+    fn brief_needed(&self, host: &Host, card: &ThreadCard, engine_ref: &EngineRef) -> bool;
+    fn apply_brief(
+        &self,
+        host: &Host,
+        card: &ThreadCard,
+        engine_ref: &EngineRef,
+        inputs: &mut [EngineInput],
+        raw_query: Option<&str>,
+        handoff: Option<&HandoffContext>,
+    ) -> Option<PendingBrief>;
+    fn apply_restricted_brief(
+        &self,
+        host: &Host,
+        card: &ThreadCard,
+        engine_ref: &EngineRef,
+        inputs: &mut [EngineInput],
+    ) -> Option<PendingBrief>;
+    fn frame_turn(
+        &self,
+        host: &Host,
+        card: &ThreadCard,
+        run: &RunId,
+        batch: &[QueuedInput],
+        inputs: &mut [EngineInput],
+        briefed: bool,
+    ) -> TurnTier;
+    fn run_finished(
+        &self,
+        host: &Host,
+        card_kind: ThreadKind,
+        thread: &ThreadId,
+        run: &RunId,
+        outcome: &RunOutcome,
+        last_answer: &str,
+    );
+
+    // Receipt guards (crate::bot::guards).
+    fn nudge_is_stale(&self, host: &Host, thread: &ThreadId, run: &RunId) -> bool;
+    fn schedule_created(&self, host: &Host, run: &RunId);
+    fn schedule_finished(&self, host: &Host, run: &RunId);
+    async fn check_promise(&self, host: &Host, thread: &ThreadId, run: &RunId, answer: &str);
+    fn child_reports_answered_by_thread(&self, host: &Host, thread: &ThreadId);
+    fn child_reports_stopped(&self, host: &Host, run: &RunId);
+    fn watch_child_report(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        outcome: &ChildOutcome,
+        title: &str,
+        input: &InputId,
+        run: Option<RunId>,
+    );
+    fn observed(&self, host: &Host, thread: &ThreadId, lines: &[LogLine]);
+    fn may_send(&self, host: &Host, run: &RunId, kind: NotifyKind) -> bool;
+    fn sent(&self, host: &Host, run: &RunId, kind: NotifyKind, text: &str);
+
+    // Waits (crate::bot::waits).
+    fn claim_wake_fence(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        request: &str,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>>;
+    fn wake_fence_valid(&self, host: &Host, thread: &ThreadId) -> bool;
+    async fn wait_until(
+        &self,
+        host: &Host,
+        caller: &Caller,
+        args: BotWaitUntilArgs,
+    ) -> SurfaceResult;
+    fn list_waits(&self, host: &Host, caller: &Caller, args: BotListWaitsArgs) -> SurfaceResult;
+    fn cancel_wait(&self, host: &Host, caller: &Caller, args: BotCancelWaitArgs) -> SurfaceResult;
+
+    // Bot tools (crate::bot::tools).
+    fn tool_refusal(&self, host: &Host, card: &ThreadCard) -> Option<String>;
+    fn narrowed_reason(&self, host: &Host, thread: &ThreadId) -> Option<String>;
+
+    // The work ledger and its watchdog (crate::bot::{work_ledger, watchdog}).
+    fn serves_rows(&self, host: &Host) -> bool;
+    fn work_rows(&self, host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow>;
+    fn stall_can_stop(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        run_id: &RunId,
+        last_activity_at: &str,
+    ) -> bool;
+    fn stall_wait(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        run_id: &RunId,
+        last_activity_at: &str,
+    ) -> bool;
+    fn admit_child_start(
+        &self,
+        host: &Host,
+        caller_thread: &ThreadId,
+        title: &str,
+        task: &str,
+        client_request_id: Option<&str>,
+    ) -> Result<Option<LaneHold>, Box<SurfaceResult>>;
+    fn admit_replayed_child(
+        &self,
+        host: &Host,
+        caller_thread: &ThreadId,
+        child: &ThreadCard,
+        task: &str,
+        client_request_id: Option<&str>,
+    ) -> Result<Option<LaneHold>, Box<SurfaceResult>>;
+    fn admit_remote_start(
+        &self,
+        host: &Host,
+        caller_thread: &ThreadId,
+        title: &str,
+        task: &str,
+        client_request_id: Option<&str>,
+        remote_host: &str,
+    ) -> Result<Option<RemoteLaneHold>, Box<SurfaceResult>>;
+    fn remote_reported(
+        &self,
+        host: &Host,
+        correlation_id: &str,
+        remote_thread: &ThreadId,
+        status: OriginReportStatus,
+    );
+
+    // The Pool (crate::bot::{pool, pool_brain, pool_sync, pool_view}).
+    fn remember_role_from_env(&self, host: &Host);
+    fn blocks_local_main(&self, host: &Host) -> Option<&'static str>;
+    fn output_permit(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+    ) -> Result<Option<BrainPermit>, BrainRefusal>;
+    fn dispatch_fence(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+    ) -> Result<Option<goat2_host_peer::rpc::PeerBrainFence>, BrainRefusal>;
+    async fn verify_peer_fence(
+        &self,
+        host: &Host,
+        peer: &str,
+        fence: Option<&goat2_host_peer::rpc::PeerBrainFence>,
+    ) -> Result<Option<goat2_host_ports::brain_deadline::BrainDeadline>, PeerFenceRefusal>;
+    async fn receive_replica(
+        &self,
+        host: &Host,
+        peer: &str,
+        replica: PoolReplica,
+    ) -> Result<PoolReplicaAck, ReplicaRefusal>;
+    fn pool_main_for_clients(&self, host: &Host) -> Option<PoolMainBot>;
+    fn pool_brain_for_clients(&self, host: &Host) -> Option<PoolBrainStatus>;
+    async fn set_pool_primary(
+        &self,
+        host: &Host,
+        machine: Option<String>,
+    ) -> Result<PoolPrimaryResult, PrimarySetError>;
+
+    // Proposals (crate::bot::proposals).
+    async fn proposals_list(&self, host: &Host) -> Result<CommandValue, CommandError>;
+    async fn proposals_resolve(
+        &self,
+        host: &Host,
+        id: &str,
+        accept: bool,
+    ) -> Result<CommandValue, CommandError>;
+    async fn propose(&self, host: &Host, caller: &Caller, args: BotProposeArgs) -> SurfaceResult;
+    async fn proposals_for_bot(
+        &self,
+        host: &Host,
+        caller: &Caller,
+        key: &str,
+    ) -> Result<Vec<BotProposal>, CommandError>;
+    async fn proposals_expire(&self, host: &Host) -> Result<(), String>;
+
+    // Bot notes over MCP (crate::bot::mcp).
+    async fn notes_read(
+        &self,
+        host: &Host,
+        caller: &Caller,
+        args: BotNotesReadArgs,
+    ) -> SurfaceResult;
+    async fn notes_change(
+        &self,
+        host: &Host,
+        caller: &Caller,
+        args: BotNotesChangeArgs,
+    ) -> SurfaceResult;
+
+    // Bot commands from the UI (crate::bot::{commands, chat_tabs}).
+    async fn apply_bot_model_selection(
+        &self,
+        host: &Host,
+        thread_id: &ThreadId,
+        selection: &ModelSelection,
+    ) -> Result<ModelSelection, CommandError>;
+    async fn update_bot_with_memory_isolation(
+        &self,
+        host: &Host,
+        bot_id: &BotId,
+        change: BotChange,
+        exclude_shared_memory: Option<bool>,
+    ) -> CommandReply;
+    async fn archive_bot(&self, host: &Host, bot_id: &BotId) -> CommandReply;
+    async fn restore_bot(&self, host: &Host, bot_id: &BotId) -> CommandReply;
+    async fn delete_bot(&self, host: &Host, bot_id: &BotId) -> CommandReply;
+    async fn list_bot_notes(&self, host: &Host, bot_id: &BotId) -> CommandReply;
+    async fn write_bot_notes(
+        &self,
+        host: &Host,
+        bot_id: &BotId,
+        text: String,
+        expected_revision: Option<String>,
+    ) -> CommandReply;
+    async fn bot_chat_tab(
+        &self,
+        host: &Host,
+        bot_id: &BotId,
+        action: BotChatTabAction,
+    ) -> CommandReply;
+}
+
+/// A brief waiting for the first turn of a new bot or worker session ([BotRuntime::apply_brief]):
+/// the actor keeps it across the engine start and hands it back to `crate::bot::brief_taken`.
+pub trait BriefHandle: std::fmt::Debug + Send + Sync {
+    /// P0-01.8: take the bot's notes out of the first engine input; true when notes were taken out.
+    fn withhold_notes_in(&mut self, input: &mut EngineInput) -> bool;
+    /// The engine accepted the briefed turn: record the brief.
+    fn taken(self: Box<Self>, host: &Host);
+    fn clone_box(&self) -> Box<dyn BriefHandle>;
+}
+
+/// See [BriefHandle].
+#[derive(Debug)]
+pub struct PendingBrief(Box<dyn BriefHandle>);
+
+impl PendingBrief {
+    pub fn new(brief: Box<dyn BriefHandle>) -> Self {
+        Self(brief)
+    }
+
+    /// [BriefHandle::withhold_notes_in].
+    pub fn withhold_notes_in(&mut self, input: &mut EngineInput) -> bool {
+        self.0.withhold_notes_in(input)
+    }
+
+    pub(crate) fn taken(self, host: &Host) {
+        self.0.taken(host)
+    }
+}
+
+impl Clone for PendingBrief {
+    fn clone(&self) -> Self {
+        Self(self.0.clone_box())
+    }
+}
+
+/// The runtime's side of a lane held for a local child start ([BotRuntime::admit_child_start]).
+/// Dropping it unsettled runs the runtime's own drop rule.
+pub trait ChildLane: Send {
+    fn bind(&mut self, child: &ThreadId);
+    fn sending(&mut self);
+    fn started(self: Box<Self>);
+    fn failed(self: Box<Self>);
+}
+
+/// The runtime's side of a lane held for a start on another machine
+/// ([BotRuntime::admit_remote_start]). Dropping it unsettled runs the runtime's own drop rule:
+/// before [RemoteLane::sending] the lane is released; after it, with no answer, only the call is
+/// unmarked and the lane waits for the peer's report or the silence bound.
+pub trait RemoteLane: Send {
+    fn sending(&mut self, correlation_id: &str) -> Result<(), String>;
+    fn started(self: Box<Self>, correlation_id: &str, thread: Option<&ThreadId>);
+    fn failed(self: Box<Self>);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+mod no_bots;
+#[cfg(any(test, feature = "test-support"))]
+pub use no_bots::NoBots;
+
+/// The runtime a host opens with: the facade's factory, or no bot services on a test host. A
+/// production host without one refuses to open: its bots would silently do nothing.
+pub(crate) fn open(factory: Option<BotRuntimeFactory>) -> std::io::Result<Arc<dyn BotRuntime>> {
+    if let Some(make) = factory {
+        return Ok(make());
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        Ok(Arc::new(NoBots))
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        Err(std::io::Error::other(
+            "no bot runtime installed (HostOptions.bot_runtime): the host cannot open without its bot services",
+        ))
+    }
+}

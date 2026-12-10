@@ -49,7 +49,7 @@ pub(crate) async fn sweep(host: &Host) -> usize {
 }
 
 /// The expiry timer (`GuardOptions::expiry_tick`).
-pub(crate) fn start(host: &Host) {
+pub fn start(host: &Host) {
     let h = host.clone();
     let tick = host.options().bot_guards.expiry_tick;
     let task = tokio::spawn(async move {

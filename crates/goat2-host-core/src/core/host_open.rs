@@ -63,6 +63,7 @@ impl Host {
         let bot_model_policy = opts
             .bot_model_policy
             .unwrap_or_else(crate::bot::model_policy::enabled_from_env);
+        let bot_runtime = crate::bot::runtime::open(opts.bot_runtime)?;
         let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
@@ -530,7 +531,7 @@ impl Host {
                 retire_seq: std::sync::atomic::AtomicU64::new(0),
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
-                bot: host_bot::BotState::new(bot_model_policy, scheduled_tasks),
+                bot: host_bot::BotState::new(bot_model_policy, scheduled_tasks, bot_runtime),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),
                 in_flight: Mutex::new(HashMap::new()),

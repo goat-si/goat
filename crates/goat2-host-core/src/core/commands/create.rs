@@ -51,7 +51,7 @@ pub(in crate::core) fn record_child_started(
 }
 
 /// Ask an actor and wait for its answer.
-pub(crate) async fn ask<T>(
+pub async fn ask<T>(
     host: &Host,
     id: &ThreadId,
     make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
@@ -166,7 +166,7 @@ pub(crate) fn bot_work_kind_for(
 }
 
 /// Create a thread; `id` = a derived id (idempotency key) or a new random one.
-pub(crate) fn create_thread(
+pub fn create_thread(
     host: &Host,
     id: Option<ThreadId>,
     t: NewThread,
@@ -250,7 +250,7 @@ pub(crate) const DEFAULT_RUNTIME_MODE: RuntimeMode = RuntimeMode::FullAccess;
 /// the mode the start names, else the parent's when there is one (a child never starts above a
 /// parent a person lowered), else full-access. A parent mode this build does not know counts as
 /// approval-required, never as more.
-pub(crate) fn start_runtime_mode(
+pub fn start_runtime_mode(
     chosen: Option<RuntimeMode>,
     parent: Option<&RuntimeMode>,
 ) -> RuntimeMode {
@@ -264,7 +264,7 @@ pub(crate) fn start_runtime_mode(
 /// v1 `DEFAULT_MODEL` for Codex (`packages/contracts/src/model.ts:126,143`).
 pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-6-astra";
 
-pub(crate) fn engine_config(
+pub fn engine_config(
     selection: &ModelSelection,
     runtime_mode: RuntimeMode,
     cwd: String,

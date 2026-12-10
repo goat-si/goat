@@ -149,11 +149,11 @@ impl Host {
     }
 
     /// The bot profiles now.
-    pub(crate) fn bots_snapshot(&self) -> Vec<BotProfile> {
+    pub fn bots_snapshot(&self) -> Vec<BotProfile> {
         self.inner.bot.lock_bots().expect("bots").clone()
     }
 
-    pub(crate) fn bot(&self, id: &BotId) -> Option<BotProfile> {
+    pub fn bot(&self, id: &BotId) -> Option<BotProfile> {
         self.inner
             .bot
             .lock_bots()

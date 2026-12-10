@@ -22,7 +22,7 @@ impl Host {
         }
     }
 
-    pub(crate) fn runtime_of(&self, id: &ThreadId) -> Option<Runtime> {
+    pub fn runtime_of(&self, id: &ThreadId) -> Option<Runtime> {
         self.inner.runtime.lock().expect("runtime").get(id).cloned()
     }
 
@@ -251,7 +251,7 @@ impl Host {
     /// begin_run is cancelled at once with the cancel's reason and origin for its run, and
     /// Msg::CancelTask follows unawaited for the rest of its work once begin_run is done; a start
     /// still entering begin_run registers already cancelled. Otherwise the actor answers as before.
-    pub(crate) async fn cancel_task(
+    pub async fn cancel_task(
         &self,
         id: &ThreadId,
         reason: Option<String>,
@@ -308,7 +308,7 @@ impl Host {
     /// and the stop follows unawaited, ending the run and the session once begin_run is done; a
     /// start still entering begin_run registers already cancelled. Otherwise the actor answers as
     /// before.
-    pub(crate) async fn stop_for_capability_change(
+    pub async fn stop_for_capability_change(
         &self,
         id: &ThreadId,
         reason: String,

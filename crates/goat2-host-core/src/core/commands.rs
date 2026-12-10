@@ -52,7 +52,7 @@ mod thread_change;
 mod turn_item;
 mod workspace;
 use self::computer_use::*;
-pub(crate) use self::create::*;
+pub use self::create::*;
 pub(crate) use self::dedupe::*;
 use self::execute_0_1::*;
 pub(crate) use self::execute_2_3::*;
@@ -73,7 +73,7 @@ pub(crate) use self::refresh::*;
 pub(crate) use self::routing::*;
 use self::secrets::*;
 pub(crate) use self::send::*;
-pub(crate) use self::thread_change::*;
+pub use self::thread_change::*;
 use self::turn_item::*;
 use self::workspace::*;
 
@@ -453,7 +453,7 @@ impl From<Refusal> for Refused {
 type Executed = Result<CommandValue, Refused>;
 
 /// Settings for a new thread.
-pub(crate) struct NewThread {
+pub struct NewThread {
     pub kind: ThreadKind,
     pub title: String,
     pub bot_id: Option<BotId>,
@@ -469,7 +469,7 @@ pub(crate) struct NewThread {
 
 /// Run one command with the dedupe rule.
 #[derive(Debug, Clone)]
-pub(crate) struct CallerRun {
+pub struct CallerRun {
     pub thread_id: ThreadId,
     pub run_id: goat2_contracts::RunId,
     pub process_generation: u64,

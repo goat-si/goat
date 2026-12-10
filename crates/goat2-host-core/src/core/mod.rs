@@ -31,7 +31,7 @@ mod external_mailbox_tests;
 mod facade_access;
 mod folder_status;
 pub(crate) mod fork;
-pub(crate) mod handoff;
+pub mod handoff;
 mod host_adapters;
 mod host_background;
 mod host_bot;

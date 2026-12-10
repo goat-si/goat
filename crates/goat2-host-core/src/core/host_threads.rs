@@ -4,7 +4,7 @@
 use super::*;
 
 impl Host {
-    pub(crate) fn fence_lock(&self, id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+    pub fn fence_lock(&self, id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
         self.inner
             .fences
             .lock()
@@ -155,7 +155,7 @@ impl Host {
         .await
     }
 
-    pub(crate) fn track(&self, task: &tokio::task::JoinHandle<()>) {
+    pub fn track(&self, task: &tokio::task::JoinHandle<()>) {
         self.inner
             .tasks
             .lock()
@@ -200,7 +200,7 @@ impl Host {
         Some(tx)
     }
 
-    pub(crate) fn send(&self, id: &ThreadId, msg: Msg) -> bool {
+    pub fn send(&self, id: &ThreadId, msg: Msg) -> bool {
         self.actor(id).is_some_and(|tx| {
             if let Msg::TracedInput(_, _, trace) = &msg {
                 trace.mark("mailbox_enqueue_attempt");

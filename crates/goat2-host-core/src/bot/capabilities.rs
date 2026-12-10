@@ -146,7 +146,7 @@ pub fn effective_thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSe
 
 /// Returns true ONLY when `thread_id` is a local non-Slack worker whose direct parent exists
 /// locally (also non-Slack) and whose live capability walk proves `history && !external_boundary`.
-pub(crate) fn local_owner_worker_history_allowed(host: &Host, thread_id: &ThreadId) -> bool {
+pub fn local_owner_worker_history_allowed(host: &Host, thread_id: &ThreadId) -> bool {
     let Some(card) = host.inner.store.card(thread_id) else {
         return false;
     };

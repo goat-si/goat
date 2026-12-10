@@ -57,7 +57,7 @@ pub(super) fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) 
 /// Applies a `ThreadChanged` update; when `runtime_mode` is being changed, routes the append
 /// through the target thread actor (`Msg::ChangeThread`) so it serializes against any concurrent
 /// `InterruptWithCeiling` / `InputWithCeiling` / `OrganizeWithCeiling`.
-pub(crate) async fn change_maybe_serialized(
+pub async fn change_maybe_serialized(
     host: &Host,
     thread_id: &ThreadId,
     changed: ThreadChanged,
@@ -141,7 +141,7 @@ pub(crate) fn provider_switch(
 
 /// The store's condition for a started thread (lane C, goat2_contracts_g9): an engine session
 /// recorded, or an input or a run.
-pub(crate) fn thread_started(host: &Host, card: &goat2_contracts::ThreadCard) -> bool {
+pub fn thread_started(host: &Host, card: &goat2_contracts::ThreadCard) -> bool {
     card.engine_ref.is_some()
         || host
             .inner
@@ -236,7 +236,7 @@ pub(crate) fn provider_change(
 /// How the provider lock names two instances: by driver ("Codex", "Claude") when the drivers
 /// differ; two instances of one driver by the name given in Settings > Providers ("Codex
 /// (Account 2)"), else by id, the driver's default instance (id = driver) as just "Codex".
-pub(crate) fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
+pub fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
     let instance = |id: &str| host.inner.providers.instance(id);
     let (own_i, other_i) = (instance(own), instance(other));
     let driver = |i: &Option<ProviderInstance>, id: &str| {
@@ -312,7 +312,7 @@ pub(crate) fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId
 }
 
 #[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
-pub(crate) fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
+pub fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
     if !archived
         && crate::bot::registry::bot_of_thread(host, thread_id)
             .is_some_and(|b| b.archived_at.is_some())
