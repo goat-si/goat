@@ -28,7 +28,16 @@
           "accept": "application/json",
           "content-type": "application/json"
         },
-        "body": "{\"comments\":[{\"parentCommentId\":0,\"content\":\"Hello from fixture\",\"commentType\":1}],\"status\":\"active\"}"
+        "json": {
+          "comments": [
+            {
+              "parentCommentId": 0,
+              "content": "Hello from fixture",
+              "commentType": 1
+            }
+          ],
+          "status": "active"
+        }
       },
       "response": {
         "status": 200,

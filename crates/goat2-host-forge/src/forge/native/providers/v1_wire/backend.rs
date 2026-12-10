@@ -87,7 +87,7 @@ fn github_only(method: &str) -> bool {
         )
 }
 
-pub(super) fn is_write_method(method: &str) -> bool {
+pub(in super::super) fn is_write_method(method: &str) -> bool {
     WRITE_METHODS.contains(&method)
 }
 

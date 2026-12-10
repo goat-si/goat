@@ -180,7 +180,7 @@ pub(super) fn for_key(origin: &str, host: &str, repository: &str) -> Option<Repo
         join(root, prefix)
     };
     Some(RepoRef {
-        host: if cloud { name } else { authority },
+        host: if cloud || visual { name } else { authority },
         project,
         repository,
         api_base_url,
@@ -252,7 +252,7 @@ mod tests {
         assert!(for_key("https://dev.azure.com", "evil.example", "org/p/_git/r").is_none());
         assert!(for_key("https://dev.azure.com", "dev.azure.com", "org/../_git/r").is_none());
         assert!(for_key("http://dev.azure.com", "dev.azure.com", "org/p/_git/r").is_none());
-        let credential = admitted_from(&json!({"credential":{"provider":"azure-devops","origin":"https://dev.azure.com","value":"bad token"}})).unwrap();
+        let credential = admitted_from(&json!({"credential":{"provider":"azure-devops","origin":"https://dev.azure.com","account":"a","value":"bad token"}})).unwrap();
         assert!(matches!(
             admitted(
                 &json!({"host":"dev.azure.com","repository":"org/p/_git/r"}),
@@ -265,7 +265,7 @@ mod tests {
 
 /// Compare the web page in the provider response to the admitted repository and PR.
 #[allow(dead_code)]
-pub(super) fn check_link(repo: &RepoRef, link: &str, number: u64) -> bool {
+pub(super) fn check_link(repo: &RepoRef, link: &str, number: i64) -> bool {
     fn canonical(value: &str) -> Option<String> {
         let url = Url::parse(value).ok()?;
         if !url.username().is_empty() || url.password().is_some() {

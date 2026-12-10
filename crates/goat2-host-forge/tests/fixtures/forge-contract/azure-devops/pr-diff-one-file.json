@@ -91,7 +91,10 @@
           "accept": "application/zip",
           "content-type": "application/json"
         },
-        "body": "[\"dddddddddddddddddddddddddddddddddddddddd\",\"cccccccccccccccccccccccccccccccccccccccc\"]"
+        "json": [
+          "dddddddddddddddddddddddddddddddddddddddd",
+          "cccccccccccccccccccccccccccccccccccccccc"
+        ]
       },
       "response": {
         "status": 404,

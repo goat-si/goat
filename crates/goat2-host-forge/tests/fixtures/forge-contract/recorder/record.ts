@@ -54,7 +54,10 @@ for (const scenario of selected) {
     }
     const request = { method: req.method, path: req.url, headers };
     const body = Buffer.concat(chunks).toString("utf8");
-    request.body = body;
+    // A JSON body is compared as JSON: providers serialize keys in their own order.
+    let parsed: unknown;
+    try { parsed = headers["content-type"]?.split(";")[0]?.trim() === "application/json" && body ? JSON.parse(body) : undefined; } catch { parsed = undefined; }
+    if (parsed === undefined) request.body = body; else request.json = parsed;
     let responseBody = scenario.body ?? "";
     if (scenario.success) {
       const url = req.url ?? "";

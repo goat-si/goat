@@ -31,7 +31,14 @@
           "accept": "*/*",
           "content-type": "application/json"
         },
-        "body": "{\"content\":{\"raw\":\"A reply\"},\"parent\":{\"id\":3}}"
+        "json": {
+          "content": {
+            "raw": "A reply"
+          },
+          "parent": {
+            "id": 3
+          }
+        }
       },
       "response": {
         "status": 200,

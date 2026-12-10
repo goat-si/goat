@@ -30,7 +30,11 @@
           "accept": "*/*",
           "content-type": "application/json"
         },
-        "body": "{\"content\":{\"raw\":\"Hello from fixture\"}}"
+        "json": {
+          "content": {
+            "raw": "Hello from fixture"
+          }
+        }
       },
       "response": {
         "status": 200,

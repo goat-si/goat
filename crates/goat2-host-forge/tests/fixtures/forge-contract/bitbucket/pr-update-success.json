@@ -30,7 +30,9 @@
           "accept": "*/*",
           "content-type": "application/json"
         },
-        "body": "{\"title\":\"Updated title\"}"
+        "json": {
+          "title": "Updated title"
+        }
       },
       "response": {
         "status": 200,

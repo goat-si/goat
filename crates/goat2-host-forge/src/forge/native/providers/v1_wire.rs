@@ -12,6 +12,7 @@ mod backend;
 mod frames;
 mod mapping;
 mod markdown_lines;
+mod patch_paths;
 mod statuses;
 
 #[cfg(test)]
@@ -26,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::Value;
 
-pub(super) use backend::WireBackend;
+pub(super) use backend::{WireBackend, is_write_method};
 #[allow(unused_imports)]
 pub(super) use frames::{
     MAX_FRAME_LENGTH, exclude_seen_at_boundary, js_trim, list_cursor_at, list_scope_hash,
@@ -35,6 +36,10 @@ pub(super) use frames::{
 pub(super) use mapping::{
     Actor, ChangeRequest, Check, Label, MergeCapabilities, capability_metadata,
     fail_closed_permissions, hold_reason, safe_http_url, to_detail, to_summary,
+};
+#[allow(unused_imports)]
+pub(super) use patch_paths::{
+    DiffFilePaths, parse_diff_file_paths, quote_git_patch_path, unquote_git_patch_path,
 };
 
 use super::super::{ForgeHttpClient, ForgeHttpConfig, NativeProvider};

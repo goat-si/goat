@@ -32,7 +32,11 @@
           "accept": "*/*",
           "content-type": "application/json"
         },
-        "body": "{\"content\":{\"raw\":\"Updated comment\"}}"
+        "json": {
+          "content": {
+            "raw": "Updated comment"
+          }
+        }
       },
       "response": {
         "status": 200,
