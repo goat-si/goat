@@ -114,13 +114,15 @@ export function visibleFailover(brain: PoolBrainStatus | null | undefined, dismi
 
 /** Axis 1: does a desktop answer for the main bot now? */
 export type PoolBrainAxis = "online" | "offline";
-/** Axis 2: is the primary computer awake? unknown: no primary is known yet (a Pool starting). */
+/** Axis 2: is the primary computer awake? awake only on evidence (it answers now), asleep while the host shows a
+ * failover, unknown otherwise: the host holds a failover back until two keeper reads agree and shows none before the
+ * first brain lease (goat2-host-core bot/pool_view.rs), so "no failover" alone does not prove the primary is awake. */
 export type PoolPrimaryAxis = "awake" | "asleep" | "unknown";
 
 /**
- * - primary: the primary computer is awake and answers.
- * - elsewhere: a desktop answers and no failover is on, but not the primary (a switch settling, or Auto without a
- *   known primary).
+ * - primary: the primary computer answers (so it is awake).
+ * - elsewhere: a desktop answers and no failover is on, but not the primary (a switch settling, a failover the host
+ *   has not confirmed yet, or Auto without a known primary).
  * - standIn: the primary computer sleeps and another desktop answers meanwhile.
  * - waiting: the primary computer sleeps and no desktop that may answer is online; messages wait.
  * - starting: no desktop holds the brain yet and no failover is on.
@@ -150,9 +152,9 @@ export function poolAvailability(brain: PoolBrainStatus): PoolAvailability {
       ? { kind: "standIn", brain: "online", primaryMachine: "asleep", answering, primary, answeringHere }
       : { kind: "waiting", brain: "offline", primaryMachine: "asleep", answering: null, primary, answeringHere: false };
   }
-  if (answering === null) return { kind: "starting", brain: "offline", primaryMachine: primary ? "awake" : "unknown", answering, primary, answeringHere };
+  if (answering === null) return { kind: "starting", brain: "offline", primaryMachine: "unknown", answering, primary, answeringHere };
   if (primary !== null && answering === primary) return { kind: "primary", brain: "online", primaryMachine: "awake", answering, primary, answeringHere };
-  return { kind: "elsewhere", brain: "online", primaryMachine: primary ? "awake" : "unknown", answering, primary, answeringHere };
+  return { kind: "elsewhere", brain: "online", primaryMachine: "unknown", answering, primary, answeringHere };
 }
 
 /** A stable key for one status's content, so a client can skip a status that changed nothing. */
@@ -162,11 +164,22 @@ export function poolBrainKey(brain: PoolBrainStatus | null | undefined): string 
 
 // host_status.poolBrain of each paired GOAT 2 session (the phone): set by the session from host_status
 // (@goat/client-runtime goat2/session.ts), read by the phone's Bot screens. A new session takes a machine's value over;
-// a status with the same content keeps the object the readers hold.
+// once it has, the older session's late statuses are ignored (so its finalizer cannot remove the newer value either).
+// A status with the same content keeps the object the readers hold.
 const brains = createOwnedFlags<PoolBrainStatus | null>({ notifyClaim: "changed" });
 const brainKeys = new Map<string, string>();
+const brainOwners = new Map<string, object>();
+const supersededOwners = new Map<string, WeakSet<object>>();
 
 export function setPoolBrainStatus(environmentId: string, owner: object, brain: PoolBrainStatus | null | undefined): void {
+  if (supersededOwners.get(environmentId)?.has(owner)) return;
+  const previous = brainOwners.get(environmentId);
+  if (previous !== undefined && previous !== owner) {
+    let superseded = supersededOwners.get(environmentId);
+    if (!superseded) supersededOwners.set(environmentId, (superseded = new WeakSet()));
+    superseded.add(previous);
+  }
+  brainOwners.set(environmentId, owner);
   const next = brain ?? null;
   const key = poolBrainKey(next);
   const held = brains.read(environmentId);
@@ -180,6 +193,8 @@ export function setPoolBrainStatus(environmentId: string, owner: object, brain: 
 }
 
 export function clearPoolBrainStatus(environmentId: string, owner: object): void {
+  if (brainOwners.get(environmentId) !== owner) return;
+  brainOwners.delete(environmentId);
   brains.release(environmentId, owner);
   if (brains.read(environmentId) === undefined) brainKeys.delete(environmentId);
 }

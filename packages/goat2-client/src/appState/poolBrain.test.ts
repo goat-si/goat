@@ -103,9 +103,11 @@ describe("poolAvailability", () => {
       kind: "waiting", brain: "offline", primaryMachine: "asleep", answering: null, primary: "m-home", answeringHere: false,
     });
     expect(poolAvailability({ machine: "m-b", primary: "m-home", answering: "m-c" }).kind).toBe("elsewhere");
+    // No failover shown is not proof the primary is awake: the host holds an unconfirmed failover back.
+    expect(poolAvailability({ machine: "m-b", primary: "m-home", answering: "m-c" }).primaryMachine).toBe("unknown");
     expect(poolAvailability({ machine: "m-b", answering: "m-c" })).toMatchObject({ kind: "elsewhere", primaryMachine: "unknown" });
     expect(poolAvailability({ machine: "m-b" })).toMatchObject({ kind: "starting", brain: "offline", primaryMachine: "unknown" });
-    expect(poolAvailability({ machine: "m-b", primary: "m-home" })).toMatchObject({ kind: "starting", brain: "offline", primaryMachine: "awake" });
+    expect(poolAvailability({ machine: "m-b", primary: "m-home" })).toMatchObject({ kind: "starting", brain: "offline", primaryMachine: "unknown" });
   });
 });
 
@@ -136,5 +138,20 @@ describe("the per-session poolBrain store", () => {
     expect(poolBrainStatus("env-1")).toBeNull();
     expect(changes).toBe(4);
     stop();
+  });
+
+  it("ignores a superseded session's late status, so its finalizer cannot remove the newer session's value", () => {
+    const oldSession = {};
+    const newSession = {};
+    const older: PoolBrainStatus = { machine: "m-b", primary: "m-home", answering: "m-home" };
+    const newer: PoolBrainStatus = { machine: "m-b", primary: "m-home", answering: "m-b" };
+    setPoolBrainStatus("env-2", oldSession, older);
+    setPoolBrainStatus("env-2", newSession, newer);
+    setPoolBrainStatus("env-2", oldSession, older);
+    expect(poolBrainStatus("env-2")).toEqual(newer);
+    clearPoolBrainStatus("env-2", oldSession);
+    expect(poolBrainStatus("env-2")).toEqual(newer);
+    clearPoolBrainStatus("env-2", newSession);
+    expect(poolBrainStatus("env-2")).toBeNull();
   });
 });
