@@ -171,6 +171,8 @@ impl Inner {
                     let mut state = self.lock();
                     self.notify(&mut state, &method, params);
                 }
+                // Answered with a receipt by the wire; the decision follows the notification.
+                MspInbound::ServerRequest { .. } => {}
                 MspInbound::ProtocolError(_) => self.fail("Muse protocol error"),
                 MspInbound::Closed(_) => {
                     self.fail("Muse connection closed");

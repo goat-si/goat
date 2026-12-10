@@ -17,7 +17,7 @@ use goat2_engine_api::agent_memory_limit::MemoryLimit;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::wire::{MspClient, MspError, MspInbound};
+use super::wire::{MspClient, MspError, MspInbound, ServerRequests};
 use crate::process::{ChildProcess, Launch};
 
 /// sdk.ts: the session host's handshake deadline.
@@ -61,6 +61,20 @@ impl ServeMode {
                 }
                 args
             }
+        }
+    }
+
+    /// How this host's server requests are answered: receipts for sessions, refusals for text
+    /// generation (the read-only host with session logging), `methodNotFound` for the probe.
+    fn server_requests(self) -> ServerRequests {
+        match self {
+            Self::Session { .. } => ServerRequests::Receipt,
+            Self::ReadOnly {
+                session_logging: true,
+            } => ServerRequests::Refuse,
+            Self::ReadOnly {
+                session_logging: false,
+            } => ServerRequests::MethodNotFound,
         }
     }
 
@@ -247,7 +261,7 @@ pub(crate) async fn spawn_and_initialize(
         process.kill_group();
         return Err(LaunchError::Spawn("Muse has no stdio".to_string()));
     };
-    let (client, inbound) = MspClient::start(stdin, stdout);
+    let (client, inbound) = MspClient::start(stdin, stdout, mode.server_requests());
     match handshake(&client, mode, timeout).await {
         Ok(granted_capabilities) => Ok(MuseHost {
             client,

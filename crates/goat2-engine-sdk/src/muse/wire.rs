@@ -122,12 +122,28 @@ fn remote_error(error: &Value) -> RemoteError {
     }
 }
 
+/// How server-initiated requests are answered. Every server request is also handed on as
+/// [MspInbound::ServerRequest], after its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerRequests {
+    /// A session: `approval/request` and `userInput/request` get the receipt `{}` (index.ts
+    /// `onServerRequest`), anything else `methodNotFound`.
+    Receipt,
+    /// The probe registers no handler: the SDK answers every server request `methodNotFound`.
+    MethodNotFound,
+    /// Text generation refuses every server request with an internal error (textGeneration.ts
+    /// `onServerRequest` throws).
+    Refuse,
+}
+
 /// What the session reads from `muse serve`, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MspInbound {
     /// A server notification (`emittedAtMs` and other envelope members are dropped; `params` is `{}` when
     /// absent).
     Notification { method: String, params: Value },
+    /// A server request (already answered by the wire per [ServerRequests]).
+    ServerRequest { method: String },
     /// A frame the SDK reports through `onProtocolError`; the helper fails the session on it.
     ProtocolError(String),
     /// The host's output ended. Nothing follows.
@@ -279,12 +295,17 @@ impl MspClient {
     pub(crate) fn start(
         stdin: ChildStdin,
         stdout: ChildStdout,
+        requests: ServerRequests,
     ) -> (Self, mpsc::UnboundedReceiver<MspInbound>) {
-        Self::start_io(stdin, stdout)
+        Self::start_io(stdin, stdout, requests)
     }
 
     /// [Self::start] over any byte streams (tests).
-    pub(crate) fn start_io<W, R>(stdin: W, stdout: R) -> (Self, mpsc::UnboundedReceiver<MspInbound>)
+    pub(crate) fn start_io<W, R>(
+        stdin: W,
+        stdout: R,
+        requests: ServerRequests,
+    ) -> (Self, mpsc::UnboundedReceiver<MspInbound>)
     where
         W: AsyncWrite + Unpin + Send + 'static,
         R: AsyncRead + Unpin + Send + 'static,
@@ -298,7 +319,13 @@ impl MspClient {
             },
         );
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(pump(Arc::clone(&connection), inbound, ordered_rx, tx));
+        tokio::spawn(pump(
+            Arc::clone(&connection),
+            inbound,
+            ordered_rx,
+            tx,
+            requests,
+        ));
         (
             Self {
                 connection,
@@ -418,9 +445,10 @@ async fn pump(
     mut inbound: mpsc::UnboundedReceiver<Inbound>,
     mut ordered: mpsc::UnboundedReceiver<Ordered>,
     tx: mpsc::UnboundedSender<MspInbound>,
+    requests: ServerRequests,
 ) {
     let handle = |line: Ordered| match line {
-        Ordered::Record(record) => classify(&connection, record),
+        Ordered::Record(record) => classify(&connection, record, requests),
         Ordered::Malformed(reason) => Some(dropped(reason)),
     };
     let mut ordered_open = true;
@@ -439,7 +467,9 @@ async fn pump(
                 Some(Inbound::Record(record)) => {
                     let unmatched_response = record.get("method").is_none()
                         && record.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
-                    if unmatched_response && let Some(event) = classify(&connection, record) {
+                    if unmatched_response
+                        && let Some(event) = classify(&connection, record, requests)
+                    {
                         let _ = tx.send(event);
                     }
                 }
@@ -463,7 +493,11 @@ async fn pump(
 
 /// One record that completed no call: a notification, a server request (answered here, nothing handed
 /// on), or a protocol violation.
-fn classify(connection: &Arc<Connection>, record: Value) -> Option<MspInbound> {
+fn classify(
+    connection: &Arc<Connection>,
+    record: Value,
+    requests: ServerRequests,
+) -> Option<MspInbound> {
     let Value::Object(mut frame) = record else {
         return Some(MspInbound::ProtocolError(
             "inbound frame is not an object".to_string(),
@@ -498,8 +532,20 @@ fn classify(connection: &Arc<Connection>, record: Value) -> Option<MspInbound> {
                     "server request id must be a positive integer".to_string(),
                 ));
             }
-            let reply = if RECEIPT_REQUESTS.contains(&method.as_str()) {
+            let receipt =
+                requests == ServerRequests::Receipt && RECEIPT_REQUESTS.contains(&method.as_str());
+            let reply = if receipt {
                 json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+            } else if requests == ServerRequests::Refuse {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32603,
+                        "message": "GOAT text generation cannot approve interactive requests.",
+                        "data": { "kind": "internal" },
+                    },
+                })
             } else {
                 json!({
                     "jsonrpc": "2.0",
@@ -516,7 +562,7 @@ fn classify(connection: &Arc<Connection>, record: Value) -> Option<MspInbound> {
             tokio::spawn(async move {
                 let _ = connection.send(&reply).await;
             });
-            None
+            Some(MspInbound::ServerRequest { method })
         }
         (None, Some(id)) if id_key(&id).is_some() => Some(MspInbound::ProtocolError(
             "response for unknown request id".to_string(),

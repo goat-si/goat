@@ -218,6 +218,12 @@ async fn generate_in_host(
             Some(MspInbound::ProtocolError(_)) => {
                 return Err(transport("Muse protocol error during text generation."));
             }
+            // textGeneration.ts `onServerRequest`: the wire already refused it.
+            Some(MspInbound::ServerRequest { .. }) => {
+                return Err(transport(
+                    "GOAT text generation cannot approve interactive requests.",
+                ));
+            }
             Some(MspInbound::Closed(_)) | None => {
                 return Err(transport(
                     "Muse connection closed before text generation completed.",

@@ -37,9 +37,15 @@ impl Peer {
 }
 
 fn connect() -> (MspClient, mpsc::UnboundedReceiver<MspInbound>, Peer) {
+    connect_with(ServerRequests::Receipt)
+}
+
+fn connect_with(
+    requests: ServerRequests,
+) -> (MspClient, mpsc::UnboundedReceiver<MspInbound>, Peer) {
     let (client_in, server_in) = tokio::io::duplex(1 << 16);
     let (server_out, client_out) = tokio::io::duplex(1 << 16);
-    let (client, inbound) = MspClient::start_io(client_in, client_out);
+    let (client, inbound) = MspClient::start_io(client_in, client_out, requests);
     let peer = Peer {
         lines: BufReader::new(server_in).lines(),
         out: server_out,
@@ -268,12 +274,40 @@ async fn server_requests_get_receipts_or_method_not_found() {
     assert_eq!(reply["id"], 9);
     assert_eq!(reply["error"]["code"], -32601);
     assert_eq!(reply["error"]["data"]["kind"], "methodNotFound");
+    for method in ["approval/request", "userInput/request", "fs/read"] {
+        assert_eq!(
+            inbound(&mut rx).await,
+            MspInbound::ServerRequest {
+                method: method.into()
+            }
+        );
+    }
     peer.send(r#"{"jsonrpc":"2.0","id":"s1","method":"approval/request"}"#)
         .await;
     assert_eq!(
         inbound(&mut rx).await,
         MspInbound::ProtocolError("server request id must be a positive integer".into())
     );
+}
+
+#[tokio::test]
+async fn text_generation_refuses_and_the_probe_does_not_know_server_requests() {
+    let (_client, mut rx, mut peer) = connect_with(ServerRequests::Refuse);
+    peer.send(r#"{"jsonrpc":"2.0","id":3,"method":"approval/request","params":{}}"#)
+        .await;
+    let reply = peer.next().await;
+    assert_eq!(reply["error"]["code"], -32603);
+    assert_eq!(reply["error"]["data"]["kind"], "internal");
+    assert_eq!(
+        inbound(&mut rx).await,
+        MspInbound::ServerRequest {
+            method: "approval/request".into()
+        }
+    );
+    let (_client, _rx, mut peer) = connect_with(ServerRequests::MethodNotFound);
+    peer.send(r#"{"jsonrpc":"2.0","id":4,"method":"approval/request","params":{}}"#)
+        .await;
+    assert_eq!(peer.next().await["error"]["data"]["kind"], "methodNotFound");
 }
 
 #[tokio::test]
