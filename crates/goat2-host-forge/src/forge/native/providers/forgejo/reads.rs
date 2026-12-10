@@ -348,6 +348,45 @@ mod tests {
     use crate::secrets::SecretValue;
 
     #[tokio::test]
+    async fn viewer_permissions_reads_repository_pull_and_viewer() {
+        let pull = json!({"number":7,"title":"work","body":null,"html_url":"https://example.test/o/r/pulls/7","user":{"login":"alice"},"state":"open","merged":false,"head":{"ref":"topic","sha":"head","repo":null},"base":{"ref":"main","sha":"base","repo":null},"created_at":"date","updated_at":"date","closed_at":null,"merged_at":null,"labels":null});
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/v1/repos/o/r", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .json(json!({"full_name":"o/r", "permissions":{"push":true,"admin":false}})),
+                Exchange::new("GET", "/api/v1/repos/o/r/pulls/7", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .json(pull),
+                Exchange::new("GET", "/api/v1/user", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .json(json!({"login":"alice"})),
+            ],
+            "fixture-token",
+        )
+        .await;
+        let provider = ForgejoProvider::new(
+            ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
+        );
+        let call = Call {
+            cwd: "/".into(),
+            host: "example.test".into(),
+            repository: "o/r".into(),
+            origin: server.origin().into(),
+            token: SecretValue::new("fixture-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let result = provider.permissions(&call, 7).await.unwrap();
+        assert_eq!(
+            result,
+            json!({"actions":["merge","close","reopen","update-branch"],"comment":true,"resolve":false,"verdicts":["comment"],"requestReviewers":true,"labels":true,"updateMethods":["merge"]})
+        );
+        server.finish().unwrap();
+    }
+
+    #[tokio::test]
     async fn empty_activity_reads_all_endpoints() {
         let paths = [
             "/api/v1/repos/o/r/issues/7/comments",
