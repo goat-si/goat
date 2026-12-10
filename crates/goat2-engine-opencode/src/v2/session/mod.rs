@@ -26,6 +26,9 @@ mod mcp;
 #[path = "policy_tests.rs"]
 mod policy_tests;
 #[cfg(test)]
+#[path = "recovery_resume_tests.rs"]
+mod recovery_resume_tests;
+#[cfg(test)]
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
 #[cfg(test)]
@@ -37,11 +40,17 @@ mod route;
 #[path = "session_more_tests.rs"]
 mod session_more_tests;
 #[cfg(test)]
+#[path = "session_rest_tests.rs"]
+mod session_rest_tests;
+#[cfg(test)]
 #[path = "session_tests.rs"]
 mod session_tests;
 mod settle;
 pub(super) mod state;
 mod turns;
+#[cfg(test)]
+#[path = "wakes_reconnect_tests.rs"]
+mod wakes_reconnect_tests;
 #[cfg(test)]
 #[path = "wakes_tests.rs"]
 mod wakes_tests;
