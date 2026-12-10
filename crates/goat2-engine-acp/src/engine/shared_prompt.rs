@@ -160,6 +160,7 @@ impl Shared {
                 let state = shared.state.lock().expect("state");
                 if shared.closing.load(Ordering::SeqCst)
                     || shared.exited.load(Ordering::SeqCst)
+                    || state.starting_stopped
                     || !state
                         .turn
                         .as_ref()

@@ -466,6 +466,11 @@ struct State {
     last_token_usage: Option<ThreadTokenUsageSnapshot>,
     /// The session's context window as the agent last reported it (ACP `usage_update.size`).
     context_size: Option<u64>,
+    /// A turn start is in flight ([AcpSession::start_turn_with]).
+    starting: bool,
+    /// The host stopped the start in flight before its turn was known (`interrupt("")`): the
+    /// turn is not registered, or its prompt is withdrawn before it is written.
+    starting_stopped: bool,
 }
 
 struct HeldWake {

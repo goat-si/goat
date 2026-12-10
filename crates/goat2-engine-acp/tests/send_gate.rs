@@ -721,6 +721,53 @@ async fn a_stop_while_a_gated_prompt_waits_writes_nothing_and_does_not_hang() {
     }
 }
 
+/// A Stop while the turn's prompt still waits for its permit reaches the session as the host's
+/// stop during a start, which names no turn yet. When the permit comes the prompt is withdrawn:
+/// nothing is written, no TurnStarted is sent and the start is declined.
+#[tokio::test]
+async fn a_stop_during_a_start_withdraws_the_prompt_when_its_permit_comes() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log.jsonl");
+    let mut handle = factory(Flavor::new(&[(
+        "GOAT_ACP_REQUEST_LOG_PATH",
+        log.to_str().unwrap(),
+    )]))
+    .start(memory_spec(dir.path()))
+    .await
+    .expect("start");
+    let hold = Arc::new(Semaphore::new(0));
+    let turn_gate = Arc::new(TestGate::scripted(vec![Step::Hold(Arc::clone(&hold))]));
+    let turn_settings = settings(RuntimeMode::FullAccess)
+        .with_run_id(Some(goat2_contracts::RunId::from("stopped-while-starting")));
+    let turn = handle
+        .session
+        .start_turn_gated(input(RECALL), &turn_settings, gate(&turn_gate));
+    let stop = async {
+        wait_for("the prompt to wait for its permit", || {
+            turn_gate.events().contains(&"acquire 1".to_string())
+        })
+        .await;
+        handle.session.interrupt("").await.expect("stop");
+        hold.add_permits(1);
+    };
+    let (started, ()) =
+        tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(turn, stop) })
+            .await
+            .expect("the start ends once the permit comes");
+    assert!(
+        matches!(&started, TurnStartResult::Declined { reason } if reason.contains("stopped")),
+        "{started:?}"
+    );
+    assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
+    while let Ok(event) = handle.events.try_recv() {
+        assert!(
+            !matches!(event, EngineEvent::TurnStarted { .. }),
+            "{event:?}"
+        );
+    }
+    handle.session.shutdown().await;
+}
+
 /// (i) A start that failed with a sign-in link keeps the session's gate: the later turn that
 /// starts the agent again is refused before it starts a process.
 #[tokio::test]

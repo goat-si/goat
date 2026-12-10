@@ -282,6 +282,16 @@ impl EngineSession for AcpSession {
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         let shared = &self.shared;
+        // The host's stop during a start names no turn yet: it stops the start in flight, so a
+        // turn not yet registered is declined and a prompt not yet written is withdrawn. Once the
+        // start is accepted the host stops that turn by its id.
+        if turn_id.is_empty() {
+            let mut state = shared.state.lock().expect("state");
+            if state.starting {
+                state.starting_stopped = true;
+            }
+            return Ok(());
+        }
         {
             let mut state = shared.state.lock().expect("state");
             if state

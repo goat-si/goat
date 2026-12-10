@@ -135,11 +135,17 @@ impl AcpSession {
                 reason: "the agent process has ended".into(),
             };
         }
-        if shared.state.lock().expect("state").turn.is_some() {
-            return TurnStartResult::Declined {
-                reason: "a turn is already running".into(),
-            };
+        {
+            let mut state = shared.state.lock().expect("state");
+            if state.turn.is_some() || state.starting {
+                return TurnStartResult::Declined {
+                    reason: "a turn is already running".into(),
+                };
+            }
+            state.starting = true;
+            state.starting_stopped = false;
         }
+        let _starting = StartInFlight(shared);
         if let Err(reason) = shared.apply_settings(settings).await {
             return TurnStartResult::Declined { reason };
         }
@@ -176,6 +182,11 @@ impl AcpSession {
             if state.turn.is_some() {
                 return TurnStartResult::Declined {
                     reason: "a turn is already running".into(),
+                };
+            }
+            if state.starting_stopped {
+                return TurnStartResult::Declined {
+                    reason: "GOAT stopped this turn before its prompt was sent".into(),
                 };
             }
             state.turn_counter += 1;
@@ -285,5 +296,20 @@ impl AcpSession {
                 }
             }
         }
+    }
+}
+
+/// Clears [State::starting] when the start ends, whichever way it ends.
+struct StartInFlight<'a>(&'a Shared);
+
+impl Drop for StartInFlight<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.starting = false;
+        state.starting_stopped = false;
     }
 }

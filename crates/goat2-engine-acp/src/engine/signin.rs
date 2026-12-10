@@ -19,6 +19,9 @@ pub(super) struct SigninPending {
     /// The agent once a later start worked.
     live: Mutex<Option<Arc<AcpSession>>>,
     stopped: AtomicBool,
+    /// The host stopped the start in flight before its turn was known (`interrupt("")`) while
+    /// the agent was still starting: the start is declined once the agent is up.
+    start_stopped: AtomicBool,
     /// One start at a time.
     starting: tokio::sync::Mutex<()>,
 }
@@ -49,6 +52,7 @@ impl SigninPending {
                 error: Mutex::new(Some(error.to_string())),
                 live: Mutex::new(None),
                 stopped: AtomicBool::new(false),
+                start_stopped: AtomicBool::new(false),
                 starting: tokio::sync::Mutex::new(()),
             }),
             events: rx,
@@ -74,6 +78,7 @@ impl SigninPending {
                 reason: "the agent process has ended".into(),
             };
         }
+        self.start_stopped.store(false, Ordering::SeqCst);
         if let Some(live) = self.live() {
             drop(starting);
             return live.start_turn_with(inputs, settings, gate).await;
@@ -99,6 +104,11 @@ impl SigninPending {
                     }
                 });
                 drop(starting);
+                if self.start_stopped.swap(false, Ordering::SeqCst) {
+                    return TurnStartResult::Declined {
+                        reason: "GOAT stopped this turn before its prompt was sent".into(),
+                    };
+                }
                 live.start_turn_with(inputs, settings, gate).await
             }
             Err(failure) if is_refusal(&failure.error) => TurnStartResult::Declined {
@@ -156,6 +166,11 @@ impl EngineSession for SigninPending {
     }
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
+        // The host's stop during a start names no turn: remembered for a start still waiting on
+        // the agent, and passed on to a live one ([AcpSession] stops its start in flight).
+        if turn_id.is_empty() {
+            self.start_stopped.store(true, Ordering::SeqCst);
+        }
         match self.live() {
             Some(live) => live.interrupt(turn_id).await,
             None => Ok(()),
