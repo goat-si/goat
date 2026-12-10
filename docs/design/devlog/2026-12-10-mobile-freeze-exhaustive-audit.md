@@ -37,7 +37,8 @@ starvation or a wedge under a realistic failure; P2 = latent, rare or small.
 | A0 | P0 | `modules/goat-pen/*/GoatPenModule.*` `evictPenTunnelSessions` | Go WebSocket close (5 s + 5 s per dead tunnel) on Expo's shared queue on every resume | macmini, PR #5025 | fixed there |
 | F1 | P1 | `apps/mobile/src/features/files/SourceFileSurface.tsx:161`, `sourceHighlightingState.ts:24-34` | opening a file highlights all of it synchronously on the JS thread; files reach 1 MiB (`WORKSPACE_FILE_CONTENTS_MAX_BYTES`); the preload already stopped at 256 KiB (`preload-workspace-file.ts:18`) | this lane | **fixed** |
 | F2 | P1 | `features/threads/ReplCodeText.tsx:19,36`, `thread-workflow-opening.tsx:158`, `review/ReviewCommentCard.tsx:80-97` | REPL cells, tool commands (heredocs carry whole files), workflow scripts and review snippets highlighted with no cap; each token is a nested Text. Chat fences cap at 16,000 for this reason (`native/codeBlockMarkdown.ts:40-44`) | this lane | **fixed** |
-| F3 | P1 | `apps/mobile/src/connection/directReRace.ts:41`, `packages/goat2-client/src/directReRace.ts:75-86` | the VPN/Tailscale re-race waits on `forgetRelayWinners` with no bound before its wakeup; that native call queues behind the Pen queue, and one that never answers leaves `running` true so no later re-race runs | this lane | **fixed** |
+| F3 | P1 | `apps/mobile/src/connection/directReRace.ts:41,50-54`, `packages/goat2-client/src/directReRace.ts:75-86` | the VPN/Tailscale re-race waits with no bound on native calls that queue behind the shared/Pen queues: `forgetRelayWinners` before its wakeup (one that never answers leaves `running` true, so no later re-race runs), and `localTailnet`, `networkPathSummary` and expo-network's state before it observes the path (review round 1) | this lane | **fixed** |
+| F5 | P1 | `features/review/highlightReviewSelectedLines.ts:94-97`, `reviewCommentSelection.ts:191-202`, `ReviewCommentComposerSheet.tsx:95-106,250-274` | a review-comment selection can span a whole file, and the sheet highlighted all of it and rendered each token as a nested Text (review round 1) | this lane | **fixed** |
 | A1 | P1 | `modules/goat-pen/android/.../GoatPenModule.kt:206,323-325,479-482,722` | module lock held across socket close, pairing close and room stop; `OnDestroy` takes the same lock | macmini | follow-up |
 | A2 | P1 | `modules/goat-pen/go/session_pool.go:520-540`, `socket.go:265-267`, `pairing.go:42-44`, `media_proxy.go:100-104`, `open.go:97-105,136-152` | open, pair and media proxy run a synchronous sequential `closeIdleForNode` before dialing; cancel frees the caller but the worker still dials | macmini | follow-up |
 | A3 | P1 | `pen/mobile/direct_addrs.go:211-235,269-275,293-309,373-392`; `GoatPenModule.swift:182-185`, `.kt:171-172` | the direct-address cache lock is held across file I/O; `OnCreate` loads the file synchronously | macmini | follow-up |
@@ -66,9 +67,14 @@ main-queue sync, `runBlocking`, sleeps, semaphores or latches (guard below).
 - Cap the expansion rather than make `tokenize` asynchronous: the measurement shows that the lexer is not the cost.
 - F1 reuses the preload's 256 KiB limit as `MAX_SOURCE_HIGHLIGHT_CHARACTERS`, and a larger file shows the existing
   "Plain text" strip. F2 reuses `MAX_CHAT_HIGHLIGHT_CHARACTERS` inside `useMarkdownCodeHighlight` and for tool commands.
-- F3 waits at most `FORGET_RELAY_WINNERS_WAIT_MS` (3 s) for the forget and then sends the wakeup anyway; the forget only
-  gives direct candidates a head start, so a later dial loses nothing it needs. A plain Wi-Fi/cellular type change still
+- F3 waits at most `FORGET_RELAY_WINNERS_WAIT_MS` (3 s) for the forget and then sends the wakeup anyway. Each path read
+  waits at most `PATH_READ_WAIT_MS` (3 s); a read that times out keeps its last answer, so a blocked queue alone does not
+  change the signature, while the summary from the native monitor's event still counts at once. The forget only gives
+  direct candidates a head start, so a later dial loses nothing it needs. A plain Wi-Fi/cellular type change still
   wakes at once through expo-network (`platform.ts:201-208`); F3 matters for VPN and Tailscale changes.
+- F5 caps the selection's highlighting at `MAX_CHAT_HIGHLIGHT_CHARACTERS`; a larger selection renders plain rows. The
+  sheet still renders every selected row (one Text each); bounding the preview's row count needs a new UI string that
+  would conflict with PR #5024's translation edits, so it stays a P2 follow-up.
 - No edits in the files of PR #5025, PR #5024 or the cc-03 lane, or in `scripts/ratchets.json`.
 
 ## Commits
@@ -83,6 +89,17 @@ main-queue sync, `runBlocking`, sleeps, semaphores or latches (guard below).
   park a thread; every JS caller of `highlightCode`/`highlightCommand`/`tokenizeCode` lists its bound. GoatPen keeps its
   own guard from PR #5025. Mutation check: a new sync `Function`, a `DispatchQueue.main.sync` and an unlisted highlight
   caller each fail it.
+
+- `634c4026e1b` red: stuck path reads and large review selections (fails on the previous head: no re-race with the
+  reads stuck; a 5,000-line selection is lexed)
+- `5d103a4d572` fix: bound the re-race path reads and review-selection highlighting
+
+## Review
+
+Round 1 (Codex `gpt-6.1-terra` xhigh, on `ed3e9475b9c`): FAIL with two P1s, both fixed above: the re-race path reads
+were unbounded, and review selections were highlighted with no bound. P2 notes taken: the late-forget test resolved the
+wrong promise (fixed); the guard's regex scanner can miss unusual spacing or aliased imports (accepted: it is an
+inventory ratchet, and the unit tests cover the caps themselves).
 
 ## Verification
 
