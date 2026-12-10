@@ -22,8 +22,9 @@ use super::sse::SseStream;
 /// The most bytes one ordinary response body may hold (session histories can be large).
 pub(crate) const DEFAULT_MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
-/// Why a request failed. `Display` never includes a body, header, password or URL query.
-#[derive(Debug, Clone, thiserror::Error)]
+/// Why a request failed. Neither `Display` nor `Debug` includes a body, header, password or URL
+/// query: `Debug` prints a status body only as its JSON kind.
+#[derive(Clone, thiserror::Error)]
 pub(crate) enum HttpError {
     #[error("The OpenCode server URL is not a valid http:// or https:// URL.")]
     InvalidUrl,
@@ -46,6 +47,18 @@ pub(crate) enum HttpError {
 }
 
 impl HttpError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidUrl => "InvalidUrl",
+            Self::Connect => "Connect",
+            Self::Timeout => "Timeout",
+            Self::Status { .. } => "Status",
+            Self::TooLarge => "TooLarge",
+            Self::Decode => "Decode",
+            Self::Redirect => "Redirect",
+        }
+    }
+
     /// The HTTP status of a non-2xx answer.
     pub(crate) fn status(&self) -> Option<u16> {
         match self {
@@ -72,6 +85,28 @@ impl HttpError {
     }
 }
 
+impl std::fmt::Debug for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status { status, body } => {
+                let body = match body {
+                    Value::Null => "null",
+                    Value::Bool(_) => "bool",
+                    Value::Number(_) => "number",
+                    Value::String(_) => "string",
+                    Value::Array(_) => "array",
+                    Value::Object(_) => "object",
+                };
+                f.debug_struct("Status")
+                    .field("status", status)
+                    .field("body", &body)
+                    .finish()
+            }
+            other => f.write_str(other.kind()),
+        }
+    }
+}
+
 /// HTTP `Authorization` value for OpenCode's Basic auth (user `opencode`).
 pub(crate) fn basic_auth_header(password: &str) -> String {
     format!("Basic {}", basic_auth_token(password))
@@ -82,8 +117,9 @@ pub(crate) fn basic_auth_token(password: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"))
 }
 
-/// One request. Build with [Request::get] / [Request::post] and the `with_*` methods.
-#[derive(Debug, Clone)]
+/// One request. Build with [Request::get] / [Request::post] and the builder methods. `Debug` prints
+/// the method, path and the names of query parameters and headers, never their values or the body.
+#[derive(Clone)]
 pub(crate) struct Request {
     method: reqwest::Method,
     path: String,
@@ -92,6 +128,21 @@ pub(crate) struct Request {
     body: Option<Value>,
     timeout: Option<Duration>,
     max_bytes: usize,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let query: Vec<&str> = self.query.iter().map(|(name, _)| name.as_str()).collect();
+        let headers: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("query", &query)
+            .field("headers", &headers)
+            .field("body", &self.body.is_some())
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Request {
@@ -319,7 +370,9 @@ impl Http {
     }
 
     /// Open a server-sent event stream (no overall timeout; `request`'s timeout bounds only the
-    /// wait for the response head). A non-2xx answer is [HttpError::Status].
+    /// wait for the response head). A non-2xx answer is [HttpError::Status]. The stream keeps the
+    /// answer's status and media type ([SseStream::status], [SseStream::content_type]); use
+    /// [Http::sse_strict] where only `200 text/event-stream` may open it (OpenCode 2).
     pub(crate) async fn sse(&self, request: Request) -> Result<SseStream, HttpError> {
         let head_timeout = request.timeout;
         let mut request = request;
@@ -343,7 +396,23 @@ impl Http {
                 body: Value::Null,
             });
         }
-        Ok(SseStream::new(response))
+        let content_type = media_type(response.headers());
+        Ok(SseStream::new(response, status, content_type))
+    }
+
+    /// [Http::sse] that also refuses any answer but `200` with media type `text/event-stream`
+    /// (the OpenCode 2 runtime's subscription rule, opencode2/runtime.ts `wrappedFetch`): such an
+    /// answer is [HttpError::Status] with the status it had.
+    pub(crate) async fn sse_strict(&self, request: Request) -> Result<SseStream, HttpError> {
+        let stream = self.sse(request).await?;
+        if stream.status() == 200 && stream.content_type() == Some("text/event-stream") {
+            Ok(stream)
+        } else {
+            Err(HttpError::Status {
+                status: stream.status(),
+                body: Value::Null,
+            })
+        }
     }
 }
 
@@ -397,6 +466,9 @@ mod tests {
             body: serde_json::json!({"secret": "prompt text"}),
         };
         assert_eq!(error.to_string(), "The OpenCode server answered HTTP 500.");
+        let debug = format!("{error:?}");
+        assert!(!debug.contains("prompt text"), "{debug}");
+        assert_eq!(debug, r#"Status { status: 500, body: "object" }"#);
         assert!(!error.is_auth());
         assert!(
             HttpError::Status {
@@ -404,6 +476,22 @@ mod tests {
                 body: Value::Null
             }
             .is_auth()
+        );
+    }
+
+    #[test]
+    fn request_debug_prints_names_only() {
+        let request = Request::post("/session/s1/message")
+            .query("directory", "/home/someone/private")
+            .header("authorization", "Bearer secret-token")
+            .json(serde_json::json!({"text": "my prompt"}));
+        let debug = format!("{request:?}");
+        for hidden in ["someone", "secret-token", "my prompt"] {
+            assert!(!debug.contains(hidden), "{debug}");
+        }
+        assert!(
+            debug.contains("directory") && debug.contains("authorization"),
+            "{debug}"
         );
     }
 
@@ -417,3 +505,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "http_live_tests.rs"]
+mod live_tests;
