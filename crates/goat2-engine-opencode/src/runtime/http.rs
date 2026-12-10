@@ -22,8 +22,9 @@ use super::sse::SseStream;
 /// The most bytes one ordinary response body may hold (session histories can be large).
 pub(crate) const DEFAULT_MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
-/// Why a request failed. `Display` never includes a body, header, password or URL query.
-#[derive(Debug, Clone, thiserror::Error)]
+/// Why a request failed. Neither `Display` nor `Debug` includes a body, header, password or URL
+/// query: `Debug` prints a status body only as its JSON kind.
+#[derive(Clone, thiserror::Error)]
 pub(crate) enum HttpError {
     #[error("The OpenCode server URL is not a valid http:// or https:// URL.")]
     InvalidUrl,
@@ -46,6 +47,18 @@ pub(crate) enum HttpError {
 }
 
 impl HttpError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidUrl => "InvalidUrl",
+            Self::Connect => "Connect",
+            Self::Timeout => "Timeout",
+            Self::Status { .. } => "Status",
+            Self::TooLarge => "TooLarge",
+            Self::Decode => "Decode",
+            Self::Redirect => "Redirect",
+        }
+    }
+
     /// The HTTP status of a non-2xx answer.
     pub(crate) fn status(&self) -> Option<u16> {
         match self {
@@ -68,6 +81,28 @@ impl HttpError {
             Self::Decode
         } else {
             Self::Connect
+        }
+    }
+}
+
+impl std::fmt::Debug for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status { status, body } => {
+                let body = match body {
+                    Value::Null => "null",
+                    Value::Bool(_) => "bool",
+                    Value::Number(_) => "number",
+                    Value::String(_) => "string",
+                    Value::Array(_) => "array",
+                    Value::Object(_) => "object",
+                };
+                f.debug_struct("Status")
+                    .field("status", status)
+                    .field("body", &body)
+                    .finish()
+            }
+            other => f.write_str(other.kind()),
         }
     }
 }
@@ -415,6 +450,9 @@ mod tests {
             body: serde_json::json!({"secret": "prompt text"}),
         };
         assert_eq!(error.to_string(), "The OpenCode server answered HTTP 500.");
+        let debug = format!("{error:?}");
+        assert!(!debug.contains("prompt text"), "{debug}");
+        assert_eq!(debug, r#"Status { status: 500, body: "object" }"#);
         assert!(!error.is_auth());
         assert!(
             HttpError::Status {
