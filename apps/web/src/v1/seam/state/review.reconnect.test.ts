@@ -1,6 +1,7 @@
 // installReviewHost reads again, each time the connection opens again, what failed while it was down (review r1 P2);
 // the Changes tab no longer watches the connection itself.
 import { describe, expect, it, vi } from "vitest";
+import { AsyncResult } from "effect/reactivity";
 import type { HostClient } from "../../../host/client.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry.ts";
 import { goat2DiffPreviewInput, installReviewHost, reviewEnvironment } from "./review.ts";
@@ -36,14 +37,17 @@ describe("installReviewHost reconnect retry", () => {
     const stopHost = installReviewHost(h.client);
     const atom = reviewEnvironment.diffPreview({ environmentId: "goat2", input: input("t-reconnect") } as never);
     const unmount = appAtomRegistry.mount(atom);
-    await vi.waitFor(() => expect(h.vcsDiff).toHaveBeenCalledTimes(1));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The read failed while closed (and is now waiting for a reconnect).
+    await vi.waitFor(() => expect(AsyncResult.isFailure(appAtomRegistry.get(atom))).toBe(true));
+    expect(h.vcsDiff).toHaveBeenCalledTimes(1);
 
     h.setConnection("open");
     await vi.waitFor(() => expect(h.vcsDiff).toHaveBeenCalledTimes(2));
     // Another notification while still open is no new opening: nothing is read again.
     h.setConnection("open");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The retry is queued as a microtask after the notification: flushing microtasks is enough to see it.
+    await Promise.resolve();
+    await Promise.resolve();
     expect(h.vcsDiff).toHaveBeenCalledTimes(2);
 
     stopHost();
