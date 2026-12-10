@@ -65,8 +65,8 @@ B = scheduled tasks, webhooks and memory, C = models, composer and thread refs. 
 1. `git mv` (or split) into `packages/goat2-client/src/shared/`, one `@goat2/client/<v1-subpath-name>` export each,
    contract types replaced by local structural types (generic where a caller needs its own type back), contract
    runtime constants never copied silently (passed in, kept in v1, or copied with a v1 test that pins equality).
-2. v1 file becomes `export * from "@goat2/client/<subpath>"` plus what stays; `adapted:` lines in
-   `scripts/v1-lift.d/cut3d_<a|b|c>.txt` (old plain-lift pins removed).
+2. v1 file becomes `export * from "@goat2/client/<subpath>"` plus what stays; an `adapted:` line in
+   `scripts/v1-lift.d/cut3d_client.txt` for each v1 file the lifted web reaches (the others need none).
 3. Tests move with the module when they need only `@goat2/client`; others stay and test through the re-export.
 4. `apps/mobile` imports of moved symbols repointed (`vi.mock` paths too); `apps/web` untouched.
 
@@ -75,13 +75,41 @@ independent Terra (high) review, pushes and opens the PR.
 
 ## Results
 
-(filled in as slices land)
+Workers A (twice) and B stopped early on the disk margin (41-43 GB free against the 40 GB cutoff), B after two modules;
+C moved four modules. The lead finished the rest in this worktree (TypeScript only, no new worktrees) and merged
+`origin/goat2` twice while the cut ran (provider metadata #5121, Cut 3A #5125, forge definitions #5117): nothing
+conflicted beyond `packages/goat2-client/package.json` and the generated inventory.
 
+| Module | Result | `@goat2/client` subpath |
+|---|---|---|
+| `pullRequestChecks`, `pullRequestReply`, `pullRequestReactions`, `pullRequestReviewers`, `diffFileOrder` | moved; v1 re-exports | `pull-request-checks`, `-reply`, `-reactions`, `-reviewers`, `diff-file-order` |
+| `pullRequestEditing`, `pullRequestQuery`, `reviewGuideTour` | moved; `canResolvePullRequestThread`, `applyPullRequestDraftFilterChange`, `stopSubline` and `excerptExpansionOldContents` stay in v1 (no GOAT 2 caller; two are used only by v1 tests), so no unwired export moves | `pull-request-editing`, `pull-request-query`, `review-guide-tour` |
+| `pullRequestProjectFilter` | moved with string ids; v1 keeps a branded wrapper so the phone's `Parameters<typeof ...>` type keeps `EnvironmentId` | `pull-request-project-filter` |
+| `pullRequestSavedViews` | split: limits and name check move, the Schema identity stays | `pull-request-saved-views` |
+| `@goat/shared/gitPatchPath` | moved (pure, needed by `reviewGuideTour`); `TextEncoder`/`TextDecoder` declared per file | `git-patch-path` |
+| `scheduledTaskRun`, `scheduledTaskWorktree` | moved (worker B) | `scheduled-task-run`, `scheduled-task-worktree` |
+| `scheduledTaskTimeZone` | moved; effect `DateTime.makeUnsafe` replaced by the same rule (zone-less ISO read as UTC, invalid input throws inside the existing catch); two test cases added | `scheduled-task-time-zone` |
+| `scheduledTaskWebhook` | split: draft rows and comparison move; delivery age limit and schema parse stay; v1 checks at compile time that the client's operator union equals the contract's | `scheduled-task-webhook` |
+| `memoryBrowsing` | split: page wording, preview, scope label, forget limit and move outcome message move; scope, forget/move requests and the RPC move flow stay | `memory-browsing` |
+| `@goat/shared/searchRanking`, `modelSearch`, `composerModelMentions`, `providerInstanceIds` | moved (worker C) | `search-ranking`, `model-search`, `composer-model-mentions`, `provider-instance-ids` |
+| `@goat/shared/semver`, `providerUpdateRequiredModels` | moved; the notice takes the display-name map and v1 binds `PROVIDER_DISPLAY_NAMES` | `semver`, `provider-update-required-models` |
+| `providerSkills` | split: skill and slash command lists and the source kind move (the `goat`/`builtin` scope strings are copied; a new v1 test pins them to `GOAT_SKILL_SCOPE`/`BUILTIN_SKILL_SCOPE`); snapshots, built-in skills and atoms stay | `provider-skills` |
+| `pullRequestLinkInput`, `changeRequestLinks`, `threadPullRequests` | stay: source-control registry (`sourceControlClients`, `source-control-core`) | |
+| `pullRequestMarkdown`, `threadReference` | stay: remark/unified (directly or through `composerContextReferences`) | |
+| `threadPullRequestCompatibility`, `composerThreadItems` | stay: built on `state/models` thread shells (and `paletteSearch`, 1,240 lines) | |
+| `modelTraits` | stays: `@goat/shared/model` is Effect Schema/Option | |
+| `composerCapabilityItems` | stays: contract runtime constants, `turnCapabilities` and work-log icons | |
+| `userMessage` | stays: `ScheduledTaskId.make` and `composerContextReferences` (remark) | |
+| `secretRequest` | stays: contract card/secret helpers and Schema checks are most of it | |
+| `webhookAddress` | stays: `goatConnect`/`hostClassification` belong to Cut 3C's area | |
+| `memoryPresentation` | stays: 20 memory contract types passed through to callers; a structural copy would duplicate the memory wire shapes before `@goat2/contracts-rs` carries them | |
+| `memoryImportRecovery` | stays: the module is its Schema codec and branded makers | |
+| `diffCount` | already moved in Cut 2A | |
 
-### Worker B partial lift
-
-Moved scheduled task run and worktree presentation helpers to `packages/goat2-client/src/shared/`, with v1 re-exports and mobile imports updated. Base `8836d13031`. Structural parameters preserve v1 contract callers; no runtime contract constants copied. Disk preflight warned at 43 GB free (kache reported 40.6 GiB) after installation, close to its recovery reserve, so remaining modules and checks are handed back unfinished.
-
-Checks: `pnpm --filter @goat/client-runtime typecheck` passed after an exact optional property fix; `pnpm --filter @goat2/client test` passed 122 files / 1240 tests; `python3 scripts/v1-lift.py --check` reported 0 problems. Baseline ratchet: 298 orphans, 0 impure imports.
-
-NOT RUN: final client typecheck, v1 touched tests, mobile typecheck and related tests, final ratchets, v1-lift harness, discipline check, simulator proof.
+Tests moved with their modules where they need only `@goat2/client` (11 files); those that need contract makers,
+`@pierre/diffs` or Effect stay in v1 and test through the re-export. 33 `apps/mobile/src` files import the new
+subpaths (mixed imports split in two). `apps/web` source is untouched; its generated `aliases.json` and
+`tsconfig.v1.paths.json` drop `@goat/shared/semver` because no lifted web file reaches it any more, and
+`apps/forge-helper/tsconfig.v1.json` follows through `check-v1.ts --write-paths`.
+`scripts/v1-lift.d/cut3d_client.txt` pins the seven changed v1 files the lifted web reaches; the other changed v1
+files are outside the lift set and need no line.
