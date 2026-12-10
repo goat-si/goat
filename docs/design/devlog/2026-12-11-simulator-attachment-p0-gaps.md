@@ -58,3 +58,22 @@ Independent review: Codex `gpt-6.1-terra` (high) until 0 P0/P1.
 ## Progress
 
 - Plan written; implementation dispatched to three Terra subagents (one per gap area).
+- Implemented in four commits: `c164aaecf1` (G1), `1b16bdee2c` (G2a/G2b), `d21ef2ff0c` (G3), `4b0f919364` (review fixes),
+  plus the OS side-effect allowlist entry for the idle sweeper's `simctl shutdown` fallback.
+- Lead additions to G1: simulator records match by UUID only when pruning stopped devices (same-name simulators),
+  physical devices never get a boot record, and the folder chip change was narrowed to `NSIRD_*` folders only
+  (network-share folders keep their chips).
+- RED proofs: three simulator ownership tests failed on the base (unowned shutdown and shared close succeeded,
+  idle kill list empty); the same-name reducer test failed (record pruned); Codex image tests expected the data URL;
+  composer tests showed an `NSIRD_*` folder chip and inlined temp-path text; four PDF tests failed (generic and
+  `x-pdf` MIME dropped, no signature check, symlinked URI).
+
+## Review R1 (Codex gpt-6.1-terra, high)
+
+- P1 fixed: a boot in flight published a `booted_by` record that outlived a failed boot, so a simulator the person
+  booted next could be stopped. Records that stood only for an in-flight boot now end with it (`with_boot_records`);
+  open records the booted device on success. Test `simulator_ownership_failed_boot_leaves_no_record` failed before.
+- P2 fixed: temp-path paste text is dropped only when each path names a pasted file.
+- P2 fixed: a Codex native image must open as a regular file before the turn is sent.
+- The idle sweeper's `xcrun simctl shutdown` fallback (hub stopped) is listed in
+  `scripts/lib/os-side-effect-allowlist.ts`: it only targets a simulator GOAT booted and simctl still lists.
