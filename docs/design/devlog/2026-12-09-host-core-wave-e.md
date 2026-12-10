@@ -79,6 +79,22 @@ test inventory 3,543 = 3,543 with identical names; check:ratchets, check-layers,
 (both forms) clean. Full `cargo clippy ... -- -D warnings` now fails on an upstream `type_complexity` in
 `crates/goat2-fleet/src/naming.rs:385` (#4871), outside this wave; `--no-deps` on the three touched crates is clean.
 
+2026-12-10 rebase (PR #4858, lane D2): the branch is rebuilt as linear commits on `origin/goat2` 9cc40c8876 (after
+#4837 Wave D); the merge commits are gone. A reference merge of 9cc40c8876 into the old head 400d1d061d applied
+without conflicts, and the rebased tree equals it except `scripts/ratchets.json`, which now matches `origin/goat2`.
+That edit caused the old head's `Fast TypeScript checks` failure: host-core-src-lines 154,819 against the lowered
+ceiling 154,794 after the resync merges added 25 lines. Tightening the ceiling is left to the landing desk. Every
+added line of the upstream commits that touched the moved files since the fork point fa78adffd9 (#4841, #4861, #4880,
+#5016) is present in the rebased tree, apart from #4880's attachment sentence that #5016 replaced. Observed on the
+rebased head: `cargo fmt --all --check`, `cargo check --workspace --all-targets --locked`, `cargo clippy --workspace
+--tests -- -D warnings` exit 0 (the #4871 `type_complexity` is fixed upstream); tests goat2-host-core 1,394 passed,
+3 ignored, goat2-host-kit 193, goat2-host-ports 194 + 1, goat2-host-mcp 234; `pnpm -r typecheck`, `pnpm
+check:ratchets` (host-core-src-lines 152,173 / 159,252), `check-layers.py --manifests`, `v1-lift.py --check` and
+`check-discipline.ts origin/goat2 HEAD` clean. `oauth::tests::no_token_code_or_state_reaches_the_logs` in
+goat2-host-mcp fails order-dependently with an empty log buffer; it fails the same way on 9cc40c8876 (2 of 3 runs of
+`cargo test -p goat2-host-mcp --lib oauth::`), outside this wave, and passes alone.
+NOT RUN: Windows build (cfg gating checked statically only), goat2-host integration suites, full workspace tests.
+
 ## Open Gaps
 - P3: a few items became `pub` across the crate boundary for host-core's tests
   (`write_config_atomic_0600`, `ws_loop::{serve_ws_session, WsTimingConfig, TestInFlightHook}`).
