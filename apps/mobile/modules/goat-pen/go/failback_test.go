@@ -118,8 +118,9 @@ func TestASocketOnThePrimaryOrDirectNeverProbes(t *testing.T) {
 	for _, used := range []string{testPrimary, testPrimary + "/", "direct"} {
 		sock, peer, _ := pair(t)
 		readPeer(peer)
-		sock.watchPrimary(failbackNode(t, strings.Repeat("b", 26)), used)
-		time.Sleep(100 * time.Millisecond)
+		if ended := sock.watchPrimary(failbackNode(t, strings.Repeat("b", 26)), used); ended != nil {
+			t.Fatalf("a socket on %q started a fail-back monitor", used)
+		}
 		sock.Close(1000, "")
 	}
 	if n := p.count(); n != 0 {
@@ -147,14 +148,37 @@ func TestAFailBackThatDidNotStickDoublesTheNextWait(t *testing.T) {
 	if w := failbackWait(node.NodeID(), time.Now().Add(failbackForget+time.Second)); w != failbackEvery {
 		t.Fatalf("wait long after the last fail-back %v, want %v", w, failbackEvery)
 	}
-	// A socket being watched stops probing once it closes.
-	sock, peer, _ := pair(t)
+}
+
+// The monitor ends with its socket, also when the host or the network ended the socket and the app dropped it after
+// the receive error without calling Close (what the iOS and Android modules do).
+func TestTheFailBackMonitorEndsWithItsSocket(t *testing.T) {
+	p := &probeScript{results: []error{errors.New("closed 4404")}}
+	fastFailback(t, p)
+
+	closed, peer, _ := pair(t)
 	readPeer(peer)
-	sock.watchPrimary(failbackNode(t, strings.Repeat("d", 26)), testFallback)
-	sock.Close(1000, "")
-	before := p.count()
-	time.Sleep(100 * time.Millisecond)
-	if p.count() != before {
-		t.Fatal("a closed socket kept probing")
+	ended := closed.watchPrimary(failbackNode(t, strings.Repeat("d", 26)), testFallback)
+	closed.Close(1000, "")
+	waitEnded(t, ended, "after Close")
+
+	dropped, peer, _ := pair(t)
+	ended = dropped.watchPrimary(failbackNode(t, strings.Repeat("e", 26)), testFallback)
+	go peer.Close(websocket.StatusGoingAway, "host restarting")
+	if _, err := dropped.RecvText(); err == nil {
+		t.Fatal("RecvText read a message from a closed peer")
+	}
+	waitEnded(t, ended, "after the peer closed and RecvText failed")
+}
+
+func waitEnded(t *testing.T, ended <-chan struct{}, when string) {
+	t.Helper()
+	if ended == nil {
+		t.Fatalf("%s: no monitor was started", when)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: the fail-back monitor kept running", when)
 	}
 }

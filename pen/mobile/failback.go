@@ -19,10 +19,13 @@ func (n *Node) PrimaryRelay() string {
 	return n.relays[0]
 }
 
-// ProbeRelay asks relayURL whether it carries the node right now, at the cost of one client socket and a ping: nil once
-// the relay answers the ping (the node's uplink is up there), else the error, a 4404 close when the node has no uplink
-// there. No session reaches the node: the socket is closed 1000 before any handshake message, so it holds no phone
-// slot. A socket that runs on another relay uses it to learn when it can move back to the node's primary relay.
+// ProbeRelay asks relayURL whether it carries the node right now: nil once the relay answers a ping on a client socket
+// for the node (the node's uplink is up there), else the error, a 4404 close when the node has no uplink there. It
+// costs what a losing path of a race costs: the relay admits the socket as a pending session and sends the node an
+// OPEN, and the socket is closed 1000 before any handshake message, so the node only sees an OPEN and its CLOSE and no
+// phone slot is taken. A phone sends no relay entitlement (as for its sessions), so a relay that requires one for
+// client sockets refuses the probe and the socket stays where it is. A socket that runs on another relay uses it to
+// learn when it can move back to the node's primary relay.
 func ProbeRelay(node *Node, relayURL string, timeoutMs int) error {
 	if timeoutMs <= 0 {
 		timeoutMs = 5000

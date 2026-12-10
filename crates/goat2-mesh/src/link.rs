@@ -45,8 +45,8 @@ pub const DIRECT_UPGRADE_INTERVAL: Duration = Duration::from_secs(60);
 /// A random extra wait before each upgrade attempt, so links that connected together do not try together.
 pub const UPGRADE_JITTER: Duration = Duration::from_secs(5);
 
-/// An upgrade attempt (a direct-only open and its subscription) that has not answered after this long is given up;
-/// the relayed connection runs on meanwhile and afterwards.
+/// Each open of an upgrade attempt (the direct-only open, then the primary-relay open, each with its subscription) that
+/// has not answered after this long is given up; the relayed connection runs on meanwhile and afterwards.
 pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A card frame of the remote host's own cards (its `subscribe_cards` without `includeRemote`).
@@ -482,17 +482,21 @@ async fn pump<S: CardSource>(
                 stats.lock().unwrap_or_else(|p| p.into_inner()).upgrade_attempts += 1;
                 let epoch = after.0.clone();
                 let relay = conn.relay();
+                // Direct first; the primary relay only when no direct path answered. Each gets its own bound, so a
+                // direct candidate that stalls (a blackholed LAN or Tailnet address) never keeps the primary from
+                // being asked.
                 let open = async move {
-                    if let Some(candidate) = source.open_direct(after.clone()).await {
+                    if let Ok(Some(candidate)) =
+                        tokio::time::timeout(UPGRADE_TIMEOUT, source.open_direct(after.clone())).await
+                    {
                         return Some(candidate);
                     }
-                    match relay {
-                        Some(relay) => source.open_primary_relay(after, relay).await,
-                        None => None,
-                    }
+                    let relay = relay?;
+                    tokio::time::timeout(UPGRADE_TIMEOUT, source.open_primary_relay(after, relay))
+                        .await
+                        .ok()
+                        .flatten()
                 };
-                // Direct first; the primary relay only when no direct path answered. One bound covers both.
-                let open = async move { tokio::time::timeout(UPGRADE_TIMEOUT, open).await.ok().flatten() };
                 attempt = Some((Box::pin(open), epoch));
                 continue;
             }

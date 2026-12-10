@@ -49,17 +49,39 @@ func (d *Daemon) uplinkRenewTimeout() time.Duration {
 func tokenDigest(tok string) [32]byte { return sha256.Sum256([]byte(tok)) }
 
 // renewUplinks moves every uplink to the current entitlement token, one relay at a time (see above). A later call
-// supersedes a renewal still under way.
+// supersedes a renewal still under way: that run stops before its next relay, and the new one starts only once it has
+// ended, so two renewals never hold fresh uplinks for the same slot at once. A renewal already waiting for its relay
+// is never cut short by this: its fresh uplink may have sent its answer, and a relay that authenticated a socket the
+// node had already closed would replace the live uplink with it and lose the node.
 func (d *Daemon) renewUplinks() {
-	ctx := d.runContext()
-	if ctx == nil {
+	parent := d.runContext()
+	if parent == nil {
 		return
 	}
-	gen := d.renewGen.Add(1)
-	d.spawn(func() { d.renewUplinksRun(ctx, gen) })
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	d.renewMu.Lock()
+	if d.renewCancel != nil {
+		d.renewCancel()
+	}
+	prev := d.renewDone
+	d.renewCancel, d.renewDone = cancel, done
+	d.renewMu.Unlock()
+	d.spawn(func() {
+		defer close(done)
+		defer cancel()
+		if prev != nil {
+			<-prev
+		}
+		d.renewUplinksRun(parent, ctx)
+	})
 }
 
-func (d *Daemon) renewUplinksRun(ctx context.Context, gen uint64) {
+// renewUplinksRun renews the slots in turn; ctx ends when a later renewal supersedes this one, run when the daemon stops.
+func (d *Daemon) renewUplinksRun(run, ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	want := tokenDigest(d.entitlementToken())
 	d.upMu.Lock()
 	if d.halted != "" {
@@ -76,7 +98,7 @@ func (d *Daemon) renewUplinksRun(ctx context.Context, gen uint64) {
 	}
 	renewed := 0
 	for _, sl := range slots {
-		if ctx.Err() != nil || d.renewGen.Load() != gen {
+		if ctx.Err() != nil {
 			return
 		}
 		if sl.get() != "up" || sl.dialedDigest() == want {
@@ -90,11 +112,8 @@ func (d *Daemon) renewUplinksRun(ctx context.Context, gen uint64) {
 				return
 			case <-t.C:
 			}
-			if d.renewGen.Load() != gen {
-				return
-			}
 		}
-		if d.renewSlot(ctx, sl) {
+		if d.renewSlot(run, sl) {
 			renewed++
 		}
 	}
@@ -102,6 +121,8 @@ func (d *Daemon) renewUplinksRun(ctx context.Context, gen uint64) {
 
 // renewSlot replaces old with a fresh uplink to the same relay once the relay took the fresh one; false when old is
 // no longer a live slot or the relay did not take the fresh uplink in time (old then keeps running).
+// It waits until the relay took the fresh uplink, UplinkRenewTimeout passed, a restart of the uplinks dropped the
+// renewal, or the daemon stopped (ctx).
 func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 	d.relaysMu.Lock()
 	d.upMu.Lock()
@@ -121,12 +142,19 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 	case <-fresh.taken:
 		taken = true
 	case <-t.C:
+	case <-fresh.dropped:
 	case <-ctx.Done():
 	}
 	t.Stop()
+	// A fresh uplink the relay already took is kept even when the wait ended for another reason: the relay has dropped
+	// the old socket for it, and cancelling it would leave the relay without the node.
+	select {
+	case <-fresh.taken:
+		taken = true
+	default:
+	}
 
 	d.relaysMu.Lock()
-	defer d.relaysMu.Unlock()
 	d.upMu.Lock()
 	tracked := slices.Contains(d.renewing, fresh)
 	d.renewing = slices.DeleteFunc(d.renewing, func(s *uplinkSlot) bool { return s == fresh })
@@ -136,12 +164,14 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 		fresh.retired.Store(true)
 		fresh.cancel()
 		replaced := old.replacedDuringRenewal.Load()
-		// The old slot's drops were held back while the renewal ran: publish what it is now.
-		if i >= 0 && !old.connected.Load() && old.get() == "up" {
-			old.set("connecting")
-		}
+		// The old slot's drops were held back while the renewal ran: report what it is now.
+		wentDown := i >= 0 && !old.connected.Load() && old.get() == "up"
 		d.upMu.Unlock()
-		d.publishRelaysLocked()
+		d.relaysMu.Unlock()
+		if wentDown {
+			d.setUplinkState(old, "connecting")
+			d.writeDaemonJSON(d.now())
+		}
 		if replaced && i >= 0 {
 			// The relay took the fresh uplink and dropped the old one, then the fresh one went: dial again at once.
 			old.up.Redial()
@@ -155,11 +185,15 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 	d.slots[i] = fresh
 	old.cancel()
 	fresh.renews.Store(nil)
-	if fresh.connected.Load() {
-		fresh.set("up")
-	}
 	d.upMu.Unlock()
-	d.publishRelaysLocked()
+	d.relaysMu.Unlock()
+	// The swap goes through the same state change as any uplink's (publication, the relay-up marks, daemon.json).
+	state := "connecting"
+	if fresh.connected.Load() {
+		state = "up"
+	}
+	d.setUplinkState(fresh, state)
+	d.writeDaemonJSON(d.now())
 	d.opt.Logf("%s: uplink renewed with the refreshed entitlement", old.url)
 	return true
 }
@@ -170,6 +204,7 @@ func (d *Daemon) cancelRenewalsLocked() {
 	for _, sl := range d.renewing {
 		sl.retired.Store(true)
 		sl.cancel()
+		sl.markDropped()
 	}
 	d.renewing = nil
 }

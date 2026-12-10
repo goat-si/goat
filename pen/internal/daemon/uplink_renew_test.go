@@ -107,7 +107,7 @@ func TestAllowedEntitlementRefreshRenewsUplinksOneRelayAtATimeWithoutGoingOfflin
 			if !rs2.Online(n.d.NodeID()) {
 				offline.CompareAndSwap(nil, "relay 2")
 			}
-			time.Sleep(time.Millisecond)
+			time.Sleep(time.Millisecond) // discipline-allow: test-fixed-sleep sampling period of the offline watcher; no result is read after it
 		}
 	}()
 	defer func() {
@@ -150,8 +150,11 @@ func TestAllowedEntitlementRefreshRenewsUplinksOneRelayAtATimeWithoutGoingOfflin
 		t.Fatalf("relay 2 never saw the renewed uplink: %v", err)
 	}
 	waitCondition(t, 5*time.Second, func() bool { return n.d.uplinksRenewedTo(tokB) && n.d.status().Uplink == "up" })
-	// Let a late close of a retired uplink show up, if any would.
-	time.Sleep(300 * time.Millisecond)
+	// Every retired uplink socket has ended, and each relay holds exactly the renewed one: no late close is pending
+	// and no two uplinks of the node compete on a relay.
+	waitCondition(t, 5*time.Second, func() bool {
+		return rs1.UplinkSockets(n.d.NodeID()) == 1 && rs2.UplinkSockets(n.d.NodeID()) == 1
+	})
 	close(stopWatch)
 	<-watched
 	if who := offline.Load(); who != nil {
@@ -161,5 +164,93 @@ func TestAllowedEntitlementRefreshRenewsUplinksOneRelayAtATimeWithoutGoingOfflin
 		if got := rs.Relay.RoomAccount(n.d.NodeID()); got != "acct_rotate_01" {
 			t.Fatalf("relay RoomAccount = %q, want acct_rotate_01", got)
 		}
+	}
+}
+
+// A second refresh while a renewal still waits for its relay supersedes it: the first renewal's fresh uplink is given
+// up before the second starts, so a relay never holds two fresh uplinks of the node that replace each other, and every
+// relay ends with one uplink on the newest token without the node going offline there.
+func TestAnEntitlementRefreshDuringARenewalSupersedesItWithoutTakingARelayOffline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pub, priv := genEntKey(t)
+	rs1, rs2 := entitledRelay(t, pub), entitledRelay(t, pub)
+	st := shortDir(t)
+	id := identity(t, st, rs1.URL, "hub")
+	if err := st.SaveConfig(state.Config{Relays: []string{rs1.URL, rs2.URL}, Name: "hub"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mesh.Found(st, id, "hub", 1); err != nil {
+		t.Fatal(err)
+	}
+	tokA := rotateToken(t, priv, id.NodeID(), "jti_overlap_a")
+	tokB := rotateToken(t, priv, id.NodeID(), "jti_overlap_b")
+	tokC := rotateToken(t, priv, id.NodeID(), "jti_overlap_c")
+
+	n := startDaemonNoWait(t, ctx, Options{
+		Store:              st,
+		ZeroRelayAnonymous: true,
+		UplinkRenewGap:     50 * time.Millisecond,
+		UplinkRenewTimeout: 10 * time.Second,
+		ReplacedBackoff:    5 * time.Second,
+		ReplacedMaxBackoff: 5 * time.Second,
+	})
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct_rotate_01", EntitlementRaw: []byte(tokA)})
+	for _, rs := range []*relaytest.Server{rs1, rs2} {
+		if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+			t.Fatalf("uplink did not come up: %v", err)
+		}
+	}
+	waitCondition(t, 5*time.Second, func() bool { return n.d.uplinksRenewedTo(tokA) })
+
+	var offline atomic.Value
+	stopWatch, watched := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watched)
+		for {
+			select {
+			case <-stopWatch:
+				return
+			default:
+			}
+			if !rs1.Online(n.d.NodeID()) {
+				offline.CompareAndSwap(nil, "relay 1")
+			}
+			if !rs2.Online(n.d.NodeID()) {
+				offline.CompareAndSwap(nil, "relay 2")
+			}
+			time.Sleep(time.Millisecond) // discipline-allow: test-fixed-sleep sampling period of the offline watcher; no result is read after it
+		}
+	}()
+	stop := func() {
+		select {
+		case <-stopWatch:
+		default:
+			close(stopWatch)
+		}
+		<-watched
+	}
+	defer stop()
+
+	// Relay 1 holds the first renewal's answer; the second refresh comes while it waits.
+	release := rs1.HoldNextUplinkMessage()
+	if !n.d.applyRefreshedEntitlement("acct_rotate_01", "https://auth.example", tokB) {
+		t.Fatal("first refresh refused")
+	}
+	waitCondition(t, 5*time.Second, func() bool { return rs1.UplinkSockets(n.d.NodeID()) == 2 })
+	if !n.d.applyRefreshedEntitlement("acct_rotate_01", "https://auth.example", tokC) {
+		t.Fatal("second refresh refused")
+	}
+	release()
+
+	// The first renewal finishes on relay 1 once its answer goes through; the second then moves both relays to tokC.
+	// Each relay settles on one uplink on tokC and the node never left either.
+	waitCondition(t, 10*time.Second, func() bool {
+		return rs1.UplinkSockets(n.d.NodeID()) == 1 && rs2.UplinkSockets(n.d.NodeID()) == 1 && n.d.uplinksRenewedTo(tokC)
+	})
+	stop()
+	if who := offline.Load(); who != nil {
+		t.Fatalf("the node went offline on %v while one renewal superseded another", who)
 	}
 }

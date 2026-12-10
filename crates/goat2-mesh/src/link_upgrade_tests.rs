@@ -514,3 +514,26 @@ async fn primary_relay_none_keeps_old_connection() {
     assert_eq!(l.commits.load(std::sync::atomic::Ordering::SeqCst), 0);
     l.task.abort();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_direct_open_still_lets_the_primary_relay_upgrade_run() {
+    let mut l = path_link(true);
+    l.primary_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let old = l.connect_and_catch_up().await;
+    // The direct-only open never answers (a blackholed LAN or Tailnet candidate): it is given up after its own
+    // UPGRADE_TIMEOUT and the primary relay is still asked in the same attempt.
+    let (after, _stalled) = l.attempt().await;
+    let started = tokio::time::Instant::now();
+    let (primary_after, _, reply) = bounded(l.primary.recv()).await.unwrap();
+    assert_eq!(primary_after, after);
+    assert!(started.elapsed() >= UPGRADE_TIMEOUT);
+    let (tx, rx) = mpsc::unbounded_channel();
+    reply.send(Some(rx)).unwrap();
+    bounded(old.closed()).await;
+    tx.send(SourceFrame::Changed(Box::new(card("y", 12, T))))
+        .unwrap();
+    l.changed().await;
+    assert_eq!(l.commits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    l.task.abort();
+}

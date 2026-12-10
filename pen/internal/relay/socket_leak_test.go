@@ -105,7 +105,7 @@ func waitOpen(t *testing.T, open *atomic.Int32, want int32, what string) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: %d relay connections still open, want %d", what, open.Load(), want)
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) // discipline-allow: test-fixed-sleep poll period of a wait bounded by its 3 s deadline
 	}
 }
 

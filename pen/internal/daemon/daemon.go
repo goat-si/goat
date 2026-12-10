@@ -293,10 +293,12 @@ type Daemon struct {
 	// fallbackOn is set while the fallback uplinks are open (relayrecovery.go); upMu guards it.
 	fallbackOn bool
 	runCtx     context.Context
-	// renewing are the renewal uplinks waiting for their relay (uplink_renew.go), under upMu; renewGen numbers the
-	// renewals so a later one supersedes one under way.
-	renewing []*uplinkSlot
-	renewGen atomic.Uint64
+	// renewing are the renewal uplinks waiting for their relay (uplink_renew.go), under upMu. renewMu guards
+	// renewCancel and renewDone, the cancel and end of the renewal run under way (a later one cancels and waits for it).
+	renewing    []*uplinkSlot
+	renewMu     sync.Mutex
+	renewCancel context.CancelFunc
+	renewDone   chan struct{}
 
 	mu       sync.Mutex
 	sessions map[uint64]*live
@@ -740,6 +742,9 @@ type uplinkSlot struct {
 	// taken closes once the relay took this renewal uplink: its first pong, or the 4409 the old socket got for it.
 	taken     chan struct{}
 	takenOnce sync.Once
+	// dropped closes when a restart of the uplinks ended this renewal uplink before its relay took it.
+	dropped     chan struct{}
+	droppedOnce sync.Once
 }
 
 func (sl *uplinkSlot) set(state string) {
@@ -773,6 +778,8 @@ func (sl *uplinkSlot) dialedDigest() [32]byte {
 }
 
 func (sl *uplinkSlot) markTaken() { sl.takenOnce.Do(func() { close(sl.taken) }) }
+
+func (sl *uplinkSlot) markDropped() { sl.droppedOnce.Do(func() { close(sl.dropped) }) }
 
 // startUplinks (re)connects one uplink per relay, unless ZeroRelayAnonymous gates anonymous mode.
 func (d *Daemon) startUplinks() {
@@ -833,7 +840,8 @@ func (d *Daemon) addSlotLocked(url, source string) {
 // renewal replaces (uplink_renew.go): until the swap, that slot's replacement by this uplink is not reported as one.
 func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSlot {
 	ctx, cancel := context.WithCancel(d.runCtx)
-	sl := &uplinkSlot{url: url, source: source, cancel: cancel, state: "connecting", taken: make(chan struct{})}
+	sl := &uplinkSlot{url: url, source: source, cancel: cancel, state: "connecting", taken: make(chan struct{}),
+		dropped: make(chan struct{})}
 	if renews != nil {
 		sl.renews.Store(renews)
 		renews.replacedDuringRenewal.Store(false)

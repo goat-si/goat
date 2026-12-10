@@ -15,10 +15,11 @@ import (
 // A dial races the node's relays and gives the first (the node's primary) a head start, but a socket keeps the path it
 // won for as long as it lives: one that landed on a slow fallback relay while the primary blinked (a relay redeploy, a
 // node renewing its uplinks) stayed there for hours. While a socket runs on another relay, watchPrimary asks the
-// primary every failbackEvery (plus jitter) whether it carries the node now (mobile.ProbeRelay: one client socket and
-// a ping, no session and no phone slot). After failbackNeeded good answers in a row it closes the socket with the
-// retryable redial code; the app's supervisor dials again at once and lands on the primary. A WebSocket's messages
-// cannot move between Pen streams, so this costs one reconnect, which resubscribes from the app's cursors.
+// primary every failbackEvery (plus jitter) whether it carries the node now (mobile.ProbeRelay: one client socket and a
+// ping, which the node sees as a race loser's OPEN and CLOSE; no phone slot). After failbackNeeded good answers in a
+// row it closes the socket with the retryable redial code; the app's supervisor dials again at once and lands on the
+// primary. A WebSocket's messages cannot move between Pen streams, so this costs one reconnect, which resubscribes from
+// the app's cursors.
 
 // redialCloseCode ends a socket so the app dials its machine again at once (apps/mobile penSocket.ts
 // PEN_REDIAL_CLOSE_CODE): retryable, never a refusal.
@@ -98,17 +99,24 @@ func sameRelay(a, b string) bool {
 }
 
 // watchPrimary starts the fail-back monitor for a socket whose session won used, when used is a relay other than the
-// node's primary. It ends with the socket.
-func (s *Socket) watchPrimary(node *mobile.Node, used string) {
+// node's primary, and returns a channel that closes when the monitor ends (nil when none started). The monitor ends
+// with the socket: any terminal read or write error, Close or closeNow aborts the socket's writes (writeCtx), which
+// also covers a socket the app drops after a receive error without closing it.
+func (s *Socket) watchPrimary(node *mobile.Node, used string) <-chan struct{} {
 	if node == nil || pathKind(used) != "relay" {
-		return
+		return nil
 	}
 	primary := node.PrimaryRelay()
 	if primary == "" || sameRelay(primary, used) {
-		return
+		return nil
 	}
 	first := failbackWait(node.NodeID(), time.Now())
-	go s.failbackLoop(node, primary, first, failbackEvery, failbackJitter, failbackProbe)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		s.failbackLoop(node, primary, first, failbackEvery, failbackJitter, failbackProbe)
+	}()
+	return ended
 }
 
 func (s *Socket) failbackLoop(node *mobile.Node, primary string, wait, every, jitter time.Duration, probe func(*mobile.Node, string, int) error) {
@@ -120,7 +128,7 @@ func (s *Socket) failbackLoop(node *mobile.Node, primary string, wait, every, ji
 		}
 		t := time.NewTimer(d)
 		select {
-		case <-s.done:
+		case <-s.writeCtx.Done():
 			t.Stop()
 			return
 		case <-t.C:
@@ -134,7 +142,7 @@ func (s *Socket) failbackLoop(node *mobile.Node, primary string, wait, every, ji
 			continue
 		}
 		select {
-		case <-s.done:
+		case <-s.writeCtx.Done():
 			return
 		default:
 		}
