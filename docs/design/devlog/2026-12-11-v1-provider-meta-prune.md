@@ -78,3 +78,8 @@ Review: Codex `gpt-6.1-terra` (high) until 0 P0/P1.
 - Follow-up `node --test apps/desktop/src/electron/ElectronProtocol.test.ts apps/desktop/src/screen/ScreenTabOps.test.ts`:
   9 passed, 0 failed, 0 skipped; the full desktop suite above remains a failed run.
 - Final `pnpm check:ratchets`: failed, `ts-orphan-exports-and-stubs` 302 / 300; the four newly exposed exports listed above remain. The check stopped before reporting the client purity ratchet.
+- `scripts/test-v1-lift.sh`: `test-v1-lift: ok`, including alias-only and relative package bridge regression.
+- `cargo test -p goat2-parity scenario`: failed because the unrelated goat2 runner test requires a built
+  `goat2-host` binary. `cargo test -p goat2-parity --test scenarios`: 8 passed, 0 failed, 0 ignored.
+- Direct `measureClientCoreRatchets`: `goat2-client-impure-imports: 0/0`.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings on implementation head `cf5f48a77c`.
