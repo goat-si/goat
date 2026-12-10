@@ -22,6 +22,19 @@ pub fn sdk_factories(
     data_dir: &Path,
     helper: Option<HelperLaunch>,
 ) -> BTreeMap<String, Arc<dyn EngineFactory>> {
+    sdk_factories_with(
+        data_dir,
+        helper,
+        goat2_engine_cursor::native_enabled_from_env(),
+    )
+}
+
+/// Select the native Cursor driver independently of the helper.
+pub fn sdk_factories_with(
+    data_dir: &Path,
+    helper: Option<HelperLaunch>,
+    cursor_native: bool,
+) -> BTreeMap<String, Arc<dyn EngineFactory>> {
     let threads = data_dir.join("threads");
     let resolver: AttachmentResolver =
         Arc::new(move |thread: &ThreadId, attachment: &ChatAttachment| {
@@ -37,6 +50,18 @@ pub fn sdk_factories(
             factories.insert(kind, Arc::new(factory));
         }
     }
+    if cursor_native {
+        let binary = std::env::var_os("GOAT2_CURSOR_BIN")
+            .filter(|value| !value.is_empty())
+            .map(Into::into);
+        factories.insert(
+            "cursor".into(),
+            Arc::new(
+                goat2_engine_cursor::factory::CursorFactory::new(binary)
+                    .with_attachment_resolver(resolver.clone()),
+            ),
+        );
+    }
     match helper {
         Some(launch) => {
             for driver in [
@@ -44,6 +69,9 @@ pub fn sdk_factories(
                 EngineDriver::Opencode,
                 EngineDriver::Muse,
             ] {
+                if cursor_native && driver == EngineDriver::Cursor {
+                    continue;
+                }
                 let kind = driver.driver_kind().to_owned();
                 if let Some(factory) = HelperFactory::new(driver, launch.clone()) {
                     factories.insert(
@@ -58,7 +86,7 @@ pub fn sdk_factories(
             }
         }
         None => tracing::info!(
-            "engine helper not configured (GOAT2_ENGINE_HELPER_ENTRY unset): Cursor, OpenCode and Muse are not registered"
+            "engine helper not configured (GOAT2_ENGINE_HELPER_ENTRY unset): helper engines are not registered"
         ),
     }
     factories
@@ -73,11 +101,14 @@ mod tests {
     #[test]
     fn pi_and_omo_always_register_and_the_helper_engines_only_with_the_helper() {
         let dir = tempfile::tempdir().unwrap();
-        let without: Vec<String> = sdk_factories(dir.path(), None).into_keys().collect();
+        let without: Vec<String> = sdk_factories_with(dir.path(), None, false)
+            .into_keys()
+            .collect();
         assert_eq!(without, ["omo", "pi"]);
-        let with: Vec<String> = sdk_factories(
+        let with: Vec<String> = sdk_factories_with(
             dir.path(),
             Some(HelperLaunch::new("node", "/opt/engine-helper/dist/main.js")),
+            false,
         )
         .into_keys()
         .collect();
@@ -87,7 +118,11 @@ mod tests {
     #[test]
     fn registered_factories_report_their_own_capabilities() {
         let dir = tempfile::tempdir().unwrap();
-        let factories = sdk_factories(dir.path(), Some(HelperLaunch::new("node", "/x/main.js")));
+        let factories = sdk_factories_with(
+            dir.path(),
+            Some(HelperLaunch::new("node", "/x/main.js")),
+            false,
+        );
         for (kind, driver) in [
             ("cursor", EngineDriver::Cursor),
             ("opencode", EngineDriver::Opencode),
@@ -100,6 +135,27 @@ mod tests {
                 "{kind}"
             );
         }
+    }
+
+    #[test]
+    fn native_cursor_registers_with_or_without_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        for helper in [None, Some(HelperLaunch::new("node", "/x/main.js"))] {
+            let has_helper = helper.is_some();
+            let factories = sdk_factories_with(dir.path(), helper, true);
+            assert_eq!(
+                factories["cursor"]
+                    .capabilities()
+                    .turns
+                    .supports_active_steering,
+                goat2_engine_cursor::capabilities::native()
+                    .turns
+                    .supports_active_steering
+            );
+            assert_eq!(factories.contains_key("opencode"), has_helper);
+            assert_eq!(factories.contains_key("muse"), has_helper);
+        }
+        assert!(!sdk_factories_with(dir.path(), None, false).contains_key("cursor"));
     }
 
     #[test]
@@ -134,7 +190,11 @@ mod tests {
     #[test]
     fn cursor_factory_advertises_authentication_setup() {
         let dir = tempfile::tempdir().unwrap();
-        let factories = sdk_factories(dir.path(), Some(HelperLaunch::new("node", "/x/main.js")));
+        let factories = sdk_factories_with(
+            dir.path(),
+            Some(HelperLaunch::new("node", "/x/main.js")),
+            false,
+        );
         assert!(factories["cursor"].setup().can_authenticate);
         assert!(!factories["cursor"].setup().can_install);
         assert!(!factories["opencode"].setup().can_authenticate);

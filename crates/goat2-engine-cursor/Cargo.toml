@@ -1,0 +1,41 @@
+[package]
+name = "goat2-engine-cursor"
+version = "0.0.0"
+description = "Native Cursor driver: a Cursor flavor of the shared ACP driver over cursor-agent acp (opt-in GOAT2_CURSOR_NATIVE=1)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+goat2-contracts.workspace = true
+goat2-engine-acp.workspace = true
+goat2-engine-api.workspace = true
+goat2-engine-sdk.workspace = true
+goat2-secret-redaction.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[[bin]]
+name = "goat2-fake-cursor-acp"
+path = "src/bin/fake_cursor_acp.rs"
+
+# Layer 0: an engine driver under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0
+same_layer_deps = ["goat2-contracts", "goat2-engine-acp", "goat2-engine-api", "goat2-engine-sdk", "goat2-secret-redaction"]
+
