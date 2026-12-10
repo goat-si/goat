@@ -1,0 +1,44 @@
+{
+  "name": "pr.reviewer_candidates not-found",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.reviewer_candidates",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "error": "not_found"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query ReviewerCandidates($owner:String!$name:String!$number:Int!$query:String){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){assignableUsers(first:100 query:$query){pageInfo{hasNextPage}nodes{login name avatarUrl}}pullRequest(number:$number){author{__typename login}reviewRequests(first:100){nodes{requestedReviewer{__typename...on User{login name avatarUrl}...on Team{slug combinedSlug teamName:name teamAvatarUrl:avatarUrl}...on Bot{login avatarUrl}}}}}}}",
+          "operationName": "ReviewerCandidates",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "query": null
+          }
+        }
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "message": "Not Found"
+        }
+      }
+    }
+  ]
+}
