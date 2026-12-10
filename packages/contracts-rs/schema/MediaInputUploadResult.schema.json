@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `POST /api/media-gen/inputs`: an uploaded reference or mask image kept for requests.",
+  "properties": {
+    "height": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "mimeType": {
+      "type": "string"
+    },
+    "path": {
+      "description": "Host path accepted as a reference, mask or first-frame input.",
+      "type": "string"
+    },
+    "sizeBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "width": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "path",
+    "mimeType",
+    "sizeBytes"
+  ],
+  "title": "MediaInputUploadResult",
+  "type": "object"
+}
