@@ -49,7 +49,10 @@ export function useGoat2UsageLimitRecovery(environmentId: EnvironmentId, threadI
   const command = useAtomCommand(recoveryCommand, { reportFailure: false });
   useEffect(() => {
     const apply = (result: AsyncResult.AsyncResult<Known, unknown>) => {
-      setCurrent({ atom, value: AsyncResult.isSuccess(result) ? result.value : undefined });
+      const value = AsyncResult.isSuccess(result) ? result.value : undefined;
+      // A live subscription that closes while another still holds the thread reports "unknown" for a moment: keep the
+      // last answer the host gave rather than letting the failed run's runtime fields bring a dismissed card back.
+      setCurrent((prev) => (value === undefined && prev?.atom === atom ? prev : { atom, value }));
     };
     apply(appAtomRegistry.get(atom));
     return appAtomRegistry.subscribe(atom, apply);
