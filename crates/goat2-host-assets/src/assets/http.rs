@@ -190,7 +190,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         );
         headers.insert(
             "access-control-allow-headers",
-            HeaderValue::from_static("range, if-range"),
+            HeaderValue::from_static("range, if-range, if-none-match"),
         );
         headers.insert("access-control-max-age", HeaderValue::from_static("600"));
         response
@@ -198,6 +198,25 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
 
     fn valid_asset_name(name: &str) -> bool {
         !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+    }
+
+    fn build_not_modified_response(etag: Option<&str>) -> Response {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        let headers = response.headers_mut();
+        headers.insert(
+            axum::http::header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=3600"),
+        );
+        headers.insert(
+            axum::http::header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        if let Some(tag) = etag
+            && let Ok(value) = HeaderValue::from_str(tag)
+        {
+            headers.insert(axum::http::header::ETAG, value);
+        }
+        with_cors(response)
     }
 
     async fn head(
@@ -216,6 +235,10 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             .get(axum::http::header::IF_RANGE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        let if_none_match = headers
+            .get(axum::http::header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         if let Some(response) =
             remote::serve_remote(&assets, &token, true, range.as_deref(), if_range.as_deref()).await
         {
@@ -228,6 +251,9 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         match opened {
             Ok(Ok(opened)) => {
                 drop(opened.file);
+                if if_none_match_matches(if_none_match.as_deref(), opened.etag.as_deref()) {
+                    return build_not_modified_response(opened.etag.as_deref());
+                }
                 build_asset_response(
                     axum::body::Body::empty(),
                     &opened.content_type,
@@ -256,6 +282,10 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             .get(axum::http::header::IF_RANGE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        let if_none_match = headers
+            .get(axum::http::header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         if let Some(response) = remote::serve_remote(
             &assets,
             &token,
@@ -275,6 +305,10 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         .await;
         match opened {
             Ok(Ok(opened)) => {
+                if if_none_match_matches(if_none_match.as_deref(), opened.etag.as_deref()) {
+                    drop(opened.file);
+                    return build_not_modified_response(opened.etag.as_deref());
+                }
                 let (start, length) = match opened.range {
                     Some((start, end)) => (start, end - start + 1),
                     None => (0, opened.total),

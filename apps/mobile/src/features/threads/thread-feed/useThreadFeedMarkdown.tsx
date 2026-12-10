@@ -21,7 +21,7 @@ import {
   THREAD_LINK_UNPLACED,
 } from "../../../lib/mobileThreadLinks";
 import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
-import { classifyMarkdownImageSource } from "@goat/client-runtime/markdown-images";
+import { classifyMarkdownImageSource } from "@goat2/client";
 import {
   resolveViewedImageAsset,
   viewedImageMarkdownSource,

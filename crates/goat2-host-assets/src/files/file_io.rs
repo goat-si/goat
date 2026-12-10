@@ -23,12 +23,13 @@ use goat2_contracts::workspace_files::{
 use goat2_contracts::{AgentSurfaceErrorCode, CommandError, limits};
 
 use super::paths;
+use super::policy::{self, AccessPurpose, InternalSubpathKind, ThreadInternalScope};
 
 mod read_file;
 mod write_file;
 use read_file::{in_git_folder, libc_eloop, libc_enotdir, read_up_to, same_file_state};
 pub(crate) use read_file::{is_git_metadata_name, open_asset_file};
-pub use read_file::{read, read_anchored, read_budget, resolve_asset_file};
+pub use read_file::{read, read_anchored, read_budget, read_with_scope, resolve_asset_file};
 #[cfg(test)]
 pub(crate) use write_file::AFTER_MISSING;
 use write_file::names_dos_device;
@@ -52,6 +53,7 @@ pub const READ_MAX_BYTES: u64 = limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES as u64
 pub enum FileFailure {
     WorkspacePathOutsideRoot,
     ResolvedPathOutsideRoot,
+    SensitivePathBlocked,
     PermissionDenied,
     PathNotFile,
     BinaryFile,
@@ -66,6 +68,7 @@ impl FileFailure {
         match self {
             Self::WorkspacePathOutsideRoot => "workspace_path_outside_root",
             Self::ResolvedPathOutsideRoot => "resolved_path_outside_root",
+            Self::SensitivePathBlocked => "sensitive_path_blocked",
             Self::PermissionDenied => "permission_denied",
             Self::PathNotFile => "path_not_file",
             Self::BinaryFile => "binary_file",
@@ -81,6 +84,7 @@ impl FileFailure {
         match self {
             Self::WorkspacePathOutsideRoot => "The file is outside the workspace.",
             Self::ResolvedPathOutsideRoot => "The file resolves outside the workspace.",
+            Self::SensitivePathBlocked => "Access to credential and secret files is restricted.",
             Self::PermissionDenied => "Permission denied reading the file.",
             Self::PathNotFile => "The path is not a file.",
             Self::BinaryFile => "The file is binary and cannot be shown as text.",
@@ -95,6 +99,7 @@ impl FileFailure {
         match self {
             Self::WorkspacePathOutsideRoot
             | Self::ResolvedPathOutsideRoot
+            | Self::SensitivePathBlocked
             | Self::PermissionDenied => AgentSurfaceErrorCode::PermissionDenied,
             Self::PathNotFile | Self::BinaryFile | Self::UnsupportedTextFormat => {
                 AgentSurfaceErrorCode::FailedPrecondition
@@ -149,13 +154,22 @@ pub const MANAGED_WORKTREES: &str = "worktrees";
 const MAX_SYMLINK_HOPS: usize = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum InternalPlace {
+pub(crate) enum InternalPlace {
     Outside,
     DataRoot,
     WorktreesRoot,
     Worktree,
+    UserReadableInternal,
+    AllowedPrefix,
     DataSecret,
     SystemForbidden,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CandidateHit {
+    None,
+    Internal,
+    Sensitive,
 }
 
 #[derive(Debug)]
@@ -218,42 +232,13 @@ fn fold_non_unix_path(path: &Path) -> String {
     s.trim_end_matches('\\').to_lowercase()
 }
 
-/// GOAT 1 `serverInternalPaths.ts:24-25`: `/dev/fd` (and Linux `/proc/{self,thread-self,<pid>}/fd`)
-/// expose open host descriptors without resolving to the underlying file's real path.
-#[cfg(unix)]
-fn is_forbidden_system_path(path: &Path) -> bool {
-    let mut comps = path.components();
-    if !matches!(comps.next(), Some(Component::RootDir)) {
-        return false;
+fn classify_under_internal(rel: &Path, scope: Option<&ThreadInternalScope>) -> InternalPlace {
+    let segments = policy::normalized_normal_segments(rel);
+    match policy::classify_internal_subpath(&segments, scope) {
+        InternalSubpathKind::UserReadable => InternalPlace::UserReadableInternal,
+        InternalSubpathKind::AllowedPrefix => InternalPlace::AllowedPrefix,
+        InternalSubpathKind::Secret => InternalPlace::DataSecret,
     }
-    let Some(Component::Normal(first)) = comps.next() else {
-        return false;
-    };
-    let Some(Component::Normal(second)) = comps.next() else {
-        return false;
-    };
-    let first = first.to_string_lossy();
-    let second = second.to_string_lossy();
-    if first.eq_ignore_ascii_case("dev") && second.eq_ignore_ascii_case("fd") {
-        return true;
-    }
-    if first == "proc"
-        && (second == "self"
-            || second == "thread-self"
-            || second.parse::<u32>().ok() == Some(std::process::id()))
-        && let Some(Component::Normal(third)) = comps.next()
-    {
-        let third = third.to_string_lossy();
-        if third == "fd" || third == "fdinfo" {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(not(unix))]
-fn is_forbidden_system_path(_: &Path) -> bool {
-    false
 }
 
 impl InternalGuard {
@@ -312,8 +297,17 @@ impl InternalGuard {
         next
     }
 
+    #[cfg(not(unix))]
     fn place(&self, path: &Path) -> InternalPlace {
-        if is_forbidden_system_path(path) {
+        self.place_with_scope(path, None)
+    }
+
+    pub(crate) fn place_with_scope(
+        &self,
+        path: &Path,
+        scope: Option<&ThreadInternalScope>,
+    ) -> InternalPlace {
+        if policy::is_forbidden_system_path(path) {
             return InternalPlace::SystemForbidden;
         }
         let Some(d) = &self.data else {
@@ -330,8 +324,8 @@ impl InternalGuard {
             if inside(&d.worktrees, path) {
                 return InternalPlace::Worktree;
             }
-            if inside(&d.data, path) {
-                return InternalPlace::DataSecret;
+            if let Ok(rel) = path.strip_prefix(&d.data) {
+                return classify_under_internal(rel, scope);
             }
             for (depth, ancestor) in path.ancestors().enumerate() {
                 let Ok(meta) = fs::symlink_metadata(ancestor) else {
@@ -348,6 +342,8 @@ impl InternalGuard {
                 if id == d.data_id {
                     return if depth == 0 {
                         InternalPlace::DataRoot
+                    } else if let Ok(rel) = path.strip_prefix(ancestor) {
+                        classify_under_internal(rel, scope)
                     } else {
                         InternalPlace::DataSecret
                     };
@@ -370,28 +366,52 @@ impl InternalGuard {
             {
                 return InternalPlace::Worktree;
             }
-            if folded
+            if let Some(rest) = folded
                 .strip_prefix(&d.data_folded)
-                .is_some_and(|rest| rest.starts_with('\\'))
+                .and_then(|rest| rest.strip_prefix('\\'))
             {
-                return InternalPlace::DataSecret;
+                return classify_under_internal(Path::new(rest), scope);
             }
             InternalPlace::Outside
         }
     }
 
-    /// True if a resolved/canonical path must not be accessed (inside host data outside a managed
-    /// worktree, the `worktrees` container itself, or `/dev/fd` / `/proc/*/fd`).
+    /// True if a resolved/canonical path must not be accessed for strictly workspace-confined calls.
     pub(crate) fn is_blocked_resolved(&self, real: &Path) -> bool {
-        !matches!(
-            self.place(real),
-            InternalPlace::Outside | InternalPlace::Worktree
-        )
+        self.is_blocked_resolved_for(real, AccessPurpose::WorkspaceConfined, None)
+    }
+
+    /// True if a resolved/canonical path must not be accessed under `purpose` and `scope`.
+    pub(crate) fn is_blocked_resolved_for(
+        &self,
+        real: &Path,
+        purpose: AccessPurpose,
+        scope: Option<&ThreadInternalScope>,
+    ) -> bool {
+        match purpose {
+            AccessPurpose::WorkspaceConfined => !matches!(
+                self.place_with_scope(real, None),
+                InternalPlace::Outside | InternalPlace::Worktree
+            ),
+            AccessPurpose::WorkspaceDocumentRead
+            | AccessPurpose::ExternalDocumentRead
+            | AccessPurpose::MediaAsset => !matches!(
+                self.place_with_scope(real, scope),
+                InternalPlace::Outside
+                    | InternalPlace::Worktree
+                    | InternalPlace::UserReadableInternal
+            ),
+        }
     }
 
     /// True if a direct directory entry (file or folder) must be hidden from listings.
-    pub(crate) fn blocks_entry(&self, child: &Path) -> bool {
-        if is_forbidden_system_path(child) {
+    pub(crate) fn blocks_entry_for(
+        &self,
+        child: &Path,
+        purpose: AccessPurpose,
+        scope: Option<&ThreadInternalScope>,
+    ) -> bool {
+        if policy::is_sensitive_path(child, purpose) {
             return true;
         }
         #[cfg(unix)]
@@ -403,21 +423,21 @@ impl InternalGuard {
                 return true;
             }
         }
-        self.is_blocked_resolved(child)
+        self.is_blocked_resolved_for(child, purpose, scope)
     }
 
     /// Component-by-component walk of `candidate` resolving symlinks (including dangling ones via
     /// `read_link`) BEFORE popping `..`, so `symlink/..`, dangling symlinks, case-insensitive
-    /// spellings, and missing/unreadable entries inside host `internal` or `/dev/fd` are refused
-    /// before `canonicalize` can act as an existence or permission oracle.
-    ///
-    /// If `allowed_network_root` is `None`, any symlink targeting a Windows network/device path is
-    /// also refused before `canonicalize` can contact it.
-    pub(crate) fn hits_candidate(
+    /// spellings, sensitive credential stores, and missing/unreadable entries inside host
+    /// `internal` or `/dev/fd` are refused before `canonicalize` can act as an existence or
+    /// permission oracle.
+    pub(crate) fn hits_candidate_for(
         &self,
         candidate: &Path,
         allowed_network_root: Option<&Path>,
-    ) -> bool {
+        purpose: AccessPurpose,
+        scope: Option<&ThreadInternalScope>,
+    ) -> CandidateHit {
         let mut queue: VecDeque<OwnedComponent> =
             candidate.components().map(OwnedComponent::from).collect();
         let mut current = PathBuf::new();
@@ -429,15 +449,24 @@ impl InternalGuard {
                 OwnedComponent::Prefix(p) => current.push(p),
                 OwnedComponent::RootDir => current.push(Component::RootDir.as_os_str()),
                 OwnedComponent::CurDir => {}
-                OwnedComponent::ParentDir => match self.place(&current) {
+                OwnedComponent::ParentDir => match self.place_with_scope(&current, scope) {
                     InternalPlace::SystemForbidden
                     | InternalPlace::DataSecret
                     | InternalPlace::DataRoot
-                    | InternalPlace::WorktreesRoot => return true,
+                    | InternalPlace::WorktreesRoot
+                    | InternalPlace::AllowedPrefix => return CandidateHit::Internal,
                     InternalPlace::Worktree => {
                         current.pop();
-                        if self.place(&current) != InternalPlace::Worktree {
-                            return true;
+                        if self.place_with_scope(&current, scope) != InternalPlace::Worktree {
+                            return CandidateHit::Internal;
+                        }
+                    }
+                    InternalPlace::UserReadableInternal => {
+                        current.pop();
+                        if self.place_with_scope(&current, scope)
+                            != InternalPlace::UserReadableInternal
+                        {
+                            return CandidateHit::Internal;
                         }
                     }
                     InternalPlace::Outside => {
@@ -448,26 +477,36 @@ impl InternalGuard {
                 },
                 OwnedComponent::Normal(name) => {
                     let next = current.join(name);
-                    if is_forbidden_system_path(&next) {
-                        return true;
+                    if policy::is_forbidden_system_path(&next) {
+                        return CandidateHit::Internal;
+                    }
+                    if policy::is_sensitive_path(&next, purpose) {
+                        return CandidateHit::Sensitive;
                     }
                     match fs::symlink_metadata(&next) {
                         Ok(meta) if meta.file_type().is_symlink() => {
                             symlink_hops += 1;
                             if symlink_hops > MAX_SYMLINK_HOPS {
-                                return touched_internal;
+                                return if touched_internal {
+                                    CandidateHit::Internal
+                                } else {
+                                    CandidateHit::None
+                                };
                             }
                             match fs::read_link(&next) {
                                 Ok(target) => {
-                                    if is_forbidden_system_path(&target) {
-                                        return true;
+                                    if policy::is_forbidden_system_path(&target) {
+                                        return CandidateHit::Internal;
+                                    }
+                                    if policy::is_sensitive_path(&target, purpose) {
+                                        return CandidateHit::Sensitive;
                                     }
                                     if is_network_path(&target)
                                         && !allowed_network_root.is_some_and(|root| {
                                             paths::lexical(&target).starts_with(root)
                                         })
                                     {
-                                        return true;
+                                        return CandidateHit::Internal;
                                     }
                                     if target.is_absolute() {
                                         current.clear();
@@ -489,9 +528,12 @@ impl InternalGuard {
                                 }
                                 Err(_) => {
                                     if touched_internal
-                                        || !matches!(self.place(&next), InternalPlace::Outside)
+                                        || !matches!(
+                                            self.place_with_scope(&next, scope),
+                                            InternalPlace::Outside
+                                        )
                                     {
-                                        return true;
+                                        return CandidateHit::Internal;
                                     }
                                     current = next;
                                 }
@@ -504,11 +546,15 @@ impl InternalGuard {
                             current = next;
                         }
                     }
-                    match self.place(&current) {
-                        InternalPlace::SystemForbidden | InternalPlace::DataSecret => return true,
+                    match self.place_with_scope(&current, scope) {
+                        InternalPlace::SystemForbidden | InternalPlace::DataSecret => {
+                            return CandidateHit::Internal;
+                        }
                         InternalPlace::DataRoot
                         | InternalPlace::WorktreesRoot
-                        | InternalPlace::Worktree => {
+                        | InternalPlace::Worktree
+                        | InternalPlace::UserReadableInternal
+                        | InternalPlace::AllowedPrefix => {
                             touched_internal = true;
                         }
                         InternalPlace::Outside => {}
@@ -516,7 +562,13 @@ impl InternalGuard {
                 }
             }
         }
-        self.is_blocked_resolved(&current)
+        if policy::is_sensitive_path(&current, purpose) {
+            return CandidateHit::Sensitive;
+        }
+        if self.is_blocked_resolved_for(&current, purpose, scope) {
+            return CandidateHit::Internal;
+        }
+        CandidateHit::None
     }
 }
 
@@ -534,6 +586,7 @@ fn resolve_read_target(
     requested: &str,
     allow_missing: bool,
     guard: &InternalGuard,
+    scope: Option<&ThreadInternalScope>,
 ) -> Outcome<(String, Option<PathBuf>)> {
     // A device name is never a file to read on Windows (CON could wait on console input).
     if names_dos_device(Path::new(requested), cfg!(windows)) {
@@ -545,12 +598,15 @@ fn resolve_read_target(
         } else {
             PathBuf::from(requested)
         };
-    // An absolute or ~/ path reads a host file in place (a report an agent wrote elsewhere), as v1.
+    // An absolute or ~/ path reads a host file in place (a report an agent wrote elsewhere), as v1,
+    // subject to SensitivePathPolicy and thread-scoped HostStatePolicy.
     // A network/device path still has to sit inside the workspace (Windows signs in to its host).
     if host_path.is_absolute() {
+        let ws_root = paths::normalize_root(cwd).ok();
+        let ws_real_root = ws_root.as_deref().and_then(|r| fs::canonicalize(r).ok());
         let mut allowed_network_root: Option<PathBuf> = None;
         if is_network_path(&host_path) {
-            let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
+            let root = ws_root.clone().ok_or(FileFailure::OperationFailed)?;
             let normalized = paths::lexical(&host_path);
             if !normalized.starts_with(&root) {
                 return Err(FileFailure::WorkspacePathOutsideRoot);
@@ -560,14 +616,37 @@ fn resolve_read_target(
             host_path = normalized;
             allowed_network_root = Some(root);
         }
-        // Check host data folder and /dev/fd BEFORE canonicalize so absent/unreadable entries and
-        // symlink/.. or dangling-symlink probes never become existence or permission oracles.
-        if guard.hits_candidate(&host_path, allowed_network_root.as_deref()) {
-            return Err(FileFailure::WorkspacePathOutsideRoot);
+        let lex_inside_ws = ws_root
+            .as_deref()
+            .is_some_and(|root| paths::lexical(&host_path).starts_with(root));
+        let pre_purpose = if lex_inside_ws {
+            AccessPurpose::WorkspaceDocumentRead
+        } else {
+            AccessPurpose::ExternalDocumentRead
+        };
+        // Check sensitive paths, host data folder and /dev/fd BEFORE canonicalize so absent/unreadable
+        // entries and symlink/.. or dangling-symlink probes never become existence or permission oracles.
+        match guard.hits_candidate_for(
+            &host_path,
+            allowed_network_root.as_deref(),
+            pre_purpose,
+            scope,
+        ) {
+            CandidateHit::Sensitive => return Err(FileFailure::SensitivePathBlocked),
+            CandidateHit::Internal => return Err(FileFailure::WorkspacePathOutsideRoot),
+            CandidateHit::None => {}
         }
         return match fs::canonicalize(&host_path) {
             Ok(real) => {
-                if guard.is_blocked_resolved(&real) {
+                let post_purpose = if ws_real_root.as_deref().is_some_and(|rr| inside(rr, &real)) {
+                    AccessPurpose::WorkspaceDocumentRead
+                } else {
+                    AccessPurpose::ExternalDocumentRead
+                };
+                if policy::is_sensitive_path(&real, post_purpose) {
+                    return Err(FileFailure::SensitivePathBlocked);
+                }
+                if guard.is_blocked_resolved_for(&real, post_purpose, scope) {
                     return Err(FileFailure::WorkspacePathOutsideRoot);
                 }
                 if is_network_path(&real) {
@@ -614,13 +693,20 @@ fn resolve_read_target(
     let (absolute, relative) = paths::resolve_within_root(&root, requested)
         .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
     let allowed_network_root = is_network_path(&root).then_some(root.as_path());
-    if guard.hits_candidate(&root, allowed_network_root)
-        || guard.hits_candidate(&absolute, allowed_network_root)
-    {
-        return Err(FileFailure::WorkspacePathOutsideRoot);
+    for probe in [root.as_path(), absolute.as_path()] {
+        match guard.hits_candidate_for(
+            probe,
+            allowed_network_root,
+            AccessPurpose::WorkspaceDocumentRead,
+            scope,
+        ) {
+            CandidateHit::Sensitive => return Err(FileFailure::SensitivePathBlocked),
+            CandidateHit::Internal => return Err(FileFailure::WorkspacePathOutsideRoot),
+            CandidateHit::None => {}
+        }
     }
     let real_root = fs::canonicalize(&root).or_else(io_failed)?;
-    if guard.is_blocked_resolved(&real_root) {
+    if guard.is_blocked_resolved_for(&real_root, AccessPurpose::WorkspaceDocumentRead, scope) {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
     // Like writes, a missing read checks its nearest existing ancestor; an entry that exists but
@@ -654,10 +740,21 @@ fn resolve_read_target(
             }
         }
     };
-    if !inside(&real_root, &real_target) {
-        return Err(FileFailure::ResolvedPathOutsideRoot);
+    // Read/write symlink asymmetry: viewer reads may follow a workspace-relative symlink to a
+    // non-secret external host file (strictly checked with ExternalDocumentRead, blocking external
+    // `.env`, credentials, host secrets, and unapproved network targets). Writes stay confined.
+    let target_purpose = if inside(&real_root, &real_target) {
+        AccessPurpose::WorkspaceDocumentRead
+    } else {
+        if is_network_path(&real_target) {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
+        }
+        AccessPurpose::ExternalDocumentRead
+    };
+    if policy::is_sensitive_path(&real_target, target_purpose) {
+        return Err(FileFailure::SensitivePathBlocked);
     }
-    if guard.is_blocked_resolved(&real_target) {
+    if guard.is_blocked_resolved_for(&real_target, target_purpose, scope) {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
     Ok((relative, exists.then_some(real_target)))
