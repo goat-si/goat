@@ -43,32 +43,69 @@ public OpenCode server API; `goat2-host-core`, `goat2-engine-cursor`, `goat2-eng
   redirects, no system proxy, bounded bodies, errors that never print bodies), `sse.rs` (WHATWG parser).
 - Switch: `GOAT2_OPENCODE_NATIVE` exactly `1`; anything else keeps the helper registration.
 
-## Build slices (Terra `gpt-6.1-terra`, reasoningEffort high)
+## Build slices
 
-| Slice | Owns |
-|---|---|
-| common | `src/common/`: items, failures, redact, usage-limits common, text-generation common, catalog fields, tool images, screen approval, rejections, runtime mode |
-| core | `src/{factory,sink,session,select}.rs`, `goat2-engine-sdk` redactor export, `goat2-host-engines` wiring + tests |
-| v1 | `src/v1/`: every `engines/opencode/` file except the launcher and Windows binary code `runtime::server` covers |
-| v2 | `src/v2/`: every `engines/opencode2/` file, including the stream reconnect and silence rules |
+The first round ran on Terra (`gpt-6.1-terra`, high). Five Terra slices stopped after a few helper modules (and one
+on a 429), so the lead wrote the core itself and the three state-machine slices ran on Claude Opus 5.5 (high), as
+AGENTS.md allows when Terra cannot do the job. Each slice keeps its own devlog.
+
+| Slice | Owns | Devlog |
+|---|---|---|
+| common (Terra) | `src/common/`: items, failures, usage-limits common, text-generation common, catalog fields, tool images, screen approval, runtime mode | this file |
+| core (lead) | `src/{factory,sink,session,select}.rs`, `src/runtime/`, the `goat2-engine-sdk` redactor and capability exports, `goat2-host-engines` wiring | this file |
+| v1-io (Terra) | `src/v1/{server,probe,catalog,text_generation,usage_limits,config,turn_usage}.rs` | [v1io](./2026-12-11-engine-native-opencode-v1io.md) |
+| v1-session (Opus) | `src/v1/session/`, permissions, project, redact, attachments, goat MCP | [v1-session](./2026-12-11-opencode-v1-session.md) |
+| v2-io (Terra, then Opus) | `src/v2/{runtime,probe,text_generation,usage_limits,sdk_call,collate}.rs` | [v2-io](./2026-12-11-opencode-v2-io.md) |
+| v2-session (Opus) | `src/v2/session/`, events, goat entry, project, attachments, capabilities, timing | [v2-session](./2026-12-11-opencode-v2-session.md) |
+
+## Decisions (integration)
+
+- Generation is picked the way the helper's `opencode/index.ts` did: an external server identifies itself
+  (`/api/info`, then `/global/health`), else `<binary> --version`; a local selection failure probes as 1.x (so
+  installed/missing stays classified), an external one maps to the helper's fixed external failure texts.
+- The 2.x owned-server announcement accepts `server listening on <url>` as well as the `opencode `-prefixed form.
+  Observed live: OpenCode 2.0.28 prints the unprefixed form, so the helper's `opencode2/runtime.ts:135` pattern
+  could never start a real owned 2.x server (GOAT 1's `openCodeServerUrl.ts:3` matched both). The URL must still be
+  exactly `http://127.0.0.1:<port>` of that launch.
+- The SSE reader drains on a background task and counts the 2.x 45 s silence bound from raw bytes, keep-alives
+  included (the helper's `onActivity` timer), whether or not the session is reading.
+- `goat2-engine-sdk` exports `helper_redaction` (the helper redactor, reused for native events), and
+  `capabilities::opencode()` / `opencode2()`. Nothing there is copied.
 
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_opencode_native` | lead | scaffold, integration, PR | see PR |
+| `goat2_opencode_native` | lead | integration, PR head | `2051890370` (2026-12-11) |
+| `goat2_opencode_native_{common,core,v1,v1io,v1session,v2,v2io,v2session}` | slices | merged into the PR head | merged |
 
-## Verification Proofs
+## Verification Proofs (on `2051890370`, lidge, 2026-12-11)
 
-- `cargo test -p goat2-engine-opencode` on the scaffold: 22 passed (runtime http/sse/server, switch).
+- `cargo test -p goat2-engine-opencode -p goat2-engine-sdk -p goat2-host-engines`: all passed (opencode 462, sdk and
+  host-engines suites 0 failed), including `engine::sdk` switch tests (off = unchanged registration; on = native
+  opencode with or without the helper).
+- `cargo clippy -p goat2-engine-opencode -p goat2-engine-sdk -p goat2-host-engines --all-targets -- -D warnings`: exit 0.
+- `cargo fmt --all -- --check`: exit 0. `python3 scripts/check-layers.py --manifests`: ok, 50 crates, 0 violations.
+- `pnpm check:ratchets`: exit 0. `pnpm check:parity`: 0 findings.
+  `node scripts/check-discipline.ts $(git merge-base origin/goat2 HEAD) HEAD`: 0 findings.
+- Load: `cargo test -p goat2-engine-opencode` 10/10 with `RUST_TEST_THREADS=4` and busy loops on all 16 cores.
+- Live, ignored test `tests/live_opencode.rs` in scratch XDG folders (the person's OpenCode data untouched):
+  OpenCode 1.19.6 probe Ready (12 models), owned server in its own process group, one turn streamed `pong` and
+  finished Done with token usage, group gone after shutdown; OpenCode 2.0.28 (`@opencode/cli`, lane scratch) the
+  same: probe Ready (12 models), a turn streamed `pong` and finished Done, no process left.
+  `tests/live_opencode2_io.rs`: 2.0.28 probe Ready and `generate_text` -> `{"word":"pong"}`.
+- Production files have no `unwrap()`/`expect()`/`unreachable!`/`panic!`; the largest `.rs` file is 981 lines.
 
-NOT RUN: everything below until the slices land: clippy, check-layers, ratchets, parity, discipline, live
-OpenCode 1.x/2.x run.
+NOT RUN: Windows and macOS builds and tests (the fake-child tests are `cfg(unix)`; CI's cross-check covers the
+Windows build); a live external (`serverUrl`) server; a live approval/question round trip against a real model.
 
 ## Open Gaps
 
-1. Slices common, core, v1, v2 (in flight).
-2. Live verification against real `opencode` 1.x and 2.x before the switch can become the default.
+1. The switch stays opt-in (`GOAT2_OPENCODE_NATIVE=1`) until a Dev-app run with real threads; then the helper
+   OpenCode engines can be retired in a follow-up.
+2. Parity differences the slices recorded (each devlog): one v1 admission scenario relies on JS event-loop
+   ordering and is covered differently; malformed 1.x bus events end the session at once; a 2.x web preview cut
+   inside a surrogate pair reports a fixed error instead of keeping an unpaired surrogate.
 
 ## v1-session slice (`goat2_opencode_native_v1session`)
 
