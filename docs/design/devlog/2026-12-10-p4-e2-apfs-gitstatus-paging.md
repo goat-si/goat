@@ -68,11 +68,10 @@ apart on the same 21,259-file worktree:
 
 ## Verification
 
-- `cargo test --locked -p goat2-host-forge` (`RUST_TEST_THREADS=4`): 486 passed, 0 failed, 1 ignored (the bench).
+- `cargo test --locked -p goat2-host-forge` (`RUST_TEST_THREADS=4`): 487 passed, 0 failed, 1 ignored (the bench).
 - `cargo clippy --locked -p goat2-host-forge --all-targets -- -D warnings`: clean. `cargo fmt --check`: clean.
 - `pnpm check:ratchets`: pass; `host-core-src-lines` 152078 / 152090, `rust-file-lines-over-1000` 136 / 136,
   `react-effect-hooks` 141 / 141.
-- NOT RUN: Windows build of the non-Unix fallback (no Windows target on this machine).
 
 ## Review round 1 (Codex gpt-6.1-terra xhigh on `d3d3af53764`): FAIL, 2 P1
 
@@ -91,3 +90,37 @@ apart on the same 21,259-file worktree:
    both report clean; edit a second later, both report ` M`. This is git's ctime granularity, already present in any
    index an agent's or person's own git has refreshed; the copy only matches it. The stale real index caught the
    edit because its stat data was stale, which is the cost this change removes.
+
+## Review round 2 (same reviewer, on `ea2bf999a2d`, last round): FAIL, P1-2 stands
+
+- P1-1 confirmed fixed (unique files, pins, post-read check, PID sweep with live/EPERM/reuse skips).
+- P1-2: the reviewer judges against the host's current lock-free read of the stale real index, not against git's
+  write-enabled refresh. Probe: `core.trustctime=false`, refresh the copy, wait 1.2 s, equal-size edit with the old
+  mtime restored: the real index (no locks) reports ` M f`, the copy reports clean, both exit 0. Without the ctime
+  check there is no same-second limit, so mtime-preserving tools could hide an edit for the copy's lifetime.
+- Decision in this slice (owner to confirm): the copy stays wired but **off by default**; `GOAT2_STATUS_INDEX_COPY=1`
+  turns it on, and a copy is trusted for at most 30 s (`MAX_AGE`), after which the next slow read refreshes a new copy
+  from the real index, which re-hashes what the old copy hid. Test `a_copy_is_trusted_for_a_bounded_time_only`.
+- P2 fixed: numstat through a copy also falls back to the real index when git exits non-zero.
+- Open for the owner: turn the copy on by default (accepting git's own refreshed-index semantics, bounded to 30 s),
+  or keep it opt-in. The measured gain above applies only with the switch on.
+
+## Host boot (ADEMark, unofficial)
+
+`node scripts/bench/ademark/run.ts --mode host-boot --host-binary target/release/goat2-host --sha d3d3af53764989e25d1f9347f00842af7acfdc84 --runs 5`
+on the Mac mini lane machine, release build of the `d3d3af53764` tree (later commits change only forge status code,
+which host boot does not run), no cache drop (not `--official`):
+
+| run | start line ms | /health ms | RSS MB | processes under host |
+|---|---|---|---|---|
+| 1 | 4035.3 | 4056.7 | 97.9 | 2 |
+| 2 | 123.1 | 124.9 | 89.5 | 2 |
+| 3 | 122.7 | 124.7 | 123.5 | 1 |
+| 4 | 124.7 | 126.2 | 123.6 | 1 |
+| 5 | 138.8 | 140.9 | 123.2 | 1 |
+
+Run 1 is the first launch of a freshly built 243 MB binary (inferred: macOS first-launch check of the new file).
+
+- NOT RUN: `--official` host-boot (needs `--drop-caches` with passwordless sudo and a clean preflight).
+- NOT RUN: macOS IOSurface (vmmap) measurement of PERF-P0-04; out of this slice's code and not attempted.
+- NOT RUN: Windows build of the non-Unix fallback (no Windows target on this machine).
