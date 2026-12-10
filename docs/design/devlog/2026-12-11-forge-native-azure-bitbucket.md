@@ -53,7 +53,46 @@ Codex `gpt-6.1-terra` (high) workers in their own worktrees: Azure DevOps port, 
 differential recorder + fixtures (+ exact `markdownTextLines` and the `forge.providers` list). Then one
 `gpt-6.1-terra` (high) review round.
 
-## Verification
+## Review
 
-NOT RUN yet: everything below is filled in as it runs.
+Two `gpt-6.1-terra` (high) rounds on `origin/goat2...HEAD`, read only.
 
+- Round 1: P1 the dispatch fence was checked once before the provider ran, not before each upstream
+  request; P1 the 30 s call budget answered a timed-out mutation as `Timeout` where the helper answers
+  `result_unknown` (host `Transport`); P2 v1 follows same-origin GET redirects (renamed repository) and
+  native refused them. Fixed in `4749ef31ce` and `08afa2101a`: `Admitted::before_send` runs the fence
+  right before every `ForgeHttpClient::send` (Azure attempt loop, Bitbucket API and direct writes,
+  every redirect hop) and remembers whether a mutating request left, so `Invalidated` survives the
+  mutation outcome rule only while nothing was written; a mutation past the budget is `Transport`;
+  `ForgeRequest::manual_redirects` (reads only, `ForgeHttpError` stays string-free) lets Bitbucket follow
+  up to v1's three hops to the API origin. Each regression failed with its fix removed: the two fence
+  and timeout tests in `v1_wire/backend_tests.rs`, the loopback-socket test in `bitbucket/tests.rs`
+  (the PUT never reaches the server) and the two new helper-recorded redirect fixtures.
+- Round 2: timeout and redirects confirmed. Open (P1 by the reviewer): the fence is checked before the
+  request is handed to reqwest, which may still wait for DNS, connect, TLS or a pooled connection before
+  the first byte leaves. This is the same boundary the merged native GitLab provider uses
+  (`gitlab/api.rs` `with_fence`) and the helper path has (the host fences the frame write; the helper
+  then fetches). Closing it needs a fence hook inside the shared `ForgeHttpClient` connector, which every
+  native provider uses; it is left to an owner decision rather than changed from this lane.
+
+## Known differences from the helper
+
+- Native diff frame cursors carry a page digest over sorted keys; cursors are opaque and only return to
+  the backend that issued them.
+- The helper's Azure `pr.diff_file_contents` answer fails its own response check (an extra `binary`
+  key); native answers the contents (`azure-devops/pr-diff-file-contents.json` records the difference).
+- v1 re-sent a Bitbucket write answered 307/308; native reports it as an unknown outcome (`Transport`).
+
+## Verification (head `3db6b49014`, merged with `origin/goat2` @ `ace78a28f2`)
+
+- `scripts/disk-preflight.sh`: ok, 806 GB free.
+- `cargo fmt --check`: ok. `cargo clippy -p goat2-host-forge --all-targets -- -D warnings`: ok.
+- `cargo test -p goat2-host-forge`: 644 passed, 0 failed, 1 ignored (on `3fb239e11b`; `3db6b49014`
+  changes a comment and a doc only, `v1_wire::backend_tests` rerun: 13 passed).
+- `cargo check -p goat2-host -p goat2-host-core --all-targets`: ok.
+- `pnpm check:ratchets`: ok. `pnpm check:parity`: 0 findings. `node scripts/check-discipline.ts
+  origin/goat2 HEAD`: 0 findings.
+- Replay: 44 Azure DevOps and 38 Bitbucket helper-recorded fixtures, 4 `v1-wire` fixtures, the 400-case
+  Azure jsdiff corpus and the 432-case `markdownTextLines` corpus all pass natively.
+- NOT RUN: a live Azure DevOps or Bitbucket account (all upstreams are loopback recordings); the
+  cross-platform full CI (`scripts/ci-full.sh`, dispatched by the coordinator per wave).
