@@ -41,9 +41,10 @@ the helper. Porting unreachable code would leave built-but-unwired paths, so it 
   them order-independently (the helper ran glab children concurrently) and compares JSON.
 - Each native answer passes the host's own helper-answer validation (`validate_summary`,
   `validate_detail`, `validate_providers`, `helper::decode_pr_read`, now `pub(in crate::forge)`).
-- Error taxonomy (`api.rs` `GlError::into_forge`), as the helper produced it: 401 is `unavailable`
-  (v1 `unauthenticated`), any other HTTP failure or decode failure `transport` (a plain `glab api`
-  404 is a command failure, never `not_found`), 429 or an exhausted 403 `rate_limited`, an oversized
+- Error taxonomy (`api.rs` `GlError::into_forge`), as the helper produced it and the recordings show:
+  glab prints an API failure as `glab: <message> (HTTP <status>)`, which v1 classifies as a plain
+  command failure, so any HTTP failure (401 and 404 included) or decode failure is `transport`; a
+  message naming a rate limit (process.ts wording) is `rate_limited` whatever the status, 429 or an exhausted 403 `rate_limited`, an oversized
   answer `payload_too_large`; helper `bad_request` reaches the host as `Transport`, and any failure
   of a mutation method is `result_unknown` (`Transport`) except `write_precondition`.
 - No `QuotaGuard`: self-managed GitLab sends no `RateLimit-*` headers unless rate limits are on, and
