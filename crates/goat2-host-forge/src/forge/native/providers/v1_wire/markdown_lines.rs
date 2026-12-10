@@ -31,3 +31,40 @@ pub(super) fn markdown_text_lines(markdown: &str) -> Vec<String> {
     }
     lines
 }
+
+#[cfg(test)]
+mod tests {
+    use super::markdown_text_lines;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Case {
+        input: String,
+        expected: Vec<String>,
+    }
+
+    #[test]
+    fn helper_corpus() {
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/forge-contract/v1-wire/markdown-lines.json"
+        ))
+        .unwrap();
+        let mut failures = Vec::new();
+        for case in &cases {
+            let actual = markdown_text_lines(&case.input);
+            if actual != case.expected {
+                failures.push(format!(
+                    "input: {:?}\nexpected: {:?}\nactual: {:?}",
+                    case.input, case.expected, actual
+                ));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} of {} cases differ:\n{}",
+            failures.len(),
+            cases.len(),
+            failures.join("\n")
+        );
+    }
+}
