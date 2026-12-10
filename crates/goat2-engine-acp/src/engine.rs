@@ -81,6 +81,9 @@ type Conn = agent_client_protocol::ConnectionTo<Agent>;
 enum PromptNotSent {
     /// The gate refused it: nothing was written (P0-01.8).
     Refused,
+    /// GOAT stopped the turn before its prompt was written: nothing was written, and no
+    /// TurnStarted was sent for it.
+    Stopped,
     /// The connection ended while the prompt waited for its permit: nothing was written.
     NotWritten,
     /// The prompt could not be built or its write failed part way.
@@ -91,6 +94,7 @@ impl std::fmt::Display for PromptNotSent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused => f.write_str(SEND_REFUSED_MEMORY_WITHDRAWN),
+            Self::Stopped => f.write_str("the turn was stopped before its prompt was sent"),
             Self::NotWritten => f.write_str("the agent process has ended"),
             Self::Failed(reason) => f.write_str(reason),
         }
@@ -109,6 +113,7 @@ fn failed_before_verdict(
     match verdict {
         Ok(crate::send_gate::Sent::Written) => None,
         Ok(crate::send_gate::Sent::Refused) => Some(PromptNotSent::Refused),
+        Ok(crate::send_gate::Sent::Withdrawn) => Some(PromptNotSent::Stopped),
         Err(TryRecvError::Closed) => Some(PromptNotSent::NotWritten),
         Ok(crate::send_gate::Sent::WriteFailed) => Some(PromptNotSent::Failed(
             "the session/prompt write to the agent failed".into(),
@@ -465,6 +470,11 @@ struct State {
     last_token_usage: Option<ThreadTokenUsageSnapshot>,
     /// The session's context window as the agent last reported it (ACP `usage_update.size`).
     context_size: Option<u64>,
+    /// A turn start is in flight ([AcpSession::start_turn_with]).
+    starting: bool,
+    /// The host stopped the start in flight before its turn was known (`interrupt("")`): the
+    /// turn is not registered, or its prompt is withdrawn before it is written.
+    starting_stopped: bool,
 }
 
 struct HeldWake {

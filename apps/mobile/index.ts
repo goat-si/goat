@@ -12,6 +12,7 @@ import "react-native-gesture-handler";
 import { LogBox, Platform } from "react-native";
 import { featureFlags } from "react-native-screens";
 
+import { initAndroidWindowFocusTracking } from "./src/components/ui/useSecretReveal";
 import { createDeferredAppRoot } from "./src/deferredAppRoot";
 
 // Hold the native splash eagerly before Frame-0 registers, while heavy App modules defer past first frame.
@@ -19,6 +20,10 @@ void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 // Enables iOS FormSheet sizing for nested native stacks in non-fitToContents sheets.
 featureFlags.experiment.synchronousScreenUpdatesEnabled = true;
+
+if (Platform.OS === "android") {
+  initAndroidWindowFocusTracking();
+}
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
   LogBox.ignoreAllLogs();

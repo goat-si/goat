@@ -376,6 +376,7 @@ fn build_forwarded_input(
         "foreground",
         "elementRef",
         "send",
+        "destructive",
         "verify",
         "replace",
         "targetRef",

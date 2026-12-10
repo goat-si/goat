@@ -115,6 +115,8 @@ fn closed_refusal_code(code: &str) -> String {
         | "secure_input"
         | "private_window"
         | "browser_surface_required"
+        | "webapp_shim_unsupported"
+        | "destructive_shortcut_requires_flag"
         | "foreground_not_approved"
         | "user_in_control"
         | "screenshot_required"
@@ -228,7 +230,17 @@ impl Record {
         match error {
             None => self.verdict = Some(Verdict::Allowed),
             Some(error) => {
-                self.refusal = Some(closed_refusal_code(error.code()));
+                let reason = error
+                    .detail()
+                    .map(|detail| detail.as_str())
+                    .filter(|detail| {
+                        matches!(
+                            *detail,
+                            "destructive_shortcut_requires_flag" | "webapp_shim_unsupported"
+                        )
+                    })
+                    .unwrap_or_else(|| error.code());
+                self.refusal = Some(closed_refusal_code(reason));
                 if let Some(raw) = error.raw_code() {
                     self.set_raw_code(Some(raw.as_str()));
                 }
