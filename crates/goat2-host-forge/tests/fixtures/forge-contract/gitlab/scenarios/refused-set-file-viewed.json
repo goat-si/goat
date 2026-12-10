@@ -1,0 +1,14 @@
+{
+  "name": "refused-set-file-viewed",
+  "rpc": {
+    "method": "pr.set_file_viewed",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "path": "src/a.ts",
+      "viewed": true
+    }
+  },
+  "exchanges": []
+}
