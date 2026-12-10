@@ -132,6 +132,15 @@ impl GitHubBackend {
         }
     }
 
+    /// Tests: report this source fingerprint in credential snapshots (the recorder's value).
+    #[cfg(test)]
+    pub(crate) fn with_source_fingerprint(mut self, fingerprint: &str) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.source_fingerprint_override = Some(fingerprint.to_owned());
+        }
+        self
+    }
+
     /// Pin the credential to `host` and remember it for the quota report.
     fn context(
         &self,

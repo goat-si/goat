@@ -511,3 +511,59 @@ mod dispatch {
         assert!(server.received().is_empty());
     }
 }
+
+#[tokio::test]
+async fn reads_started_together_are_admitted_before_a_rate_limit_lands() {
+    use super::transport::Graphql;
+    use crate::forge::native::replay::{Exchange, ReplayServer};
+    let limited = Exchange::new("POST", "/graphql", 200)
+        .header("x-ratelimit-resource", "graphql")
+        .header("x-ratelimit-limit", "5000")
+        .header("x-ratelimit-remaining", "0")
+        .header("x-ratelimit-reset", "1796950800")
+        .json(json!({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]}));
+    let answered = Exchange::new("POST", "/graphql", 200)
+        .json(json!({"data": {"viewer": {"login": "octocat"}}}));
+    let server = ReplayServer::start(vec![limited, answered.clone()], TOKEN).await;
+    let backend = testkit::backend(server.origin(), None);
+    let cx = backend
+        .test_context(
+            &testkit::identity("github.com", "octocat"),
+            &SecretValue::new(TOKEN),
+            "github.com",
+        )
+        .unwrap();
+    let query = |name| Graphql::new("probe", "query Probe{viewer{login}}", name, json!({}));
+    let answers = cx.graphql_all(vec![query("Probe"), query("Probe")]).await;
+    assert!(matches!(
+        answers[0],
+        Err(super::transport::GhError::RateLimited { held: false, .. })
+    ));
+    assert_eq!(
+        answers[1].as_ref().unwrap(),
+        &json!({"viewer": {"login": "octocat"}})
+    );
+    // The pause holds a third read that was not admitted with them, without sending it.
+    assert!(matches!(
+        cx.graphql(query("Probe")).await,
+        Err(super::transport::GhError::RateLimited { held: true, .. })
+    ));
+    server.finish().unwrap();
+    assert_eq!(server.received().len(), 2);
+}
+
+#[test]
+fn the_credential_snapshot_matches_the_helper_view_without_the_value() {
+    let backend = testkit::backend("http://127.0.0.1:9", None);
+    let cx = backend
+        .test_context(
+            &testkit::identity("github.com", "octocat"),
+            &SecretValue::new(TOKEN),
+            "github.com",
+        )
+        .unwrap();
+    assert_eq!(
+        cx.credential_snapshot(),
+        json!({"provider": "github", "origin": "https://github.com", "account": "octocat", "sourceFingerprint": "stable-fingerprint"})
+    );
+}

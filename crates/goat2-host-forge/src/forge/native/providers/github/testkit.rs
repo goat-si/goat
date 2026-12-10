@@ -50,6 +50,7 @@ pub(crate) fn backend_with_socket(
         Arc::new(move |_| async move { gh_version.map(str::to_owned) }.boxed()),
         Arc::new(move || async move { socket }.boxed()),
     )
+    .with_source_fingerprint("stable-fingerprint")
 }
 
 /// The recorder's credential: GitHub at `https://<host>`, account `octocat`.

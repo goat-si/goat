@@ -63,6 +63,9 @@ pub(crate) struct Shared {
     pub config: ForgeHttpConfig,
     /// Tests: send every request to this origin instead of the host's API origin.
     pub origin_override: Option<String>,
+    /// Tests: the source fingerprint the recorder's helper saw (`stable-fingerprint`); production
+    /// uses the identity's own process-keyed fingerprint.
+    pub source_fingerprint_override: Option<String>,
     pub clock: Clock,
     pub gh_version: GhVersionProbe,
     gh_socket: GhSocketProbe,
@@ -93,6 +96,7 @@ impl Shared {
             policy: Policy::default(),
             config,
             origin_override,
+            source_fingerprint_override: None,
             clock,
             gh_version,
             gh_socket,
@@ -457,6 +461,31 @@ impl Ctx {
         }
     }
 
+    /// The value-free credential snapshot the helper received for this call (`credential` without
+    /// `value`): provider, origin, account, sourceFingerprint and, when present, credentialId,
+    /// generation and secretKind. Helper cursors hash these fields (e.g. `diff-frame.ts` scope).
+    pub fn credential_snapshot(&self) -> Value {
+        let fingerprint = self
+            .shared
+            .source_fingerprint_override
+            .clone()
+            .unwrap_or_else(|| self.identity.source_fingerprint());
+        let mut snapshot = json!({
+            "provider": self.identity.provider(),
+            "origin": self.identity.origin(),
+            "account": self.identity.account(),
+            "sourceFingerprint": fingerprint,
+        });
+        if let Some((id, generation)) = self.identity.configured() {
+            snapshot["credentialId"] = json!(id.as_str());
+            snapshot["generation"] = json!(generation);
+        }
+        if let Some(kind) = self.identity.secret_kind() {
+            snapshot["secretKind"] = serde_json::to_value(kind).unwrap_or(Value::Null);
+        }
+        snapshot
+    }
+
     /// The pinned credential's scope (rate limits, quota, spend, caches).
     pub fn scope(&self) -> &str {
         &self.pinned.fingerprint
@@ -490,6 +519,7 @@ impl Ctx {
         request: ForgeRequest,
         timeout: Duration,
         mutation: bool,
+        admitted: Option<super::policy::Leases>,
     ) -> Result<(ForgeResponse, super::policy::Leases), GhError> {
         if self.shared.socket_configured().await {
             return Err(GhError::SocketUnsupported);
@@ -501,15 +531,10 @@ impl Ctx {
             .acquire()
             .await
             .map_err(|_| GhError::Request)?;
-        let now = self.now();
-        let leases = self
-            .shared
-            .policy
-            .admit(key, now)
-            .map_err(|paused| GhError::RateLimited {
-                retry_at: Some(paused.retry_at),
-                held: true,
-            })?;
+        let leases = match admitted {
+            Some(leases) => leases,
+            None => self.admit(key)?,
+        };
         self.check_fence()?;
         let client = self.shared.client(api, &self.urls.origin)?;
         let sent = tokio::time::timeout(timeout, client.send(request)).await;
@@ -542,6 +567,17 @@ impl Ctx {
                 })
             }
         }
+    }
+
+    /// Pass the reserve and pauses for one request now (a refusal counts as held spend).
+    fn admit(&self, key: &RequestKey) -> Result<super::policy::Leases, GhError> {
+        self.shared
+            .policy
+            .admit(key, self.now())
+            .map_err(|paused| GhError::RateLimited {
+                retry_at: Some(paused.retry_at),
+                held: true,
+            })
     }
 
     fn request(&self, api: Api, method: ForgeMethod, path: &str) -> Result<ForgeRequest, GhError> {
@@ -577,7 +613,7 @@ impl Ctx {
         }
         let mutation = !input.method.is_read();
         let (response, leases) = self
-            .send(Api::Rest, &key, request, input.timeout, mutation)
+            .send(Api::Rest, &key, request, input.timeout, mutation, None)
             .await?;
         let status = response.status();
         let headers = response.headers().clone();
@@ -647,14 +683,50 @@ impl Ctx {
     /// One GraphQL operation (v1 `GitHubGraphQlAuth` + `call`): the answer's `data` without
     /// `goatRateLimit`. Any GraphQL error fails: NOT_FOUND on a lookup only is [GhError::NotFound].
     pub async fn graphql(&self, input: Graphql) -> Result<Value, GhError> {
-        let key = RequestKey {
+        let key = self.graphql_key(&input);
+        self.graphql_admitted(input, key, None).await
+    }
+
+    /// GraphQL operations the helper started together (`Promise.all`): every one passes admission
+    /// before any is sent, as the helper admitted them before any answer arrived, so a rate limit
+    /// on the first never holds the others. They are then sent one after another in the given
+    /// order, which keeps the upstream order deterministic. Answers come back in the same order.
+    pub async fn graphql_all(&self, inputs: Vec<Graphql>) -> Vec<Result<Value, GhError>> {
+        let admitted: Vec<_> = inputs
+            .into_iter()
+            .map(|input| {
+                let key = self.graphql_key(&input);
+                let leases = self.admit(&key);
+                (input, key, leases)
+            })
+            .collect();
+        let mut answers = Vec::with_capacity(admitted.len());
+        for (input, key, leases) in admitted {
+            answers.push(match leases {
+                Ok(leases) => self.graphql_admitted(input, key, Some(leases)).await,
+                Err(error) => Err(error),
+            });
+        }
+        answers
+    }
+
+    fn graphql_key(&self, input: &Graphql) -> RequestKey {
+        RequestKey {
             host: self.host.clone(),
             scope: self.scope().to_owned(),
             operation: operation_label(input.operation),
             resource: Resource::Graphql,
             allow_reserve: input.allow_reserve,
             route: None,
-        };
+        }
+    }
+
+    async fn graphql_admitted(
+        &self,
+        input: Graphql,
+        key: RequestKey,
+        admitted: Option<super::policy::Leases>,
+    ) -> Result<Value, GhError> {
         let mut payload = json!({"query": input.document, "variables": input.variables});
         if let Some(name) = input.operation_name {
             payload["operationName"] = json!(name);
@@ -666,7 +738,14 @@ impl Ctx {
         let mutation = !input.document.trim_start().starts_with("query")
             && !input.document.trim_start().starts_with('{');
         let (response, leases) = self
-            .send(Api::Graphql, &key, request, DEFAULT_TIMEOUT, mutation)
+            .send(
+                Api::Graphql,
+                &key,
+                request,
+                DEFAULT_TIMEOUT,
+                mutation,
+                admitted,
+            )
             .await?;
         let status = response.status();
         let headers = response.headers().clone();
