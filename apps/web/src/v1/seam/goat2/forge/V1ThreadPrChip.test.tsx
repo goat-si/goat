@@ -114,10 +114,11 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     await act(async () => { root.render(<V1ThreadPrChip threadId="watch-thread" cwd="/repo" onOpenPullRequest={() => {}} />); });
     await flush();
     await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")?.click(); });
-    await flush();
+    for (let i = 0; i < 4; i += 1) await flush();
     const watch = () => document.body.querySelector<HTMLButtonElement>("[data-thread-pr-watch]");
     expect(watch()?.textContent).toBe("Watch for changes");
     expect(watch()?.getAttribute("aria-pressed")).toBe("false");
+    expect(document.body.textContent).toContain("unit-tests");
     await act(async () => { watch()?.click(); });
     await flush();
     expect(watchCalls).toEqual([
@@ -125,6 +126,10 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     ]);
     expect(watch()?.textContent).toBe("Stop watching");
     expect(watch()?.getAttribute("aria-pressed")).toBe("true");
+    // The card changed under the open popover: its checks are read again, never left as "No checks reported".
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(document.body.textContent).not.toContain("No checks reported");
+    expect(document.body.textContent).toContain("unit-tests");
   });
 
   it("unlinks the shown PR from the popover, drops the chip, and a later reopen does not bring it back", async () => {

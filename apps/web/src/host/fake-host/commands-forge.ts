@@ -11,6 +11,14 @@ import { FakeHostThreadCommands } from "./commands-threads.ts";
 
 export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
 
+  /** Demo scene "pr-watch": a pull request already linked to a thread, as link_thread_pull_request leaves it. */
+  linkDemoPullRequest(threadId: string, summary: import("@goat2/contracts-rs").PullRequestSummary): void {
+    const t = this.world.threads[threadId];
+    if (!t) return;
+    this.linkedPullRequests.set(threadId, [summary]);
+    this.projectLinkedPullRequests(t, [summary]);
+  }
+
   /** Like the host's card projection: linked PRs ride on the thread card, and subscribers get card_changed. */
   private projectLinkedPullRequests(
     t: FakeThread,
