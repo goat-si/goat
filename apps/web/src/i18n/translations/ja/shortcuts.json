@@ -1,6 +1,7 @@
 {
   "shortcuts.command.settingsOpen": "設定: 開く",
   "shortcuts.command.shortcutsHelp": "ショートカット: 一覧を表示",
+  "shortcuts.help.builtin.browserHardReload": "ブラウザページをハードリロード",
   "shortcuts.help.builtin.forceReload": "強制再読み込み",
   "shortcuts.help.builtin.newLine": "改行を挿入",
   "shortcuts.help.builtin.reload": "再読み込み",

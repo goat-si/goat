@@ -1,5 +1,2 @@
-const DIFF_COUNT_FORMAT = new Intl.NumberFormat();
-
-export function formatDiffCount(count: number): string {
-  return DIFF_COUNT_FORMAT.format(count);
-}
+// Moved to @goat2/client (Cut 2A): the web seam imports it from there; v1 callers keep this path.
+export * from "@goat2/client/diff-count";

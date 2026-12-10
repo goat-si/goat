@@ -23,7 +23,7 @@ import { useAssetUrlState } from "../../assets/assetUrls.ts";
 import { buildNativeAppIconRef } from "../../assets/NativeAppLogo.tsx";
 import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat/contracts";
 import type { BrowserEngine, EngineChoice, MachineRef, PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";

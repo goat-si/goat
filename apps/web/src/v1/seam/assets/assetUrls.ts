@@ -7,11 +7,12 @@
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { clearHostedAssetBlobs, onClearHostedAssetBlobs } from "../../../hosted/hostedHttp.ts";
 import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { filesThreadFolder } from "../goat2/files/hostFiles.ts";
-import { mintAssetResourceUrl, revokeMintedBlobUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
+import { mintAssetResourceUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
 import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../goat2/timeline/threadContext.ts";
 
 export type AssetUrlState = (
@@ -46,6 +47,7 @@ const inFlightMints = new Map<string, Promise<MintedAssetUrl | null>>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
+let lastObservedClient: unknown = null;
 // Hooks snapshot the epoch through this call: React Compiler treats a module `let` read in a compiled closure as one
 // value, so `const epoch = cacheEpoch` followed by `epoch !== cacheEpoch` would compile to an always-false check.
 function currentCacheEpoch(): number {
@@ -69,22 +71,24 @@ function getCacheVersion(): number {
   return cacheVersion;
 }
 
-function revokeBlobUrl(entry: CacheEntry | undefined): void {
-  if (entry?.kind === "ok" && entry.value.url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
-    URL.revokeObjectURL(entry.value.url);
-  }
-}
-
-/** Clears cached asset URLs and advances the cache epoch so stale in-flight mints cannot repopulate it. */
-export function clearAssetUrlCache(): void {
+function clearAssetUrlCacheEntries(): void {
   cacheEpoch += 1;
   inFlightMints.clear();
   const hadEntries = assetUrlCache.size > 0;
-  for (const entry of assetUrlCache.values()) revokeBlobUrl(entry);
   assetUrlCache.clear();
   if (hadEntries) {
     emitCacheChange();
   }
+}
+
+onClearHostedAssetBlobs(() => {
+  clearAssetUrlCacheEntries();
+});
+
+/** Clears cached asset URLs and advances the cache epoch so stale in-flight mints cannot repopulate it. */
+export function clearAssetUrlCache(): void {
+  clearAssetUrlCacheEntries();
+  clearHostedAssetBlobs();
 }
 
 /** Test/diagnostic helper returning the number of cached entries currently stored. */
@@ -158,19 +162,13 @@ function readFreshCached(key: string): MintedAssetUrl | null {
 
 function writeCachedEntry(key: string, entry: CacheEntry, expectedEpoch: number): boolean {
   if (expectedEpoch !== cacheEpoch) {
-    revokeBlobUrl(entry);
     return false;
   }
-  const previous = assetUrlCache.get(key);
-  if (previous !== entry) revokeBlobUrl(previous);
   assetUrlCache.delete(key);
   assetUrlCache.set(key, entry);
   if (assetUrlCache.size > MAX_CACHED) {
     const oldest = assetUrlCache.keys().next().value;
-    if (oldest !== undefined) {
-      revokeBlobUrl(assetUrlCache.get(oldest));
-      assetUrlCache.delete(oldest);
-    }
+    if (oldest !== undefined) assetUrlCache.delete(oldest);
   }
   emitCacheChange();
   return true;
@@ -202,10 +200,13 @@ export function useAssetUrlState(
     () => client?.getSnapshot().connection === "open",
   );
 
-  // Clear cached URLs and advance epoch in an effect when a connected client closes (never during render).
+  // Clear cached URLs and advance epoch in an effect when a connected client closes or switches hosts (never during render).
   useEffect(() => {
-    if (client && !open) {
+    if (client && (!open || (lastObservedClient !== null && lastObservedClient !== client))) {
       clearAssetUrlCache();
+    }
+    if (client) {
+      lastObservedClient = client;
     }
   }, [client, open]);
 
@@ -244,7 +245,6 @@ export function useAssetUrlState(
         .then((minted) => {
           inFlightMints.delete(key);
           if (epoch !== currentCacheEpoch()) {
-            if (minted?.url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(minted.url);
             return null;
           }
           if (minted !== null) {
@@ -288,8 +288,11 @@ export function useAssetUrls(
   const version = useSyncExternalStore(subscribeCache, getCacheVersion);
 
   useEffect(() => {
-    if (client && !open) {
+    if (client && (!open || (lastObservedClient !== null && lastObservedClient !== client))) {
       clearAssetUrlCache();
+    }
+    if (client) {
+      lastObservedClient = client;
     }
   }, [client, open]);
 
@@ -332,7 +335,6 @@ export function useAssetUrls(
         .catch(() => null)
         .then((minted) => {
           if (epoch !== currentCacheEpoch()) {
-            revokeMintedBlobUrl(minted?.url);
             return null;
           }
           if (minted !== null) {
@@ -380,7 +382,6 @@ export function useAssetUrlRefresh(
     const epoch = currentCacheEpoch();
     const minted = await mintAssetResourceUrl(client, resource, { threadId, cwd, forceRefresh: true, revision: revision ?? null }).catch(() => null);
     if (epoch !== currentCacheEpoch() || client.getSnapshot().connection !== "open") {
-      revokeMintedBlobUrl(minted?.url);
       return null;
     }
     if (minted !== null) {

@@ -8,7 +8,7 @@ import {
   pickWorkspaceLinkMatch,
   WORKSPACE_BASENAME_LOOKUP_LIMIT,
   workspaceLinkLookupQuery,
-} from "@goat/client-runtime/workspace-basename-lookup";
+} from "@goat2/client/workspace-basename-lookup";
 import type {
   EnvironmentId,
   ProjectEntry,

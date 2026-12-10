@@ -1,6 +1,7 @@
 // Space preview data model and thumbnail cache shared by sidebar ThreadHoverPreviewCard
 // and the SpacesChip in the right panel.
-import { parseScopedThreadKey, scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
+import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import type { AgentCursorSnapshot, ThreadCard } from "@goat2/contracts-rs";
 import { create } from "zustand";

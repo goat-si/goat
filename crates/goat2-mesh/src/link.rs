@@ -207,8 +207,9 @@ impl LinkStats {
         self.history.push(r);
         self.dials += 1;
     }
-    fn last(&mut self) -> &mut DialRecord {
-        self.history.last_mut().expect("a dial was recorded")
+    /// The dial in progress: the attempt pushes its record before it reads this.
+    fn last(&mut self) -> Option<&mut DialRecord> {
+        self.history.last_mut()
     }
 }
 
@@ -344,10 +345,11 @@ pub async fn run_link_with_retry<S: CardSource>(
         drop(slot);
         {
             let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
-            let last = s.last();
-            last.ended_seq = Some(ended_seq);
-            last.released_seq =
-                Some(released.load(std::sync::atomic::Ordering::Acquire)).filter(|r| *r > 0);
+            if let Some(last) = s.last() {
+                last.ended_seq = Some(ended_seq);
+                last.released_seq =
+                    Some(released.load(std::sync::atomic::Ordering::Acquire)).filter(|r| *r > 0);
+            }
             s.pending = None;
         }
         let mut conn = match opened {
@@ -363,11 +365,9 @@ pub async fn run_link_with_retry<S: CardSource>(
                     p.disconnected();
                     (Vec::new(), ())
                 });
-                stats
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .last()
-                    .failed_ms = Some(now_ms());
+                if let Some(last) = stats.lock().unwrap_or_else(|p| p.into_inner()).last() {
+                    last.failed_ms = Some(now_ms());
+                }
                 failures = failures.saturating_add(1);
                 established = false;
                 feed.set_reachable(false);
@@ -376,7 +376,9 @@ pub async fn run_link_with_retry<S: CardSource>(
         };
         {
             let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
-            s.last().connected_ms = Some(now_ms());
+            if let Some(last) = s.last() {
+                last.connected_ms = Some(now_ms());
+            }
             s.connected = true;
         }
         feed.set_reachable(true);
@@ -463,8 +465,14 @@ async fn pump<S: CardSource>(
                 attempt = Some((Box::pin(async move { open.await.ok().flatten() }), epoch));
                 continue;
             }
-            candidate = async { attempt.as_mut().expect("guarded").0.as_mut().await }, if attempt.is_some() => {
-                let (_, epoch) = attempt.take().expect("guarded");
+            candidate = async {
+                match attempt.as_mut() {
+                    Some((future, epoch)) => Some((future.as_mut().await, epoch.clone())),
+                    None => None,
+                }
+            }, if attempt.is_some() => {
+                let Some((candidate, epoch)) = candidate else { continue };
+                attempt = None;
                 try_at = tokio::time::Instant::now() + upgrade_wait();
                 let Some(mut candidate) = candidate else {
                     continue;

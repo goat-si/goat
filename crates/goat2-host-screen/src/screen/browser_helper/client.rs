@@ -45,6 +45,8 @@ pub(super) struct Inner {
     pub(super) browser_policy: Mutex<goat2_contracts::screen_relay::ScreenBrowserPolicy>,
     /// The one-time headless browser install on first use (lazy_install.rs).
     pub(super) lazy_install: LazyInstall,
+    /// The direct CDP backend serving every call instead of a Node child (`GOAT2_HEADLESS_CDP_DIRECT=1`).
+    pub(super) direct: Option<crate::direct_cdp::DirectCdpTabPort>,
 }
 
 impl Drop for Inner {
@@ -187,6 +189,29 @@ impl BrowserHelperClient {
     /// Creates a browser helper client; no child process is started until the first [Self::send]
     /// or [Self::probe].
     pub fn new(config: BrowserHelperConfig) -> Self {
+        Self::build(config, None)
+    }
+
+    /// A client whose calls the direct CDP backend serves: no Node child is ever started; the browser
+    /// is found (or installed once) from the same settings as the helper's.
+    pub fn new_direct(config: BrowserHelperConfig) -> Self {
+        let direct =
+            crate::direct_cdp::DirectCdpTabPort::new(crate::direct_cdp::DirectCdpConfig::for_host(
+                config.executable_path.clone(),
+                config.chrome_headless_shell_dir.clone(),
+            ));
+        Self::build(config, Some(direct))
+    }
+
+    /// Whether the direct CDP backend serves this client.
+    pub fn is_direct(&self) -> bool {
+        self.inner.direct.is_some()
+    }
+
+    fn build(
+        config: BrowserHelperConfig,
+        direct: Option<crate::direct_cdp::DirectCdpTabPort>,
+    ) -> Self {
         use rand::RngCore;
         let start = format!("{:016x}", rand::rng().next_u64());
         let (changed, _) = watch::channel(0);
@@ -216,6 +241,7 @@ impl BrowserHelperClient {
                     blocked_browser_hosts: Vec::new(),
                 }),
                 lazy_install: LazyInstall::new(),
+                direct,
             }),
         }
     }
@@ -279,6 +305,10 @@ impl BrowserHelperClient {
             .browser_policy
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = policy.clone();
+        if let Some(direct) = &self.inner.direct {
+            direct.set_browser_policy(policy).await;
+            return;
+        }
         let generation = match &*self.inner.machine.lock().unwrap_or_else(|e| e.into_inner()) {
             Machine::Starting(g) | Machine::Ready(g) => g.clone(),
             Machine::Stopping(_) | Machine::Stopped => return,
@@ -348,6 +378,9 @@ impl BrowserHelperClient {
     pub fn readiness(&self) -> BrowserHelperReadiness {
         if self.inner.closed.load(Ordering::SeqCst) {
             return BrowserHelperReadiness::HelperUnavailable;
+        }
+        if let Some(direct) = &self.inner.direct {
+            return direct.readiness();
         }
         if self.inner.is_init_backed_off() {
             return BrowserHelperReadiness::HelperUnavailable;
@@ -420,6 +453,11 @@ impl BrowserHelperClient {
             )
         {
             return TabSend::Unavailable;
+        }
+        if let Some(direct) = &self.inner.direct {
+            return direct
+                .send(thread_key, request, deadline, upload_roots)
+                .await;
         }
         let generation = match self.inner.ready(deadline).await {
             Ok(gen_arc) => gen_arc,
@@ -514,6 +552,9 @@ impl BrowserHelperClient {
         if Instant::now() >= deadline {
             return BrowserHelperReadiness::HelperUnavailable;
         }
+        if let Some(direct) = &self.inner.direct {
+            return direct.readiness();
+        }
         let Ok(generation) = self.inner.ready(deadline).await else {
             return BrowserHelperReadiness::HelperUnavailable;
         };
@@ -555,6 +596,10 @@ impl BrowserHelperClient {
     /// process group. Permanently closes the client so no subsequent request can respawn a child.
     pub async fn shutdown(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
+        if let Some(direct) = &self.inner.direct {
+            direct.shutdown().await;
+            return;
+        }
         let generation = {
             let mut machine = self.inner.machine.lock().unwrap_or_else(|e| e.into_inner());
             let generation = match &*machine {

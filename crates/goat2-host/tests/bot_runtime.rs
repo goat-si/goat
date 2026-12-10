@@ -4684,10 +4684,12 @@ async fn a_computer_use_app_approval_is_answered_only_by_the_person() {
     );
 }
 
-/// P3-U (E2 P3 on 2ff869ec): the app approval is run-scoped, so the run's end closes it and the
-/// desk reads no answer from it (no grant without the person).
+/// P3-U (E2 P3 on 2ff869ec) under the kept-card rule of #5064 (owner 2026-12-10): a person's app
+/// approval outlives the normal end of its run, so the agent ending its turn never dismisses it,
+/// while the desk reads no answer from it (no grant without the person) and the ended run opens
+/// no second one. The person's Stop closes it.
 #[tokio::test]
-async fn the_runs_end_closes_an_unanswered_computer_use_app_approval() {
+async fn an_unanswered_computer_use_app_approval_outlives_its_runs_end_until_the_persons_stop() {
     use goat2_host::cua::engine::ApprovalDesk;
     let t = setup().await;
     let (_, id) = bot(&t);
@@ -4706,10 +4708,44 @@ async fn the_runs_end_closes_an_unanswered_computer_use_app_approval() {
             .fold(&id)
             .is_some_and(|f| f.open_requests.iter().any(|r| r.request_id == request))
     };
+    let open_cards = |t: &T| {
+        t.host
+            .store()
+            .fold(&id)
+            .map_or(0, |f| f.open_requests.len())
+    };
     assert!(open(&t));
     t.fake.finish_turn(&id, "Done.");
     eventually("the run ends", || !running(&t, &id)).await;
-    eventually("the run's end closes the approval", || !open(&t)).await;
+    eventually("the run's end is recorded", || {
+        t.host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::RunFinished(done) if done.run_id == me.run_id))
+    })
+    .await;
+    assert!(open(&t), "the run's normal end keeps the person's card");
+    assert_eq!(
+        desk.answer(&id, &me.run_id, "com.apple.TextEdit").await,
+        None
+    );
+    // Asking again from the ended run finds the kept card and opens no second one.
+    assert!(
+        desk.ask(&id, &me.run_id, "com.apple.TextEdit")
+            .await
+            .is_ok()
+    );
+    assert_eq!(open_cards(&t), 1);
+
+    command(
+        &t,
+        serde_json::json!({"type": "stop_thread", "reqId": "r", "clientRequestId": "cu-end-stop", "threadId": id}),
+    )
+    .await
+    .unwrap();
+    eventually("the person's Stop closes the approval", || !open(&t)).await;
     assert_eq!(
         desk.answer(&id, &me.run_id, "com.apple.TextEdit").await,
         None
@@ -4721,6 +4757,7 @@ async fn the_runs_end_closes_an_unanswered_computer_use_app_approval() {
             .is_err()
     );
     assert!(!open(&t));
+    assert_eq!(open_cards(&t), 0);
 }
 
 // ---------------------------------------------------------------------------

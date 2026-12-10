@@ -57,9 +57,9 @@ import { DevImportOfferBanner } from "../onboarding/DevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "../onboarding/FirstRunIdentityGate.tsx";
 import { CloudAuthGate, shouldShowCloudAuthGate } from "../auth/CloudAuthGate.tsx";
 import { useCloudAccountStore, type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
-import { startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
+import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
 import { isHostedBrowserOrigin, resolveRuntimeSurfaceProfile, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
-import { HostedConnectionPill, HostedHostSwitcher, PrimaryHubOfflineBanner } from "../hosted/HostedConnectionPill.tsx";
+import { HostedConnectionPill, HostedHostSwitcher, HostedUpdatePill, PrimaryHubOfflineBanner } from "../hosted/HostedConnectionPill.tsx";
 import { CodeJoinGate } from "../onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "../onboarding/CodeJoinDock.tsx";
 import { AccountJoinDock } from "../onboarding/AccountJoinDock.tsx";
@@ -271,14 +271,17 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     <HintTooltip label={webT("app.demoTooltip")} describe><span data-demo-tag="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span></HintTooltip>
   ) : null;
   const hostedSnap = useHostedWorkspaceStore();
+  const canSignOutHosted = isHostedBrowserOrigin() && hostedSnap.fakeScene === null;
   const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => {
     const mergedActions = hostedSnap.active ? (
       <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <HostedUpdatePill />
         <HostedHostSwitcher hosts={hostedSnap.hosts} activeNodeId={hostedSnap.activeNodeId} />
         <HostedConnectionPill
           path={hostedSnap.path}
           relayHost={hostedSnap.relayHost}
           activeNodeId={hostedSnap.activeNodeId}
+          {...(canSignOutHosted ? { onSignOut: () => signOutHostedAuth() } : {})}
         />
         {actions}
       </div>

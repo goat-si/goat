@@ -1,7 +1,7 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { useGT, useMessages } from "gt-react";
 import { useCommandPaletteSettingsItems } from "../../../../components/useCommandPaletteSettingsItems";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   resolveThreadReferenceCopyTarget,
   threadChipCopyTarget,

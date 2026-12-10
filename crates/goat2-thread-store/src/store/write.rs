@@ -10,7 +10,7 @@ impl Store {
         let mut lines: Vec<LogLine> = Vec::new();
         let mut pending_blobs: Vec<(usize, String, String)> = Vec::new();
         let mut finished = false;
-        let at = now_rfc3339();
+        let at = now_rfc3339()?;
         for mut event in events {
             let blob_text = self.validate(slot, &card, &fold_state, &mut event)?;
             if !matches!(event, LogEvent::ItemCompleted(_)) {

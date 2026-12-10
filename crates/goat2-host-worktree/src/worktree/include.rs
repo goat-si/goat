@@ -270,7 +270,7 @@ mod fd {
         let (tmp, bytes) = loop {
             attempt += 1;
             let tmp = CString::new(format!(".goat-include-{:016x}.tmp", rand::random::<u64>()))
-                .expect("no NUL");
+                .map_err(|e| Skip::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)))?;
             let mut created = false;
             match stage(&source, &meta, &ddir, &tmp, limit, &mut created) {
                 Ok(bytes) => break (tmp, bytes),

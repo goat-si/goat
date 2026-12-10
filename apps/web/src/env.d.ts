@@ -409,5 +409,9 @@ declare global {
   interface ImportMetaEnv {
     readonly VITE_GOAT2_MODE?: string;
     readonly VITE_GOAT2_COMMIT?: string;
+    readonly VITE_GOAT2_HOSTED?: string;
+    readonly VITE_GOAT2_CHANNEL?: string;
+    readonly VITE_GOAT2_BUILT_AT?: string;
+    readonly VITE_GOAT2_RELEASE_TAG?: string;
   }
 }

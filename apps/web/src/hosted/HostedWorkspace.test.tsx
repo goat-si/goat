@@ -11,7 +11,8 @@ import {
   extractAndStripPairingFragment,
   resolveRuntimeSurfaceProfile,
 } from "./hostedRuntime.ts";
-import { HostedConnectionPill, HostedHostSwitcher, PrimaryHubOfflineBanner } from "./HostedConnectionPill.tsx";
+import { HostedConnectionPill, HostedHostSwitcher, HostedUpdatePill, PrimaryHubOfflineBanner } from "./HostedConnectionPill.tsx";
+import { resetHostedVersionStore } from "./hostedVersion.ts";
 import {
   AllHostsOfflineScreen,
   HostedSessionRevokedDialog,
@@ -40,6 +41,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   __resetHostedWorkspaceStoreForTests();
+  resetHostedVersionStore();
   document.body.innerHTML = "";
   setWebLocaleForTest(null);
   vi.restoreAllMocks();
@@ -107,16 +109,44 @@ describe("M6 Hosted Runtime & #fragment Hygiene", () => {
 });
 
 describe("M6 Hosted Workspace UI Components", () => {
-  it("renders TopBar connection pill popover, host switcher online-first, and Step 4 offline banner", () => {
+  it("renders TopBar connection pill popover with build stamp, sign-out, Escape-close, update pill, and Step 4 offline banner", () => {
     const snap = buildFakeHostedSnapshot("hosted-workspace");
     const onSelectNode = vi.fn();
+    const onSignOut = vi.fn();
+    const onReload = vi.fn();
+    resetHostedVersionStore({
+      running: {
+        commit: "8e553ac400000000000000000000000000000000",
+        shortCommit: "8e553ac",
+        channel: "nightly",
+        builtAt: "2026-12-07T03:19:00Z",
+      },
+      snapshot: {
+        updateAvailable: true,
+        lastCheckedAt: Date.now(),
+        latest: {
+          commit: "3aaaf1a367ffbcca143b21259acb17186612971a",
+          shortCommit: "3aaaf1a",
+          channel: "nightly",
+          builtAt: "2026-12-10T15:00:00Z",
+        },
+      },
+    });
     const { container } = mountNode(
       <div>
+        <HostedUpdatePill onReload={onReload} />
         <HostedHostSwitcher hosts={snap.hosts} activeNodeId={snap.activeNodeId} onSelectNode={onSelectNode} />
-        <HostedConnectionPill path={snap.path} relayHost={snap.relayHost} activeNodeId={snap.activeNodeId} />
+        <HostedConnectionPill path={snap.path} relayHost={snap.relayHost} activeNodeId={snap.activeNodeId} onSignOut={onSignOut} />
         <PrimaryHubOfflineBanner hosts={snap.hosts} activeNodeId={snap.activeNodeId} onSelectNode={onSelectNode} />
       </div>,
     );
+
+    const updatePill = container.querySelector<HTMLButtonElement>("[data-hosted-update-pill]");
+    expect(updatePill?.textContent).toContain("Update available · Reload");
+    act(() => {
+      updatePill?.click();
+    });
+    expect(onReload).toHaveBeenCalledTimes(1);
 
     expect(container.querySelector("[data-hosted-primary-offline-banner]")?.textContent).toContain("mbp-hub");
     const failoverBtn = container.querySelector<HTMLButtonElement>('[data-hosted-failover-btn="node-mac-studio"]');
@@ -126,16 +156,30 @@ describe("M6 Hosted Workspace UI Components", () => {
     });
     expect(onSelectNode).toHaveBeenCalledWith("node-mac-studio");
 
-    // Open connection path popover and verify E2EE copy + native app deep link.
+    // Open connection path popover and verify E2EE copy, build stamp, native app deep link, Escape close, and Sign out.
     const pillBtn = container.querySelector<HTMLButtonElement>("[data-hosted-path-trigger]");
     act(() => {
       pillBtn?.click();
     });
     const popover = container.querySelector("[data-hosted-path-popover]");
     expect(popover?.textContent).toContain("relay.trygoat.ai");
+    expect(popover?.querySelector("[data-hosted-build-stamp]")?.textContent).toContain("nightly · 8e553ac");
     expect(popover?.querySelector<HTMLAnchorElement>("[data-hosted-open-native-app]")?.getAttribute("href")).toBe(
       "goat2://open?node=node-mbp-hub",
     );
+
+    act(() => {
+      popover?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector("[data-hosted-path-popover]")).toBeNull();
+
+    act(() => {
+      pillBtn?.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>("[data-hosted-popover-signout]")?.click();
+    });
+    expect(onSignOut).toHaveBeenCalledTimes(1);
   });
 
   it("renders AllHostsOfflineScreen, HostedTierGatedScreen, and focus-trapped HostedSessionRevokedDialog", () => {

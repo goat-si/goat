@@ -177,7 +177,10 @@ pub fn creation_holder(reason: &str) -> Option<HolderState> {
     let rest = reason.strip_prefix(LOCK_PREFIX)?;
     let pid: u32 = rest.split('-').next()?.parse().ok()?;
     if pid == std::process::id() {
-        let live = ACTIVE_LOCKS.lock().unwrap().contains(reason);
+        let live = ACTIVE_LOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(reason);
         return Some(if live {
             HolderState::Live
         } else {
@@ -209,7 +212,10 @@ fn pid_alive(pid: u32) -> bool {
 fn disk_space_for(path: &Path, branch: Option<&str>) -> Option<DiskSpace> {
     #[cfg(test)]
     if let Some(b) = branch
-        && let Some(space) = test_hooks::DISK_SPACE.lock().unwrap().get(b)
+        && let Some(space) = test_hooks::DISK_SPACE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(b)
     {
         return Some(*space);
     }
@@ -277,7 +283,10 @@ impl Drop for LockGuard {
         if !self.armed {
             return;
         }
-        ACTIVE_LOCKS.lock().unwrap().remove(&self.reason);
+        ACTIVE_LOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.reason);
         let (git, cwd, path, reason) = (
             self.git.clone(),
             self.cwd.clone(),
@@ -568,20 +577,30 @@ pub async fn create_worktree_cancellable(
         if lock_on_add {
             args.extend(["--lock".into(), "--reason".into(), lock_reason.clone()]);
         }
-        if creates_branch {
-            args.extend(["-b".into(), new_branch.unwrap().to_string()]);
+        if let Some(branch) = new_branch.filter(|_| creates_branch) {
+            args.extend(["-b".into(), branch.to_string()]);
         }
-        let start = if existing == Some(ExistingBranch::Added) {
-            new_branch.unwrap().to_string()
-        } else {
-            input.ref_name.clone()
+        let start = match (existing, new_branch) {
+            (Some(ExistingBranch::Added), Some(branch)) => branch.to_string(),
+            (Some(ExistingBranch::Added), None) => {
+                return Err(GitCommandError::new(
+                    OP,
+                    cwd,
+                    GitFailureReason::InvalidInput,
+                    "Existing branch has no name",
+                ));
+            }
+            _ => input.ref_name.clone(),
         };
         args.extend(["--".into(), path_str.clone(), start]);
         let mut env = vec![("GIT_PROGRESS_DELAY".to_string(), "0".to_string())];
         if input.skip_setup_hook {
             env.push(("GOAT_WORKTREE_SETUP".into(), "0".into()));
         }
-        ACTIVE_LOCKS.lock().unwrap().insert(lock_reason.clone());
+        ACTIVE_LOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(lock_reason.clone());
         let mut lock_guard = LockGuard {
             git: git.clone(),
             cwd: cwd.to_path_buf(),
@@ -668,8 +687,7 @@ pub async fn create_worktree_cancellable(
                 )
                 .await?;
             }
-            if creates_branch {
-                let branch = new_branch.unwrap();
+            if let Some(branch) = new_branch.filter(|_| creates_branch) {
                 let start = if input.ref_name == "-" {
                     "@{-1}"
                 } else {
@@ -701,7 +719,10 @@ pub async fn create_worktree_cancellable(
             // The guard stays armed until the unlock finished: a cancellation during it still
             // releases the lock (the guard's drop unlocks again; unlocking twice is harmless).
             unlock_if_ours(git, cwd, &path, &lock_reason).await;
-            ACTIVE_LOCKS.lock().unwrap().remove(&lock_reason);
+            ACTIVE_LOCKS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&lock_reason);
             lock_guard.armed = false;
             if error.detail.contains("already exists") && error.detail.contains("branch") {
                 error.reason = GitFailureReason::BranchAlreadyExists;
@@ -747,7 +768,10 @@ pub async fn create_worktree_cancellable(
                         path.display()
                     );
                 } else if let Some(g) = guard.as_mut() {
-                    ACTIVE_LOCKS.lock().unwrap().remove(&g.reason);
+                    ACTIVE_LOCKS
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&g.reason);
                     g.armed = false;
                 }
                 return Err(error);

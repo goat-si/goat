@@ -1,12 +1,12 @@
-import { foldMachineInterest } from "@goat2/client";
 import {
   RECONNECT_BASE_DELAY_MS,
   RECONNECT_HEALTHY_RESET_MS,
   RECONNECT_MAX_DELAY_MS,
   createReconnectBackoff,
+  foldMachineInterest,
   fullJitterBackoffMs,
   type ReconnectBackoffController,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client";
 
 export {
   RECONNECT_BASE_DELAY_MS,

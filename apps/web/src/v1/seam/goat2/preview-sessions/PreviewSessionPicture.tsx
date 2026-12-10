@@ -20,6 +20,7 @@ import { GlobeIcon, LockIcon, MonitorIcon, MousePointerClickIcon, SmartphoneIcon
 import { toastManager } from "../../../components/ui/toast";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { browserReloadChord } from "../../../../ui-state/browserReloadShortcut.ts";
 import { useAssetUrls } from "../../assets/assetUrls.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
@@ -484,6 +485,15 @@ export function PreviewSessionPicture({
       }
       keyEvent.preventDefault();
       keyEvent.stopPropagation();
+      // A page never gets the browser's reload chords as keys, so a browser session reloads through its reload input
+      // (hard reload bypasses the cache), once per press.
+      const reload = surface === "browser" ? browserReloadChord(keyEvent, navigator.platform) : null;
+      if (reload !== null) {
+        if (action === "down" && !keyEvent.repeat) {
+          sendLiveInput({ type: "reload", ...(reload === "hard-reload" ? { ignoreCache: true } : {}) });
+        }
+        return;
+      }
       sendLiveInput({
         type: "key",
         action,

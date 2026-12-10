@@ -379,7 +379,9 @@ impl AssetService {
             let Ok(index_path) = self.index_path(thread_id) else {
                 return false;
             };
-            let _guard = self.index_lock.lock().expect("asset index");
+            let Ok(_guard) = self.index_lock.lock() else {
+                return false;
+            };
             let Ok(index) = Self::read_index(&index_path) else {
                 return false;
             };

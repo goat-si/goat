@@ -7,6 +7,8 @@ import type { FleetControlSyncResult, FleetFallbackNotice } from "../../fleet/fl
 import { readHostDrainStates, type HostDrainState } from "../../fleet/fleetControlMeta.ts";
 import { useLanConnections } from "./lanConnectionsStore.ts";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
+import { isHostedWeb } from "../../hosted/hostedHttp.ts";
+import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 
 export const FONT = '"SF Pro", system-ui, sans-serif';
@@ -612,13 +614,17 @@ export function MachineDetailsDisclosure({
   }, []);
 
   const nodeId = machine.status.machine.nodeId;
+  const liveHttpBase = hostHttpBase();
+  const hostedSession = (isHostedWeb() || isHostedBrowserOrigin()) && liveHttpBase === null;
   const endpoint = current
-    ? hostHttpBase() || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8787")
+    ? hostedSession
+      ? null
+      : liveHttpBase || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8787")
     : null;
   const mcpUrl = endpoint !== null ? `${endpoint.replace(/\/$/, "")}/mcp` : null;
 
   const routeLabel = current
-    ? webT("settings.machines.detailsRouteLocal")
+    ? webT(hostedSession ? "hosted.pathRelayE2ee" : "settings.machines.detailsRouteLocal")
     : machine.status.path === "relay"
       ? webT("settings.machines.detailsRouteRelay")
       : machine.status.directRoute === "lan"

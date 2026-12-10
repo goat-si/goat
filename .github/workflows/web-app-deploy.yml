@@ -1,7 +1,10 @@
-# Hosted Browser Workspace deploy (M6): lightweight static web build + SRI + Cloudflare Pages deploy.
+# Hosted Browser Workspace deploy (M6): lightweight static web build + SRI + version.json + Cloudflare Pages deploy.
 # Never builds Rust, Electron, or Windows targets; runs in ~2 minutes on ubuntu-latest.
 # - workflow_dispatch (channel=nightly) or prerelease tag (goat2-v*-*) -> nightly.app.trygoat.ai (project: goat2-web, branch: goat2)
-# - workflow_dispatch (channel=production) or clean stable tag (goat2-vX.Y.Z) -> app.trygoat.ai (project: goat2-web, branch: production)
+# - workflow_dispatch (channel=production) or clean stable tag (goat2-vX.Y.Z) -> app.trygoat.ai (project: goat2-web, branch: production; set CF_PAGES_PROJECT_PROD if prod uses a separate Pages project)
+# Note: On goat-si/goat, missing CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID FAILS loud on both tag push and
+# workflow_dispatch so nightly/prod web deploys can never silently appear green while serving a stale build.
+# Forks remain safe on tag push (warn + Step Summary + exit 0).
 name: Web App Deploy
 
 on:
@@ -46,6 +49,8 @@ jobs:
           INPUT_CHANNEL: ${{ inputs.channel }}
           INPUT_SHA: ${{ inputs.sha }}
           REF_NAME: ${{ github.ref_name }}
+          CF_PAGES_PROJECT_PROD: ${{ vars.CF_PAGES_PROJECT_PROD }}
+          CF_PAGES_PROJECT_NIGHTLY: ${{ vars.CF_PAGES_PROJECT_NIGHTLY }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -102,12 +107,18 @@ jobs:
             exit 1
           fi
 
+          release_tag=""
+          if [ "$EVENT_NAME" = "push" ]; then
+            release_tag="$ref"
+          fi
+
           {
             printf 'channel=%s\n' "$channel"
             printf 'project=%s\n' "$project"
             printf 'branch=%s\n' "$branch"
             printf 'domain=%s\n' "$domain"
             printf 'ref=%s\n' "$ref"
+            printf 'release_tag=%s\n' "$release_tag"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -124,25 +135,54 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build hosted web with SRI and CSP headers
+      - name: Build hosted web with SRI, version.json, and CSP headers
+        id: build
         shell: bash
+        env:
+          DEPLOY_CHANNEL: ${{ steps.target.outputs.channel }}
+          DEPLOY_RELEASE_TAG: ${{ steps.target.outputs.release_tag }}
         run: |
           set -euo pipefail
-          VITE_GOAT2_COMMIT="$(git rev-parse HEAD)" pnpm --filter @goat2/web build:hosted
+          commit_sha="$(git rev-parse HEAD)"
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          VITE_GOAT2_COMMIT="$commit_sha" \
+          VITE_GOAT2_CHANNEL="$DEPLOY_CHANNEL" \
+          VITE_GOAT2_BUILT_AT="$built_at" \
+          VITE_GOAT2_RELEASE_TAG="$DEPLOY_RELEASE_TAG" \
+          pnpm --filter @goat2/web build:hosted
+          {
+            printf 'commit=%s\n' "$commit_sha"
+            printf 'built_at=%s\n' "$built_at"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Verify SRI and Cloudflare Pages headers
+      - name: Verify SRI, version.json, and Cloudflare Pages headers
         shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ steps.build.outputs.commit }}
+          EXPECTED_CHANNEL: ${{ steps.target.outputs.channel }}
         run: |
           set -euo pipefail
           grep -q 'integrity="sha384-' apps/web/dist-hosted/index.html
           grep -q "Cross-Origin-Opener-Policy: same-origin" apps/web/dist-hosted/_headers
           grep -q "Cross-Origin-Embedder-Policy: credentialless" apps/web/dist-hosted/_headers
+          grep -q "Cache-Control: no-store" apps/web/dist-hosted/_headers
+          grep -q "! Cache-Control" apps/web/dist-hosted/_headers
+          grep -q "Cache-Control: public, max-age=31536000, immutable" apps/web/dist-hosted/_headers
+          grep -q "media-src 'self' blob: data:" apps/web/dist-hosted/_headers
           grep -q "https://auth.trygoat.ai" apps/web/dist-hosted/_headers
           grep -q "wss://relay.trygoat.ai" apps/web/dist-hosted/_headers
           grep -q "https://158-180-76-7.sslip.io" apps/web/dist-hosted/_headers
           grep -q "wss://158-180-76-7.sslip.io" apps/web/dist-hosted/_headers
           if grep -qE '\*\.sslip\.io|\*\.nip\.io' apps/web/dist-hosted/_headers; then exit 1; else rc=$?; [ "$rc" -eq 1 ] || exit "$rc"; fi
           if grep -qE '\*\.sslip\.io|\*\.nip\.io' apps/web/dist-hosted/index.html; then exit 1; else rc=$?; [ "$rc" -eq 1 ] || exit "$rc"; fi
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync("apps/web/dist-hosted/version.json", "utf8"));
+            if (data.commit !== process.env.EXPECTED_COMMIT) throw new Error("version.json commit mismatch");
+            if (data.channel !== process.env.EXPECTED_CHANNEL) throw new Error("version.json channel mismatch");
+            if (typeof data.shortCommit !== "string" || data.shortCommit.length < 7) throw new Error("version.json shortCommit invalid");
+            if (typeof data.builtAt !== "string" || Number.isNaN(Date.parse(data.builtAt))) throw new Error("version.json builtAt invalid");
+          '
 
       - name: Deploy to Cloudflare Pages
         shell: bash
@@ -150,21 +190,74 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          CHANNEL: ${{ steps.target.outputs.channel }}
           PROJECT: ${{ steps.target.outputs.project }}
           BRANCH: ${{ steps.target.outputs.branch }}
+          DOMAIN: ${{ steps.target.outputs.domain }}
+          RELEASE_TAG: ${{ steps.target.outputs.release_tag }}
+          COMMIT_SHA: ${{ steps.build.outputs.commit }}
+          BUILT_AT: ${{ steps.build.outputs.built_at }}
         run: |
           set -euo pipefail
-          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-              echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secret" >&2
+          missing=""
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            missing="CLOUDFLARE_API_TOKEN"
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            missing="${missing:+$missing, }CLOUDFLARE_ACCOUNT_ID"
+          fi
+
+          if [ -n "$missing" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$REPOSITORY" = "goat-si/goat" ]; then
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                {
+                  echo "### Hosted Web Deploy Blocked (Missing Secrets)"
+                  echo ""
+                  echo "- **Repository:** \`$REPOSITORY\`"
+                  echo "- **Channel:** \`$CHANNEL\` (\`https://$DOMAIN\`)"
+                  echo "- **Commit:** \`$COMMIT_SHA\`"
+                  echo "- **Missing repository secret(s):** \`$missing\`"
+                  echo ""
+                  echo "Configure \`CLOUDFLARE_API_TOKEN\` (Cloudflare Pages: Edit) and \`CLOUDFLARE_ACCOUNT_ID\` in repository Actions secrets, then re-run this workflow."
+                } >> "$GITHUB_STEP_SUMMARY"
+              fi
+              echo "::error::Missing Cloudflare Pages deploy secret(s) on $REPOSITORY: $missing (refusing to silently skip deploy for $DOMAIN)" >&2
               exit 1
             fi
-            echo "::warning::Skipping Cloudflare Pages upload because CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secrets are not configured on this repo (SRI & CSP verification passed; set secrets or deploy via wrangler CLI)"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### Hosted Web Deploy Skipped (Fork Without Cloudflare Secrets)"
+                echo ""
+                echo "- **Repository:** \`$REPOSITORY\`"
+                echo "- **Channel:** \`$CHANNEL\`"
+                echo "- **Commit:** \`$COMMIT_SHA\`"
+                echo "- **Verification:** SRI, CSP, \`_headers\`, and \`version.json\` passed."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "::warning::Skipping Cloudflare Pages upload on fork $REPOSITORY because $missing secret(s) are not configured (SRI, CSP & version.json verification passed)"
             exit 0
           fi
+
           # Exact version (npm versions are immutable): this step holds the Cloudflare deploy token.
           npx --yes wrangler@4.171.1 pages deploy apps/web/dist-hosted \
             --project-name="$PROJECT" \
             --branch="$BRANCH" \
-            --commit-hash="$(git rev-parse HEAD)" \
+            --commit-hash="$COMMIT_SHA" \
             --commit-dirty=false
+
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Hosted Web Deployed"
+              echo ""
+              echo "- **Channel:** \`$CHANNEL\`"
+              echo "- **Domain:** https://$DOMAIN"
+              echo "- **Version manifest:** https://$DOMAIN/version.json"
+              echo "- **Cloudflare Pages:** \`$PROJECT\` (branch \`$BRANCH\`)"
+              echo "- **Commit:** \`$COMMIT_SHA\`"
+              if [ -n "${RELEASE_TAG:-}" ]; then
+                echo "- **Release tag:** \`$RELEASE_TAG\`"
+              fi
+              echo "- **Built at (UTC):** \`$BUILT_AT\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

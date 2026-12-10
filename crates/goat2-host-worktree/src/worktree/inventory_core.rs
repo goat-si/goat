@@ -266,7 +266,7 @@ pub static STATUS_PROBES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, 
 pub fn count_status_probe(repository: &Path) {
     *STATUS_PROBES
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry(real(repository))
         .or_default() += 1;
 }

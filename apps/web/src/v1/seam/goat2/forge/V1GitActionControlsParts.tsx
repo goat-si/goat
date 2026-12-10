@@ -3,7 +3,7 @@ import { useState } from "react";
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope, EnvironmentId, ThreadId } from "@goat/contracts";
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
-import { formatDiffCount } from "@goat/client-runtime/diff-count";
+import { formatDiffCount } from "@goat2/client/diff-count";
 import type { PullRequestChangeBreakdown } from "@goat/contracts";
 import type { GitStatusResult, PullRequestSummary } from "@goat2/contracts-rs";
 import { ChangeBreakdownGrid } from "../../../components/pullRequest/ChangeBreakdownGrid";

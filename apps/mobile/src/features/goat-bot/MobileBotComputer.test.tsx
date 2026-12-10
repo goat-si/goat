@@ -1,7 +1,11 @@
+import { formatMessage } from "generaltranslation";
+import { hashSource } from "generaltranslation/id";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { BotId, EnvironmentId } from "@goat/contracts";
+import { SafeGTContext, type SafeGTFn } from "../../i18n/safeGT";
+import ko from "../../i18n/translations/ko.json";
 
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -150,6 +154,37 @@ it("a failure can be tried again", async () => {
   );
   await act(async () => again?.click());
   expect(state.refresh).toHaveBeenCalledTimes(1);
+});
+
+it("says its offline, empty and failure states in the person's language", async () => {
+  const koGT: SafeGTFn = (source, vars) => {
+    const translated = (ko as Record<string, string>)[hashSource({ source, dataFormat: "ICU" })];
+    expect(translated, source).toBeDefined();
+    return formatMessage(translated ?? source, { locales: "ko", variables: vars as Record<string, string> });
+  };
+  const renderKo = async (props: Props = {}) => {
+    document.body.appendChild(container);
+    if (!root) root = createRoot(container);
+    await act(async () =>
+      root?.render(
+        <SafeGTContext value={koGT}>
+          <MobileBotComputer environmentId={environmentId} connected botId={null} {...props} />
+        </SafeGTContext>,
+      ),
+    );
+  };
+  setup({ tasks: [] });
+  await renderKo();
+  expect(container.textContent).toContain("실행 중인 작업 없음");
+  expect(container.textContent).toContain("GOAT Bot이(가) 시작한 작업이 실행 중인 컴퓨터와 함께 여기에 표시돼요.");
+  await renderKo({ connected: false });
+  expect(container.textContent).toBe("GOAT Bot이(가) 오프라인이라 실행 중인 작업을 볼 수 없어요.");
+  setup(null, new Error("socket"));
+  await renderKo();
+  expect(container.textContent).toBe("GOAT Bot의 실행 중인 작업을 불러오지 못했어요.다시 시도");
+  setup(null, { _tag: "EnvironmentAuthorizationError" });
+  await renderKo();
+  expect(container.textContent).toBe("이 기기에서는 GOAT Bot의 작업을 볼 수 없어요.");
 });
 
 it("shows a denied read without offering a retry", async () => {

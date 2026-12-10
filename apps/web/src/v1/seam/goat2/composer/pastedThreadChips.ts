@@ -2,8 +2,8 @@
 // it (or an agent's `goat-thread://` link) stacks a removable chip naming the thread and, for another machine, its
 // machine. The chip sends as the composer's thread reference, so the agent gets the thread's context record.
 import type { MachineRef } from "@goat2/contracts-rs";
-import { shortThreadIdLabel } from "@goat/client-runtime/remote-reports";
-import type { PastedThreadLink } from "@goat/client-runtime/thread-link-paste";
+import { shortThreadIdLabel } from "@goat2/client/remote-reports";
+import type { PastedThreadLink } from "@goat2/client/thread-link-paste";
 import { resolveThreadLinkKey, threadKey } from "../../../../host/threadIdentity.ts";
 import { createThreadChipAttrs, type ThreadChipAttrs } from "./composerChipNodes.tsx";
 

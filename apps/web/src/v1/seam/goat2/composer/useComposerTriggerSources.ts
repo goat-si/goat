@@ -45,7 +45,7 @@ export {
   type WorkspacePathSearchResult,
   type WorkspaceSearchEntriesFn,
 };
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { resolveModelShortName } from "./modelShortName";

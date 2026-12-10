@@ -188,8 +188,15 @@ struct LiveSlot {
 }
 
 impl LiveSlot {
+    /// The counts. The sections below only add, subtract and insert, so a poisoned lock still
+    /// holds whole counts: recovering it keeps one panic elsewhere from refusing every later place.
+    fn lock(live: &Mutex<Live>) -> std::sync::MutexGuard<'_, Live> {
+        live.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn take(live: &Arc<Mutex<Live>>, node: &str, limits: Limits) -> Option<LiveSlot> {
-        let mut l = live.lock().expect("live counts");
+        let mut l = Self::lock(live);
         let n = l.per_node.get(node).copied().unwrap_or(0);
         if l.total >= limits.total || n >= limits.per_node {
             return None;
@@ -205,7 +212,7 @@ impl LiveSlot {
 
 impl Drop for LiveSlot {
     fn drop(&mut self) {
-        let mut l = self.live.lock().expect("live counts");
+        let mut l = Self::lock(&self.live);
         l.total -= 1;
         if let Some(n) = l.per_node.get_mut(&self.node) {
             *n -= 1;

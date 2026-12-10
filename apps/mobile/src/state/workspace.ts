@@ -18,7 +18,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "./presentation";
 import { createWorkspaceConnectionAtoms } from "./workspace-connection-atoms";
 
-export { mapHotShellMachineToWorkspaceEnvironment };
+export { hotShellEnvironmentsAtom, mapHotShellMachineToWorkspaceEnvironment };
 
 export const workspaceConnections = createWorkspaceConnectionAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

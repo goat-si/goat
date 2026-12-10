@@ -6,8 +6,9 @@
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { onClearHostedAssetBlobs } from "../../../hosted/hostedHttp.ts";
 import type { AssetUrlState } from "./assetUrls.ts";
-import { mintThreadAssetUrl, revokeMintedBlobUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
+import { mintThreadAssetUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
 import { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
 
 const LOADING: AssetUrlState = { _tag: "Loading" };
@@ -18,6 +19,9 @@ const MAX_CACHED = 200;
 /** A minted URL and the client's disconnect count when it was minted: any later disconnect may be a host restart. */
 type CachedAssetUrl = MintedAssetUrl & { readonly disconnects: number };
 const cache = new Map<string, CachedAssetUrl>();
+onClearHostedAssetBlobs(() => {
+  cache.clear();
+});
 const clientIds = new WeakMap<object, number>();
 let nextClientId = 0;
 const noSubscribe = () => () => {};
@@ -46,10 +50,7 @@ export function useLongLivedAssetUrl(environmentId: EnvironmentId | null, resour
   const disconnects = useSyncExternalStore(client?.subscribe ?? noSubscribe, () => client?.getSnapshot().disconnectCount ?? 0);
   const [state, setState] = useState<AssetUrlState>(LOADING);
   // Host URLs end with the host process (tokens live in its memory): a lost connection may be a restart.
-  if (!open && cache.size > 0) {
-    for (const entry of cache.values()) revokeMintedBlobUrl(entry.url);
-    cache.clear();
-  }
+  if (!open && cache.size > 0) cache.clear();
   useEffect(() => {
     if (environmentId === null) return;
     if (client === null || threadId === null || attachmentId === null) {
@@ -71,16 +72,11 @@ export function useLongLivedAssetUrl(environmentId: EnvironmentId | null, resour
     void mintThreadAssetUrl(client, threadId, attachmentId).then(
       (minted) => {
         if (minted !== null) {
-          const previous = cache.get(key);
-          if (previous && previous.url !== minted.url) revokeMintedBlobUrl(previous.url);
           cache.delete(key);
           cache.set(key, { ...minted, disconnects });
           if (cache.size > MAX_CACHED) {
             const oldest = cache.keys().next().value;
-            if (oldest !== undefined) {
-              revokeMintedBlobUrl(cache.get(oldest)?.url);
-              cache.delete(oldest);
-            }
+            if (oldest !== undefined) cache.delete(oldest);
           }
         }
         if (!cancelled) setState(minted === null ? FAILURE : { _tag: "Success", url: minted.url, expiresAt: minted.expiresAt });

@@ -9105,3 +9105,186 @@ async fn usage_limit_failed_turn_emits_usage_limited_with_reset_at_before_turn_f
     );
     finish(h).await;
 }
+
+/// Runs the recorded turn with `retries` (`error` notifications with `willRetry`) before its
+/// completion, which fails with `error`; returns what the driver emitted.
+async fn failed_turn_events(name: &str, retries: Vec<Value>, error: Value) -> Vec<EngineEvent> {
+    failed_turn_events_in(name, retries, error, None).await
+}
+
+/// [failed_turn_events] with the provider instance's launch setting `TZ` for the Codex process.
+async fn failed_turn_events_in(
+    name: &str,
+    retries: Vec<Value>,
+    error: Value,
+    instance_tz: Option<&str>,
+) -> Vec<EngineEvent> {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = t.entries.clone();
+    let complete_pos = entries
+        .iter()
+        .position(|e| method_of(e) == Some("turn/completed"))
+        .expect("turn/completed");
+    let turn_id = recorded_turn(&t);
+    let thread_id = recorded_thread(&t);
+    entries[complete_pos] = emit(json!({
+        "method": "turn/completed",
+        "params": {
+            "threadId": thread_id,
+            "turn": {"id": turn_id, "items": [], "status": "failed", "error": error}
+        }
+    }));
+    for retry in retries.into_iter().rev() {
+        entries.insert(
+            complete_pos,
+            emit(json!({
+                "method": "error",
+                "params": {"threadId": thread_id, "turnId": turn_id, "willRetry": true, "error": retry}
+            })),
+        );
+    }
+    let t = synthetic(name, entries);
+    let instance = instance_tz.map(|tz| goat2_engine_api::ProviderTarget {
+        instance_id: ProviderInstanceId::new("codex"),
+        launch: Some(goat2_engine_api::LaunchSpec {
+            binary: None,
+            args: Vec::new(),
+            env: [("TZ".to_owned(), tz.to_owned())].into_iter().collect(),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    });
+    let mut h = CodexEngineFactory::new(options(&t))
+        .start(spec(RuntimeMode::ApprovalRequired, None).with_instance(instance))
+        .await
+        .expect("start against the fake codex");
+    let started = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    let events = until(&mut h, is_finished).await;
+    finish(h).await;
+    events
+}
+
+/// goat-si/goat#5084: a rate limit (`rateLimitExceeded`, any HTTP 429, a 429 retry exhaustion)
+/// is never a usage limit: Codex's retries show as provider-error retries and the failed turn
+/// fails like any other, with no `UsageLimited` (so the host opens no usage-limit request).
+#[tokio::test]
+async fn a_rate_limit_is_never_reported_as_a_usage_limit() {
+    let rate_limited = json!({
+        "message": "Reconnecting... 1/5",
+        "additionalDetails": "Rate limit reached. Please try again in 6.48s.",
+        "codexErrorInfo": "rateLimitExceeded"
+    });
+    let http_429 = json!({
+        "message": "Reconnecting... 2/5",
+        "codexErrorInfo": {"responseStreamConnectionFailed": {"httpStatusCode": 429}}
+    });
+    for (name, retries, terminal) in [
+        (
+            "rate-limit-terminal",
+            vec![],
+            json!({"message": "rate_limit_exceeded", "codexErrorInfo": "rateLimitExceeded"}),
+        ),
+        (
+            "rate-limit-exhausted-429",
+            vec![rate_limited.clone(), http_429.clone()],
+            json!({
+                "message": "exceeded retry limit, last status: 429 Too Many Requests",
+                "codexErrorInfo": {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}
+            }),
+        ),
+        (
+            "rate-limit-http-429",
+            vec![http_429.clone()],
+            json!({
+                "message": "unexpected status 429 Too Many Requests",
+                "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 429}}
+            }),
+        ),
+    ] {
+        let expected_retries = retries.len();
+        let events = failed_turn_events(name, retries, terminal).await;
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::UsageLimited { .. })),
+            "{name}: {events:#?}"
+        );
+        let retries: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ProviderRetry { failure, retry, .. } => {
+                    Some((failure.class.clone(), retry.retry_delay_ms))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retries.len(), expected_retries, "{name}");
+        assert!(
+            retries
+                .iter()
+                .all(|(class, _)| *class == goat2_contracts::ProviderFailureClass::ProviderError),
+            "{name}: {retries:?}"
+        );
+        if expected_retries == 2 {
+            assert_eq!(retries[0].1, Some(6_480), "{name}: the wait the text names");
+        }
+        assert!(
+            matches!(
+                events.last(),
+                Some(EngineEvent::TurnFinished {
+                    outcome: TurnOutcome::Failed { .. },
+                    ..
+                })
+            ),
+            "{name}: {events:#?}"
+        );
+    }
+}
+
+/// goat-si/goat#5084: with no rate-limit snapshot (a proxy stripped it), a usage limit takes its
+/// reset from the time Codex writes into its error text, on the retry and on the failed turn,
+/// read in the zone the provider instance's launch gives the Codex process.
+#[tokio::test]
+async fn a_usage_limit_without_a_snapshot_takes_its_reset_from_the_error_text() {
+    let text = "You've hit your usage limit. Try again at Dec 1st, 2030 12:05 AM.";
+    let events = failed_turn_events_in(
+        "usage-limit-text-reset",
+        vec![json!({
+            "message": "Reconnecting... 1/5",
+            "additionalDetails": text,
+            "codexErrorInfo": "usageLimitExceeded"
+        })],
+        json!({"message": text, "codexErrorInfo": "usageLimitExceeded"}),
+        Some("Asia/Dhaka"),
+    )
+    .await;
+    let resets: Vec<Option<String>> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::UsageLimited { reset_at, .. } => Some(reset_at.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resets.len(), 2, "{events:#?}");
+    for reset in &resets {
+        // 12:05 AM on Dec 1st in Dhaka (UTC+6), plus the minute Codex drops.
+        assert_eq!(reset.as_deref(), Some("2030-11-30T18:06:00.000Z"));
+    }
+    let retry_reset = events.iter().find_map(|e| match e {
+        EngineEvent::ProviderRetry { failure, .. } => Some(failure.reset_at.clone()),
+        _ => None,
+    });
+    assert_eq!(retry_reset, Some(Some(resets[0].clone())));
+}

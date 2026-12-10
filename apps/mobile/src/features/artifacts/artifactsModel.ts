@@ -191,10 +191,19 @@ export function asListPage(value: unknown): ArtifactListPage | null {
   };
 }
 
-/** Reads every list page (at most [ARTIFACT_LIST_MAX_PAGES]) through `fetchPage`. */
+/** Every listed artifact, and whether the read reached the host's last page (false when it stopped at the page cap). */
+export interface ArtifactListRead {
+  readonly records: ReadonlyArray<ArtifactRecord>;
+  readonly complete: boolean;
+}
+
+/**
+ * Reads every list page (at most [ARTIFACT_LIST_MAX_PAGES]) through `fetchPage`. The host pages by creation time and
+ * id, so a read that reaches the last page holds every artifact that existed throughout it.
+ */
 export function readAllArtifactPages<E, R>(
   fetchPage: (cursor: string | null) => Effect.Effect<unknown, E, R>,
-): Effect.Effect<ReadonlyArray<ArtifactRecord>, E | ArtifactsLocalError, R> {
+): Effect.Effect<ArtifactListRead, E | ArtifactsLocalError, R> {
   return Effect.gen(function* () {
     const records: ArtifactRecord[] = [];
     let cursor: string | null = null;
@@ -206,7 +215,7 @@ export function readAllArtifactPages<E, R>(
       cursor = read.nextCursor;
       if (cursor === null) break;
     }
-    return records;
+    return { records, complete: cursor === null };
   });
 }
 

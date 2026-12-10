@@ -403,14 +403,21 @@ pub(crate) fn wake(host: &Host, card: &ThreadCard) -> WakeResult {
     }
 }
 
-/// One idle thread with an open `RequestKind::UsageLimit` request carrying a reset timestamp.
+/// One idle thread with an open `RequestKind::UsageLimit` request and when auto-resume may look
+/// at it ([crate::core::actor::usage_limit::usage_limit_due_ms]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DueUsageLimit {
     pub(crate) thread_id: ThreadId,
     pub(crate) request_id: goat2_contracts::RequestId,
-    pub(crate) reset_at: String,
+    /// The request's stored `expires_at` (None: an older build wrote it without one), handed
+    /// back to the actor as the fence of [crate::core::actor::Msg::AutoResumeUsageLimited].
+    pub(crate) reset_at: Option<String>,
     pub(crate) due_ms: i64,
 }
+
+/// What [UsageLimitResumes::update] needs of a thread's open usage limit: request id, stored
+/// expiry and due time.
+pub(crate) type UsageLimitDue = (goat2_contracts::RequestId, Option<String>, i64);
 
 /// Tracks idle threads waiting on a `RequestKind::UsageLimit` reset time for
 /// `HostSettings.auto_resume_limited_threads`. Entries are retained while the setting is off (never
@@ -423,11 +430,7 @@ pub(crate) struct UsageLimitResumes {
 }
 
 impl UsageLimitResumes {
-    pub(crate) fn update(
-        &mut self,
-        card: &ThreadCard,
-        limit: Option<(goat2_contracts::RequestId, String)>,
-    ) {
+    pub(crate) fn update(&mut self, card: &ThreadCard, limit: Option<UsageLimitDue>) {
         let key = (card.card_seq, card.applied_seq);
         if self.seen.get(&card.id).is_some_and(|seen| *seen >= key) {
             return;
@@ -436,8 +439,7 @@ impl UsageLimitResumes {
         self.retry_at.remove(&card.id);
         if card.archived_at.is_none()
             && card.active_run_id.is_none()
-            && let Some((request_id, reset_at)) = limit
-            && let Some(due_ms) = rules::parse_ms(&reset_at)
+            && let Some((request_id, reset_at, due_ms)) = limit
         {
             self.entries.insert(
                 card.id.clone(),
@@ -464,7 +466,7 @@ impl UsageLimitResumes {
 
     pub(crate) fn reseed<F>(&mut self, cards: Vec<ThreadCard>, mut lookup: F)
     where
-        F: FnMut(&ThreadCard) -> Option<(goat2_contracts::RequestId, String)>,
+        F: FnMut(&ThreadCard) -> Option<UsageLimitDue>,
     {
         let live: std::collections::HashSet<ThreadId> =
             cards.iter().map(|card| card.id.clone()).collect();
@@ -519,17 +521,17 @@ impl UsageLimitResumes {
     }
 }
 
-fn usage_limit_for_card(
-    inner: &Inner,
-    card: &ThreadCard,
-) -> Option<(goat2_contracts::RequestId, String)> {
+/// The open usage limit of an idle `card` auto-resume tracks: one with an unreadable expiry is
+/// left alone; one an older build wrote without an expiry is due a while after it opened.
+fn usage_limit_for_card(inner: &Inner, card: &ThreadCard) -> Option<UsageLimitDue> {
     if card.archived_at.is_some() || card.active_run_id.is_some() || card.needs_you.is_none() {
         return None;
     }
     let fold = inner.store.fold(&card.id)?;
     let req = crate::core::actor::usage_limit::active_usage_limit_request(&fold.open_requests)?;
-    let reset_at = req.expires_at.clone()?;
-    Some((req.request_id.clone(), reset_at))
+    let base_ms = i64::try_from(inner.opts.usage_limit_recheck.as_millis()).unwrap_or(i64::MAX);
+    let due_ms = crate::core::actor::usage_limit::usage_limit_due_ms(req, base_ms)?;
+    Some((req.request_id.clone(), req.expires_at.clone(), due_ms))
 }
 
 async fn dispatch_auto_resume(

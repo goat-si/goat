@@ -11,8 +11,8 @@ import {
   shortThreadIdLabel,
   type RemoteReport,
   type RemoteReportStatus,
-} from "@goat/client-runtime/remote-reports";
-export { parseRemoteReports, type RemoteReportsMessage } from "@goat/client-runtime/remote-reports";
+} from "@goat2/client/remote-reports";
+export { parseRemoteReports, type RemoteReportsMessage } from "@goat2/client/remote-reports";
 import { useNavigate } from "@tanstack/react-router";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";

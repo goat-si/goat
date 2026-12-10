@@ -24,8 +24,8 @@ const appTsxPath = path.join(webDir, "src", "App.tsx");
 
 const VALID_NODE_ID = "a2b3c4d5e6f7g2h3i4j5k6l7m2";
 
-function extractResolveTargetStep(yaml: string): { readonly stepBlock: string; readonly runScript: string } {
-  const start = yaml.indexOf("- name: Resolve deploy target");
+function extractWorkflowStep(yaml: string, stepName: string): { readonly stepBlock: string; readonly runScript: string } {
+  const start = yaml.indexOf(`- name: ${stepName}`);
   expect(start).toBeGreaterThan(-1);
   const rest = yaml.slice(start);
   const nextStepOffset = rest.indexOf("\n      - ", 1);
@@ -41,33 +41,55 @@ function extractResolveTargetStep(yaml: string): { readonly stepBlock: string; r
   return { stepBlock, runScript };
 }
 
-function runResolveTargetBash(
+function extractResolveTargetStep(yaml: string): { readonly stepBlock: string; readonly runScript: string } {
+  return extractWorkflowStep(yaml, "Resolve deploy target");
+}
+
+function runWorkflowBash(
   script: string,
   envOverrides: Record<string, string>,
-): { readonly status: number; readonly outputFile: string; readonly stderr: string } {
+): { readonly status: number; readonly outputFile: string; readonly summaryFile: string; readonly stdout: string; readonly stderr: string } {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "goat2-deploy-test-"));
   const outPath = path.join(tmpDir, "github_output.txt");
+  const summaryPath = path.join(tmpDir, "github_summary.md");
   fs.writeFileSync(outPath, "", "utf8");
+  fs.writeFileSync(summaryPath, "", "utf8");
   try {
-    execFileSync("bash", ["-c", script], {
+    const stdout = execFileSync("bash", ["-c", script], {
       env: {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
         GITHUB_OUTPUT: outPath,
+        GITHUB_STEP_SUMMARY: summaryPath,
         ...envOverrides,
       },
       stdio: ["ignore", "pipe", "pipe"],
-    });
-    return { status: 0, outputFile: fs.readFileSync(outPath, "utf8"), stderr: "" };
+    }).toString("utf8");
+    return {
+      status: 0,
+      outputFile: fs.readFileSync(outPath, "utf8"),
+      summaryFile: fs.readFileSync(summaryPath, "utf8"),
+      stdout,
+      stderr: "",
+    };
   } catch (err) {
-    const e = err as { status?: number; stderr?: Buffer };
+    const e = err as { status?: number; stdout?: Buffer; stderr?: Buffer };
     return {
       status: e.status ?? 1,
       outputFile: fs.readFileSync(outPath, "utf8"),
+      summaryFile: fs.readFileSync(summaryPath, "utf8"),
+      stdout: e.stdout ? e.stdout.toString("utf8") : "",
       stderr: e.stderr ? e.stderr.toString("utf8") : "",
     };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+function runResolveTargetBash(
+  script: string,
+  envOverrides: Record<string, string>,
+): { readonly status: number; readonly outputFile: string; readonly stderr: string } {
+  return runWorkflowBash(script, envOverrides);
 }
 
 beforeEach(() => {
@@ -196,34 +218,112 @@ describe("Wave 9 P1-5: web-app-deploy.yml bash & GITHUB_OUTPUT injection hardeni
     expect(validStableTag.status).toBe(0);
     expect(validStableTag.outputFile).toContain("channel=production\n");
     expect(validStableTag.outputFile).toContain("ref=goat2-v0.1.0\n");
+    expect(validStableTag.outputFile).toContain("release_tag=goat2-v0.1.0\n");
+  });
+
+  it("fails loud on goat-si/goat when Cloudflare secrets are missing while staying fork-safe on tag push", () => {
+    const yaml = fs.readFileSync(deployWorkflowPath, "utf8");
+    const { stepBlock, runScript } = extractWorkflowStep(yaml, "Deploy to Cloudflare Pages");
+    expect(stepBlock).toContain("REPOSITORY: ${{ github.repository }}");
+
+    const baseEnv = {
+      CLOUDFLARE_API_TOKEN: "",
+      CLOUDFLARE_ACCOUNT_ID: "",
+      CHANNEL: "nightly",
+      PROJECT: "goat2-web",
+      BRANCH: "goat2",
+      DOMAIN: "nightly.app.trygoat.ai",
+      RELEASE_TAG: "goat2-v0.1.0-nightly.20261210.4",
+      COMMIT_SHA: "3aaaf1a367ffbcca143b21259acb17186612971a",
+      BUILT_AT: "2026-12-10T15:00:00Z",
+    };
+
+    // Official repo tag push MUST fail loudly instead of silently exiting 0.
+    const officialTag = runWorkflowBash(runScript, {
+      ...baseEnv,
+      EVENT_NAME: "push",
+      REPOSITORY: "goat-si/goat",
+    });
+    expect(officialTag.status).toBe(1);
+    expect(officialTag.stderr).toContain("CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID");
+    expect(officialTag.summaryFile).toContain("Hosted Web Deploy Blocked (Missing Secrets)");
+
+    // Fork tag push stays safe (warns, writes summary, exits 0).
+    const forkTag = runWorkflowBash(runScript, {
+      ...baseEnv,
+      EVENT_NAME: "push",
+      REPOSITORY: "contributor/goat",
+    });
+    expect(forkTag.status).toBe(0);
+    expect(forkTag.stdout).toContain("::warning::Skipping Cloudflare Pages upload on fork contributor/goat");
+    expect(forkTag.summaryFile).toContain("Hosted Web Deploy Skipped (Fork Without Cloudflare Secrets)");
+
+    // Explicit workflow_dispatch always fails when secrets are missing, even on a fork.
+    const forkDispatch = runWorkflowBash(runScript, {
+      ...baseEnv,
+      EVENT_NAME: "workflow_dispatch",
+      REPOSITORY: "contributor/goat",
+    });
+    expect(forkDispatch.status).toBe(1);
+    expect(forkDispatch.summaryFile).toContain("Hosted Web Deploy Blocked (Missing Secrets)");
   });
 });
 
-describe("Wave 9 P1-6: _headers & build-hosted.mjs CSP pinning and fail-closed verification", () => {
-  it("pins 158-180-76-7.sslip.io (https + wss) and bans wildcard *.sslip.io / *.nip.io in _headers", () => {
+describe("Wave 9 P1-6: _headers & build-hosted.mjs CSP pinning, cache rules, and version.json verification", () => {
+  it("pins 158-180-76-7.sslip.io, enables blob connect/media-src, and deduplicates Cache-Control in _headers", () => {
     const headers = fs.readFileSync(headersPath, "utf8");
+    expect(headers).toContain("connect-src 'self' blob:");
+    expect(headers).toContain("media-src 'self' blob: data:");
     expect(headers).toContain("https://auth.trygoat.ai");
     expect(headers).toContain("https://relay.trygoat.ai");
     expect(headers).toContain("wss://relay.trygoat.ai");
     expect(headers).toContain("https://158-180-76-7.sslip.io");
     expect(headers).toContain("wss://158-180-76-7.sslip.io");
+    expect(headers).toContain("Cache-Control: no-store");
+    expect(headers).toContain("! Cache-Control");
+    expect(headers).toContain("Cache-Control: public, max-age=31536000, immutable");
+    expect(headers.match(/^\s*Cache-Control:\s*no-store\s*$/gm)?.length).toBe(1);
     expect(headers).not.toMatch(/\*\.sslip\.io/i);
     expect(headers).not.toMatch(/\*\.nip\.io/i);
   });
 
-  it("verifies build-hosted.mjs pins relay origins and fails closed on missing meta CSP or permissive/wildcard policies", async () => {
+  it("verifies build-hosted.mjs version.json helpers and fail-closed CSP/headers checks", async () => {
     const mod = (await import(buildHostedScriptPath)) as {
       HOSTED_META_CSP?: string;
       rewriteHostedMetaCsp?: (html: string) => string;
       verifyHostedHtmlCsp?: (html: string) => void;
       verifyHostedHeaders?: (headers: string) => void;
+      buildHostedVersionPayload?: (env: Record<string, string>, now?: Date) => Record<string, unknown>;
+      verifyHostedVersionJson?: (raw: string, expectedCommit?: string) => Record<string, unknown>;
     };
 
     expect(typeof mod.HOSTED_META_CSP).toBe("string");
+    expect(mod.HOSTED_META_CSP).toContain("connect-src 'self' blob:");
+    expect(mod.HOSTED_META_CSP).toContain("media-src 'self' blob: data:");
     expect(mod.HOSTED_META_CSP).toContain("https://158-180-76-7.sslip.io");
     expect(mod.HOSTED_META_CSP).toContain("wss://158-180-76-7.sslip.io");
     expect(mod.HOSTED_META_CSP).not.toMatch(/\*\.sslip\.io/i);
     expect(mod.HOSTED_META_CSP).not.toMatch(/\*\.nip\.io/i);
+
+    const payload = mod.buildHostedVersionPayload!(
+      {
+        VITE_GOAT2_COMMIT: "3AAAF1A367FFBCCA143B21259ACB17186612971A",
+        VITE_GOAT2_CHANNEL: "nightly",
+        VITE_GOAT2_BUILT_AT: "2026-12-10T15:00:00Z",
+        VITE_GOAT2_RELEASE_TAG: "goat2-v0.1.0-nightly.20261210.4",
+      },
+      new Date("2026-12-10T15:00:00Z"),
+    );
+    expect(payload).toEqual({
+      commit: "3aaaf1a367ffbcca143b21259acb17186612971a",
+      shortCommit: "3aaaf1a",
+      channel: "nightly",
+      builtAt: "2026-12-10T15:00:00Z",
+      releaseTag: "goat2-v0.1.0-nightly.20261210.4",
+    });
+    expect(() => mod.verifyHostedVersionJson!(JSON.stringify(payload), "3aaaf1a367ffbcca143b21259acb17186612971a")).not.toThrow();
+    expect(() => mod.verifyHostedVersionJson!(JSON.stringify(payload), "deadbeef")).toThrow();
+    expect(() => mod.verifyHostedVersionJson!(JSON.stringify({ ...payload, channel: "staging" }))).toThrow();
 
     expect(typeof mod.rewriteHostedMetaCsp).toBe("function");
     expect(typeof mod.verifyHostedHtmlCsp).toBe("function");
@@ -241,9 +341,12 @@ describe("Wave 9 P1-6: _headers & build-hosted.mjs CSP pinning and fail-closed v
     // Unreplaced dev CSP tokens (ws: wss: / http: https:) must fail closed
     expect(() => mod.verifyHostedHtmlCsp!(devHtml)).toThrow();
 
-    // Real _headers passes; wildcard DDNS or missing pinned relay origin must fail closed
+    // Real _headers passes; duplicate Cache-Control: no-store, wildcard DDNS, or missing pinned relay origin fail closed
     const realHeaders = fs.readFileSync(headersPath, "utf8");
     expect(() => mod.verifyHostedHeaders!(realHeaders)).not.toThrow();
+    expect(() =>
+      mod.verifyHostedHeaders!(`${realHeaders}\n/index.html\n  Cache-Control: no-store\n`),
+    ).toThrow(/duplicate/i);
     expect(() =>
       mod.verifyHostedHeaders!(realHeaders.replace("wss://158-180-76-7.sslip.io", "wss://*.sslip.io")),
     ).toThrow();
