@@ -511,13 +511,14 @@ async fn a_cancelled_revert_removes_its_branch() {
 }
 
 /// gitlab.ts `validCommand` refused a mutation whose path holds `..`, even inside a project name:
-/// nothing is sent (the closed port would fail the connect otherwise).
+/// nothing reaches the server.
 #[tokio::test]
 async fn a_mutation_path_with_dot_dot_is_refused_before_sending() {
+    let server = super::testkit::Server::start_fixture(&Fixture::load("comment-write")).await;
     let backend = GitLabBackend::for_tests(Glab::from_path());
-    let snap = snapshot("http://127.0.0.1:9");
+    let snap = snapshot(&server.origin);
     let api = super::api::GitLabApi::new(
-        backend.shared.client("http://127.0.0.1:9").unwrap(),
+        backend.shared.client(&server.origin).unwrap(),
         SecretValue::new(TOKEN),
         snap.identity().clone(),
     );
@@ -529,4 +530,11 @@ async fn a_mutation_path_with_dot_dot_is_refused_before_sending() {
         )
         .await;
     assert_eq!(refused.err(), Some(super::api::GlError::Transport));
+    let problems = server.problems();
+    assert!(
+        problems
+            .iter()
+            .all(|p| !p.starts_with("unexpected request")),
+        "{problems:?}"
+    );
 }
