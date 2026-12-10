@@ -138,6 +138,26 @@ export async function assertUpdateWritable(path: string, probe: typeof access = 
 }
 
 /** Every symlink in the staged tree must stay inside it (relative, resolving under the root). */
+/**
+ * Clears group/other write bits on every directory and regular file under `root`, root included.
+ * `tar --no-same-permissions` applies the process umask, and the Debian/Ubuntu default of 0002
+ * yields a group-writable tree that every swap verifier (Rust, Python, Perl) refuses on purpose.
+ * Symlinks are skipped (chmod would follow them). The tree sits inside the 0700 staging dir, so
+ * no other user can swap entries during the walk.
+ */
+export async function clearGroupOtherWrite(root: string): Promise<void> {
+  const pending = [root];
+  while (pending.length > 0) {
+    const path = pending.pop() as string;
+    const info = await lstat(path);
+    if (info.isSymbolicLink() || !(info.isDirectory() || info.isFile())) continue;
+    if ((info.mode & 0o022) !== 0) await chmod(path, info.mode & 0o7755);
+    if (info.isDirectory()) {
+      for (const name of await readdir(path)) pending.push(join(path, name));
+    }
+  }
+}
+
 export async function assertTreeContained(root: string): Promise<void> {
   const pending = [root];
   while (pending.length > 0) {
@@ -842,6 +862,7 @@ async function prepareInPlaceUpdateInner(
       staged = await findSingleTopLevel(extractDir, (name) => !name.startsWith("."), "app folder");
       request.onStagingPhase?.("verifying_signature");
       await assertTreeContained(staged);
+      await clearGroupOtherWrite(staged);
       const exeName = (linuxTarball as { readonly exeName: string }).exeName;
       const exePath = join(staged, exeName);
       const exeInfo = await lstat(exePath).catch(() => null);
