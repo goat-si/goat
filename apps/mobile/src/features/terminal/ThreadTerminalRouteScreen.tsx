@@ -19,7 +19,7 @@ import { confirmTerminalClose } from "./terminalClose";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useAtomMount } from "@effect/atom-react";
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -261,6 +261,14 @@ export function ThreadTerminal(props: {
   const restartTerminal = useAtomCommand(terminalEnvironment.restart, "terminal restart");
   const [stickyModifiers, setStickyModifiers] = useState(STICKY_MODIFIERS_OFF);
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // oxlint-disable-next-line goat/react-effect-budget -- a debounced resize still pending when the view unmounts is dropped, never sent to a detached session
+  useEffect(
+    () => () => {
+      if (resizeTimerRef.current !== null) clearTimeout(resizeTimerRef.current);
+      resizeTimerRef.current = null;
+    },
+    [],
+  );
   const retryEnvironment = useRetryEnvironment();
   const selectedThreadDetail = useSelectedThreadProjection();
   const selectedThreadDetailWorktreePath =
