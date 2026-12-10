@@ -49,6 +49,8 @@ export function GoatBotComposer(props: {
   readonly title: string;
   readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly text: string;
+  /** Bumped each time the owner replaces `text` itself (Send, a drafted request). */
+  readonly replaceRevision?: number | undefined;
   readonly onChangeText: (text: string) => void;
   /** The chat takes messages now; otherwise the box is read-only and Send is off. */
   readonly editable: boolean;
@@ -109,13 +111,16 @@ export function GoatBotComposer(props: {
   } | null>(null);
   // The text this box last emitted, for a selection event that arrives before it has rendered.
   const latestText = useRef<string | null>(null);
-  const renderedText = useRef(props.text);
+  const renderedText = useRef({ text: props.text, revision: props.replaceRevision });
   useLayoutEffect(() => {
-    if (renderedText.current !== props.text) {
-      renderedText.current = props.text;
+    const rendered = renderedText.current;
+    // A replacement (Send) may leave the text unchanged, as when the keystroke and Send arrived
+    // together; the emitted text is stale either way.
+    if (rendered.text !== props.text || rendered.revision !== props.replaceRevision) {
+      renderedText.current = { text: props.text, revision: props.replaceRevision };
       latestText.current = null;
     }
-  }, [props.text]);
+  }, [props.text, props.replaceRevision]);
   const [focused, setFocused] = useState(false);
   const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
   const selection =
@@ -256,6 +261,7 @@ export function GoatBotComposer(props: {
                 ref={inputRef}
                 multiline
                 value={props.text}
+                replaceRevision={props.replaceRevision}
                 placeholder={gt("Message {title}", { title: props.title })}
                 editable={props.editable}
                 // Dictation locks typing but keeps focus and the keyboard, as in ThreadComposer.

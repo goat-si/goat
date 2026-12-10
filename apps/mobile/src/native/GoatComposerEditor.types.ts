@@ -45,6 +45,12 @@ export interface ComposerEditorProps {
       Partial<Pick<ServerProviderSkill, "path">>
   >;
   readonly selection?: ComposerEditorSelection;
+  /**
+   * Bump when the parent replaces the text itself, as Send clearing the box does. While `value`
+   * stays the replaced text, the editor applies it over native keystrokes it has not rendered yet
+   * instead of treating it as a stale render.
+   */
+  readonly replaceRevision?: number;
   readonly placeholder?: string;
   readonly autoFocus?: boolean;
   readonly editable?: boolean;

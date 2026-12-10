@@ -134,6 +134,13 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
 
   const templateDraft = useMobileBotTemplateDraft(member, taskId);
   const [text, setText] = useState(templateDraft);
+  // Counts the times this pane replaced the box itself, so the native editor applies those values
+  // over keystrokes it has not rendered yet (a Send tapped while the chat streams).
+  const [replaceRevision, setReplaceRevision] = useState(0);
+  const replaceText = useCallback((next: string) => {
+    setText(next);
+    setReplaceRevision((revision) => revision + 1);
+  }, []);
   const inputRef = useRef<ComposerEditorHandle>(null);
   const pendingFocusCaret = useRef<number | null>(null);
   const [pendingFocusTick, setPendingFocusTick] = useState(0);
@@ -165,7 +172,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       environmentId: sendEnvironmentId,
       threadId: sendThreadId,
     },
-    () => setText(templateDraft()),
+    () => replaceText(templateDraft()),
   );
   const files = useGoatBotDraftAttachments(visible, draftOwner);
   const { attachments, intake } = files;
@@ -185,7 +192,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
         );
         return false;
       }
-      setText(request);
+      replaceText(request);
       // A drafted request is its own message, never an answer to a question.
       stopAnswering();
       // Android moves the caret only once the drafted text has committed; iOS waits for sheet dismissal when open.
@@ -197,7 +204,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       }
       return true;
     },
-    [attachments.length, focusInput, homeOpen, intake, stopAnswering, text],
+    [attachments.length, focusInput, homeOpen, intake, replaceText, stopAnswering, text],
   );
 
   const dismiss = useCallback(() => {
@@ -232,7 +239,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       if (answerBlockedByFiles) return;
       if (onAnswer(text.trim(), target.taskId, target.questionId)) {
         answering.stop();
-        setText("");
+        replaceText("");
         triggerGoatBotSelectionHaptic();
         onSent();
       }
@@ -243,7 +250,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     if (onSend(outgoing, attachments)) {
       onClearUnread();
       files.sent();
-      setText("");
+      replaceText("");
       triggerGoatBotSelectionHaptic();
       onSent();
     }
@@ -262,7 +269,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     ownerId: `goat-bot:${historyEnvironmentId ?? ""}:${member?.botId ?? "main"}`,
     editorRef: inputRef,
     prompt: text,
-    onPromptChange: setText,
+    onPromptChange: replaceText,
     runtimeMode,
     onUpdateRuntimeMode,
   });
@@ -280,6 +287,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       title={title}
       inputRef={inputRef}
       text={text}
+      replaceRevision={replaceRevision}
       onChangeText={setText}
       editable={canSend}
       canSend={canSubmit}
