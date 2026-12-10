@@ -339,8 +339,8 @@ impl DirectCdpTabPort {
                 self.open(&browser, thread, url, incognito, request_id, deadline)
                     .await
             }
-            "list_tabs" => super::ops_nav::list_tabs(&browser, thread),
-            "select_tab" => super::ops_nav::select_tab(&browser, thread, request),
+            "list_tabs" => super::ops_nav::list_tabs(&browser, thread, deadline).await,
+            "select_tab" => super::ops_nav::select_tab(&browser, thread, request, deadline).await,
             _ => {
                 self.tab_op(
                     &browser,

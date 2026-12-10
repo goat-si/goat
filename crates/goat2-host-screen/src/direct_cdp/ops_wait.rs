@@ -265,18 +265,19 @@ pub(crate) fn evaluate_condition(
     }
 }
 
-fn status_of(handle: &TabHandle) -> Option<(String, String, String)> {
-    handle.with_tab(|t| {
+async fn status_of(handle: &TabHandle) -> Option<(String, String, String)> {
+    let (url, raw, phase) = handle.with_tab(|t| {
         (
             super::redact::redact_url(&t.url),
-            super::redact::redact_observed_text(&t.title),
+            t.title.clone(),
             t.nav_phase.to_owned(),
         )
-    })
+    })?;
+    Some((url, super::ops_nav::safe_title(handle, &raw).await, phase))
 }
 
 async fn status_check(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
-    let (url, title, phase) = status_of(handle)?;
+    let (url, title, phase) = status_of(handle).await?;
     let status_only = Condition {
         load_state: condition.load_state.clone(),
         url_includes: condition.url_includes.clone(),
@@ -292,7 +293,7 @@ async fn status_check(handle: &TabHandle, condition: &Condition) -> Option<Check
 }
 
 async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
-    let (url, title, phase) = status_of(handle)?;
+    let (url, title, phase) = status_of(handle).await?;
     let needs_observe = condition.text.is_some() || condition.target.is_some();
     let mut observation = None;
     let mut selector_node = None;

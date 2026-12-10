@@ -233,7 +233,7 @@ struct Collected {
     decision: redact::FrameDecision,
 }
 
-async fn collect(handle: &TabHandle) -> Option<Collected> {
+async fn collect(handle: &TabHandle, secrets: &[String]) -> Option<Collected> {
     let raw = handle
         .call_world(scripts::COLLECT_REDACTION_FN, &[])
         .await
@@ -243,7 +243,8 @@ async fn collect(handle: &TabHandle) -> Option<Collected> {
     collection
         .opaque
         .extend(super::pierce::closed_root_masks(handle).await?);
-    let decision = redact::decide_screenshot_frame(&scripts::to_collected_frame(&collection), &[]);
+    let decision =
+        redact::decide_screenshot_frame(&scripts::to_collected_frame(&collection), secrets);
     Some(Collected {
         collection,
         decision,
@@ -320,7 +321,11 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
 
 /// Collects, captures and collects again while page scripts are off; refuses unless nothing moved.
 async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value> {
-    let before = collect(handle)
+    // Every cookie and sensitive field value the page holds: text echoing one of them is masked too.
+    let secrets = known_secrets(handle)
+        .await
+        .ok_or_else(|| refused("redaction_refused"))?;
+    let before = collect(handle, &secrets)
         .await
         .ok_or_else(|| refused("redaction_refused"))?;
     if handle.call_world(WATCH_START_FN, &[]).await != Ok(Value::Bool(true)) {
@@ -338,7 +343,7 @@ async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value>
         Err(_) => return Err(refused("unavailable")),
     };
     let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
-    let after = collect(handle)
+    let after = collect(handle, &secrets)
         .await
         .ok_or_else(|| refused("redaction_refused"))?;
     // The page changed, moved or changed what must be hidden while it was captured: refuse.

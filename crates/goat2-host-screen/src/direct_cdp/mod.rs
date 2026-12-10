@@ -41,6 +41,8 @@ mod review_r2_tests;
 mod review_r3_tests;
 #[cfg(test)]
 mod review_r5_tests;
+#[cfg(test)]
+mod review_r7_tests;
 pub(crate) mod scripts;
 pub(crate) mod socks;
 pub(crate) mod tab;

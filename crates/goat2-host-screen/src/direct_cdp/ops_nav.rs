@@ -65,6 +65,40 @@ async fn page_title(handle: &TabHandle) -> String {
     }
 }
 
+/// A page title as it may leave the host: the static rules plus every cookie and sensitive field
+/// value the page holds (a page can put any of them in its title). Without a complete read of those
+/// values the title is withheld.
+pub(crate) async fn safe_title(handle: &TabHandle, raw: &str) -> String {
+    let Some(secrets) = super::ops::known_secrets(handle).await else {
+        return crate::secrets::redact::replacement().to_owned();
+    };
+    let title = redact_observed_text(raw);
+    let snapshot = super::dynamic_secrets::DynamicSecrets {
+        cookies: Vec::new(),
+        sensitive_values: secrets,
+    };
+    match super::dynamic_secrets::DynamicSecretRedactor::new(&snapshot) {
+        Some(redactor) => redactor.redact_text(&title),
+        None => title,
+    }
+}
+
+/// A handle on another tab for a read (summaries); None when it closed.
+fn read_handle(
+    browser: &Arc<Browser>,
+    tab_id: &str,
+    deadline: tokio::time::Instant,
+) -> Option<TabHandle> {
+    let session_id = browser.with_tab(tab_id, |t| t.session_id.clone())?;
+    Some(TabHandle {
+        browser: browser.clone(),
+        tab_id: tab_id.to_owned(),
+        session_id,
+        request_id: String::new(),
+        deadline,
+    })
+}
+
 /// Navigates a freshly opened tab and answers the open outcome.
 pub(crate) async fn open_navigate(handle: &TabHandle, url: &str) -> Value {
     if !url.eq_ignore_ascii_case("about:blank") {
@@ -87,7 +121,7 @@ pub(crate) async fn open_navigate(handle: &TabHandle, url: &str) -> Value {
         "tabRef": tab_ref,
         "value": {
             "url": redact_url(&final_url),
-            "title": redact_observed_text(&title),
+            "title": safe_title(handle, &title).await,
             "_verification": {"verdict": "confirmed", "evidence": ["observed:tab_opened"]},
         },
         "receipt": {"kind": "dispatched", "requestId": handle.request_id},
@@ -219,11 +253,11 @@ pub(crate) async fn reload(handle: &TabHandle, request: &Map<String, Value>) -> 
     dispatched_ok(&handle.request_id, None)
 }
 
-fn summary_of(tab: &TabEntry, can_back: bool, can_forward: bool) -> Value {
+fn summary_of(tab: &TabEntry, title: &str, can_back: bool, can_forward: bool) -> Value {
     let mut summary = json!({
         "tabId": tab.tab_id,
         "url": redact_url(&tab.url),
-        "title": redact_observed_text(&tab.title),
+        "title": title,
         "loading": tab.nav_phase == "loading",
         "canGoBack": can_back,
         "canGoForward": can_forward,
@@ -242,8 +276,12 @@ fn summary_of(tab: &TabEntry, can_back: bool, can_forward: bool) -> Value {
 pub(crate) async fn summary(handle: &TabHandle) -> Result<Value, OpError> {
     let (index, ids) = history_state(handle).await.unwrap_or((0, Vec::new()));
     let len = i64::try_from(ids.len()).unwrap_or(0);
+    let raw = handle
+        .with_tab(|t| t.title.clone())
+        .ok_or(OpError::Closed)?;
+    let title = safe_title(handle, &raw).await;
     handle
-        .with_tab(|t| summary_of(t, index > 0, index + 1 < len))
+        .with_tab(|t| summary_of(t, &title, index > 0, index + 1 < len))
         .ok_or(OpError::Closed)
 }
 
@@ -258,22 +296,36 @@ pub(crate) async fn status(handle: &TabHandle) -> Value {
     }
 }
 
-fn owned_tabs(browser: &Browser, thread: &str) -> Vec<Value> {
-    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-    let mut tabs: Vec<&TabEntry> = state
-        .tabs
-        .values()
-        .filter(|t| t.thread_key == thread)
-        .collect();
-    tabs.sort_by(|a, b| a.tab_id.cmp(&b.tab_id));
-    tabs.into_iter()
-        .map(|t| summary_of(t, false, false))
-        .collect()
-}
-
 /// list_tabs (history buttons are reported by status; list summaries carry false).
-pub(crate) fn list_tabs(browser: &Arc<Browser>, thread: &str) -> Value {
-    let value = json!({"tabs": owned_tabs(browser, thread)});
+pub(crate) async fn list_tabs(
+    browser: &Arc<Browser>,
+    thread: &str,
+    deadline: tokio::time::Instant,
+) -> Value {
+    let mut ids: Vec<String> = {
+        let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .tabs
+            .values()
+            .filter(|t| t.thread_key == thread)
+            .map(|t| t.tab_id.clone())
+            .collect()
+    };
+    ids.sort();
+    let mut tabs = Vec::new();
+    for id in ids {
+        let Some(handle) = read_handle(browser, &id, deadline) else {
+            continue;
+        };
+        let raw = browser
+            .with_tab(&id, |t| t.title.clone())
+            .unwrap_or_default();
+        let title = safe_title(&handle, &raw).await;
+        if let Some(summary) = browser.with_tab(&id, |t| summary_of(t, &title, false, false)) {
+            tabs.push(summary);
+        }
+    }
+    let value = json!({"tabs": tabs});
     if super::outcome::fits_value_budget(&value) {
         ok_value(value, false)
     } else {
@@ -282,10 +334,11 @@ pub(crate) fn list_tabs(browser: &Arc<Browser>, thread: &str) -> Value {
 }
 
 /// select_tab by id and/or URL (exact URL first, then a partial match).
-pub(crate) fn select_tab(
+pub(crate) async fn select_tab(
     browser: &Arc<Browser>,
     thread: &str,
     request: &Map<String, Value>,
+    deadline: tokio::time::Instant,
 ) -> Value {
     let want_id = match request.get("tabId") {
         None => None,
@@ -302,40 +355,54 @@ pub(crate) fn select_tab(
     if want_id.is_none() && want_url.is_none() {
         return refused("params_not_allowed");
     }
-    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-    let owned: Vec<&TabEntry> = state
-        .tabs
-        .values()
-        .filter(|t| t.thread_key == thread)
-        .collect();
-    let matches_url = |t: &TabEntry, exact: bool| {
-        want_url.as_ref().is_none_or(|u| {
-            if exact {
-                &t.url == u
-            } else {
-                t.url.contains(u.as_str())
-            }
+    let picked = {
+        let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        let owned: Vec<&TabEntry> = state
+            .tabs
+            .values()
+            .filter(|t| t.thread_key == thread)
+            .collect();
+        let matches_url = |t: &TabEntry, exact: bool| {
+            want_url.as_ref().is_none_or(|u| {
+                if exact {
+                    &t.url == u
+                } else {
+                    t.url.contains(u.as_str())
+                }
+            })
+        };
+        let chosen = if let Some(id) = &want_id {
+            owned
+                .iter()
+                .find(|t| &t.tab_id == id && matches_url(t, false))
+                .copied()
+        } else {
+            owned
+                .iter()
+                .find(|t| matches_url(t, true))
+                .or_else(|| owned.iter().find(|t| matches_url(t, false)))
+                .copied()
+        };
+        chosen.map(|tab| {
+            (
+                tab.tab_id.clone(),
+                tab.tab_ref(),
+                redact_url(&tab.url),
+                tab.title.clone(),
+            )
         })
     };
-    let chosen = if let Some(id) = &want_id {
-        owned
-            .iter()
-            .find(|t| &t.tab_id == id && matches_url(t, false))
-            .copied()
-    } else {
-        owned
-            .iter()
-            .find(|t| matches_url(t, true))
-            .or_else(|| owned.iter().find(|t| matches_url(t, false)))
-            .copied()
-    };
-    let Some(tab) = chosen else {
+    let Some((tab_id, tab_ref, url, raw)) = picked else {
         return refused("tab_closed");
     };
+    let Some(handle) = read_handle(browser, &tab_id, deadline) else {
+        return refused("tab_closed");
+    };
+    let title = safe_title(&handle, &raw).await;
     json!({
         "kind": "ok",
-        "tabRef": tab.tab_ref(),
-        "value": {"owner": thread, "url": redact_url(&tab.url), "title": redact_observed_text(&tab.title)},
+        "tabRef": tab_ref,
+        "value": {"owner": thread, "url": url, "title": title},
     })
 }
 

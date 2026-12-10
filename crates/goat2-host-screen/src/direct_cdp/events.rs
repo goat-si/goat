@@ -146,9 +146,9 @@ fn handle(browser: &Arc<Browser>, event: CdpEvent) {
             if let Some(tab) = tab_of_session(browser, session) {
                 let dialog = PendingDialog {
                     kind: str_at(params, "/type").unwrap_or("alert").to_owned(),
-                    message: super::redact::redact_observed_text(
-                        str_at(params, "/message").unwrap_or_default(),
-                    ),
+                    // The dialog blocks the page's scripts, so the field values it might quote cannot
+                    // be read to redact them: the message is withheld (its kind still shows).
+                    message: crate::secrets::redact::replacement().to_owned(),
                 };
                 browser.with_tab(&tab, |t| {
                     t.dialog = Some(dialog);
