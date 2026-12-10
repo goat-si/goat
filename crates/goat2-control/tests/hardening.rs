@@ -15,7 +15,7 @@ use std::time::Duration;
 use goat2_control::node::ProposeError;
 use goat2_control::state::{
     Command, LineageId, MAX_ENTRY_BYTES, MAX_INLINE_PAYLOAD_BYTES, MAX_SNAPSHOT_COMPRESSED_BYTES,
-    Response, SNAPSHOT_CHUNK_BYTES, try_encode_snapshot,
+    Response, SNAPSHOT_CHUNK_BYTES, encode_snapshot,
 };
 use goat2_control::store::{MemLogStore, StateMachineStore};
 use goat2_control::transport::{
@@ -381,7 +381,7 @@ async fn multi_chunk_compressed_snapshot_streams_installs_and_rejects_corrupt_an
     }
 
     let state_copy = leader.read(|s| s.clone()).await;
-    let compressed = try_encode_snapshot(&state_copy).expect("snapshot encodes within bounds");
+    let compressed = encode_snapshot(&state_copy);
     assert!(
         compressed.len() > SNAPSHOT_CHUNK_BYTES * 2,
         "expected multi-chunk compressed snapshot, got {} bytes",

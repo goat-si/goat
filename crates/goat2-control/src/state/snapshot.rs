@@ -29,9 +29,9 @@ pub fn try_encode_snapshot(state: &ControlState) -> std::io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Tests: encodes `state` into the versioned binary zstd snapshot format, panicking past the
-/// snapshot size caps. Production paths use [`try_encode_snapshot`].
-#[cfg(test)]
+/// Encodes `state` into the versioned binary zstd snapshot format.
+/// Panics only if `state` exceeds the snapshot size caps; prefer [`try_encode_snapshot`] on
+/// fallible paths.
 pub fn encode_snapshot(state: &ControlState) -> Vec<u8> {
     try_encode_snapshot(state).expect("control snapshot encodes within bounds")
 }
