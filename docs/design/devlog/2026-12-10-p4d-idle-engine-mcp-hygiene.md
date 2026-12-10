@@ -70,7 +70,7 @@ Gaps found and fixed here:
 
 ## Proofs
 
-Commit `ef4ce221802` on lidge (Linux x86_64), `RUST_TEST_THREADS=4`.
+Commits `ef4ce221802` (fix) and `baf0af32e12` (review round 1) on lidge (Linux x86_64), `RUST_TEST_THREADS=4`.
 
 - Failing first (tests only, production code at base): `on_launch_forwards_idle_reclaim_and_program_state` panicked on
   `is_resumable`; `a_session_started_after_a_signin_reports_its_agent_s_resumability` got `false` for a live agent
@@ -80,8 +80,8 @@ Commit `ef4ce221802` on lidge (Linux x86_64), `RUST_TEST_THREADS=4`.
   `client_terminals::a_command_still_running_after_its_turn_is_background_work` failed at its "running command keeps
   the session" assertion; it passes with it. `client_terminals::tests::has_running_follows_each_terminal_until_exit_or_release`
   covers the terminal predicate.
-- `cargo test --locked --no-fail-fast -p goat2-host-diagnostics -p goat2-host-engines -p goat2-engine-acp`: exit 0, 0 failed
-  (engine-acp lib 605, its `engine` suite 83; host-engines lib 148; host-diagnostics lib 59; every other target ok).
+- `cargo test --locked --no-fail-fast -p goat2-host-diagnostics -p goat2-host-engines -p goat2-engine-acp` on `baf0af32e12`:
+  exit 0, 1125 passed, 0 failed across 36 test targets.
 - `cargo clippy --locked --no-deps -p goat2-host-diagnostics -p goat2-host-engines -p goat2-engine-acp --all-targets -- -D warnings`: exit 0.
 - `cargo check --locked --workspace --all-targets`: exit 0. `cargo fmt --all --check`: clean.
 - `pnpm check:ratchets`: exit 0, no ceiling raised. `python3 scripts/v1-lift.py --check`: 0 problems.
@@ -90,13 +90,18 @@ Commit `ef4ce221802` on lidge (Linux x86_64), `RUST_TEST_THREADS=4`.
   every platform (the process table is empty off Unix).
 - Review: Codex `gpt-6.1-terra` xhigh. Round 1: one P1 (a reclaimed registry agent would kill a client terminal still
   running after its turn) and two P2 (a session started fresh after a sign-in keeps an empty engine reference; telemetry
-  split at the first ` -- `). The P1 and the ` -- ` P2 are fixed above. ROUND2_LINE
+  split at the first ` -- `). The P1 and the ` -- ` P2 are fixed above. Round 2: PASS (P1 closed), two P2 left to fix forward (Open below).
 
 NOT RUN: `cargo test --workspace`; macOS and Windows runs (no Windows target installed on this machine; the change adds
 no `cfg`-gated code); a live registry agent reclaim and a live diagnostics read with an opted-in server.
 
 ## Open
 
+- A wake the host cancelled or refused while queued, or one buffered without an offer, stays in the driver's
+  `state.wake` and keeps the session from the idle reclaim (review round 2, P2). No worse than the base, where every
+  registry agent was kept; the fix is a discard or expiry path for held wakes, with tests.
+- Telemetry tries each ` -- ` of a proxy; a suffix of the server's own arguments that equals another configured launch
+  makes the proxy match two servers, and it is then left unattributed (fails closed; review round 2, P2).
 - A session that went through a sign-in and then started a new conversation (no `resume` in its spec) keeps an empty
   engine reference on its handle, so the actor's reference check still keeps it (as before this change). Carrying the
   new reference from `SigninPending` to the actor and card is a separate fix.
@@ -105,4 +110,5 @@ no `cfg`-gated code); a live registry agent reclaim and a live diagnostics read 
 - Windows hosts still start opted-in servers with the session: `lazy_stdio.rs` has no Job Object stop yet, and the
   file is over the 1,000-line limit for production files, so it needs a split before it grows.
 - An unopted server is still eager and lives with its session; flipping the default stays the owner's decision.
+
 
