@@ -870,7 +870,8 @@ impl Ctx {
             && !errors.is_empty()
             && errors.iter().all(|error| {
                 error.get("type").and_then(Value::as_str) == Some("NOT_FOUND")
-                    && error.get("path") == Some(&json!(["repository", "pullRequest", "baseRef", "compare"]))
+                    && error.get("path")
+                        == Some(&json!(["repository", "pullRequest", "baseRef", "compare"]))
             })
         {
             return Ok(data);
@@ -902,7 +903,10 @@ impl Ctx {
                     .iter()
                     .map(|e| e.get("type").and_then(Value::as_str).map(str::to_owned))
                     .collect(),
-                paths: errors.iter().map(|e| e.get("path").and_then(Value::as_array).cloned()).collect(),
+                paths: errors
+                    .iter()
+                    .map(|e| e.get("path").and_then(Value::as_array).cloned())
+                    .collect(),
             });
         }
         Ok(data)
