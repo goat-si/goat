@@ -28,6 +28,7 @@ use crate::forge::{
 use crate::secrets::SecretValue;
 
 pub(super) mod admission;
+pub(super) mod checkout;
 pub(super) mod contents;
 pub(super) mod credential_guard;
 pub(super) mod diff;

@@ -221,7 +221,7 @@ pub(super) mod tests {
             Err(ForgeError::Unavailable.into())
         }
         async fn change_request(&self, _: &Call, _: u32) -> V1Result<Value> {
-            Err(ForgeError::Unavailable.into())
+            Ok(self.first.clone())
         }
         async fn activity(&self, _: &Call, _: u32) -> V1Result<Value> {
             Ok(self.first.clone())
