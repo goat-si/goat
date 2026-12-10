@@ -77,8 +77,7 @@ pub struct BotState {
     pub(crate) pool_join: tokio::sync::Mutex<()>,
     /// The Pool switch as host start read it ([pool::start_with]).
     pub(crate) pool_on: std::sync::atomic::AtomicBool,
-    /// Where the Pool's main bot lives when it is not on this machine, as clients are told
-    /// ([pool_view]).
+    /// Where the Pool's main bot lives when it is not on this machine ([pool_view]).
     pub(crate) pool_main_view: Mutex<Option<goat2_contracts::PoolMainBot>>,
     /// The bot model policy switch, read once when the host is made ([model_policy::SWITCH_ENV]).
     pub(crate) model_policy_on: std::sync::atomic::AtomicBool,

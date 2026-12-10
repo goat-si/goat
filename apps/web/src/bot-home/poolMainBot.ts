@@ -18,8 +18,10 @@ export interface PoolMain {
 
 type PoolClient = Pick<HostClient, "watchHostStatus" | "command">;
 
-/** How long a read profile is kept before the next host_status reads it again (a rename or new face on that machine). */
+/** How long a read profile is kept before it is read again (a rename or new face on that machine). */
 export const POOL_MAIN_REFRESH_MS = 60_000;
+/** The first retry after a failed read (that machine offline or still starting); doubled per failure up to the refresh. */
+export const POOL_MAIN_RETRY_MS = 2_000;
 
 export interface PoolMainReader {
   readonly subscribe: (onChange: () => void) => () => void;
@@ -29,15 +31,19 @@ export interface PoolMainReader {
 const sameMain = (a: PoolMain | null, b: PoolMain | null): boolean =>
   a === b || (a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
 
-/** Follows host_status.poolMain and reads that bot's profile from its machine. A read starts on a host_status that names
- * a main this reader has no fresh profile for and no read in flight, so a failed read is tried again with the next
- * status (no timer). A later main drops what an earlier read answers. */
-export function createPoolMainReader(client: PoolClient, now: () => number = Date.now): PoolMainReader {
+/** Follows host_status.poolMain and reads that bot's profile from its machine (only while host_status.remoteBots). A
+ * failed or empty read is tried again after POOL_MAIN_RETRY_MS, doubled per failure up to POOL_MAIN_REFRESH_MS; a read
+ * profile is read again every POOL_MAIN_REFRESH_MS. A later main, or the last watcher leaving, stops the timer and drops
+ * what an earlier read answers. */
+export function createPoolMainReader(client: PoolClient): PoolMainReader {
   let value: PoolMain | null = null;
+  let main: { readonly botId: string; readonly machine: MachineRef } | null = null;
   let key: string | null = null;
+  let remoteBots = false;
   let seq = 0;
   let inFlight = false;
-  let readAt = 0;
+  let failures = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   let stop: (() => void) | null = null;
   const listeners = new Set<() => void>();
   const set = (next: PoolMain | null) => {
@@ -45,38 +51,64 @@ export function createPoolMainReader(client: PoolClient, now: () => number = Dat
     value = next;
     for (const listener of listeners) listener();
   };
-  const read = (botId: string, machine: MachineRef) => {
+  const clearTimer = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+  const later = (ms: number) => {
+    clearTimer();
+    timer = setTimeout(() => {
+      timer = null;
+      read();
+    }, ms);
+  };
+  const failed = () => {
+    failures += 1;
+    later(Math.min(POOL_MAIN_RETRY_MS * 2 ** (failures - 1), POOL_MAIN_REFRESH_MS));
+  };
+  const read = () => {
+    if (!main || !remoteBots || inFlight || !stop) return;
+    const { botId, machine } = main;
     const n = ++seq;
     inFlight = true;
     client.command({ type: "list_bots", machine }).then(
       (result) => {
         if (n !== seq) return;
         inFlight = false;
-        if (!result.ok) return;
-        readAt = now();
+        if (!result.ok) return failed();
         const profile = (result.value?.bots ?? []).find((bot) => bot.botId === botId && !bot.archivedAt) ?? null;
         set(profile ? { machine, profile } : null);
+        if (!profile) return failed();
+        failures = 0;
+        later(POOL_MAIN_REFRESH_MS);
       },
       () => {
-        if (n === seq) inFlight = false;
+        if (n !== seq) return;
+        inFlight = false;
+        failed();
       },
     );
+  };
+  const reset = () => {
+    clearTimer();
+    seq += 1;
+    inFlight = false;
+    failures = 0;
   };
   const onStatus = (status: HostStatus | null) => {
     // Disconnected: keep what is known; the card shows the machine's state and the next status reads again.
     if (!status) return;
-    const main = status.poolMain;
-    const nextKey = main ? JSON.stringify([main.nodeId, main.botId]) : null;
+    const next = status.poolMain;
+    const nextKey = next ? JSON.stringify([next.nodeId, next.botId]) : null;
+    remoteBots = status.remoteBots === true;
     if (nextKey !== key) {
       key = nextKey;
-      seq += 1;
-      inFlight = false;
-      readAt = 0;
+      main = next ? { botId: next.botId, machine: { nodeId: next.nodeId, name: next.nodeId } } : null;
+      reset();
       set(null);
     }
-    if (!main || status.remoteBots !== true || inFlight) return;
-    if (value && now() - readAt < POOL_MAIN_REFRESH_MS) return;
-    read(main.botId, value?.machine ?? { nodeId: main.nodeId, name: main.nodeId });
+    if (!main || !remoteBots) return clearTimer();
+    if (timer === null && !inFlight && value === null) read();
   };
   return {
     subscribe: (onChange) => {
@@ -87,8 +119,7 @@ export function createPoolMainReader(client: PoolClient, now: () => number = Dat
         if (listeners.size === 0 && stop) {
           stop();
           stop = null;
-          seq += 1;
-          inFlight = false;
+          reset();
         }
       };
     },

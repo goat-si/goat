@@ -1,12 +1,12 @@
 // W2-Pool multi-desktop Bot home: a desktop whose Pool main bot lives on another machine shows that bot as its main row.
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotProfile, HostFrame, ThreadCard } from "../host/wire.ts";
 import { botRows, emptyState, type HostState } from "../host/store.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { BotChatTestTransport, makeBotCard } from "./botChatTestHarness.tsx";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import { POOL_MAIN_REFRESH_MS, createPoolMainReader, poolMainCard, withPoolMainRow, type PoolMain } from "./poolMainBot.ts";
+import { POOL_MAIN_REFRESH_MS, POOL_MAIN_RETRY_MS, createPoolMainReader, poolMainCard, withPoolMainRow, type PoolMain } from "./poolMainBot.ts";
 
 const HOME = { nodeId: "m-home", name: "Home Mac" };
 const OTHER = { nodeId: "m-other", name: "Studio" };
@@ -113,10 +113,12 @@ function answer(transport: BotChatTestTransport, index: number, value: { ok: tru
 const settle = () => new Promise<void>((resolve) => queueMicrotask(resolve));
 
 describe("createPoolMainReader", () => {
-  it("reads the Pool main's profile from its machine once host_status names it", async () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("reads the Pool main's profile from its machine once host_status names it, and again after the refresh time", async () => {
     const { transport, client } = connected();
-    let at = 1_000;
-    const reader = createPoolMainReader(client, () => at);
+    const reader = createPoolMainReader(client);
     let changes = 0;
     const stop = reader.subscribe(() => { changes += 1; });
 
@@ -133,40 +135,64 @@ describe("createPoolMainReader", () => {
     expect(reader.get()).toEqual({ machine: { nodeId: HOME.nodeId, name: HOME.nodeId }, profile: profile() });
     expect(changes).toBe(1);
 
-    // Fresh: no new read until the refresh time passed; then one more, and an equal answer changes nothing.
+    // No new read before the refresh time, also not on another status; then one more, and an equal answer changes nothing.
     emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } });
+    vi.advanceTimersByTime(POOL_MAIN_REFRESH_MS - 1);
     expect(listBotsFrames(transport)).toHaveLength(1);
-    at += POOL_MAIN_REFRESH_MS;
-    emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } });
+    vi.advanceTimersByTime(1);
     expect(listBotsFrames(transport)).toHaveLength(2);
     answer(transport, 1, { ok: true, bots: [profile()] });
     await settle();
     expect(changes).toBe(1);
 
-    // The main left this machine's view (it holds the main now, or the Pool is off).
+    // The main left this machine's view (it holds the main now, or the Pool is off): no main, no more reads.
     emitStatus(transport, { remoteBots: true });
     expect(reader.get()).toBeNull();
+    vi.advanceTimersByTime(POOL_MAIN_REFRESH_MS * 2);
+    expect(listBotsFrames(transport)).toHaveLength(2);
     stop();
   });
 
-  it("reads again with the next status after a failed read, and drops an answer for an earlier main", async () => {
+  it("recovers from a failed read without another status, backing off, and stops with the last watcher", async () => {
     const { transport, client } = connected();
-    const reader = createPoolMainReader(client, () => 0);
+    const reader = createPoolMainReader(client);
     const stop = reader.subscribe(() => {});
     emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } });
     answer(transport, 0, { ok: false });
     await settle();
     expect(reader.get()).toBeNull();
 
-    emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } });
+    vi.advanceTimersByTime(POOL_MAIN_RETRY_MS - 1);
+    expect(listBotsFrames(transport)).toHaveLength(1);
+    vi.advanceTimersByTime(1);
     expect(listBotsFrames(transport)).toHaveLength(2);
-    // The main moved before that read answered: its answer is dropped and the new machine is read.
-    emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: OTHER.nodeId } });
+    // That machine is up but its main bot is not listed yet: tried again after twice the wait.
+    answer(transport, 1, { ok: true, bots: [] });
+    await settle();
+    vi.advanceTimersByTime(POOL_MAIN_RETRY_MS * 2 - 1);
+    expect(listBotsFrames(transport)).toHaveLength(2);
+    vi.advanceTimersByTime(1);
     expect(listBotsFrames(transport)).toHaveLength(3);
-    answer(transport, 1, { ok: true, bots: [profile()] });
+    answer(transport, 2, { ok: true, bots: [profile()] });
+    await settle();
+    expect(reader.get()?.profile.sessionThreadId).toBe("thr-home-main");
+
+    stop();
+    vi.advanceTimersByTime(POOL_MAIN_REFRESH_MS * 2);
+    expect(listBotsFrames(transport)).toHaveLength(3);
+  });
+
+  it("drops an answer for an earlier main and reads the new machine", async () => {
+    const { transport, client } = connected();
+    const reader = createPoolMainReader(client);
+    const stop = reader.subscribe(() => {});
+    emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } });
+    emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: OTHER.nodeId } });
+    expect(listBotsFrames(transport)).toHaveLength(2);
+    answer(transport, 0, { ok: true, bots: [profile()] });
     await settle();
     expect(reader.get()).toBeNull();
-    answer(transport, 2, { ok: true, bots: [profile({ sessionThreadId: "thr-other-main" })] });
+    answer(transport, 1, { ok: true, bots: [profile({ sessionThreadId: "thr-other-main" })] });
     await settle();
     expect(reader.get()?.machine.nodeId).toBe(OTHER.nodeId);
     expect(reader.get()?.profile.sessionThreadId).toBe("thr-other-main");
@@ -175,9 +201,10 @@ describe("createPoolMainReader", () => {
 
   it("never asks a host that cannot route list_bots to another machine, and skips an archived profile", async () => {
     const { transport, client } = connected();
-    const reader = createPoolMainReader(client, () => 0);
+    const reader = createPoolMainReader(client);
     const stop = reader.subscribe(() => {});
     emitStatus(transport, { poolMain: { botId: "goat", nodeId: HOME.nodeId } });
+    vi.advanceTimersByTime(POOL_MAIN_REFRESH_MS);
     expect(listBotsFrames(transport)).toHaveLength(0);
     emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } });
     answer(transport, 0, { ok: true, bots: [profile({ archivedAt: "2026-12-10T00:00:00Z" })] });

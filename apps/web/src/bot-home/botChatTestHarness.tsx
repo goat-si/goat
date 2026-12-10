@@ -9,7 +9,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { BotRowData } from "../host/store.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
+import type { ClientFrame, HostFrame, MachineRef, ThreadCard } from "../host/wire.ts";
 
 export class BotChatTestTransport implements Transport {
   state: ConnectionState = "open";
@@ -91,14 +91,16 @@ export function threadSubId(transport: BotChatTestTransport): string {
   return sub?.type === "subscribe_thread" ? sub.subId : "";
 }
 
-/** Emits a completed bot answer (and caught-up) into the subscribed thread. */
-export function emitAssistant(transport: BotChatTestTransport, threadId: string, seq: number, messageId: string, text: string, runId = `r-${seq}`) {
+/** Emits a completed bot answer (and caught-up) into the subscribed thread; `machine` as the host relays a remote one. */
+export function emitAssistant(transport: BotChatTestTransport, threadId: string, seq: number, messageId: string, text: string, runId = `r-${seq}`, machine?: MachineRef) {
   const at = new Date(Date.UTC(2026, 10, 30, 0, 0, seq)).toISOString();
   const subId = threadSubId(transport);
+  const remote = machine ? { machine } : {};
   transport.emit({
     type: "thread_event",
     subId,
     threadId,
+    ...remote,
     line: makeLine(seq, at, {
       type: "item.completed",
       runId,
@@ -106,7 +108,7 @@ export function emitAssistant(transport: BotChatTestTransport, threadId: string,
       item: makeItem(threadId, runId, messageId, at, { type: "assistant_message", messageId, text, streaming: false }),
     }),
   });
-  transport.emit({ type: "thread_caught_up", subId, threadId, cursor: { epoch: "e1", seq } });
+  transport.emit({ type: "thread_caught_up", subId, threadId, ...remote, cursor: { epoch: "e1", seq } });
 }
 
 export function mountWithHost(client: HostClient, node: ReactNode) {

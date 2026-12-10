@@ -69,6 +69,15 @@ async function hostStatus(transport: BotChatTestTransport, extra: Record<string,
   await flush();
 }
 
+/** Answers every open_machine sent so far as the host does once the link is up. */
+function answerOpens(transport: BotChatTestTransport) {
+  act(() => {
+    for (const f of transport.sent) {
+      if (f.type === "open_machine") transport.emit({ type: "command_result", reqId: f.reqId, ok: true, value: {} } as unknown as HostFrame);
+    }
+  });
+}
+
 async function emitLines(transport: BotChatTestTransport, threadId: string, events: ReadonlyArray<Record<string, unknown>>) {
   const subId = threadSubId(transport);
   act(() => {
@@ -244,6 +253,8 @@ describe("BotChat model dock (S5c-C2)", () => {
     const machine = { nodeId: "n-studio", name: "mac-studio" };
     const card = makeBotCard("t-scout", { botId: "scout", title: "Scout", machine } as Partial<ThreadCard>);
     const { transport, host } = mountBot(card);
+    // Opening the chat of a bot on another machine opens that machine's link once, like any remote thread.
+    answerOpens(transport);
     await hostStatus(transport, { botModelPolicy: true });
     const fleetSub = transport.sent.find((f) => f.type === "subscribe_fleet");
     expect(fleetSub).toBeDefined();
@@ -263,7 +274,7 @@ describe("BotChat model dock (S5c-C2)", () => {
     expect(transport.sent.some((f) => f.type === "send_input")).toBe(false);
     expect(textbox!.textContent).toContain("Hold on");
     act(() => primary(host)?.click());
-    expect(transport.sent.find((f) => f.type === "open_machine")).toMatchObject({ machine });
+    expect(transport.sent.filter((f) => f.type === "open_machine").at(-1)).toMatchObject({ machine });
     // While it reconnects the dock checks (role=status) and still holds the draft; it never promises a send.
     const checking = dock(host);
     expect(checking?.getAttribute("data-variant")).toBe("checking");
@@ -279,13 +290,17 @@ describe("BotChat model dock (S5c-C2)", () => {
 
   it("a machine with no fleet word yet is not guessed offline", async () => {
     const machine = { nodeId: "n-studio", name: "mac-studio" };
-    const { host } = mountBot(makeBotCard("t-scout", { botId: "scout", machine } as Partial<ThreadCard>));
+    const { transport, host } = mountBot(makeBotCard("t-scout", { botId: "scout", machine } as Partial<ThreadCard>));
+    answerOpens(transport);
+    await flush();
     expect(dock(host)).toBeNull();
   });
 
   it("#4778: a pinned machine switched Off here says switched off, points at Settings > Machines and offers no Reconnect", async () => {
     const machine = { nodeId: "n-studio", name: "mac-studio" };
     const { transport, host } = mountBot(makeBotCard("t-scout", { botId: "scout", title: "Scout", machine } as Partial<ThreadCard>));
+    answerOpens(transport);
+    const opensBefore = transport.sent.filter((f) => f.type === "open_machine").length;
     await hostStatus(transport, { botModelPolicy: true });
     const fleetSub = transport.sent.find((f) => f.type === "subscribe_fleet") as { subId: string };
     act(() => {
@@ -304,7 +319,9 @@ describe("BotChat model dock (S5c-C2)", () => {
     act(() => {
       textbox!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
-    expect(transport.sent.some((f) => f.type === "send_input" || f.type === "open_machine")).toBe(false);
+    // The person's Enter neither sends nor dials the machine (only the view's own open on mount went out).
+    expect(transport.sent.some((f) => f.type === "send_input")).toBe(false);
+    expect(transport.sent.filter((f) => f.type === "open_machine")).toHaveLength(opensBefore);
     expect(textbox!.textContent).toContain("Hold on");
   });
 });
