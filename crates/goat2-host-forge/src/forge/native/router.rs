@@ -7,7 +7,9 @@ use futures_util::future::BoxFuture;
 use goat2_contracts::PullRequestSummary;
 use serde_json::Value;
 
-use super::{ForgeHttpConfig, NativeConfigError, NativeProvider, NativeSelection, providers};
+use super::{
+    ForgeHttpConfig, NativeConfigError, NativeProvider, NativeSelection, fenced, providers,
+};
 use crate::forge::{
     DispatchFence, ExecutionContext, ForgeBackendError, ForgeError, ForgeRead, PrReadParams,
     PullRequestListRef, PullRequestRef, PullRequestSearchRef, RepositoryRef, ScopedForgeBackend,
@@ -65,8 +67,8 @@ pub enum Route {
     Refused,
 }
 
-/// Routes each call by the admitted credential's provider: to the forge helper (the default) or to
-/// the provider's native backend when `GOAT2_FORGE_NATIVE` selected it.
+/// Routes each call by the admitted credential's provider: to the provider's native backend (the
+/// default) or to the forge helper when `GOAT2_FORGE_NATIVE` left that provider on it.
 pub struct RouterForgeBackend {
     helper: Option<Arc<HelperBackend>>,
     fallback: Option<Arc<dyn ScopedForgeBackend>>,
@@ -96,8 +98,34 @@ impl RouterForgeBackend {
     }
 
     /// The production router: `GOAT2_FORGE_NATIVE` read from this process.
-    pub fn from_env(helper: Option<Arc<HelperBackend>>, context: &NativeContext) -> Self {
-        Self::from_selection(helper, NativeSelection::from_env(), context)
+    pub fn from_env(
+        make_helper: impl FnOnce() -> Option<Arc<HelperBackend>>,
+        context: &NativeContext,
+    ) -> Self {
+        Self::production(NativeSelection::from_env(), make_helper, context)
+    }
+
+    /// The production router for `selection`. `make_helper` runs only when some call can still
+    /// reach the forge helper ([NativeSelection::uses_helper]): with every provider native (the
+    /// default) the host holds no [HelperBackend] at all, so nothing can start the Node child. A
+    /// refused configuration refuses every call and needs no helper either.
+    pub fn production(
+        selection: Result<NativeSelection, NativeConfigError>,
+        make_helper: impl FnOnce() -> Option<Arc<HelperBackend>>,
+        context: &NativeContext,
+    ) -> Self {
+        let helper = match &selection {
+            Ok(selection) if selection.uses_helper() => make_helper(),
+            _ => None,
+        };
+        if matches!(&selection, Ok(selection) if selection.is_helper_only()) {
+            tracing::warn!(
+                target: "goat2::forge::native",
+                helper = helper.is_some(),
+                "GOAT2_FORGE_NATIVE keeps every forge provider on the Node forge helper (escape hatch)"
+            );
+        }
+        Self::from_selection(helper, selection, context)
     }
 
     /// Build native backends for the selected providers (a provider without one is refused).
@@ -244,6 +272,7 @@ impl RouterForgeBackend {
                     target: "goat2::forge::native",
                     ?native,
                     ?refused,
+                    helper = self.helper.is_some(),
                     "native forge providers selected; selected providers without a native backend are refused"
                 );
             }
@@ -293,8 +322,10 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_repository_parent(request, context, identity, value, fence)
+        let dispatched = self
+            .target(identity.provider())?
+            .dispatch_repository_parent(request, context, identity, value, fence.clone())?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_pr_write(
         &self,
@@ -305,8 +336,15 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<Value> {
-        self.target(identity.provider())?
-            .dispatch_pr_write(request, method, input, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_pr_write(
+            request,
+            method,
+            input,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_quota_spend(
         &self,
@@ -314,8 +352,12 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<Value> {
-        self.target(identity.provider())?
-            .dispatch_quota_spend(identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_quota_spend(
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_pr_read(
         &self,
@@ -326,8 +368,15 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_pr_read(request, params, context, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_pr_read(
+            request,
+            params,
+            context,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_list(
         &self,
@@ -337,8 +386,14 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_list(request, context, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_list(
+            request,
+            context,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_search(
         &self,
@@ -348,8 +403,14 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_search(request, context, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_search(
+            request,
+            context,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch(
         &self,
@@ -369,7 +430,13 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_operation(request, context, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_operation(
+            request,
+            context,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
 }

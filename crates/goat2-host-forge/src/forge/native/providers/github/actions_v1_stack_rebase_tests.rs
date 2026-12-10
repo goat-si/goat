@@ -496,3 +496,28 @@ async fn cascade_matches_the_helper_cascade() {
         );
     }
 }
+
+#[test]
+fn stack_layer_rejects_invalid_refs_and_shas() {
+    for branch in [
+        "", "-bad", "a:b", "a..b", "a@{b", "a~b", "a^b", "a?b", "a*b", "a[b", "a\\b", "a b",
+        "a\nb", "a.lock/b", "/a", "a/", ".a", "a.", "a//b", "a/.b", "@",
+    ] {
+        let layer =
+            serde_json::json!({"number": 1, "head": {"ref": branch, "sha": "a".repeat(40)}});
+        assert!(super::parse_layer(&layer).is_err(), "accepted {branch:?}");
+    }
+    for sha in [
+        "abc".to_owned(),
+        "g".repeat(40),
+        "a".repeat(41),
+        "é".repeat(20),
+    ] {
+        let layer = serde_json::json!({"number": 1, "head": {"ref": "feature/one", "sha": sha}});
+        assert!(super::parse_layer(&layer).is_err());
+    }
+    for sha in ["a".repeat(40), "F".repeat(64)] {
+        let layer = serde_json::json!({"number": 1, "head": {"ref": "feature/one", "sha": sha}});
+        assert!(super::parse_layer(&layer).is_ok());
+    }
+}
