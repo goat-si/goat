@@ -71,7 +71,7 @@ impl Prober for NoCli {
 }
 
 fn allowed_env() -> Vec<(String, String)> {
-    crate::forge::helper::ALLOWED_ENV_VARS
+    crate::forge::child_env::ALLOWED_ENV_VARS
         .iter()
         .filter_map(|name| {
             std::env::var(name)

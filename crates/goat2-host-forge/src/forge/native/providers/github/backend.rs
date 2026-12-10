@@ -19,8 +19,8 @@ use super::api::{bind, normalize_destination};
 use super::transport::{Clock, Ctx, GhSocketProbe, GhVersionProbe, Shared, system_clock};
 use super::{rpc, wire};
 use crate::forge::credentials::CredentialIdentity;
-use crate::forge::helper::{QuotaBucket, QuotaReport, QuotaSeen, Refusal};
 use crate::forge::native::{ForgeHttpConfig, NativeContext, NativeForgeBackend};
+use crate::forge::quota::{QuotaBucket, QuotaReport, QuotaSeen, Refusal};
 use crate::forge::{
     DispatchFence, ExecutionContext, ForgeBackendError, ForgeError, ForgeOperation, ForgeRead,
     PrReadParams, PullRequestListRef, PullRequestRef, PullRequestSearchRef, RepositoryRef,

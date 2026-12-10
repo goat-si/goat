@@ -47,24 +47,23 @@ fn pull_request() -> PullRequestRef {
 
 #[test]
 fn selecting_github_routes_github_credentials_to_the_native_backend() {
-    for value in ["github", "all", "GitHub , gitlab"] {
+    let every = NativeProvider::ALL.map(NativeProvider::slug).join(",");
+    for value in [None, Some("all"), Some(every.as_str())] {
         let router = RouterForgeBackend::from_selection(
-            None,
-            NativeSelection::parse(Some(value)),
+            NativeSelection::parse(value),
             &NativeContext::default(),
         );
         assert_eq!(
             router.route("github"),
             Route::Native(NativeProvider::Github),
-            "{value}"
+            "{value:?}"
         );
     }
-    let helper_only = RouterForgeBackend::from_selection(
-        None,
+    let former_escape_hatch = RouterForgeBackend::from_selection(
         NativeSelection::parse(Some("0")),
         &NativeContext::default(),
     );
-    assert_eq!(helper_only.route("github"), Route::Helper);
+    assert_eq!(former_escape_hatch.route("github"), Route::Refused);
 }
 
 #[tokio::test]

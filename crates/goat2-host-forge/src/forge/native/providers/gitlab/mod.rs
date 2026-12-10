@@ -361,7 +361,7 @@ pub(crate) fn to_forge_read(
 ) -> Result<ForgeRead, ForgeError> {
     match op {
         ReadOp::Summary => {
-            crate::forge::helper::validate_summary(value, request).map(ForgeRead::Summary)
+            crate::forge::protocol::validate_summary(value, request).map(ForgeRead::Summary)
         }
         ReadOp::Detail => crate::forge::protocol::validate_detail(value, request).map(|detail| {
             if detail.assignees.is_some()
@@ -375,10 +375,12 @@ pub(crate) fn to_forge_read(
             }
         }),
         ReadOp::CheckoutInfo => {
-            crate::forge::helper::decode_pr_read(&PrReadParams::CheckoutInfo, value)
+            crate::forge::pr_read_decode::decode_pr_read(&PrReadParams::CheckoutInfo, value)
         }
-        ReadOp::Timeline => crate::forge::helper::decode_pr_read(&PrReadParams::Timeline, value),
-        ReadOp::Diff(params) => crate::forge::helper::decode_pr_read(
+        ReadOp::Timeline => {
+            crate::forge::pr_read_decode::decode_pr_read(&PrReadParams::Timeline, value)
+        }
+        ReadOp::Diff(params) => crate::forge::pr_read_decode::decode_pr_read(
             &PrReadParams::Diff {
                 cursor: params.cursor.clone(),
                 commit: params.commit.clone(),
@@ -387,7 +389,7 @@ pub(crate) fn to_forge_read(
             },
             value,
         ),
-        ReadOp::Contents(params) => crate::forge::helper::decode_pr_read(
+        ReadOp::Contents(params) => crate::forge::pr_read_decode::decode_pr_read(
             &PrReadParams::Contents {
                 commit: params.commit.clone(),
                 change_type: params.change_type.clone(),

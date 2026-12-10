@@ -168,7 +168,6 @@ async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
     );
     options.forge = Some(ForgeHostConfig {
         service: Some(ForgeService::new(backend)),
-        helper: None,
         pr_driver: Some(driver.clone()),
         text_generator: None,
         credential_source: None,
@@ -367,7 +366,6 @@ async fn start_ws_host(
     opts.auto_settle_sweep = Duration::from_secs(3600);
     opts.forge = Some(ForgeHostConfig {
         service: Some(ForgeService::new(backend)),
-        helper: None,
         pr_driver: Some(driver),
         text_generator: None,
         credential_source: None,

@@ -1,8 +1,9 @@
-//! `quota.spend` (RL-C1): the helper's count of what each GitHub operation spent for one admitted
-//! credential in the previous and the current clock hour. Closed and bounded here as in the
-//! helper (`apps/forge-helper/src/validation.ts` `parseSpendReport`): operation labels and REST
-//! route templates only, never ids, paths, query strings or a secret. An older helper answers the
-//! method `bad_request`, which the host shows as spend unavailable.
+//! `quota.spend` (RL-C1): the native backend's count of what each GitHub operation spent for one
+//! admitted credential in the previous and the current clock hour. Closed and bounded as the retired
+//! Node helper bounded it (`apps/forge-helper/src/validation.ts` `parseSpendReport` @
+//! 82fda87602): operation labels and REST route templates only, never ids, paths, query strings or
+//! a secret. A backend that does not count answers an error, which the host shows as spend
+//! unavailable.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -110,7 +111,7 @@ fn route_template(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'{' | b'}' | b'/' | b'-'))
 }
 
-/// The helper's reply, or `None` when it is malformed or out of bounds.
+/// The backend's answer, or `None` when it is malformed or out of bounds.
 pub fn parse_spend(value: Value) -> Option<SpendReport> {
     let report: SpendReport = serde_json::from_value(value).ok()?;
     if report.windows.len() > MAX_WINDOWS {

@@ -659,13 +659,11 @@ fn bot_remarks_are_ignored_but_advance_the_cursor() {
 }
 
 #[test]
-fn recorded_github_bot_activity_is_filtered_after_helper_normalization() {
-    // The helper driver test verifies this exact output against recorded GitHub responses.
-    let activity: PullRequestActivity = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../apps/forge-helper/test/fixtures/pr-watch/github-normalized.json"
-    )))
-    .unwrap();
+fn recorded_github_bot_activity_is_filtered_after_normalization() {
+    // Normalized activity of recorded GitHub responses, captured from the retired forge helper's
+    // GitHub driver (apps/forge-helper/test/fixtures/pr-watch @ 82fda87602).
+    let activity: PullRequestActivity =
+        serde_json::from_str(include_str!("fixtures/github-normalized.json")).unwrap();
     let mut w = watch();
     w.cursor.checks = gate(detail("success").checks.as_ref());
     for kind in ["issue-comment", "review-comment", "review"] {
@@ -789,7 +787,6 @@ async fn register_ui_holds_pr_watch_lock_before_linking_and_mcp_register_rejects
     );
     opts.forge = Some(ForgeHostConfig {
         service: Some(ForgeService::new(backend.clone())),
-        helper: None,
         pr_driver: None,
         text_generator: None,
         credential_source: None,

@@ -88,7 +88,7 @@ fn host_of(origin: &str) -> Option<String> {
     })
 }
 
-/// The host-side summary decode (`helper::validate_summary`): the closed DTO for this request.
+/// The host-side summary decode (`protocol::validate_summary`): the closed DTO for this request.
 pub(super) fn decode_summary(
     value: Value,
     request: &PullRequestRef,

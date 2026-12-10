@@ -3632,7 +3632,6 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     };
     let forge_b = ForgeHostConfig {
         service: Some(ForgeService::new(Arc::new(RemoteWatchBackend(detail)))),
-        helper: None,
         pr_driver: None,
         text_generator: None,
         credential_source: None,
@@ -3903,7 +3902,6 @@ fn pr_worktree_forge(
         github_app: None,
         gh_program: None,
         service: Some(ForgeService::new(backend.clone())),
-        helper: None,
         pr_driver: None,
         text_generator: None,
         credential_source: None,
