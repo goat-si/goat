@@ -11,7 +11,10 @@ use goat2_engine_api::{SteerStatus, TurnOutcome};
 use serde_json::{Map, Value, json};
 
 use super::Inner;
-use super::state::{ChildStatus, Detached, State, SteerOutcome, Texts, Turn, WaitingReport, event_session, field, kind};
+use super::state::{
+    ChildStatus, Detached, State, SteerOutcome, Texts, Turn, WaitingReport, event_session, field,
+    kind,
+};
 use crate::common::items::{ItemBase, item};
 use crate::v2::events::FinishOutcome;
 use crate::v2::timing::{Signal, bounded};
@@ -39,7 +42,12 @@ impl ChildStatus {
 }
 
 /// An item base for the session's own items.
-pub(super) fn base<'a>(id: &'a str, native_id: &'a str, turn_id: &'a str, now: &'a str) -> ItemBase<'a> {
+pub(super) fn base<'a>(
+    id: &'a str,
+    native_id: &'a str,
+    turn_id: &'a str,
+    now: &'a str,
+) -> ItemBase<'a> {
     ItemBase {
         id,
         turn_id,
@@ -69,7 +77,9 @@ fn hold(turn: &mut Turn, outcome: TurnOutcome) {
 impl Inner {
     /// `session.ts:378-383` `emitSteer`.
     pub(super) fn emit_steer(&self, turn: &mut Turn, id: &str) {
-        let ready = turn.steer(id).is_some_and(|steer| steer.accepted && steer.ready && steer.outcome.is_some());
+        let ready = turn
+            .steer(id)
+            .is_some_and(|steer| steer.accepted && steer.ready && steer.outcome.is_some());
         if !ready {
             return;
         }
@@ -80,7 +90,9 @@ impl Inner {
         if !steer.reported {
             let status = match steer.outcome {
                 Some(SteerOutcome::Completed) => SteerStatus::Completed,
-                _ => SteerStatus::Cancelled { reason: "OpenCode turn ended before steering was read".into() },
+                _ => SteerStatus::Cancelled {
+                    reason: "OpenCode turn ended before steering was read".into(),
+                },
             };
             self.sink.steer_updated(&turn.id, steer.input_ids, status);
         }
@@ -90,7 +102,9 @@ impl Inner {
     /// reported read the moment the stream shows it, before the event waits behind recovery,
     /// admission draining or earlier routing.
     pub(super) fn report_delivery(&self, event: &Value) {
-        if kind(event) != "session.inbox.delivered" || event_session(event).as_deref() != Some(&self.engine_ref) {
+        if kind(event) != "session.inbox.delivered"
+            || event_session(event).as_deref() != Some(&self.engine_ref)
+        {
             return;
         }
         let mut st = self.st();
@@ -105,7 +119,8 @@ impl Inner {
             return;
         }
         steer.reported = true;
-        self.sink.steer_updated(&turn_id, steer.input_ids.clone(), SteerStatus::Completed);
+        self.sink
+            .steer_updated(&turn_id, steer.input_ids.clone(), SteerStatus::Completed);
     }
 
     /// `session.ts:399-421` `finish`.
@@ -133,16 +148,26 @@ impl Inner {
             .collect();
         let strays = !st.closed
             && st.running_children.iter().any(|id| {
-                !st.detached.iter().any(|(_, child)| child.child_id == *id && child.turn_id != turn.id)
+                !st.detached
+                    .iter()
+                    .any(|(_, child)| child.child_id == *id && child.turn_id != turn.id)
                     && (outcome != TurnOutcome::Done || !background.contains(id.as_str()))
             });
         if strays {
             st.active = Some(turn);
-            self.broken(st, "OpenCode 2 background subagent work cannot continue outside a GOAT turn");
+            self.broken(
+                st,
+                "OpenCode 2 background subagent work cannot continue outside a GOAT turn",
+            );
             return;
         }
         if outcome != TurnOutcome::Done {
-            let unaccepted: Vec<String> = turn.steers.iter().filter(|(_, s)| !s.accepted).map(|(id, _)| id.clone()).collect();
+            let unaccepted: Vec<String> = turn
+                .steers
+                .iter()
+                .filter(|(_, s)| !s.accepted)
+                .map(|(id, _)| id.clone())
+                .collect();
             for id in unaccepted {
                 if let Some(steer) = turn.remove_steer(&id) {
                     if steer.sent && steer.outcome.is_none() {
@@ -170,12 +195,22 @@ impl Inner {
             self.emit_steer(&mut turn, &id);
         }
         if is_failed(&outcome) {
-            let mine: Vec<String> = st.detached.iter().filter(|(_, c)| c.turn_id == turn.id).map(|(id, _)| id.clone()).collect();
+            let mine: Vec<String> = st
+                .detached
+                .iter()
+                .filter(|(_, c)| c.turn_id == turn.id)
+                .map(|(id, _)| id.clone())
+                .collect();
             for id in mine {
                 self.finish_detached(st, &id, ChildStatus::Failed, None);
             }
         }
-        let open: Vec<String> = st.requests.iter().filter(|r| !st.session_requests.contains(&r.key)).map(|r| r.key.clone()).collect();
+        let open: Vec<String> = st
+            .requests
+            .iter()
+            .filter(|r| !st.session_requests.contains(&r.key))
+            .map(|r| r.key.clone())
+            .collect();
         for key in open {
             st.remove_request(&key);
             self.sink.request_closed(&key);
@@ -183,10 +218,20 @@ impl Inner {
         let model = st.model(&st.settings.model_selection.model);
         let limit = model
             .and_then(|m| m.get("limit"))
-            .and_then(|limit| limit.get("input").filter(|v| !v.is_null()).or_else(|| limit.get("context")))
+            .and_then(|limit| {
+                limit
+                    .get("input")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| limit.get("context"))
+            })
             .and_then(Value::as_f64);
         if outcome == TurnOutcome::Done {
-            let tools: Vec<(String, super::state::Tool)> = turn.tools.iter().filter(|(_, t)| t.background && t.child_id.is_some()).cloned().collect();
+            let tools: Vec<(String, super::state::Tool)> = turn
+                .tools
+                .iter()
+                .filter(|(_, t)| t.background && t.child_id.is_some())
+                .cloned()
+                .collect();
             for (id, tool) in tools {
                 let child = Detached {
                     child_id: tool.child_id.clone().unwrap_or_default(),
@@ -205,7 +250,10 @@ impl Inner {
             TurnOutcome::Interrupted => FinishOutcome::Interrupted,
         };
         if turn.projection.finish(limit, finish_outcome).is_err() {
-            self.sink.log(crate::seam::LogLevel::Warn, "OpenCode 2 turn output could not be completed");
+            self.sink.log(
+                crate::seam::LogLevel::Warn,
+                "OpenCode 2 turn output could not be completed",
+            );
         }
         self.sink.turn_finished(&turn.id, outcome);
         turn.finished.abort();
@@ -281,12 +329,15 @@ impl Inner {
                     if pending {
                         let reconcile = inner.clone();
                         // The visible failure below preserves unresolved inputs.
-                        let _ = bounded(Duration::from_secs(15), Some(&inner.shutdown), |signal| async move {
-                            reconcile.reconcile(signal, false).await
-                        })
+                        let _ = bounded(
+                            Duration::from_secs(15),
+                            Some(&inner.shutdown),
+                            |signal| async move { reconcile.reconcile(signal, false).await },
+                        )
                         .await;
                         let mut st = inner.st();
-                        let held = st.is_active(&turn_id) && st.active.as_ref().is_some_and(|t| t.held.is_some());
+                        let held = st.is_active(&turn_id)
+                            && st.active.as_ref().is_some_and(|t| t.held.is_some());
                         if held && !controller.aborted() {
                             inner.broken(&mut st, "OpenCode 2 could not settle queued steering");
                         }
@@ -301,7 +352,10 @@ impl Inner {
             }
             let mut st = inner.st();
             if let Some(turn) = st.active.as_mut()
-                && turn.settlement.as_ref().is_some_and(|current| current.same(&controller))
+                && turn
+                    .settlement
+                    .as_ref()
+                    .is_some_and(|current| current.same(&controller))
             {
                 turn.settlement = None;
             }
@@ -309,14 +363,26 @@ impl Inner {
     }
 
     /// `session.ts:436-442` `finishDetached`. `result`: `None` = the child's own text.
-    pub(super) fn finish_detached(&self, st: &mut State, id: &str, status: ChildStatus, result: Option<Option<String>>) {
+    pub(super) fn finish_detached(
+        &self,
+        st: &mut State,
+        id: &str,
+        status: ChildStatus,
+        result: Option<Option<String>>,
+    ) {
         let Some(index) = st.detached.iter().position(|(key, _)| key == id) else {
             return;
         };
         let (_, child) = st.detached.remove(index);
         st.waiting_reports.retain(|(key, _)| key != id);
         let title = child.tool.description();
-        self.sink.subagent_update(Some(&child.turn_id), &child.id, status.item_status(), title.as_deref(), None);
+        self.sink.subagent_update(
+            Some(&child.turn_id),
+            &child.id,
+            status.item_status(),
+            title.as_deref(),
+            None,
+        );
         let now = self.now();
         let mut item_base = base(&child.id, &child.id, &child.turn_id, &now);
         item_base.status = Some(status.name());
@@ -324,18 +390,30 @@ impl Inner {
             None => child.texts.joined(),
             Some(result) => result,
         };
-        let prompt = child.tool.input.get("prompt").and_then(Value::as_str).unwrap_or_default();
+        let prompt = child
+            .tool
+            .input
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let body = Map::from_iter([
             ("subagentId".to_owned(), json!(child.id)),
             ("origin".to_owned(), json!("provider_native")),
             ("driver".to_owned(), json!("opencode")),
-            ("providerInstanceId".to_owned(), json!(self.cfg.instance_id.as_str())),
+            (
+                "providerInstanceId".to_owned(),
+                json!(self.cfg.instance_id.as_str()),
+            ),
             ("childThreadId".to_owned(), Value::Null),
             ("prompt".to_owned(), json!(prompt)),
             ("result".to_owned(), json!(result)),
         ]);
         let completed = item(&item_base, "subagent", body);
-        self.sink.item_completed(&child.turn_id, completed, Some((child.turn_id.clone(), child.id.clone())));
+        self.sink.item_completed(
+            &child.turn_id,
+            completed,
+            Some((child.turn_id.clone(), child.id.clone())),
+        );
     }
 
     /// `session.ts:443-451` `waitForReport`: hold a finished child until OpenCode's report names it.
@@ -360,7 +438,12 @@ impl Inner {
         {
             let ambiguous = st.detached(&oldest).is_some_and(|child| child.ambiguous);
             if ambiguous {
-                self.finish_detached(st, &oldest, ChildStatus::Idle, Some(Some("Tracking lost. Outcome unknown.".into())));
+                self.finish_detached(
+                    st,
+                    &oldest,
+                    ChildStatus::Idle,
+                    Some(Some("Tracking lost. Outcome unknown.".into())),
+                );
             } else {
                 self.finish_detached(st, &oldest, waiting.status, Some(waiting.result));
             }
@@ -374,7 +457,10 @@ impl Inner {
             return;
         }
         let payload = &item["payload"];
-        let text = payload.get("text").and_then(Value::as_str).map(str::to_owned);
+        let text = payload
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let metadata = &payload["metadata"];
         let Some(child_id) = metadata.get("childID").and_then(Value::as_str) else {
             return;
@@ -395,7 +481,9 @@ impl Inner {
                 st.detached(id).is_some_and(|child| {
                     !child.ambiguous
                         && match message {
-                            Some(message) => child.texts.any_key_starts_with(&format!("{message}:")),
+                            Some(message) => {
+                                child.texts.any_key_starts_with(&format!("{message}:"))
+                            }
                             None => st.waiting(id).is_some_and(|w| w.result == text),
                         }
                 })
@@ -428,13 +516,18 @@ impl Inner {
                 running.extend(
                     turn.tools
                         .iter()
-                        .filter(|(_, tool)| tool.child_id.as_deref() == Some(child_id) && tool.background)
+                        .filter(|(_, tool)| {
+                            tool.child_id.as_deref() == Some(child_id) && tool.background
+                        })
                         .map(|(id, _)| (false, id.clone())),
                 );
             }
             if let [(detached, id)] = running.as_slice() {
                 let tool = if *detached {
-                    st.detached.iter_mut().find(|(key, _)| key == id).map(|(_, child)| &mut child.tool)
+                    st.detached
+                        .iter_mut()
+                        .find(|(key, _)| key == id)
+                        .map(|(_, child)| &mut child.tool)
                 } else {
                     st.active.as_mut().and_then(|turn| turn.tool_mut(id))
                 };
@@ -449,7 +542,8 @@ impl Inner {
     /// go out on a later task, after any offer already queued.
     pub(super) fn offer_wake(self: &Arc<Self>, st: &mut State, key: &str, deferred: bool) {
         if !deferred && !st.wake_offers_scheduled {
-            self.sink.continuation_requested(key, "OpenCode background work");
+            self.sink
+                .continuation_requested(key, "OpenCode background work");
             return;
         }
         st.pending_wake_offers.push(key.to_owned());
@@ -464,7 +558,9 @@ impl Inner {
             let pending: Vec<String> = st.pending_wake_offers.drain(..).collect();
             for key in pending {
                 if !st.closed && st.wakes.iter().any(|wake| wake.key == key) {
-                    inner.sink.continuation_requested(&key, "OpenCode background work");
+                    inner
+                        .sink
+                        .continuation_requested(&key, "OpenCode background work");
                 }
             }
         });
@@ -480,7 +576,13 @@ pub(super) fn set_detached(st: &mut State, id: String, child: Detached) {
 }
 
 /// A new detached child from a tool (`texts: tool.texts ?? new Map()`).
-pub(super) fn detach(child_id: &str, turn_id: &str, id: &str, tool: super::state::Tool, ambiguous: bool) -> Detached {
+pub(super) fn detach(
+    child_id: &str,
+    turn_id: &str,
+    id: &str,
+    tool: super::state::Tool,
+    ambiguous: bool,
+) -> Detached {
     Detached {
         child_id: child_id.to_owned(),
         turn_id: turn_id.to_owned(),

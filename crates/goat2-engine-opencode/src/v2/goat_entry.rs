@@ -95,7 +95,12 @@ impl GoatEntry {
     /// Rewrites the entry with `value`, bounded at 10 s by `wait` (the session's timer) and
     /// cancelled with `parent`. When an earlier write was abandoned it may reach the server after
     /// this one: wait [GOAT_ENTRY_SETTLE] and write `value` again (`goatEntry.ts:60-76` `replace`).
-    pub(super) async fn replace(&self, value: &str, wait: &Delay, parent: &Signal) -> Result<(), EngineError> {
+    pub(super) async fn replace(
+        &self,
+        value: &str,
+        wait: &Delay,
+        parent: &Signal,
+    ) -> Result<(), EngineError> {
         let controller = Signal::new();
         let rewrite = async {
             self.write(value, &controller).await?;
@@ -109,7 +114,8 @@ impl GoatEntry {
             self.abandoned.store(false, Ordering::SeqCst);
             Ok::<(), WriteError>(())
         };
-        let could_not = || EngineError::Transport("OpenCode 2 could not replace GOAT's instructions".into());
+        let could_not =
+            || EngineError::Transport("OpenCode 2 could not replace GOAT's instructions".into());
         let result = tokio::select! {
             written = rewrite => written.map_err(|_| could_not()),
             waited = wait(GOAT_ENTRY_WITHDRAW, controller.clone()) => match waited {

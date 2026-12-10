@@ -135,17 +135,24 @@ impl Projection {
         if !self.texts.contains_key(id) {
             self.order.push(id.to_owned());
         }
-        self.texts.entry(id.to_owned()).or_insert_with(|| TextState {
-            kind,
-            message: message.to_owned(),
-            text: String::new(),
-            sent: String::new(),
-            completed: false,
-        })
+        self.texts
+            .entry(id.to_owned())
+            .or_insert_with(|| TextState {
+                kind,
+                message: message.to_owned(),
+                text: String::new(),
+                sent: String::new(),
+                completed: false,
+            })
     }
 
     /// `events.ts:33-41` `emitText`.
-    fn emit_text(sink: &dyn Sink, turn_id: &str, id: &str, state: &mut TextState) -> Result<(), Conflict> {
+    fn emit_text(
+        sink: &dyn Sink,
+        turn_id: &str,
+        id: &str,
+        state: &mut TextState,
+    ) -> Result<(), Conflict> {
         if state.completed {
             return Ok(());
         }
@@ -165,7 +172,12 @@ impl Projection {
     }
 
     /// `events.ts:42-47` `completeText`.
-    fn complete_text(sink: &dyn Sink, turn_id: &str, id: &str, state: &mut TextState) -> Result<(), Conflict> {
+    fn complete_text(
+        sink: &dyn Sink,
+        turn_id: &str,
+        id: &str,
+        state: &mut TextState,
+    ) -> Result<(), Conflict> {
         if state.completed {
             return Ok(());
         }
@@ -181,7 +193,11 @@ impl Projection {
             TextKind::Text => assistant_message(&base, &state.text, Some(&state.message)),
             TextKind::Reasoning => reasoning(&base, &state.text),
         };
-        sink.item_completed(turn_id, completed, Some((turn_id.to_owned(), id.to_owned())));
+        sink.item_completed(
+            turn_id,
+            completed,
+            Some((turn_id.to_owned(), id.to_owned())),
+        );
         Ok(())
     }
 
@@ -200,14 +216,18 @@ impl Projection {
         let state = self.state(&id, kind, message);
         if state.completed {
             if completed && text != state.text {
-                return Err(Conflict("OpenCode recovered text conflicts with completed output"));
+                return Err(Conflict(
+                    "OpenCode recovered text conflicts with completed output",
+                ));
             }
             return Ok(());
         }
         if text.starts_with(state.text.as_str()) {
             state.text = text.to_owned();
         } else if completed {
-            return Err(Conflict("OpenCode recovered text conflicts with streamed output"));
+            return Err(Conflict(
+                "OpenCode recovered text conflicts with streamed output",
+            ));
         }
         Self::emit_text(sink.as_ref(), &turn_id, &id, state)?;
         if completed {
@@ -240,7 +260,8 @@ impl Projection {
             body.insert("summary".into(), json!(summary));
         }
         let completed = item(&base, "compaction", body);
-        self.sink.item_completed(&self.turn_id, completed, Some((self.turn_id.clone(), id)));
+        self.sink
+            .item_completed(&self.turn_id, completed, Some((self.turn_id.clone(), id)));
     }
 
     /// `events.ts:64-70` `recoverCompaction`.
@@ -253,7 +274,10 @@ impl Projection {
     ) {
         self.recovered_compactions.insert(
             id.to_owned(),
-            Recovered { status, summary: summary.map(str::to_owned) },
+            Recovered {
+                status,
+                summary: summary.map(str::to_owned),
+            },
         );
         if ordinal < self.finalized_compactions {
             return;
@@ -261,11 +285,18 @@ impl Projection {
         let started_before_gap =
             self.compaction_native_id.as_deref() == Some(id) && self.compaction_id.is_some();
         if self.compaction_id.is_none() {
-            self.compaction_id = Some(format!("{}:compaction:{}", self.turn_id, self.compaction_count));
+            self.compaction_id = Some(format!(
+                "{}:compaction:{}",
+                self.turn_id, self.compaction_count
+            ));
             self.compaction_count += 1;
         }
         if status != CompactionStatus::Running {
-            let name = if status == CompactionStatus::Completed { "completed" } else { "failed" };
+            let name = if status == CompactionStatus::Completed {
+                "completed"
+            } else {
+                "failed"
+            };
             self.finish_compaction(name, summary);
             if started_before_gap {
                 self.replaying_compaction = Some(id.to_owned());
@@ -275,12 +306,22 @@ impl Projection {
 
     /// `events.ts:71-115` `handle`: `Ok(false)` when the event is not this projection's kind.
     pub(super) fn handle(&mut self, event: &Value) -> Result<bool, Conflict> {
-        let kind = event.get("type").and_then(Value::as_str).unwrap_or_default();
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         const HANDLED: [&str; 11] = [
-            "session.text.started", "session.text.delta", "session.text.ended",
-            "session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended",
-            "session.step.ended", "session.step.failed", "session.compaction.started",
-            "session.compaction.ended", "session.compaction.failed",
+            "session.text.started",
+            "session.text.delta",
+            "session.text.ended",
+            "session.reasoning.started",
+            "session.reasoning.delta",
+            "session.reasoning.ended",
+            "session.step.ended",
+            "session.step.failed",
+            "session.compaction.started",
+            "session.compaction.ended",
+            "session.compaction.failed",
         ];
         if !HANDLED.contains(&kind) {
             return Ok(false);
@@ -319,7 +360,10 @@ impl Projection {
                 Ok(true)
             }
             "session.compaction.started" => {
-                self.compaction_id = Some(format!("{}:compaction:{}", self.turn_id, self.compaction_count));
+                self.compaction_id = Some(format!(
+                    "{}:compaction:{}",
+                    self.turn_id, self.compaction_count
+                ));
                 self.compaction_count += 1;
                 Ok(true)
             }
@@ -329,22 +373,31 @@ impl Projection {
                 if let Some(replaying) = self.replaying_compaction.take() {
                     let prior = self.recovered_compactions.get(&replaying);
                     if prior.is_some_and(|prior| prior.status == CompactionStatus::Running) {
-                        self.finish_compaction(if ended { "completed" } else { "failed" }, if ended { text } else { None });
+                        self.finish_compaction(
+                            if ended { "completed" } else { "failed" },
+                            if ended { text } else { None },
+                        );
                         return Ok(true);
                     }
                     let conflicts = if ended {
                         !prior.is_some_and(|prior| {
-                            prior.status == CompactionStatus::Completed && prior.summary.as_deref() == text
+                            prior.status == CompactionStatus::Completed
+                                && prior.summary.as_deref() == text
                         })
                     } else {
                         !prior.is_some_and(|prior| prior.status == CompactionStatus::Failed)
                     };
                     if conflicts {
-                        return Err(Conflict("OpenCode recovered compaction conflicts with stream"));
+                        return Err(Conflict(
+                            "OpenCode recovered compaction conflicts with stream",
+                        ));
                     }
                     return Ok(true);
                 }
-                self.finish_compaction(if ended { "completed" } else { "failed" }, if ended { text } else { None });
+                self.finish_compaction(
+                    if ended { "completed" } else { "failed" },
+                    if ended { text } else { None },
+                );
                 Ok(true)
             }
             _ => self.handle_text(kind, data),
@@ -352,9 +405,17 @@ impl Projection {
     }
 
     fn handle_text(&mut self, kind: &str, data: &Value) -> Result<bool, Conflict> {
-        let text_kind = if kind.starts_with("session.text.") { TextKind::Text } else { TextKind::Reasoning };
+        let text_kind = if kind.starts_with("session.text.") {
+            TextKind::Text
+        } else {
+            TextKind::Reasoning
+        };
         let message = js_text(data.get("assistantMessageID"));
-        let id = format!("{message}:{}:{}", text_kind.name(), js_text(data.get("ordinal")));
+        let id = format!(
+            "{message}:{}:{}",
+            text_kind.name(),
+            js_text(data.get("ordinal"))
+        );
         let sink = self.sink.clone();
         let turn_id = self.turn_id.clone();
         let state = self.state(&id, text_kind, &message);
@@ -362,7 +423,9 @@ impl Projection {
             if let Some(text) = data.get("text")
                 && text.as_str() != Some(state.text.as_str())
             {
-                return Err(Conflict("OpenCode stream text conflicts with recovered output"));
+                return Err(Conflict(
+                    "OpenCode stream text conflicts with recovered output",
+                ));
             }
             return Ok(true);
         }
@@ -385,14 +448,25 @@ impl Projection {
     }
 
     /// `events.ts:116-120` `finish`: complete open text, end an open compaction, report usage.
-    pub(super) fn finish(&mut self, max_tokens: Option<f64>, outcome: FinishOutcome) -> Result<(), Conflict> {
+    pub(super) fn finish(
+        &mut self,
+        max_tokens: Option<f64>,
+        outcome: FinishOutcome,
+    ) -> Result<(), Conflict> {
         let sink = self.sink.clone();
         for id in self.order.clone() {
             if let Some(state) = self.texts.get_mut(&id) {
                 Self::complete_text(sink.as_ref(), &self.turn_id, &id, state)?;
             }
         }
-        self.finish_compaction(if outcome == FinishOutcome::Failed { "failed" } else { "interrupted" }, None);
+        self.finish_compaction(
+            if outcome == FinishOutcome::Failed {
+                "failed"
+            } else {
+                "interrupted"
+            },
+            None,
+        );
         if let Some(usage) = &self.last_usage {
             let mut usage = usage.clone();
             if let Some(max) = max_tokens

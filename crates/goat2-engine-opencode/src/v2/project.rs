@@ -8,7 +8,9 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::common::items::{ItemBase, TOOL_OUTPUT_READ_MAX_BYTES, item, tool_output_fields, tool_value_fields};
+use crate::common::items::{
+    ItemBase, TOOL_OUTPUT_READ_MAX_BYTES, item, tool_output_fields, tool_value_fields,
+};
 
 /// The subagent identities the caller owns (`project.ts:23`).
 #[derive(Debug, Clone)]
@@ -42,19 +44,32 @@ pub(super) enum Projected {
     /// `item_completed` without a locator.
     Item(Value),
     /// A background subagent was launched (`subagent_update` running).
-    SubagentRunning { subagent_id: String, title: Option<String> },
+    SubagentRunning {
+        subagent_id: String,
+        title: Option<String>,
+    },
 }
 
 /// First key holding a non-blank string (`project.ts:27-31` `string`).
 fn string<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     let object = value.as_object()?;
-    keys.iter().find_map(|key| object.get(*key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()))
+    keys.iter().find_map(|key| {
+        object
+            .get(*key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+    })
 }
 
 /// First key holding a finite number (`project.ts:32-36` `number`).
 fn number(value: Option<&Value>, keys: &[&str]) -> Option<f64> {
     let object = value?.as_object()?;
-    keys.iter().find_map(|key| object.get(*key).and_then(Value::as_f64).filter(|n| n.is_finite()))
+    keys.iter().find_map(|key| {
+        object
+            .get(*key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+    })
 }
 
 fn base<'a>(context: &'a ToolContext, status: &'a str, title: Option<&'a str>) -> ItemBase<'a> {
@@ -76,13 +91,19 @@ fn base<'a>(context: &'a ToolContext, status: &'a str, title: Option<&'a str>) -
 /// `project.ts:52-64` `projectTodoList`.
 pub(super) fn project_todo_list(metadata: Option<&Value>, context: &ToolContext) -> Option<Value> {
     let todos = metadata?.as_object()?.get("todos")?.as_array()?;
-    let plan = context.todo_plan_id.as_deref().filter(|plan| !plan.is_empty())?;
+    let plan = context
+        .todo_plan_id
+        .as_deref()
+        .filter(|plan| !plan.is_empty())?;
     if context.session_id.is_empty() || context.turn_id.is_empty() || context.tool_id.is_empty() {
         return None;
     }
     let valid = todos.iter().all(|todo| {
         todo.get("content").is_some_and(Value::is_string)
-            && matches!(todo.get("status").and_then(Value::as_str), Some("pending" | "in_progress" | "completed" | "cancelled"))
+            && matches!(
+                todo.get("status").and_then(Value::as_str),
+                Some("pending" | "in_progress" | "completed" | "cancelled")
+            )
     });
     if !valid {
         return None;
@@ -103,7 +124,10 @@ pub(super) fn project_todo_list(metadata: Option<&Value>, context: &ToolContext)
         .collect();
     let mut base = base(context, "completed", Some("Todo list"));
     base.status = None;
-    let body = Map::from_iter([("planId".to_owned(), json!(plan)), ("steps".to_owned(), json!(steps))]);
+    let body = Map::from_iter([
+        ("planId".to_owned(), json!(plan)),
+        ("steps".to_owned(), json!(steps)),
+    ]);
     Some(item(&base, "todo_list", body))
 }
 
@@ -113,15 +137,17 @@ fn text_of(content: Option<&Value>) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let valid = parts.iter().all(|part| match part.get("type").and_then(Value::as_str) {
-        Some("text") => part.get("text").is_some_and(Value::is_string),
-        Some("file") => {
-            part.get("uri").is_some_and(Value::is_string)
-                && part.get("mime").is_some_and(Value::is_string)
-                && part.get("name").is_none_or(Value::is_string)
-        }
-        _ => false,
-    });
+    let valid = parts
+        .iter()
+        .all(|part| match part.get("type").and_then(Value::as_str) {
+            Some("text") => part.get("text").is_some_and(Value::is_string),
+            Some("file") => {
+                part.get("uri").is_some_and(Value::is_string)
+                    && part.get("mime").is_some_and(Value::is_string)
+                    && part.get("name").is_none_or(Value::is_string)
+            }
+            _ => false,
+        });
     if !valid {
         return None;
     }
@@ -141,7 +167,11 @@ fn envelope_end(body: &str, start: usize, close: &str) -> Option<(usize, usize)>
     while let Some(found) = body.get(from..).and_then(|rest| rest.find(&needle)) {
         let newline = from + found;
         let after = newline + needle.len();
-        let inner_end = if newline > start && body.as_bytes()[newline - 1] == b'\r' { newline - 1 } else { newline };
+        let inner_end = if newline > start && body.as_bytes()[newline - 1] == b'\r' {
+            newline - 1
+        } else {
+            newline
+        };
         let rest = &body[after..];
         if rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n") {
             return Some((inner_end, after));
@@ -155,7 +185,9 @@ fn envelope_end(body: &str, start: usize, close: &str) -> Option<(usize, usize)>
 fn read_output(output: &str) -> String {
     static HEADER: OnceLock<Option<Regex>> = OnceLock::new();
     let Some(header) = HEADER
-        .get_or_init(|| Regex::new(r"^<path>[^\r\n]+</path>\r?\n<type>(directory|file)</type>\r?\n").ok())
+        .get_or_init(|| {
+            Regex::new(r"^<path>[^\r\n]+</path>\r?\n<type>(directory|file)</type>\r?\n").ok()
+        })
         .as_ref()
     else {
         return output.to_owned();
@@ -196,7 +228,10 @@ fn dynamic_output(output: &str, content: Option<&Value>) -> Value {
         return json!(output);
     };
     let Some(pattern) = IMAGE
-        .get_or_init(|| Regex::new(r"(?i)^data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$").ok())
+        .get_or_init(|| {
+            Regex::new(r"(?i)^data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$")
+                .ok()
+        })
         .as_ref()
     else {
         return json!(output);
@@ -260,7 +295,8 @@ fn js_number(value: f64) -> Value {
 
 fn subagent_result(output: &str) -> String {
     static WRAPPED: OnceLock<Option<Regex>> = OnceLock::new();
-    let pattern = WRAPPED.get_or_init(|| Regex::new(r"(?s)^<subagent\b[^>]*>\n?(.*?)\n?</subagent>$").ok());
+    let pattern =
+        WRAPPED.get_or_init(|| Regex::new(r"(?s)^<subagent\b[^>]*>\n?(.*?)\n?</subagent>$").ok());
     pattern
         .as_ref()
         .and_then(|pattern| pattern.captures(output.trim()))
@@ -269,7 +305,10 @@ fn subagent_result(output: &str) -> String {
 }
 
 /// `project.ts:103-142` `projectToolCompletion`.
-pub(super) fn project_tool_completion(event: &Value, context: &ToolContext) -> Option<Vec<Projected>> {
+pub(super) fn project_tool_completion(
+    event: &Value,
+    context: &ToolContext,
+) -> Option<Vec<Projected>> {
     let kind = event.get("type").and_then(Value::as_str)?;
     let data = event.get("data").filter(|data| data.is_object())?;
     if (kind != "session.tool.success" && kind != "session.tool.failed")
@@ -280,7 +319,8 @@ pub(super) fn project_tool_completion(event: &Value, context: &ToolContext) -> O
         || context.name.is_empty()
         || data.get("id").and_then(Value::as_str) != Some(context.tool_id.as_str())
         || data.get("sessionID").and_then(Value::as_str) != Some(context.session_id.as_str())
-        || data.get("assistantMessageID").and_then(Value::as_str) != Some(context.assistant_message_id.as_str())
+        || data.get("assistantMessageID").and_then(Value::as_str)
+            != Some(context.assistant_message_id.as_str())
         || !data.get("executed").is_some_and(Value::is_boolean)
         || !context.input.is_object()
     {
@@ -306,9 +346,21 @@ pub(super) fn project_tool_completion(event: &Value, context: &ToolContext) -> O
     let normalized = name.to_lowercase();
     let mcp = name.starts_with("mcp__") || name.starts_with("goat_");
     let command = !mcp && (normalized.contains("bash") || normalized.contains("shell"));
-    let exit = if success && command { number(metadata, &["exit", "exitCode"]) } else { None };
+    let exit = if success && command {
+        number(metadata, &["exit", "exitCode"])
+    } else {
+        None
+    };
     let status = if !success {
-        if error.and_then(|error| error.get("type")).and_then(Value::as_str) == Some("aborted") { "interrupted" } else { "failed" }
+        if error
+            .and_then(|error| error.get("type"))
+            .and_then(Value::as_str)
+            == Some("aborted")
+        {
+            "interrupted"
+        } else {
+            "failed"
+        }
     } else if exit.is_some_and(|exit| exit != 0.0) {
         "failed"
     } else {
@@ -316,13 +368,28 @@ pub(super) fn project_tool_completion(event: &Value, context: &ToolContext) -> O
     };
     let title = context.title.as_deref();
     let projected = if name == "subagent" {
-        let sub = context.subagent.as_ref().filter(|sub| !sub.id.is_empty() && !sub.instance_id.is_empty())?;
+        let sub = context
+            .subagent
+            .as_ref()
+            .filter(|sub| !sub.id.is_empty() && !sub.instance_id.is_empty())?;
         let prompt = input.get("prompt").and_then(Value::as_str)?;
         let described = string(input, &["description"]).or(title);
-        if success && metadata.and_then(|metadata| metadata.get("status")).and_then(Value::as_str) == Some("running") {
-            return Some(vec![Projected::SubagentRunning { subagent_id: sub.id.clone(), title: described.map(str::to_owned) }]);
+        if success
+            && metadata
+                .and_then(|metadata| metadata.get("status"))
+                .and_then(Value::as_str)
+                == Some("running")
+        {
+            return Some(vec![Projected::SubagentRunning {
+                subagent_id: sub.id.clone(),
+                title: described.map(str::to_owned),
+            }]);
         }
-        let result = if success { subagent_result(&output) } else { output.clone() };
+        let result = if success {
+            subagent_result(&output)
+        } else {
+            output.clone()
+        };
         let body = Map::from_iter([
             ("subagentId".to_owned(), json!(sub.id)),
             ("origin".to_owned(), json!("provider_native")),
@@ -334,7 +401,11 @@ pub(super) fn project_tool_completion(event: &Value, context: &ToolContext) -> O
         ]);
         item(&base(context, status, described), "subagent", body)
     } else {
-        let todo = if name == "todowrite" && success { project_todo_list(metadata, context) } else { None };
+        let todo = if name == "todowrite" && success {
+            project_todo_list(metadata, context)
+        } else {
+            None
+        };
         if let Some(todo) = todo {
             todo
         } else if command {
@@ -342,21 +413,39 @@ pub(super) fn project_tool_completion(event: &Value, context: &ToolContext) -> O
                 .map(str::to_owned)
                 .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default());
             let mut body = Map::from_iter([("input".to_owned(), json!(shown))]);
-            body.extend(tool_output_fields(Some(&output), TOOL_OUTPUT_READ_MAX_BYTES));
+            body.extend(tool_output_fields(
+                Some(&output),
+                TOOL_OUTPUT_READ_MAX_BYTES,
+            ));
             if let Some(exit) = exit {
                 body.insert("exitCode".into(), js_number(exit));
             }
             item(&base(context, status, title), "command_execution", body)
-        } else if !mcp && normalized != "todowrite" && (normalized.contains("edit") || normalized.contains("write") || normalized.contains("patch")) {
-            let diff = if success { string(metadata.unwrap_or(&Value::Null), &["diff", "patch"]) } else { None }
-                .or_else(|| (status == "failed" && !output.trim().is_empty()).then_some(output.as_str()));
+        } else if !mcp
+            && normalized != "todowrite"
+            && (normalized.contains("edit")
+                || normalized.contains("write")
+                || normalized.contains("patch"))
+        {
+            let diff = if success {
+                string(metadata.unwrap_or(&Value::Null), &["diff", "patch"])
+            } else {
+                None
+            }
+            .or_else(|| {
+                (status == "failed" && !output.trim().is_empty()).then_some(output.as_str())
+            });
             let mut body = Map::from_iter([(
                 "fileName".to_owned(),
                 json!(string(input, &["filePath", "path", "file"]).unwrap_or(name)),
             )]);
             body.extend(file_change_diff_fields(diff));
             item(&base(context, status, title), "file_change", body)
-        } else if !mcp && (normalized.contains("web") || normalized == "codesearch" || normalized == "code_search") {
+        } else if !mcp
+            && (normalized.contains("web")
+                || normalized == "codesearch"
+                || normalized == "code_search")
+        {
             let mut body = Map::new();
             if let Some(pattern) = string(input, &["query", "url", "pattern"]) {
                 body.insert("patterns".into(), json!([pattern]));
@@ -371,9 +460,19 @@ pub(super) fn project_tool_completion(event: &Value, context: &ToolContext) -> O
             }
             item(&base(context, status, title), "web_search", body)
         } else {
-            let shown = if name == "read" { read_output(&output) } else { output.clone() };
-            let mut body = Map::from_iter([("toolName".to_owned(), json!(name)), ("input".to_owned(), input.clone())]);
-            body.extend(tool_value_fields(Some(dynamic_output(&shown, content)), TOOL_OUTPUT_READ_MAX_BYTES));
+            let shown = if name == "read" {
+                read_output(&output)
+            } else {
+                output.clone()
+            };
+            let mut body = Map::from_iter([
+                ("toolName".to_owned(), json!(name)),
+                ("input".to_owned(), input.clone()),
+            ]);
+            body.extend(tool_value_fields(
+                Some(dynamic_output(&shown, content)),
+                TOOL_OUTPUT_READ_MAX_BYTES,
+            ));
             item(&base(context, status, title), "dynamic_tool", body)
         }
     };

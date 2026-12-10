@@ -42,10 +42,17 @@ fn native_goals(version: &str) -> bool {
     let Some(found) = pattern.captures(trimmed) else {
         return false;
     };
-    let part = |index: usize| found.get(index).and_then(|m| m.as_str().parse::<f64>().ok()).unwrap_or(0.0);
+    let part = |index: usize| {
+        found
+            .get(index)
+            .and_then(|m| m.as_str().parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
     let (major, minor, patch) = (part(1), part(2), part(3));
     let prerelease = found.get(4).is_some();
-    major > 2.0 || (major == 2.0 && (minor > 2.0 || (minor == 2.0 && (patch > 5.0 || (patch == 5.0 && !prerelease)))))
+    major > 2.0
+        || (major == 2.0
+            && (minor > 2.0 || (minor == 2.0 && (patch > 5.0 || (patch == 5.0 && !prerelease)))))
 }
 
 /// `capabilities.ts:104-108` `capabilitiesForOpenCode2`.
@@ -76,7 +83,10 @@ mod tests {
         let off = for_version("2.0.28").expect("capabilities parse");
         assert_eq!(off.turns.supports_native_goals, Some(false));
         let round = serde_json::to_value(&off).unwrap();
-        assert_eq!(round["approvals"]["approvalsCanOriginateFromSubagents"], true);
+        assert_eq!(
+            round["approvals"]["approvalsCanOriginateFromSubagents"],
+            true
+        );
         assert_eq!(round["sessions"]["ownsProcess"], false);
     }
 }

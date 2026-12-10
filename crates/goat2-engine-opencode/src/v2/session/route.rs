@@ -12,8 +12,8 @@ use super::Inner;
 use super::requests::Unsupported;
 use super::settle::{base, detach, set_detached};
 use super::state::{
-    ChildStatus, MAX_BUFFERED_BYTES, MAX_BUFFERED_EVENTS, State, SteerOutcome, Texts, Tool, Wake, bytes, data,
-    event_id, event_session, field, is_request_event, is_terminal, kind,
+    ChildStatus, MAX_BUFFERED_BYTES, MAX_BUFFERED_EVENTS, State, SteerOutcome, Texts, Tool, Wake,
+    bytes, data, event_id, event_session, field, is_request_event, is_terminal, kind,
 };
 use crate::common::failures::{FailureSignal, failure_category, safe_failure};
 use crate::common::items::{error_item, item};
@@ -40,9 +40,17 @@ fn terminal_status(kind: &str) -> ChildStatus {
 
 /// The text key and new value of a child text event over its earlier value.
 fn child_text(event: &Value, texts: Option<&Texts>) -> (String, String) {
-    let key = format!("{}:{}", js_text(data(event).get("assistantMessageID")), js_text(data(event).get("ordinal")));
+    let key = format!(
+        "{}:{}",
+        js_text(data(event).get("assistantMessageID")),
+        js_text(data(event).get("ordinal"))
+    );
     let value = if kind(event) == "session.text.delta" {
-        format!("{}{}", texts.and_then(|texts| texts.get(&key)).unwrap_or_default(), js_text(data(event).get("delta")))
+        format!(
+            "{}{}",
+            texts.and_then(|texts| texts.get(&key)).unwrap_or_default(),
+            js_text(data(event).get("delta"))
+        )
     } else {
         field(event, "text").unwrap_or_default().to_owned()
     };
@@ -65,7 +73,12 @@ impl Inner {
         }
     }
 
-    pub(super) fn route_locked(self: &Arc<Self>, st: &mut State, event: &Value, replay: bool) -> Option<Unsupported> {
+    pub(super) fn route_locked(
+        self: &Arc<Self>,
+        st: &mut State,
+        event: &Value,
+        replay: bool,
+    ) -> Option<Unsupported> {
         let kind = kind(event);
         let session = event_session(event);
         let own = session.as_deref() == Some(self.engine_ref.as_str());
@@ -73,7 +86,10 @@ impl Inner {
             self.broken(st, "OpenCode 2 native session was deleted");
             return None;
         }
-        if st.active.is_some() && session.is_none() && (kind == "session.execution.started" || is_terminal(kind)) {
+        if st.active.is_some()
+            && session.is_none()
+            && (kind == "session.execution.started" || is_terminal(kind))
+        {
             self.broken(st, "OpenCode 2 execution event could not be routed");
             return None;
         }
@@ -87,7 +103,10 @@ impl Inner {
         if st.active.is_none()
             && own
             && (kind == "session.tool.progress" || kind == "session.tool.success")
-            && let Some(child) = data(event).get("metadata").and_then(|m| m.get("sessionID")).and_then(Value::as_str)
+            && let Some(child) = data(event)
+                .get("metadata")
+                .and_then(|m| m.get("sessionID"))
+                .and_then(Value::as_str)
         {
             let tool_id = field(event, "id");
             let named = st.wakes.last().is_some_and(|wake| {
@@ -107,8 +126,12 @@ impl Inner {
         }
         if is_request_event(kind) && st.recovered_request_events.is_some() {
             let size = bytes(event);
-            let held = st.recovered_request_events.as_ref().map_or(0, |queue| queue.len());
-            if held >= MAX_BUFFERED_EVENTS || st.request_recovery_bytes + size > MAX_BUFFERED_BYTES {
+            let held = st
+                .recovered_request_events
+                .as_ref()
+                .map_or(0, |queue| queue.len());
+            if held >= MAX_BUFFERED_EVENTS || st.request_recovery_bytes + size > MAX_BUFFERED_BYTES
+            {
                 self.broken(st, "OpenCode 2 request recovery buffer exceeded its limit");
                 return None;
             }
@@ -171,14 +194,21 @@ impl Inner {
         } else if is_terminal(kind) {
             st.remove_running_child(child);
         }
-        let children: Vec<String> = st.detached.iter().filter(|(_, c)| c.child_id == child).map(|(id, _)| id.clone()).collect();
+        let children: Vec<String> = st
+            .detached
+            .iter()
+            .filter(|(_, c)| c.child_id == child)
+            .map(|(id, _)| id.clone())
+            .collect();
         let active_children: Vec<String> = st
             .active
             .as_ref()
             .map(|turn| {
                 turn.tools
                     .iter()
-                    .filter(|(_, tool)| tool.name == "subagent" && tool.child_id.as_deref() == Some(child))
+                    .filter(|(_, tool)| {
+                        tool.name == "subagent" && tool.child_id.as_deref() == Some(child)
+                    })
                     .map(|(id, _)| id.clone())
                     .collect()
             })
@@ -202,7 +232,12 @@ impl Inner {
             return false;
         }
         for id in &children {
-            let Some(detached) = st.detached.iter_mut().find(|(key, _)| key == id).map(|(_, c)| c) else {
+            let Some(detached) = st
+                .detached
+                .iter_mut()
+                .find(|(key, _)| key == id)
+                .map(|(_, c)| c)
+            else {
                 continue;
             };
             let ambiguous = detached.ambiguous;
@@ -219,7 +254,11 @@ impl Inner {
                 if status == ChildStatus::Failed && !ambiguous {
                     self.finish_detached(st, id, status, None);
                 } else {
-                    let waiting = if status == ChildStatus::Failed { ChildStatus::Interrupted } else { status };
+                    let waiting = if status == ChildStatus::Failed {
+                        ChildStatus::Interrupted
+                    } else {
+                        status
+                    };
                     self.wait_for_report(st, id, waiting);
                 }
             }
@@ -228,11 +267,21 @@ impl Inner {
             && let Some(turn_id) = st.active.as_ref().map(|turn| turn.id.clone())
         {
             for id in &active_children {
-                let Some(tool) = st.active.as_ref().and_then(|turn| turn.tool(id)).filter(|tool| tool.background).cloned() else {
+                let Some(tool) = st
+                    .active
+                    .as_ref()
+                    .and_then(|turn| turn.tool(id))
+                    .filter(|tool| tool.background)
+                    .cloned()
+                else {
                     continue;
                 };
                 set_detached(st, id.clone(), detach(child, &turn_id, id, tool, true));
-                let status = if kind == "session.execution.succeeded" { ChildStatus::Completed } else { ChildStatus::Interrupted };
+                let status = if kind == "session.execution.succeeded" {
+                    ChildStatus::Completed
+                } else {
+                    ChildStatus::Interrupted
+                };
                 self.wait_for_report(st, id, status);
                 if let Some(turn) = st.active.as_mut() {
                     turn.remove_tool(id);
@@ -244,15 +293,29 @@ impl Inner {
     }
 
     /// `session.ts:528-551`: an event while no turn runs (out-of-turn requests and wakes).
-    fn route_without_turn(self: &Arc<Self>, st: &mut State, event: &Value, own: bool) -> Option<Unsupported> {
+    fn route_without_turn(
+        self: &Arc<Self>,
+        st: &mut State,
+        event: &Value,
+        own: bool,
+    ) -> Option<Unsupported> {
         let kind = kind(event);
         let inbox_id = field(event, "inboxID").unwrap_or_default().to_owned();
-        if own && kind == "session.inbox.enqueued" && data(event)["item"]["type"] == "user" && !is_own_user_input(&inbox_id) {
-            if st.external_prompts.len() >= MAX_BUFFERED_EVENTS && !st.external_prompts.contains_key(&inbox_id) {
+        if own
+            && kind == "session.inbox.enqueued"
+            && data(event)["item"]["type"] == "user"
+            && !is_own_user_input(&inbox_id)
+        {
+            if st.external_prompts.len() >= MAX_BUFFERED_EVENTS
+                && !st.external_prompts.contains_key(&inbox_id)
+            {
                 self.broken(st, "OpenCode 2 external prompt limit exceeded");
                 return None;
             }
-            let text = data(event)["item"]["payload"]["text"].as_str().unwrap_or_default().to_owned();
+            let text = data(event)["item"]["payload"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
             st.external_prompts.insert(inbox_id.clone(), text);
         }
         match kind {
@@ -271,7 +334,8 @@ impl Inner {
             _ => {}
         }
         let wake_running = st.wakes.last().is_some_and(|wake| wake.running);
-        if kind == "session.inbox.cancelled" || (kind == "session.inbox.delivered" && !wake_running) {
+        if kind == "session.inbox.cancelled" || (kind == "session.inbox.delivered" && !wake_running)
+        {
             st.external_prompts.remove(&inbox_id);
         }
         if own && kind == "session.execution.started" && !wake_running {
@@ -286,7 +350,10 @@ impl Inner {
                 return None;
             };
             if wake.events.len() >= MAX_BUFFERED_EVENTS || wake.bytes + size > MAX_BUFFERED_BYTES {
-                self.broken(st, "OpenCode 2 continuation event buffer exceeded its limit");
+                self.broken(
+                    st,
+                    "OpenCode 2 continuation event buffer exceeded its limit",
+                );
                 return None;
             }
             wake.events.push(event.clone());
@@ -299,7 +366,14 @@ impl Inner {
     }
 
     /// `session.ts:552-669`: an event while a turn runs.
-    fn route_turn(self: &Arc<Self>, st: &mut State, event: &Value, own: bool, session: Option<&str>, replay: bool) -> Option<Unsupported> {
+    fn route_turn(
+        self: &Arc<Self>,
+        st: &mut State,
+        event: &Value,
+        own: bool,
+        session: Option<&str>,
+        replay: bool,
+    ) -> Option<Unsupported> {
         let kind = kind(event);
         let Some(turn) = st.active.as_mut() else {
             return None;
@@ -307,7 +381,9 @@ impl Inner {
         let turn_id = turn.id.clone();
         if (!turn.admitted || turn.draining) && !replay {
             let size = bytes(event);
-            if turn.queue.len() >= MAX_BUFFERED_EVENTS || turn.queue_bytes + size > MAX_BUFFERED_BYTES {
+            if turn.queue.len() >= MAX_BUFFERED_EVENTS
+                || turn.queue_bytes + size > MAX_BUFFERED_BYTES
+            {
                 self.broken(st, "OpenCode 2 admission event buffer exceeded its limit");
                 return None;
             }
@@ -378,9 +454,15 @@ impl Inner {
         if kind.starts_with("session.tool.") && self.route_tool(st, event, &turn_id) {
             return None;
         }
-        let conflicted = st.active.as_mut().is_some_and(|turn| turn.projection.handle(event).is_err());
+        let conflicted = st
+            .active
+            .as_mut()
+            .is_some_and(|turn| turn.projection.handle(event).is_err());
         if conflicted {
-            self.broken(st, "OpenCode 2 event content conflicted with recovered history");
+            self.broken(
+                st,
+                "OpenCode 2 event content conflicted with recovered history",
+            );
         }
         None
     }
@@ -396,7 +478,9 @@ impl Inner {
             let matches: Vec<String> = turn
                 .tools
                 .iter()
-                .filter(|(_, tool)| tool.name == "subagent" && tool.child_id.as_deref() == Some(child))
+                .filter(|(_, tool)| {
+                    tool.name == "subagent" && tool.child_id.as_deref() == Some(child)
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             if let [only] = matches.as_slice()
@@ -404,7 +488,9 @@ impl Inner {
             {
                 let texts = tool.texts.get_or_insert_with(Texts::default);
                 let (key, value) = child_text(event, Some(texts));
-                if js_len(&value) > MAX_CHILD_TEXT || (texts.len() >= MAX_CHILD_TEXTS && !texts.has(&key)) {
+                if js_len(&value) > MAX_CHILD_TEXT
+                    || (texts.len() >= MAX_CHILD_TEXTS && !texts.has(&key))
+                {
                     self.broken(st, "OpenCode 2 child output exceeded its limit");
                     return;
                 }
@@ -421,7 +507,9 @@ impl Inner {
                 .map(|turn| {
                     turn.tools
                         .iter()
-                        .filter(|(_, tool)| tool.name == "subagent" && tool.child_id.as_deref() == Some(child))
+                        .filter(|(_, tool)| {
+                            tool.name == "subagent" && tool.child_id.as_deref() == Some(child)
+                        })
                         .cloned()
                         .collect()
                 })
@@ -429,11 +517,19 @@ impl Inner {
             for (id, tool) in entries {
                 if tool.background {
                     let ambiguous = tool.ambiguous;
-                    set_detached(st, id.clone(), detach(child, &turn_id, &id, tool, ambiguous));
+                    set_detached(
+                        st,
+                        id.clone(),
+                        detach(child, &turn_id, &id, tool, ambiguous),
+                    );
                     if status == ChildStatus::Failed && !ambiguous {
                         self.finish_detached(st, &id, status, None);
                     } else {
-                        let waiting = if status == ChildStatus::Failed { ChildStatus::Interrupted } else { status };
+                        let waiting = if status == ChildStatus::Failed {
+                            ChildStatus::Interrupted
+                        } else {
+                            status
+                        };
                         self.wait_for_report(st, &id, waiting);
                     }
                     if let Some(turn) = st.active.as_mut() {
@@ -441,7 +537,13 @@ impl Inner {
                         turn.completed_tools.insert(id);
                     }
                 } else if !tool.ambiguous {
-                    self.sink.subagent_update(Some(&turn_id), &id, status.item_status(), tool.description().as_deref(), None);
+                    self.sink.subagent_update(
+                        Some(&turn_id),
+                        &id,
+                        status.item_status(),
+                        tool.description().as_deref(),
+                        None,
+                    );
                 }
             }
         }
@@ -468,8 +570,16 @@ impl Inner {
                 ("text".to_owned(), json!(external)),
                 ("attachments".to_owned(), json!([])),
             ]);
-            let message = item(&base(inbox_id, inbox_id, turn_id, &now), "user_message", body);
-            self.sink.item_completed(turn_id, message, Some((turn_id.to_owned(), inbox_id.to_owned())));
+            let message = item(
+                &base(inbox_id, inbox_id, turn_id, &now),
+                "user_message",
+                body,
+            );
+            self.sink.item_completed(
+                turn_id,
+                message,
+                Some((turn_id.to_owned(), inbox_id.to_owned())),
+            );
         }
         let Some(turn) = st.active.as_mut() else {
             return;
@@ -481,7 +591,11 @@ impl Inner {
         if steer.outcome.is_some() {
             return;
         }
-        steer.outcome = Some(if delivered { SteerOutcome::Completed } else { SteerOutcome::Cancelled });
+        steer.outcome = Some(if delivered {
+            SteerOutcome::Completed
+        } else {
+            SteerOutcome::Cancelled
+        });
         if delivered && held_idle {
             turn.awaiting_start = true;
         }
@@ -496,8 +610,13 @@ impl Inner {
         let native = event_id(event);
         let id = format!("{turn_id}:prior-wake:{native}");
         let now = self.now();
-        let failure = error_item(&base(&id, &native, turn_id, &now), "OpenCode background execution failed", "provider_error");
-        self.sink.item_completed(turn_id, failure, Some((turn_id.to_owned(), id.clone())));
+        let failure = error_item(
+            &base(&id, &native, turn_id, &now),
+            "OpenCode background execution failed",
+            "provider_error",
+        );
+        self.sink
+            .item_completed(turn_id, failure, Some((turn_id.to_owned(), id.clone())));
     }
 
     /// `session.ts:616-643`: the root execution ended.
@@ -523,7 +642,9 @@ impl Inner {
         }
         turn.running = false;
         let mut outcome = if failed {
-            TurnOutcome::Failed { reason: "OpenCode 2 turn failed".into() }
+            TurnOutcome::Failed {
+                reason: "OpenCode 2 turn failed".into(),
+            }
         } else if kind == "session.execution.interrupted" || turn.interrupted {
             TurnOutcome::Interrupted
         } else {
@@ -532,14 +653,25 @@ impl Inner {
         if failed {
             // OpenCode's error text is classified only, never shown (failures.ts; v1 v2/adapter.ts:1814-1824).
             let error = data(event).get("error").cloned().unwrap_or(Value::Null);
-            let text = [error.get("message"), error.get("response").and_then(|r| r.get("body"))]
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join("\n");
-            let status = error.get("status").and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok());
-            let signal = FailureSignal { status, name: None, kind: error.get("type").and_then(Value::as_str), text: Some(&text) };
+            let text = [
+                error.get("message"),
+                error.get("response").and_then(|r| r.get("body")),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+            let status = error
+                .get("status")
+                .and_then(Value::as_u64)
+                .and_then(|s| u16::try_from(s).ok());
+            let signal = FailureSignal {
+                status,
+                name: None,
+                kind: error.get("type").and_then(Value::as_str),
+                text: Some(&text),
+            };
             if let Some(category) = failure_category(&signal) {
                 let (message, class, auth) = safe_failure("OpenCode", category);
                 if auth {
@@ -549,7 +681,8 @@ impl Inner {
                 let id = format!("{turn_id}:failure:{native}");
                 let now = self.now();
                 let failure = error_item(&base(&id, &native, turn_id, &now), &message, class);
-                self.sink.item_completed(turn_id, failure, Some((turn_id.to_owned(), id.clone())));
+                self.sink
+                    .item_completed(turn_id, failure, Some((turn_id.to_owned(), id.clone())));
                 outcome = TurnOutcome::Failed { reason: message };
             }
         }
@@ -586,9 +719,28 @@ impl Inner {
                 if name != "question" {
                     let message_id = js_text(data(event).get("assistantMessageID"));
                     let subagent = name == "subagent";
-                    turn.set_tool(tool_id.clone(), Tool { name, message_id, input: json!({}), child_id: None, background: false, ambiguous: false, started_at: now, texts: None, early_report: None });
+                    turn.set_tool(
+                        tool_id.clone(),
+                        Tool {
+                            name,
+                            message_id,
+                            input: json!({}),
+                            child_id: None,
+                            background: false,
+                            ambiguous: false,
+                            started_at: now,
+                            texts: None,
+                            early_report: None,
+                        },
+                    );
                     if subagent {
-                        self.sink.subagent_update(Some(turn_id), &tool_id, TurnItemStatus::Running, None, None);
+                        self.sink.subagent_update(
+                            Some(turn_id),
+                            &tool_id,
+                            TurnItemStatus::Running,
+                            None,
+                            None,
+                        );
                     }
                 }
                 true
@@ -605,7 +757,10 @@ impl Inner {
                 if turn.completed_tools.contains(&tool_id) {
                     return true;
                 }
-                let child = data(event).get("metadata").and_then(|m| m.get("sessionID")).and_then(Value::as_str);
+                let child = data(event)
+                    .get("metadata")
+                    .and_then(|m| m.get("sessionID"))
+                    .and_then(Value::as_str);
                 if let (Some(tool), Some(child)) = (turn.tool_mut(&tool_id), child) {
                     tool.child_id = Some(child.to_owned());
                     st.add_child(child);
@@ -620,7 +775,14 @@ impl Inner {
         }
     }
 
-    fn complete_tool(self: &Arc<Self>, st: &mut State, event: &Value, turn_id: &str, tool_id: &str, now: String) {
+    fn complete_tool(
+        self: &Arc<Self>,
+        st: &mut State,
+        event: &Value,
+        turn_id: &str,
+        tool_id: &str,
+        now: String,
+    ) {
         let success = kind(event) == "session.tool.success";
         let metadata = data(event).get("metadata");
         let Some(turn) = st.active.as_mut() else {
@@ -633,11 +795,21 @@ impl Inner {
             self.broken(st, "OpenCode 2 tool event has no matching start");
             return;
         };
-        let child = metadata.and_then(|m| m.get("sessionID")).and_then(Value::as_str).map(str::to_owned).or_else(|| tool.child_id.clone());
+        let child = metadata
+            .and_then(|m| m.get("sessionID"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| tool.child_id.clone());
         if let Some(child) = &child {
             tool.child_id = Some(child.clone());
         }
-        if tool.name == "subagent" && success && metadata.and_then(|m| m.get("status")).and_then(Value::as_str) == Some("running") {
+        if tool.name == "subagent"
+            && success
+            && metadata
+                .and_then(|m| m.get("status"))
+                .and_then(Value::as_str)
+                == Some("running")
+        {
             tool.background = true;
         }
         let tool = tool.clone();
@@ -669,7 +841,13 @@ impl Inner {
             match value {
                 Projected::Item(value) => self.sink.item_completed(turn_id, value, None),
                 Projected::SubagentRunning { subagent_id, title } => {
-                    self.sink.subagent_update(Some(turn_id), &subagent_id, TurnItemStatus::Running, title.as_deref(), None);
+                    self.sink.subagent_update(
+                        Some(turn_id),
+                        &subagent_id,
+                        TurnItemStatus::Running,
+                        title.as_deref(),
+                        None,
+                    );
                 }
             }
         }
@@ -679,12 +857,23 @@ impl Inner {
         if tool.name == "subagent" {
             let status = if success {
                 TurnItemStatus::Completed
-            } else if data(event).get("error").and_then(|e| e.get("type")).and_then(Value::as_str) == Some("aborted") {
+            } else if data(event)
+                .get("error")
+                .and_then(|e| e.get("type"))
+                .and_then(Value::as_str)
+                == Some("aborted")
+            {
                 TurnItemStatus::Interrupted
             } else {
                 TurnItemStatus::Failed
             };
-            self.sink.subagent_update(Some(turn_id), tool_id, status, tool.description().as_deref(), None);
+            self.sink.subagent_update(
+                Some(turn_id),
+                tool_id,
+                status,
+                tool.description().as_deref(),
+                None,
+            );
         }
         if let Some(turn) = st.active.as_mut() {
             turn.completed_tools.insert(tool_id.to_owned());

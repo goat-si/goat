@@ -36,7 +36,9 @@ pub(crate) struct Gate {
 
 impl Gate {
     pub(crate) async fn reached(&self) {
-        tokio::time::timeout(Duration::from_secs(10), self.reached.cancelled()).await.expect("gate reached");
+        tokio::time::timeout(Duration::from_secs(10), self.reached.cancelled())
+            .await
+            .expect("gate reached");
     }
     pub(crate) fn release(&self) {
         self.release.abort();
@@ -111,7 +113,10 @@ impl Fake {
     }
 
     pub(crate) async fn with_version(version: &str) -> Self {
-        let state: Shared = Arc::new(Mutex::new(FakeState { version: version.into(), ..FakeState::default() }));
+        let state: Shared = Arc::new(Mutex::new(FakeState {
+            version: version.into(),
+            ..FakeState::default()
+        }));
         let app = Router::new()
             .route("/api/info", get(info))
             .route("/api/event", get(event))
@@ -129,18 +134,33 @@ impl Fake {
             .route("/api/session/{id}/form", get(form_list))
             .route("/api/session/{id}/form/{form}", delete(form_cancel))
             .route("/api/session/{id}/form/{form}/reply", post(form_reply))
-            .route("/api/session/{id}/permission/{request}/reply", post(permission_reply))
+            .route(
+                "/api/session/{id}/permission/{request}/reply",
+                post(permission_reply),
+            )
             .route("/api/session/{id}/message", get(message_list))
-            .route("/api/experimental/session/{id}/instructions/entries/{key}", put(instructions_put))
+            .route(
+                "/api/experimental/session/{id}/instructions/entries/{key}",
+                put(instructions_put),
+            )
             .route("/api/permission/request", get(permission_list))
-            .route("/api/experimental/mcp/{server}", put(mcp_add).delete(mcp_remove))
+            .route(
+                "/api/experimental/mcp/{server}",
+                put(mcp_add).delete(mcp_remove),
+            )
             .with_state(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let address = listener.local_addr().expect("address");
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        Self { state, url: format!("http://{address}"), exited: Signal::new() }
+        Self {
+            state,
+            url: format!("http://{address}"),
+            exited: Signal::new(),
+        }
     }
 
     pub(crate) fn with<T>(&self, change: impl FnOnce(&mut FakeState) -> T) -> T {
@@ -177,7 +197,10 @@ impl Fake {
     }
 
     pub(crate) fn hold(&self, route: &'static str) -> Gate {
-        let gate = Gate { reached: Signal::new(), release: Signal::new() };
+        let gate = Gate {
+            reached: Signal::new(),
+            release: Signal::new(),
+        };
         self.with(|st| st.gates.insert(route, gate.clone()));
         gate
     }
@@ -192,7 +215,11 @@ impl Fake {
     }
 
     pub(crate) fn calls_of(&self, method: &str) -> Vec<Value> {
-        self.calls().into_iter().filter(|(m, _)| m == method).map(|(_, input)| input).collect()
+        self.calls()
+            .into_iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, input)| input)
+            .collect()
     }
 
     pub(crate) fn count(&self, method: &str) -> usize {
@@ -208,17 +235,31 @@ impl Fake {
     }
 
     /// Start a session on this server.
-    pub(crate) async fn start(&self, params: StartParams, sink: Arc<RecordingSink>, timer: Delay) -> Result<Session, EngineError> {
+    pub(crate) async fn start(
+        &self,
+        params: StartParams,
+        sink: Arc<RecordingSink>,
+        timer: Delay,
+    ) -> Result<Session, EngineError> {
         let options = Options {
             cwd: params.cwd.clone(),
             launch: None,
-            external: Some(ExternalServer { url: self.url.clone(), password: String::new() }),
+            external: Some(ExternalServer {
+                url: self.url.clone(),
+                password: String::new(),
+            }),
             skill_dirs: Vec::new(),
             session: false,
         };
         let classify = |version: &str| Some((version.starts_with('2'), version.to_owned()));
-        let mut runtime = connect(options, classify).await.map_err(EngineError::StartFailed)?;
-        runtime.server = Arc::new(FakeServer { url: self.url.clone(), state: self.state.clone(), exited: self.exited.clone() });
+        let mut runtime = connect(options, classify)
+            .await
+            .map_err(EngineError::StartFailed)?;
+        runtime.server = Arc::new(FakeServer {
+            url: self.url.clone(),
+            state: self.state.clone(),
+            exited: self.exited.clone(),
+        });
         Session::from_runtime(runtime, params, sink, timer).await
     }
 }
@@ -254,7 +295,10 @@ impl Server for FakeServer {
 }
 
 fn send(st: &mut FakeState, chunk: String) {
-    let delivered = st.sse.as_ref().is_some_and(|sse| sse.send(Some(chunk.clone())).is_ok());
+    let delivered = st
+        .sse
+        .as_ref()
+        .is_some_and(|sse| sse.send(Some(chunk.clone())).is_ok());
     if !delivered {
         st.sse = None;
         st.pending.push(chunk);
@@ -265,7 +309,11 @@ fn push_event(st: &mut FakeState, kind: &str, data: Value, id: Option<&str>) {
     st.seq += 1;
     let seq = st.seq;
     let id = id.map(str::to_owned).unwrap_or(format!("event-{seq}"));
-    let version = if kind.starts_with("session.tool.") { 2 } else { 1 };
+    let version = if kind.starts_with("session.tool.") {
+        2
+    } else {
+        1
+    };
     let event = json!({"id": id, "created": seq, "type": kind, "data": data, "durable": {"aggregateID": "session-v2", "seq": seq, "version": version}});
     send(st, format!("data: {event}\n\n"));
 }
@@ -277,14 +325,20 @@ fn record(state: &Shared, method: &str, input: Value) {
 async fn pass_gate(state: &Shared, route: &'static str, target: Option<&str>) {
     let gate = {
         let st = state.lock().unwrap();
-        let aimed = route != "interrupt" || st.interrupt_target.is_none() || st.interrupt_target.as_deref() == target;
+        let aimed = route != "interrupt"
+            || st.interrupt_target.is_none()
+            || st.interrupt_target.as_deref() == target;
         st.gates.get(route).filter(|_| aimed).cloned()
     };
     if let Some(gate) = gate {
         gate.reached.abort();
         gate.release.cancelled().await;
         let mut st = state.lock().unwrap();
-        if st.gates.get(route).is_some_and(|current| current.release.same(&gate.release)) {
+        if st
+            .gates
+            .get(route)
+            .is_some_and(|current| current.release.same(&gate.release))
+        {
             st.gates.remove(route);
             if route == "interrupt" {
                 st.interrupt_target = None;
@@ -333,7 +387,11 @@ async fn event(State(state): State<Shared>) -> Response {
             _ => None,
         }
     });
-    ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(stream)).into_response()
+    (
+        [(header::CONTENT_TYPE, "text/event-stream")],
+        Body::from_stream(stream),
+    )
+        .into_response()
 }
 
 async fn model_list(State(state): State<Shared>) -> Response {
@@ -342,7 +400,10 @@ async fn model_list(State(state): State<Shared>) -> Response {
     ok(json!({"data": models, "location": {"directory": "/tmp"}}))
 }
 
-async fn session_create(State(state): State<Shared>, axum::Json(body): axum::Json<Value>) -> Response {
+async fn session_create(
+    State(state): State<Shared>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
     record(&state, "session.create", body);
     ok(json!({"data": {"id": "session-v2"}}))
 }
@@ -370,7 +431,11 @@ async fn session_active(State(state): State<Shared>) -> Response {
     ok(json!({"data": Value::Object(st.active.clone())}))
 }
 
-async fn session_update(State(state): State<Shared>, Path(id): Path<String>, axum::Json(body): axum::Json<Value>) -> Response {
+async fn session_update(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
     record(&state, "session.update", body_with(&id, &body));
     pass_gate(&state, "update", None).await;
     if state.lock().unwrap().update_failure {
@@ -379,17 +444,29 @@ async fn session_update(State(state): State<Shared>, Path(id): Path<String>, axu
     no_content()
 }
 
-async fn session_move(State(state): State<Shared>, Path(id): Path<String>, axum::Json(body): axum::Json<Value>) -> Response {
+async fn session_move(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
     record(&state, "session.move", body_with(&id, &body));
     no_content()
 }
 
-async fn session_model(State(state): State<Shared>, Path(id): Path<String>, axum::Json(body): axum::Json<Value>) -> Response {
+async fn session_model(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
     record(&state, "session.switchModel", body_with(&id, &body));
     no_content()
 }
 
-async fn session_prompt(State(state): State<Shared>, Path(id): Path<String>, axum::Json(body): axum::Json<Value>) -> Response {
+async fn session_prompt(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
     record(&state, "session.prompt", body_with(&id, &body));
     pass_gate(&state, "prompt", None).await;
     if let Some((status, error)) = state.lock().unwrap().prompt_error.clone() {
@@ -398,7 +475,11 @@ async fn session_prompt(State(state): State<Shared>, Path(id): Path<String>, axu
     ok(json!({"data": {"id": body["id"], "sessionID": "session-v2", "type": "user"}}))
 }
 
-async fn session_compact(State(state): State<Shared>, Path(id): Path<String>, axum::Json(body): axum::Json<Value>) -> Response {
+async fn session_compact(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
     record(&state, "session.compact", body_with(&id, &body));
     ok(json!({"data": {"id": "compact", "sessionID": "session-v2", "type": "compaction"}}))
 }
@@ -421,12 +502,25 @@ async fn session_interrupt(State(state): State<Shared>, Path(id): Path<String>) 
 
 async fn inbox_list(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     record(&state, "session.inbox.list", json!({"sessionID": id}));
-    let entries = state.lock().unwrap().inbox.get(&id).cloned().unwrap_or_default();
+    let entries = state
+        .lock()
+        .unwrap()
+        .inbox
+        .get(&id)
+        .cloned()
+        .unwrap_or_default();
     ok(json!({"data": entries}))
 }
 
-async fn inbox_cancel(State(state): State<Shared>, Path((id, inbox)): Path<(String, String)>) -> Response {
-    record(&state, "session.inbox.cancel", json!({"sessionID": id, "inboxID": inbox}));
+async fn inbox_cancel(
+    State(state): State<Shared>,
+    Path((id, inbox)): Path<(String, String)>,
+) -> Response {
+    record(
+        &state,
+        "session.inbox.cancel",
+        json!({"sessionID": id, "inboxID": inbox}),
+    );
     if state.lock().unwrap().cancel_failure {
         return failure();
     }
@@ -435,31 +529,61 @@ async fn inbox_cancel(State(state): State<Shared>, Path((id, inbox)): Path<(Stri
 
 async fn form_list(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     record(&state, "session.form.list", json!({"sessionID": id}));
-    let forms = state.lock().unwrap().forms.get(&id).cloned().unwrap_or_default();
+    let forms = state
+        .lock()
+        .unwrap()
+        .forms
+        .get(&id)
+        .cloned()
+        .unwrap_or_default();
     ok(json!({"data": forms}))
 }
 
-async fn form_cancel(State(state): State<Shared>, Path((id, form)): Path<(String, String)>) -> Response {
-    record(&state, "session.form.cancel", json!({"sessionID": id, "formID": form}));
+async fn form_cancel(
+    State(state): State<Shared>,
+    Path((id, form)): Path<(String, String)>,
+) -> Response {
+    record(
+        &state,
+        "session.form.cancel",
+        json!({"sessionID": id, "formID": form}),
+    );
     let mut st = state.lock().unwrap();
     if let Some((status, error)) = st.form_reply_error.clone() {
         return json_reply(status, error);
     }
     if !st.suppress_cancellation_events {
-        push_event(&mut st, "form.cancelled", json!({"sessionID": id, "id": form}), None);
+        push_event(
+            &mut st,
+            "form.cancelled",
+            json!({"sessionID": id, "id": form}),
+            None,
+        );
     }
     no_content()
 }
 
-async fn form_reply(State(state): State<Shared>, Path((id, form)): Path<(String, String)>, axum::Json(body): axum::Json<Value>) -> Response {
-    record(&state, "session.form.reply", json!({"sessionID": id, "formID": form, "answer": body["answer"]}));
+async fn form_reply(
+    State(state): State<Shared>,
+    Path((id, form)): Path<(String, String)>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    record(
+        &state,
+        "session.form.reply",
+        json!({"sessionID": id, "formID": form, "answer": body["answer"]}),
+    );
     if let Some((status, error)) = state.lock().unwrap().form_reply_error.clone() {
         return json_reply(status, error);
     }
     no_content()
 }
 
-async fn permission_reply(State(state): State<Shared>, Path((id, request)): Path<(String, String)>, axum::Json(body): axum::Json<Value>) -> Response {
+async fn permission_reply(
+    State(state): State<Shared>,
+    Path((id, request)): Path<(String, String)>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
     let mut input = json!({"sessionID": id, "requestID": request, "decision": body["decision"]});
     if let Some(message) = body.get("message") {
         input["message"] = message.clone();
@@ -468,12 +592,21 @@ async fn permission_reply(State(state): State<Shared>, Path((id, request)): Path
     pass_gate(&state, "reply", None).await;
     let mut st = state.lock().unwrap();
     if !st.suppress_cancellation_events && body["decision"] == "reject" {
-        push_event(&mut st, "permission.replied", json!({"sessionID": id, "requestID": request, "reply": "reject"}), None);
+        push_event(
+            &mut st,
+            "permission.replied",
+            json!({"sessionID": id, "requestID": request, "reply": "reject"}),
+            None,
+        );
     }
     no_content()
 }
 
-async fn message_list(State(state): State<Shared>, Path(id): Path<String>, Query(query): Query<HashMap<String, String>>) -> Response {
+async fn message_list(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let mut input = json!({"sessionID": id});
     for (key, value) in query {
         input[key] = json!(value);
@@ -484,8 +617,16 @@ async fn message_list(State(state): State<Shared>, Path(id): Path<String>, Query
     ok(json!({"data": history, "cursor": {}}))
 }
 
-async fn instructions_put(State(state): State<Shared>, Path((id, key)): Path<(String, String)>, axum::Json(body): axum::Json<Value>) -> Response {
-    record(&state, "session.instructions.entry.put", json!({"sessionID": id, "key": key, "value": body["value"]}));
+async fn instructions_put(
+    State(state): State<Shared>,
+    Path((id, key)): Path<(String, String)>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    record(
+        &state,
+        "session.instructions.entry.put",
+        json!({"sessionID": id, "key": key, "value": body["value"]}),
+    );
     pass_gate(&state, "instructions", None).await;
     let st = state.lock().unwrap();
     if st.instructions_missing {
@@ -502,9 +643,21 @@ async fn permission_list(State(state): State<Shared>) -> Response {
     ok(json!({"data": requests}))
 }
 
-async fn mcp_add(State(state): State<Shared>, Path(server): Path<String>, Query(query): Query<HashMap<String, String>>, axum::Json(body): axum::Json<Value>) -> Response {
-    let directory = query.get("location[directory]").cloned().unwrap_or_default();
-    record(&state, "mcp.add", json!({"server": server, "location": {"directory": directory}, "config": body["config"]}));
+async fn mcp_add(
+    State(state): State<Shared>,
+    Path(server): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    let directory = query
+        .get("location[directory]")
+        .cloned()
+        .unwrap_or_default();
+    record(
+        &state,
+        "mcp.add",
+        json!({"server": server, "location": {"directory": directory}, "config": body["config"]}),
+    );
     let st = state.lock().unwrap();
     if st.mcp_failure || st.mcp_server_failures.contains(&server) {
         return failure();
@@ -512,9 +665,20 @@ async fn mcp_add(State(state): State<Shared>, Path(server): Path<String>, Query(
     no_content()
 }
 
-async fn mcp_remove(State(state): State<Shared>, Path(server): Path<String>, Query(query): Query<HashMap<String, String>>) -> Response {
-    let directory = query.get("location[directory]").cloned().unwrap_or_default();
-    record(&state, "mcp.remove", json!({"server": server, "location": {"directory": directory}}));
+async fn mcp_remove(
+    State(state): State<Shared>,
+    Path(server): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let directory = query
+        .get("location[directory]")
+        .cloned()
+        .unwrap_or_default();
+    record(
+        &state,
+        "mcp.remove",
+        json!({"server": server, "location": {"directory": directory}}),
+    );
     if state.lock().unwrap().hang_pre_close {
         std::future::pending::<()>().await;
     }
@@ -531,11 +695,18 @@ pub(crate) fn selection(options: Option<Value>) -> ModelSelection {
 }
 
 pub(crate) fn settings() -> Settings {
-    Settings { model_selection: selection(None), runtime_mode: RuntimeMode::FullAccess, interaction_mode: ProviderInteractionMode::Default }
+    Settings {
+        model_selection: selection(None),
+        runtime_mode: RuntimeMode::FullAccess,
+        interaction_mode: ProviderInteractionMode::Default,
+    }
 }
 
 pub(crate) fn settings_mode(mode: RuntimeMode) -> Settings {
-    Settings { runtime_mode: mode, ..settings() }
+    Settings {
+        runtime_mode: mode,
+        ..settings()
+    }
 }
 
 pub(crate) fn params() -> StartParams {
@@ -544,7 +715,10 @@ pub(crate) fn params() -> StartParams {
         cwd: "/tmp".into(),
         resume: None,
         settings: settings(),
-        mcp: McpEndpoint { url: String::new(), bearer_token: String::new() },
+        mcp: McpEndpoint {
+            url: String::new(),
+            bearer_token: String::new(),
+        },
         instructions: None,
         launch: None,
         external_mcp_servers: Vec::new(),
@@ -556,17 +730,33 @@ pub(crate) fn params() -> StartParams {
 }
 
 pub(crate) fn with_mcp(mut params: StartParams) -> StartParams {
-    params.mcp = McpEndpoint { url: "http://127.0.0.1:1/mcp".into(), bearer_token: "synthetic-token".into() };
+    params.mcp = McpEndpoint {
+        url: "http://127.0.0.1:1/mcp".into(),
+        bearer_token: "synthetic-token".into(),
+    };
     params
 }
 
 pub(crate) fn input(id: &str, text: &str) -> Vec<Input> {
-    vec![Input { input_id: InputId::new(id), text: text.into(), kind: EngineInputKind::Prompt, attachments: Vec::new() }]
+    vec![Input {
+        input_id: InputId::new(id),
+        text: text.into(),
+        kind: EngineInputKind::Prompt,
+        attachments: Vec::new(),
+    }]
 }
 
 /// The TS `async () => {}` timer: every wait ends at once (unless already cancelled).
 pub(crate) fn instant() -> Delay {
-    Arc::new(|_, signal: Signal| Box::pin(async move { if signal.aborted() { Err(Cancelled) } else { Ok(()) } }))
+    Arc::new(|_, signal: Signal| {
+        Box::pin(async move {
+            if signal.aborted() {
+                Err(Cancelled)
+            } else {
+                Ok(())
+            }
+        })
+    })
 }
 
 /// A timer that reports each wait and holds it until `gate` fires (or its signal does).

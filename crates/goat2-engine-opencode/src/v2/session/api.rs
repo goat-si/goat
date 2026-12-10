@@ -75,7 +75,9 @@ impl ApiError {
     /// `session.ts:32-36` `rejected`: the server clearly refused (nothing was admitted).
     pub(crate) fn rejected(&self) -> bool {
         match self {
-            Self::Declared { body, .. } => tag_of(body).is_some_and(|tag| CLEAR_REJECTIONS.contains(&tag)),
+            Self::Declared { body, .. } => {
+                tag_of(body).is_some_and(|tag| CLEAR_REJECTIONS.contains(&tag))
+            }
             _ => false,
         }
     }
@@ -89,7 +91,9 @@ impl ApiError {
             Self::Unexpected { status } => matches!(status, 404 | 405 | 501),
             Self::Declared { body, .. } => {
                 body.get("_tag").is_none()
-                    && body.get("name").is_none_or(|name| name.as_str() == Some("Error"))
+                    && body
+                        .get("name")
+                        .is_none_or(|name| name.as_str() == Some("Error"))
             }
             Self::Transport | Self::Cancelled => false,
         }
@@ -191,103 +195,248 @@ impl Api {
     /// `model.list({location: {directory}})` (the whole answer; the catalog is its `data`).
     pub(crate) async fn model_list(&self, directory: &str) -> Result<Value, ApiError> {
         let request = Request::get("/api/model").query("location[directory]", directory);
-        self.run(Op { request, success: 200, declared: D_503, empty: false }).await
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_503,
+            empty: false,
+        })
+        .await
     }
 
     /// `session.create(...)` -> `data`.
     pub(crate) async fn session_create(&self, body: Value) -> Result<Value, ApiError> {
         let request = Request::post("/api/session").json(body);
-        self.run(Op { request, success: 200, declared: D_404, empty: false }).await.map(data)
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_404,
+            empty: false,
+        })
+        .await
+        .map(data)
     }
 
     /// `session.get({sessionID})` -> `data`.
     pub(crate) async fn session_get(&self, id: &str) -> Result<Value, ApiError> {
         let request = Request::get(Self::session_path(id, ""));
-        self.run(Op { request, success: 200, declared: D_404, empty: false }).await.map(data)
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_404,
+            empty: false,
+        })
+        .await
+        .map(data)
     }
 
     /// `session.active()` -> `data` (a record keyed by running session id).
     pub(crate) async fn session_active(&self) -> Result<Value, ApiError> {
         let request = Request::get("/api/session/active");
-        self.run(Op { request, success: 200, declared: D_400_401, empty: false }).await.map(data)
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_400_401,
+            empty: false,
+        })
+        .await
+        .map(data)
     }
 
     /// `session.update({sessionID, permissions})`.
-    pub(crate) async fn session_update(&self, id: &str, permissions: Value) -> Result<(), ApiError> {
-        let request = Request::patch(Self::session_path(id, "")).json(json!({ "permissions": permissions }));
-        self.run(Op { request, success: 204, declared: D_404, empty: true }).await.map(drop)
+    pub(crate) async fn session_update(
+        &self,
+        id: &str,
+        permissions: Value,
+    ) -> Result<(), ApiError> {
+        let request =
+            Request::patch(Self::session_path(id, "")).json(json!({ "permissions": permissions }));
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_404,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 
     /// `session.move({sessionID, directory})`.
     pub(crate) async fn session_move(&self, id: &str, directory: &str) -> Result<(), ApiError> {
-        let request = Request::post(Self::session_path(id, "/move")).json(json!({ "directory": directory }));
-        self.run(Op { request, success: 204, declared: D_404, empty: true }).await.map(drop)
+        let request =
+            Request::post(Self::session_path(id, "/move")).json(json!({ "directory": directory }));
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_404,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 
     /// `session.switchModel({sessionID, model})`.
-    pub(crate) async fn session_switch_model(&self, id: &str, model: Value) -> Result<(), ApiError> {
-        let request = Request::post(Self::session_path(id, "/model")).json(json!({ "model": model }));
-        self.run(Op { request, success: 204, declared: D_404, empty: true }).await.map(drop)
+    pub(crate) async fn session_switch_model(
+        &self,
+        id: &str,
+        model: Value,
+    ) -> Result<(), ApiError> {
+        let request =
+            Request::post(Self::session_path(id, "/model")).json(json!({ "model": model }));
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_404,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 
     /// `session.prompt({sessionID, id, text, files?, delivery?})` (body without `sessionID`).
     pub(crate) async fn session_prompt(&self, id: &str, body: Value) -> Result<Value, ApiError> {
         let request = Request::post(Self::session_path(id, "/prompt")).json(body);
-        self.run(Op { request, success: 200, declared: D_409, empty: false }).await.map(data)
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_409,
+            empty: false,
+        })
+        .await
+        .map(data)
     }
 
     /// `session.compact({sessionID, id})`.
-    pub(crate) async fn session_compact(&self, id: &str, prompt_id: &str) -> Result<Value, ApiError> {
-        let request = Request::post(Self::session_path(id, "/compact")).json(json!({ "id": prompt_id }));
-        self.run(Op { request, success: 200, declared: D_409, empty: false }).await.map(data)
+    pub(crate) async fn session_compact(
+        &self,
+        id: &str,
+        prompt_id: &str,
+    ) -> Result<Value, ApiError> {
+        let request =
+            Request::post(Self::session_path(id, "/compact")).json(json!({ "id": prompt_id }));
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_409,
+            empty: false,
+        })
+        .await
+        .map(data)
     }
 
     /// `session.interrupt({sessionID})` (the raw answer, `{interrupted}`).
     pub(crate) async fn session_interrupt(&self, id: &str) -> Result<Value, ApiError> {
         let request = Request::post(Self::session_path(id, "/interrupt"));
-        self.run(Op { request, success: 200, declared: D_404, empty: false }).await
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_404,
+            empty: false,
+        })
+        .await
     }
 
     /// `session.inbox.list({sessionID})` -> `data`.
     pub(crate) async fn inbox_list(&self, id: &str) -> Result<Value, ApiError> {
         let request = Request::get(Self::session_path(id, "/inbox"));
-        self.run(Op { request, success: 200, declared: D_404, empty: false }).await.map(data)
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_404,
+            empty: false,
+        })
+        .await
+        .map(data)
     }
 
     /// `session.inbox.cancel({sessionID, inboxID})`.
     pub(crate) async fn inbox_cancel(&self, id: &str, inbox_id: &str) -> Result<(), ApiError> {
-        let request = Request::delete(Self::session_path(id, &format!("/inbox/{}", segment(inbox_id))));
-        self.run(Op { request, success: 204, declared: D_404, empty: true }).await.map(drop)
+        let request = Request::delete(Self::session_path(
+            id,
+            &format!("/inbox/{}", segment(inbox_id)),
+        ));
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_404,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 
     /// `session.form.list({sessionID})` -> `data`.
     pub(crate) async fn form_list(&self, id: &str) -> Result<Value, ApiError> {
         let request = Request::get(Self::session_path(id, "/form"));
-        self.run(Op { request, success: 200, declared: D_404, empty: false }).await.map(data)
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_404,
+            empty: false,
+        })
+        .await
+        .map(data)
     }
 
     /// `session.form.cancel({sessionID, formID})`.
     pub(crate) async fn form_cancel(&self, id: &str, form_id: &str) -> Result<(), ApiError> {
-        let request = Request::delete(Self::session_path(id, &format!("/form/{}", segment(form_id))));
-        self.run(Op { request, success: 204, declared: D_409, empty: true }).await.map(drop)
+        let request = Request::delete(Self::session_path(
+            id,
+            &format!("/form/{}", segment(form_id)),
+        ));
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_409,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 
     /// `session.form.reply({sessionID, formID, answer})`.
-    pub(crate) async fn form_reply(&self, id: &str, form_id: &str, answer: Value) -> Result<(), ApiError> {
-        let request = Request::post(Self::session_path(id, &format!("/form/{}/reply", segment(form_id))))
-            .json(json!({ "answer": answer }));
-        self.run(Op { request, success: 204, declared: D_409, empty: true }).await.map(drop)
+    pub(crate) async fn form_reply(
+        &self,
+        id: &str,
+        form_id: &str,
+        answer: Value,
+    ) -> Result<(), ApiError> {
+        let request = Request::post(Self::session_path(
+            id,
+            &format!("/form/{}/reply", segment(form_id)),
+        ))
+        .json(json!({ "answer": answer }));
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_409,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 
     /// `session.instructions.entry.put({sessionID, key, value})`.
-    pub(crate) async fn instructions_put(&self, id: &str, key: &str, value: &str) -> Result<(), ApiError> {
+    pub(crate) async fn instructions_put(
+        &self,
+        id: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), ApiError> {
         let path = format!(
             "/api/experimental/session/{}/instructions/entries/{}",
             segment(id),
             segment(key)
         );
         let request = Request::put(path).json(json!({ "value": value }));
-        self.run(Op { request, success: 204, declared: D_413, empty: true }).await.map(drop)
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_413,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 
     /// `message.list({sessionID, limit, cursor | order})` (the raw page: `data` and `cursor`).
@@ -297,18 +446,32 @@ impl Api {
         limit: u32,
         cursor: Option<&str>,
     ) -> Result<Value, ApiError> {
-        let mut request = Request::get(Self::session_path(id, "/message")).query("limit", limit.to_string());
+        let mut request =
+            Request::get(Self::session_path(id, "/message")).query("limit", limit.to_string());
         request = match cursor {
             Some(cursor) => request.query("cursor", cursor),
             None => request.query("order", "desc"),
         };
-        self.run(Op { request, success: 200, declared: D_500, empty: false }).await
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_500,
+            empty: false,
+        })
+        .await
     }
 
     /// `permission.request.list({location: {directory}})` (the whole answer; requests in `data`).
     pub(crate) async fn permission_list(&self, directory: &str) -> Result<Value, ApiError> {
-        let request = Request::get("/api/permission/request").query("location[directory]", directory);
-        self.run(Op { request, success: 200, declared: D_404, empty: false }).await
+        let request =
+            Request::get("/api/permission/request").query("location[directory]", directory);
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_404,
+            empty: false,
+        })
+        .await
     }
 
     /// `permission.reply(reply)`: `reply` holds `sessionID`, `requestID`, `decision`, `message?`.
@@ -323,22 +486,48 @@ impl Api {
             body["message"] = message.clone();
         }
         let request = Request::post(path).json(body);
-        self.run(Op { request, success: 204, declared: D_404, empty: true }).await.map(drop)
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_404,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 
     /// `mcp.add({server, location: {directory}, config})`.
-    pub(crate) async fn mcp_add(&self, server: &str, directory: &str, config: Value) -> Result<(), ApiError> {
+    pub(crate) async fn mcp_add(
+        &self,
+        server: &str,
+        directory: &str,
+        config: Value,
+    ) -> Result<(), ApiError> {
         let request = Request::put(format!("/api/experimental/mcp/{}", segment(server)))
             .query("location[directory]", directory)
             .json(json!({ "config": config }));
-        self.run(Op { request, success: 204, declared: D_404, empty: true }).await.map(drop)
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_404,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 
     /// `mcp.remove({server, location: {directory}})`.
     pub(crate) async fn mcp_remove(&self, server: &str, directory: &str) -> Result<(), ApiError> {
         let request = Request::delete(format!("/api/experimental/mcp/{}", segment(server)))
             .query("location[directory]", directory);
-        self.run(Op { request, success: 204, declared: D_404, empty: true }).await.map(drop)
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_404,
+            empty: true,
+        })
+        .await
+        .map(drop)
     }
 }
 

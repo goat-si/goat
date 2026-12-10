@@ -73,7 +73,13 @@ impl Inner {
 
     /// Run `work` while the pump keeps buffering events; `fail_on_end`: a stream end aborts at once
     /// (`pump.then(() => throw)` in the reconcile race). `None` when the recovery must fail.
-    async fn pump_while<T>(&self, runtime: &mut Runtime, recovery: &mut Recovery, fail_on_end: bool, work: impl Future<Output = T>) -> Option<T> {
+    async fn pump_while<T>(
+        &self,
+        runtime: &mut Runtime,
+        recovery: &mut Recovery,
+        fail_on_end: bool,
+        work: impl Future<Output = T>,
+    ) -> Option<T> {
         tokio::pin!(work);
         loop {
             tokio::select! {
@@ -151,7 +157,12 @@ impl Inner {
                     reconnected = true;
                     break;
                 }
-                if attempt < 4 && !self.st().closed && (self.timer)(2 * SECOND, self.shutdown.clone()).await.is_err() {
+                if attempt < 4
+                    && !self.st().closed
+                    && (self.timer)(2 * SECOND, self.shutdown.clone())
+                        .await
+                        .is_err()
+                {
                     return;
                 }
             }
@@ -173,8 +184,13 @@ impl Inner {
     /// arrived meanwhile. False when the session must fail.
     async fn recover(self: &Arc<Self>, runtime: &mut Runtime, recovery: &mut Recovery) -> bool {
         self.st().stream_generation += 1;
-        let reconcile = bounded(15 * SECOND, Some(&self.shutdown), |signal| self.reconcile(signal, true));
-        if !matches!(self.pump_while(runtime, recovery, true, reconcile).await, Some(Ok(Ok(())))) {
+        let reconcile = bounded(15 * SECOND, Some(&self.shutdown), |signal| {
+            self.reconcile(signal, true)
+        });
+        if !matches!(
+            self.pump_while(runtime, recovery, true, reconcile).await,
+            Some(Ok(Ok(())))
+        ) {
             return false;
         }
         let mut passes = 0;
@@ -194,7 +210,11 @@ impl Inner {
                     break;
                 };
                 let route = self.route(event, false);
-                if self.pump_while(runtime, recovery, false, route).await.is_none() {
+                if self
+                    .pump_while(runtime, recovery, false, route)
+                    .await
+                    .is_none()
+                {
                     return false;
                 }
             }
@@ -233,7 +253,10 @@ impl Inner {
 
     /// `session.ts:306-324` `discoverActiveChildren`: adopt running sessions descended from ours.
     async fn discover_active_children(&self, active: &Value) -> Result<(), Unreconciled> {
-        let ids: Vec<String> = active.as_object().map(|map| map.keys().cloned().collect()).unwrap_or_default();
+        let ids: Vec<String> = active
+            .as_object()
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default();
         if ids.len() > MAX_ACTIVE_SESSIONS {
             return Err(Unreconciled);
         }
@@ -257,12 +280,20 @@ impl Inner {
                     if native.get("id").and_then(Value::as_str) != Some(session.as_str()) {
                         return Err(Unreconciled);
                     }
-                    parents.insert(session.clone(), native.get("parentID").and_then(Value::as_str).map(str::to_owned));
+                    parents.insert(
+                        session.clone(),
+                        native
+                            .get("parentID")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    );
                 }
                 current = parents.get(&session).cloned().flatten();
             }
             let mut st = self.st();
-            let ours = current.as_deref().is_some_and(|c| c == self.engine_ref || st.has_child(c));
+            let ours = current
+                .as_deref()
+                .is_some_and(|c| c == self.engine_ref || st.has_child(c));
             if ours {
                 for child in chain {
                     st.add_child(&child);
@@ -275,15 +306,29 @@ impl Inner {
     /// Our session and its children that are running.
     fn owned_running(&self, active: &Value) -> Vec<String> {
         let st = self.st();
-        std::iter::once(&self.engine_ref).chain(st.children.iter()).filter(|id| is_in(active, id)).cloned().collect()
+        std::iter::once(&self.engine_ref)
+            .chain(st.children.iter())
+            .filter(|id| is_in(active, id))
+            .cloned()
+            .collect()
     }
 
     /// Permission requests and forms of `owned` sessions.
-    async fn owned_requests(&self, owned: &[String]) -> Result<(Vec<Value>, Vec<Value>), Unreconciled> {
+    async fn owned_requests(
+        &self,
+        owned: &[String],
+    ) -> Result<(Vec<Value>, Vec<Value>), Unreconciled> {
         let permissions = self.api.permission_list(&self.cfg.cwd).await?;
         let mut forms = Vec::new();
         for session in owned {
-            forms.extend(self.api.form_list(session).await?.as_array().cloned().unwrap_or_default());
+            forms.extend(
+                self.api
+                    .form_list(session)
+                    .await?
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
         let owned: HashSet<&str> = owned.iter().map(String::as_str).collect();
         let requests = permissions
@@ -292,14 +337,30 @@ impl Inner {
             .cloned()
             .unwrap_or_default()
             .into_iter()
-            .filter(|request| request.get("sessionID").and_then(Value::as_str).is_some_and(|s| owned.contains(s)))
+            .filter(|request| {
+                request
+                    .get("sessionID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| owned.contains(s))
+            })
             .collect();
-        let forms = forms.into_iter().filter(|form| form.get("sessionID").and_then(Value::as_str).is_some_and(|s| owned.contains(s))).collect();
+        let forms = forms
+            .into_iter()
+            .filter(|form| {
+                form.get("sessionID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| owned.contains(s))
+            })
+            .collect();
         Ok((requests, forms))
     }
 
     /// `session.ts:216-305` `reconcile`. `defer_terminal`: hold an ended turn's outcome for the caller.
-    pub(super) async fn reconcile(self: &Arc<Self>, signal: Signal, defer_terminal: bool) -> Result<(), Unreconciled> {
+    pub(super) async fn reconcile(
+        self: &Arc<Self>,
+        signal: Signal,
+        defer_terminal: bool,
+    ) -> Result<(), Unreconciled> {
         let _ = signal;
         let turn_id = self.st().active.as_ref().map(|turn| turn.id.clone());
         let active = self.api.session_active().await?;
@@ -314,10 +375,20 @@ impl Inner {
                 for wake in std::mem::take(&mut st.wakes) {
                     self.sink.continuation_withdrawn(&wake.key);
                 }
-                let lost: Vec<String> = st.detached.iter().filter(|(_, c)| !is_in(&active, &c.child_id)).map(|(id, _)| id.clone()).collect();
+                let lost: Vec<String> = st
+                    .detached
+                    .iter()
+                    .filter(|(_, c)| !is_in(&active, &c.child_id))
+                    .map(|(id, _)| id.clone())
+                    .collect();
                 for id in lost {
                     let result = "GOAT lost its connection to OpenCode while this subagent ran, so its result is not shown.";
-                    self.finish_detached(&mut st, &id, ChildStatus::Interrupted, Some(Some(result.into())));
+                    self.finish_detached(
+                        &mut st,
+                        &id,
+                        ChildStatus::Interrupted,
+                        Some(Some(result.into())),
+                    );
                 }
             }
             had_background
@@ -331,23 +402,35 @@ impl Inner {
                 let owned = self.owned_running(&active);
                 let known: Vec<String> = self.st().requests.iter().map(|r| r.key.clone()).collect();
                 let (requests, forms) = self.owned_requests(&owned).await?;
-                let present: HashSet<String> = requests.iter().chain(forms.iter()).filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
+                let present: HashSet<String> = requests
+                    .iter()
+                    .chain(forms.iter())
+                    .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect();
                 {
                     let mut st = self.st();
                     for key in &known {
-                        if st.session_requests.contains(key) && !present.contains(key) && st.remove_request(key) {
+                        if st.session_requests.contains(key)
+                            && !present.contains(key)
+                            && st.remove_request(key)
+                        {
                             st.session_requests.remove(key);
                             self.sink.request_closed(key);
                         }
                     }
                     for request in &requests {
-                        if !known.iter().any(|key| Some(key.as_str()) == request.get("id").and_then(Value::as_str)) {
+                        if !known.iter().any(|key| {
+                            Some(key.as_str()) == request.get("id").and_then(Value::as_str)
+                        }) {
                             self.open_permission(&mut st, false, request);
                         }
                     }
                 }
                 for form in forms {
-                    if !known.iter().any(|key| Some(key.as_str()) == form.get("id").and_then(Value::as_str)) {
+                    if !known
+                        .iter()
+                        .any(|key| Some(key.as_str()) == form.get("id").and_then(Value::as_str))
+                    {
                         self.open_form(false, form).await;
                     }
                 }
@@ -362,7 +445,12 @@ impl Inner {
         self.discover_active_children(&active).await?;
         {
             let mut st = self.st();
-            let running: Vec<String> = st.children.iter().filter(|id| is_in(&active, id)).cloned().collect();
+            let running: Vec<String> = st
+                .children
+                .iter()
+                .filter(|id| is_in(&active, id))
+                .cloned()
+                .collect();
             st.running_children = running;
         }
         let owned = self.owned_running(&active);
@@ -373,14 +461,26 @@ impl Inner {
             if !st.is_active(&turn_id) {
                 return Ok(());
             }
-            let known: HashSet<String> = requests.iter().chain(forms.iter()).filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
-            let stale: Vec<String> = st.requests.iter().filter(|r| !known.contains(&r.key)).map(|r| r.key.clone()).collect();
+            let known: HashSet<String> = requests
+                .iter()
+                .chain(forms.iter())
+                .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect();
+            let stale: Vec<String> = st
+                .requests
+                .iter()
+                .filter(|r| !known.contains(&r.key))
+                .map(|r| r.key.clone())
+                .collect();
             for key in stale {
                 st.remove_request(&key);
                 self.sink.request_closed(&key);
             }
             for request in &requests {
-                let id = request.get("id").and_then(Value::as_str).unwrap_or_default();
+                let id = request
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 if st.is_active(&turn_id) && !st.has_request(id) {
                     self.open_permission(&mut st, true, request);
                 }
@@ -389,18 +489,28 @@ impl Inner {
         for form in forms {
             let open = {
                 let st = self.st();
-                st.is_active(&turn_id) && !st.has_request(form.get("id").and_then(Value::as_str).unwrap_or_default())
+                st.is_active(&turn_id)
+                    && !st.has_request(form.get("id").and_then(Value::as_str).unwrap_or_default())
             };
             if open {
                 self.open_form(true, form).await;
             }
         }
-        let queued: HashSet<String> = inbox.as_array().into_iter().flatten().filter_map(|e| e.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
+        let queued: HashSet<String> = inbox
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
         let mut st = self.st();
         let Some(turn) = st.active.as_mut().filter(|turn| turn.id == turn_id) else {
             return Ok(());
         };
-        if turn.steers.iter().any(|(id, steer)| steer.outcome.is_none() && !queued.contains(id)) {
+        if turn
+            .steers
+            .iter()
+            .any(|(id, steer)| steer.outcome.is_none() && !queued.contains(id))
+        {
             return Err(Unreconciled);
         }
         if is_in(&active, &self.engine_ref) {
@@ -411,7 +521,9 @@ impl Inner {
         let outcome = match idle.as_deref() {
             Some("succeeded") if turn.interrupted => TurnOutcome::Interrupted,
             Some("succeeded") => TurnOutcome::Done,
-            Some("failed") => TurnOutcome::Failed { reason: "OpenCode 2 turn failed while reconnecting".into() },
+            Some("failed") => TurnOutcome::Failed {
+                reason: "OpenCode 2 turn failed while reconnecting".into(),
+            },
             _ => TurnOutcome::Interrupted,
         };
         if defer_terminal || !turn.steers.is_empty() || turn.awaiting_start {
@@ -425,7 +537,13 @@ impl Inner {
     /// History back to the owned prompt, newest first (`session.ts:246-256`). `None` when the turn
     /// ended meanwhile.
     async fn history(&self, turn_id: &str) -> Result<Option<Vec<Value>>, Unreconciled> {
-        let prompt_id = self.st().active.as_ref().filter(|turn| turn.id == turn_id).map(|turn| turn.prompt_id.clone()).unwrap_or_default();
+        let prompt_id = self
+            .st()
+            .active
+            .as_ref()
+            .filter(|turn| turn.id == turn_id)
+            .map(|turn| turn.prompt_id.clone())
+            .unwrap_or_default();
         let mut history = Vec::new();
         // V1 skips history backfill when an autonomous continuation has no native boundary.
         let mut found = prompt_id.is_empty();
@@ -437,8 +555,15 @@ impl Inner {
             if found {
                 break;
             }
-            let page = self.api.message_list(&self.engine_ref, 50, cursor.as_deref()).await?;
-            let messages = page.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+            let page = self
+                .api
+                .message_list(&self.engine_ref, 50, cursor.as_deref())
+                .await?;
+            let messages = page
+                .get("data")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             for message in &messages {
                 history.push(message.clone());
                 if message.get("id").and_then(Value::as_str) == Some(prompt_id.as_str()) {
@@ -446,7 +571,11 @@ impl Inner {
                     break;
                 }
             }
-            let next = page.get("cursor").and_then(|c| c.get("next")).and_then(Value::as_str).filter(|n| !n.is_empty());
+            let next = page
+                .get("cursor")
+                .and_then(|c| c.get("next"))
+                .and_then(Value::as_str)
+                .filter(|n| !n.is_empty());
             match next {
                 Some(next) if !found && !messages.is_empty() => cursor = Some(next.to_owned()),
                 _ => break,
@@ -462,13 +591,23 @@ impl Inner {
     }
 
     /// Replay history into the turn (`session.ts:257-286`); returns the idle message's outcome.
-    fn apply_history(self: &Arc<Self>, turn_id: &str, history: &[Value]) -> Result<Option<String>, Unreconciled> {
+    fn apply_history(
+        self: &Arc<Self>,
+        turn_id: &str,
+        history: &[Value],
+    ) -> Result<Option<String>, Unreconciled> {
         let mut st = self.st();
         let Some(turn) = st.active.as_mut().filter(|turn| turn.id == turn_id) else {
             return Ok(None);
         };
-        for message in history.iter().filter(|m| m.get("type").and_then(Value::as_str) == Some("user")) {
-            let id = message.get("id").and_then(Value::as_str).unwrap_or_default();
+        for message in history
+            .iter()
+            .filter(|m| m.get("type").and_then(Value::as_str) == Some("user"))
+        {
+            let id = message
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             if let Some(steer) = turn.steer_mut(id)
                 && steer.outcome.is_none()
             {
@@ -482,13 +621,26 @@ impl Inner {
             .and_then(|m| m.get("outcome").and_then(Value::as_str).map(str::to_owned));
         let mut compaction_ordinal = 0;
         for message in history.iter().rev() {
-            let id = message.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let id = message
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
             match message.get("type").and_then(Value::as_str) {
                 Some("compaction") => {
-                    let status = message.get("status").and_then(Value::as_str).and_then(CompactionStatus::parse).unwrap_or(CompactionStatus::Running);
+                    let status = message
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .and_then(CompactionStatus::parse)
+                        .unwrap_or(CompactionStatus::Running);
                     let summary = message.get("summary").and_then(Value::as_str);
                     if let Some(turn) = st.active.as_mut() {
-                        turn.projection.recover_compaction(&id, compaction_ordinal, status, summary);
+                        turn.projection.recover_compaction(
+                            &id,
+                            compaction_ordinal,
+                            status,
+                            summary,
+                        );
                     }
                     compaction_ordinal += 1;
                     continue;
@@ -496,8 +648,15 @@ impl Inner {
                 Some("assistant") if st.is_active(turn_id) => {}
                 _ => continue,
             }
-            let content = message.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
-            let streamed = message.get("time").and_then(|t| t.get("streamed")).is_some_and(|s| !s.is_null());
+            let content = message
+                .get("content")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let streamed = message
+                .get("time")
+                .and_then(|t| t.get("streamed"))
+                .is_some_and(|s| !s.is_null());
             let (mut texts, mut reasonings) = (0u64, 0u64);
             for (index, part) in content.iter().enumerate() {
                 let part_type = part.get("type").and_then(Value::as_str).unwrap_or_default();
@@ -512,7 +671,9 @@ impl Inner {
                     };
                     let text = part.get("text").and_then(Value::as_str).unwrap_or_default();
                     if let Some(turn) = st.active.as_mut() {
-                        turn.projection.recover_text(&id, kind, ordinal, text, !open).map_err(|_| Unreconciled)?;
+                        turn.projection
+                            .recover_text(&id, kind, ordinal, text, !open)
+                            .map_err(|_| Unreconciled)?;
                     }
                     continue;
                 }
@@ -526,9 +687,23 @@ impl Inner {
     }
 
     /// One tool part of history (`session.ts:268-284`).
-    fn recover_tool(self: &Arc<Self>, st: &mut super::state::State, turn_id: &str, message_id: &str, part: &Value) {
-        let part_id = part.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let name = part.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+    fn recover_tool(
+        self: &Arc<Self>,
+        st: &mut super::state::State,
+        turn_id: &str,
+        message_id: &str,
+        part: &Value,
+    ) {
+        let part_id = part
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let name = part
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         let state = part.get("state").cloned().unwrap_or(Value::Null);
         let now = self.now();
         let Some(turn) = st.active.as_mut() else {
@@ -553,13 +728,20 @@ impl Inner {
         if let Some(input) = state.get("input").filter(|input| input.is_object()) {
             tool.input = input.clone();
         }
-        let child = state.get("metadata").and_then(|m| m.get("sessionID")).and_then(Value::as_str).map(str::to_owned);
+        let child = state
+            .get("metadata")
+            .and_then(|m| m.get("sessionID"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         if name == "subagent"
             && let Some(child) = &child
         {
             tool.child_id = Some(child.clone());
         }
-        let status = state.get("status").and_then(Value::as_str).unwrap_or_default();
+        let status = state
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if status != "completed" && status != "error" {
             let title = tool.description();
             turn.set_tool(part_id.clone(), tool);
@@ -569,7 +751,13 @@ impl Inner {
                 st.add_child(child);
             }
             if !had && name == "subagent" {
-                self.sink.subagent_update(Some(turn_id), &part_id, TurnItemStatus::Running, title.as_deref(), None);
+                self.sink.subagent_update(
+                    Some(turn_id),
+                    &part_id,
+                    TurnItemStatus::Running,
+                    title.as_deref(),
+                    None,
+                );
             }
             return;
         }

@@ -100,7 +100,9 @@ impl Inner {
     /// The state lock (a poisoned lock still yields the state: failing every later call would
     /// strand the turn).
     fn st(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(super) fn now(&self) -> String {
@@ -109,7 +111,10 @@ impl Inner {
 
     /// The GOAT MCP server name the permission rules protect (`names` in the TS).
     pub(super) fn names(&self) -> Option<String> {
-        self.cfg.mcp.as_ref().map(|_| mcp::goat_mcp_server_name(&self.cfg.thread_id))
+        self.cfg
+            .mcp
+            .as_ref()
+            .map(|_| mcp::goat_mcp_server_name(&self.cfg.thread_id))
     }
 
     /// `sessionRules(...)` as the JSON rule list the server takes.
@@ -131,7 +136,9 @@ impl Inner {
         *self
             .closing
             .get_or_init(|| async {
-                tokio::time::timeout(Duration::from_secs(10), self.server.close()).await.is_ok()
+                tokio::time::timeout(Duration::from_secs(10), self.server.close())
+                    .await
+                    .is_ok()
             })
             .await
     }
@@ -151,7 +158,10 @@ pub(super) fn rules_json(rules: &[Rule]) -> Value {
 pub(super) fn variants(catalog: &[Value], slug: &str) -> Option<HashSet<String>> {
     let slug = slug.trim();
     let entry = catalog.iter().find(|model| {
-        let provider = model.get("providerID").and_then(Value::as_str).unwrap_or_default();
+        let provider = model
+            .get("providerID")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let id = model.get("id").and_then(Value::as_str).unwrap_or_default();
         format!("{provider}/{id}") == slug
     })?;
@@ -159,7 +169,11 @@ pub(super) fn variants(catalog: &[Value], slug: &str) -> Option<HashSet<String>>
         entry
             .get("variants")
             .and_then(Value::as_array)
-            .map(|list| list.iter().filter_map(|v| v.get("id").and_then(Value::as_str).map(str::to_owned)).collect())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| v.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default(),
     )
 }
@@ -169,7 +183,10 @@ fn parse_model(value: &Value) -> Option<ModelRef> {
     Some(ModelRef {
         provider_id: value.get("providerID")?.as_str()?.to_owned(),
         id: value.get("id")?.as_str()?.to_owned(),
-        variant: value.get("variant").and_then(Value::as_str).map(str::to_owned),
+        variant: value
+            .get("variant")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -187,7 +204,10 @@ impl From<ApiError> for StartError {
 }
 
 /// `bounded(ms, undefined, run)` over one API call, flattened.
-async fn call<T>(bound: Duration, work: impl std::future::Future<Output = Result<T, ApiError>>) -> Result<T, ApiError> {
+async fn call<T>(
+    bound: Duration,
+    work: impl std::future::Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
     bounded(bound, None, |_| work).await?
 }
 
@@ -208,33 +228,54 @@ impl Session {
         match Self::open(runtime, params, sink, timer).await {
             Ok(session) => Ok(session),
             Err(error) => {
-                if tokio::time::timeout(10 * SECOND, server.close()).await.is_err() {
-                    return Err(EngineError::StartFailed("OpenCode 2 initialization cleanup failed".into()));
+                if tokio::time::timeout(10 * SECOND, server.close())
+                    .await
+                    .is_err()
+                {
+                    return Err(EngineError::StartFailed(
+                        "OpenCode 2 initialization cleanup failed".into(),
+                    ));
                 }
                 Err(match error {
                     StartError::Helper(error) => error,
-                    StartError::Other => EngineError::StartFailed("OpenCode 2 session initialization failed".into()),
+                    StartError::Other => {
+                        EngineError::StartFailed("OpenCode 2 session initialization failed".into())
+                    }
                 })
             }
         }
     }
 
-    async fn open(runtime: Runtime, params: StartParams, sink: Arc<dyn Sink>, timer: Delay) -> Result<Self, StartError> {
+    async fn open(
+        runtime: Runtime,
+        params: StartParams,
+        sink: Arc<dyn Sink>,
+        timer: Delay,
+    ) -> Result<Self, StartError> {
         let api = Api::new(runtime.http.clone());
         let cwd = params.cwd.to_string_lossy().into_owned();
         // v1 keeps the selected variant when the catalog is unavailable.
         let catalog = match call(10 * SECOND, api.model_list(&cwd)).await {
-            Ok(listed) => listed.get("data").and_then(Value::as_array).cloned().unwrap_or_default(),
+            Ok(listed) => listed
+                .get("data")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
             Err(_) => Vec::new(),
         };
         let selection = &params.settings.model_selection;
-        let selected = model_ref(selection, variants(&catalog, &selection.model).as_ref()).ok_or_else(|| {
-            StartError::Helper(EngineError::StartFailed("OpenCode model must use provider/model format".into()))
-        })?;
+        let selected = model_ref(selection, variants(&catalog, &selection.model).as_ref())
+            .ok_or_else(|| {
+                StartError::Helper(EngineError::StartFailed(
+                    "OpenCode model must use provider/model format".into(),
+                ))
+            })?;
         let subagents_off = params.native_subagent_limit == Some(0);
         // The helper's `mcp: null` (no GOAT MCP for this thread) arrives as an endpoint without a URL.
         let goat_mcp = Some(params.mcp.clone()).filter(|endpoint| !endpoint.url.is_empty());
-        let goat_name = goat_mcp.as_ref().map(|_| mcp::goat_mcp_server_name(params.thread_id.as_str()));
+        let goat_name = goat_mcp
+            .as_ref()
+            .map(|_| mcp::goat_mcp_server_name(params.thread_id.as_str()));
         let plan = params.settings.interaction_mode == ProviderInteractionMode::Plan;
         let permissions = rules_json(&session_rules(
             &params.settings.runtime_mode,
@@ -251,20 +292,36 @@ impl Session {
                 call(15 * SECOND, api.session_create(body)).await?
             }
         };
-        let id = native.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or(StartError::Other)?.to_owned();
+        let id = native
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or(StartError::Other)?
+            .to_owned();
         let mut cancelled_request: Option<&'static str> = None;
         let mut cancelled_ids = Vec::new();
         if params.resume.is_some() {
             let active = call(5 * SECOND, api.session_active()).await?;
             if state::is_in(&active, &id) {
-                return Err(StartError::Helper(EngineError::StartFailed("OpenCode 2 session has unowned active work".into())));
+                return Err(StartError::Helper(EngineError::StartFailed(
+                    "OpenCode 2 session has unowned active work".into(),
+                )));
             }
             let pending = call(5 * SECOND, api.permission_list(&cwd)).await?;
-            for request in pending.get("data").and_then(Value::as_array).into_iter().flatten() {
+            for request in pending
+                .get("data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 if request.get("sessionID").and_then(Value::as_str) != Some(&id) {
                     continue;
                 }
-                let request_id = request.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let request_id = request
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
                 let reply = json!({"sessionID": id, "requestID": request_id, "decision": "reject"});
                 call(5 * SECOND, api.permission_reply(&reply)).await?;
                 cancelled_request = Some("permission");
@@ -272,7 +329,11 @@ impl Session {
             }
             let forms = call(5 * SECOND, api.form_list(&id)).await?;
             for form in forms.as_array().into_iter().flatten() {
-                let form_id = form.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let form_id = form
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
                 call(5 * SECOND, api.form_cancel(&id, &form_id)).await?;
                 cancelled_request = Some("form");
                 cancelled_ids.push(form_id);
@@ -282,21 +343,34 @@ impl Session {
             // runs twice.
             let inbox = call(5 * SECOND, api.inbox_list(&id)).await?;
             for entry in inbox.as_array().into_iter().flatten() {
-                if let Some(inbox_id) = entry.get("id").and_then(Value::as_str).filter(|i| i.starts_with("msg_t3_steer_")) {
+                if let Some(inbox_id) = entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|i| i.starts_with("msg_t3_steer_"))
+                {
                     call(5 * SECOND, api.inbox_cancel(&id, inbox_id)).await?;
                 }
             }
             call(5 * SECOND, api.session_update(&id, permissions.clone())).await?;
-            if let Some(directory) = native.get("location").and_then(|l| l.get("directory")).and_then(Value::as_str)
+            if let Some(directory) = native
+                .get("location")
+                .and_then(|l| l.get("directory"))
+                .and_then(Value::as_str)
                 && !directory.is_empty()
                 && directory != cwd
             {
                 call(5 * SECOND, api.session_move(&id, &cwd)).await?;
             }
         }
-        let model = native.get("model").and_then(parse_model).unwrap_or(selected);
+        let model = native
+            .get("model")
+            .and_then(parse_model)
+            .unwrap_or(selected);
         let instructions: Option<Instructions> = params.instructions.clone();
-        let goat = instructions.as_ref().and_then(|i| i.append_system_prompt.clone()).unwrap_or_default();
+        let goat = instructions
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.clone())
+            .unwrap_or_default();
         let inner = Arc::new(Inner {
             engine_ref: id.clone(),
             goat_entry: GoatEntry::new(api.clone(), id.clone()),
@@ -315,7 +389,13 @@ impl Session {
             },
             timer,
             shutdown: Signal::new(),
-            state: Mutex::new(State::new(params.settings.clone(), instructions, params.resume.is_none(), Some(model), catalog)),
+            state: Mutex::new(State::new(
+                params.settings.clone(),
+                instructions,
+                params.resume.is_none(),
+                Some(model),
+                catalog,
+            )),
             closing: tokio::sync::OnceCell::new(),
         });
         // P0-01.8 (review R1 P2-1): overwrite what an earlier session may have left in the "goat"
@@ -391,7 +471,12 @@ impl Backend for Session {
     async fn set_config(&self, settings: Settings) -> Result<(), EngineError> {
         self.inner.set_config(settings).await
     }
-    async fn start_continuation(&self, key: &str, inputs: Vec<Input>, settings: Settings) -> TurnStartResult {
+    async fn start_continuation(
+        &self,
+        key: &str,
+        inputs: Vec<Input>,
+        settings: Settings,
+    ) -> TurnStartResult {
         self.inner.start_continuation(key, inputs, settings).await
     }
     async fn withdraw_memory(&self, instructions: Option<Instructions>) -> Result<(), EngineError> {

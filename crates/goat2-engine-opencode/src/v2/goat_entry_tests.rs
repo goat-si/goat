@@ -24,10 +24,18 @@ struct Server {
 
 type Shared = Arc<Mutex<Server>>;
 
-async fn put_entry(State(state): State<Shared>, Path((_id, _key)): Path<(String, String)>, axum::Json(body): axum::Json<Value>) -> StatusCode {
+async fn put_entry(
+    State(state): State<Shared>,
+    Path((_id, _key)): Path<(String, String)>,
+    axum::Json(body): axum::Json<Value>,
+) -> StatusCode {
     let value = body["value"].as_str().unwrap_or_default().to_owned();
     let land = Signal::new();
-    state.lock().unwrap().puts.push((value.clone(), land.clone()));
+    state
+        .lock()
+        .unwrap()
+        .puts
+        .push((value.clone(), land.clone()));
     // The server applies the write when it lands, whether or not the client still waits.
     let applied = tokio::spawn({
         let state = state.clone();
@@ -42,7 +50,12 @@ async fn put_entry(State(state): State<Shared>, Path((_id, _key)): Path<(String,
 
 async fn serve() -> (String, Shared) {
     let state: Shared = Arc::default();
-    let app = axum::Router::new().route("/api/experimental/session/{id}/instructions/entries/{key}", put(put_entry)).with_state(state.clone());
+    let app = axum::Router::new()
+        .route(
+            "/api/experimental/session/{id}/instructions/entries/{key}",
+            put(put_entry),
+        )
+        .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -68,7 +81,10 @@ fn land(state: &Shared, index: usize) {
 #[tokio::test]
 async fn an_aborted_earlier_write_that_lands_late_is_overwritten_again() {
     let (url, state) = serve().await;
-    let entry = Arc::new(GoatEntry::new(Api::new(Http::new(&url, None).unwrap()), "native-1".into()));
+    let entry = Arc::new(GoatEntry::new(
+        Api::new(Http::new(&url, None).unwrap()),
+        "native-1".into(),
+    ));
     let waits: Arc<Mutex<Vec<(Duration, Signal)>>> = Arc::default();
     let recorded = waits.clone();
     let wait: Delay = Arc::new(move |duration, signal: Signal| {
@@ -85,7 +101,11 @@ async fn an_aborted_earlier_write_that_lands_late_is_overwritten_again() {
     let write = tokio::spawn({
         let entry = entry.clone();
         let signal = turn_start.clone();
-        async move { entry.write("GOAT rules\n<goat_memory>x</goat_memory>", &signal).await }
+        async move {
+            entry
+                .write("GOAT rules\n<goat_memory>x</goat_memory>", &signal)
+                .await
+        }
     });
     reached(&state, 1).await;
     turn_start.abort();
@@ -101,13 +121,27 @@ async fn an_aborted_earlier_write_that_lands_late_is_overwritten_again() {
     // The aborted turn-start write reaches the server only now.
     land(&state, 0);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let settle = waits.lock().unwrap().iter().find(|(d, _)| *d == GOAT_ENTRY_SETTLE).map(|(_, gate)| gate.clone());
-    settle.expect("the withdrawal settles and writes again").abort();
+    let settle = waits
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(d, _)| *d == GOAT_ENTRY_SETTLE)
+        .map(|(_, gate)| gate.clone());
+    settle
+        .expect("the withdrawal settles and writes again")
+        .abort();
     reached(&state, 3).await;
     land(&state, 2);
     withdrawn.await.unwrap().unwrap();
     assert_eq!(state.lock().unwrap().value, "GOAT rules");
-    assert!(waits.lock().unwrap().iter().any(|(d, _)| *d == GOAT_ENTRY_WITHDRAW), "still bounded at 10 s");
+    assert!(
+        waits
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(d, _)| *d == GOAT_ENTRY_WITHDRAW),
+        "still bounded at 10 s"
+    );
 }
 
 #[tokio::test]
@@ -121,7 +155,10 @@ async fn a_withdrawal_without_an_abandoned_write_writes_once() {
             land(&state, 0);
         }
     });
-    entry.replace("", &crate::v2::timing::delay(), &Signal::new()).await.unwrap();
+    entry
+        .replace("", &crate::v2::timing::delay(), &Signal::new())
+        .await
+        .unwrap();
     waiter.await.unwrap();
     assert_eq!(state.lock().unwrap().puts.len(), 1);
 }

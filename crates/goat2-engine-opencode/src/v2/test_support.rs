@@ -4,7 +4,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goat2_contracts::{ContentStreamKind, InputId, RequestKind, ThreadTokenUsageSnapshot, TurnItemStatus};
+use goat2_contracts::{
+    ContentStreamKind, InputId, RequestKind, ThreadTokenUsageSnapshot, TurnItemStatus,
+};
 use goat2_engine_api::{SteerStatus, TurnOutcome};
 use serde_json::{Value, json};
 
@@ -49,12 +51,18 @@ impl RecordingSink {
 
     /// Events of one type.
     pub(crate) fn of(&self, kind: &str) -> Vec<Value> {
-        self.events().into_iter().filter(|event| event["type"] == kind).collect()
+        self.events()
+            .into_iter()
+            .filter(|event| event["type"] == kind)
+            .collect()
     }
 
     /// How many events satisfy `predicate`.
     pub(crate) fn count(&self, predicate: impl Fn(&Value) -> bool) -> usize {
-        self.events().iter().filter(|event| predicate(event)).count()
+        self.events()
+            .iter()
+            .filter(|event| predicate(event))
+            .count()
     }
 
     /// Index of the first event satisfying `predicate`.
@@ -64,12 +72,18 @@ impl RecordingSink {
 
     /// All `text_delta` texts joined.
     pub(crate) fn text(&self) -> String {
-        self.of("text_delta").iter().filter_map(|event| event["text"].as_str().map(str::to_owned)).collect()
+        self.of("text_delta")
+            .iter()
+            .filter_map(|event| event["text"].as_str().map(str::to_owned))
+            .collect()
     }
 
     /// The `text_delta` texts one by one.
     pub(crate) fn texts(&self) -> Vec<String> {
-        self.of("text_delta").iter().filter_map(|event| event["text"].as_str().map(str::to_owned)).collect()
+        self.of("text_delta")
+            .iter()
+            .filter_map(|event| event["text"].as_str().map(str::to_owned))
+            .collect()
     }
 
     /// `turn_finished` outcome types in order.
@@ -95,22 +109,41 @@ impl RecordingSink {
 
 impl Sink for RecordingSink {
     fn text_delta(&self, turn_id: &str, item_id: &str, text: &str) {
-        self.push(json!({"type": "text_delta", "turnId": turn_id, "itemId": item_id, "text": text}));
+        self.push(
+            json!({"type": "text_delta", "turnId": turn_id, "itemId": item_id, "text": text}),
+        );
     }
     fn content_delta(&self, turn_id: &str, item_id: &str, kind: ContentStreamKind, text: &str) {
         self.push(json!({"type": "content_delta", "turnId": turn_id, "itemId": item_id, "streamKind": to_json(kind), "text": text}));
     }
     fn item_completed(&self, turn_id: &str, item: Value, locator: Option<(String, String)>) {
         let locator = locator.map(|(turn, item)| json!({"turnId": turn, "itemId": item}));
-        self.push(json!({"type": "item_completed", "turnId": turn_id, "item": item, "locator": locator}));
+        self.push(
+            json!({"type": "item_completed", "turnId": turn_id, "item": item, "locator": locator}),
+        );
     }
-    fn request_opened(&self, turn_id: &str, key: &str, item_id: Option<&str>, kind: RequestKind, summary: &str, item: Option<Value>) {
+    fn request_opened(
+        &self,
+        turn_id: &str,
+        key: &str,
+        item_id: Option<&str>,
+        kind: RequestKind,
+        summary: &str,
+        item: Option<Value>,
+    ) {
         self.push(json!({"type": "request_opened", "turnId": turn_id, "key": key, "itemId": item_id, "kind": to_json(kind), "summary": summary, "item": item}));
     }
     fn request_closed(&self, key: &str) {
         self.push(json!({"type": "request_closed", "key": key}));
     }
-    fn session_request_opened(&self, key: &str, item_id: Option<&str>, kind: RequestKind, summary: &str, item: Option<Value>) {
+    fn session_request_opened(
+        &self,
+        key: &str,
+        item_id: Option<&str>,
+        kind: RequestKind,
+        summary: &str,
+        item: Option<Value>,
+    ) {
         self.push(json!({"type": "session_request_opened", "key": key, "itemId": item_id, "kind": to_json(kind), "summary": summary, "item": item}));
     }
     fn continuation_requested(&self, key: &str, text: &str) {
@@ -119,13 +152,26 @@ impl Sink for RecordingSink {
     fn continuation_withdrawn(&self, key: &str) {
         self.push(json!({"type": "continuation_withdrawn", "key": key}));
     }
-    fn auth_required(&self, turn_id: Option<&str>, url: Option<&str>, message: &str, key: Option<&str>) {
+    fn auth_required(
+        &self,
+        turn_id: Option<&str>,
+        url: Option<&str>,
+        message: &str,
+        key: Option<&str>,
+    ) {
         self.push(json!({"type": "auth_required", "turnId": turn_id, "url": url, "message": message, "key": key}));
     }
     fn token_usage(&self, turn_id: Option<&str>, usage: ThreadTokenUsageSnapshot) {
         self.push(json!({"type": "token_usage", "turnId": turn_id, "usage": to_json(usage)}));
     }
-    fn subagent_update(&self, turn_id: Option<&str>, subagent_id: &str, status: TurnItemStatus, title: Option<&str>, progress: Option<&str>) {
+    fn subagent_update(
+        &self,
+        turn_id: Option<&str>,
+        subagent_id: &str,
+        status: TurnItemStatus,
+        title: Option<&str>,
+        progress: Option<&str>,
+    ) {
         self.push(json!({"type": "subagent_update", "turnId": turn_id, "subagentId": subagent_id, "status": to_json(status), "title": title, "progress": progress}));
     }
     fn turn_finished(&self, turn_id: &str, outcome: TurnOutcome) {

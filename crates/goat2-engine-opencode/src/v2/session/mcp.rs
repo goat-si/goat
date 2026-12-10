@@ -23,7 +23,13 @@ fn digest(thread_id: &str) -> String {
 pub(super) fn goat_mcp_server_name(thread_id: &str) -> String {
     let sanitized: String = thread_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if sanitized == thread_id && sanitized.encode_utf16().count() <= 56 {
         format!("goat-{sanitized}")
@@ -45,8 +51,14 @@ pub(super) fn goat_remote_config(endpoint: &str, authorization: &str) -> Value {
 /// `goatMcpConfig.ts:22-48` `isReservedOpenCodeMcpName`: empty, padded, wildcard or path
 /// characters, or a `goat` / `cua-driver` / `cua_driver` name or prefix (any case).
 pub(super) fn reserved_name(name: &str) -> bool {
-    let unsafe_char = |c: char| (c as u32) < 0x20 || c == '\u{7f}' || c.is_whitespace() || "*?[]{}/\\".contains(c);
-    if name.trim().is_empty() || name.trim() != name || name.contains("..") || name.chars().any(unsafe_char) {
+    let unsafe_char = |c: char| {
+        (c as u32) < 0x20 || c == '\u{7f}' || c.is_whitespace() || "*?[]{}/\\".contains(c)
+    };
+    if name.trim().is_empty()
+        || name.trim() != name
+        || name.contains("..")
+        || name.chars().any(unsafe_char)
+    {
         return true;
     }
     let lower = name.to_lowercase();
@@ -79,16 +91,36 @@ mod tests {
     fn goat_names_keep_safe_short_ids_and_hash_the_rest() {
         assert_eq!(goat_mcp_server_name("thread-v2"), "goat-thread-v2");
         let hashed = goat_mcp_server_name("thread with spaces");
-        assert!(hashed.starts_with("goat-") && hashed.len() == 21, "{hashed}");
+        assert!(
+            hashed.starts_with("goat-") && hashed.len() == 21,
+            "{hashed}"
+        );
         assert_eq!(goat_mcp_server_name(&"a".repeat(57)).len(), 21);
-        assert_eq!(goat_mcp_server_name(&"a".repeat(56)), format!("goat-{}", "a".repeat(56)));
+        assert_eq!(
+            goat_mcp_server_name(&"a".repeat(56)),
+            format!("goat-{}", "a".repeat(56))
+        );
         // sha256("thread-v2") starts with these 16 hex digits.
         assert_eq!(cua_mcp_server_name("abc"), "cua-driver-ba7816bf8f01cfea");
     }
 
     #[test]
     fn reserved_names_cover_goat_cua_and_unsafe_characters() {
-        for reserved in ["", " ", " pad", "goat", "GOAT_x", "goat-1", "cua-driver", "cua_driver_x", "a..b", "a*b", "a/b", "a b", "a\u{7f}"] {
+        for reserved in [
+            "",
+            " ",
+            " pad",
+            "goat",
+            "GOAT_x",
+            "goat-1",
+            "cua-driver",
+            "cua_driver_x",
+            "a..b",
+            "a*b",
+            "a/b",
+            "a b",
+            "a\u{7f}",
+        ] {
             assert!(reserved_name(reserved), "{reserved:?}");
         }
         for allowed in ["goatee", "github", "cua-drivers", "my_server-1"] {

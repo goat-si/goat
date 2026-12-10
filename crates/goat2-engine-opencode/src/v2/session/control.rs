@@ -58,7 +58,11 @@ fn transport(message: &str) -> EngineError {
 
 impl Inner {
     /// `bounded(ms, this.shutdownSignal.signal, run)` over one API call, flattened.
-    pub(super) async fn call<T>(&self, bound: Duration, work: impl std::future::Future<Output = Result<T, ApiError>>) -> Result<T, ApiError> {
+    pub(super) async fn call<T>(
+        &self,
+        bound: Duration,
+        work: impl std::future::Future<Output = Result<T, ApiError>>,
+    ) -> Result<T, ApiError> {
         bounded(bound, Some(&self.shutdown), |_| work).await?
     }
 
@@ -75,7 +79,11 @@ impl Inner {
         }
         st.closed = true;
         self.shutdown.abort();
-        if let Some(keys) = st.active.as_mut().and_then(|turn| turn.taken_wake_keys.take()) {
+        if let Some(keys) = st
+            .active
+            .as_mut()
+            .and_then(|turn| turn.taken_wake_keys.take())
+        {
             for key in keys {
                 self.sink.continuation_withdrawn(&key);
             }
@@ -92,7 +100,13 @@ impl Inner {
             Some(turn) if turn.admitted => {
                 turn.stopping = false;
                 let id = turn.id.clone();
-                self.finish(st, &id, TurnOutcome::Failed { reason: reason.to_owned() });
+                self.finish(
+                    st,
+                    &id,
+                    TurnOutcome::Failed {
+                        reason: reason.to_owned(),
+                    },
+                );
             }
             _ => {
                 if let Some(turn) = st.active.take() {
@@ -106,7 +120,9 @@ impl Inner {
         let inner = self.clone();
         tokio::spawn(async move {
             if !inner.close_runtime().await {
-                inner.sink.log(LogLevel::Warn, "OpenCode 2 runtime cleanup failed");
+                inner
+                    .sink
+                    .log(LogLevel::Warn, "OpenCode 2 runtime cleanup failed");
             }
         });
     }
@@ -152,7 +168,10 @@ impl Inner {
             match waited {
                 Ok(()) => {
                     if st.awaiting_cancelled_form && !st.closed {
-                        inner.broken(&mut st, &format!("OpenCode 2 cancelled {kind} did not settle"));
+                        inner.broken(
+                            &mut st,
+                            &format!("OpenCode 2 cancelled {kind} did not settle"),
+                        );
                     }
                 }
                 Err(_) => {
@@ -161,7 +180,11 @@ impl Inner {
                     }
                 }
             }
-            if st.cancelled_form_timer.as_ref().is_some_and(|current| current.same(&controller)) {
+            if st
+                .cancelled_form_timer
+                .as_ref()
+                .is_some_and(|current| current.same(&controller))
+            {
                 st.cancelled_form_timer = None;
             }
         });
@@ -183,21 +206,46 @@ impl Inner {
         };
         let mut added_any = false;
         if self.cfg.external {
-            if self.cfg.external_mcp_servers.iter().any(|ext| !reserved(&ext.provider_name)) {
-                self.sink.log(LogLevel::Warn, "Skipping external MCP servers on external OpenCode 2 server");
+            if self
+                .cfg
+                .external_mcp_servers
+                .iter()
+                .any(|ext| !reserved(&ext.provider_name))
+            {
+                self.sink.log(
+                    LogLevel::Warn,
+                    "Skipping external MCP servers on external OpenCode 2 server",
+                );
             }
         } else {
             for ext in &self.cfg.external_mcp_servers {
                 let name = &ext.provider_name;
                 if reserved(name) {
                     let shown = Value::String(name.clone()).to_string();
-                    self.sink.log(LogLevel::Warn, &format!("Skipping reserved or invalid OpenCode 2 external MCP server {shown}"));
+                    self.sink.log(
+                        LogLevel::Warn,
+                        &format!(
+                            "Skipping reserved or invalid OpenCode 2 external MCP server {shown}"
+                        ),
+                    );
                     continue;
                 }
-                if self.st().external_mcp_owned.iter().any(|owned| owned == name) {
+                if self
+                    .st()
+                    .external_mcp_owned
+                    .iter()
+                    .any(|owned| owned == name)
+                {
                     continue;
                 }
-                match self.call(10 * SECOND, self.api.mcp_add(name, &self.cfg.cwd, mcp::external_config(ext))).await {
+                match self
+                    .call(
+                        10 * SECOND,
+                        self.api
+                            .mcp_add(name, &self.cfg.cwd, mcp::external_config(ext)),
+                    )
+                    .await
+                {
                     Ok(()) => {
                         self.st().external_mcp_owned.push(name.clone());
                         added_any = true;
@@ -206,14 +254,24 @@ impl Inner {
                         if self.st().closed || self.shutdown.aborted() {
                             return Ok(());
                         }
-                        self.sink.log(LogLevel::Warn, &format!("OpenCode 2 could not add external MCP server \"{name}\": {error:?}"));
+                        self.sink.log(
+                            LogLevel::Warn,
+                            &format!(
+                                "OpenCode 2 could not add external MCP server \"{name}\": {error:?}"
+                            ),
+                        );
                     }
                 }
             }
         }
         if let Some(goat) = &self.cfg.mcp {
-            let config = mcp::goat_remote_config(&goat.url, &format!("Bearer {}", goat.bearer_token));
-            self.call(10 * SECOND, self.api.mcp_add(&goat_name, &self.cfg.cwd, config)).await?;
+            let config =
+                mcp::goat_remote_config(&goat.url, &format!("Bearer {}", goat.bearer_token));
+            self.call(
+                10 * SECOND,
+                self.api.mcp_add(&goat_name, &self.cfg.cwd, config),
+            )
+            .await?;
             self.st().mcp_owned = true;
             added_any = true;
         }
@@ -251,14 +309,24 @@ impl Inner {
         };
         let failed = || transport("OpenCode 2 configuration update failed");
         if mode_changed {
-            self.call(10 * SECOND, self.api.session_update(&self.engine_ref, permissions)).await.map_err(|_| failed())?;
+            self.call(
+                10 * SECOND,
+                self.api.session_update(&self.engine_ref, permissions),
+            )
+            .await
+            .map_err(|_| failed())?;
         }
         if self.st().closed {
             return Err(transport("OpenCode 2 session is closed"));
         }
         if model_changed {
             let value = serde_json::to_value(&model).map_err(|_| failed())?;
-            self.call(10 * SECOND, self.api.session_switch_model(&self.engine_ref, value)).await.map_err(|_| failed())?;
+            self.call(
+                10 * SECOND,
+                self.api.session_switch_model(&self.engine_ref, value),
+            )
+            .await
+            .map_err(|_| failed())?;
             self.st().native_model = Some(model);
         }
         self.st().settings = settings;
@@ -267,8 +335,14 @@ impl Inner {
 
     /// `session.ts:801-805` `withdrawMemory`: the server's background work reads the "goat"
     /// entry, so rewrite it now without memory ("" for none).
-    pub(super) async fn withdraw_memory(&self, instructions: Option<Instructions>) -> Result<(), EngineError> {
-        let value = instructions.as_ref().and_then(|i| i.append_system_prompt.clone()).unwrap_or_default();
+    pub(super) async fn withdraw_memory(
+        &self,
+        instructions: Option<Instructions>,
+    ) -> Result<(), EngineError> {
+        let value = instructions
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.clone())
+            .unwrap_or_default();
         {
             let mut st = self.st();
             st.instructions = instructions;
@@ -276,7 +350,9 @@ impl Inner {
                 return Err(transport("OpenCode 2 session is closed"));
             }
         }
-        self.goat_entry.replace(&value, &self.timer, &self.shutdown).await
+        self.goat_entry
+            .replace(&value, &self.timer, &self.shutdown)
+            .await
     }
 
     /// Stop every running native child (`session.ts:913-937` `stopChildren`).
@@ -287,13 +363,21 @@ impl Inner {
         *stopping_child = true;
         for _ in 0..3 {
             let active = self.call(5 * SECOND, self.api.session_active()).await?;
-            let children: Vec<String> = self.st().children.iter().filter(|id| is_in(&active, id)).cloned().collect();
+            let children: Vec<String> = self
+                .st()
+                .children
+                .iter()
+                .filter(|id| is_in(&active, id))
+                .cloned()
+                .collect();
             if children.is_empty() {
                 *stopping_child = false;
                 return Ok(());
             }
             for session_id in children {
-                let result = self.call(10 * SECOND, self.api.session_interrupt(&session_id)).await?;
+                let result = self
+                    .call(10 * SECOND, self.api.session_interrupt(&session_id))
+                    .await?;
                 let interrupted = result.get("interrupted").and_then(Value::as_bool) == Some(true);
                 bounded(10 * SECOND, Some(&self.shutdown), |signal| async move {
                     loop {
@@ -334,9 +418,13 @@ impl Inner {
         let mut stopping_child = false;
         let result: Result<(), Failure> = async {
             self.stop_children(&mut stopping_child).await?;
-            let answer = self.call(10 * SECOND, self.api.session_interrupt(&self.engine_ref)).await?;
+            let answer = self
+                .call(10 * SECOND, self.api.session_interrupt(&self.engine_ref))
+                .await?;
             if answer.get("interrupted").and_then(Value::as_bool) != Some(true) {
-                return Err(Failure::Helper("OpenCode 2 interrupt was not confirmed".into()));
+                return Err(Failure::Helper(
+                    "OpenCode 2 interrupt was not confirmed".into(),
+                ));
             }
             self.stop_children(&mut stopping_child).await?;
             if let Some(turn) = self.st().active.as_mut().filter(|turn| turn.id == turn_id) {
@@ -361,7 +449,11 @@ impl Inner {
         if let Some(turn) = st.active.as_mut().filter(|turn| turn.id == turn_id) {
             turn.stopping = false;
             if let Some(held) = turn.held.take() {
-                let outcome = if matches!(held, TurnOutcome::Failed { .. }) || !turn.interrupted { held } else { TurnOutcome::Interrupted };
+                let outcome = if matches!(held, TurnOutcome::Failed { .. }) || !turn.interrupted {
+                    held
+                } else {
+                    TurnOutcome::Interrupted
+                };
                 self.finish(&mut st, turn_id, outcome);
             }
         }
@@ -384,7 +476,11 @@ impl Inner {
             let mut st = self.st();
             st.closed = true;
             self.shutdown.abort();
-            if let Some(keys) = st.active.as_mut().and_then(|turn| turn.taken_wake_keys.take()) {
+            if let Some(keys) = st
+                .active
+                .as_mut()
+                .and_then(|turn| turn.taken_wake_keys.take())
+            {
                 for key in keys {
                     self.sink.continuation_withdrawn(&key);
                 }
@@ -403,7 +499,11 @@ impl Inner {
                     turn.stopping = false;
                     let id = turn.id.clone();
                     self.finish(&mut st, &id, TurnOutcome::Interrupted);
-                    finished = st.active.as_ref().filter(|turn| turn.id == id).map(|turn| turn.finished.clone());
+                    finished = st
+                        .active
+                        .as_ref()
+                        .filter(|turn| turn.id == id)
+                        .map(|turn| turn.finished.clone());
                 }
                 Some(_) => {
                     if let Some(turn) = st.active.take() {
@@ -413,7 +513,12 @@ impl Inner {
                 None => {}
             }
             st.closing_started = true;
-            (had_turn, finished, st.mcp_owned, st.external_mcp_owned.clone())
+            (
+                had_turn,
+                finished,
+                st.mcp_owned,
+                st.external_mcp_owned.clone(),
+            )
         };
         if let Some(finished) = finished {
             finished.cancelled().await;
@@ -423,19 +528,31 @@ impl Inner {
             if had_turn {
                 let api = self.api.clone();
                 let id = self.engine_ref.clone();
-                cleanup.spawn(async move { (api.session_interrupt(&id).await.map(drop), "OpenCode 2 could not confirm shutdown interruption".to_owned()) });
+                cleanup.spawn(async move {
+                    (
+                        api.session_interrupt(&id).await.map(drop),
+                        "OpenCode 2 could not confirm shutdown interruption".to_owned(),
+                    )
+                });
             }
             if goat_owned {
                 let api = self.api.clone();
                 let name = mcp::goat_mcp_server_name(&self.cfg.thread_id);
                 let cwd = self.cfg.cwd.clone();
-                cleanup.spawn(async move { (api.mcp_remove(&name, &cwd).await, "OpenCode 2 could not remove its MCP registration".to_owned()) });
+                cleanup.spawn(async move {
+                    (
+                        api.mcp_remove(&name, &cwd).await,
+                        "OpenCode 2 could not remove its MCP registration".to_owned(),
+                    )
+                });
             }
             for server in externals {
                 let api = self.api.clone();
                 let cwd = self.cfg.cwd.clone();
                 cleanup.spawn(async move {
-                    let warning = format!("OpenCode 2 could not remove external MCP registration \"{server}\"");
+                    let warning = format!(
+                        "OpenCode 2 could not remove external MCP registration \"{server}\""
+                    );
                     (api.mcp_remove(&server, &cwd).await, warning)
                 });
             }
@@ -449,11 +566,15 @@ impl Inner {
             })
             .await;
             if settled.is_err() {
-                self.sink.log(LogLevel::Warn, "OpenCode 2 pre-close shutdown cleanup timed out");
+                self.sink.log(
+                    LogLevel::Warn,
+                    "OpenCode 2 pre-close shutdown cleanup timed out",
+                );
             }
         }
         if !self.close_runtime().await {
-            self.sink.log(LogLevel::Warn, "OpenCode 2 runtime cleanup failed");
+            self.sink
+                .log(LogLevel::Warn, "OpenCode 2 runtime cleanup failed");
         }
     }
 }

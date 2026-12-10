@@ -28,8 +28,12 @@ mod usage;
 
 /// The runtime's version check: the 2.x generation and the exact version token.
 fn classify(version: &str) -> Option<(bool, String)> {
-    crate::select::classify_cli(version)
-        .map(|probed| (probed.generation == crate::select::Generation::V2, probed.version))
+    crate::select::classify_cli(version).map(|probed| {
+        (
+            probed.generation == crate::select::Generation::V2,
+            probed.version,
+        )
+    })
 }
 
 /// Start (or resume) one thread's OpenCode 2 session: an owned server in the session's memory

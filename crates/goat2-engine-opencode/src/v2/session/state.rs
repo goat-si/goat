@@ -47,7 +47,10 @@ pub(super) struct Texts(pub Vec<(String, String)>);
 
 impl Texts {
     pub(super) fn get(&self, key: &str) -> Option<&str> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.0
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
     pub(super) fn has(&self, key: &str) -> bool {
         self.get(key).is_some()
@@ -63,7 +66,12 @@ impl Texts {
     }
     /// `[...texts.values()].join("\n") || null`.
     pub(super) fn joined(&self) -> Option<String> {
-        let joined = self.0.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>().join("\n");
+        let joined = self
+            .0
+            .iter()
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         (!joined.is_empty()).then_some(joined)
     }
     pub(super) fn any_key_starts_with(&self, prefix: &str) -> bool {
@@ -87,7 +95,10 @@ pub(super) struct Tool {
 
 impl Tool {
     pub(super) fn description(&self) -> Option<String> {
-        self.input.get("description").and_then(Value::as_str).map(str::to_owned)
+        self.input
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
     }
 }
 
@@ -179,7 +190,10 @@ impl Turn {
         self.steers.iter().find(|(k, _)| k == id).map(|(_, s)| s)
     }
     pub(super) fn steer_mut(&mut self, id: &str) -> Option<&mut Steer> {
-        self.steers.iter_mut().find(|(k, _)| k == id).map(|(_, s)| s)
+        self.steers
+            .iter_mut()
+            .find(|(k, _)| k == id)
+            .map(|(_, s)| s)
     }
     pub(super) fn remove_steer(&mut self, id: &str) -> Option<Steer> {
         let index = self.steers.iter().position(|(k, _)| k == id)?;
@@ -214,7 +228,12 @@ pub(super) struct Wake {
 
 impl Wake {
     pub(super) fn new() -> Self {
-        Self { key: uuid::Uuid::new_v4().to_string(), events: Vec::new(), bytes: 0, running: true }
+        Self {
+            key: uuid::Uuid::new_v4().to_string(),
+            events: Vec::new(),
+            bytes: 0,
+            running: true,
+        }
     }
 }
 
@@ -277,7 +296,13 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn new(settings: Settings, instructions: Option<Instructions>, first: bool, model: Option<ModelRef>, catalog: Vec<Value>) -> Self {
+    pub(super) fn new(
+        settings: Settings,
+        instructions: Option<Instructions>,
+        first: bool,
+        model: Option<ModelRef>,
+        catalog: Vec<Value>,
+    ) -> Self {
         Self {
             instructions,
             requests: Vec::new(),
@@ -366,7 +391,12 @@ impl State {
         self.request_serial += 1;
         let serial = self.request_serial;
         self.remove_request(&key);
-        self.requests.push(Pending { key, kind, answering: false, serial });
+        self.requests.push(Pending {
+            key,
+            kind,
+            answering: false,
+            serial,
+        });
     }
 
     pub(super) fn detached(&self, id: &str) -> Option<&Detached> {
@@ -374,7 +404,10 @@ impl State {
     }
 
     pub(super) fn waiting(&self, id: &str) -> Option<&WaitingReport> {
-        self.waiting_reports.iter().find(|(k, _)| k == id).map(|(_, w)| w)
+        self.waiting_reports
+            .iter()
+            .find(|(k, _)| k == id)
+            .map(|(_, w)| w)
     }
 
     pub(super) fn add_stranded(&mut self, id: &str) {
@@ -387,7 +420,10 @@ impl State {
     pub(super) fn model(&self, slug: &str) -> Option<&Value> {
         let slug = slug.trim();
         self.catalog.iter().find(|model| {
-            let provider = model.get("providerID").and_then(Value::as_str).unwrap_or_default();
+            let provider = model
+                .get("providerID")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let id = model.get("id").and_then(Value::as_str).unwrap_or_default();
             format!("{provider}/{id}") == slug
         })
@@ -396,7 +432,10 @@ impl State {
 
 /// The event's `type`.
 pub(super) fn kind(event: &Value) -> &str {
-    event.get("type").and_then(Value::as_str).unwrap_or_default()
+    event
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
 }
 
 /// The event's `data` (`Value::Null` when absent).
@@ -418,7 +457,11 @@ pub(super) fn event_id(event: &Value) -> String {
 /// `session.ts:43-47` `eventSession`.
 pub(super) fn event_session(event: &Value) -> Option<String> {
     if kind(event) == "form.created" {
-        return data(event).get("form").and_then(|form| form.get("sessionID")).and_then(Value::as_str).map(str::to_owned);
+        return data(event)
+            .get("form")
+            .and_then(|form| form.get("sessionID"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
     }
     field(event, "sessionID").map(str::to_owned)
 }
@@ -429,16 +472,32 @@ pub(super) fn bytes(event: &Value) -> usize {
 }
 
 pub(super) fn is_terminal(kind: &str) -> bool {
-    matches!(kind, "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted")
+    matches!(
+        kind,
+        "session.execution.succeeded"
+            | "session.execution.failed"
+            | "session.execution.interrupted"
+    )
 }
 
 pub(super) fn is_request_event(kind: &str) -> bool {
-    matches!(kind, "permission.asked" | "permission.replied" | "form.created" | "form.replied" | "form.cancelled")
+    matches!(
+        kind,
+        "permission.asked"
+            | "permission.replied"
+            | "form.created"
+            | "form.replied"
+            | "form.cancelled"
+    )
 }
 
 /// The request key a `permission.replied` / `form.replied` / `form.cancelled` event closes.
 pub(super) fn closed_request_key(event: &Value) -> Option<String> {
-    let key = if kind(event) == "permission.replied" { "requestID" } else { "id" };
+    let key = if kind(event) == "permission.replied" {
+        "requestID"
+    } else {
+        "id"
+    };
     field(event, key).map(str::to_owned)
 }
 
