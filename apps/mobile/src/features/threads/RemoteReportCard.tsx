@@ -1,6 +1,6 @@
 // The card a `<remote_reports>` delivery draws on the phone instead of its raw frame (owner 2026-12-10), matching the
 // web card: the source thread's title (opens it, also on another machine), its machine, a status pill and a two-line
-// preview; the clean report body opens on tap. Parsing is shared (@goat/client-runtime/remote-reports).
+// preview; the clean report body opens on tap. Parsing is shared (@goat2/client/remote-reports).
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import {
   findRemoteReportSource,
@@ -8,7 +8,7 @@ import {
   shortThreadIdLabel,
   type RemoteReport,
   type RemoteReportStatus,
-} from "@goat/client-runtime/remote-reports";
+} from "@goat2/client/remote-reports";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { ThreadId as ThreadIdSchema } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";

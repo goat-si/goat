@@ -11,7 +11,7 @@ import {
   compactGraphHeight,
   layoutFleet,
   type FleetAggregate,
-} from "@goat/client-runtime/state/fleet-layout";
+} from "@goat2/client/fleet-layout";
 import { fleetMachineWork } from "@goat/client-runtime/state/fleet-machine-description";
 import type { ScopedThreadRef } from "@goat/contracts";
 import { useState } from "react";
