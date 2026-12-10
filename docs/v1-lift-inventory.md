@@ -4901,6 +4901,7 @@ Lifted files: 1541. Bridges: 231. Externals: 69.
 | packages/client-runtime/src/device/screenshot.ts | ./stream.ts | BRIDGE | packages/client-runtime/src/device/stream.ts |
 | packages/client-runtime/src/device/shapeProfile.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/diffCount.ts | @goat2/client/diff-count | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/diffFileOrder.ts | @goat2/client/diff-file-order | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/environment/endpoint.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/environment/endpoint.ts | @goat/shared/advertisedEndpoint | LIFT | packages/shared/src/advertisedEndpoint.ts |
 | packages/client-runtime/src/environment/knownEnvironment.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -5000,8 +5001,8 @@ Lifted files: 1541. Bridges: 231. Externals: 69.
 | packages/client-runtime/src/pullRequestMarkdown.ts | unified | EXTERNAL | unified |
 | packages/client-runtime/src/pullRequestMarkdown.ts | ./githubEmojiAliases.ts | LIFT | packages/client-runtime/src/githubEmojiAliases.ts |
 | packages/client-runtime/src/pullRequestMarkdown.ts | ./sourceControlClients.ts | LIFT | packages/client-runtime/src/sourceControlClients.ts |
-| packages/client-runtime/src/pullRequestReactions.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| packages/client-runtime/src/pullRequestReviewers.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/client-runtime/src/pullRequestReactions.ts | @goat2/client/pull-request-reactions | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/pullRequestReviewers.ts | @goat2/client/pull-request-reviewers | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/sourceControlClients.ts | @goat/source-control-definitions/registry | LIFT | packages/source-control-definitions/src/registry.ts |
 | packages/client-runtime/src/sourceControlClients.ts | @goat/source-control-core/shared/definition | LIFT | packages/source-control-core/src/shared/definition.ts |
 | packages/client-runtime/src/sourceControlClients.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -6906,6 +6907,7 @@ Lifted files: 1541. Bridges: 231. Externals: 69.
 | packages/shared/src/git.ts | effect/Result | EXTERNAL | effect |
 | packages/shared/src/git.ts | ./path.ts | LIFT | packages/shared/src/path.ts |
 | packages/shared/src/git.ts | @goat/contracts/legacyT3Names | LIFT | packages/contracts/src/legacyT3Names.ts |
+| packages/shared/src/gitPatchPath.ts | @goat2/client/git-patch-path | EXTERNAL | @goat2/client |
 | packages/shared/src/gitWindowsReads.ts | node:path | EXTERNAL | node:path |
 | packages/shared/src/goatMcpLifecycleToolPresentation.ts | ./goatMcpToolPresentation.ts | LIFT | packages/shared/src/goatMcpToolPresentation.ts |
 | packages/shared/src/goatMcpPullRequestToolPresentation.ts | ./goatMcpToolDefinition.ts | LIFT | packages/shared/src/goatMcpToolDefinition.ts |

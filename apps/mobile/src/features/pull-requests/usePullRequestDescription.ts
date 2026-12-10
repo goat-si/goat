@@ -4,7 +4,7 @@ import {
   settleDescriptionSave,
   startDescriptionSave,
   type DescriptionDraft,
-} from "@goat/client-runtime/pull-request-editing";
+} from "@goat2/client/pull-request-editing";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import type { PullRequestDetail } from "@goat/contracts";
 import { setMarkdownTaskChecked } from "@goat/shared/markdownTaskList";

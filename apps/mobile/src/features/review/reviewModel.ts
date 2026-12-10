@@ -5,7 +5,7 @@ import {
   type ThreadCheckpointSummary,
 } from "@goat/client-runtime/state/thread-checkpoints";
 import type { ReviewDiffPreviewSource, ReviewDiffPreviewSourceKind } from "@goat/contracts";
-import { quoteGitPatchPath } from "@goat/shared/gitPatchPath";
+import { quoteGitPatchPath } from "@goat2/client/git-patch-path";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 import * as Order from "effect/Order";

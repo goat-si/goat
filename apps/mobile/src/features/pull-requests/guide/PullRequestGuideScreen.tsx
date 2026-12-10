@@ -11,7 +11,7 @@ import {
   letterStopNotes,
   stepTourPosition,
   stopFilePaths,
-} from "@goat/client-runtime/review-guide-tour";
+} from "@goat2/client/review-guide-tour";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { GuideOutline } from "./GuideOutline";
 import { AppText as Text } from "../../../components/ui/AppText";

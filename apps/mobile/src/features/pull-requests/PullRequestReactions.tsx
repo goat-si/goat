@@ -7,7 +7,7 @@ import {
   pullRequestReactionName,
   pullRequestReactionTooltip,
   pullRequestReactionsSignature,
-} from "@goat/client-runtime/pull-request-reactions";
+} from "@goat2/client/pull-request-reactions";
 import type {
   PullRequestComment,
   PullRequestReaction,

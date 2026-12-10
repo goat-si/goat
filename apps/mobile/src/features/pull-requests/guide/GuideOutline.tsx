@@ -1,6 +1,6 @@
 import { Button } from "../../../components/ui/Button";
 import type { PullRequestReviewGuide } from "@goat/contracts";
-import { stopFilePaths } from "@goat/client-runtime/review-guide-tour";
+import { stopFilePaths } from "@goat2/client/review-guide-tour";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { SymbolView } from "../../../components/ui/AppSymbol";

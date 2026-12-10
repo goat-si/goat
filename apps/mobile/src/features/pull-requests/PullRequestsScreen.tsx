@@ -3,7 +3,7 @@ import {
   applyPullRequestFilterChange,
   parsePullRequestQuery,
   pullRequestMenuFilters,
-} from "@goat/client-runtime/pull-request-query";
+} from "@goat2/client/pull-request-query";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { StackActions, useNavigation } from "@react-navigation/native";

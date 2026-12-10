@@ -1,6 +1,6 @@
 import { compareTimestamps } from "../../lib/time";
 import { pullRequestFilterProjects } from "@goat/client-runtime/pull-request-project-filter";
-import { parsePullRequestQuery } from "@goat/client-runtime/pull-request-query";
+import { parsePullRequestQuery } from "@goat2/client/pull-request-query";
 import {
   ProjectId,
   resolvePullRequestAuthorFilter,

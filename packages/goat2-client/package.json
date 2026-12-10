@@ -211,6 +211,50 @@
     "./provider-instance-ids": {
       "types": "./src/shared/providerInstanceIds.ts",
       "import": "./src/shared/providerInstanceIds.ts"
+    },
+    "./pull-request-checks": {
+      "types": "./src/shared/pullRequestChecks.ts",
+      "import": "./src/shared/pullRequestChecks.ts"
+    },
+    "./pull-request-reply": {
+      "types": "./src/shared/pullRequestReply.ts",
+      "import": "./src/shared/pullRequestReply.ts"
+    },
+    "./pull-request-project-filter": {
+      "types": "./src/shared/pullRequestProjectFilter.ts",
+      "import": "./src/shared/pullRequestProjectFilter.ts"
+    },
+    "./pull-request-editing": {
+      "types": "./src/shared/pullRequestEditing.ts",
+      "import": "./src/shared/pullRequestEditing.ts"
+    },
+    "./pull-request-reactions": {
+      "types": "./src/shared/pullRequestReactions.ts",
+      "import": "./src/shared/pullRequestReactions.ts"
+    },
+    "./pull-request-reviewers": {
+      "types": "./src/shared/pullRequestReviewers.ts",
+      "import": "./src/shared/pullRequestReviewers.ts"
+    },
+    "./pull-request-query": {
+      "types": "./src/shared/pullRequestQuery.ts",
+      "import": "./src/shared/pullRequestQuery.ts"
+    },
+    "./pull-request-saved-views": {
+      "types": "./src/shared/pullRequestSavedViews.ts",
+      "import": "./src/shared/pullRequestSavedViews.ts"
+    },
+    "./diff-file-order": {
+      "types": "./src/shared/diffFileOrder.ts",
+      "import": "./src/shared/diffFileOrder.ts"
+    },
+    "./review-guide-tour": {
+      "types": "./src/shared/reviewGuideTour.ts",
+      "import": "./src/shared/reviewGuideTour.ts"
+    },
+    "./git-patch-path": {
+      "types": "./src/shared/gitPatchPath.ts",
+      "import": "./src/shared/gitPatchPath.ts"
     }
   },
   "scripts": {

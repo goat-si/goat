@@ -1,7 +1,7 @@
 import {
   PULL_REQUEST_SAVED_VIEWS_MAX_COUNT,
   pullRequestViewNameError,
-} from "@goat/client-runtime/pull-request-saved-views";
+} from "@goat2/client/pull-request-saved-views";
 import { useState } from "react";
 import { Alert } from "react-native";
 import { useGT } from "../../i18n/I18nProvider";
