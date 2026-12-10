@@ -62,12 +62,16 @@ export const WINDOWS_PROCESS_TABLE_SCRIPT = [
   "}",
 ].join("\n");
 
-/** Parses WINDOWS_PROCESS_TABLE_SCRIPT output; lines that are not five whole numbers are skipped. */
-export function parseWindowsProcessTable(text: string): ProcessRow[] {
+/**
+ * Parses WINDOWS_PROCESS_TABLE_SCRIPT output. The script prints only its own lines, so any non-empty line that is
+ * not five whole numbers means the table is incomplete: null, so the footprint fails rather than undercounting.
+ */
+export function parseWindowsProcessTable(text: string): ProcessRow[] | null {
   const rows: ProcessRow[] = [];
   for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
     const m = /^\s*(\d+) (\d+) (\d+) (\d+) ([01])\s*$/.exec(line);
-    if (m === null) continue;
+    if (m === null) return null;
     rows.push({
       pid: Number(m[1]),
       ppid: Number(m[2]),
@@ -77,7 +81,7 @@ export function parseWindowsProcessTable(text: string): ProcessRow[] {
       consoleHost: m[5] === "1",
     });
   }
-  return rows;
+  return rows.length > 0 ? rows : null;
 }
 
 /**

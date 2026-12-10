@@ -119,14 +119,20 @@ describe("process tree footprint", () => {
     // pid ppid workingSetBytes createdMs consoleHost; CRLF as Windows PowerShell writes it, plus noise lines.
     const rows = parseWindowsProcessTable(
       "10 1 2097152 1000 0\r\n11 10 1048576 1001 1\r\n12 10 1048576 1002 0\r\n13 12 524288 1003 0\r\n" +
-        "14 10 9999999 900 0\r\n15 14 1048576 1004 0\r\n16 10 1048576 0 0\r\nnot a row\r\n17 10 1 2 3\r\n\r\n",
+        "14 10 9999999 900 0\r\n15 14 1048576 1004 0\r\n16 10 1048576 0 0\r\n\r\n",
     );
+    assert.ok(rows !== null);
     assert.equal(rows.length, 7);
     assert.deepEqual(rows[0], { pid: 10, ppid: 1, rssKb: 2048, zombie: false, startedMs: 1000, consoleHost: false });
     // 11 is the console host (not counted); 14 names 10 as parent but started before it (an older process whose
     // parent's pid was reused), so neither 14 nor its child 15 belongs to the tree; 16 has no creation time and is kept.
     assert.deepEqual(treeFootprint(rows, 10), { rssMb: 4.5, descendantPids: [12, 13, 16] });
     assert.deepEqual(treeFootprint(rows, 14), { rssMb: 10.5, descendantPids: [15] });
+  });
+  test("Windows: a malformed or empty table is refused, so a missing row cannot understate the footprint", () => {
+    assert.equal(parseWindowsProcessTable("10 1 2097152 1000 0\r\n11 10  1001 0\r\n"), null);
+    assert.equal(parseWindowsProcessTable("10 1 2097152 1000 0\r\n17 10 1 2 3\r\n"), null);
+    assert.equal(parseWindowsProcessTable("\r\n"), null);
   });
   test("the live process table answers for this test process on every platform", () => {
     const own = readTreeFootprint(process.pid);
