@@ -93,6 +93,45 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     vi.useRealTimers();
   });
 
+  it("watches the shown open PR from the popover and offers to stop once the card says it is watched", async () => {
+    let card = { id: "watch-thread", pullRequests: [{ ...PR_OPEN }] as Array<PullRequestSummary & { watching?: boolean }> };
+    const cardListeners = new Set<() => void>();
+    const watchCalls: unknown[] = [];
+    host.client = {
+      subscribe: (listener: () => void) => { cardListeners.add(listener); return () => { cardListeners.delete(listener); }; },
+      getSnapshot: () => ({ connection: "open", state: { cards: { "watch-thread": card } } }),
+      setThreadPullRequestWatch: async (input: { readonly watching: boolean }) => {
+        watchCalls.push(input);
+        card = { ...card, pullRequests: [{ ...PR_OPEN, ...(input.watching ? { watching: true } : {}) }] };
+        for (const listener of cardListeners) listener();
+        return { ok: true, value: {} };
+      },
+    } as unknown as HostClient;
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      getThreadPullRequest: async () => ({ pullRequest: PR_OPEN, pullRequests: [PR_OPEN] }),
+    });
+    await act(async () => { root.render(<V1ThreadPrChip threadId="watch-thread" cwd="/repo" onOpenPullRequest={() => {}} />); });
+    await flush();
+    await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")?.click(); });
+    for (let i = 0; i < 4; i += 1) await flush();
+    const watch = () => document.body.querySelector<HTMLButtonElement>("[data-thread-pr-watch]");
+    expect(watch()?.textContent).toBe("Watch for changes");
+    expect(watch()?.getAttribute("aria-pressed")).toBe("false");
+    expect(document.body.textContent).toContain("unit-tests");
+    await act(async () => { watch()?.click(); });
+    await flush();
+    expect(watchCalls).toEqual([
+      { threadId: "watch-thread", pullRequest: { host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number }, watching: true, url: PR_OPEN.url },
+    ]);
+    expect(watch()?.textContent).toBe("Stop watching");
+    expect(watch()?.getAttribute("aria-pressed")).toBe("true");
+    // The card changed under the open popover: its checks are read again, never left as "No checks reported".
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(document.body.textContent).not.toContain("No checks reported");
+    expect(document.body.textContent).toContain("unit-tests");
+  });
+
   it("unlinks the shown PR from the popover, drops the chip, and a later reopen does not bring it back", async () => {
     let now = 100_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);

@@ -1269,10 +1269,11 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
       "First segment before tool work.\n\nSecond final segment after verification.",
     );
 
-    // When a turn is folded (not expanded) and hides an earlier segment, only visible rows are copied
+    // When a turn is folded (not expanded) and hides an earlier segment, only visible rows are copied. A tool call
+    // between the segments folds the first one; contiguous unphased segments stay visible as one reply (#5100).
     const foldedRows = deriveMessagesTimelineRows({
       isWorking: false,
-      toolCallVisibility: "all",
+      toolCallVisibility: "showAll",
       turnDiffSummaries: [],
       supportsConversationRollback: false,
       timelineEntries: [
@@ -1305,6 +1306,19 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
           },
         },
         {
+          id: "w1",
+          kind: "work",
+          createdAt: "2026-12-05T00:00:02.000Z",
+          entry: {
+            id: "w1",
+            createdAt: "2026-12-05T00:00:02.000Z",
+            runId,
+            label: "Run checks",
+            tone: "tool",
+            itemType: "command_execution",
+          },
+        },
+        {
           id: "a2",
           kind: "message",
           createdAt: "2026-12-05T00:00:03.000Z",
@@ -1324,6 +1338,7 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
       (r): r is Extract<(typeof foldedRows)[number], { kind: "message" }> =>
         r.kind === "message" && r.message.id === MessageId.make("a2"),
     );
+    expect(foldedRows.some((r) => r.kind === "message" && r.message.id === MessageId.make("a1"))).toBe(false);
     expect(foldedTerminal?.showAssistantCopyButton).toBe(true);
     expect(foldedTerminal?.assistantCopyText).toBeUndefined();
   });

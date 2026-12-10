@@ -32,6 +32,7 @@ const COMPILED_UNIT_TESTS = [
   "src/ui-state/shellPolish.test.tsx",
   "src/v1/components/chat/__tests__/visualizeSecurity.test.ts",
   "src/v1/seam/assets/assetUrls.test.tsx",
+  "src/v1/seam/assets/assetUrls.remint.test.tsx",
   "src/v1/seam/components/BranchToolbarBranchSelector.test.tsx",
   "src/v1/seam/components/chat/ComposerVoiceModels.test.tsx",
   "src/v1/seam/components/chat/ExpandedImageDialog.test.tsx",
@@ -129,7 +130,7 @@ export default defineConfig({
         plugins: [react({ compiler: true })], // as the app ships (vite.config.ts)
         test: {
           name: "browser",
-          include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx", "src/shell/*.browser.test.ts", "src/bot-home/*.browser.test.tsx", "src/providers/*.browser.test.tsx", "src/artifacts/*.browser.test.ts"],
+          include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx", "src/shell/*.browser.test.ts", "src/bot-home/*.browser.test.tsx", "src/providers/*.browser.test.tsx", "src/artifacts/*.browser.test.ts", "src/motion/*.browser.test.tsx"],
           exclude: ["src/**/*.performance.browser.test.tsx"],
           // One localStorage per test file: parallel files otherwise share the origin's and rehydrate each other's state.
           setupFiles: ["./src/test/isolateBrowserStorage.ts"],

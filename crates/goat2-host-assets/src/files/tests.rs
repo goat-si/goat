@@ -1814,9 +1814,20 @@ mod file_io_tests {
             Path::new(&cwd).join("link.txt"),
         )
         .unwrap();
+        // Viewer reads allow following a workspace-relative symlink to a non-secret external file
+        // (symmetric with absolute reads), while writes and anchored MCP reads stay workspace-confined.
+        let linked = read(&cwd, "link.txt").unwrap();
+        assert_eq!(linked.contents, "s");
+        // External `.env` reached via symlink is blocked by SensitivePathPolicy.
+        put(&outside, ".env", b"SECRET=1");
+        std::os::unix::fs::symlink(
+            Path::new(&outside).join(".env"),
+            Path::new(&cwd).join("env-link.txt"),
+        )
+        .unwrap();
         assert_eq!(
-            read(&cwd, "link.txt").unwrap_err(),
-            FileFailure::ResolvedPathOutsideRoot
+            read(&cwd, "env-link.txt").unwrap_err(),
+            FileFailure::SensitivePathBlocked
         );
         // v1: an absolute host path reads in place (an agent's report elsewhere).
         let absolute = Path::new(&outside).join("secret.txt");
@@ -3245,5 +3256,277 @@ mod s4b_host_cross_platform_tests {
             .unwrap();
         assert_eq!(wt_listed.entries.len(), 1);
         assert!(wt_listed.entries[0].path.ends_with("ok.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn arbitrary_path_doc_viewer_allows_dot_folders_and_scoped_internal_while_blocking_secrets() {
+        use super::service;
+        use crate::files::file_io::{self, FileFailure};
+        use crate::files::policy::ThreadInternalScope;
+        const B: usize = 8 * 1024 * 1024 - 80 * 1024;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let repo = base.join("repo");
+        let gestalt = base.join(".gestalt");
+        let sibling = base.join("iosforge");
+        let ssh = base.join(".ssh");
+        let aws = base.join(".aws");
+        let internal = base.join("goat2-data");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&gestalt).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::create_dir_all(&ssh).unwrap();
+        std::fs::create_dir_all(&aws).unwrap();
+        std::fs::create_dir_all(internal.join("skills/dev")).unwrap();
+        std::fs::create_dir_all(internal.join("memory")).unwrap();
+        std::fs::create_dir_all(internal.join("secrets")).unwrap();
+        std::fs::create_dir_all(internal.join("threads/thr-a/artifacts")).unwrap();
+        std::fs::create_dir_all(internal.join("threads/thr-b/artifacts")).unwrap();
+
+        std::fs::write(repo.join(".env"), "LOCAL_DEV=1").unwrap();
+        std::fs::write(gestalt.join("doc.md"), "# Gestalt Doc").unwrap();
+        std::fs::write(sibling.join("notes.md"), "# Sibling Doc").unwrap();
+        std::fs::write(sibling.join(".env"), "EXTERNAL_SECRET=1").unwrap();
+        std::fs::write(sibling.join(".env.example"), "EXAMPLE=1").unwrap();
+        std::fs::write(ssh.join("id_ed25519"), "PRIVATE KEY").unwrap();
+        std::fs::write(aws.join("credentials"), "[default]").unwrap();
+        std::fs::write(internal.join("skills/dev/SKILL.md"), "# Skill").unwrap();
+        std::fs::write(internal.join("memory/USER.md"), "# Memory").unwrap();
+        std::fs::write(internal.join("secrets/vault.json"), "{}").unwrap();
+        std::fs::write(internal.join("threads/thr-a/card.json"), "{}").unwrap();
+        std::fs::write(internal.join("threads/thr-a/artifacts/plan.md"), "# Plan A").unwrap();
+        std::fs::write(internal.join("threads/thr-b/artifacts/plan.md"), "# Plan B").unwrap();
+
+        // Symlink inside repo to external doc (regular file) vs secret vs external dir.
+        std::os::unix::fs::symlink(sibling.join("notes.md"), repo.join("ext-doc.md")).unwrap();
+        std::os::unix::fs::symlink(ssh.join("id_ed25519"), repo.join("leak-key.md")).unwrap();
+        std::os::unix::fs::symlink(&sibling, repo.join("ext-dir")).unwrap();
+
+        let cwd = repo.to_str().unwrap();
+        let scope_a = ThreadInternalScope {
+            thread_id: Some("thr-a".into()),
+            antigravity_brain_rel: None,
+        };
+
+        // Positive reads: in-workspace `.env`, `.gestalt/doc.md`, sibling doc, `.env.example`,
+        // external file symlink, global user-readable internal (`skills/`, `memory/`),
+        // and requesting thread's own `artifacts/`.
+        assert_eq!(
+            file_io::read_with_scope(cwd, ".env", false, None, Some(&internal), Some(&scope_a), B)
+                .unwrap()
+                .contents,
+            "LOCAL_DEV=1"
+        );
+        assert_eq!(
+            file_io::read_with_scope(
+                cwd,
+                gestalt.join("doc.md").to_str().unwrap(),
+                false,
+                None,
+                Some(&internal),
+                Some(&scope_a),
+                B
+            )
+            .unwrap()
+            .contents,
+            "# Gestalt Doc"
+        );
+        assert_eq!(
+            file_io::read_with_scope(
+                cwd,
+                sibling.join("notes.md").to_str().unwrap(),
+                false,
+                None,
+                Some(&internal),
+                Some(&scope_a),
+                B
+            )
+            .unwrap()
+            .contents,
+            "# Sibling Doc"
+        );
+        assert_eq!(
+            file_io::read_with_scope(
+                cwd,
+                sibling.join(".env.example").to_str().unwrap(),
+                false,
+                None,
+                Some(&internal),
+                Some(&scope_a),
+                B
+            )
+            .unwrap()
+            .contents,
+            "EXAMPLE=1"
+        );
+        assert_eq!(
+            file_io::read_with_scope(
+                cwd,
+                "ext-doc.md",
+                false,
+                None,
+                Some(&internal),
+                Some(&scope_a),
+                B
+            )
+            .unwrap()
+            .contents,
+            "# Sibling Doc"
+        );
+        assert_eq!(
+            file_io::read_with_scope(
+                cwd,
+                internal.join("skills/dev/SKILL.md").to_str().unwrap(),
+                false,
+                None,
+                Some(&internal),
+                Some(&scope_a),
+                B
+            )
+            .unwrap()
+            .contents,
+            "# Skill"
+        );
+        assert_eq!(
+            file_io::read_with_scope(
+                cwd,
+                internal.join("memory/USER.md").to_str().unwrap(),
+                false,
+                None,
+                Some(&internal),
+                Some(&scope_a),
+                B
+            )
+            .unwrap()
+            .contents,
+            "# Memory"
+        );
+        assert_eq!(
+            file_io::read_with_scope(
+                cwd,
+                internal
+                    .join("threads/thr-a/artifacts/plan.md")
+                    .to_str()
+                    .unwrap(),
+                false,
+                None,
+                Some(&internal),
+                Some(&scope_a),
+                B
+            )
+            .unwrap()
+            .contents,
+            "# Plan A"
+        );
+
+        // Security negatives: `.ssh`, `.aws`, external `.env`, symlink-to-secret, `/etc/shadow`
+        // ALL fail with `SensitivePathBlocked` (same error whether existing or missing).
+        for secret in [
+            ssh.join("id_ed25519").to_str().unwrap().to_owned(),
+            ssh.join("does-not-exist").to_str().unwrap().to_owned(),
+            aws.join("credentials").to_str().unwrap().to_owned(),
+            sibling.join(".env").to_str().unwrap().to_owned(),
+            "leak-key.md".to_owned(),
+            "/etc/shadow".to_owned(),
+        ] {
+            assert_eq!(
+                file_io::read_with_scope(
+                    cwd,
+                    &secret,
+                    false,
+                    None,
+                    Some(&internal),
+                    Some(&scope_a),
+                    B
+                )
+                .unwrap_err(),
+                FileFailure::SensitivePathBlocked,
+                "must fail closed as SensitivePathBlocked: {secret}"
+            );
+        }
+
+        // Host internal secrets, cross-thread artifacts, and `..` exit from `artifacts/` fail closed.
+        for blocked_internal in [
+            internal.join("secrets/vault.json"),
+            internal.join("threads/thr-a/card.json"),
+            internal.join("threads/thr-b/artifacts/plan.md"),
+            internal.join("threads/thr-a/artifacts/../card.json"),
+        ] {
+            assert_eq!(
+                file_io::read_with_scope(
+                    cwd,
+                    blocked_internal.to_str().unwrap(),
+                    false,
+                    None,
+                    Some(&internal),
+                    Some(&scope_a),
+                    B
+                )
+                .unwrap_err(),
+                FileFailure::WorkspacePathOutsideRoot,
+                "must fail closed as WorkspacePathOutsideRoot: {}",
+                blocked_internal.display()
+            );
+        }
+
+        // Listing: external regular-file symlink is listed; secret symlink & external dir symlink
+        // are omitted; listing `~/.ssh` is refused; listing `skills/dev` succeeds.
+        let svc = service();
+        let repo_list = svc
+            .list_excluding_with_scope(cwd, "", Some(&internal), Some(&scope_a))
+            .unwrap();
+        let names: Vec<&str> = repo_list.entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(names.contains(&"ext-doc.md"), "{names:?}");
+        assert!(names.contains(&".env"), "{names:?}");
+        assert!(!names.contains(&"leak-key.md"), "{names:?}");
+        assert!(!names.contains(&"ext-dir"), "{names:?}");
+        assert!(
+            svc.list_excluding_with_scope(
+                cwd,
+                ssh.to_str().unwrap(),
+                Some(&internal),
+                Some(&scope_a)
+            )
+            .is_err()
+        );
+        let skills_list = svc
+            .list_excluding_with_scope(
+                cwd,
+                internal.join("skills/dev").to_str().unwrap(),
+                Some(&internal),
+                Some(&scope_a),
+            )
+            .unwrap();
+        assert_eq!(skills_list.entries.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_asset_file_blocks_missing_secret_and_dangling_secret_symlink_before_canonicalize() {
+        use crate::files::file_io::FileFailure;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let repo = base.join("repo");
+        let ssh = base.join(".ssh");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&ssh).unwrap();
+
+        // Dangling symlink pointing at a non-existent file inside `.ssh/`.
+        std::os::unix::fs::symlink(ssh.join("missing.png"), repo.join("dangling-secret.png"))
+            .unwrap();
+
+        let cwd = repo.to_str().unwrap();
+        assert_eq!(
+            file_io::resolve_asset_file(cwd, ".ssh/missing.png", None).unwrap_err(),
+            FileFailure::SensitivePathBlocked
+        );
+        assert_eq!(
+            file_io::resolve_asset_file(cwd, "dangling-secret.png", None).unwrap_err(),
+            FileFailure::SensitivePathBlocked
+        );
     }
 }

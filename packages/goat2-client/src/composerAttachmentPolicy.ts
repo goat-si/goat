@@ -80,7 +80,14 @@ export function composerAttachmentDedupKeys(item: ComposerAttachmentFingerprint)
       `dataurl:${item.name}\0${item.mimeType.toLowerCase()}\0${item.sizeBytes}\0${cyrb53(item.dataUrl)}`,
     );
   }
-  if (typeof item.lastModified === "number" && Number.isFinite(item.lastModified) && item.lastModified > 0) {
+  // Metadata stands in for content identity only when no content hash is known: a file with a hash is never
+  // dropped because another file shares its name, type, size and modification time.
+  if (
+    !item.contentHash &&
+    typeof item.lastModified === "number" &&
+    Number.isFinite(item.lastModified) &&
+    item.lastModified > 0
+  ) {
     keys.push(
       `meta:${item.type}\0${item.name}\0${item.mimeType.toLowerCase()}\0${item.sizeBytes}\0${item.lastModified}`,
     );

@@ -176,16 +176,19 @@ impl WorkCounter {
 
     /// A card was removed (deleted thread). Returns whether the counters changed.
     pub fn remove(&mut self, thread_id: &str, card_seq: u64) -> bool {
-        match self.threads.get(thread_id) {
-            Some((seq, _)) if *seq > card_seq => false,
-            Some(_) => {
-                let (_, before) = self.threads.remove(thread_id).expect("present");
-                self.add(&before, -1);
-                self.counter_seq += 1;
-                true
-            }
-            None => false,
+        if self
+            .threads
+            .get(thread_id)
+            .is_some_and(|(seq, _)| *seq > card_seq)
+        {
+            return false;
         }
+        let Some((_, before)) = self.threads.remove(thread_id) else {
+            return false;
+        };
+        self.add(&before, -1);
+        self.counter_seq += 1;
+        true
     }
 
     /// Start over from these cards (startup, after the card feed lagged or reset, and the periodic reconcile),

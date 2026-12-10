@@ -460,7 +460,7 @@ impl World {
 
     /// Closes the store once its writes are indexed (a host that went quiet before it stopped:
     /// dropping the store stops the indexer without finishing queued writes).
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         if let Some(store) = self.store.take() {
             assert!(
                 store
@@ -470,12 +470,16 @@ impl World {
         }
     }
 
-    fn open(&mut self) -> Arc<SearchIndex> {
+    pub(super) fn open(&mut self) -> Arc<SearchIndex> {
         self.close();
         let (lane, _) = LaneAStore::open(self.dir.path()).unwrap();
         let index = SearchIndex::open(self.dir.path()).unwrap();
         self.store = Some(Arc::new(SearchingStore::new(Arc::new(lane), index.clone())));
         index
+    }
+
+    pub(super) fn dir(&self) -> &std::path::Path {
+        self.dir.path()
     }
 
     pub(super) fn store(&self) -> &Arc<SearchingStore> {
@@ -3218,10 +3222,10 @@ fn search_query_deadline_interrupts_and_leaves_read_conn_clean() {
     let ok = w.index().search(&req).unwrap();
     assert_eq!(ok.total, 20);
 }
-/// Both connections keep sorts in memory and read through the memory map, on a new file and on
-/// a reopened one (the settings are per connection).
+/// Both connections keep sorts in memory, on a new file and on a reopened one (the settings are
+/// per connection). The memory map and cell checks are covered in `substring_tests`.
 #[test]
-fn both_connections_use_memory_temp_store_and_mmap() {
+fn both_connections_use_memory_temp_store() {
     let dir = tempfile::tempdir().unwrap();
     for _ in 0..2 {
         let index = SearchIndex::open(dir.path()).unwrap();
@@ -3230,10 +3234,6 @@ fn both_connections_use_memory_temp_store_and_mmap() {
                 .query_row("PRAGMA temp_store", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(temp_store, 2, "temp_store = MEMORY");
-            let mmap: i64 = conn
-                .query_row("PRAGMA mmap_size", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(mmap, super::SQLITE_MMAP_SIZE_BYTES);
         }
     }
 }

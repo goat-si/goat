@@ -592,23 +592,8 @@ This is a conservative file-level inventory, not a claim that every line in each
 - `packages/v1/contracts/src/threadResultAttachments.ts` — **identical** (GOAT 1: `packages/contracts/src/threadResultAttachments.ts`); `2d70f5576d5`
 - `packages/v1/contracts/src/threadResultEvidence.ts` — **identical** (GOAT 1: `packages/contracts/src/threadResultEvidence.ts`); `30ac78a71e5`
 - `packages/v1/contracts/src/turnMemory.ts` — **identical** (GOAT 1: `packages/contracts/src/turnMemory.ts`); `00a61b614bf`
-- `packages/v1/provider-acp-registry/src/localPresets.ts` — **identical** (GOAT 1: `packages/provider-acp-registry/src/localPresets.ts`); `40ec5f4a05c`
-- `packages/v1/provider-acp-registry/src/server/minimaxCodeAccountQuota.test.ts` — **identical** (GOAT 1: `packages/provider-acp-registry/src/server/minimaxCodeAccountQuota.test.ts`); `6a8faf07396`
-- `packages/v1/provider-acp-registry/src/server/minimaxCodeAccountQuota.ts` — **identical** (GOAT 1: `packages/provider-acp-registry/src/server/minimaxCodeAccountQuota.ts`); `6a8faf07396`
-- `packages/v1/provider-acp-registry/src/server/minimaxCodeUsageEnrichment.ts` — **identical** (GOAT 1: `packages/provider-acp-registry/src/server/minimaxCodeUsageEnrichment.ts`); `6a8faf07396`
-- `packages/v1/provider-acp-registry/src/settings.test.ts` — **identical** (GOAT 1: `packages/provider-acp-registry/src/settings.test.ts`); `6a8faf07396`
-- `packages/v1/provider-acp-registry/src/settings.ts` — **identical** (GOAT 1: `packages/provider-acp-registry/src/settings.ts`); `6a8faf07396`
-- `packages/v1/provider-acp/src/server/AcpSessionRuntime.deadline.test.ts` — **identical** (GOAT 1: `packages/provider-acp/src/server/AcpSessionRuntime.deadline.test.ts`); `146de729e73`
-- `packages/v1/provider-acp/src/server/promptMemory.ts` — **identical** (GOAT 1: `packages/provider-acp/src/server/promptMemory.ts`); `146de729e73`
-- `packages/v1/provider-core/src/server/memoryContext.test.ts` — **identical** (GOAT 1: `packages/provider-core/src/server/memoryContext.test.ts`); `146de729e73`
-- `packages/v1/provider-core/src/server/memoryContext.ts` — **identical** (GOAT 1: `packages/provider-core/src/server/memoryContext.ts`); `146de729e73`
-- `packages/v1/provider-cursor/src/server/CursorAgentSdk.ts` — **identical** (GOAT 1: `packages/provider-cursor/src/server/CursorAgentSdk.ts`); `146de729e73`
-- `packages/v1/provider-cursor/src/server/adapterMemory.testkit.ts` — **identical** (GOAT 1: `packages/provider-cursor/src/server/adapterMemory.testkit.ts`); `1a1e95213f4`
-- `packages/v1/provider-cursor/src/server/memoryRecovery.test.ts` — **identical** (GOAT 1: `packages/provider-cursor/src/server/memoryRecovery.test.ts`); `146de729e73`
-- `packages/v1/provider-opencode/src/server/adapter.harness.testkit.ts` — **identical** (GOAT 1: `packages/provider-opencode/src/server/adapter.harness.testkit.ts`); `146de729e73`
-- `packages/v1/provider-opencode/src/server/memoryReceipt.ts` — **identical** (GOAT 1: `packages/provider-opencode/src/server/memoryReceipt.ts`); `1a1e95213f4`
-- `packages/v1/provider-opencode/src/server/protocolLogger.test.ts` — **identical** (GOAT 1: `packages/provider-opencode/src/server/protocolLogger.test.ts`); `146de729e73`
-- `packages/v1/provider-opencode/src/server/v2/requestDelivery.ts` — **identical** (GOAT 1: `packages/provider-opencode/src/server/v2/requestDelivery.ts`); `1a1e95213f4`
+- `packages/goat2-client/src/provider-meta/localPresets.ts` — **identical** (GOAT 1: `packages/provider-acp-registry/src/localPresets.ts`); `40ec5f4a05c`
+- `apps/web/src/v1/seam/packages/provider-acp-registry/src/settings.ts` — **adapted** (GOAT 1: `packages/provider-acp-registry/src/settings.ts`); `6a8faf07396`
 - `packages/v1/shared/src/quotaAccountName.ts` — **identical** (GOAT 1: `packages/shared/src/quotaAccountName.ts`); `43617bf1bae`
 
 #### Pull requests opened by renningg on goat-si/goat

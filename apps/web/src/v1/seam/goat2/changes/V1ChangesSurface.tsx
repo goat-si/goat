@@ -55,6 +55,7 @@ import {
   type ChangesStatusFilter,
   type NormalizedChangeStatus,
 } from "./changesFilterStore";
+import { ReviewCommentBatchBar } from "./ReviewCommentBatchBar.tsx";
 
 // v1 RightPanelSurfaceContent.tsx:30: the panel (and its diff workers) loads only when the tab opens.
 const DiffPanel = lazy(() => import("../../../components/DiffPanel"));
@@ -557,6 +558,12 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
           {headerTrailing}
         </div>
       ) : null}
+      <ReviewCommentBatchBar
+        threadId={threadId}
+        sendThreadId={card?.id ?? threadId}
+        machine={card?.machine ?? null}
+        fenced={card?.fenced != null}
+      />
       <div className="flex min-h-0 flex-1 flex-col">
         <TimelineThreadContext.Provider value={threadId}>
           <Suspense fallback={null}>

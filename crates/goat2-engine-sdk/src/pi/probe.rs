@@ -44,7 +44,7 @@ fn strip_ansi(text: &str) -> String {
 }
 
 /// Extract a bounded semver token matching GOAT v1 `parseGenericCliVersion`
-/// (`packages/v1/provider-core/src/server/snapshotProbe.ts:222-228`). Never relays arbitrary
+/// (`packages/provider-core/src/server/snapshotProbe.ts:222-228 @ 916b5ccc1b2`). Never relays arbitrary
 /// diagnostics, ANSI sequences, or secrets as a provider version.
 pub(crate) fn parse_cli_version(text: &str) -> Option<String> {
     let bounded = match text

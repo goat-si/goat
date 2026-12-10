@@ -3149,5 +3149,10 @@
   "3414b088dde8621b": "Saving...",
   "3d3bda5079efdd6b": "Save tools",
   "bb0220b04e4ae46f": "Hide the Slack app manifest",
-  "f4e977391f2afffc": "Show the Slack app manifest with these permissions"
+  "f4e977391f2afffc": "Show the Slack app manifest with these permissions",
+  "7d6296e90657ac43": "Open terminal ({count} running)",
+  "85e47b54b33c4cce": "Ask an agent in a new conversation",
+  "fa09be5560f30491": "Open a shell on one of your machines",
+  "1c02d2b831977b3e": "Run {script}",
+  "9bcc8ff15d20cba6": "Tap + and choose New terminal, or tap the terminal button in a thread."
 }

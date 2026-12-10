@@ -143,14 +143,6 @@
       "types": "./src/device/hubAccess.ts",
       "default": "./src/device/hubAccess.ts"
     },
-    "./state/global-skills": {
-      "types": "./src/state/globalSkills.ts",
-      "default": "./src/state/globalSkills.ts"
-    },
-    "./state/preview-sessions": {
-      "types": "./src/state/previewSessions.ts",
-      "default": "./src/state/previewSessions.ts"
-    },
     "./preview/server-browser-stream": {
       "types": "./src/preview/serverBrowserStream.ts",
       "default": "./src/preview/serverBrowserStream.ts"
@@ -158,10 +150,6 @@
     "./worktree-setup": {
       "types": "./src/worktreeSetup.ts",
       "default": "./src/worktreeSetup.ts"
-    },
-    "./load-balancing": {
-      "types": "./src/load-balancing.ts",
-      "default": "./src/load-balancing.ts"
     },
     "./project-favicon-cache": {
       "types": "./src/projectFaviconCache.ts",
@@ -338,10 +326,6 @@
     "./state/presentation": {
       "types": "./src/state/presentation.ts",
       "default": "./src/state/presentation.ts"
-    },
-    "./state/hubProxy": {
-      "types": "./src/state/hubProxy.ts",
-      "default": "./src/state/hubProxy.ts"
     },
     "./state/device": {
       "types": "./src/state/device.ts",
@@ -830,8 +814,6 @@
     "@goat2/contracts-rs": "workspace:*",
     "@goat2/usage-model": "workspace:*",
     "@goat/shared": "workspace:*",
-    "@goat/source-control-core": "workspace:*",
-    "@goat/source-control-definitions": "workspace:*",
     "@pierre/diffs": "catalog:",
     "effect": "catalog:",
     "jszip": "3.10.1",

@@ -3,14 +3,15 @@
 // which writes a new latest version with that text (history is never rewritten). The record comes from the live
 // feed, so a new version written anywhere (an agent, another window, another machine) shows up here.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle, isArtifactPinLimitReason } from "@goat2/client";
 import type { ArtifactRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
-import { getArtifact, readArtifactText, restoreArtifactVersion, type ArtifactDetail, type ArtifactRef } from "./api.ts";
+import { getArtifact, readArtifactText, restoreArtifactVersion, setArtifactVersionPinned, type ArtifactDetail, type ArtifactRef } from "./api.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
-import { ArtifactKindIcon } from "./ArtifactIcons.tsx";
+import { ArtifactKindIcon, ArtifactPinIcon } from "./ArtifactIcons.tsx";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
 import "./artifacts.css";
 
@@ -108,6 +109,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [tab, setTab] = useState<ArtifactViewerTab>("preview");
   const [base, setBase] = useState<number | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [pinning, setPinning] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const restoreKey = useRef<{ readonly at: string; readonly key: string } | null>(null);
   const machineKey = artifact.machine?.nodeId ?? "";
@@ -173,6 +175,19 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     setNotice(webT("artifacts.viewer.restored", { from: shown, to: answer.value.version.version }));
   };
 
+  // Retention pin of the shown version (artifact_set_pinned); the same rule as the phone's Artifacts.
+  const pin = shown === null || versions.length === 0 ? null : artifactPinToggle(versions, shown, !offline);
+  const togglePin = async () => {
+    if (shown === null || pin === null || pin.disabled || pinning) return;
+    setPinning(true);
+    setNotice(null);
+    const answer = await setArtifactVersionPinned(client, artifact, shown, pin.action === "pin");
+    setPinning(false);
+    if (answer.ok) setDetail(answer.value);
+    else setNotice(isArtifactPinLimitReason(answer.reason) ? webT("artifacts.viewer.pinLimit", { max: ARTIFACT_MAX_PINNED_VERSIONS }) : answer.message);
+  };
+  const pinnedVersions = new Set(versions.filter((v) => v.pinned).map((v) => v.version));
+
   let body: ReactNode;
   // Nothing of this version is here yet and its machine is out of reach: say so instead of an error or a blank frame.
   if (offline && (detail === null || (wantText && text !== null && "error" in text))) body = offlineState;
@@ -220,10 +235,27 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
             <span className="artifact-sr-only">{webT("artifacts.viewer.versionAria")}</span>
             <select data-artifact-version-picker="" value={shown ?? ""} onChange={(e) => setSelected(Number(e.target.value) === latest ? null : Number(e.target.value))}>
               {(versions.length > 0 ? versions.map((v) => v.version) : shown !== null ? [shown] : []).map((v) => (
-                <option key={v} value={v}>{v === latest ? webT("artifacts.viewer.versionLatest", { version: v }) : webT("artifacts.viewer.version", { version: v })}</option>
+                <option key={v} value={v}>
+                  {(v === latest ? webT("artifacts.viewer.versionLatest", { version: v }) : webT("artifacts.viewer.version", { version: v })) +
+                    (pinnedVersions.has(v) ? " · " + webT("artifacts.viewer.pinnedMark") : "")}
+                </option>
               ))}
             </select>
           </label>
+          {pin !== null && shown !== null ? (
+            <button
+              type="button"
+              className="artifact-pin"
+              data-artifact-pin=""
+              aria-pressed={pin.action === "unpin"}
+              aria-label={webT(pin.action === "pin" ? "artifacts.viewer.pinAria" : "artifacts.viewer.unpinAria", { version: shown })}
+              disabled={pin.disabled || pinning}
+              onClick={() => void togglePin()}
+            >
+              <ArtifactPinIcon />
+              {webT(pin.action === "pin" ? "artifacts.viewer.pin" : "artifacts.viewer.unpin")}
+            </button>
+          ) : null}
           {tab === "diff" && older.length > 0 ? (
             <label className="artifact-version-picker">
               <span className="artifact-sr-only">{webT("artifacts.viewer.compareAria")}</span>
@@ -239,6 +271,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           ) : null}
         </div>
         {notice ? <div className="artifact-viewer-notice" role="status" data-artifact-notice="">{notice}</div> : null}
+        {!notice && pin?.disabled && pin.reason === "limit" ? (
+          <div className="artifact-viewer-notice" data-artifact-pin-limit="">{webT("artifacts.viewer.pinLimit", { max: ARTIFACT_MAX_PINNED_VERSIONS })}</div>
+        ) : null}
       </div>
       <div className="artifact-viewer-body" data-artifact-body={tab}>{body}</div>
     </div>

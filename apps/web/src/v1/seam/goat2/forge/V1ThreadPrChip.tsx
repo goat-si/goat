@@ -33,6 +33,7 @@ import {
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
 import { V1ThreadPrRows } from "./V1ThreadPrRows.tsx";
+import { cardWatchesPullRequest, V1ThreadPrWatchButton } from "./V1ThreadPrWatchButton.tsx";
 import { pullRequestCardClickProps, systemBrowserClickModifier } from "./pullRequestExternalClick.ts";
 
 const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
@@ -141,6 +142,10 @@ export function V1ThreadPrChip({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState(false);
+  // Bumped when a card change drops the loaded details, so an open popover reads its checks again.
+  const [detailReload, setDetailReload] = useState(0);
+  // Counts live pull_request_changed updates: a read that started before one must not overwrite it.
+  const liveUpdates = useRef(0);
   const linking = usePullRequestLinking(GOAT2_ENVIRONMENT_ID);
   const scopeRef = useRef(currentScope);
   const cardPrRef = useRef(card?.pullRequests);
@@ -194,6 +199,7 @@ export function V1ThreadPrChip({
       if (cardPrRef.current !== card.pullRequests) {
         cardPrRef.current = card.pullRequests;
         setDetailsByKey({});
+        setDetailReload((n) => n + 1);
       }
       const pullRequests = resolveThreadPullRequests(threadCardPullRequestStatus(card.pullRequests));
       setPrEntry({ scope: currentScope, pullRequests });
@@ -254,6 +260,7 @@ export function V1ThreadPrChip({
       (nextDetail) => {
         const incomingKey = pullRequestKey(summaryToRef(nextDetail.summary));
         if (incomingKey !== expectedKey) return;
+        liveUpdates.current += 1;
         setPrEntry((prev) =>
           prev.scope === currentScope
             ? { scope: currentScope, pullRequests: replaceSummaryInList(prev.pullRequests, nextDetail.summary) }
@@ -274,10 +281,12 @@ export function V1ThreadPrChip({
     const expectedKey = pullRequestKey(reference);
     setDetailLoading(true);
     setDetailError(null);
+    const liveAtStart = liveUpdates.current;
     void port
       .getPullRequest({ cwd, pullRequest: reference, includeDetail: true, threadId })
       .then((loaded) => {
-        if (cancelled) return;
+        // A live update that arrived meanwhile is newer than this read.
+        if (cancelled || liveUpdates.current !== liveAtStart) return;
         const loadedKey = pullRequestKey(summaryToRef(loaded.summary));
         if (loadedKey !== expectedKey) return;
         setPrEntry((prev) =>
@@ -300,7 +309,7 @@ export function V1ThreadPrChip({
     return () => {
       cancelled = true;
     };
-  }, [enabled, activePopoverOpen, cwd, threadId, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port]);
+  }, [enabled, activePopoverOpen, cwd, threadId, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port, detailReload]);
 
   if (!enabled || !primarySummary || !inspectedSummary) return null;
 
@@ -600,7 +609,13 @@ export function V1ThreadPrChip({
                     <span>{webT("threadPr.openOnHost", { host: activeSummary.host })}</span>
                   </a>
                 ) : null}
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <V1ThreadPrWatchButton
+                    client={client}
+                    threadId={threadId}
+                    summary={activeSummary}
+                    watching={cardWatchesPullRequest(card?.pullRequests, activeSummary)}
+                  />
                   <Button
                     size="xs"
                     variant="ghost"

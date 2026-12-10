@@ -473,6 +473,12 @@ impl Browser {
             json!({"width": DEFAULT_VIEWPORT.0, "height": DEFAULT_VIEWPORT.1, "deviceScaleFactor": 1, "mobile": false}),
         )
         .await?;
+        // The helper's (and Playwright's) default media, before the page runs: never the host theme.
+        call(
+            "Emulation.setEmulatedMedia",
+            super::ops_emulate::media_params(None),
+        )
+        .await?;
         let tree = call("Page.getFrameTree", json!({})).await?;
         let main_frame_id = tree
             .pointer("/frameTree/frame/id")

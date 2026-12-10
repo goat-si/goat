@@ -85,11 +85,13 @@ _goat2_gh_asset() {
 }
 
 # _goat2_gh_can_verify_bundles <gh>: its "attestation verify" takes the flags scripts/fetch-cua-driver.sh passes
-# (gh 2.49+). Older installs (Ubuntu's 2.45) have no attestation command at all.
+# (--bundle, --source-digest, --source-ref, --signer-workflow). Older installs (Ubuntu's 2.45) have no attestation
+# command at all; one without --source-ref is passed over too, so the tag check is never silently dropped.
 _goat2_gh_can_verify_bundles() {
   local help
   help="$("$1" attestation verify --help 2>/dev/null)" || return 1
-  [[ "$help" == *--bundle* && "$help" == *--source-digest* && "$help" == *--signer-workflow* ]]
+  [[ "$help" == *--bundle* && "$help" == *--source-digest* && "$help" == *--source-ref* \
+    && "$help" == *--signer-workflow* ]]
 }
 
 # ensure_gh [--attestation]: with --attestation a gh on PATH is used only if it can verify a Sigstore bundle

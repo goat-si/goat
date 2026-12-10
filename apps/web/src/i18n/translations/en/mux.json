@@ -17,6 +17,7 @@
   "mux.pane.zoomed": "Zoomed ({index}/{total}) · {shortcut}",
   "mux.quickTerminal.failed": "Could not open a terminal.",
   "mux.quickTerminal.label": "New terminal",
+  "mux.quickTerminal.newChat": "New terminal in this new chat",
   "mux.quickTerminal.unavailable": "Open a chat first: terminals run in a chat's folder.",
   "mux.spaces.cap": "8 Spaces is the most GOAT keeps.",
   "mux.spaces.capAction": "Dissolve oldest Space and split",
