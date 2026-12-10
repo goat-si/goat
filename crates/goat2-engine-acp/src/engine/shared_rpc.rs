@@ -144,8 +144,8 @@ impl Shared {
                 }
                 let params = self.flavor.normalize_update(params);
                 let active_update = self.on_session_update(&params);
-                self.rearm_deferred_finalize();
                 if active_update {
+                    self.rearm_deferred_finalize();
                     self.rearm_idle_settlement();
                     self.rearm_transcript_settlement();
                 }
