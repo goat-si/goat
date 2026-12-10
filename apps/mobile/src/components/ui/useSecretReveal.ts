@@ -41,14 +41,27 @@ interface NativeWindowFocusHost {
 }
 
 function readNativeAndroidWindowFocus(): boolean | null {
+  let fn: (() => boolean) | undefined;
   try {
-    const fn = (globalThis as unknown as NativeWindowFocusHost).expo?.modules?.GoatSecretInput
+    fn = (globalThis as unknown as NativeWindowFocusHost).expo?.modules?.GoatSecretInput
       ?.hasWindowFocus;
-    if (typeof fn === "function") return Boolean(fn());
   } catch {
-    // Native module unavailable on this binary or platform.
+    return false;
   }
-  return null;
+  if (typeof fn !== "function") return null;
+  try {
+    return Boolean(fn());
+  } catch {
+    // Native focus query exists on this binary but threw: fail closed until a focus event arrives.
+    return false;
+  }
+}
+
+function refreshAndroidWindowFocus(tracker: AndroidWindowFocusTracker): void {
+  const nativeFocus = readNativeAndroidWindowFocus();
+  if (nativeFocus === null || nativeFocus === tracker.focused) return;
+  tracker.focused = nativeFocus;
+  for (const listener of tracker.listeners) listener(nativeFocus);
 }
 
 /**
@@ -123,7 +136,9 @@ export function useSecretReveal(editable: boolean, maskOnWindowBlur = false) {
     const active =
       appState?.currentState !== "background" && appState?.currentState !== "inactive";
     if (!maskOnWindowBlur || !appState) return active;
-    return active && getAndroidWindowFocusTracker(appState).focused;
+    const tracker = getAndroidWindowFocusTracker(appState);
+    refreshAndroidWindowFocus(tracker);
+    return active && tracker.focused;
   });
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -172,6 +187,7 @@ export function useSecretReveal(editable: boolean, maskOnWindowBlur = false) {
     const appState = readAppState();
     if (!appState || typeof appState.addEventListener !== "function") return;
     const tracker = maskOnWindowBlur ? getAndroidWindowFocusTracker(appState) : null;
+    if (tracker) refreshAndroidWindowFocus(tracker);
     let appActive = appState.currentState !== "background" && appState.currentState !== "inactive";
     let windowFocused = tracker ? tracker.focused : true;
     let bothActive = appActive && windowFocused;
@@ -190,7 +206,10 @@ export function useSecretReveal(editable: boolean, maskOnWindowBlur = false) {
     };
 
     const subscription = appState.addEventListener("change", (next) => {
-      sync(next === "active", windowFocused);
+      if (next === "active" && tracker) {
+        refreshAndroidWindowFocus(tracker);
+      }
+      sync(next === "active", tracker ? tracker.focused : windowFocused);
     });
     const onFocusChange = (nextFocused: boolean) => sync(appActive, nextFocused);
     tracker?.listeners.add(onFocusChange);

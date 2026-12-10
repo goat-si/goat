@@ -143,9 +143,28 @@ describe("Mobile 4-layer protected secret controls", () => {
       // Native snapshot reported unfocused at boot (zero blur events emitted): MUST remain unarmed!
       expect(toggle().disabled).toBe(true);
 
-      // Once Android window focus arrives, fresh 500ms settle starts.
+      // If native hasWindowFocus() throws, treat as fail-closed (unarmed).
+      vi.stubGlobal("expo", {
+        modules: {
+          GoatSecretInput: {
+            hasWindowFocus: () => {
+              throw new Error("activity unavailable");
+            },
+          },
+        },
+      });
       await act(async () => {
-        harness.focus.forEach((listener) => listener());
+        harness.appState.forEach((listener) => listener("active"));
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(toggle().disabled).toBe(true);
+
+      // Once native activity attaches and reports true (even without a synthetic focus event), AppState active refreshes and starts a fresh 500ms settle.
+      vi.stubGlobal("expo", {
+        modules: { GoatSecretInput: { hasWindowFocus: () => true } },
+      });
+      await act(async () => {
+        harness.appState.forEach((listener) => listener("active"));
       });
       await act(async () => {
         vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
