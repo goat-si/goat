@@ -1,4 +1,5 @@
 import type { Scenario } from "../scenario.ts";
+import { coreResponse } from "../../../../../packages/v1/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
 
 const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
 const methods = ["pr.capabilities", "pr.merge_hold"];
@@ -20,3 +21,12 @@ export const scenarios: Scenario[] = methods.flatMap((method) => {
       params: { ...key, host: "ghe.example.com" }, answer: () => ({ status: 401, body: { message: "refused" } }) },
   ];
 });
+
+scenarios.push(...[
+  { file: "capabilities/merge-hold-clear.json", name: "no merge hold", method: "pr.merge_hold", params: key,
+    answer: () => ({ body: coreResponse({ state: "CLOSED", body: "Ready to merge" }) }) },
+  { file: "capabilities/merge-hold-draft.json", name: "draft holds merge", method: "pr.merge_hold", params: key,
+    answer: () => ({ body: coreResponse({ state: "CLOSED", isDraft: true }) }) },
+  { file: "capabilities/merge-hold-description.json", name: "description holds merge", method: "pr.merge_hold", params: key,
+    answer: () => ({ body: coreResponse({ state: "CLOSED", body: "HOLD until green" }) }) },
+]);
