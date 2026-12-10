@@ -59,5 +59,6 @@ async fn a_split_short_bearer_token_never_reaches_the_host() {
     assert_eq!(streamed, "use Bearer [redacted] please");
     let item_text = item_text.unwrap_or_default();
     assert!(!item_text.contains("abc"), "{item_text}");
+    assert_eq!(fixture.frames("turn/start").len(), 1);
     handle.session.shutdown().await;
 }
