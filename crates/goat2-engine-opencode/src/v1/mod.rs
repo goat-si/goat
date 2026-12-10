@@ -3,6 +3,8 @@
 //! SCAFFOLD: the three entry points below are the seam the core calls ([crate::seam]); the
 //! backend port replaces their bodies. They refuse until then, so nothing half-built runs.
 
+mod config;
+
 use std::sync::Arc;
 
 use goat2_engine_api::EngineError;
