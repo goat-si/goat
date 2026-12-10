@@ -26,6 +26,10 @@ const cafePull = {
   description: "Body", closedAt: null, mergedAt: null, sourceRepo: null,
   capabilities: { comment: true, review: true, merge: true, edit: true, moderate: true },
 };
+const originPull = { number: 7, title: "Change", state: "open", body: "Body",
+  webUrl: "https://cursor.com/codebase/acme/web/pull/7",
+  head: { ref: "feature", sha: "head" }, base: { ref: "main", sha: "base" },
+  author: { user: { handle: "alice" } }, updatedAt: "2026-01-01T00:00:00Z" };
 type Answer = { status?: number; json?: unknown; body?: string; headers?: Record<string, string> };
 type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean };
 const scenarios: Scenario[] = [
@@ -52,6 +56,14 @@ const scenarios: Scenario[] = [
   { provider: "gitcafe", name: "pr-get-malformed", method: "pr.get", error: "transport", answers: [{ body: "{broken" }] },
   { provider: "gitcafe", name: "redirect-pr-get", method: "pr.get", answers: [{ status: 302, headers: { location: "/renamed" } }, { json: cafePull }] },
   { provider: "gitcafe", name: "pr-set-file-viewed-unavailable", method: "pr.set_file_viewed", extra: { path: "a.txt", viewed: true }, error: "result_unknown", answers: [] },
+  { provider: "cursor-origin", name: "pr-get-success", method: "pr.get", answers: [{ json: originPull }] },
+  { provider: "cursor-origin", name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
+  { provider: "cursor-origin", name: "pr-get-401", method: "pr.get", error: "unavailable", answers: [{ status: 401, body: "unauthorized" }] },
+  { provider: "cursor-origin", name: "pr-get-429", method: "pr.get", error: "rate_limited", answers: [{ status: 429, headers: { "retry-after": "60" }, body: "limited" }] },
+  { provider: "cursor-origin", name: "pr-get-500", method: "pr.get", error: "transport", answers: [{ status: 500, body: "error" }] },
+  { provider: "cursor-origin", name: "pr-get-malformed", method: "pr.get", error: "transport", answers: [{ body: "{broken" }] },
+  { provider: "cursor-origin", name: "redirect-pr-get", method: "pr.get", answers: [{ status: 302, headers: { location: "/renamed" } }, { json: originPull }] },
+  { provider: "cursor-origin", name: "pr-set-file-viewed-unavailable", method: "pr.set_file_viewed", extra: { path: "a.txt", viewed: true }, error: "result_unknown", answers: [] },
 ];
 
 for (const scenario of scenarios) {
