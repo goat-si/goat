@@ -194,6 +194,7 @@ impl Request {
         self.query.push((name.into(), value.into()));
         self
     }
+    #[cfg(test)]
     pub(crate) fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
