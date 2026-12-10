@@ -62,6 +62,24 @@ ws router). Fix: `d66b3b5d8e`.
   removes up to 10 findings honestly, at the cost of touching every `WsHost` test host.
 - `DiffScope::ToolCall` is not requested by any client (#3): keep it as a reserved contract value, or remove it.
 
+## Review
+
+Round 1 (Codex gpt-6.1-terra xhigh, read-only): APPROVE, no P0/P1. Two P2s:
+
+- The tests could open recovery before the subscription task had entered `wait_operational`. Fixed: the goat2-host-ws
+  tests wait on the `Fake` `on_wait_operational` hook, a new test covers unsubscribing while the subscription waits,
+  and the core_behaviour test waits for `StartupBarrier::waiting() == 1`. All three goat2-host-ws tests fail on the
+  base router (the two waiting tests time out on the hook, the failed-recovery test gets the old text).
+- A refused inbox subscription now leaves its finished task in the connection's subscription map until the client
+  unsubscribes, replaces it or disconnects. Fix forward, no change: the map has no cap; the goat2 client unsubscribes
+  the old id on every error and stops after its retry cap (`packages/goat2-client/src/feedCommands.ts`
+  `scheduleInboxResync`); other subscription tasks that end (for example project clones once the host drops its
+  sender) already leave their entries the same way. Sweeping finished entries globally would also drop frames that
+  other finished subscriptions still have queued.
+
+Noted: the wait has no deadline if recovery never ends. That matches every other P4-B waiter (commands, `QueryUsage`,
+`ClientSettingsGet`, the cards answer).
+
 ## Verification
 
 Observed on `d66b3b5d8e` (cc-04, Linux):

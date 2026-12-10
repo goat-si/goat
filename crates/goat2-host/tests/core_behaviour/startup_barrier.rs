@@ -223,7 +223,12 @@ async fn subscribe_inbox_while_recovering_gets_the_list_once_recovery_ran() {
             break;
         }
     }
-    assert_eq!(t.host.scheduler().startup.phase(), StartupPhase::Recovering);
+    let barrier = &t.host.scheduler().startup;
+    eventually("the inbox subscription waits for recovery", || {
+        barrier.waiting() == 1
+    })
+    .await;
+    assert_eq!(barrier.phase(), StartupPhase::Recovering);
 
     t.host.start(&settled).await.unwrap();
     let inbox = loop {

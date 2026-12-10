@@ -6113,23 +6113,14 @@ async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
 async fn subscribe_inbox_while_recovery_runs_waits_for_the_feed() {
     let (_dir, host, url) = setup().await;
     host.recovery.send_replace(None);
+    let entered = signal_wait_operational(&host);
     let mut ws = connect(&url).await;
     write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
-    write(
-        &mut ws,
-        json!({"type":"stop_thread","reqId":"probe","clientRequestId":"probe","threadId":"t"}),
-    )
-    .await;
-    loop {
-        let frame = read(&mut ws).await;
-        assert_ne!(
-            frame["subId"], "in",
-            "nothing for the inbox while recovery runs: {frame}"
-        );
-        if frame["type"] == "command_result" && frame["reqId"] == "probe" {
-            break;
-        }
-    }
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("the subscription waits for recovery")
+        .unwrap();
+    assert_no_frame_for(&mut ws, "in", "probe").await;
     // Recovery starts the feed, then opens the barrier.
     let _ = host
         .inbox
@@ -6144,6 +6135,57 @@ async fn subscribe_inbox_while_recovery_runs_waits_for_the_feed() {
         "{first}"
     );
     assert_eq!(inbox_ids(&first), ["d1"]);
+}
+
+/// P4-B: a subscribe_inbox unsubscribed while it waits for recovery sends nothing once recovery
+/// has started the feed (unsubscribing aborts the waiting task like any subscription).
+#[tokio::test]
+async fn subscribe_inbox_unsubscribed_while_recovery_runs_sends_nothing() {
+    let (_dir, host, url) = setup().await;
+    host.recovery.send_replace(None);
+    let entered = signal_wait_operational(&host);
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("the subscription waits for recovery")
+        .unwrap();
+    write(&mut ws, json!({"type":"unsubscribe","subId":"in"})).await;
+    // The router reads frames in order: once the probe is answered the unsubscribe is done.
+    assert_no_frame_for(&mut ws, "in", "probe-1").await;
+    let _ = host
+        .inbox
+        .send_replace(Ok(Arc::new(vec![decision("d1", "")].into())));
+    host.serves_inbox
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    host.recovery.send_replace(Some(Ok(())));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_no_frame_for(&mut ws, "in", "probe-2").await;
+}
+
+/// Signals once something waits in [WsHost::wait_operational].
+fn signal_wait_operational(host: &Fake) -> tokio::sync::oneshot::Receiver<()> {
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    *host.on_wait_operational.lock().unwrap() = Some(Box::new(move |_| {
+        let _ = entered.send(());
+    }));
+    waiting
+}
+
+/// Sends a stop_thread probe and reads up to its answer, asserting no frame for `sub` comes first.
+async fn assert_no_frame_for(ws: &mut Socket, sub: &str, probe: &str) {
+    write(
+        ws,
+        json!({"type":"stop_thread","reqId":probe,"clientRequestId":probe,"threadId":"t"}),
+    )
+    .await;
+    loop {
+        let frame = read(ws).await;
+        assert_ne!(frame["subId"], sub, "no frame for {sub}: {frame}");
+        if frame["type"] == "command_result" && frame["reqId"] == probe {
+            return;
+        }
+    }
 }
 
 /// P4-B: a recovery that failed never started the inbox feed; subscribe_inbox is refused with
