@@ -1,6 +1,4 @@
 //! `pr.watch_fingerprints` (`github-watch-batch.ts`).
-//!
-//! Owner: GitHub lane worker W5. Scaffold: every handler answers `Unavailable` until ported.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

@@ -1,6 +1,4 @@
 //! `repository.parent` (`github-repository-parent.ts`).
-//!
-//! Owner: GitHub lane worker W5. Scaffold: every handler answers `Unavailable` until ported.
 
 use serde_json::{Value, json};
 

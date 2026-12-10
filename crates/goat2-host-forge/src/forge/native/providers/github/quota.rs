@@ -1,6 +1,4 @@
 //! `quota.spend` (helper `spendReport`): this credential's spend from the request policy.
-//!
-//! Owner: GitHub lane worker W5. Scaffold: every handler answers `Unavailable` until ported.
 
 use serde_json::Value;
 

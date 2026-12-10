@@ -1,6 +1,4 @@
 //! `forge.providers` (helper `status`: `gh --version`, viewer, token diagnostics).
-//!
-//! Owner: GitHub lane worker W5. Scaffold: every handler answers `Unavailable` until ported.
 
 use serde_json::{Value, json};
 

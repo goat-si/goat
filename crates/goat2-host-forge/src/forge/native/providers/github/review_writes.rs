@@ -550,9 +550,9 @@ async fn subject_belongs(
     Ok(expected.is_some() && expected == actual)
 }
 
-pub(crate) async fn rpc_set_file_viewed(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
-    validate_key(_params, &["path", "viewed"])?;
-    extra::set_file_viewed(_cx, _params).await
+pub(crate) async fn rpc_set_file_viewed(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    validate_key(params, &["path", "viewed"])?;
+    extra::set_file_viewed(cx, params).await
 }
 
 fn validate_key(params: &Value, fields: &[&str]) -> Result<(), ForgeError> {

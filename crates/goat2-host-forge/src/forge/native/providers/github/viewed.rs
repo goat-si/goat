@@ -1,6 +1,4 @@
 //! `pr.viewed_files` (helper `getPullRequestViewedFiles`, GraphQL `PullRequestFilesViewed`).
-//!
-//! Owner: GitHub lane worker W5. Scaffold: every handler answers `Unavailable` until ported.
 
 use serde_json::{Value, json};
 use std::collections::HashSet;
