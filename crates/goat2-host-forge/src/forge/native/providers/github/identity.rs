@@ -47,6 +47,18 @@ fn identity_from(id: Option<&Value>, login: Option<&Value>) -> Result<RoutingIde
 
 /// The routing identity; `fresh` skips the cache (a status probe checks the credential now).
 pub(crate) async fn routing_identity(cx: &Ctx, fresh: bool) -> Result<RoutingIdentity, GhError> {
+    routing_identity_interposed(cx, fresh, || async {}).await
+}
+
+pub(crate) async fn routing_identity_interposed<F, Fut>(
+    cx: &Ctx,
+    fresh: bool,
+    before_fallback: F,
+) -> Result<RoutingIdentity, GhError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let cache = cx.shared.extension::<IdentityCache>();
     let key = cx.scope().to_owned();
     let lock = {
@@ -82,6 +94,7 @@ pub(crate) async fn routing_identity(cx: &Ctx, fresh: bool) -> Result<RoutingIde
             identity
         }
         Err(GhError::Failed { status: 403, .. }) => {
+            before_fallback().await;
             let mut query = Graphql::new(
                 "getRoutingIdentity",
                 ROUTING_IDENTITY_VIEWER,

@@ -166,6 +166,17 @@ pub(super) async fn read_activity(cx: &Ctx, params: &Value) -> Result<Value, For
         .into_iter();
     let activity = reads.next().ok_or(ForgeError::Transport)?;
     let reviews = reads.next().ok_or(ForgeError::Transport)?;
+    read_activity_after_first(cx, params, activity, reviews).await
+}
+
+/// Continue after sibling first reads have started, preserving Promise.all ordering.
+pub(super) async fn read_activity_after_first(
+    cx: &Ctx,
+    params: &Value,
+    activity: Result<Value, GhError>,
+    reviews: Result<Value, GhError>,
+) -> Result<Value, ForgeError> {
+    let key = ActivityKey::from_params(params).ok_or(ForgeError::Transport)?;
     let activity = activity.map_err(|e| fixed_failure(&e))?;
     let pr = activity
         .pointer("/repository/pullRequest")
