@@ -35,8 +35,10 @@ pub(super) mod diff;
 pub(super) mod diff_frame;
 pub(super) mod diff_paths;
 pub(super) mod list_cursor;
+pub(super) mod list_scope;
 pub(super) mod mapping;
 pub(super) mod timeline;
+pub(super) mod write_scope;
 
 /// The v1 provider kinds this bridge serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
