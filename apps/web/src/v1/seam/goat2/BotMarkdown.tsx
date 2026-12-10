@@ -23,7 +23,7 @@ export function V1BotMarkdown(props: {
   const cwd = props.cwd?.trim() || undefined;
   const threadRef = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : undefined;
   const markdown = (
-    <V1Boundary data-bot-markdown="" style={{ background: "transparent" }}>
+    <V1Boundary data-bot-markdown="" style={{ background: "transparent", minWidth: 0, width: "100%" }}>
       <ChatMarkdown
         text={props.text}
         renderInsights

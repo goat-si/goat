@@ -16,7 +16,7 @@ use goat2_contracts::{
     REQUEST_SECRET_DEFAULT_TIMEOUT_MS, RequestId, RequestKind, RequestOpened, RequestOrigin,
     RequestOutcome, RequestResolved, RequestSecret, RequestSecretDelivery, RequestSecretInput,
     SecretDelivery, SecretRequestKind, SecretRequestKindKnown, StartMode, ThreadCard, ThreadId,
-    ThreadKind, ThreadStatus, UserNotified,
+    ThreadKind, UserNotified,
 };
 use serde_json::json;
 
@@ -1355,6 +1355,14 @@ impl McpHost for Host {
         self.mcp_thread_organize(caller, args).await
     }
 
+    async fn thread_set_model(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadSetModelArgs,
+    ) -> SurfaceResult {
+        self.mcp_thread_set_model(caller, args).await
+    }
+
     /// v1 apps/server/src/mcp/toolkits/html/handlers.ts:26-50, 80-95 @916b5ccc1b2: the caller's
     /// own thread only; exactly one of html and path; a path only from a full-access thread
     /// (the host reads the file for the caller, so a supervised thread passes the HTML its
@@ -2242,3 +2250,6 @@ mod held_start_stop_tests;
 
 #[cfg(test)]
 mod start_admission_tests;
+
+#[cfg(test)]
+mod thread_set_model_tests;

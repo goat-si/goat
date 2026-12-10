@@ -250,6 +250,10 @@ pub fn decode_surface_call(
             (None, None)
         }
         "schedule.delete" => decode::<ScheduleDeleteArgs>(a()).map(|_| (None, None))?,
+        "thread.set_model" => (
+            decode::<crate::api::ThreadSetModelArgs>(a())?.thread_id,
+            None,
+        ),
         other => return Err(format!("{other} is not served to another machine")),
     };
     if project.is_some() {

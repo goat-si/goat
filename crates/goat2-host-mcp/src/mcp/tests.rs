@@ -1119,6 +1119,10 @@ impl McpHost for Fake {
         }
         SurfaceResult::ok(json!({}))
     }
+    async fn thread_set_model(&self, _: &api::Caller, _: api::ThreadSetModelArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.set_model");
+        SurfaceResult::ok(json!({}))
+    }
     async fn handoff_create(
         &self,
         _: &api::Caller,
@@ -2460,6 +2464,9 @@ fn registry_examples_decode() {
                     serde_json::from_value::<artifacts::ArtifactPromoteArgs>(a).map(|_| ())
                 }
                 "storage.usage" => serde_json::from_value::<api::StorageUsageArgs>(a).map(|_| ()),
+                "thread.set_model" => {
+                    serde_json::from_value::<api::ThreadSetModelArgs>(a).map(|_| ())
+                }
                 "storage.clean" => serde_json::from_value::<api::StorageCleanArgs>(a)
                     .map_err(|e| e.to_string())
                     .and_then(|a| a.check())
@@ -3156,6 +3163,7 @@ fn registry_schema_fields_match_structs() {
                 )
             ),
             "bot.proposals" => fields::<api::BotProposalsArgs>(e),
+            "thread.set_model" => fields_host::<api::ThreadSetModelArgs>(e),
             // The meta tools have no dedicated serde input structs.
             "surface.describe" | "surface.call" => (),
             path => panic!("no schema comparison for {path}"),
@@ -3473,6 +3481,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "project.clone"
                 | "project.delete"
                 | "thread.diff"
+                | "thread.set_model"
                 | "queue.promote_to_steer" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

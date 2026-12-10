@@ -254,19 +254,15 @@
    its content needed the room). One alignment axis: every rich block starts on the prose column's left edge.
    - Visuals, charts, html-render pages and Mermaid diagrams keep their column width (their own w-full / max-width 100%);
      a diagram wider than that scales down or scrolls in its own frame and keeps its expand action.
-   - Tables: columns size to their content (cells still cap at 22rem
-     and wrap past it), the table is never narrower than the column, and only a table wider than the column scrolls,
-     inside its frame. In a thread timeline that frame may also use the right gutter: it grows past the column's right
-     edge by at most half the pane's spare width (the room the centred lane leaves on its right), so its left edge and
-     first column stay on the prose edge. Short tables never grow past the column.
-   GOAT 1 (v1 index.css .chat-markdown table) sizes every table to width: 100% of the column and wraps cells down to their
-   floor before scrolling; GOAT 2 keeps v1's frame, cell caps and scroll area and swaps only the sizing. */
+   - Tables default to width: 100% so 3-4 column tables wrap cleanly inside narrow/medium panes, bot replies, full-width
+     mode and side panels instead of overflowing sideways. Only in a wide (> 60rem) thread timeline pane with actual right
+     gutter room may an assistant table measure max-content to expand into the right gutter (at most half the pane's spare
+     width), scrolling inside its frame past that. Short tables never grow past the column. */
 [data-v1] [data-goat2-timeline-root] .chat-markdown table {
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
 }
 
-/* :where() keeps these two rules at low specificity, so the full-width, right-panel and narrow-pane rules below win. */
+/* :where() keeps these rules at low specificity, so the full-width, right-panel and narrow-pane rules below win. */
 [data-v1] :where([data-goat2-timeline-root]:not([data-bot-calm-timeline])) .chat-content-lane {
   overflow-x: visible;
 }
@@ -277,26 +273,34 @@
   justify-content: flex-start;
 }
 
-[data-v1] :where([data-goat2-timeline-root]:not([data-bot-calm-timeline]) [data-timeline-row-kind="message"][data-message-role="assistant"]) .chat-markdown > .chat-markdown-table-container {
-  width: max-content;
-  min-width: 100%;
-  max-width: max(
-    100%,
-    calc(
-      (
-        100%
-        + min(
-          var(--chat-rich-max-width),
-          calc(
-            100cqi - 2 * clamp(16px, 4.5cqi, 48px)
-            - var(--chat-lane-inset-start, 0px)
-            - var(--chat-lane-inset-end, 0px)
-            - 8px
+@container goat2-markdown-pane (min-width: 60rem) {
+  [data-v1] :where([data-goat2-timeline-root]:not([data-bot-calm-timeline]) [data-timeline-row-kind="message"][data-message-role="assistant"]) .chat-markdown > .chat-markdown-table-container {
+    width: max-content;
+    min-width: 100%;
+    max-width: max(
+      100%,
+      calc(
+        (
+          100%
+          + min(
+            var(--chat-rich-max-width),
+            calc(
+              100cqi - 2 * clamp(16px, 4.5cqi, 48px)
+              - var(--chat-lane-inset-start, 0px)
+              - var(--chat-lane-inset-end, 0px)
+              - 2 * var(--chat-timeline-gutter, 0px)
+              - 16px
+            )
           )
-        )
-      ) / 2
-    )
-  );
+        ) / 2
+      )
+    );
+  }
+
+  [data-v1] :where([data-goat2-timeline-root] [data-timeline-row-kind="message"][data-message-role="assistant"]) .chat-markdown > .chat-markdown-table-container table {
+    width: max-content;
+    min-width: 100%;
+  }
 }
 
 /* Full chat width, the docked or sheet right panel and narrow panes have no gutter to lend: the frame stays at the column. */
@@ -307,17 +311,32 @@
 
 [data-v1]:is([data-chat-width="full"], [data-chat-width="full"] *) [data-goat2-timeline-root] .chat-markdown > .chat-markdown-table-container,
 [data-v1] [data-right-panel-surface-content] [data-goat2-timeline-root] .chat-markdown > .chat-markdown-table-container {
+  width: 100%;
   max-width: 100%;
 }
 
-@container goat2-markdown-pane (max-width: 56rem) {
+[data-v1] [data-right-panel-surface-content] [data-goat2-timeline-root] .chat-markdown > .chat-markdown-table-container table {
+  width: 100%;
+}
+
+@container goat2-markdown-pane (max-width: 59.9375rem) {
   [data-v1] [data-goat2-timeline-root] .chat-content-lane {
     overflow-x: clip;
   }
 
   [data-v1] [data-goat2-timeline-root] .chat-markdown > .chat-markdown-table-container {
+    width: 100%;
     max-width: 100%;
   }
+}
+
+/* Surface a subtle resting horizontal scrollbar when a wide Markdown table genuinely overflows so it reads as scrollable rather than clipped. */
+[data-v1] .chat-markdown-table-container [data-slot="scroll-area-viewport"][data-has-overflow-x] ~ [data-slot="scroll-area-scrollbar"][data-orientation="horizontal"] {
+  opacity: 0.45;
+}
+
+[data-v1] .chat-markdown-table-container [data-slot="scroll-area-scrollbar"][data-orientation="horizontal"]:is([data-hovering], [data-scrolling]) {
+  opacity: 1;
 }
 
 /* Shared TopBar: keep History Back/Forward visible at narrow widths (e.g. 700px) so every screen keeps identical controls. */
