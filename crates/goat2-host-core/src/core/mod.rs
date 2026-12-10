@@ -82,17 +82,22 @@ mod providers_host;
 pub(crate) mod queue_policy;
 mod queued_start;
 pub use goat2_host_mcp::remote_mcp_tunnel;
+pub(crate) mod peer_exec;
+pub(crate) mod queue_ops;
 #[cfg(test)]
 mod remote_mcp_tunnel_tests;
 pub mod repository_keys;
 mod restart_recovery_helpers;
 pub mod sched;
+pub(crate) mod schedule_writes;
 pub(crate) mod secret_ledger;
 pub mod settle;
 pub(crate) mod side_chat;
 #[cfg(test)]
 mod start_gate_tests;
 mod stop_agents;
+pub(crate) mod thread_list;
+mod tool_access;
 pub(crate) mod tool_images;
 pub(crate) mod wait_promotion;
 use card_overlay::project_card_pull_requests;

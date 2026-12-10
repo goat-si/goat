@@ -327,7 +327,7 @@ pub(crate) fn caller_brain_stamp(
     caller: &Caller,
 ) -> Result<BrainStamp, SurfaceResult> {
     if caller.kind != ThreadKind::Bot
-        || crate::core::mcp_ops::outside_client_for_caller(caller).is_some()
+        || goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_some()
     {
         return Ok(BrainStamp::NotGated);
     }

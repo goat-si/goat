@@ -11,8 +11,8 @@ use std::sync::{Mutex, OnceLock};
 use goat2_contracts::limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS};
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
-    ApprovalDecision, ApprovalOption, ComputerUseApp, InputId, InputSource, ItemCompleted, ItemId,
-    LogEvent, ProviderRequestKind, PullRequestState, PullRequestSummary, RequestId, RequestKind,
+    ApprovalDecision, ApprovalOption, ComputerUseApp, InputSource, ItemCompleted, ItemId, LogEvent,
+    ProviderRequestKind, PullRequestState, PullRequestSummary, RequestId, RequestKind,
     RequestOpened, RequestOrigin, RequestOutcome, RequestResolved, ReviewDecision,
     ReviewEntryInput, ReviewFinding, ReviewFindingsRecordMcpInput, ReviewFindingsRecordMcpResult,
     ReviewId, ReviewOutcome, ReviewRecordedDecision, ReviewRecordedEntry, ReviewRecordedOutcome,
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{
-    self, Caller, Command, ErrorCode, Handoff, MachineStatusArgs, McpHost, NextCall, SurfaceError,
+    self, Caller, ErrorCode, Handoff, MachineStatusArgs, McpHost, NextCall, SurfaceError,
     SurfaceResult, ThreadLaunchArgs, WsHost,
 };
 use crate::core::Host;
@@ -174,24 +174,6 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()
         return Err(err);
     }
     Ok(())
-}
-
-fn invalid_params(message: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false)
-}
-
-fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
-    match reply {
-        Ok(value) => SurfaceResult::ok(value),
-        Err(error) => SurfaceError {
-            code: error.code,
-            reason: error.reason,
-            message: error.message,
-            retryable: error.retryable,
-            details: error.details,
-        }
-        .into(),
-    }
 }
 
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
@@ -405,8 +387,11 @@ mod computer_use;
 use computer_use::*;
 
 mod queue;
+use crate::core::queue_ops::{
+    invalid_params, queue_effect, queue_view, validate_queue_reorder_args,
+};
+pub(crate) use queue::queue_with_host;
 use queue::*;
-pub(crate) use queue::{queue_effect, queue_with_host};
 
 mod ssh;
 pub(crate) use ssh::*;

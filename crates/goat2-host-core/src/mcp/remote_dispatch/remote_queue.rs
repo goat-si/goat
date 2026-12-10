@@ -209,8 +209,7 @@ pub(super) async fn handle_remote_queue(
     let Some(mode) = caller_runtime_mode else {
         return match peer_readable_card(host, peer, &caller_thread_id, &thread, access) {
             Ok(card) => {
-                crate::mcp::extra_dispatch::queue_effect(host, &card, call, &|_| String::new())
-                    .await
+                crate::core::queue_ops::queue_effect(host, &card, call, &|_| String::new()).await
             }
             Err(e) => *e,
         };
@@ -237,7 +236,7 @@ pub(super) async fn handle_remote_queue(
         return refused;
     }
     let key = |k: &str| remote_command_key(&peer.node_id, &caller_thread_id, &path, k);
-    let effect = crate::mcp::extra_dispatch::queue_effect(host, &card, call, &key);
+    let effect = crate::core::queue_ops::queue_effect(host, &card, call, &key);
     with_call_ceiling(ceiling, effect).await
 }
 

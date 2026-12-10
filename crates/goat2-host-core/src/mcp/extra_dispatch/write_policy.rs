@@ -454,41 +454,6 @@ pub(crate) async fn authorize_task_cancel(
 }
 
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
-pub(super) fn validate_queue_reorder_args(args: &QueueReorderArgs) -> Result<(), SurfaceResult> {
-    if args.queued_run_id.is_some() == args.queued_run_ids.is_some() {
-        return Err(invalid_params(
-            "Provide either queuedRunId (with optional beforeRunId) or queuedRunIds.",
-        ));
-    }
-    if args.before_run_id.is_some() && args.queued_run_id.is_none() {
-        return Err(invalid_params(
-            "beforeRunId can only be used with queuedRunId.",
-        ));
-    }
-    if let Some(ref moving_id) = args.queued_run_id {
-        if args.before_run_id.as_ref() == Some(moving_id) {
-            return Err(invalid_params(
-                "beforeRunId cannot be the same as queuedRunId.",
-            ));
-        }
-    } else {
-        let ids = args.queued_run_ids.as_deref().unwrap_or_default();
-        if ids.is_empty() {
-            return Err(invalid_params("queuedRunIds must not be empty."));
-        }
-        let mut seen = HashSet::with_capacity(ids.len());
-        for id in ids {
-            if !seen.insert(id) {
-                return Err(invalid_params(format!(
-                    "Duplicate queuedRunId '{id}' in queuedRunIds."
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
 pub(super) async fn validate_review_findings_record(
     host: &Host,
     caller: &Caller,

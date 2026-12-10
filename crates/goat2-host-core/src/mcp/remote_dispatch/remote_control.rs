@@ -17,7 +17,7 @@ pub async fn thread_send_remote(
     }
     // The peer cannot see the sender's interaction mode, so a thread in Plan mode sends nothing
     // remote (the router's Plan fence refuses thread.send too; this covers a mode change since).
-    if crate::core::mcp_ops::outside_client_for_caller(caller).is_none()
+    if goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_none()
         && host.is_thread_in_plan_mode(&caller.thread_id)
     {
         return crate::core::plan_mode_read_only_error("thread.send");
@@ -94,7 +94,9 @@ pub async fn thread_send_remote(
         );
     }
     let verified_reply_to = if let Some(ref peer_id) = args.reply_to {
-        let Some(outside_client) = crate::core::mcp_ops::outside_client_for_caller(caller) else {
+        let Some(outside_client) =
+            goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller)
+        else {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "invalid_params",
@@ -373,7 +375,7 @@ pub async fn thread_interrupt_remote(
     }
     // An outside MCP client carries its runtime-mode ceiling to the owning machine, which checks it
     // against the thread's current mode in the thread's actor (local: interrupt_thread_with_ceiling).
-    let ceiling = match crate::core::mcp_ops::outside_client_for_caller(caller) {
+    let ceiling = match goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller) {
         None => None,
         Some(client) => match client.runtime_mode_ceiling() {
             Some(ceiling) => Some(ceiling),

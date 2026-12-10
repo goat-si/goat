@@ -22,6 +22,9 @@ use serde_json::{Value, json};
 
 use super::actor::{InputAck, Msg, NewInput};
 use super::commands::{NewThread, ask};
+use super::peer_exec::*;
+use super::schedule_writes::*;
+use super::thread_list::*;
 use super::{ChildOutcome, Host};
 use crate::api::{
     AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
@@ -37,7 +40,6 @@ use crate::util::new_id;
 
 // The rest of the MCP effects, by topic (PART_HOT W3 slice 2). Each module reads this one's names
 // through `use super::*;` and its items are re-exported here, so `mcp_ops::<item>` paths hold.
-mod access;
 mod attachments_requests;
 mod child_start;
 mod child_wait;
@@ -53,7 +55,6 @@ mod schedules;
 mod screen_run;
 mod summaries;
 mod thread_actions;
-mod thread_list;
 mod thread_read_wait;
 mod thread_search;
 mod thread_send;
@@ -61,12 +62,9 @@ mod thread_start;
 mod waits;
 mod workspace;
 mod workspace_files;
-pub(crate) use self::child_start::*;
-#[cfg(test)]
-use self::inbox_watch::*;
+use self::child_start::*;
 use self::screen_run::*;
 use self::summaries::*;
-use self::thread_list::*;
 use self::workspace::*;
 
 #[cfg(test)]
@@ -199,10 +197,6 @@ fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
     }
 }
 
-fn err(code: ErrorCode, reason: &str, message: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(code, reason, message, false)
-}
-
 /// Whether a thread's fold has nothing in flight for a reply wait: no run, and no input queued,
 /// held for a resend, steering, steered, or starting a run.
 fn fold_is_idle(fold: &goat2_contracts::Fold) -> bool {
@@ -212,24 +206,6 @@ fn fold_is_idle(fold: &goat2_contracts::Fold) -> bool {
         && fold.pending_steers.is_empty()
         && fold.steered_inputs.is_empty()
         && fold.starting_input_ids.is_empty()
-}
-
-fn internal(e: impl std::fmt::Display) -> SurfaceResult {
-    err(ErrorCode::Internal, "internal", e.to_string())
-}
-
-/// A target actor's refusal of a `thread.send` (local or from a peer): an argument it could not
-/// take is `invalid_params` / `invalid_request` / `payload_too_large` (nothing was written and the
-/// thread still takes sends); anything else is `thread_not_sendable`.
-pub(crate) fn thread_send_refusal(r: crate::core::actor::Refusal) -> SurfaceResult {
-    use crate::api::Reason;
-    match r.code {
-        Reason::InvalidParams => err(ErrorCode::InvalidRequest, "invalid_params", r.message),
-        Reason::InvalidRequest => err(ErrorCode::InvalidRequest, "invalid_request", r.message),
-        Reason::PayloadTooLarge => err(ErrorCode::InvalidRequest, "payload_too_large", r.message),
-        Reason::BrainFenced => err(ErrorCode::FailedPrecondition, "brain_fenced", r.message),
-        _ => err(ErrorCode::Conflict, "thread_not_sendable", r.message),
-    }
 }
 
 fn authorize_project_creator(caller: &Caller) -> Result<(), Box<SurfaceError>> {
@@ -298,30 +274,9 @@ fn attachment_target(
     Ok(caller.thread_id.clone())
 }
 
-use goat2_host_mcp::thread_search::SUMMARY_LINE_MAX_CHARS;
 /// Tries a reply inbox watch makes to read a thread log that fails (backing off 2, 4, 8 and 16 s)
 /// before it files a `failed` delivery saying the reply could not be followed.
 const INBOX_WATCH_ATTEMPTS: u32 = 5;
-/// Initial and capped exponential backoff between remote Pen 2 `thread.wait` retries while a
-/// remote thread is waiting in `needs_human`, preventing zero-backoff WS handshake hot-loops.
-const REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_INITIAL: Duration = Duration::from_secs(2);
-const REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_MAX: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy, Debug)]
-struct RemoteMailboxWatchConfig {
-    max_total: Duration,
-    needs_human_initial_backoff: Duration,
-    needs_human_max_backoff: Duration,
-}
-
-struct RemoteMailboxWatchTarget<'a> {
-    peer_host: &'a str,
-    peer_id: &'a str,
-    remote_thread: &'a ThreadId,
-    remote_input: &'a goat2_contracts::InputId,
-    after_seq: u64,
-    cfg: RemoteMailboxWatchConfig,
-}
 
 #[async_trait]
 impl McpHost for Host {
@@ -2223,13 +2178,6 @@ mod handoff_tests;
 
 #[cfg(test)]
 mod fork_workspace_tests;
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ThreadListCursor {
-    updated_at: String,
-    id: String,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThreadReadView {

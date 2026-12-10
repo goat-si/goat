@@ -157,7 +157,7 @@ pub(crate) async fn admit_for_caller(
     let Some(paths) = paths.filter(|p| !p.is_empty()) else {
         return Ok(Vec::new());
     };
-    if crate::core::mcp_ops::outside_client_for_caller(caller).is_some() {
+    if goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_some() {
         return Err(refusal(
             ErrorCode::PermissionDenied,
             "attachments_need_thread",

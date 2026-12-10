@@ -208,7 +208,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         let title = args
             .title
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
-        let remote_task = crate::core::mcp_ops::task_with_role_prefix(&args.task, args.role);
+        let remote_task = crate::core::peer_exec::task_with_role_prefix(&args.task, args.role);
         let forwarded_runtime_mode = if caller_is_plan {
             Some(start_runtime_mode(
                 args.runtime_mode.clone(),

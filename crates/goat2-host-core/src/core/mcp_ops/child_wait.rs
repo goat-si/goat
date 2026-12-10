@@ -3,7 +3,7 @@
 use super::*;
 
 impl Host {
-    pub(super) async fn wait_child(
+    pub(crate) async fn wait_child(
         &self,
         caller: &Caller,
         child: &ThreadId,

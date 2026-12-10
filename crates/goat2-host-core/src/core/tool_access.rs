@@ -1,6 +1,15 @@
 //! Host methods for MCP access: Plan mode, fences, callers, secret handoffs and child ownership.
 
-use super::*;
+use goat2_contracts::{
+    LogEvent, RequestId, RequestKind, RequestOutcome, SecretDelivery, ThreadCard, ThreadId,
+    ThreadKind,
+};
+use serde_json::json;
+
+use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
+use crate::core::Host;
+use crate::core::peer_exec::err;
+use goat2_host_ports::core::mcp_ops::outside_client_for_caller;
 
 impl Host {
     /// Host-authoritative check for whether `thread_id` is currently in read-only Plan mode.
@@ -94,7 +103,7 @@ impl Host {
         Ok(guard)
     }
 
-    pub(super) fn authorize_worktree_remover(
+    pub(crate) fn authorize_worktree_remover(
         &self,
         caller: &Caller,
     ) -> Result<(), Box<SurfaceError>> {
@@ -169,7 +178,7 @@ impl Host {
             }))
     }
 
-    pub(super) fn is_caller_run_active(&self, caller: &Caller) -> bool {
+    pub(crate) fn is_caller_run_active(&self, caller: &Caller) -> bool {
         self.runtime_of(&caller.thread_id)
             .and_then(|rt| {
                 (!rt.stopping && rt.fenced.is_none())
@@ -180,7 +189,7 @@ impl Host {
             == Some(&caller.run_id)
     }
 
-    pub(super) async fn resolved_secret_outcome(
+    pub(crate) async fn resolved_secret_outcome(
         &self,
         thread_id: &ThreadId,
         request_id: &RequestId,
@@ -199,7 +208,7 @@ impl Host {
         }))
     }
 
-    pub(super) async fn wait_for_secret_answer_confirm(
+    pub(crate) async fn wait_for_secret_answer_confirm(
         &self,
         thread_id: &ThreadId,
         request_id: &RequestId,
@@ -213,7 +222,7 @@ impl Host {
         }
     }
 
-    pub(super) async fn finish_secret_handoff(
+    pub(crate) async fn finish_secret_handoff(
         &self,
         caller: &Caller,
         request_id: &RequestId,
@@ -286,7 +295,7 @@ impl Host {
 
     /// The caller's own child, or a refusal.
     /// card.parent is immutable; a future reparent must hold the old parent's fence lock.
-    pub(super) fn own_child(
+    pub(crate) fn own_child(
         &self,
         caller: &Caller,
         child: &ThreadId,

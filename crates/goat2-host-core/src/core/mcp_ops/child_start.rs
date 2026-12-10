@@ -425,22 +425,6 @@ pub(super) async fn upload_start_attachments(
     .await
 }
 
-pub(crate) fn task_with_role_prefix(
-    task: &str,
-    role: Option<goat2_contracts::ThreadStartMcpRole>,
-) -> String {
-    use goat2_contracts::ThreadStartMcpRole as Role;
-    let role_str = match role {
-        None | Some(Role::General) => return task.to_owned(),
-        Some(Role::Implementation) => "implementation",
-        Some(Role::Research) => "research",
-        Some(Role::Review) => "review",
-        Some(Role::Design) => "design",
-        Some(Role::Test) => "test",
-    };
-    format!("Act as the {role_str} sub-agent for this task.\n\n{task}")
-}
-
 pub(super) fn child_worktree_strategy(
     parent: Option<&goat2_contracts::ThreadCard>,
 ) -> goat2_contracts::WorkspaceStrategy {

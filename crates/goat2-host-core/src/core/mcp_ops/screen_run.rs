@@ -2,19 +2,6 @@
 
 use super::*;
 
-/// Screen surfaces turned off by a built-in skill toggle in Settings: `browser` turns off tabs,
-/// `phone-use` the phone surface and `computer-use` desktop apps.
-pub(crate) fn disabled_screen_surfaces(
-    settings: &goat2_contracts::HostSettings,
-) -> crate::screen::supervisor::DisabledScreenSurfaces {
-    let off = |skill: &str| settings.disabled_built_in_skills.iter().any(|s| s == skill);
-    crate::screen::supervisor::DisabledScreenSurfaces {
-        tab: off("browser"),
-        phone: off("phone-use"),
-        app: off("computer-use"),
-    }
-}
-
 /// Availability entry for a screen surface turned off by its built-in skill.
 fn skill_disabled_availability(kind: &str, skill: &str) -> serde_json::Value {
     json!({
@@ -27,26 +14,6 @@ fn skill_disabled_availability(kind: &str, skill: &str) -> serde_json::Value {
 }
 
 impl Host {
-    /// Installs the per-call screen surface check that reads the live built-in skill toggles, so
-    /// a turned-off surface refuses calls in `screen.run` and `code.run` cells alike. Fails
-    /// closed (every surface off) once the host is gone.
-    pub(crate) fn install_screen_surface_policy(&self) {
-        let inner = std::sync::Arc::downgrade(&self.inner);
-        self.inner
-            .screen
-            .supervisor()
-            .set_surface_policy(std::sync::Arc::new(move |_thread| {
-                inner.upgrade().map_or(
-                    crate::screen::supervisor::DisabledScreenSurfaces {
-                        tab: true,
-                        phone: true,
-                        app: true,
-                    },
-                    |inner| disabled_screen_surfaces(&inner.settings.get()),
-                )
-            }));
-    }
-
     pub(super) async fn screen_run_owned(
         &self,
         caller: &Caller,

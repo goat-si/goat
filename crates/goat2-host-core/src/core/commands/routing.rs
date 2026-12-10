@@ -77,7 +77,7 @@ pub(super) fn box_handle_merge_back_inner<'a>(
             if is_remote_control(host, &frame) {
                 return forward_thread_command(host, frame, false).await;
             }
-            crate::mcp::artifacts::ui_command(host, frame).await
+            crate::core::commands::artifact_ui::ui_command(host, frame).await
         });
     }
     // GOAT Artifacts P1-C: a render open belongs to the UI connection that sent it (its bridge
