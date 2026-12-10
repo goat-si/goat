@@ -62,3 +62,16 @@ fn closed_root_nodes_cover_hosts_and_everything_inside() {
     assert!(quad_rect(&[0.0, 0.0, 10.0, 0.0, 10.0, 5.0, 0.0, 5.0]).is_some());
     assert!(quad_rect(&[0.0, f64::NAN, 10.0, 0.0, 10.0, 5.0, 0.0, 5.0]).is_none());
 }
+
+#[test]
+fn only_the_no_layout_answer_lets_a_node_go_unmasked() {
+    let protocol = |message: &str| CdpError::Protocol {
+        code: -32000,
+        message: message.to_owned(),
+    };
+    assert!(paints_nothing(&protocol(NO_LAYOUT)));
+    assert!(!paints_nothing(&protocol("No node with given id found")));
+    assert!(!paints_nothing(&protocol("")));
+    assert!(!paints_nothing(&CdpError::Timeout));
+    assert!(!paints_nothing(&CdpError::Closed));
+}

@@ -7,6 +7,7 @@
 
 use super::scripts::{RedactionOpaque, RedactionRect};
 use super::tab::{OpError, TabHandle};
+use super::transport::CdpError;
 use serde_json::{Value, json};
 
 /// Pages deeper or larger than this are not checked (callers refuse).
@@ -40,6 +41,15 @@ pub(crate) fn walk(node: &Value, depth: usize, visit: &mut dyn FnMut(&Value) -> 
         }
     }
     true
+}
+
+/// The browser's answer to DOM.getContentQuads for a node without layout (it paints nothing).
+pub(crate) const NO_LAYOUT: &str = "Could not compute content quads.";
+
+/// Whether a failed quad read proves the node paints nothing: only the browser's own "no layout"
+/// answer does; every other failure (closed connection, timeout, another refusal) refuses the shot.
+pub(crate) fn paints_nothing(error: &CdpError) -> bool {
+    matches!(error, CdpError::Protocol { message, .. } if message == NO_LAYOUT)
 }
 
 /// Most nodes inside closed shadow roots a screenshot masks one by one before it refuses instead.
@@ -99,12 +109,22 @@ pub(crate) async fn closed_root_masks(handle: &TabHandle) -> Option<Vec<Redactio
     let root = document(handle).await.ok()?;
     let mut masks = Vec::new();
     for id in closed_root_nodes(&root)? {
+        if tokio::time::Instant::now() >= handle.deadline {
+            return None;
+        }
         let quads = match handle
-            .cdp("DOM.getContentQuads", json!({"backendNodeId": id}))
+            .browser
+            .conn
+            .call(
+                Some(&handle.session_id),
+                "DOM.getContentQuads",
+                json!({"backendNodeId": id}),
+                handle.deadline,
+            )
             .await
         {
             Ok(quads) => quads,
-            Err(OpError::Failed) => continue,
+            Err(error) if paints_nothing(&error) => continue,
             Err(_) => return None,
         };
         for quad in quads["quads"].as_array()? {

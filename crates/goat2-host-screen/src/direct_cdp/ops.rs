@@ -91,7 +91,12 @@ pub(crate) async fn observe_value(
     // Cookie values and masked field values are redacted out of everything observed (the helper's
     // dynamic redactor); unreadable ones leave the static rules only, as in observeTab.
     let mut secrets = cookie_values(handle).await.unwrap_or_default();
-    secrets.extend(field_secrets(handle).await.unwrap_or_default());
+    secrets.extend(
+        field_secrets(handle)
+            .await
+            .map(|(v, _)| v)
+            .unwrap_or_default(),
+    );
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);
@@ -191,27 +196,32 @@ pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
     )
 }
 
-/// The values of every sensitive field on the page; None while a dialog blocks page scripts or when
-/// the page cannot be read.
-pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+/// The values of every sensitive field on the page and whether the sweep saw all of them (false
+/// past its value cap or for a value too large to keep); None while a dialog blocks page scripts or
+/// when the page cannot be read.
+pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bool)> {
     if handle.with_tab(|t| t.dialog.is_some()) != Some(false) {
         return None;
     }
-    let values = handle.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
-    Some(
-        values
-            .as_array()?
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect(),
-    )
+    let swept = handle.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
+    let values = swept["values"]
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    Some((values, swept["complete"].as_bool()?))
 }
 
 /// Every value the masking knows for the tab (cookie values and sensitive field values); None when
 /// either part cannot be read, so callers that must not guess fail closed.
 pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<Vec<String>> {
     let mut values = cookie_values(handle).await?;
-    values.extend(field_secrets(handle).await?);
+    let (fields, complete) = field_secrets(handle).await?;
+    // A partial sweep is not "every value": callers that must not guess refuse.
+    if !complete {
+        return None;
+    }
+    values.extend(fields);
     Some(values)
 }
 

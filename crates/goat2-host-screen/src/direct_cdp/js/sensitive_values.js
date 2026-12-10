@@ -28,6 +28,9 @@
   var seen = new Set();
   var MAX_VALUES = 256;
   var MAX_CHARS = 16384;
+  // False once a value is skipped for its size or the value cap is reached: callers that need every
+  // secret refuse instead of trusting a partial list.
+  var complete = true;
   function collectHints(el, root) {
     var hints = [
       el.getAttribute("name") || "",
@@ -64,15 +67,15 @@
     return hints;
   }
   function visitRoot(root) {
-    if (!root || out.length >= MAX_VALUES) return;
+    if (!root) return;
     var els = root.querySelectorAll ? root.querySelectorAll('input, textarea, [contenteditable]:not([contenteditable="false"])') : [];
-    for (var i = 0; i < els.length && out.length < MAX_VALUES; i += 1) {
+    for (var i = 0; i < els.length; i += 1) {
       var el = els[i];
       var tag = el.tagName ? el.tagName.toUpperCase() : "";
       var type = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
       if (tag === "INPUT" && EXCLUDED_TYPES[type]) continue;
       var val = (tag === "INPUT" || tag === "TEXTAREA") ? (typeof el.value === "string" ? el.value : "") : (el.textContent || "");
-      if (!val || val.length < 3 || val.length > MAX_CHARS) continue;
+      if (!val || val.length < 3) continue;
       var style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
       var ts = String(style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "").trim().toLowerCase();
       var sensitive = type === "password" || (ts !== "" && ts !== "none") || SENSITIVE_AC.test(el.getAttribute("autocomplete") || "");
@@ -83,13 +86,15 @@
         }
       }
       if (!sensitive && hasLuhn(val)) sensitive = true;
+      if (sensitive && val.length > MAX_CHARS) { complete = false; continue; }
+      if (sensitive && !seen.has(val) && out.length >= MAX_VALUES) { complete = false; return; }
       if (sensitive && !seen.has(val)) {
         seen.add(val);
         out.push(val);
       }
     }
     var hosts = root.querySelectorAll ? root.querySelectorAll("*") : [];
-    for (var k = 0; k < hosts.length && out.length < MAX_VALUES; k += 1) {
+    for (var k = 0; k < hosts.length && complete; k += 1) {
       if (hosts[k].shadowRoot) visitRoot(hosts[k].shadowRoot);
       // Same-origin frames: page scripts can read their fields through contentDocument, so their
       // values are masked too (cross-origin frames are unreadable to page scripts).
@@ -102,5 +107,5 @@
     }
   }
   visitRoot(document);
-  return out;
+  return { values: out, complete: complete };
 }))
