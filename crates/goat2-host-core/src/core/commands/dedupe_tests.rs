@@ -201,7 +201,10 @@ async fn workspace_record_scan_has_one_overall_deadline() {
     for name in ["a-stuck", "b-stuck", "c-stuck"] {
         let path = dir.path().join(name);
         git(&["worktree", "add", "-b", name, path.to_str().unwrap()]);
-        stuck_paths.push(path.canonicalize().unwrap());
+        // The plain form the host records (canonicalize gives \\?\ verbatim paths on Windows).
+        stuck_paths.push(
+            goat2_host_worktree::verbatim::plain_path(&path.canonicalize().unwrap()).into_owned(),
+        );
     }
     let target = dir.path().join("z-target");
     git(&["worktree", "add", "-b", "target", target.to_str().unwrap()]);

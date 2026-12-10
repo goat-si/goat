@@ -471,7 +471,9 @@ mod tests {
     #[tokio::test]
     async fn git_pull_reservation_survives_restart_after_real_git_mutation() {
         use goat2_host_testkit as _;
-        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        // Windows sets USERPROFILE, not HOME.
+        let root = goat2_engine_api::install_lock::user_home()
+            .expect("user home")
             .join(".cache/goat2/scratch/pr_host_methods/pull_receipts");
         if root.exists() {
             std::fs::remove_dir_all(&root).unwrap();
@@ -579,7 +581,8 @@ mod tests {
     #[tokio::test]
     async fn checkout_reservation_survives_restart_and_crash_after_git_mutation() {
         use goat2_host_testkit as _;
-        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        let root = goat2_engine_api::install_lock::user_home()
+            .expect("user home")
             .join(".cache/goat2/scratch/pr_host_methods/review_receipts");
         if root.exists() {
             std::fs::remove_dir_all(&root).unwrap();

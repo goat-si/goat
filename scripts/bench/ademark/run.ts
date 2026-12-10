@@ -236,7 +236,7 @@ export function dropFileCaches(): void {
 export interface BootSample {
   readonly announceMs: number;
   readonly readyMs: number;
-  /** RSS of the host and everything under it after --settle-ms (MB); null where it cannot be read (Windows). */
+  /** RSS of the host and everything under it after --settle-ms (MB); null only when a caller builds a sample by hand. */
   readonly rssMb: number | null;
   /** How many processes ran under the host at that moment; null where it cannot be read. */
   readonly children: number | null;
@@ -395,11 +395,12 @@ export async function bootOnce(host: HostCommand, timeoutMs: number, engine: str
     if (settleMs > 0) await new Promise((done) => setTimeout(done, settleMs));
     if (exited !== null) throw new Error(`goat2-host ended before its footprint was read (${exited})`);
     const footprint = child.pid !== undefined ? readTreeFootprint(child.pid) : null;
-    // ps runs synchronously, so an exit during it is only seen now: let pending exit events land, then check again.
+    // The table is read synchronously, so an exit during it is only seen now: let pending exit events land, then
+    // check again.
     await new Promise((done) => setImmediate(done));
     if (exited !== null) throw new Error(`goat2-host ended while its footprint was read (${exited})`);
-    if (footprint === null && platform() !== "win32") {
-      throw new Error("could not read the goat2-host process tree (the host left or exited, or ps failed)");
+    if (footprint === null) {
+      throw new Error("could not read the goat2-host process tree (the host left or exited, or the process table read failed)");
     }
     return {
       announceMs: announce.ms,

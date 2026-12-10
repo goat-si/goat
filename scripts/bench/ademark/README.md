@@ -38,8 +38,8 @@ sees them move.
 | `GPU_iosurface_regions` | count | report only |
 | `H1_host_announce_ms` | ms | report only (`run.ts --mode host-boot`) |
 | `H2_host_ready_ms` | ms | report only (`run.ts --mode host-boot`) |
-| `H3_host_rss_mb` | MB | report only (`run.ts --mode host-boot`, macOS and Linux) |
-| `H4_host_children` | count | report only (`run.ts --mode host-boot`, macOS and Linux) |
+| `H3_host_rss_mb` | MB | report only (`run.ts --mode host-boot`) |
+| `H4_host_children` | count | report only (`run.ts --mode host-boot`) |
 
 A gated metric measured before but missing after fails as `missing`: the diff cannot show it did not regress.
 `diff.ts` refuses runs from two different machines (OS, CPU model, core count, memory) unless
@@ -47,8 +47,12 @@ A gated metric measured before but missing after fails as `missing`: the diff ca
 
 `run.ts` measures H1 to H4 itself. H3 and H4 are read once `/health` answers and `--settle-ms` (default 1000) has
 passed: the resident memory of goat2-host plus every process under it, and how many processes run under it. They
-are recorded only when every sample has them, and a host that exits while they are read fails the sample; Windows
-has no reading yet, so its runs carry H1 and H2 only. `--merge` replaces H1 to H4 as one set. The A,
+are recorded only when every sample has them, and a host that exits while they are read, or a process table that
+cannot be read, fails the sample. macOS and Linux read `ps`; Windows reads `Win32_Process` through a hidden
+Windows PowerShell 5.1 (pid, parent pid, working set, creation time, numbers only) and counts the working set as
+RSS. On Windows the console host (`conhost.exe`) that the system attaches to every windowless console process is
+left out of both, so the numbers stay comparable with macOS and Linux, and a process whose recorded parent pid
+started after it (a reused pid) is not counted as that parent's child. `--merge` replaces H1 to H4 as one set. The A,
 B and GPU metrics come from the Wave 1 measurement slices. Until a slice
 has its own measuring tool, it writes its median values into the run file with the same schema (`--merge` keeps
 the host-boot metrics already there), and the parser refuses a value that is not the median of the samples given.

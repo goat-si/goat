@@ -361,7 +361,12 @@ describe("ASAR packaging and ElectronAsarIntegrity verification", () => {
     // Refuses symlinks inside sourceDir.
     const symlinkSrc = join(dir, "symlink-src");
     mkdirSync(symlinkSrc, { recursive: true });
-    symlinkSync("/etc/hosts", join(symlinkSrc, "escape"));
+    // Windows refuses file symlinks without Developer Mode or admin rights (EPERM); a directory junction needs
+    // neither, and lstat reports it as a symbolic link just the same, so the refusal is checked on every OS.
+    if (process.platform === "win32") {
+      mkdirSync(join(dir, "outside"));
+      symlinkSync(join(dir, "outside"), join(symlinkSrc, "escape"), "junction");
+    } else symlinkSync("/etc/hosts", join(symlinkSrc, "escape"));
     assert.throws(() => packDirectoryToAsar(symlinkSrc, join(dir, "bad.asar")), /symlink/i);
   });
 

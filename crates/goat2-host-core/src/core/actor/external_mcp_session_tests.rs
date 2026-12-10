@@ -496,6 +496,13 @@ async fn perf_p0_09_opted_in_stdio_server_reaches_the_engine_through_the_lazy_pr
     let ExternalMcpTransport::Stdio { command, args, env } = &server.transport else {
         panic!("stdio expected");
     };
+    if cfg!(windows) {
+        // The lazy proxy needs Unix process groups (core/mcp_lazy.rs): on Windows the opted-in server starts with
+        // the session as configured, and its secret still goes by env only.
+        assert_eq!(command, "private-server");
+        assert_eq!(env["API_KEY"], "VAULT_REVOCATION_SENTINEL");
+        return;
+    }
     assert_eq!(command, "/opt/goat/bin/goat2-acp-mcp-bridge");
     assert_eq!(args[0], "lazy-stdio");
     assert_eq!(args[2], "120");
