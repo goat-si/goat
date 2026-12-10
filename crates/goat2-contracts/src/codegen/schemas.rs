@@ -1,0 +1,360 @@
+//! JSON schema contract generation.
+
+use super::*;
+
+fn safe_integer(schema: &mut Schema) {
+    let Some(obj) = schema.as_object_mut() else {
+        return;
+    };
+    fn tighten(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str, bound: i128) {
+        let keep = obj.get(key).and_then(|v| {
+            v.as_i64()
+                .map(i128::from)
+                .or_else(|| v.as_u64().map(i128::from))
+                .or_else(|| v.as_f64().map(|f| f as i128))
+        });
+        let tighter = match keep {
+            Some(existing) if key == "maximum" => existing.min(bound),
+            Some(existing) => existing.max(bound),
+            None => bound,
+        };
+        obj.insert(key.into(), serde_json::Value::from(tighter as i64));
+    }
+    match obj.get("format").and_then(|f| f.as_str()) {
+        Some("uint64") => {
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
+        }
+        Some("uint32") => {
+            tighten(obj, "maximum", u32::MAX as i128);
+        }
+        Some("int64") => {
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
+            tighten(obj, "minimum", -(limits::MAX_SAFE_WIRE_INTEGER as i128));
+        }
+        _ => {}
+    }
+}
+
+/// Rebuild objects with sorted keys so output does not depend on serde_json's map feature.
+pub fn schema_value<T: JsonSchema>() -> serde_json::Value {
+    let generator = SchemaSettings::draft2020_12()
+        .with_transform(RecursiveTransform(safe_integer))
+        .into_generator();
+    sorted(generator.into_root_schema_for::<T>().to_value())
+}
+
+fn schema_file<T: JsonSchema>(files: &mut Files, name: &str) {
+    let text = serde_json::to_string_pretty(&schema_value::<T>()).expect("schema serializes");
+    files.insert(format!("{SCHEMA_DIR}/{name}.schema.json"), text + "\n");
+}
+
+/// One schema file per root in [ROOTS].
+pub fn render_json_schemas() -> Files {
+    let mut files = Files::new();
+    schema_file::<BotProfile>(&mut files, "BotProfile");
+    schema_file::<BotProposal>(&mut files, "BotProposal");
+    schema_file::<CardFile>(&mut files, "CardFile");
+    schema_file::<ChannelAttentionEvent>(&mut files, "ChannelAttentionEvent");
+    schema_file::<DecisionAnswerInput>(&mut files, "DecisionAnswerInput");
+    schema_file::<DecisionEscalateInput>(&mut files, "DecisionEscalateInput");
+    schema_file::<DecisionItem>(&mut files, "DecisionItem");
+    schema_file::<DecisionRequestInput>(&mut files, "DecisionRequestInput");
+    schema_file::<DeviceSettings>(&mut files, "DeviceSettings");
+    schema_file::<ProviderProbeResult>(&mut files, "ProviderProbeResult");
+    schema_file::<ServerProviderEntry>(&mut files, "ServerProviderEntry");
+    schema_file::<ClientFrame>(&mut files, "ClientFrame");
+    schema_file::<Fold>(&mut files, "Fold");
+    schema_file::<GoatProjectFile>(&mut files, "GoatProjectFile");
+    schema_file::<HostSettingsFile>(&mut files, "HostSettingsFile");
+    schema_file::<ProjectSearchEntriesInput>(&mut files, "ProjectSearchEntriesInput");
+    schema_file::<ProjectSearchEntriesResult>(&mut files, "ProjectSearchEntriesResult");
+    schema_file::<ProjectSearchContentsInput>(&mut files, "ProjectSearchContentsInput");
+    schema_file::<ProjectSearchContentsResult>(&mut files, "ProjectSearchContentsResult");
+    schema_file::<ProjectEntriesFailure>(&mut files, "ProjectEntriesFailure");
+    schema_file::<ProjectsFile>(&mut files, "ProjectsFile");
+    schema_file::<Project>(&mut files, "Project");
+    schema_file::<ProjectCloneInput>(&mut files, "ProjectCloneInput");
+    schema_file::<ProjectCloneResult>(&mut files, "ProjectCloneResult");
+    schema_file::<ProjectCloneSnapshot>(&mut files, "ProjectCloneSnapshot");
+    schema_file::<ProjectCloneStarted>(&mut files, "ProjectCloneStarted");
+    schema_file::<ProjectCloneActionResult>(&mut files, "ProjectCloneActionResult");
+    schema_file::<ProjectCreateInput>(&mut files, "ProjectCreateInput");
+    schema_file::<ProjectCreateResult>(&mut files, "ProjectCreateResult");
+    schema_file::<ProjectDeleteInput>(&mut files, "ProjectDeleteInput");
+    schema_file::<ProjectOpened>(&mut files, "ProjectOpened");
+    schema_file::<ProjectListInput>(&mut files, "ProjectListInput");
+    schema_file::<ProjectListResult>(&mut files, "ProjectListResult");
+    schema_file::<ProjectReadInput>(&mut files, "ProjectReadInput");
+    schema_file::<ProjectReadResult>(&mut files, "ProjectReadResult");
+    schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
+    schema_file::<HostFrame>(&mut files, "HostFrame");
+    schema_file::<MeshCache>(&mut files, "MeshCache");
+    schema_file::<StorageCleanupSettings>(&mut files, "StorageCleanupSettings");
+    schema_file::<StorageCleanupReport>(&mut files, "StorageCleanupReport");
+    schema_file::<StorageCleanupRun>(&mut files, "StorageCleanupRun");
+    schema_file::<ThreadWorkspaceStatus>(&mut files, "ThreadWorkspaceStatus");
+    schema_file::<ThreadWorkspaceRestoreResult>(&mut files, "ThreadWorkspaceRestoreResult");
+    schema_file::<WorktreeCleanupPreview>(&mut files, "WorktreeCleanupPreview");
+    schema_file::<WorktreeSnapshot>(&mut files, "WorktreeSnapshot");
+    schema_file::<WorktreeInventory>(&mut files, "WorktreeInventory");
+    schema_file::<WorktreeInventoryRow>(&mut files, "WorktreeInventoryRow");
+    schema_file::<WorktreeInventoryThread>(&mut files, "WorktreeInventoryThread");
+    schema_file::<WorktreeInventoryCleanup>(&mut files, "WorktreeInventoryCleanup");
+    schema_file::<WorktreeSnapshotRow>(&mut files, "WorktreeSnapshotRow");
+    schema_file::<WorktreeRemoval>(&mut files, "WorktreeRemoval");
+    schema_file::<ThreadWorkspaceRestoreFailure>(&mut files, "ThreadWorkspaceRestoreFailure");
+    schema_file::<WorktreeCleanup>(&mut files, "WorktreeCleanup");
+    schema_file::<WorktreeCleanupRules>(&mut files, "WorktreeCleanupRules");
+    schema_file::<WorktreeCleanupPatch>(&mut files, "WorktreeCleanupPatch");
+    schema_file::<StorageCleanupSettingsPatch>(&mut files, "StorageCleanupSettingsPatch");
+    schema_file::<StorageCleanupReportEntry>(&mut files, "StorageCleanupReportEntry");
+    schema_file::<PhoneRow>(&mut files, "PhoneRow");
+    schema_file::<PhoneInvite>(&mut files, "PhoneInvite");
+    schema_file::<PhoneTrustLevel>(&mut files, "PhoneTrustLevel");
+    schema_file::<AttachmentUploadRequest>(&mut files, "AttachmentUploadRequest");
+    schema_file::<AttachmentUploadUrl>(&mut files, "AttachmentUploadUrl");
+    schema_file::<ComputerUsePermissions>(&mut files, "ComputerUsePermissions");
+    schema_file::<MeshCacheEntry>(&mut files, "MeshCacheEntry");
+    schema_file::<ThreadStartMcpInput>(&mut files, "ThreadStartMcpInput");
+    schema_file::<ThreadStartMcpResult>(&mut files, "ThreadStartMcpResult");
+    schema_file::<ThreadLaunchMcpInput>(&mut files, "ThreadLaunchMcpInput");
+    schema_file::<ThreadLaunchMcpResult>(&mut files, "ThreadLaunchMcpResult");
+    schema_file::<ThreadReplyWait>(&mut files, "ThreadReplyWait");
+    schema_file::<ThreadReplyOutcome>(&mut files, "ThreadReplyOutcome");
+    schema_file::<ThreadRepliesSnapshot>(&mut files, "ThreadRepliesSnapshot");
+    schema_file::<ThreadRepliesInbox>(&mut files, "ThreadRepliesInbox");
+    schema_file::<ReviewFindingsRecordMcpInput>(&mut files, "ReviewFindingsRecordMcpInput");
+    schema_file::<ReviewFindingsRecordMcpResult>(&mut files, "ReviewFindingsRecordMcpResult");
+    schema_file::<PullRequestActionMcpInput>(&mut files, "PullRequestActionMcpInput");
+    schema_file::<PullRequestActionMcpResult>(&mut files, "PullRequestActionMcpResult");
+    schema_file::<MachineRef>(&mut files, "MachineRef");
+    schema_file::<MachineDecommissionRecord>(&mut files, "MachineDecommissionRecord");
+    schema_file::<MachineDecommissionOptions>(&mut files, "MachineDecommissionOptions");
+    schema_file::<MachineStatus>(&mut files, "MachineStatus");
+    schema_file::<HostSample>(&mut files, "HostSample");
+    schema_file::<FleetMachineWork>(&mut files, "FleetMachineWork");
+    schema_file::<FleetAgentWork>(&mut files, "FleetAgentWork");
+    schema_file::<FleetMachine>(&mut files, "FleetMachine");
+    schema_file::<FleetSnapshot>(&mut files, "FleetSnapshot");
+    schema_file::<FleetRelayUsage>(&mut files, "FleetRelayUsage");
+    schema_file::<FleetAlert>(&mut files, "FleetAlert");
+    schema_file::<FleetSummary>(&mut files, "FleetSummary");
+    schema_file::<FleetMachineSummary>(&mut files, "FleetMachineSummary");
+    schema_file::<MeshHello>(&mut files, "MeshHello");
+    schema_file::<PeerFrame>(&mut files, "PeerFrame");
+    schema_file::<HostJsonFile>(&mut files, "HostJsonFile");
+    schema_file::<ServerOwnerLogLine>(&mut files, "ServerOwnerLogLine");
+    schema_file::<HostEngineGroup>(&mut files, "HostEngineGroup");
+    schema_file::<DirectRoute>(&mut files, "DirectRoute");
+    schema_file::<HostPressureReason>(&mut files, "HostPressureReason");
+    schema_file::<ProviderRouteHealth>(&mut files, "ProviderRouteHealth");
+    schema_file::<HostPressure>(&mut files, "HostPressure");
+    schema_file::<HostDiskPressure>(&mut files, "HostDiskPressure");
+    schema_file::<HostAdmission>(&mut files, "HostAdmission");
+    schema_file::<LogEvent>(&mut files, "LogEvent");
+    schema_file::<LogHeader>(&mut files, "LogHeader");
+    schema_file::<LogLine>(&mut files, "LogLine");
+    schema_file::<ProviderCapabilities>(&mut files, "ProviderCapabilities");
+    schema_file::<ThreadCard>(&mut files, "ThreadCard");
+    schema_file::<TurnItem>(&mut files, "TurnItem");
+    schema_file::<TurnItemBody>(&mut files, "TurnItemBody");
+    schema_file::<AgentCursorSnapshot>(&mut files, "AgentCursorSnapshot");
+    schema_file::<DiffScope>(&mut files, "DiffScope");
+    schema_file::<EngineDiagnosis>(&mut files, "EngineDiagnosis");
+    schema_file::<ProviderUsageSnapshot>(&mut files, "ProviderUsageSnapshot");
+    schema_file::<UsageLedgerSnapshot>(&mut files, "UsageLedgerSnapshot");
+    schema_file::<PullRequestDetailTab>(&mut files, "PullRequestDetailTab");
+    schema_file::<PullRequestListState>(&mut files, "PullRequestListState");
+    schema_file::<PullRequestInvolvement>(&mut files, "PullRequestInvolvement");
+    schema_file::<PullRequestListCursor>(&mut files, "PullRequestListCursor");
+    schema_file::<PullRequestListResult>(&mut files, "PullRequestListResult");
+    schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
+    schema_file::<PullRequestRef>(&mut files, "PullRequestRef");
+    schema_file::<PullRequestDetail>(&mut files, "PullRequestDetail");
+    schema_file::<IssueDetail>(&mut files, "IssueDetail");
+    schema_file::<IssueCommentPage>(&mut files, "IssueCommentPage");
+    schema_file::<IssueSearchPage>(&mut files, "IssueSearchPage");
+    schema_file::<IssueListItem>(&mut files, "IssueListItem");
+    schema_file::<RequiredCheckPolicyState>(&mut files, "RequiredCheckPolicyState");
+    schema_file::<RequiredCheckContext>(&mut files, "RequiredCheckContext");
+    schema_file::<RequiredCheckApp>(&mut files, "RequiredCheckApp");
+    schema_file::<RequiredCheckPolicy>(&mut files, "RequiredCheckPolicy");
+    schema_file::<PullRequestMergeQueueRemoval>(&mut files, "PullRequestMergeQueueRemoval");
+    schema_file::<PullRequestMergeQueue>(&mut files, "PullRequestMergeQueue");
+    schema_file::<PullRequestClosingIssue>(&mut files, "PullRequestClosingIssue");
+    schema_file::<PullRequestClosingIssues>(&mut files, "PullRequestClosingIssues");
+    schema_file::<PullRequestPermissionsResult>(&mut files, "PullRequestPermissionsResult");
+    schema_file::<IssueWriteInput>(&mut files, "IssueWriteInput");
+    schema_file::<IssueWriteResult>(&mut files, "IssueWriteResult");
+    schema_file::<PullRequestActionInput>(&mut files, "PullRequestActionInput");
+    schema_file::<PullRequestUpdateInput>(&mut files, "PullRequestUpdateInput");
+    schema_file::<PullRequestCommentInput>(&mut files, "PullRequestCommentInput");
+    schema_file::<PullRequestCommentUpdateInput>(&mut files, "PullRequestCommentUpdateInput");
+    schema_file::<PullRequestSubmitReviewInput>(&mut files, "PullRequestSubmitReviewInput");
+    schema_file::<PullRequestThreadReplyInput>(&mut files, "PullRequestThreadReplyInput");
+    schema_file::<PullRequestThreadResolutionInput>(&mut files, "PullRequestThreadResolutionInput");
+    schema_file::<PullRequestReactionInput>(&mut files, "PullRequestReactionInput");
+    schema_file::<PullRequestFileViewedInput>(&mut files, "PullRequestFileViewedInput");
+    schema_file::<PullRequestReviewerCandidatesInput>(
+        &mut files,
+        "PullRequestReviewerCandidatesInput",
+    );
+    schema_file::<PullRequestAssigneeCandidatesInput>(
+        &mut files,
+        "PullRequestAssigneeCandidatesInput",
+    );
+    schema_file::<PullRequestReviewerRequestInput>(&mut files, "PullRequestReviewerRequestInput");
+    schema_file::<PullRequestLabelChangeInput>(&mut files, "PullRequestLabelChangeInput");
+    schema_file::<PullRequestAssigneeChangeInput>(&mut files, "PullRequestAssigneeChangeInput");
+    schema_file::<PullRequestReviewerCandidateList>(&mut files, "PullRequestReviewerCandidateList");
+    schema_file::<PullRequestLabelCandidateList>(&mut files, "PullRequestLabelCandidateList");
+    schema_file::<PullRequestAssigneeCandidateList>(&mut files, "PullRequestAssigneeCandidateList");
+    schema_file::<PullRequestMilestoneCandidatesInput>(
+        &mut files,
+        "PullRequestMilestoneCandidatesInput",
+    );
+    schema_file::<PullRequestMilestoneChangeInput>(&mut files, "PullRequestMilestoneChangeInput");
+    schema_file::<PullRequestMilestoneCandidateList>(
+        &mut files,
+        "PullRequestMilestoneCandidateList",
+    );
+    schema_file::<PullRequestCheck>(&mut files, "PullRequestCheck");
+    schema_file::<PullRequestReactionContent>(&mut files, "PullRequestReactionContent");
+    schema_file::<PullRequestCommentKind>(&mut files, "PullRequestCommentKind");
+    schema_file::<PullRequestDiffSide>(&mut files, "PullRequestDiffSide");
+    schema_file::<PullRequestChangeType>(&mut files, "PullRequestChangeType");
+    schema_file::<PullRequestReaction>(&mut files, "PullRequestReaction");
+    schema_file::<PullRequestComment>(&mut files, "PullRequestComment");
+    schema_file::<PullRequestThreadComment>(&mut files, "PullRequestThreadComment");
+    schema_file::<PullRequestReviewThread>(&mut files, "PullRequestReviewThread");
+    schema_file::<PullRequestOverviewThread>(&mut files, "PullRequestOverviewThread");
+    schema_file::<PullRequestCommit>(&mut files, "PullRequestCommit");
+    schema_file::<PullRequestActivity>(&mut files, "PullRequestActivity");
+    schema_file::<PullRequestDiffRevision>(&mut files, "PullRequestDiffRevision");
+    schema_file::<PullRequestReadArgs>(&mut files, "PullRequestReadArgs");
+    schema_file::<PullRequestDiffArgs>(&mut files, "PullRequestDiffArgs");
+    schema_file::<GitPreparePullRequestThreadArgs>(&mut files, "GitPreparePullRequestThreadArgs");
+    schema_file::<PullRequestOmittedFileStat>(&mut files, "PullRequestOmittedFileStat");
+    schema_file::<PullRequestDiffResult>(&mut files, "PullRequestDiffResult");
+    schema_file::<PullRequestDiffFileContentsArgs>(&mut files, "PullRequestDiffFileContentsArgs");
+    schema_file::<PullRequestDiffFileContentsResult>(
+        &mut files,
+        "PullRequestDiffFileContentsResult",
+    );
+    schema_file::<PullRequestLinkedThread>(&mut files, "PullRequestLinkedThread");
+    schema_file::<PullRequestLinkedThreads>(&mut files, "PullRequestLinkedThreads");
+    schema_file::<MergeCapabilities>(&mut files, "MergeCapabilities");
+    schema_file::<ForgeProviderStatus>(&mut files, "ForgeProviderStatus");
+    schema_file::<ProviderAuth>(&mut files, "ProviderAuth");
+    schema_file::<ProviderAccount>(&mut files, "ProviderAccount");
+
+    schema_file::<RightPanelKind>(&mut files, "RightPanelKind");
+    schema_file::<ScreenRunRequest>(&mut files, "ScreenRunRequest");
+    schema_file::<ScreenRunResult>(&mut files, "ScreenRunResult");
+    schema_file::<SecretRequest>(&mut files, "SecretRequest");
+    schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
+    schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
+    schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");
+    schema_file::<WorktreesDirectoryStatus>(&mut files, "WorktreesDirectoryStatus");
+    schema_file::<WorktreeMcpHandoffInput>(&mut files, "WorktreeMcpHandoffInput");
+    schema_file::<WorktreeMcpHandoffResult>(&mut files, "WorktreeMcpHandoffResult");
+    schema_file::<WorktreeMcpSetupScriptStatus>(&mut files, "WorktreeMcpSetupScriptStatus");
+    schema_file::<WorktreeMcpContinuationStatus>(&mut files, "WorktreeMcpContinuationStatus");
+    schema_file::<WorktreeMcpStatusResult>(&mut files, "WorktreeMcpStatusResult");
+    schema_file::<WorktreeMcpFailure>(&mut files, "WorktreeMcpFailure");
+    schema_file::<WorktreeMcpBoundThread>(&mut files, "WorktreeMcpBoundThread");
+    schema_file::<WorktreeMcpInventoryEntry>(&mut files, "WorktreeMcpInventoryEntry");
+    schema_file::<WorktreeMcpInventoryInput>(&mut files, "WorktreeMcpInventoryInput");
+    schema_file::<WorktreeMcpInventoryResult>(&mut files, "WorktreeMcpInventoryResult");
+    schema_file::<WorktreeMcpRemoveInput>(&mut files, "WorktreeMcpRemoveInput");
+    schema_file::<WorktreeMcpRemoveResult>(&mut files, "WorktreeMcpRemoveResult");
+    schema_file::<WorktreeMcpCleanupInput>(&mut files, "WorktreeMcpCleanupInput");
+    schema_file::<WorktreeMcpCleanupEntry>(&mut files, "WorktreeMcpCleanupEntry");
+    schema_file::<WorktreeMcpCleanupResult>(&mut files, "WorktreeMcpCleanupResult");
+    schema_file::<ThreadOrganizeInput>(&mut files, "ThreadOrganizeInput");
+    schema_file::<ThreadOrganizeResult>(&mut files, "ThreadOrganizeResult");
+    schema_file::<OrchestratorMcpThreadSearchInput>(&mut files, "OrchestratorMcpThreadSearchInput");
+    schema_file::<OrchestratorMcpThreadSearchMatch>(&mut files, "OrchestratorMcpThreadSearchMatch");
+    schema_file::<OrchestratorMcpThreadSearchResult>(
+        &mut files,
+        "OrchestratorMcpThreadSearchResult",
+    );
+    schema_file::<RequestSecretInput>(&mut files, "RequestSecretInput");
+    schema_file::<RequestSecretResult>(&mut files, "RequestSecretResult");
+    schema_file::<GlobalSkillsInventory>(&mut files, "GlobalSkillsInventory");
+    schema_file::<DesktopAppsListing>(&mut files, "DesktopAppsListing");
+    schema_file::<McpServerConfig>(&mut files, "McpServerConfig");
+    schema_file::<McpServerInput>(&mut files, "McpServerInput");
+    schema_file::<McpOAuthStatusResponse>(&mut files, "McpOAuthStatusResponse");
+    schema_file::<McpOAuthLoginRequest>(&mut files, "McpOAuthLoginRequest");
+    schema_file::<McpOAuthLoginResponse>(&mut files, "McpOAuthLoginResponse");
+    schema_file::<McpOAuthRevokeRequest>(&mut files, "McpOAuthRevokeRequest");
+    schema_file::<McpOAuthErrorBody>(&mut files, "McpOAuthErrorBody");
+    schema_file::<MemoryFileEntry>(&mut files, "MemoryFileEntry");
+    schema_file::<MemoryFileDocument>(&mut files, "MemoryFileDocument");
+    schema_file::<MemorySearchResult>(&mut files, "MemorySearchResult");
+    schema_file::<MemoryEditResult>(&mut files, "MemoryEditResult");
+    schema_file::<MemoryRememberResult>(&mut files, "MemoryRememberResult");
+    schema_file::<MemoryForgetResult>(&mut files, "MemoryForgetResult");
+    schema_file::<MemorySourceResult>(&mut files, "MemorySourceResult");
+    schema_file::<MemoryBudgetSnapshot>(&mut files, "MemoryBudgetSnapshot");
+    schema_file::<MemoryStatusSnapshot>(&mut files, "MemoryStatusSnapshot");
+    schema_file::<MemoryCompactResult>(&mut files, "MemoryCompactResult");
+    schema_file::<MemoryRebuildIndexResult>(&mut files, "MemoryRebuildIndexResult");
+    schema_file::<MemorySyncFrame>(&mut files, "MemorySyncFrame");
+    schema_file::<MemorySyncOp>(&mut files, "MemorySyncOp");
+    schema_file::<MemorySyncStatusSnapshot>(&mut files, "MemorySyncStatusSnapshot");
+    schema_file::<CssSanitizerRejection>(&mut files, "CssSanitizerRejection");
+    schema_file::<ClientAppearanceSettingsFile>(&mut files, "ClientAppearanceSettingsFile");
+    schema_file::<KeybindingsFile>(&mut files, "KeybindingsFile");
+    schema_file::<AppearanceThemeReadResult>(&mut files, "AppearanceThemeReadResult");
+    schema_file::<AppearanceThemeSetInput>(&mut files, "AppearanceThemeSetInput");
+    schema_file::<AppearanceThemeSetResult>(&mut files, "AppearanceThemeSetResult");
+    schema_file::<MachineColorSetInput>(&mut files, "MachineColorSetInput");
+    schema_file::<MachineColorSetResult>(&mut files, "MachineColorSetResult");
+    schema_file::<ReplyAddress>(&mut files, "ReplyAddress");
+    schema_file::<SlackAuthMode>(&mut files, "SlackAuthMode");
+    schema_file::<SlackBotBinding>(&mut files, "SlackBotBinding");
+    schema_file::<SlackChannelScope>(&mut files, "SlackChannelScope");
+    schema_file::<SlackConnectionConfig>(&mut files, "SlackConnectionConfig");
+    schema_file::<SlackConnectionStatus>(&mut files, "SlackConnectionStatus");
+    schema_file::<SlackDeliveryError>(&mut files, "SlackDeliveryError");
+    schema_file::<SlackLeaseState>(&mut files, "SlackLeaseState");
+    schema_file::<SlackOutboxEntry>(&mut files, "SlackOutboxEntry");
+    schema_file::<SlackOutboxStatus>(&mut files, "SlackOutboxStatus");
+    schema_file::<SlackToolOptIns>(&mut files, "SlackToolOptIns");
+    schema_file::<OwnerProfile>(&mut files, "OwnerProfile");
+    schema_file::<AccountState>(&mut files, "AccountState");
+    schema_file::<EntitlementSnapshot>(&mut files, "EntitlementSnapshot");
+    schema_file::<EarlyAccessState>(&mut files, "EarlyAccessState");
+    schema_file::<EarlyAccessRedeemRequest>(&mut files, "EarlyAccessRedeemRequest");
+    schema_file::<EarlyAccessRedeemResult>(&mut files, "EarlyAccessRedeemResult");
+    schema_file::<ConnectStatus>(&mut files, "ConnectStatus");
+    schema_file::<ConnectInvite>(&mut files, "ConnectInvite");
+    schema_file::<GuestShareRecord>(&mut files, "GuestShareRecord");
+    schema_file::<GuestShareCreateInput>(&mut files, "GuestShareCreateInput");
+    schema_file::<GuestShareSnapshotView>(&mut files, "GuestShareSnapshotView");
+    schema_file::<WebhookIngressConfig>(&mut files, "WebhookIngressConfig");
+    schema_file::<WebhookIngressDecision>(&mut files, "WebhookIngressDecision");
+    schema_file::<MemoryDreamReport>(&mut files, "MemoryDreamReport");
+    schema_file::<MemoryDreamPendingApproval>(&mut files, "MemoryDreamPendingApproval");
+    schema_file::<TurnMemoryReceipt>(&mut files, "TurnMemoryReceipt");
+    schema_file::<BotNoteSearchResult>(&mut files, "BotNoteSearchResult");
+    schema_file::<CodeRunRequest>(&mut files, "CodeRunRequest");
+    schema_file::<CodeRunLimitsInput>(&mut files, "CodeRunLimitsInput");
+    schema_file::<ProviderCodeMode>(&mut files, "ProviderCodeMode");
+    schema_file::<CodeCellApprovalMeta>(&mut files, "CodeCellApprovalMeta");
+    schema_file::<SidecarSlotState>(&mut files, "SidecarSlotState");
+    schema_file::<SidecarBackpressurePolicy>(&mut files, "SidecarBackpressurePolicy");
+    schema_file::<SidecarSlotSummary>(&mut files, "SidecarSlotSummary");
+    schema_file::<SidecarEventEnvelope>(&mut files, "SidecarEventEnvelope");
+    schema_file::<SidecarOutboundMessage>(&mut files, "SidecarOutboundMessage");
+    schema_file::<SidecarHealthPayload>(&mut files, "SidecarHealthPayload");
+    schema_file::<DevImportStatus>(&mut files, "DevImportStatus");
+    schema_file::<DevImportSectionStatus>(&mut files, "DevImportSectionStatus");
+    schema_file::<DevImportReport>(&mut files, "DevImportReport");
+    schema_file::<GitPullRequest>(&mut files, "GitPullRequest");
+    schema_file::<GitPullResult>(&mut files, "GitPullResult");
+    schema_file::<ThreadCardPullRequest>(&mut files, "ThreadCardPullRequest");
+    files
+}

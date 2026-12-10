@@ -34,7 +34,7 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
     if let Some(found) = t
         .registry
         .lock()
-        .expect("registry")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .attached
         .get(&t.address)
         && found.exited().is_none()
@@ -56,7 +56,7 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         // event"): the ended attach and its last output stand until the core says `restarted`.
         Err(HcError::Rpc { kind, .. })
             if kind == "unavailable"
-                && let Some(ended) = t.registry.lock().expect("registry").attached.get(&t.address).cloned() =>
+                && let Some(ended) = t.registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).attached.get(&t.address).cloned() =>
         {
             return Ok(ended);
         }
@@ -90,7 +90,10 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         resize_order: tokio::sync::Mutex::new(()),
     });
     {
-        let mut registry = t.registry.lock().expect("registry");
+        let mut registry = t
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         registry.ended.retain(|a| a != &t.address);
         registry
             .attached
@@ -112,7 +115,10 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         Err(_) => false,
     };
     if !still_owned {
-        t.registry.lock().expect("registry").revoke(&t.address);
+        t.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .revoke(&t.address);
         return Err(TerminalError::NotOwned(t.address));
     }
     // A revoke that ran meanwhile set `revoked`; `live()` checks it too.
@@ -135,7 +141,10 @@ async fn pump(
             StreamEvent::Data(bytes) => {
                 let n = bytes.len();
                 {
-                    let mut state = attached.state.lock().expect("terminal state");
+                    let mut state = attached
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     // Checked under the lock `revoke` takes, so no output follows its `Exited`.
                     if state.exited.is_some() {
                         continue;
@@ -166,12 +175,18 @@ async fn pump(
             StreamEvent::Resize { cols, rows } => {
                 // Another client of the core set this grid; a repeat of the one we have says nothing.
                 // A resize of ours still queued is written after this one and ends the grid.
-                let mut state = attached.state.lock().expect("terminal state");
+                let mut state = attached
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 state.applied(&attached.events, (cols, rows));
             }
             StreamEvent::Closed(reason) => {
                 {
-                    let mut state = attached.state.lock().expect("terminal state");
+                    let mut state = attached
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if state.exited.is_none() {
                         state.exited = Some(reason.clone());
                         let _ = attached.events.send(TerminalEvent::Exited { reason });
@@ -180,7 +195,7 @@ async fn pump(
                 if let Some(registry) = registry.upgrade() {
                     registry
                         .lock()
-                        .expect("registry")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .ended(&address, &attached);
                 }
                 return;
@@ -242,14 +257,17 @@ pub(super) async fn watch_labels(
                             .thread_of_labels(params["data"].get("labels"))
                             .is_none()
                     {
-                        registry.lock().expect("registry").revoke(address);
+                        registry
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .revoke(address);
                     }
                 }
                 Some("event") if params["type"] == "restarted" => {
                     let ended = params["terminal"].as_str().and_then(|address| {
                         registry
                             .lock()
-                            .expect("registry")
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .attached
                             .get(address)
                             .cloned()
@@ -265,7 +283,7 @@ pub(super) async fn watch_labels(
                     let attached = params["terminal"].as_str().and_then(|address| {
                         registry
                             .lock()
-                            .expect("registry")
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .attached
                             .get(address)
                             .cloned()
@@ -285,7 +303,9 @@ pub(super) async fn watch_labels(
                         .filter(|r| owner.info(r).is_some())
                         .filter_map(|r| r["address"].as_str())
                         .collect();
-                    let mut registry = registry.lock().expect("registry");
+                    let mut registry = registry
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let gone: Vec<String> = registry
                         .attached
                         .iter()

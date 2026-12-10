@@ -56,6 +56,8 @@ export interface SeamRepo {
 
 export const PHONE_PROTOCOL = "crates/goat2-phone/src/protocol.rs";
 export const PHONE_ADAPTER_FILES = ["crates/goat2-phone/src/adapter.rs", "crates/goat2-phone/src/engine.rs"];
+/** Submodules of the adapter and engine: their production files dispatch PhoneCommand variants too. */
+export const PHONE_ADAPTER_DIRS = ["crates/goat2-phone/src/adapter/", "crates/goat2-phone/src/engine/"];
 export const PHONE_PORT = "crates/goat2-host-screen/src/screen/phone_port.rs";
 export const SCREEN_PRELUDE = "crates/goat2-screen-cell/src/prelude.js";
 /** Screen-run method names that differ from the snake_case of PhoneCommand::method_name (reviewed renames). */
@@ -183,7 +185,10 @@ export function auditPhoneCommandWiring(repo: SeamRepo): string[] {
     const body = withStrings.slice(open, closeOf(rustProductionMask(protocol), open));
     for (const m of body.matchAll(/\bSelf::(\w+)[^=]*=>\s*"([^"]+)"/gu)) methodNames.set(m[1] ?? "", m[2] ?? "");
   }
-  const adapterCode = PHONE_ADAPTER_FILES.map((file) => rustProductionMask(must(repo, file))).join("\n");
+  const adapterSubmodules = repo.files
+    .filter((file) => PHONE_ADAPTER_DIRS.some((dir) => file.startsWith(dir)) && file.endsWith(".rs") && isProductionRust(file))
+    .sort();
+  const adapterCode = [...PHONE_ADAPTER_FILES, ...adapterSubmodules].map((file) => rustProductionMask(must(repo, file))).join("\n");
   const portMethods = new Set([...rustProductionMask(must(repo, PHONE_PORT), true).matchAll(/"(phone_\w+)"/gu)].map((m) => m[1]));
   const preludeMethods = new Set([...must(repo, SCREEN_PRELUDE).matchAll(/\bphoneCall\(\s*['"](phone_\w+)['"]/gu)].map((m) => m[1]));
   const items: string[] = [];
