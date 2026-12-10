@@ -10,6 +10,7 @@ mod items;
 mod launch;
 mod probe;
 mod screen_approval;
+mod session;
 mod text_generation;
 mod usage;
 mod wire;

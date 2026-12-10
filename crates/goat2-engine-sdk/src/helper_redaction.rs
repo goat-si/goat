@@ -24,7 +24,13 @@ impl HelperRedaction {
     /// Collect all session-owned secrets (GOAT MCP bearer token, redactable external MCP secrets +
     /// bare bearer tokens >= 8 chars, external server password, and optional private instance home).
     pub(crate) fn from_spec(spec: &SessionSpec) -> Self {
-        let mut extra = Vec::new();
+        Self::from_spec_with(spec, &[])
+    }
+
+    /// [Self::from_spec] plus further exact-match secrets (the native Muse driver adds the launch
+    /// environment's secret-named values the engine helper's own redactor collected, redact.ts).
+    pub(crate) fn from_spec_with(spec: &SessionSpec, more: &[String]) -> Self {
+        let mut extra: Vec<String> = more.to_vec();
         for value in spec
             .external_mcp_servers
             .iter()

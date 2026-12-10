@@ -1,0 +1,391 @@
+//! Turn admission, continuations, steering and interrupts (index.ts `startTurn`, `startContinuation`,
+//! `steer`, `interrupt`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_contracts::RuntimeMode;
+use goat2_engine_api::{
+    EngineError, EngineInput, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SteerResult, TurnSettings,
+    TurnStartResult,
+};
+use serde_json::{Map, Value, json};
+
+use super::Inner;
+use super::state::{State, Turn};
+use crate::muse::attachments::{build_input_parts, build_text_parts};
+use crate::muse::wire::{MspError, mint_command_id};
+
+/// index.ts `interrupt`: how long a stop may take before the session is given up.
+const INTERRUPT_CONFIRM: Duration = Duration::from_secs(30);
+
+/// The helper session refuses unknown attachment kinds before the engine sees the input.
+fn unsupported_attachment(inputs: &[EngineInput]) -> Option<String> {
+    inputs
+        .iter()
+        .flat_map(|input| &input.attachments)
+        .find_map(|attachment| {
+            if let goat2_contracts::ChatAttachmentType::Unknown(kind) = &attachment.kind {
+                Some(format!("Unsupported attachment type: {kind}"))
+            } else {
+                None
+            }
+        })
+}
+
+/// helper/session.rs `safe_runtime_mode`.
+fn safe_mode(mode: &RuntimeMode) -> RuntimeMode {
+    match mode {
+        RuntimeMode::Unknown(_) => RuntimeMode::ApprovalRequired,
+        mode => mode.clone(),
+    }
+}
+
+fn declined(reason: &str) -> TurnStartResult {
+    TurnStartResult::Declined {
+        reason: reason.to_string(),
+    }
+}
+
+fn unknown(reason: &str) -> TurnStartResult {
+    TurnStartResult::Unknown {
+        reason: reason.to_string(),
+    }
+}
+
+/// `textInput`: the inputs' texts, joined.
+fn display_text(inputs: &[EngineInput]) -> String {
+    inputs
+        .iter()
+        .map(|input| input.text.as_str())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The input parts (index.ts: `buildMuseInputParts` when any input has attachments, else
+/// `buildMuseTextParts`). Attachment files are read off the runtime.
+async fn input_parts(
+    inner: &Arc<Inner>,
+    inputs: &[EngineInput],
+    preamble: Option<String>,
+) -> Result<Vec<Value>, String> {
+    if !inputs.iter().any(|input| !input.attachments.is_empty()) {
+        return build_text_parts(inputs, preamble.as_deref());
+    }
+    let inputs = inputs.to_vec();
+    let thread = inner.config.thread_id.clone();
+    let resolver = inner.attachments.clone();
+    tokio::task::spawn_blocking(move || {
+        build_input_parts(&inputs, &thread, resolver.as_ref(), preamble.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| Err("Cannot read Muse image".to_string()))
+}
+
+/// Replays the events queued while a turn was being admitted, then lets new ones through
+/// (index.ts: the `setImmediate` drain). Runs under the state lock, so nothing overtakes the queue.
+fn drain(inner: &Arc<Inner>, state: &mut State, turn_id: &str) {
+    let Some(turn) = state.active.as_mut().filter(|turn| turn.id == turn_id) else {
+        return;
+    };
+    turn.draining = false;
+    let queued = std::mem::take(&mut turn.queue);
+    for (method, params) in queued {
+        inner.notify(state, &method, params);
+    }
+}
+
+/// index.ts `startTurn`.
+pub(super) async fn start_turn(
+    inner: &Arc<Inner>,
+    inputs: Vec<EngineInput>,
+    settings: &TurnSettings,
+    gate: Option<Arc<dyn SendGate>>,
+) -> TurnStartResult {
+    if let Some(reason) = unsupported_attachment(&inputs) {
+        return TurnStartResult::Declined { reason };
+    }
+    let preamble = {
+        let mut state = inner.lock();
+        if state.closed {
+            return declined("Muse host is closed");
+        }
+        if state.uncertain {
+            return declined("Muse turn admission requires session recovery");
+        }
+        if state.active.is_some() || state.starting {
+            return declined("Muse already has an active turn");
+        }
+        if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
+            return declined("Model selection belongs to another Muse instance");
+        }
+        if safe_mode(&settings.runtime_mode) != inner.config.runtime_mode {
+            return declined("Runtime mode changes require a fresh Muse host");
+        }
+        state.starting = true;
+        state.preamble.clone()
+    };
+    let result = admit(inner, &inputs, settings, gate, preamble).await;
+    inner.lock().starting = false;
+    result
+}
+
+/// The body of `startTurn` between `starting = true` and `finally`.
+async fn admit(
+    inner: &Arc<Inner>,
+    inputs: &[EngineInput],
+    settings: &TurnSettings,
+    gate: Option<Arc<dyn SendGate>>,
+    preamble: String,
+) -> TurnStartResult {
+    let parts = match input_parts(inner, inputs, Some(preamble)).await {
+        Ok(parts) => parts,
+        Err(reason) => return declined(&reason),
+    };
+    let model = settings.model_selection.model.clone();
+    let (closed, same_model) = {
+        let state = inner.lock();
+        (state.closed, state.model == model)
+    };
+    if closed {
+        return declined("Muse host is closed");
+    }
+    if !same_model {
+        let mut params = Map::new();
+        params.insert(
+            "model".into(),
+            json!({ "modelId": model, "providerId": "meta" }),
+        );
+        if let Err(error) = inner.command("session/setModel", params, None, None).await {
+            return admission_failed(inner, &error, false);
+        }
+        inner.lock().model = model;
+    }
+    let id = mint_command_id();
+    {
+        let mut state = inner.lock();
+        let mut turn = Turn::new(id.clone(), id.clone(), false);
+        if let Some(wake) = state.wake.take() {
+            inner.emit(json!({ "type": "continuation_withdrawn", "key": wake.offer }));
+            turn.joined.insert(wake.id);
+            turn.queue.extend(wake.events);
+        }
+        state.active = Some(turn);
+    }
+    let effort = settings
+        .model_selection
+        .options
+        .iter()
+        .flatten()
+        .find(|option| option.id == "reasoningEffort")
+        .and_then(|option| serde_json::to_value(&option.value).ok())
+        .filter(Value::is_string);
+    let text = display_text(inputs);
+    let mut params = Map::new();
+    params.insert("input".into(), Value::Array(parts));
+    params.insert(
+        "displayText".into(),
+        json!(if text.is_empty() {
+            "Image attachment".to_string()
+        } else {
+            text
+        }),
+    );
+    params.insert("workspaceRoots".into(), json!([inner.config.cwd]));
+    params.insert("ifBusy".into(), json!("queue"));
+    if let Some(effort) = effort {
+        params.insert("reasoningEffort".into(), effort);
+    }
+    let answer = inner
+        .command("turn/start", params, Some(id.clone()), gate)
+        .await;
+    let ack = match answer {
+        Ok(ack) => ack,
+        Err(error) => return admission_failed(inner, &error, true),
+    };
+    if ack.get("turnId").and_then(Value::as_str) != Some(id.as_str()) {
+        inner.fail("Muse admitted an unowned turn");
+        return unknown("Muse admitted an unowned turn");
+    }
+    let mut state = inner.lock();
+    if state.closed || state.active.as_ref().map(|turn| turn.id.as_str()) != Some(id.as_str()) {
+        return unknown("Muse host exited during turn admission");
+    }
+    state.preamble.clear();
+    state.preamble_sent = true;
+    if let Some(turn) = state.active.as_mut() {
+        turn.admitted = true;
+    }
+    drain(inner, &mut state, &id);
+    TurnStartResult::Accepted { turn_id: id }
+}
+
+/// index.ts `startTurn` `catch`: a refusal is declined, anything else may have reached Muse.
+fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnStartResult {
+    {
+        let mut state = inner.lock();
+        state.active = None;
+    }
+    if error.looks_like_auth() {
+        inner.emit(json!({ "type": "auth_required", "turnId": null, "url": null, "message": "Muse requires sign-in" }));
+    }
+    // P0-01.8: refused by the send gate, or never written: nothing reached Muse.
+    match error {
+        MspError::SendRefused => return declined(SEND_REFUSED_MEMORY_WITHDRAWN),
+        MspError::NotSent(reason) => return declined(reason),
+        _ => {}
+    }
+    let refused = !sent || error.is_admission_refusal();
+    if refused {
+        declined("Muse could not start the turn")
+    } else {
+        inner.lock().uncertain = true;
+        unknown("Muse turn admission is unknown")
+    }
+}
+
+/// index.ts `startContinuation`: run the held wake turn under a GOAT turn id.
+pub(super) fn start_continuation(
+    inner: &Arc<Inner>,
+    key: &str,
+    inputs: &[EngineInput],
+    settings: &TurnSettings,
+) -> TurnStartResult {
+    if let Some(reason) = unsupported_attachment(inputs) {
+        return TurnStartResult::Declined { reason };
+    }
+    let mut state = inner.lock();
+    let available = state.wake.as_ref().is_some_and(|wake| wake.offer == key)
+        && !state.closed
+        && state.active.is_none()
+        && !state.starting
+        && !state.uncertain;
+    if !available {
+        return declined("Muse continuation is no longer available");
+    }
+    if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id
+        || safe_mode(&settings.runtime_mode) != inner.config.runtime_mode
+    {
+        return declined("Muse continuation settings do not match");
+    }
+    let Some(wake) = state.wake.take() else {
+        return declined("Muse continuation is no longer available");
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut turn = Turn::new(id.clone(), wake.id, true);
+    turn.queue = wake.events;
+    state.active = Some(turn);
+    drain(inner, &mut state, &id);
+    TurnStartResult::Accepted { turn_id: id }
+}
+
+/// index.ts `steer`: `turn/steer` into the running Muse turn, under the session's gate.
+pub(super) async fn steer(
+    inner: &Arc<Inner>,
+    turn_id: &str,
+    inputs: Vec<EngineInput>,
+) -> SteerResult {
+    if let Some(reason) = unsupported_attachment(&inputs) {
+        return SteerResult::Declined { reason };
+    }
+    let cannot = || SteerResult::Declined {
+        reason: "This Muse turn cannot be steered".into(),
+    };
+    if inner.lock().active.as_ref().map(|turn| turn.id.as_str()) != Some(turn_id) {
+        return cannot();
+    }
+    let parts = match input_parts(inner, &inputs, None).await {
+        Ok(parts) => parts,
+        Err(reason) => return SteerResult::Declined { reason },
+    };
+    let native = {
+        let state = inner.lock();
+        match state.active.as_ref().filter(|turn| turn.id == turn_id) {
+            Some(turn) => turn.native.clone(),
+            None => return cannot(),
+        }
+    };
+    let mut params = Map::new();
+    params.insert("expectedTurnId".into(), json!(native));
+    params.insert("input".into(), Value::Array(parts));
+    match inner
+        .command("turn/steer", params, None, inner.gate.clone())
+        .await
+    {
+        Ok(ack) => {
+            let state = inner.lock();
+            if state.closed || state.active.as_ref().map(|turn| turn.id.as_str()) != Some(turn_id) {
+                return SteerResult::Unknown {
+                    reason: "Muse turn ended before steering settled".into(),
+                };
+            }
+            if ack.get("turnId").and_then(Value::as_str) != Some(native.as_str()) {
+                return SteerResult::Unknown {
+                    reason: "Muse steering targeted a different turn".into(),
+                };
+            }
+            // MSP turn/steer answers once the input is in the running turn; the host wants every
+            // accepted steer settled before that turn's turn_finished.
+            let ids: Vec<Value> = inputs.iter().map(|input| json!(input.input_id)).collect();
+            inner.emit(json!({
+                "type": "steer_updated",
+                "turnId": turn_id,
+                "inputIds": ids,
+                "status": { "type": "completed" },
+            }));
+            SteerResult::Accepted
+        }
+        Err(MspError::SendRefused) => SteerResult::Declined {
+            reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+        },
+        Err(MspError::NotSent(reason)) => SteerResult::Declined { reason },
+        Err(error) if error.is_admission_refusal() => SteerResult::Declined {
+            reason: "Muse declined steering".into(),
+        },
+        Err(_) => SteerResult::Unknown {
+            reason: "Muse steering outcome is unknown".into(),
+        },
+    }
+}
+
+/// index.ts `interrupt`: stop joined turns, then the turn itself, and wait for its end.
+pub(super) async fn interrupt(inner: &Arc<Inner>, turn_id: &str) -> Result<(), EngineError> {
+    let (joined, native, mut done) = {
+        let mut state = inner.lock();
+        let Some(turn) = state.active.as_mut().filter(|turn| turn.id == turn_id) else {
+            return Ok(());
+        };
+        turn.interrupted = true;
+        (
+            turn.joined.iter().cloned().collect::<Vec<_>>(),
+            turn.native.clone(),
+            turn.done.subscribe(),
+        )
+    };
+    let stop = |id: String| {
+        let mut params = Map::new();
+        params.insert("turnId".into(), json!(id));
+        params
+    };
+    for id in joined {
+        let _ = inner.command("turn/interrupt", stop(id), None, None).await;
+    }
+    let confirmed = match inner
+        .command("turn/interrupt", stop(native), None, None)
+        .await
+    {
+        Ok(_) => tokio::time::timeout(INTERRUPT_CONFIRM, done.wait_for(|done| *done))
+            .await
+            .is_ok(),
+        Err(_) => false,
+    };
+    if confirmed {
+        Ok(())
+    } else {
+        inner.fail("Muse did not confirm interruption");
+        Err(EngineError::Transport(
+            "Muse could not interrupt the turn".into(),
+        ))
+    }
+}

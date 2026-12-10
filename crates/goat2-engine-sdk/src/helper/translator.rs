@@ -16,7 +16,7 @@ use crate::jsonl::Inbound;
 
 /// Turns helper `event` lines into [EngineEvent]s and fills the TurnItem fields only the host
 /// side knows.
-pub(super) struct Translator {
+pub(crate) struct Translator {
     pub(super) thread_id: goat2_contracts::ThreadId,
     pub(super) instance_id: ProviderInstanceId,
     pub(super) engine_ref: String,
@@ -27,6 +27,26 @@ pub(super) struct Translator {
 }
 
 impl Translator {
+    /// A translator for an engine that writes helper-protocol events itself (the native Muse driver,
+    /// crate::muse): same item filling, redaction, UsageLimited and Exited handling as the helper path.
+    /// Unread steers are never cancelled on exit (Muse does not report unreadSteersCancelledOnExit).
+    pub(crate) fn new(
+        thread_id: goat2_contracts::ThreadId,
+        instance_id: ProviderInstanceId,
+        engine_ref: String,
+        redactor: HelperEventRedactor,
+    ) -> Self {
+        Self {
+            thread_id,
+            instance_id,
+            engine_ref,
+            ordinal: AtomicU32::new(0),
+            logs: Arc::new(Mutex::new(VecDeque::new())),
+            steers: None,
+            redactor,
+        }
+    }
+
     /// Track settlement, so a helper that dies can report its unread steers.
     fn observe(&self, event: &EngineEvent) {
         let Some(steers) = &self.steers else { return };
@@ -82,7 +102,7 @@ impl Translator {
         ledger.settled.clear();
     }
 
-    pub(super) async fn run(
+    pub(crate) async fn run(
         mut self,
         mut inbound: mpsc::UnboundedReceiver<Inbound>,
         events: mpsc::UnboundedSender<EngineEvent>,
