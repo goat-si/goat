@@ -593,3 +593,21 @@ fn poisoned_active_parts_does_not_panic_on_cleanup() {
             .contains(&path)
     );
 }
+
+#[test]
+fn poisoned_upload_record_returns_storage_error() {
+    let (_dir, service, thread, _) = fixture();
+    let lock = service.thread_lock(&thread);
+    assert!(
+        std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap();
+            panic!("poison upload record");
+        })
+        .join()
+        .is_err()
+    );
+    assert!(matches!(
+        service.create(Some(&thread), "id", request()),
+        Err(CreateError::Storage)
+    ));
+}
