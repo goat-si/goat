@@ -3,7 +3,7 @@ import { webT } from "../../../../i18n/index.ts";
 // Enables real desktop file shell actions (open in editor, reveal in Finder/Explorer) when a local environment resolves.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId } from "@goat/contracts";
-import { splitFilePathPosition } from "@goat/shared/fileLinks";
+import { splitFilePathPosition } from "@goat2/client/file-links";
 
 import {
   shouldOpenMarkdownFileLinkInBrowserByDefault,

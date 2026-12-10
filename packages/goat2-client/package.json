@@ -104,6 +104,54 @@
       "types": "./src/shared/lineCounts.ts",
       "import": "./src/shared/lineCounts.ts"
     },
+    "./workspace-basename-lookup": {
+      "types": "./src/shared/workspaceBasenameLookup.ts",
+      "import": "./src/shared/workspaceBasenameLookup.ts"
+    },
+    "./path": {
+      "types": "./src/shared/path.ts",
+      "import": "./src/shared/path.ts"
+    },
+    "./file-links": {
+      "types": "./src/shared/fileLinks.ts",
+      "import": "./src/shared/fileLinks.ts"
+    },
+    "./markdown-links": {
+      "types": "./src/shared/markdownLinks.ts",
+      "import": "./src/shared/markdownLinks.ts"
+    },
+    "./composer-trigger": {
+      "types": "./src/shared/composerTrigger.ts",
+      "import": "./src/shared/composerTrigger.ts"
+    },
+    "./claude-compaction": {
+      "types": "./src/shared/claudeCompaction.ts",
+      "import": "./src/shared/claudeCompaction.ts"
+    },
+    "./codex-artifact-templates": {
+      "types": "./src/shared/codexArtifactTemplates.ts",
+      "import": "./src/shared/codexArtifactTemplates.ts"
+    },
+    "./viz-chart-runtime": {
+      "types": "./src/shared/vizChartRuntime.ts",
+      "import": "./src/shared/vizChartRuntime.ts"
+    },
+    "./file-preview": {
+      "types": "./src/shared/filePreview.ts",
+      "import": "./src/shared/filePreview.ts"
+    },
+    "./media-preview": {
+      "types": "./src/shared/mediaPreview.ts",
+      "import": "./src/shared/mediaPreview.ts"
+    },
+    "./image-mime": {
+      "types": "./src/shared/image.ts",
+      "import": "./src/shared/image.ts"
+    },
+    "./video-mime": {
+      "types": "./src/shared/video.ts",
+      "import": "./src/shared/video.ts"
+    },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
       "import": "./src/testing/embeddedScriptTokensScenario.ts"

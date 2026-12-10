@@ -5201,7 +5201,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/client-runtime/src/work-log/turnItemEntry.ts | ./toolPresentation.ts | LIFT | packages/client-runtime/src/work-log/toolPresentation.ts |
 | packages/client-runtime/src/work-log/userInput.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/work-log/userInput.ts | @goat/shared/composerContextReferences | LIFT | packages/shared/src/composerContextReferences.ts |
-| packages/client-runtime/src/workspaceBasenameLookup.ts | @goat/shared/path | LIFT | packages/shared/src/path.ts |
+| packages/client-runtime/src/workspaceBasenameLookup.ts | @goat2/client/workspace-basename-lookup | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/worktreeSetup.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/worktreeSetup.ts | effect/Option | EXTERNAL | effect |
 | packages/client-runtime/src/worktreeSetup.ts | effect/Schema | EXTERNAL | effect |
@@ -6978,7 +6978,9 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/backgroundActivitySettings.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/backgroundActivitySettings.ts | effect/Duration | EXTERNAL | effect |
 | packages/shared/src/changedFileKind.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/shared/src/claudeCompaction.ts | @goat2/client/claude-compaction | EXTERNAL | @goat2/client |
 | packages/shared/src/cloneUrl.ts | ./path.ts | LIFT | packages/shared/src/path.ts |
+| packages/shared/src/codexArtifactTemplates.ts | @goat2/client/codex-artifact-templates | EXTERNAL | @goat2/client |
 | packages/shared/src/codexMarkdownDirectives.ts | mdast-util-directive | EXTERNAL | mdast-util-directive |
 | packages/shared/src/codexMarkdownDirectives.ts | micromark-extension-directive | EXTERNAL | micromark-extension-directive |
 | packages/shared/src/codexMarkdownDirectives.ts | micromark-util-character | EXTERNAL | micromark-util-character |
@@ -7014,15 +7016,12 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/composerContextReferences.ts | ./markdownLinkPrefix.ts | LIFT | packages/shared/src/markdownLinkPrefix.ts |
 | packages/shared/src/composerContextReferences.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/composerContextReferences.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| packages/shared/src/composerTrigger.ts | ./markdownLinks.ts | LIFT | packages/shared/src/markdownLinks.ts |
+| packages/shared/src/composerTrigger.ts | @goat2/client/composer-trigger | EXTERNAL | @goat2/client |
 | packages/shared/src/cursorUsagePool.ts | ./usageLimits.ts | LIFT | packages/shared/src/usageLimits.ts |
 | packages/shared/src/delimitedPreview.ts | ./image.ts | LIFT | packages/shared/src/image.ts |
 | packages/shared/src/favicon.ts | ./hostClassification.ts | LIFT | packages/shared/src/hostClassification.ts |
-| packages/shared/src/fileLinks.ts | ./path.ts | LIFT | packages/shared/src/path.ts |
-| packages/shared/src/filePreview.ts | ./mediaPreview.ts | LIFT | packages/shared/src/mediaPreview.ts |
-| packages/shared/src/filePreview.ts | ./mediaPreview.ts | LIFT | packages/shared/src/mediaPreview.ts |
-| packages/shared/src/filePreview.ts | ./image.ts | LIFT | packages/shared/src/image.ts |
-| packages/shared/src/filePreview.ts | ./video.ts | LIFT | packages/shared/src/video.ts |
+| packages/shared/src/fileLinks.ts | @goat2/client/file-links | EXTERNAL | @goat2/client |
+| packages/shared/src/filePreview.ts | @goat2/client/file-preview | EXTERNAL | @goat2/client |
 | packages/shared/src/git.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/git.ts | effect/Array | EXTERNAL | effect |
 | packages/shared/src/git.ts | effect/Result | EXTERNAL | effect |
@@ -7041,6 +7040,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/htmlRender.ts | @goat/contracts/agentSurface/html | LIFT | packages/contracts/src/agentSurface/html.ts |
 | packages/shared/src/htmlRender.ts | ./themePalettes.ts | BRIDGE | packages/shared/src/themePalettes.ts |
 | packages/shared/src/htmlRender.ts | ./keybindings.ts | LIFT | packages/shared/src/keybindings.ts |
+| packages/shared/src/image.ts | @goat2/client/image-mime | EXTERNAL | @goat2/client |
 | packages/shared/src/inlineSkills.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/keybindings.ts | ./keybindingOptionGlyphs.ts | LIFT | packages/shared/src/keybindingOptionGlyphs.ts |
 | packages/shared/src/keybindings.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -7053,8 +7053,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/markdownLeadingWhitespace.ts | mdast | EXTERNAL | mdast |
 | packages/shared/src/markdownLeadingWhitespace.ts | unified | EXTERNAL | unified |
 | packages/shared/src/markdownLeadingWhitespace.ts | ./markdownGithubAlerts.ts | LIFT | packages/shared/src/markdownGithubAlerts.ts |
-| packages/shared/src/markdownLinks.ts | ./path.ts | LIFT | packages/shared/src/path.ts |
-| packages/shared/src/markdownLinks.ts | ./fileLinks.ts | LIFT | packages/shared/src/fileLinks.ts |
+| packages/shared/src/markdownLinks.ts | @goat2/client/markdown-links | EXTERNAL | @goat2/client |
 | packages/shared/src/markdownListIndentation.ts | ./markdownLeadingWhitespace.ts | LIFT | packages/shared/src/markdownLeadingWhitespace.ts |
 | packages/shared/src/markdownListIndentation.ts | ./markdownOrderedListNumbers.ts | LIFT | packages/shared/src/markdownOrderedListNumbers.ts |
 | packages/shared/src/markdownMath.ts | mdast | EXTERNAL | mdast |
@@ -7094,7 +7093,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/markdownWindowsPaths.ts | ./path.ts | LIFT | packages/shared/src/path.ts |
 | packages/shared/src/mcpApp.ts | @goat/contracts/legacyT3Names | LIFT | packages/contracts/src/legacyT3Names.ts |
 | packages/shared/src/mcpApp.ts | effect/Predicate | EXTERNAL | effect |
-| packages/shared/src/mediaPreview.ts | ./video.ts | LIFT | packages/shared/src/video.ts |
+| packages/shared/src/mediaPreview.ts | @goat2/client/media-preview | EXTERNAL | @goat2/client |
 | packages/shared/src/model.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/model.ts | effect/Option | EXTERNAL | effect |
 | packages/shared/src/model.ts | effect/Schema | EXTERNAL | effect |
@@ -7114,6 +7113,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/paletteSearchBranches.ts | @goat/contracts/legacyT3Names | LIFT | packages/contracts/src/legacyT3Names.ts |
 | packages/shared/src/paletteSearchBranches.ts | ./git.ts | LIFT | packages/shared/src/git.ts |
 | packages/shared/src/paletteSearchText.ts | ./paletteSearch.ts | LIFT | packages/shared/src/paletteSearch.ts |
+| packages/shared/src/path.ts | @goat2/client/path | EXTERNAL | @goat2/client |
 | packages/shared/src/preview.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/preview.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/preview.ts | effect/Schema | EXTERNAL | effect |
@@ -7266,7 +7266,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/usageModelRouting.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/usagePlanCapacity.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/usagePlanCapacity.ts | ./usageLimits.ts | LIFT | packages/shared/src/usageLimits.ts |
-| packages/shared/src/video.ts | ./image.ts | LIFT | packages/shared/src/image.ts |
+| packages/shared/src/video.ts | @goat2/client/video-mime | EXTERNAL | @goat2/client |
 | packages/shared/src/windowsExecutableShim.ts | node:fs | EXTERNAL | node:fs |
 | packages/shared/src/windowsExecutableShim.ts | node:path | EXTERNAL | node:path |
 | packages/shared/src/windowsExecutableShim.ts | ./gitWindowsReads.ts | LIFT | packages/shared/src/gitWindowsReads.ts |
@@ -8416,7 +8416,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/server | BRIDGE | apps/web/src/state/server.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../hooks/useThreadRouteTarget | BRIDGE | apps/web/src/hooks/useThreadRouteTarget.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ./types | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/types.ts |
-| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat/shared/path | LIFT | packages/shared/src/path.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat2/client/path | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../components/solar | LIFT | apps/web/src/components/solar/index.tsx |
@@ -8433,7 +8433,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
-| apps/web/src/seam/goat2/timeline/messages-timeline/compaction.ts | @goat/shared/claudeCompaction | LIFT | packages/shared/src/claudeCompaction.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/compaction.ts | @goat2/client/claude-compaction | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/timeline/messages-timeline/compaction.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/compaction.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/compaction.ts | ../../../../components/chat/timelineResponseBoundary | LIFT | apps/web/src/components/chat/timelineResponseBoundary.ts |
@@ -8443,7 +8443,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat2/client/line-counts | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat/shared/claudeCompaction | LIFT | packages/shared/src/claudeCompaction.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat2/client/claude-compaction | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../components/chat/turnArtifactTargets | SEAM | apps/web/src/v1/seam/components/chat/turnArtifactTargets.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../../components/chat/terminalAssistantMessages | LIFT | apps/web/src/components/chat/terminalAssistantMessages.ts |
@@ -8516,7 +8516,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/shared/goatMcpToolPresentation | LIFT | packages/shared/src/goatMcpToolPresentation.ts |
-| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/shared/path | LIFT | packages/shared/src/path.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat2/client/path | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/shared/toolActivity | LIFT | packages/shared/src/toolActivity.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | ../../../../filePathDisplay | LIFT | apps/web/src/filePathDisplay.ts |
 | apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |

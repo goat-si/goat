@@ -18,7 +18,7 @@ import {
   toolGroupSummaryKind,
 } from "@goat/client-runtime/work-log/presentation";
 import { isCompactionCommandMessage, type MessageId, type RunId } from "@goat/contracts";
-import { claudeResumeCompactionAge } from "@goat/shared/claudeCompaction";
+import { claudeResumeCompactionAge } from "@goat2/client/claude-compaction";
 import {
   deriveRevertTurnCountByUserMessageId,
   workEntryDisplayIndicatesToolFailure,
