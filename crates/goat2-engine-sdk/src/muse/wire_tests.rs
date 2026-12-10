@@ -238,7 +238,6 @@ async fn a_refused_gate_writes_nothing() {
         .await
         .unwrap_err();
     assert_eq!(error, MspError::SendRefused);
-    assert!(error.was_never_sent());
     client.notify("initialized").await.unwrap();
     assert_eq!(
         peer.next().await,

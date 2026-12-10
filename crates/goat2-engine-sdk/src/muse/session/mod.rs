@@ -38,56 +38,56 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_ENDED: &str = "engine closed its output";
 
 /// What the session needs from its start parameters.
-pub(super) struct Config {
-    pub(super) thread_id: ThreadId,
+struct Config {
+    thread_id: ThreadId,
     /// `params.instanceId?.trim() || modelSelection.instanceId` (account-wide usage).
-    pub(super) usage_instance_id: String,
+    usage_instance_id: String,
     /// `modelSelection.instanceId`.
-    pub(super) model_instance_id: String,
+    model_instance_id: String,
     /// The session's runtime mode, as the helper received it (`safe_runtime_mode`).
-    pub(super) runtime_mode: RuntimeMode,
-    pub(super) cwd: String,
-    pub(super) resumed: bool,
+    runtime_mode: RuntimeMode,
+    cwd: String,
+    resumed: bool,
 }
 
 impl Config {
-    pub(super) fn full_access(&self) -> bool {
+    fn full_access(&self) -> bool {
         self.runtime_mode == RuntimeMode::FullAccess
     }
 }
 
-pub(super) struct Inner {
-    pub(super) client: MspClient,
-    pub(super) engine_ref: String,
-    pub(super) config: Config,
-    pub(super) state: Mutex<State>,
+struct Inner {
+    client: MspClient,
+    engine_ref: String,
+    config: Config,
+    state: Mutex<State>,
     events: mpsc::UnboundedSender<Inbound>,
     process: tokio::sync::Mutex<Option<ChildProcess>>,
     pgid: u32,
     /// P0-01.8: the start's gate; `turn/start` (it carries the preamble) and `turn/steer` go through it.
-    pub(super) gate: Option<Arc<dyn SendGate>>,
-    pub(super) attachments: Option<AttachmentResolver>,
+    gate: Option<Arc<dyn SendGate>>,
+    attachments: Option<AttachmentResolver>,
 }
 
 impl Inner {
-    pub(super) fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn now() -> String {
+    fn now() -> String {
         goat2_engine_api::time::now_rfc3339()
     }
 
     /// One helper-protocol event, in order, to the translator.
-    pub(super) fn emit(&self, event: Value) {
+    fn emit(&self, event: Value) {
         let _ = self.events.send(Inbound::Record(json!({ "event": event })));
     }
 
     /// index.ts `command`: a session command (`sessionId` added), 30 s, one attempt except `turn/start`
     /// (three, the SDK default); a deadline hit fails the session.
-    pub(super) async fn command(
+    async fn command(
         self: &Arc<Self>,
         method: &str,
         params: Map<String, Value>,
@@ -111,14 +111,14 @@ impl Inner {
     }
 
     /// index.ts `fail` (taking the state lock).
-    pub(super) fn fail(self: &Arc<Self>, reason: &str) {
+    fn fail(self: &Arc<Self>, reason: &str) {
         let mut state = self.lock();
         self.fail_locked(&mut state, reason);
     }
 
     /// index.ts `fail`: the session is gone. Pending requests close, an admitted turn fails, the host
     /// hears `exited`, and the child is stopped.
-    pub(super) fn fail_locked(self: &Arc<Self>, state: &mut State, reason: &str) {
+    fn fail_locked(self: &Arc<Self>, state: &mut State, reason: &str) {
         if state.closed {
             return;
         }
@@ -148,7 +148,7 @@ impl Inner {
         }
     }
 
-    pub(super) fn withdraw_wake(&self, state: &mut State) {
+    fn withdraw_wake(&self, state: &mut State) {
         if let Some(wake) = state.wake.take() {
             self.emit(json!({ "type": "continuation_withdrawn", "key": wake.offer }));
         }

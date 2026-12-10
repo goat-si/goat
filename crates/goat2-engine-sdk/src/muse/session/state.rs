@@ -57,13 +57,6 @@ impl Turn {
         self.items.iter().find(|(key, _)| key == id).map(|(_, v)| v)
     }
 
-    pub(super) fn item_mut(&mut self, id: &str) -> Option<&mut Value> {
-        self.items
-            .iter_mut()
-            .find(|(key, _)| key == id)
-            .map(|(_, v)| v)
-    }
-
     /// `Map.set`: replace in place, or append.
     pub(super) fn set_item(&mut self, id: String, native: Value) {
         match self.items.iter_mut().find(|(key, _)| *key == id) {

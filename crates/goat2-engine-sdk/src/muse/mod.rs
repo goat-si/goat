@@ -5,6 +5,7 @@
 
 mod approvals;
 mod attachments;
+mod factory;
 mod failure;
 mod items;
 mod launch;
@@ -14,3 +15,5 @@ mod session;
 mod text_generation;
 mod usage;
 mod wire;
+
+pub use factory::MuseFactory;

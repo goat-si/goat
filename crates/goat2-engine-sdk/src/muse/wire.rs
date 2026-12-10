@@ -176,11 +176,6 @@ impl MspError {
         }
     }
 
-    /// Nothing reached `muse serve` (refused by the send gate, or never written).
-    pub(crate) fn was_never_sent(&self) -> bool {
-        matches!(self, Self::SendRefused | Self::NotSent(_))
-    }
-
     /// Muse refused the command before admitting anything (index.ts startTurn / steer `refused`).
     pub(crate) fn is_admission_refusal(&self) -> bool {
         self.kind()
@@ -405,11 +400,6 @@ impl MspClient {
             .map_err(MspError::from_call)
     }
 
-    /// Why the connection is down, once it is.
-    pub(crate) fn down_reason(&self) -> Option<String> {
-        self.connection.down_reason()
-    }
-
     /// End the child's input (EOF): the MSP drain starts.
     pub(crate) async fn close_input(&self) {
         self.connection.close_input().await;
@@ -503,7 +493,7 @@ fn classify(connection: &Arc<Connection>, record: Value) -> Option<MspInbound> {
                 .unwrap_or_else(|| json!({})),
         }),
         (Some(method), Some(id)) => {
-            if !id.as_u64().is_some_and(|n| n > 0) {
+            if id.as_u64().is_none_or(|n| n == 0) {
                 return Some(MspInbound::ProtocolError(
                     "server request id must be a positive integer".to_string(),
                 ));

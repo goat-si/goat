@@ -20,11 +20,6 @@ use tokio::sync::mpsc;
 use super::wire::{MspClient, MspError, MspInbound};
 use crate::process::{ChildProcess, Launch};
 
-/// The schema fingerprint `@muse-code/sdk` 1.4.6 pins (`fingerprint.js`). A different one is only noted:
-/// MSP evolves additively, the SDK warns and goes on.
-pub(crate) const PINNED_SCHEMA_FINGERPRINT: &str =
-    "sha256:eae467ab60cb9a5d5af4de616830f065e59375c987fd59269c8cc33ed2a1137f";
-
 /// sdk.ts: the session host's handshake deadline.
 pub(crate) const SESSION_INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -209,9 +204,6 @@ pub(crate) struct MuseHost {
     pub(crate) process: ChildProcess,
     /// `initialize` result `grantedCapabilities`.
     pub(crate) granted_capabilities: Vec<String>,
-    /// The fingerprint the host serves, and whether it is the one the SDK pins.
-    pub(crate) schema_fingerprint: String,
-    pub(crate) fingerprint_matches: bool,
 }
 
 impl MuseHost {
@@ -257,13 +249,11 @@ pub(crate) async fn spawn_and_initialize(
     };
     let (client, inbound) = MspClient::start(stdin, stdout);
     match handshake(&client, mode, timeout).await {
-        Ok((granted_capabilities, schema_fingerprint)) => Ok(MuseHost {
+        Ok(granted_capabilities) => Ok(MuseHost {
             client,
             inbound,
             process,
             granted_capabilities,
-            fingerprint_matches: schema_fingerprint == PINNED_SCHEMA_FINGERPRINT,
-            schema_fingerprint,
         }),
         Err(error) => {
             close_parts(&client, process).await;
@@ -272,12 +262,13 @@ pub(crate) async fn spawn_and_initialize(
     }
 }
 
-/// `initialize` -> checks -> `initialized`. Returns the granted capabilities and the served fingerprint.
+/// `initialize` -> checks -> `initialized`. Returns the granted capabilities. A fingerprint other than the
+/// one the SDK pins is accepted (MSP evolves additively; the helper ignored the SDK's warning too).
 async fn handshake(
     client: &MspClient,
     mode: ServeMode,
     timeout: Duration,
-) -> Result<(Vec<String>, String), LaunchError> {
+) -> Result<Vec<String>, LaunchError> {
     let deadline = tokio::time::Instant::now() + timeout;
     let params = json!({
         "clientInfo": client_info(),
@@ -288,7 +279,7 @@ async fn handshake(
         .await
         .map_err(LaunchError::Handshake)?;
     let schema = result.get("schema");
-    let Some(fingerprint) = schema
+    let Some(_fingerprint) = schema
         .and_then(|schema| schema.get("fingerprint"))
         .and_then(Value::as_str)
     else {
@@ -322,7 +313,7 @@ async fn handshake(
     )
     .await
     {
-        Ok(Ok(())) => Ok((granted, fingerprint.to_string())),
+        Ok(Ok(())) => Ok(granted),
         Ok(Err(error)) => Err(LaunchError::Handshake(error)),
         Err(_) => Err(LaunchError::Handshake(MspError::Timeout)),
     }

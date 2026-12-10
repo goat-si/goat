@@ -22,4 +22,5 @@ pub mod process;
 mod terminal;
 
 pub use helper::{HELPER_CHILD_NODE_OPTIONS, HelperEngine, HelperFactory, HelperLaunch};
+pub use muse::MuseFactory;
 pub use pi::{PiFactory, PiProfile};

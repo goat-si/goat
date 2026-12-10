@@ -53,7 +53,7 @@ fn main() {
     let mut initialized = false;
     let mut counts: HashMap<String, u64> = HashMap::new();
     let mut turn = String::new();
-    let session = "fake-session";
+    let mut session = String::from("fake-session");
     let mut request_id = 1u64;
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -109,7 +109,17 @@ fn main() {
                     json!({"schema":scenario.get("schema").cloned().unwrap_or_else(|| json!({"version":1,"fingerprint":FINGERPRINT})),"grantedCapabilities":granted})
                 }
                 "session/start" | "session/resume" => {
-                    json!({"session":{"sessionId":session},"history":[]})
+                    if let Some(id) = params.get("sessionId").and_then(Value::as_str) {
+                        session = id.to_string();
+                    }
+                    let history = scenario
+                        .get("history")
+                        .cloned()
+                        .unwrap_or_else(|| json!({"mode":"none","noneReason":"excluded"}));
+                    json!({"session":{"sessionId":session},"history":history})
+                }
+                "turn/steer" => {
+                    json!({"commandId":params.get("commandId"),"turnId":params.get("expectedTurnId")})
                 }
                 "model/list" => scenario
                     .get("models")
@@ -129,7 +139,7 @@ fn main() {
         }
         if method == "turn/interrupt" {
             emit(
-                &json!({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":session,"turnId":params.get("turnId").and_then(Value::as_str).unwrap_or(&turn),"terminal":"cancelled","emittedAtMs":0}}),
+                &json!({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":session,"turnId":params.get("turnId").and_then(Value::as_str).unwrap_or(&turn),"terminal":"cancelled"},"emittedAtMs":0}),
             );
         }
         if let Some(frames) = scenario
@@ -141,7 +151,7 @@ fn main() {
         {
             for frame in frames {
                 let mut frame = frame.clone();
-                substitute(&mut frame, session, &turn);
+                substitute(&mut frame, &session, &turn);
                 if let Some(line) = frame.get("garbage").and_then(Value::as_str) {
                     println!("{line}");
                     continue;
@@ -155,11 +165,7 @@ fn main() {
                     if let Some(object) = frame.as_object_mut() {
                         object.entry("jsonrpc").or_insert(json!("2.0"));
                         if !object.contains_key("id") {
-                            if let Some(params) =
-                                object.get_mut("params").and_then(Value::as_object_mut)
-                            {
-                                params.entry("emittedAtMs").or_insert(json!(0));
-                            }
+                            object.entry("emittedAtMs").or_insert(json!(0));
                         }
                     }
                     emit(&frame);
