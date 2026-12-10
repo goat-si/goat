@@ -263,7 +263,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
             start.elapsed() < Duration::from_secs(10),
             "timed out waiting for: {what}"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep polling interval of a bounded wait
     }
 }
 
