@@ -399,3 +399,237 @@ async fn wake_is_offered_and_replayed_under_the_continuation_turn() {
     assert!(replayed);
     handle.session.shutdown().await;
 }
+
+#[tokio::test]
+async fn question_handles_validate_and_map_to_muse_labels() {
+    use goat2_contracts::{RequestOutcome, TurnItemBody};
+    use goat2_engine_api::{EngineEvent, RequestAnswer};
+    use std::time::Duration;
+    let fixture = Fixture::new(json!({"after":{
+        "turn/start":[[{"method":"userInput/requested","params":{"sessionId":"$sessionId","turnId":"$turnId","userInputId":"q1","questions":[{"id":"q","header":"Choice","question":"Choose","options":[{"label":"blue"}],"selection":{"mode":"single"}}]}}]],
+        "userInput/answer":[[{"method":"userInput/settled","params":{"sessionId":"$sessionId","turnId":"$turnId","userInputId":"q1"}}]]
+    }}));
+    let mut handle = MuseFactory::new()
+        .start(fixture.spec(RuntimeMode::FullAccess))
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("question"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let (key, question, option) = loop {
+        match tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            EngineEvent::RequestOpened {
+                key,
+                item: Some(item),
+                ..
+            } => {
+                let TurnItemBody::UserInputRequest { questions, .. } = item.body else {
+                    panic!("question item")
+                };
+                break (
+                    key,
+                    questions[0].id.clone(),
+                    questions[0].options[0].value.clone().unwrap(),
+                );
+            }
+            EngineEvent::Exited { reason } => panic!("unexpected exit: {reason}"),
+            _ => {}
+        }
+    };
+    let invalid = handle
+        .session
+        .answer_request(
+            &key,
+            RequestAnswer {
+                outcome: RequestOutcome::Answered,
+                text: None,
+                answers: Some([(question.clone(), json!(""))].into_iter().collect()),
+            },
+        )
+        .await;
+    assert!(invalid.is_err());
+    assert!(fixture.frames("userInput/answer").is_empty());
+    handle
+        .session
+        .answer_request(
+            &key,
+            RequestAnswer {
+                outcome: RequestOutcome::Answered,
+                text: None,
+                answers: Some([(question, json!(option))].into_iter().collect()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.frames("userInput/answer")[0]["params"]["answers"],
+        json!([{"questionId":"q","selectedLabel":"blue"}])
+    );
+    loop {
+        if matches!(tokio::time::timeout(Duration::from_secs(10), handle.events.recv()).await.unwrap().unwrap(), EngineEvent::RequestClosed { key: closed } if closed == key)
+        {
+            break;
+        }
+    }
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn steer_and_interrupt_settle_the_running_turn() {
+    use goat2_engine_api::{EngineEvent, SteerResult, SteerStatus, TurnOutcome};
+    use std::time::Duration;
+    let fixture = Fixture::new(json!({}));
+    let mut handle = MuseFactory::new()
+        .start(fixture.spec(RuntimeMode::FullAccess))
+        .await
+        .unwrap();
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("hold"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("turn declined")
+    };
+    assert!(matches!(
+        handle.session.steer(&turn_id, input("more")).await,
+        SteerResult::Accepted
+    ));
+    assert_eq!(
+        fixture.frames("turn/steer")[0]["params"]["expectedTurnId"],
+        turn_id
+    );
+    handle.session.interrupt(&turn_id).await.unwrap();
+    let mut steered = false;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            EngineEvent::SteerUpdated {
+                status: SteerStatus::Completed,
+                ..
+            } => steered = true,
+            EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Interrupted,
+                ..
+            } => break,
+            EngineEvent::Exited { reason } => panic!("unexpected exit: {reason}"),
+            _ => {}
+        }
+    }
+    assert!(steered);
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn delivery_gap_and_session_close_fail_an_active_turn_and_exit() {
+    use goat2_engine_api::{EngineEvent, TurnOutcome};
+    use std::time::Duration;
+    for method in ["view/gap", "session/closed"] {
+        let fixture = Fixture::new(
+            json!({"after":{"turn/start":[[{"method":method,"params":{"sessionId":"$sessionId"}}]]}}),
+        );
+        let mut handle = MuseFactory::new()
+            .start(fixture.spec(RuntimeMode::FullAccess))
+            .await
+            .unwrap();
+        assert!(matches!(
+            handle
+                .session
+                .start_turn(input("hold"), &settings(RuntimeMode::FullAccess))
+                .await,
+            TurnStartResult::Accepted { .. }
+        ));
+        let mut failed = false;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                EngineEvent::TurnFinished {
+                    outcome: TurnOutcome::Failed { .. },
+                    ..
+                } => failed = true,
+                EngineEvent::Exited { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(failed, "{method} must fail the admitted turn");
+        handle.session.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn withdrawn_memory_changes_only_the_unsent_preamble() {
+    use goat2_engine_api::EngineEvent;
+    use std::time::Duration;
+    let done = json!({"method":"turn/completed","params":{"sessionId":"$sessionId","turnId":"$turnId","terminal":"completed"}});
+    let fixture = Fixture::new(json!({"after":{"turn/start":[[done.clone()],[done]]}}));
+    let mut spec = fixture.spec(RuntimeMode::FullAccess);
+    spec.instructions = Some(Instructions {
+        append_system_prompt: Some("old".into()),
+        first_message_preamble: None,
+    });
+    let mut handle = MuseFactory::new().start(spec).await.unwrap();
+    handle
+        .session
+        .withdraw_memory(Some(Instructions {
+            append_system_prompt: Some("replacement".into()),
+            first_message_preamble: None,
+        }))
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("first"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    loop {
+        if matches!(
+            tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            EngineEvent::TurnFinished { .. }
+        ) {
+            break;
+        }
+    }
+    handle
+        .session
+        .withdraw_memory(Some(Instructions {
+            append_system_prompt: Some("too late".into()),
+            first_message_preamble: None,
+        }))
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("second"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let frames = fixture.frames("turn/start");
+    assert_eq!(
+        frames[0]["params"]["input"],
+        json!([{"type":"text","text":"replacement"},{"type":"text","text":"first"}])
+    );
+    assert_eq!(
+        frames[1]["params"]["input"],
+        json!([{"type":"text","text":"second"}])
+    );
+    handle.session.shutdown().await;
+}
