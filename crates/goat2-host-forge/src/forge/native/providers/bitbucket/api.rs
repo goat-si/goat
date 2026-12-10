@@ -148,11 +148,14 @@ impl Api {
 
     /// `trustedUrl`: a path below the API base, or an absolute URL on the API origin.
     fn trusted_url(&self, value: &str) -> Option<url::Url> {
-        if !(value.starts_with("http://") || value.starts_with("https://")) {
-            return url::Url::parse(&format!("{}{value}", self.base_url.trim_end_matches('/')))
-                .ok();
-        }
-        let url = url::Url::parse(value).ok()?;
+        let url = if value.starts_with("http://") || value.starts_with("https://") {
+            url::Url::parse(value).ok()?
+        } else {
+            if !value.starts_with('/') || value.starts_with("//") {
+                return None;
+            }
+            url::Url::parse(&format!("{}{value}", self.base_url.trim_end_matches('/'))).ok()?
+        };
         (url.username().is_empty()
             && url.password().is_none()
             && Some(url.origin().ascii_serialization()) == self.api_origin())
@@ -267,6 +270,28 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trusted_url_rejects_ambiguous_or_untrusted_inputs() {
+        let api = Api {
+            http: HttpPool::new(Default::default()),
+            base_url: "https://api.bitbucket.org/2.0".into(),
+            limits: RateLimits::default(),
+        };
+        for url in [
+            "//evil.example/x",
+            "x/y",
+            "https://user:pw@api.bitbucket.org/2.0/x",
+            "https://evil.example/x",
+        ] {
+            assert!(api.trusted_url(url).is_none(), "accepted {url}");
+        }
+        assert!(api.trusted_url("/repositories").is_some());
+        assert!(
+            api.trusted_url("https://api.bitbucket.org/2.0/repositories")
+                .is_some()
+        );
+    }
 
     #[test]
     fn bodies_are_cut_like_v1() {
