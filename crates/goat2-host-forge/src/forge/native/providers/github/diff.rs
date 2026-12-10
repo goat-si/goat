@@ -1,6 +1,5 @@
 //! `pr.diff`, `pr.diff_file_contents` (helper `prReaders.diff`/`contents`, v1 `gitHubPullRequestDiff.ts`).
 //!
-//! Owner: GitHub lane worker W4. Scaffold: every handler answers `Unavailable` until ported.
 
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -45,19 +44,91 @@ fn request_route(params: &Value) -> Result<String, ForgeError> {
     Ok(format!("repos/{owner}/{name}/pulls/{number}"))
 }
 
-async fn files_page(cx: &Ctx, route: &str, page_number: u32) -> Result<Value, GhError> {
+async fn files_page(
+    cx: &Ctx,
+    route: &str,
+    page_number: u32,
+    commit: bool,
+) -> Result<Value, GhError> {
+    let path = if commit {
+        format!("{route}?per_page=30&page={page_number}")
+    } else {
+        format!("{route}/files?per_page=30&page={page_number}")
+    };
     let response = cx
-        .rest(
-            Rest::get(
-                "getPullRequestDiff",
-                format!("{route}/files?per_page=30&page={page_number}"),
-            )
-            .timeout(Duration::from_secs(60)),
-        )
+        .rest(Rest::get("getPullRequestDiff", path).timeout(Duration::from_secs(60)))
         .await?;
+    if response.truncated {
+        return Err(GhError::Invalid);
+    }
     let json = response.json().ok_or(GhError::Invalid)?;
-    let rows = json.as_array().ok_or(GhError::Invalid)?;
+    let rows = if commit {
+        json["files"].as_array()
+    } else {
+        json.as_array()
+    }
+    .ok_or(GhError::Invalid)?;
     Ok(page::files_page(rows, page_number))
+}
+
+async fn prefer_pinned(cx: &Ctx, route: &str, page: Value) -> Result<Value, ForgeError> {
+    if page["omittedFileStats"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+    {
+        return Ok(page);
+    }
+    let attempt = async {
+        let refs = cx.rest(Rest::get("getPullRequestDiff", route)).await?;
+        if refs.truncated {
+            return Err(GhError::Invalid);
+        }
+        let refs = refs.json().ok_or(GhError::Invalid)?;
+        let sha = |v: &Value| {
+            v.as_str()
+                .filter(|s| {
+                    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                .map(str::to_ascii_lowercase)
+        };
+        let base = sha(&refs["base"]["sha"]).ok_or(GhError::Invalid)?;
+        let head = sha(&refs["head"]["sha"]).ok_or(GhError::Invalid)?;
+        let repo = route.split("/pulls/").next().ok_or(GhError::Invalid)?;
+        let response = cx
+            .rest(
+                Rest::get(
+                    "getPullRequestDiff",
+                    format!("{repo}/compare/{base}...{head}?per_page=1"),
+                )
+                .timeout(Duration::from_secs(60)),
+            )
+            .await?;
+        if response.truncated {
+            return Err(GhError::Invalid);
+        }
+        let data = response.json().ok_or(GhError::Invalid)?;
+        let rows = data["files"].as_array().ok_or(GhError::Invalid)?;
+        if rows.is_empty() || rows.len() >= 300 {
+            return Err(GhError::Invalid);
+        }
+        let mut result = page::files_page(rows, 1);
+        result["nextCursor"] = Value::Null;
+        result["revision"] = json!({"baseSha":base,"headSha":head});
+        if result["omittedFileStats"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+        {
+            result["withheldFilesReadable"] = json!(true);
+        }
+        Ok(result)
+    }
+    .await;
+    // The helper retains the file page when optional revision pinning fails.
+    match attempt {
+        Ok(value) => Ok(value),
+        Err(GhError::Fence(error)) => Err(error),
+        Err(_) => Ok(page),
+    }
 }
 
 pub(crate) async fn rpc_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
@@ -70,15 +141,52 @@ pub(crate) async fn rpc_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeErr
             object.remove("cursor");
         }
     }
+    provider_params = scoped_commit(cx, &provider_params).await?;
     let result = provider_diff(cx, &provider_params).await?;
     frame::frame(cx, params, result)
 }
 
-async fn provider_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
-    if params.get("commit").is_some() {
-        return Err(ForgeError::Unavailable);
+async fn scoped_commit(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    let Some(commit) = params.get("commit") else {
+        return Ok(params.clone());
+    };
+    let wanted = commit
+        .as_str()
+        .ok_or(ForgeError::Transport)?
+        .to_ascii_lowercase();
+    if !(7..=64).contains(&wanted.len()) || !wanted.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ForgeError::NotFound);
     }
-    let route = request_route(params)?;
+    let timeline = super::timeline::rpc_timeline(cx, params).await?;
+    let matches: Vec<_> = timeline["commits"]
+        .as_array()
+        .ok_or(ForgeError::Transport)?
+        .iter()
+        .filter_map(|row| row["oid"].as_str())
+        .filter(|oid| oid.to_ascii_lowercase().starts_with(&wanted))
+        .collect();
+    if matches.len() != 1 {
+        return Err(ForgeError::NotFound);
+    }
+    let mut result = params.clone();
+    result["commit"] = json!(matches[0]);
+    Ok(result)
+}
+
+async fn provider_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    let pr_route = request_route(params)?;
+    let commit = params.get("commit").and_then(Value::as_str);
+    let route = if let Some(commit) = commit {
+        format!(
+            "{}/commits/{commit}",
+            pr_route
+                .split("/pulls/")
+                .next()
+                .ok_or(ForgeError::Transport)?
+        )
+    } else {
+        pr_route
+    };
     if let Some(path) = params.get("path") {
         let path = path
             .as_str()
@@ -92,6 +200,22 @@ async fn provider_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
                 })
                 .map(str::to_ascii_lowercase)
         };
+        if commit.is_some() {
+            let response = cx
+                .rest(
+                    Rest::get("getPullRequestDiff", &route)
+                        .accept("application/vnd.github.diff")
+                        .max_bytes(32 * 1024 * 1024)
+                        .timeout(Duration::from_secs(60)),
+                )
+                .await
+                .map_err(|e| fixed_failure(&e))?;
+            if response.truncated || response.invalid_utf8() {
+                return Err(ForgeError::Transport);
+            }
+            let patch = paths::file_section(&response.text(), path).ok_or(ForgeError::Transport)?;
+            return Ok(json!({"patch":patch,"truncated":false,"nextCursor":null}));
+        }
         let revision = params.get("revision").ok_or(ForgeError::Transport)?;
         let base = sha(&revision["baseSha"]).ok_or(ForgeError::Transport)?;
         let head = sha(&revision["headSha"]).ok_or(ForgeError::Transport)?;
@@ -137,9 +261,16 @@ async fn provider_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
         if page_number > 100 {
             return Err(ForgeError::Transport);
         }
-        return files_page(cx, &route, page_number)
+        return files_page(cx, &route, page_number, commit.is_some())
             .await
             .map_err(|e| fixed_failure(&e));
+    }
+    if commit.is_some() {
+        let mut result = files_page(cx, &route, 1, true)
+            .await
+            .map_err(|e| fixed_failure(&e))?;
+        result["withheldFilesReadable"] = json!(true);
+        return Ok(result);
     }
     let response = cx
         .rest(
@@ -152,10 +283,13 @@ async fn provider_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
         Ok(response) if !response.truncated => {
             Ok(json!({"patch":response.text(),"truncated":false,"nextCursor":null}))
         }
-        Ok(_) => files_page(cx, &route, 1)
-            .await
-            .map_err(|e| fixed_failure(&e)),
-        Err(error @ GhError::Failed { .. }) => files_page(cx, &route, 1)
+        Ok(_) => {
+            let page = files_page(cx, &route, 1, false)
+                .await
+                .map_err(|e| fixed_failure(&e))?;
+            prefer_pinned(cx, &route, page).await
+        }
+        Err(error @ GhError::Failed { .. }) => files_page(cx, &route, 1, false)
             .await
             .map_err(|_| fixed_failure(&error)),
         Err(error) => Err(fixed_failure(&error)),
@@ -165,9 +299,8 @@ async fn provider_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
 pub(crate) async fn rpc_diff_file_contents(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
     use super::api::encode_component;
     use std::collections::HashSet;
-    if params.get("commit").is_some() {
-        return Err(ForgeError::Unavailable);
-    }
+    let scoped = scoped_commit(cx, params).await?;
+    let params = &scoped;
     let old_path = params
         .get("oldPath")
         .and_then(Value::as_str)
@@ -208,7 +341,17 @@ pub(crate) async fn rpc_diff_file_contents(cx: &Ctx, params: &Value) -> Result<V
             return Err(ForgeError::NotFound);
         }
     }
-    let route = request_route(params)?;
+    let pr_route = request_route(params)?;
+    let commit = params.get("commit").and_then(Value::as_str);
+    let repo = pr_route
+        .split("/pulls/")
+        .next()
+        .ok_or(ForgeError::Transport)?;
+    let route = if let Some(commit) = commit {
+        format!("{repo}/commits/{commit}")
+    } else {
+        pr_route.clone()
+    };
     let refs = cx
         .rest(Rest::get("getPullRequestDiffFileContents", &route).timeout(Duration::from_secs(60)))
         .await
@@ -216,18 +359,27 @@ pub(crate) async fn rpc_diff_file_contents(cx: &Ctx, params: &Value) -> Result<V
         .json()
         .ok_or(ForgeError::Transport)?;
     let is_sha = |s: &str| (7..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit());
-    let base = refs
-        .pointer("/base/sha")
-        .and_then(Value::as_str)
-        .filter(|s| is_sha(s))
-        .ok_or(ForgeError::Transport)?;
-    let head = refs
-        .pointer("/head/sha")
-        .and_then(Value::as_str)
-        .filter(|s| is_sha(s))
-        .ok_or(ForgeError::Transport)?;
-    let repo = route.split("/pulls/").next().ok_or(ForgeError::Transport)?;
-    let old_ref = if change != "new" {
+    let base = if commit.is_some() {
+        refs.pointer("/parents/0/sha")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    } else {
+        refs.pointer("/base/sha")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    };
+    if !(is_sha(base) || commit.is_some() && change == "new" && base.is_empty()) {
+        return Err(ForgeError::Transport);
+    }
+    let head = (if commit.is_some() {
+        refs.get("sha")
+    } else {
+        refs.pointer("/head/sha")
+    })
+    .and_then(Value::as_str)
+    .filter(|s| is_sha(s))
+    .ok_or(ForgeError::Transport)?;
+    let old_ref = if commit.is_none() && change != "new" {
         match cx
             .rest(
                 Rest::get(

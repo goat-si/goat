@@ -1,0 +1,16 @@
+{
+  "name": "diff rejects invalid commit",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "commit": "not-a-sha"
+    },
+    "error": "not_found"
+  },
+  "exchanges": []
+}

@@ -197,6 +197,8 @@ pub(crate) enum GhError {
         status: u16,
         messages: Vec<String>,
         types: Vec<Option<String>>,
+        /// Original GraphQL error paths, needed for narrowly scoped field retries.
+        paths: Vec<Value>,
     },
     /// `GitHubApiRequestError`: never answered (connect failure, timeout, cut connection).
     Request,
@@ -549,11 +551,13 @@ impl Ctx {
                         status: 200,
                         messages: Vec::new(),
                         types: Vec::new(),
+                        paths: Vec::new(),
                     },
                     ForgeHttpError::Redirected { status } => GhError::Failed {
                         status,
                         messages: Vec::new(),
                         types: Vec::new(),
+                        paths: Vec::new(),
                     },
                     _ => GhError::Request,
                 })
@@ -676,6 +680,7 @@ impl Ctx {
                 status,
                 messages,
                 types: Vec::new(),
+                paths: Vec::new(),
             }),
         }
     }
@@ -844,6 +849,7 @@ impl Ctx {
                     status,
                     messages: Vec::new(),
                     types: Vec::new(),
+                    paths: Vec::new(),
                 });
             }
             AnswerTag::Ok => {}
@@ -853,6 +859,7 @@ impl Ctx {
                 status,
                 messages: Vec::new(),
                 types: Vec::new(),
+                paths: Vec::new(),
             });
         }
         if has_errors {
@@ -881,6 +888,10 @@ impl Ctx {
                 types: errors
                     .iter()
                     .map(|e| e.get("type").and_then(Value::as_str).map(str::to_owned))
+                    .collect(),
+                paths: errors
+                    .iter()
+                    .map(|error| error.get("path").cloned().unwrap_or(Value::Null))
                     .collect(),
             });
         }

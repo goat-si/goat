@@ -1,11 +1,10 @@
 //! `pr.timeline` (helper `prReaders.timeline`).
 //!
-//! Owner: GitHub lane worker W4. Scaffold: every handler answers `Unavailable` until ported.
 
 use serde_json::{Value, json};
 
 use super::activity_read::{
-    ActivityKey, raw_activity_first, raw_activity_page, review_threads_first,
+    ActivityKey, commit_stats, raw_activity_first, review_threads_first, review_threads_requested,
 };
 use super::transport::{Ctx, GhError, fixed_failure};
 use crate::forge::ForgeError;
@@ -76,7 +75,89 @@ fn actor(value: &Value) -> Value {
     result
 }
 
-pub(crate) async fn rpc_timeline(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+fn renders_empty(body: &str) -> bool {
+    let mut rest = body;
+    let mut visible = String::new();
+    while let Some(start) = rest.find("<!--") {
+        visible.push_str(&rest[..start]);
+        let Some(end) = rest[start + 4..].find("-->") else {
+            visible.push_str(&rest[start..]);
+            return visible.trim().is_empty();
+        };
+        rest = &rest[start + 4 + end + 3..];
+    }
+    visible.push_str(rest);
+    visible.trim().is_empty()
+}
+
+fn with_avatar(actor: &mut Value, data: Option<&reviews::Reviews>, host: &str) {
+    let Some(login) = actor["login"].as_str().map(str::to_owned) else {
+        return;
+    };
+    if data.is_some_and(|d| d.bots.contains(&login)) {
+        actor["isBot"] = json!(true);
+    }
+    if !actor["avatarUrl"].is_null() {
+        return;
+    }
+    let avatar = data
+        .and_then(|d| d.avatars.get(&login).cloned())
+        .or_else(|| {
+            let bytes = login.as_bytes();
+            if !bytes.is_empty()
+                && bytes.len() <= 39
+                && bytes[0].is_ascii_alphanumeric()
+                && bytes
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+            {
+                Some(format!("https://{host}/{login}.png?size=80"))
+            } else {
+                None
+            }
+        });
+    if let Some(avatar) = avatar {
+        actor["avatarUrl"] = json!(avatar);
+    }
+}
+
+fn requested_reviewers_refused(error: &GhError) -> bool {
+    let GhError::Failed {
+        status: 200,
+        types,
+        paths,
+        ..
+    } = error
+    else {
+        return false;
+    };
+    !types.is_empty()
+        && types.len() == paths.len()
+        && types.iter().zip(paths).all(|(kind, path)| {
+            let Some(path) = path.as_array() else {
+                return false;
+            };
+            kind.as_deref() == Some("NOT_FOUND")
+                && path
+                    == &vec![
+                        json!("repository"),
+                        json!("pullRequest"),
+                        json!("baseRef"),
+                        json!("compare"),
+                    ]
+                || kind.as_deref() == Some("FORBIDDEN")
+                    && path.len() == 6
+                    && path[0] == "repository"
+                    && path[1] == "pullRequest"
+                    && path[2] == "reviewRequests"
+                    && path[3] == "nodes"
+                    && path[4].as_u64().is_some()
+                    && path[5] == "requestedReviewer"
+        })
+}
+
+/// Project v1 activity before timeline-specific completion and frame bounding.
+pub(super) async fn read_activity(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
     let key = ActivityKey::from_params(params).ok_or(ForgeError::Transport)?;
     // Both v1 reads start together; recorded first requests arrive activity then review threads.
     let mut reads = cx
@@ -90,67 +171,95 @@ pub(crate) async fn rpc_timeline(cx: &Ctx, params: &Value) -> Result<Value, Forg
         .pointer("/repository/pullRequest")
         .filter(|v| v.is_object())
         .ok_or(ForgeError::Transport)?;
-    let review_data = match reviews {
+    let mut raw =
+        super::activity_read::RawActivity::new(activity.clone()).map_err(|e| fixed_failure(&e))?;
+    let mut retry_reviewers = reviews
+        .as_ref()
+        .err()
+        .is_some_and(requested_reviewers_refused);
+    let mut reviews = match reviews {
         Err(ref e) if e.is_rate_limited() || matches!(e, GhError::Fence(_)) => {
             return Err(fixed_failure(e));
         }
-        Ok(value) => Some(reviews::map(&value)?),
+        Ok(value) => Some(reviews::ReviewRead::new(value)),
         Err(_) => None,
     };
     let commits = pr
         .pointer("/commits/nodes")
         .and_then(Value::as_array)
         .ok_or(ForgeError::Transport)?;
-    if !commits.is_empty() {
-        return Err(ForgeError::Unavailable);
-    }
-    let mut pages = vec![activity.clone()];
-    let mut with_comments = true;
-    let mut with_reviews = true;
-    for page_index in 0..10 {
-        let page_pr = pages[page_index]
-            .pointer("/repository/pullRequest")
-            .filter(|v| v.is_object())
-            .ok_or(ForgeError::Transport)?;
-        let cursor = |field: &str| -> Result<Option<String>, ForgeError> {
-            let info = &page_pr[field]["pageInfo"];
-            match info.get("hasNextPage").and_then(Value::as_bool) {
-                Some(false) => Ok(None),
-                Some(true) => Ok(info
-                    .get("endCursor")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)),
-                None => Err(ForgeError::Transport),
-            }
-        };
-        let comments_after = if with_comments {
-            cursor("comments")?
-        } else {
-            None
-        };
-        let reviews_after = if with_reviews {
-            cursor("reviews")?
-        } else {
-            None
-        };
-        with_comments = comments_after.is_some();
-        with_reviews = reviews_after.is_some();
-        if (!with_comments && !with_reviews) || page_index == 9 {
-            break;
+    let mut commit_rows = Vec::new();
+    let mut ids = Vec::new();
+    for node in commits {
+        let commit = &node["commit"];
+        if commit["parents"]["totalCount"]
+            .as_u64()
+            .is_none_or(|n| n <= 1)
+        {
+            ids.push(
+                commit["id"]
+                    .as_str()
+                    .ok_or(ForgeError::Transport)?
+                    .to_owned(),
+            );
         }
-        pages.push(
-            cx.graphql(raw_activity_page(
-                &key,
-                false,
-                with_comments,
-                comments_after.as_deref(),
-                with_reviews,
-                reviews_after.as_deref(),
-            ))
-            .await
-            .map_err(|e| fixed_failure(&e))?,
-        );
+        let authors = commit["authors"]["nodes"]
+            .as_array()
+            .ok_or(ForgeError::Transport)?
+            .iter()
+            .filter_map(|a| {
+                let login = a
+                    .pointer("/user/login")
+                    .and_then(Value::as_str)
+                    .or_else(|| a["name"].as_str())
+                    .or_else(|| a["email"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                Some(json!({"login":login,"name":a["name"],"avatarUrl":null}))
+            })
+            .collect::<Vec<_>>();
+        commit_rows.push(json!({"oid":commit["oid"],"messageHeadline":commit["messageHeadline"],"committedDate":commit["committedDate"],"authors":authors}));
     }
+    let mut stats = None;
+    let mut stats_pending = !ids.is_empty();
+    while raw.has_next()
+        || stats_pending
+        || retry_reviewers
+        || reviews.as_ref().is_some_and(|r| r.has_next())
+    {
+        if !raw.has_next() && stats_pending {
+            stats_pending = false;
+            stats = match commit_stats(cx, &ids).await {
+                Ok(value) => Some(value),
+                Err(GhError::Fence(error)) => return Err(error),
+                Err(_) => None,
+            };
+        }
+        if raw.has_next() {
+            raw.next(cx, &key).await.map_err(|e| fixed_failure(&e))?;
+        }
+        if retry_reviewers {
+            retry_reviewers = false;
+            match cx.graphql(review_threads_requested(&key, 0)).await {
+                Ok(value) => reviews = Some(reviews::ReviewRead::new(value)),
+                Err(error) if error.is_rate_limited() || matches!(error, GhError::Fence(_)) => {
+                    return Err(fixed_failure(&error));
+                }
+                Err(_) => reviews = None,
+            }
+        } else if let Some(reader) = &mut reviews
+            && reader.has_next()
+            && let Err(error) = reader.next(cx, &key).await
+        {
+            if error.is_rate_limited() || matches!(error, GhError::Fence(_)) {
+                return Err(fixed_failure(&error));
+            }
+            reviews = None;
+        }
+    }
+    let activity_truncated = raw.truncated();
+    let pages = raw.pages;
+    let review_data = reviews.and_then(|r| reviews::map(&r.first).ok());
     let mut remarks = Vec::new();
     for page in &pages {
         let page_pr = page
@@ -199,23 +308,108 @@ pub(crate) async fn rpc_timeline(cx: &Ctx, params: &Value) -> Result<Value, Forg
             }
         }
     }
+    let mut selected_commits = review_data
+        .as_ref()
+        .map(|r| r.commits.clone())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(commit_rows);
+    if let Some(nodes) = stats.as_ref().and_then(|v| v["nodes"].as_array()) {
+        for commit in &mut selected_commits {
+            if let Some(stats) = nodes
+                .iter()
+                .find(|s| s["__typename"] == "Commit" && s["oid"] == commit["oid"])
+            {
+                for field in ["additions", "deletions"] {
+                    if let Some(n) = stats[field].as_i64() {
+                        commit[field] = json!(n.max(0));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(data) = &review_data {
+        for remark in &mut remarks {
+            let Some(id) = remark["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            if remark["kind"] == "review"
+                && remark["reviewState"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("dismissed"))
+                && remark["body"].as_str().is_some_and(renders_empty)
+                && let Some(message) = data.dismissals.get(&id)
+            {
+                remark["body"] = json!(message);
+            }
+            if let Some(edited) = data.edited.get(&id) {
+                remark["editedAt"] = json!(edited);
+            }
+            if let Some(reactions) = data.remark_reactions.get(&id) {
+                remark["reactions"] = json!(reactions);
+            }
+        }
+    }
+    let host = params["host"].as_str().unwrap_or("");
+    let mut author = actor(&pr["author"]);
+    with_avatar(&mut author, review_data.as_ref(), host);
+    for remark in &mut remarks {
+        with_avatar(&mut remark["author"], review_data.as_ref(), host);
+    }
+    for commit in &mut selected_commits {
+        if let Some(authors) = commit["authors"].as_array_mut() {
+            for author in authors {
+                with_avatar(author, review_data.as_ref(), host);
+            }
+        }
+    }
     let count = remarks.len() + review_data.as_ref().map_or(0, |r| r.count);
     let truncated = review_data.as_ref().is_none_or(|r| {
-        r.threads
-            .iter()
-            .any(|t| t.get("nextCommentsCursor").is_some())
-    }) || with_comments
-        || with_reviews;
-    let threads_truncated = review_data.is_none();
-    let mut threads = if let Some(review_data) = review_data {
-        remarks.extend(review_data.remarks);
-        review_data.threads
+        r.threads_truncated
+            || r.threads
+                .iter()
+                .any(|t| t.get("nextCommentsCursor").is_some())
+    }) || activity_truncated;
+    let threads_truncated = review_data.as_ref().is_none_or(|r| r.threads_truncated);
+    let reviewers = review_data
+        .as_ref()
+        .map(|r| r.reviewers.clone())
+        .unwrap_or_default();
+    let reactions = review_data
+        .as_ref()
+        .map(|r| r.reactions.clone())
+        .unwrap_or_default();
+    let threads = if let Some(review_data) = review_data {
+        remarks.extend(review_data.remarks.iter().cloned());
+        let mut threads = review_data.threads.clone();
+        for thread in &mut threads {
+            if let Some(comments) = thread["comments"].as_array_mut() {
+                for comment in comments {
+                    with_avatar(&mut comment["author"], Some(&review_data), host);
+                }
+            }
+        }
+        for remark in &mut remarks {
+            with_avatar(&mut remark["author"], Some(&review_data), host);
+        }
+        threads
     } else {
         Vec::new()
     };
-    reviews::complete(cx, &key, &mut threads).await?;
     remarks.sort_by(|a, b| a["createdAt"].as_str().cmp(&b["createdAt"].as_str()));
-    let mut result = json!({"author":actor(&pr["author"]),"reviewers":[],"reactions":[],"commits":[],"comments":remarks,"commentCount":count,"commentsTruncated":truncated,"reviewThreadsTruncated":threads_truncated,"reviewThreads":threads});
+    Ok(
+        json!({"author":author,"reviewers":reviewers,"reactions":reactions,"commits":selected_commits,"comments":remarks,"commentCount":count,"commentsTruncated":truncated,"reviewThreadsTruncated":threads_truncated,"reviewThreads":threads}),
+    )
+}
+
+pub(crate) async fn rpc_timeline(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    let key = ActivityKey::from_params(params).ok_or(ForgeError::Transport)?;
+    let activity = super::activity_read::get_change_request_activity(cx, params).await?;
+    let mut result = serde_json::to_value(activity).map_err(|_| ForgeError::Transport)?;
+    for field in ["reviewThreads", "overviewThreads"] {
+        if let Some(threads) = result.get_mut(field).and_then(Value::as_array_mut) {
+            reviews::complete(cx, &key, threads).await?;
+        }
+    }
     bound_review_hunks(&mut result, 128 * 1024);
     // Reserve 512 bytes for the helper's envelope extras, as in diff framing.
     let fits = |v: &Value| {

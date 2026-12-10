@@ -63,9 +63,19 @@ pub(super) fn resume(cx: &Ctx, params: &Value) -> Result<Option<Resume>, ForgeEr
     let bytes = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|_| ForgeError::Transport)?;
+    let raw: Value = serde_json::from_slice(&bytes).map_err(|_| ForgeError::Transport)?;
+    if raw.as_object().is_none_or(|object| {
+        object.len() != 4
+            || !["scope", "source", "offset", "page"]
+                .iter()
+                .all(|key| object.contains_key(*key))
+    }) {
+        return Err(ForgeError::Transport);
+    }
     let value: Resume = serde_json::from_slice(&bytes).map_err(|_| ForgeError::Transport)?;
     if value.scope != scope(cx, params)?
         || value.offset == 0
+        || value.offset as u64 > 9_007_199_254_740_991
         || value.page.len() != 64
         || !value
             .page
@@ -87,9 +97,15 @@ struct Page<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<Revision<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    withheld_files_readable: Option<&'a Value>,
+    #[serde(rename = "withheldFilesReadable")]
+    pinned_withheld: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     omitted_file_stats: Option<Vec<Stat<'a>>>,
+    #[serde(
+        rename = "withheldFilesReadable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    commit_withheld: Option<&'a Value>,
 }
 #[derive(Serialize)]
 struct Stat<'a> {
@@ -125,8 +141,15 @@ fn page(value: &Value) -> Result<Page<'_>, ForgeError> {
         patch: value.get("patch").ok_or(ForgeError::Transport)?,
         truncated: value.get("truncated").ok_or(ForgeError::Transport)?,
         next_cursor: value.get("nextCursor").ok_or(ForgeError::Transport)?,
-        withheld_files_readable: value.get("withheldFilesReadable"),
+        pinned_withheld: value
+            .get("revision")
+            .and_then(|_| value.get("withheldFilesReadable")),
         omitted_file_stats: stats,
+        commit_withheld: value
+            .get("revision")
+            .is_none()
+            .then(|| value.get("withheldFilesReadable"))
+            .flatten(),
         revision,
     })
 }
