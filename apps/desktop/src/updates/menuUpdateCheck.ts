@@ -6,6 +6,7 @@ import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
 // another update action runs says so instead of staying silent.
 import type { MessageBoxOptions } from "electron";
 import type { UpdateActionResult } from "./DesktopUpdates.ts";
+import { isDownloadBlockedNoticeId, resolveInstallationNoticeId } from "./desktopUpdatesHelpers.ts";
 import type { DesktopUpdateState } from "./updateMachine.ts";
 
 export interface MenuUpdateCheckDeps {
@@ -49,19 +50,35 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
       type: "info",
       title: t("updateUpToDate"),
       message: t("updateNewest", { name: displayName, version: state.currentVersion }),
+      ...(state.installationNotice ? { detail: state.installationNotice } : {}),
       buttons: [t("ok")],
     });
   } else if (state.status === "available") {
+    const noticeId = resolveInstallationNoticeId(state.installationNotice, t);
+    const blocked = isDownloadBlockedNoticeId(noticeId);
+    const runningDetail = t("updateRunningVersion", { name: displayName, version: state.currentVersion });
+    const detail = state.installationNotice ? `${runningDetail}\n\n${state.installationNotice}` : runningDetail;
     const { response } = await showMessageBox({
       type: "info",
       title: t("updateAvailable"),
       message: state.availableVersion === null ? t("updateAvailableGeneric", { name: displayName }) : t("updateAvailableVersion", { name: displayName, version: state.availableVersion }),
-      detail: t("updateRunningVersion", { name: displayName, version: state.currentVersion }),
-      buttons: [t("download"), t("later")],
+      detail,
+      buttons: blocked ? [t("ok")] : [t("download"), t("later")],
       defaultId: 0,
-      cancelId: 1,
+      cancelId: blocked ? 0 : 1,
     });
-    if (response === 0) await updates.download();
+    if (!blocked && response === 0) {
+      const downloaded = await updates.download();
+      if (!downloaded.completed && downloaded.state.status === "error_translocated_or_readonly") {
+        await showMessageBox({
+          type: "warning",
+          title: t("updateInstallFailed"),
+          message: t("updateInstallFailedMessage"),
+          detail: downloaded.state.message ?? downloaded.state.installationNotice ?? t("updateTryLater"),
+          buttons: [t("ok")],
+        });
+      }
+    }
   } else if (state.status === "downloading" || state.status === "staging") {
     await showMessageBox({
       type: "info",

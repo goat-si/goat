@@ -677,7 +677,9 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   :where(:not(iframe)) {
     scrollbar-color: transparent transparent;
   }
-  :where([data-v1], [data-v1] *, diffs-container, file-tree-container),
+  /* Pin iframe at auto alongside [data-v1]/shadow hosts so toggling scrollbar-color on an ancestor
+     scroller never leaks inherited scrollbar-color changes into embedded frames or subtrees. */
+  :where(iframe, [data-v1], [data-v1] *, diffs-container, file-tree-container),
   :where([data-goat2-scroll-hover], [data-goat2-scrolling]):where(:not(iframe)) {
     scrollbar-color: auto;
   }
@@ -703,14 +705,22 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-v1] :not(iframe, [data-goat2-scroll-hover], [data-goat2-scrolling])::-webkit-scrollbar-thumb {
   background: transparent;
 }
-/* GOAT 1 chat code blocks set their own thin bar and thumb colour (index.css:2545-2554): hidden the same way at rest. */
+/* GOAT 1 chat code blocks set their own thin bar and thumb colour (index.css:2545-2554): hidden the same way at rest.
+   Pin direct children at auto so toggling scrollbar-color on <pre> stops inheritance before syntax-highlight spans. */
 [data-v1] .chat-markdown pre:not([data-goat2-scroll-hover], [data-goat2-scrolling]) {
   scrollbar-color: transparent transparent;
 }
+[data-v1] .chat-markdown pre > :where(*) {
+  scrollbar-color: auto;
+}
 /* GOAT 1's scrollbar-on-hover lists (index.css:2193-2203) already hide their bar until hover or focus inside; they also
-   show it while they scroll, in the colour the utility uses on hover. Unlayered, so it beats the utility. */
+   show it while they scroll, in the colour the utility uses on hover. Unlayered, so it beats the utility.
+   Direct children are pinned at auto so hover/focus/scroll toggles never cascade across the list subtree. */
 [data-v1] .scrollbar-on-hover[data-goat2-scrolling] {
   scrollbar-color: var(--app-scrollbar-thumb) transparent;
+}
+[data-v1] .scrollbar-on-hover > :where(:not(.scrollbar-on-hover)) {
+  scrollbar-color: auto;
 }
 /* The terminal draws its scrollbar as an element (v1 terminal/ghostty/surface.ts:482-492): hidden until the pointer is
    over the terminal, its scrollback keys scrolled it (overlayScrollbars.ts marks the mount) or the scrollbar has
