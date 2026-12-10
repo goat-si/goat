@@ -6,7 +6,9 @@ import { reloadIgnoringCache, type ReloadCdpSession } from "../src/pageAdapterUt
 
 type Lifecycle = { readonly frameId: string; readonly loaderId: string; readonly name: string };
 
-function fakeSession(opts: { readonly reloadError?: Error; readonly frameTreeGate?: Promise<void> } = {}) {
+function fakeSession(
+  opts: { readonly reloadError?: Error; readonly frameTreeGate?: Promise<void>; readonly reloadGate?: Promise<void> } = {},
+) {
   const sent: string[] = [];
   const listeners = new Set<(event: Lifecycle) => void>();
   let reloaded: () => void = () => undefined;
@@ -22,6 +24,7 @@ function fakeSession(opts: { readonly reloadError?: Error; readonly frameTreeGat
       }
       if (method === "Page.reload") {
         reloaded();
+        await opts.reloadGate;
         if (opts.reloadError) throw opts.reloadError;
       }
       return {};
@@ -67,6 +70,33 @@ describe("reloadIgnoringCache", () => {
     const fake = fakeSession({ reloadError: new Error("target closed") });
     await expect(reloadIgnoringCache(fake.connect, 5_000)).rejects.toThrow("target closed");
     expect(fake.listeners.size).toBe(0);
+  });
+
+  it("counts a new document as the reload's only once Page.reload was accepted", async () => {
+    let accept: () => void = () => undefined;
+    const failing = fakeSession({
+      reloadError: new Error("reload refused"),
+      reloadGate: new Promise<void>((resolve) => { accept = resolve; }),
+    });
+    const refused = reloadIgnoringCache(failing.connect, 5_000);
+    await failing.reloadSent;
+    failing.emit({ frameId: "main", loaderId: "other-navigation", name: "DOMContentLoaded" });
+    accept();
+    await expect(refused).rejects.toThrow("reload refused");
+
+    let acceptOk: () => void = () => undefined;
+    const ok = fakeSession({ reloadGate: new Promise<void>((resolve) => { acceptOk = resolve; }) });
+    let settled = false;
+    const done = reloadIgnoringCache(ok.connect, 5_000).then(() => {
+      settled = true;
+    });
+    await ok.reloadSent;
+    ok.emit({ frameId: "main", loaderId: "new", name: "DOMContentLoaded" });
+    await tick();
+    expect(settled).toBe(false);
+    acceptOk();
+    await done;
+    expect(ok.listeners.size).toBe(0);
   });
 
   it("rejects on timeout when the new document never loads", async () => {

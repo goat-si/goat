@@ -14,6 +14,7 @@ export interface ReloadCdpSession {
  * Reloads past the HTTP cache (Chromium sends Cache-Control: no-cache). Playwright's page.reload has no cache bypass,
  * so this sends CDP Page.reload { ignoreCache: true } and waits for DOMContentLoaded of the document that replaces the
  * current one (a main-frame lifecycle event with a new loaderId), the milestone the plain reload waits for.
+ * It succeeds only once Page.reload itself was accepted, so a failed reload never counts as done.
  * The deadline and the abort signal cover the whole call, session setup included: once either ends it, it rejects and
  * no later step sends Page.reload. Every rejection is observed, and the lifecycle listener is removed on every path.
  */
@@ -27,8 +28,12 @@ export function reloadIgnoringCache(
     let listening: ReloadCdpSession | null = null;
     let frameId = "";
     let previous = "";
+    let loaded = false;
+    let accepted = false;
     const onLifecycle = (event: LifecycleEvent) => {
-      if (event.frameId === frameId && event.loaderId !== previous && event.name === "DOMContentLoaded") finish();
+      if (event.frameId !== frameId || event.loaderId === previous || event.name !== "DOMContentLoaded") return;
+      loaded = true;
+      if (accepted) finish();
     };
     const onAbort = () => finish(new Error("navigation_aborted"));
     const timer = setTimeout(() => finish(new Error(`reload timed out after ${timeoutMs}ms`)), timeoutMs);
@@ -57,6 +62,8 @@ export function reloadIgnoringCache(
       listening = session;
       session.on("Page.lifecycleEvent", onLifecycle);
       await session.send("Page.reload", { ignoreCache: true });
+      accepted = true;
+      if (loaded) finish();
     })().catch((error: unknown) => finish(error instanceof Error ? error : new Error(String(error))));
   });
 }

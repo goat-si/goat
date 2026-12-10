@@ -42,6 +42,9 @@ Baseline `origin/goat2` `3aaaf1a367`.
 - The headless hard reload waits for the main frame's DOMContentLoaded lifecycle event of a new loaderId on the
   helper's CDP session (review round 1, P2 fixed). The deadline and the request's abort signal cover the whole call,
   CDP session setup included, and no step sends Page.reload once either ended it (review round 2, P1 fixed).
+  It succeeds only once Page.reload itself was accepted (review round 3 P2, fixed forward).
+- Review (Codex gpt-6.1-terra xhigh, owner asked for rounds until zero P0/P1): round 1 CHANGES REQUIRED (1 P1, 2 P2),
+  round 2 CHANGES REQUIRED (1 P1), round 3 APPROVE with no P0/P1.
 - The panel chrome uses the Cmd+F focus rule (`isBrowserSurfaceFocused`) and sends the existing preview action bus a
   new `hard-reload` action (`previewActionBus.ts` adapted); Cmd/Ctrl+R there refreshes the page too, so both chords
   mean the page while the panel has focus. Key repeats stay consumed without reloading again (an unconsumed repeat
