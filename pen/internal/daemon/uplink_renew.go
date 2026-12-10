@@ -1,0 +1,188 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"slices"
+	"time"
+)
+
+// Uplink renewal after a routine entitlement refresh.
+//
+// A relay that checks entitlements reads the JWT on the uplink's upgrade and closes the uplink when that JWT expires
+// (relayserver armEntitlementExpiry), so an uplink must move to the refreshed token before the old one runs out. The
+// refresh loop renews about five minutes before expiry. Before this, an allowed -> allowed refresh redialed every
+// uplink at once: each relay saw the node go offline at the same moment, every relayed session ended together, and
+// races in that window could only land on whichever relay came back first.
+//
+// renewUplinks instead renews one relay at a time, in configured order, and each renewal is make-before-break: a
+// second uplink to the same relay dials with the new token while the old one keeps serving, and the old one is
+// retired only once the relay took the new one (its first pong, or the relay replacing the old socket with 4409).
+// The relay therefore always has an authenticated uplink for the node. Sessions the relay carried on the old uplink
+// still end when the relay replaces it (contract "Node side of the uplink"); only an in-band token renewal in the
+// relay protocol could keep them.
+
+const (
+	// defaultUplinkRenewGap is the pause between two relays' renewals, so the sessions the first one ended can
+	// reconnect before the next relay renews.
+	defaultUplinkRenewGap = 3 * time.Second
+	// defaultUplinkRenewTimeout bounds the wait for a renewed uplink to be taken by its relay; past it the renewal of
+	// that relay is given up and its old uplink keeps running (it redials with the current token when it drops).
+	defaultUplinkRenewTimeout = 20 * time.Second
+)
+
+func (d *Daemon) uplinkRenewGap() time.Duration {
+	if d.opt.UplinkRenewGap > 0 {
+		return d.opt.UplinkRenewGap
+	}
+	return defaultUplinkRenewGap
+}
+
+func (d *Daemon) uplinkRenewTimeout() time.Duration {
+	if d.opt.UplinkRenewTimeout > 0 {
+		return d.opt.UplinkRenewTimeout
+	}
+	return defaultUplinkRenewTimeout
+}
+
+// tokenDigest identifies an entitlement token without keeping a second copy of it.
+func tokenDigest(tok string) [32]byte { return sha256.Sum256([]byte(tok)) }
+
+// renewUplinks moves every uplink to the current entitlement token, one relay at a time (see above). A later call
+// supersedes a renewal still under way.
+func (d *Daemon) renewUplinks() {
+	ctx := d.runContext()
+	if ctx == nil {
+		return
+	}
+	gen := d.renewGen.Add(1)
+	d.spawn(func() { d.renewUplinksRun(ctx, gen) })
+}
+
+func (d *Daemon) renewUplinksRun(ctx context.Context, gen uint64) {
+	want := tokenDigest(d.entitlementToken())
+	d.upMu.Lock()
+	if d.halted != "" {
+		d.upMu.Unlock()
+		return
+	}
+	slots := slices.Clone(d.slots)
+	d.upMu.Unlock()
+	// A slot that is not up has no socket to lose: it dials with the new token now instead of after its backoff.
+	for _, sl := range slots {
+		if sl.get() != "up" {
+			sl.up.Redial()
+		}
+	}
+	renewed := 0
+	for _, sl := range slots {
+		if ctx.Err() != nil || d.renewGen.Load() != gen {
+			return
+		}
+		if sl.get() != "up" || sl.dialedDigest() == want {
+			continue
+		}
+		if renewed > 0 {
+			t := time.NewTimer(d.uplinkRenewGap())
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			if d.renewGen.Load() != gen {
+				return
+			}
+		}
+		if d.renewSlot(ctx, sl) {
+			renewed++
+		}
+	}
+}
+
+// renewSlot replaces old with a fresh uplink to the same relay once the relay took the fresh one; false when old is
+// no longer a live slot or the relay did not take the fresh uplink in time (old then keeps running).
+func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
+	d.relaysMu.Lock()
+	d.upMu.Lock()
+	if d.halted != "" || d.runCtx == nil || !slices.Contains(d.slots, old) {
+		d.upMu.Unlock()
+		d.relaysMu.Unlock()
+		return false
+	}
+	fresh := d.newSlotLocked(old.url, old.source, old)
+	d.renewing = append(d.renewing, fresh)
+	d.upMu.Unlock()
+	d.relaysMu.Unlock()
+
+	t := time.NewTimer(d.uplinkRenewTimeout())
+	taken := false
+	select {
+	case <-fresh.taken:
+		taken = true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	t.Stop()
+
+	d.relaysMu.Lock()
+	defer d.relaysMu.Unlock()
+	d.upMu.Lock()
+	tracked := slices.Contains(d.renewing, fresh)
+	d.renewing = slices.DeleteFunc(d.renewing, func(s *uplinkSlot) bool { return s == fresh })
+	i := slices.Index(d.slots, old)
+	old.renewal.Store(nil)
+	if !taken || !tracked || i < 0 || d.halted != "" {
+		fresh.retired.Store(true)
+		fresh.cancel()
+		replaced := old.replacedDuringRenewal.Load()
+		// The old slot's drops were held back while the renewal ran: publish what it is now.
+		if i >= 0 && !old.connected.Load() && old.get() == "up" {
+			old.set("connecting")
+		}
+		d.upMu.Unlock()
+		d.publishRelaysLocked()
+		if replaced && i >= 0 {
+			// The relay took the fresh uplink and dropped the old one, then the fresh one went: dial again at once.
+			old.up.Redial()
+		}
+		if !taken && ctx.Err() == nil {
+			d.opt.Logf("%s: the relay did not take the renewed uplink in time; keeping the current one", old.url)
+		}
+		return false
+	}
+	old.retired.Store(true)
+	d.slots[i] = fresh
+	old.cancel()
+	fresh.renews.Store(nil)
+	if fresh.connected.Load() {
+		fresh.set("up")
+	}
+	d.upMu.Unlock()
+	d.publishRelaysLocked()
+	d.opt.Logf("%s: uplink renewed with the refreshed entitlement", old.url)
+	return true
+}
+
+// cancelRenewalsLocked ends every renewal uplink still waiting for its relay (upMu held): the slots it would replace
+// are being stopped or rebuilt.
+func (d *Daemon) cancelRenewalsLocked() {
+	for _, sl := range d.renewing {
+		sl.retired.Store(true)
+		sl.cancel()
+	}
+	d.renewing = nil
+}
+
+// uplinksRenewedTo reports whether every slot is up on tok (tests).
+func (d *Daemon) uplinksRenewedTo(tok string) bool {
+	want := tokenDigest(tok)
+	d.upMu.Lock()
+	defer d.upMu.Unlock()
+	for _, sl := range d.slots {
+		if sl.get() != "up" || sl.dialedDigest() != want {
+			return false
+		}
+	}
+	return len(d.slots) > 0
+}
