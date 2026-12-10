@@ -15,7 +15,7 @@ adapted:packages/client-runtime/src/work-log/embeddedScripts.ts c954377b0f072851
 pkg:@goat/client-runtime/state/item-support
 # P3-R / Part 12 Visualize html-render rows: Clean-Slate opaque-origin sandbox, MessageChannel bridge, viewport LRU & streaming patcher
 adapted:apps/web/src/components/chat/HtmlRenderFrame.tsx 3527ef45a7c3478dfdc0e1e378ed4b3bc9fbef486be0e58415f9b76172164be1
-adapted:apps/web/src/components/chat/HtmlRenderDialog.tsx c7f4271612687fef0055645b99eece1e060d588a68fe2c9a4e4f97ce7eef1746  # ART-UX: Save as artifact names the page (sourceKey) for its chip
+adapted:apps/web/src/components/chat/HtmlRenderDialog.tsx 128f053e6d8a81387a67831634987124c7d46740aeade3ea61b68040d59f2d9a  # ART-UX + zero-exfil iframe permissions policy & double-rAF reveal
 adapted:apps/web/src/components/files/BrowserDocumentFrame.tsx 2dc85227737d40dc6fc8decf233bdc61d437da1430eb5a51c4be8df602f3eee1
 adapted:packages/shared/src/htmlRender.ts 7f75b35e9a5029c6e95e9379e02944f8edcb9923066dabe93fb9ed933e1cdee6
 apps/web/src/components/files/fileSurfaceChrome.tsx

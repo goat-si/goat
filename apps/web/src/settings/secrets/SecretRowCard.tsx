@@ -1,5 +1,6 @@
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import type { WebLocale } from "../../i18n/index.ts";
+import { useWebT, type WebLocale } from "../../i18n/index.ts";
+import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import {
   CARD_STYLE,
@@ -55,10 +56,12 @@ export interface SecretRowCardProps {
 
 export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: SecretRowCardProps) {
   const forgetOnFailure = useContext(ForgetSecretValueOnFailure);
+  const webT = useWebT();
   const idPrefix = useId();
   const rotateInputId = `${idPrefix}-rotate`;
 
   const [rotatingOpen, setRotatingOpen] = useState(false);
+  const protectedRotate = useProtectedSecret({ active: rotatingOpen });
   const rotateInputRef = useRef<HTMLInputElement | null>(null);
   const [rotatePending, setRotatePending] = useState(false);
   const [rotateError, setRotateError] = useState<string | null>(null);
@@ -69,6 +72,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
   const inFlightRef = useRef(false);
 
   const clearRotateInput = () => {
+    protectedRotate.mask();
     if (rotateInputRef.current) {
       rotateInputRef.current.value = "";
     }
@@ -181,6 +185,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           <span
             aria-label={copy.maskLabel}
             data-secret-mask={entry.id}
+            data-protected-secret="masked"
             onCopy={(event) => event.preventDefault()}
             onCut={(event) => event.preventDefault()}
             style={MASK_CHIP}
@@ -246,6 +251,14 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
       {rotatingOpen ? (
         <form
           onSubmit={(event) => void handleSubmitRotate(event)}
+          onBlur={(event) => {
+            if (
+              protectedRotate.revealed &&
+              !event.currentTarget.contains(event.relatedTarget as Node | null)
+            ) {
+              protectedRotate.mask();
+            }
+          }}
           noValidate
           style={{ ...SUBTLE_BOX_STYLE, marginTop: 2 }}
         >
@@ -257,10 +270,11 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
               ref={rotateInputRef}
               id={rotateInputId}
               name="rotateSecretValue"
-              type="password"
+              type={protectedRotate.revealed ? "text" : "password"}
               autoComplete="new-password"
               spellCheck={false}
               data-secret-rotate-input={entry.id}
+              data-protected-secret={protectedRotate.phase}
               disabled={rotatePending}
               placeholder={copy.rotateInputPlaceholder}
               aria-invalid={rotateError !== null}
@@ -271,6 +285,18 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
               }}
               style={{ ...INPUT_STYLE, flex: "1 1 240px", minWidth: 0 }}
             />
+            <button
+              type="button"
+              data-secret-btn="secondary"
+              data-protected-arming={!protectedRotate.revealed && !protectedRotate.armed ? "true" : undefined}
+              aria-label={protectedRotate.revealed ? webT("secret.action.hideSecretAria") : webT("secret.action.showSecretAria")}
+              aria-pressed={protectedRotate.revealed}
+              disabled={rotatePending || (!protectedRotate.revealed && !protectedRotate.armed)}
+              onClick={protectedRotate.toggleReveal}
+              style={{ ...SECONDARY_BUTTON, ...disabledStyle(rotatePending || (!protectedRotate.revealed && !protectedRotate.armed)) }}
+            >
+              {protectedRotate.revealed ? webT("secret.action.hide") : webT("secret.action.show")}
+            </button>
             <button
               type="submit"
               disabled={rotatePending}

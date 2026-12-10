@@ -141,7 +141,9 @@ function isGeneratedImageToolName(toolName: string): boolean {
     normalized === "image_gen.imagegen" ||
     normalized === "imagegen" ||
     normalized === "generate_image" ||
-    normalized === "image_generator"
+    normalized === "generateimage" ||
+    normalized === "image_generator" ||
+    normalized === "image-generator"
   );
 }
 

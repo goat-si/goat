@@ -3,13 +3,46 @@ import {
   type NativeStackNavigationOptions,
 } from "@react-navigation/native-stack";
 
-import { SettingsAccountDeleteRouteScreen } from "./SettingsAccountDeleteRouteScreen";
-import { SettingsAccountRouteScreen } from "./SettingsAccountRouteScreen";
-import { SettingsDecisionInboxRouteScreen } from "./SettingsDecisionInboxRouteScreen";
-import { SettingsChannelsRouteScreen } from "./SettingsChannelsRouteScreen";
-import { SettingsGoatBotRouteScreen } from "./SettingsGoatBotRouteScreen";
-import { SettingsHubNodesRouteScreen } from "./SettingsHubNodesRouteScreen";
-import { SettingsMemoryRouteScreen } from "./SettingsMemoryRouteScreen";
+import { deferredScreen } from "../layout/deferredRouteScreen";
+
+// Each page loads when it first opens; require() keeps a literal path for Metro.
+const SettingsAccountDeleteRouteScreen = deferredScreen(
+  () =>
+    (
+      require("./SettingsAccountDeleteRouteScreen") as typeof import("./SettingsAccountDeleteRouteScreen")
+    ).SettingsAccountDeleteRouteScreen,
+);
+const SettingsAccountRouteScreen = deferredScreen(
+  () =>
+    (require("./SettingsAccountRouteScreen") as typeof import("./SettingsAccountRouteScreen"))
+      .SettingsAccountRouteScreen,
+);
+const SettingsDecisionInboxRouteScreen = deferredScreen(
+  () =>
+    (
+      require("./SettingsDecisionInboxRouteScreen") as typeof import("./SettingsDecisionInboxRouteScreen")
+    ).SettingsDecisionInboxRouteScreen,
+);
+const SettingsChannelsRouteScreen = deferredScreen(
+  () =>
+    (require("./SettingsChannelsRouteScreen") as typeof import("./SettingsChannelsRouteScreen"))
+      .SettingsChannelsRouteScreen,
+);
+const SettingsGoatBotRouteScreen = deferredScreen(
+  () =>
+    (require("./SettingsGoatBotRouteScreen") as typeof import("./SettingsGoatBotRouteScreen"))
+      .SettingsGoatBotRouteScreen,
+);
+const SettingsHubNodesRouteScreen = deferredScreen(
+  () =>
+    (require("./SettingsHubNodesRouteScreen") as typeof import("./SettingsHubNodesRouteScreen"))
+      .SettingsHubNodesRouteScreen,
+);
+const SettingsMemoryRouteScreen = deferredScreen(
+  () =>
+    (require("./SettingsMemoryRouteScreen") as typeof import("./SettingsMemoryRouteScreen"))
+      .SettingsMemoryRouteScreen,
+);
 
 /** GOAT's own Settings pages, spread into Stack.tsx's Settings screens. */
 export function goatSettingsScreens<Options extends NativeStackNavigationOptions>(

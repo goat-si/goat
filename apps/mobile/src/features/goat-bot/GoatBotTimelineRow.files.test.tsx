@@ -130,7 +130,7 @@ vi.mock("../workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => () => {},
   startOpeningDetail: () => {},
 }));
-vi.mock("../settings/SettingsMemoryRouteScreen", () => ({ MemoryReportLink: () => null }));
+vi.mock("../settings/SettingsMemoryEntryPoints", () => ({ MemoryReportLink: () => null }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
   useRemoteEnvironmentConnected: () => false,

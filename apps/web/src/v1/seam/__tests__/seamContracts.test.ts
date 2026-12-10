@@ -22,6 +22,14 @@ const rustModuleSource = (path: string) => {
   const files = [file, ...(existsSync(dir) ? rustTree(dir).filter((f) => f !== file) : [])];
   return files.map((f) => readFileSync(f, "utf8")).join("\n");
 };
+// A Rust file plus every sibling it loads with `#[path = "..."] mod x;` (`ws/phone.rs` keeps its policy in
+// `phone_policy.rs` since #5128), so a topic split keeps the phone policy in view.
+const rustPathModuleSource = (path: string) => {
+  const file = resolve(root, path);
+  const text = readFileSync(file, "utf8");
+  const linked = [...text.matchAll(/#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+;/g)].map((m) => resolve(dirname(file), m[1]!));
+  return [text, ...linked.map((f) => readFileSync(f, "utf8"))].join("\n");
+};
 
 describe("cross-language seam contracts", () => {
   it("uses the local environment only as a fallback, without confusing a node id", () => {
@@ -75,10 +83,11 @@ describe("cross-language seam contracts", () => {
   });
 
   it("keeps shared runtime desktop-only frames outside the phone allowlist", () => {
-    const policy = source("crates/goat2-host-ws/src/ws/phone.rs").split("// LocalUiOnly: explicit product & security boundaries")[1]?.split("=> PhoneFramePolicy::LocalUiOnly,")[0];
+    const phone = rustPathModuleSource("crates/goat2-host-ws/src/ws/phone.rs");
+    const policy = phone.split("// LocalUiOnly: explicit product & security boundaries")[1]?.split("=> PhoneFramePolicy::LocalUiOnly,")[0];
     expect(policy).toBeDefined();
     const variants = new Set([...policy!.matchAll(/ClientFrame::([A-Za-z0-9_]+)/g)].map(m => m[1]!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()));
-    const fullPolicy = source("crates/goat2-host-ws/src/ws/phone.rs").split("pub fn phone_frame_policy")[1]?.split("pub fn phone_frame_allowed_for_scopes")[0];
+    const fullPolicy = phone.split("pub fn phone_frame_policy")[1]?.split("pub fn phone_frame_allowed_for_scopes")[0];
     expect(fullPolicy).toBeDefined();
     const classified = new Set([...fullPolicy!.matchAll(/ClientFrame::([A-Za-z0-9_]+)/g)].map(m => m[1]!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()));
     const dir = resolve(root, "packages/v1/client-runtime/src/goat2");
@@ -101,7 +110,7 @@ describe("cross-language seam contracts", () => {
     // configure (write-only xapp-/xoxb- tokens) and disconnect stay on the desktop.
     expect(classified.has("slack_channel")).toBe(true);
     expect(variants.has("slack_channel")).toBe(false);
-    const slackPolicy = source("crates/goat2-host-ws/src/ws/phone.rs").split("pub fn slack_channel_policy")[1]?.split("\n}\n")[0];
+    const slackPolicy = phone.split("pub fn slack_channel_policy")[1]?.split("\n}\n")[0];
     expect(slackPolicy).toMatch(/Op::Configure \{ \.\. \} \| Op::Disconnect \{ \.\. \} => PhoneFramePolicy::LocalUiOnly/);
     expect(classified.has("git_init")).toBe(true);
     expect(variants.has("git_init")).toBe(false);

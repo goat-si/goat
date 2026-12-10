@@ -163,11 +163,3 @@ export function SettingsChevronRightSvg({ size = 14, style }: IconProps) {
     </svg>
   );
 }
-
-export function SettingsExternalArrowSvg({ size = 13, style }: IconProps) {
-  return (
-    <svg {...SVG_BASE(size, style)}>
-      <path d="M7 17 17 7M9 7h8v8" />
-    </svg>
-  );
-}

@@ -1372,6 +1372,7 @@ Lifted files: 1518. Bridges: 243. Externals: 69.
 | apps/web/src/components/chat/HighlightedTokens.tsx | ../../lib/diffRendering | LIFT | apps/web/src/lib/diffRendering.ts |
 | apps/web/src/components/chat/HighlightedTokens.tsx | ../../lib/syntaxHighlighting | LIFT | apps/web/src/lib/syntaxHighlighting.ts |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/components/chat/HtmlRenderDialog.tsx | @goat2/client | EXTERNAL | @goat2/client |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | @goat/shared/htmlRender | LIFT | packages/shared/src/htmlRender.ts |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ../../seam/components/chat/liveVisualShell | SEAM | apps/web/src/v1/seam/components/chat/liveVisualShell.ts |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |

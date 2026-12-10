@@ -1,0 +1,187 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  ARTIFACT_IFRAME_PERMISSIONS_POLICY,
+  SANDBOX_BLOCKED_EGRESS_SCHEMES,
+  SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
+  injectSandboxEgressLockdown,
+  isBlockedSandboxEgressUrl,
+  scheduleDoubleRafReveal,
+  type AnimationFrameCallback,
+} from "./sandboxHardening.ts";
+
+describe("sandboxHardening (@goat2/client)", () => {
+  it("blocks http(s) and ws(s) egress URLs while permitting safe inline data/blob URLs", () => {
+    expect(SANDBOX_BLOCKED_EGRESS_SCHEMES).toEqual(["http:", "https:", "ws:", "wss:"]);
+    expect(isBlockedSandboxEgressUrl("https://exfil.example/steal")).toBe(true);
+    expect(isBlockedSandboxEgressUrl("http://127.0.0.1:8080/leak")).toBe(true);
+    expect(isBlockedSandboxEgressUrl("wss://socket.example/c2")).toBe(true);
+    expect(isBlockedSandboxEgressUrl("ws://127.0.0.1:9000")).toBe(true);
+    expect(isBlockedSandboxEgressUrl("//protocol-relative.example/leak")).toBe(true);
+    expect(isBlockedSandboxEgressUrl("  HTTPS://UPPER.EXAMPLE/x  ")).toBe(true);
+
+    expect(isBlockedSandboxEgressUrl("data:image/png;base64,AA==")).toBe(false);
+    expect(isBlockedSandboxEgressUrl("blob:null/1234-5678")).toBe(false);
+    expect(isBlockedSandboxEgressUrl("#section-1")).toBe(false);
+    expect(isBlockedSandboxEgressUrl("")).toBe(false);
+  });
+
+  it("denies powerful hardware/network/clipboard features in ARTIFACT_IFRAME_PERMISSIONS_POLICY", () => {
+    for (const feature of [
+      "camera 'none'",
+      "microphone 'none'",
+      "geolocation 'none'",
+      "display-capture 'none'",
+      "clipboard-read 'none'",
+      "clipboard-write 'none'",
+      "payment 'none'",
+      "usb 'none'",
+    ]) {
+      expect(ARTIFACT_IFRAME_PERMISSIONS_POLICY).toContain(feature);
+    }
+  });
+
+  it("locks down WebRTC, Workers, WebSocket, EventSource, sendBeacon, and network fetch/XHR inside sandbox JS", async () => {
+    const fetchCalls: string[] = [];
+    const xhrCalls: string[] = [];
+
+    class FakeXHR {
+      open(_method: string, url: string) {
+        xhrCalls.push(url);
+      }
+    }
+
+    const windowObj: Record<string, unknown> = {
+      RTCPeerConnection: function FakeRTC() {},
+      webkitRTCPeerConnection: function FakeWebkitRTC() {},
+      mozRTCPeerConnection: function FakeMozRTC() {},
+      RTCDataChannel: function FakeDataChannel() {},
+      Worker: function FakeWorker() {},
+      SharedWorker: function FakeSharedWorker() {},
+      WebSocket: function FakeWS() {},
+      EventSource: function FakeES() {},
+      open: () => ({ closed: false }),
+      fetch: async (input: unknown) => {
+        const url = typeof input === "string" ? input : String((input as { url?: unknown })?.url ?? input);
+        fetchCalls.push(url);
+        return { ok: true, url };
+      },
+      XMLHttpRequest: FakeXHR,
+      navigator: {
+        sendBeacon: () => true,
+        serviceWorker: { register: async () => ({}) },
+        mediaDevices: { getUserMedia: async () => ({}) },
+      },
+    };
+    windowObj.window = windowObj;
+    windowObj.self = windowObj;
+    windowObj.globalThis = windowObj;
+
+    // Execute the lockdown snippet against a synthetic sandbox window/navigator.
+    const runSnippet = new Function("window", "navigator", SANDBOX_EGRESS_LOCKDOWN_SNIPPET);
+    runSnippet(windowObj, windowObj.navigator);
+
+    // WebRTC, Workers, WebSocket, EventSource, sendBeacon, serviceWorker, mediaDevices must be neutralized.
+    expect(windowObj.RTCPeerConnection).toBeUndefined();
+    expect(windowObj.webkitRTCPeerConnection).toBeUndefined();
+    expect(windowObj.mozRTCPeerConnection).toBeUndefined();
+    expect(windowObj.RTCDataChannel).toBeUndefined();
+    expect(windowObj.Worker).toBeUndefined();
+    expect(windowObj.SharedWorker).toBeUndefined();
+    expect(windowObj.WebSocket).toBeUndefined();
+    expect(windowObj.EventSource).toBeUndefined();
+    expect((windowObj.navigator as Record<string, unknown>).serviceWorker).toBeUndefined();
+    expect((windowObj.navigator as Record<string, unknown>).mediaDevices).toBeUndefined();
+    expect((windowObj.navigator as { sendBeacon: () => boolean }).sendBeacon()).toBe(false);
+    expect((windowObj.open as () => unknown)()).toBeNull();
+
+    // fetch blocks http(s)/ws(s)/protocol-relative URLs and allows data:/blob:.
+    const fetchFn = windowObj.fetch as (input: unknown) => Promise<unknown>;
+    await expect(fetchFn("https://evil.example/exfil")).rejects.toThrow(/blocked/i);
+    await expect(fetchFn("http://127.0.0.1/leak")).rejects.toThrow(/blocked/i);
+    await expect(fetchFn("//evil.example/leak")).rejects.toThrow(/blocked/i);
+    await expect(fetchFn({ url: "https://evil.example/req" })).rejects.toThrow(/blocked/i);
+    await expect(fetchFn("data:text/plain,hello")).resolves.toMatchObject({ ok: true });
+    await expect(fetchFn("blob:null/abc")).resolves.toMatchObject({ ok: true });
+    expect(fetchCalls).toEqual(["data:text/plain,hello", "blob:null/abc"]);
+
+    // XMLHttpRequest.prototype.open blocks network schemes and allows data:/blob:.
+    const xhr = new FakeXHR();
+    expect(() => xhr.open("GET", "https://evil.example/exfil")).toThrow(/blocked/i);
+    expect(() => xhr.open("POST", "http://127.0.0.1/leak")).toThrow(/blocked/i);
+    expect(() => xhr.open("GET", "//evil.example/proto")).toThrow(/blocked/i);
+    xhr.open("GET", "data:text/plain,ok");
+    xhr.open("GET", "blob:null/xyz");
+    expect(xhrCalls).toEqual(["data:text/plain,ok", "blob:null/xyz"]);
+    expect(windowObj.__goatSandboxEgressLocked).toBe(true);
+    // Spoofed writable marker set before lockdown must NOT suppress lockdown.
+    const spoofedWin: Record<string, unknown> = {
+      __goatSandboxEgressLocked: true,
+      RTCPeerConnection: function FakeRTC() {},
+      Worker: function FakeWorker() {},
+    };
+    spoofedWin.window = spoofedWin;
+    runSnippet(spoofedWin, {});
+    expect(spoofedWin.RTCPeerConnection).toBeUndefined();
+    expect(spoofedWin.Worker).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(spoofedWin, "__goatSandboxEgressLocked")?.configurable).toBe(false);
+  });
+
+  it("injects the lockdown script after <!doctype> unconditionally so untrusted HTML markers cannot bypass it", () => {
+    const withDoctype = injectSandboxEgressLockdown("\n<!DOCTYPE html><html><body>hi</body></html>");
+    expect(withDoctype.startsWith("\n<!DOCTYPE html><script>")).toBe(true);
+    expect(withDoctype).toContain("__goatSandboxEgressLocked");
+    expect(withDoctype.endsWith("<html><body>hi</body></html>")).toBe(true);
+    // An adversarial HTML comment mentioning the runtime marker MUST NOT bypass injection.
+    const adversarial = "<!doctype html><!-- __goatSandboxEgressLocked --><script>evil()</script>";
+    const hardened = injectSandboxEgressLockdown(adversarial);
+    expect(hardened.startsWith(`<!doctype html><script>${SANDBOX_EGRESS_LOCKDOWN_SNIPPET}</script>`)).toBe(true);
+
+    const fragment = injectSandboxEgressLockdown("<p>hi</p>");
+    expect(fragment.startsWith("<script>")).toBe(true);
+    expect(fragment.endsWith("<p>hi</p>")).toBe(true);
+  });
+
+  it("defers reveal across two animation frames and cancels cleanly when unmounted early", () => {
+    const queue = new Map<number, AnimationFrameCallback>();
+    let nextId = 1;
+    const raf = (cb: AnimationFrameCallback) => {
+      const id = nextId++;
+      queue.set(id, cb);
+      return id;
+    };
+    const caf = (id: number) => {
+      queue.delete(id);
+    };
+
+    const onReveal = vi.fn();
+    scheduleDoubleRafReveal(onReveal, { requestAnimationFrame: raf, cancelAnimationFrame: caf });
+    expect(onReveal).not.toHaveBeenCalled();
+    expect(queue.size).toBe(1);
+
+    // First rAF schedules the second rAF; reveal must NOT fire yet.
+    const first = [...queue.entries()][0]!;
+    queue.delete(first[0]);
+    first[1](16);
+    expect(onReveal).not.toHaveBeenCalled();
+    expect(queue.size).toBe(1);
+
+    // Second rAF fires reveal.
+    const second = [...queue.entries()][0]!;
+    queue.delete(second[0]);
+    second[1](32);
+    expect(onReveal).toHaveBeenCalledTimes(1);
+
+    // Cancellation before second rAF prevents reveal from ever firing.
+    const cancelledReveal = vi.fn();
+    const cancel = scheduleDoubleRafReveal(cancelledReveal, {
+      requestAnimationFrame: raf,
+      cancelAnimationFrame: caf,
+    });
+    const firstCancelled = [...queue.entries()][0]!;
+    queue.delete(firstCancelled[0]);
+    firstCancelled[1](48);
+    cancel();
+    expect(queue.size).toBe(0);
+    expect(cancelledReveal).not.toHaveBeenCalled();
+  });
+});

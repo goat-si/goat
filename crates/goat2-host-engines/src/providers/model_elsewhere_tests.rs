@@ -1,19 +1,18 @@
 use super::*;
 
 #[test]
-fn plan_support_only_admits_translated_drivers() {
+fn plan_support_delegates_to_factory_across_drivers() {
     let engine = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
     engine.set_supports_plan_mode(true);
     let probe = entry("codex", "codex", None, &[]).probe;
-    assert!(plan_mode_support("codex", &engine, &probe, true).supported);
-    for driver in [
-        "cursor",
-        "opencode",
-        "claudeAgent",
-        "acpRegistry",
-        "pi",
-        "unknown",
-    ] {
+    for driver in ["codex", "cursor", "opencode", "claudeAgent", "acpRegistry"] {
+        assert!(
+            plan_mode_support(driver, &engine, &probe, true).supported,
+            "driver {driver} should inherit Plan support from its factory"
+        );
+    }
+    engine.set_supports_plan_mode(false);
+    for driver in ["codex", "pi", "unknown"] {
         let result = plan_mode_support(driver, &engine, &probe, true);
         assert!(!result.supported);
         assert_eq!(
@@ -21,6 +20,7 @@ fn plan_support_only_admits_translated_drivers() {
             Some("the selected provider does not support Plan mode")
         );
     }
+    engine.set_supports_plan_mode(true);
     assert!(!plan_mode_support("codex", &engine, &probe, false).supported);
     for status in [ServerProviderState::Error, ServerProviderState::Disabled] {
         let mut failed = probe.clone();
@@ -67,6 +67,7 @@ fn entry(id: &str, driver: &str, agent: Option<&str>, models: &[&str]) -> Server
         environment: Vec::new(),
         code_mode: None,
         code_mode_note: None,
+        capability_manifest: None,
     }
 }
 
