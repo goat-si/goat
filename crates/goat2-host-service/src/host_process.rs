@@ -119,7 +119,9 @@ impl HostJsonSnapshots {
     /// failed write changes nothing, so a later snapshot (or this one's older sibling, which is
     /// still newer than the file) is written in its place. Nothing is written after [Self::close].
     pub fn write(&self, seq: u64, groups: Vec<GroupRecord>) -> bool {
-        let mut guard = self.state.lock().expect("host.json");
+        let Ok(mut guard) = self.state.lock() else {
+            return false;
+        };
         let (json, written, closed) = &mut *guard;
         if *closed || seq <= *written {
             return false;
