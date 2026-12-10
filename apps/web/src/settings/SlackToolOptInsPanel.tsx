@@ -60,18 +60,20 @@ export function SlackToolOptInsPanel({ config, channels, idPrefix, onSaveToolOpt
   const dirty = !sameOptIns(draft, saved);
   const tokenKind = classifySlackToken(token);
 
-  const run = async (work: () => Promise<void>, done: WebTranslationKey) => {
+  const run = (work: () => Promise<void>, done: WebTranslationKey) => {
     setBusy(true);
     setError(null);
     setStatus(null);
-    try {
-      await work();
-      setStatus(t(done));
-    } catch (caught: unknown) {
-      setError(errorMessageOf(caught, t("settings.slack.tools.saveFailed")));
-    } finally {
-      setBusy(false);
-    }
+    void work().then(
+      () => {
+        setStatus(t(done));
+        setBusy(false);
+      },
+      (caught: unknown) => {
+        setError(errorMessageOf(caught, t("settings.slack.tools.saveFailed")));
+        setBusy(false);
+      },
+    );
   };
   const addChannel = (raw: string) => {
     const id = normalizeSlackChannelId(raw);
@@ -144,12 +146,12 @@ export function SlackToolOptInsPanel({ config, channels, idPrefix, onSaveToolOpt
                   />
                   <Button
                     disabled={busy || tokenKind !== "user" || onSaveUserToken === undefined}
-                    onClick={() => void run(async () => { await onSaveUserToken?.(config.connectionId, token.trim()); setToken(""); }, "settings.slack.tools.search.tokenSaved")}
+                    onClick={() => run(async () => { await onSaveUserToken?.(config.connectionId, token.trim()); setToken(""); }, "settings.slack.tools.search.tokenSaved")}
                   >
                     {t("settings.slack.tools.search.saveToken")}
                   </Button>
                   {hasUserToken ? (
-                    <Button danger disabled={busy || onSaveUserToken === undefined} onClick={() => void run(async () => onSaveUserToken?.(config.connectionId, null), "settings.slack.tools.search.tokenRemoved")}>
+                    <Button danger disabled={busy || onSaveUserToken === undefined} onClick={() => run(async () => onSaveUserToken?.(config.connectionId, null), "settings.slack.tools.search.tokenRemoved")}>
                       {t("settings.slack.tools.search.removeToken")}
                     </Button>
                   ) : null}
@@ -174,7 +176,7 @@ export function SlackToolOptInsPanel({ config, channels, idPrefix, onSaveToolOpt
           </div>
           <Button
             primary disabled={busy || !dirty || onSaveToolOptIns === undefined} label={t("settings.slack.tools.saveAria")}
-            onClick={() => void run(async () => onSaveToolOptIns?.(config.connectionId, draft), "settings.slack.tools.saved")}
+            onClick={() => run(async () => onSaveToolOptIns?.(config.connectionId, draft), "settings.slack.tools.saved")}
           >
             {busy ? t("settings.slack.tools.saving") : t("settings.slack.tools.save")}
           </Button>
