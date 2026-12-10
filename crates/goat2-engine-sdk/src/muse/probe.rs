@@ -173,6 +173,22 @@ fn version(text: &str) -> Option<String> {
     None
 }
 
+/// index.ts probe: `label.replaceAll("-", " ").replace(/\b[a-z]/g, upper)`: a lowercase ASCII letter at a
+/// word start (JS `\b`: the previous character is not one of [A-Za-z0-9_]) becomes uppercase.
+fn title_case(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut previous_word = false;
+    for c in text.chars() {
+        if c.is_ascii_lowercase() && !previous_word {
+            out.push(c.to_ascii_uppercase());
+        } else {
+            out.push(c);
+        }
+        previous_word = c.is_ascii_alphanumeric() || c == '_';
+    }
+    out
+}
+
 fn models(catalog: &Value) -> Option<Vec<ServerProviderModel>> {
     if catalog.get("providerId")?.as_str()? != "meta" {
         return None;
@@ -207,17 +223,7 @@ fn models(catalog: &Value) -> Option<Vec<ServerProviderModel>> {
             .filter(|s| !s.is_empty())
             .unwrap_or(id);
         let name = if label == id && label.starts_with("muse-") {
-            label
-                .split('-')
-                .map(|part| {
-                    let mut chars = part.chars();
-                    match chars.next() {
-                        Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
-                        None => String::new(),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
+            title_case(&label.replace('-', " "))
         } else {
             label.to_string()
         };
@@ -310,6 +316,11 @@ mod tests {
             json!([{"slug":"muse-test-model","name":"Muse Test Model","isCustom":false,"isDefault":true,"capabilities":{"optionDescriptors":[{"type":"select","id":"reasoningEffort","label":"Reasoning","currentValue":"ultra","options":[{"id":"none","label":"None"},{"id":"ultra","label":"Ultra","isDefault":true,"description":"deep"}]}]}},{"slug":"plain","name":"Plain","isCustom":false,"isDefault":false,"capabilities":{"optionDescriptors":[{"type":"select","id":"reasoningEffort","label":"Reasoning","currentValue":"high","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High","isDefault":true},{"id":"xhigh","label":"Extra High"},{"id":"max","label":"Max"}]}]}}])
         );
         assert!(models(&json!({"providerId":"other","models":[]})).is_none());
+    }
+    #[test]
+    fn title_case_follows_the_js_word_boundary() {
+        assert_eq!(title_case("muse spark.v2 é-x"), "Muse Spark.V2 é-X");
+        assert_eq!(title_case("muse 4o_mini"), "Muse 4o_mini");
     }
     #[test]
     fn version_scan_matches_muse_pattern() {
