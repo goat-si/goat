@@ -82,6 +82,10 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
     await writeFile(join(resDir, helper, "package.json"), "{}");
     await writeFile(join(resDir, helper, "dist", "main.js"), "// helper\n");
   }
+  await mkdir(join(binDir, "speech-engine", "licenses"), { recursive: true });
+  await writeFile(join(binDir, "speech-engine", "contract.json"), "{}");
+  await writeFile(join(binDir, "speech-engine", "libtranscribe.dylib"), "lib\n");
+  await writeFile(join(binDir, "speech-engine", "licenses", "LICENSE"), "MIT\n");
   const repoRoot = join(baseDir, "repo");
   await mkdir(join(repoRoot, "apps", "desktop", "resources"), { recursive: true });
   await writeFile(join(repoRoot, "LICENSE"), "MIT License\n");
@@ -573,9 +577,9 @@ describe("packagePlatformRelease", () => {
       await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing forge-helper\/dist\/main\.js/u);
       await writeFile(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"), "// helper\n");
 
-      await rm(join(repoRoot, "build", "speech-helper-deploy", "dist", "main.js"));
-      await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing speech-helper\/dist\/main\.js/u);
-      await writeFile(join(repoRoot, "build", "speech-helper-deploy", "dist", "main.js"), "// helper\n");
+      await rm(join(repoRoot, "build", "speech-engine-deploy", "libtranscribe.so"));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /Missing required file for speech-engine\/libtranscribe\.so/u);
+      await writeFile(join(repoRoot, "build", "speech-engine-deploy", "libtranscribe.so"), "lib\n");
 
       await rm(join(serverRuntimeDir, "hc"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /herdr-core hc/u);
@@ -728,7 +732,7 @@ describe("packagePlatformRelease", () => {
           zipCalled = true;
           const dst = options?.env?.["GOAT2_ZIP_DST"] ?? "";
           const src = options?.env?.["GOAT2_ZIP_SRC"] ?? "";
-          await assert.rejects(() => lstat(join(src, "speech-helper")), { code: "ENOENT" });
+          await assert.rejects(() => lstat(join(src, "speech-engine")), { code: "ENOENT" });
           await writeFile(dst, "PK-zip");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
@@ -736,7 +740,7 @@ describe("packagePlatformRelease", () => {
           nsiScript = await readFile(args[0] ?? "", "utf8");
           const stageDir = /File \/r "([^"]+)\\\*\.\*"/u.exec(nsiScript)?.[1] ?? "";
           stagedFuseIssues = (await verifyDesktopFuses("windows", stageDir, join(stageDir, "GOAT 2.exe"))).issues;
-          await assert.rejects(() => lstat(join(stageDir, "resources", "speech-helper")), { code: "ENOENT" });
+          await assert.rejects(() => lstat(join(stageDir, "resources", "bin", "speech-engine")), { code: "ENOENT" });
           const outMatch = /OutFile "([^"]+)"/u.exec(nsiScript);
           if (outMatch?.[1]) await writeFile(outMatch[1], buildMinimalNsisPeBuffer("x86"));
           return { exitCode: 0, stdout: "", stderr: "" };

@@ -9,9 +9,9 @@
 //   6. GrantFileProtocolExtraPrivileges      = false  (renderer uses goat2(-dev)://app, never privileged file://)
 //
 // Decision B1 (RunAsNode):
-//   Stays enabled in every shipped build. The host starts the engine, forge, browser and speech helpers
-//   with the app's own Electron binary under ELECTRON_RUN_AS_NODE=1 (apps/desktop/src/backend/*HelperEnv.ts,
-//   crates/goat2-host-speech/src/speech/helper.rs). Measured on Electron 45.5.0 (scripts/prove-electron-fuses.ts,
+//   Stays enabled in every shipped build. The host starts the engine, forge and browser helpers
+//   with the app's own Electron binary under ELECTRON_RUN_AS_NODE=1 (apps/desktop/src/backend/*HelperEnv.ts).
+//   Measured on Electron 45.5.0 (scripts/prove-electron-fuses.ts,
 //   case run-as-node-off): with the fuse off that launch starts the app instead of the helper, so turning it
 //   off needs a separate signed Node runtime or helpers moved to utilityProcess first (docs/backlog/P2.md).
 //   scripts/build-dev-app.sh refuses GOAT2_ELECTRON_RUN_AS_NODE=0; runAsNode:false stays for that proof.
@@ -52,7 +52,7 @@ export const ELECTRON_FUSE_SPECS: readonly ElectronFuseSpec[] = [
     name: "RunAsNode",
     category: "decision-b1",
     expected: (policy) => policy.runAsNode,
-    rationale: "Decision B1: enabled; the engine, forge, browser and speech helpers run as the app's binary in Node mode",
+    rationale: "Decision B1: enabled; the engine, forge and browser helpers run as the app's binary in Node mode",
   },
   {
     option: FuseV1Options.EnableCookieEncryption,

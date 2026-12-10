@@ -1,6 +1,6 @@
 // Server archive layout: where the pinned Node, hc, ONNX Runtime and the pinned cua-driver files sit inside a server
 // archive. Pure path data with no runtime imports, so release-types.ts re-exports it without an import cycle.
-import type { ReleasePlatform } from "./release-types.ts";
+import type { CrossArch, ReleasePlatform } from "./release-types.ts";
 
 export function serverNodeRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "node/node.exe" : "node/bin/node"; }
 export function serverHcRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "hc.exe" : "hc"; }
@@ -79,4 +79,25 @@ export function serverCuaDriverBinaries(
   if (platform === "linux") return GOAT2_LINUX_CUA_BINARIES;
   if (platform === "windows") return GOAT2_WINDOWS_CUA_ENTRIES;
   return [];
+}
+
+/** The native speech engine folder beside goat2-host (goat2-host --speech-worker), staged by scripts/stage-speech-engine.sh
+ * into build/speech-engine-deploy. */
+export const SPEECH_ENGINE_DIR = "speech-engine";
+
+/** Windows ARM64 has no transcribe.cpp native prebuild, so it ships no speech engine. */
+export function speechEngineForTarget(platform: ReleasePlatform, arch: CrossArch): boolean {
+  return !(platform === "windows" && arch === "arm64");
+}
+
+/** The engine library the speech worker loads (crates/goat2-host-speech/src/speech/worker/native.rs LIBRARY_FILE). */
+export function speechEngineLibrary(platform: ReleasePlatform): string {
+  return platform === "darwin" ? "libtranscribe.dylib" : platform === "windows" ? "transcribe.dll" : "libtranscribe.so";
+}
+
+/** The speech engine entries a target must hold, relative to the folder that holds goat2-host. */
+export function speechEngineEntries(platform: ReleasePlatform, arch: CrossArch): readonly string[] {
+  return speechEngineForTarget(platform, arch)
+    ? [SPEECH_ENGINE_DIR + "/contract.json", SPEECH_ENGINE_DIR + "/" + speechEngineLibrary(platform)]
+    : [];
 }

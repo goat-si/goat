@@ -14,6 +14,8 @@ import {
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARY,
   serverHelpersForTarget,
+  speechEngineEntries,
+  SPEECH_ENGINE_DIR,
   cliArchiveFileName,
   cliArchiveStem,
   defaultCommandRunner,
@@ -366,6 +368,17 @@ export async function buildCliArchive(
         `${helper}/node_modules`,
       );
     }
+
+    // The native speech engine the signed app carries beside its goat2-host (goat2-host --speech-worker).
+    for (const entry of speechEngineEntries("darwin", "arm64")) {
+      await assertRegularFile(join(resourcesDir, "bin", entry), entry);
+    }
+    await copyLinkFreeHelperTree(
+      join(resourcesDir, "bin", SPEECH_ENGINE_DIR),
+      join(stageDir, SPEECH_ENGINE_DIR),
+      join(resourcesDir, "bin"),
+      SPEECH_ENGINE_DIR,
+    );
 
     if (options.serverRuntimeDir === undefined) {
       throw new Error("macOS server archive requires --server-runtime-dir (for pinned darwin-arm64 Node).");

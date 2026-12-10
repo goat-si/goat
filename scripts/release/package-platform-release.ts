@@ -202,6 +202,16 @@ async function copyHelperDeploy(
   }
 }
 
+/** Copies the staged native speech engine (scripts/stage-speech-engine.sh) link-free, after checking its contract and library. */
+async function copySpeechEngineDeploy(srcDir: string, destDir: string, platform: rt.ReleasePlatform): Promise<void> {
+  if (!(await pathExists(srcDir))) {
+    throw new Error(`Missing staged speech engine directory: ${srcDir}`);
+  }
+  await assertRegularFile(join(srcDir, "contract.json"), `${rt.SPEECH_ENGINE_DIR}/contract.json`);
+  await assertRegularFile(join(srcDir, rt.speechEngineLibrary(platform)), `${rt.SPEECH_ENGINE_DIR}/${rt.speechEngineLibrary(platform)}`);
+  await copyLinkFreeHelperTree(srcDir, destDir, srcDir, rt.SPEECH_ENGINE_DIR);
+}
+
 export {
   buildWindowsNsisScript,
   collectWindowsUninstallInventory,
@@ -324,6 +334,9 @@ async function stageServerPieces(
 ): Promise<void> {
   for (const helper of rt.serverHelpersForTarget(options.platform, options.arch)) {
     await copyHelperDeploy(join(options.repoRoot, "build", `${helper}-deploy`), join(stageDir, helper), helper, true);
+  }
+  if (rt.speechEngineForTarget(options.platform, options.arch)) {
+    await copySpeechEngineDeploy(join(options.repoRoot, "build", "speech-engine-deploy"), join(stageDir, rt.SPEECH_ENGINE_DIR), options.platform);
   }
   const runtimeDir = resolve(options.serverRuntimeDir);
   if (!(await pathExists(runtimeDir))) throw new Error(`Missing --server-runtime-dir: ${runtimeDir}`);
@@ -642,6 +655,10 @@ export async function packagePlatformRelease(
         helper,
         true,
       );
+    }
+    // Beside resources/bin/goat2-host, where the host looks for it (goat2-host --speech-worker).
+    if (rt.speechEngineForTarget(platform, arch)) {
+      await copySpeechEngineDeploy(join(repoRoot, "build", "speech-engine-deploy"), join(resBinDir, rt.SPEECH_ENGINE_DIR), platform);
     }
 
     if (releasePublicKeyPem !== undefined) {

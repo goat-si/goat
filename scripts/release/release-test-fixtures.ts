@@ -37,6 +37,13 @@ export async function seedCrossPlatformRepo(
     await writeFile(join(repoRoot, "build", `${helper}-deploy`, "package.json"), "{}");
     await writeFile(join(repoRoot, "build", `${helper}-deploy`, "dist", "main.js"), "// helper\n");
   }
+  // The native speech engine scripts/stage-speech-engine.sh stages (every library name, so any platform finds its own).
+  await mkdir(join(repoRoot, "build", "speech-engine-deploy", "licenses"), { recursive: true });
+  await writeFile(join(repoRoot, "build", "speech-engine-deploy", "contract.json"), "{}");
+  await writeFile(join(repoRoot, "build", "speech-engine-deploy", "licenses", "LICENSE"), "MIT\n");
+  for (const lib of ["libtranscribe.so", "transcribe.dll"]) {
+    await writeFile(join(repoRoot, "build", "speech-engine-deploy", lib), "lib\n");
+  }
   await mkdir(binDir, { recursive: true });
   await mkdir(join(electronDist, "resources"), { recursive: true });
 

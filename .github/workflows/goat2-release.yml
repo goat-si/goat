@@ -1082,7 +1082,8 @@ jobs:
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
           if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
-            GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-speech-helper.sh build/speech-helper-deploy
+            # The native speech engine beside goat2-host (goat2-host --speech-worker); probed later in the installed app.
+            bash scripts/stage-speech-engine.sh build/speech-engine-deploy
           fi
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
 
@@ -1464,7 +1465,7 @@ jobs:
 
             if [ "$ARCH" = x64 ]; then
               speech_out="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
-                ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" "$install_dir/resources/speech-helper/dist/main.js")"
+                "$install_dir/resources/bin/goat2-host.exe" --speech-worker "$install_dir/resources/bin/speech-engine")"
               if ! printf '%s\n' "$speech_out" | node -e '
                 let input = "";
                 process.stdin.setEncoding("utf8");
@@ -1474,7 +1475,7 @@ jobs:
                   if (response.id !== 1 || response.ok !== true || response.engine !== "transcribe-cpp") process.exitCode = 1;
                 });
               '; then
-                echo "::error::Windows installed speech-helper probe failed"
+                echo "::error::Windows installed speech worker probe failed"
                 exit 1
               fi
             fi
