@@ -6,8 +6,18 @@ pub(super) fn context_usage(step: &Value) -> Option<Value> {
     const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
     let tokens = step.get("tokens")?;
     let cache = tokens.get("cache")?;
-    let count =
-        |value: &Value, key: &str| value.get(key)?.as_u64().filter(|v| *v <= MAX_SAFE_INTEGER);
+    let count = |value: &Value, key: &str| {
+        let number = value.get(key)?;
+        if let Some(integer) = number.as_u64() {
+            return (integer <= MAX_SAFE_INTEGER).then_some(integer);
+        }
+        let float = number.as_f64()?;
+        (float.is_finite()
+            && float >= 0.0
+            && float <= MAX_SAFE_INTEGER as f64
+            && float.fract() == 0.0)
+            .then_some(float as u64)
+    };
     let input = count(tokens, "input")?;
     let output = count(tokens, "output")?;
     let reasoning = count(tokens, "reasoning")?;

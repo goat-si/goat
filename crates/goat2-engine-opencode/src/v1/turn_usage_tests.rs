@@ -22,3 +22,9 @@ fn rejects_missing_negative_fractional_and_unsafe_counts_and_sums() {
         assert_eq!(context_usage(&input), None);
     }
 }
+
+#[test]
+fn accepts_json_numbers_with_integral_fractional_notation() {
+    let step = json!({"tokens":{"input":1.0,"output":2.0,"reasoning":0.0,"cache":{"read":0.0,"write":0.0}}});
+    assert_eq!(context_usage(&step).unwrap()["usedTokens"], 3);
+}
