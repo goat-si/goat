@@ -159,6 +159,38 @@ fn the_records_answers_to_a_set() {
     ));
 }
 
+#[test]
+fn a_failover_shows_after_two_keeper_reads_in_a_row() {
+    let asleep = brain_status(
+        &view(Some(lease("m-b", 4, NOW + 10_000)), Some("m-home")),
+        Some("m-home"),
+        "m-b",
+        NOW,
+    );
+    let mut seen = None;
+    let first = confirm_failover(&mut seen, asleep.clone()).unwrap();
+    assert_eq!(first.failover, None, "one read is not a failover yet");
+    assert_eq!(
+        first.answering.as_deref(),
+        Some("m-b"),
+        "the rest shows at once"
+    );
+    let second = confirm_failover(&mut seen, asleep.clone()).unwrap();
+    assert_eq!(second.failover.unwrap().id, "m-home:4");
+    // The new primary asked for the brain back (awake): gone at once, and a later notice needs two reads again.
+    let mut back = lease("m-b", 4, NOW + 10_000);
+    back.hand_back_to = Some("m-home".into());
+    let awake = brain_status(
+        &view(Some(back), Some("m-home")),
+        Some("m-home"),
+        "m-b",
+        NOW,
+    );
+    assert_eq!(confirm_failover(&mut seen, awake).unwrap().failover, None);
+    assert_eq!(seen, None);
+    assert_eq!(confirm_failover(&mut seen, asleep).unwrap().failover, None);
+}
+
 async fn open_host(dir: &Path) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(

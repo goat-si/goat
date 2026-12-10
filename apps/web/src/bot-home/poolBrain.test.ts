@@ -67,7 +67,7 @@ describe("setPoolPrimary", () => {
     expect(await setPoolPrimary(ok as never, "m-c")).toEqual({ ok: true, primarySet: "m-c" });
     const auto = { command: async (frame: unknown) => { frames.push(frame); return { ok: true, value: { poolPrimary: {} } }; } };
     expect(await setPoolPrimary(auto as never, null)).toEqual({ ok: true, primarySet: null });
-    expect(frames).toEqual([{ type: "pool_primary_set", machine: "m-c" }, { type: "pool_primary_set" }]);
+    expect(frames).toEqual([{ type: "pool_primary_set", primary: "m-c" }, { type: "pool_primary_set" }]);
     const refused = { command: async () => ({ ok: false, error: { message: "a worker" } }) };
     expect(await setPoolPrimary(refused as never, "m-w")).toEqual({ ok: false, message: "a worker" });
     const thrown = { command: async () => { throw new Error("socket closed"); } };

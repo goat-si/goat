@@ -110,6 +110,25 @@ pub(crate) fn brain_status(
     )
 }
 
+/// A failover shows only once two keeper reads in a row (one renew interval apart) saw the same notice. Right after
+/// the primary computer is set to an awake machine, the lease still names the old holder until the new primary asks
+/// for the brain back on its own next tick; a single read would call it asleep. `seen` is the id the last read saw.
+pub(crate) fn confirm_failover(
+    seen: &mut Option<String>,
+    mut status: Option<PoolBrainStatus>,
+) -> Option<PoolBrainStatus> {
+    let id = status
+        .as_ref()
+        .and_then(|s| s.failover.as_ref())
+        .map(|f| f.id.clone());
+    let confirmed = id.is_some() && *seen == id;
+    *seen = id;
+    if !confirmed && let Some(s) = status.as_mut() {
+        s.failover = None;
+    }
+    status
+}
+
 /// Replaces the view; wakes host-status subscribers and answers true when it changed.
 pub(crate) fn set_brain(host: &Host, next: Option<PoolBrainStatus>) -> bool {
     let state = host.inner.bot.state();
@@ -130,8 +149,10 @@ fn wall_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Reads the brain from this machine's replica of the record (`me` is this machine) into the view.
-pub(crate) async fn refresh_brain(host: &Host, node: &ControlNode, me: &str) -> bool {
+/// Reads the brain from this machine's replica of the record (`me` is this machine) into the view. A keeper read
+/// (`keeper`) counts toward [`confirm_failover`]; any other read (right after a set) shows no failover and starts
+/// the count again.
+pub(crate) async fn refresh_brain(host: &Host, node: &ControlNode, me: &str, keeper: bool) -> bool {
     let (view, primary_set) = node
         .read(|s| {
             (
@@ -143,10 +164,26 @@ pub(crate) async fn refresh_brain(host: &Host, node: &ControlNode, me: &str) -> 
             )
         })
         .await;
-    set_brain(
-        host,
-        brain_status(&view, primary_set.as_deref(), me, wall_ms()),
-    )
+    let status = brain_status(&view, primary_set.as_deref(), me, wall_ms());
+    let status = {
+        let mut seen = host
+            .inner
+            .bot
+            .state()
+            .pool_failover_seen
+            .lock()
+            .expect("pool failover seen");
+        if keeper {
+            confirm_failover(&mut seen, status)
+        } else {
+            *seen = None;
+            status.map(|s| PoolBrainStatus {
+                failover: None,
+                ..s
+            })
+        }
+    };
+    set_brain(host, status)
 }
 
 /// Why `pool_primary_set` did not change the primary computer.
@@ -216,7 +253,7 @@ pub(crate) async fn set_primary(
         .map(|(_, r)| r)
         .map_err(|e| PrimarySetError::Retry(e.to_string()))?;
     let result = primary_answer(answer)?;
-    refresh_brain(host, &node, &me).await;
+    refresh_brain(host, &node, &me, false).await;
     Ok(result)
 }
 

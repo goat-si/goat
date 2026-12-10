@@ -50,6 +50,16 @@ fn pool_brain_status_wire_shape() {
             .is_err()
     );
     assert!(serde_json::from_value::<PoolBrainStatus>(json!({"machine": "bad id"})).is_err());
+    // The schema says what serde reads: a null failover is refused by both.
+    let schema = serde_json::to_value(schemars::schema_for!(PoolBrainStatus)).unwrap();
+    let status_schema = jsonschema::validator_for(&schema).unwrap();
+    let null_failover = json!({"machine": "m-b", "failover": null});
+    assert!(serde_json::from_value::<PoolBrainStatus>(null_failover.clone()).is_err());
+    assert!(
+        !status_schema.is_valid(&null_failover),
+        "schema accepted a null failover"
+    );
+    assert!(status_schema.is_valid(&json!({"machine": "m-b"})));
 }
 
 #[test]
@@ -76,7 +86,7 @@ fn ids_a_machine_ref_refuses_are_left_out() {
 #[test]
 fn pool_primary_set_frames() {
     let named =
-        json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c", "machine": "m-b"});
+        json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c", "primary": "m-b"});
     let auto = json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c"});
     for frame in [&named, &auto] {
         assert!(validator().is_valid(frame), "{frame}");
@@ -85,13 +95,13 @@ fn pool_primary_set_frames() {
         assert_eq!(&serde_json::to_value(&parsed).unwrap(), frame);
     }
     match serde_json::from_value(named).unwrap() {
-        ClientFrame::PoolPrimarySet { machine, .. } => assert_eq!(machine.as_deref(), Some("m-b")),
+        ClientFrame::PoolPrimarySet { primary, .. } => assert_eq!(primary.as_deref(), Some("m-b")),
         other => panic!("{other:?}"),
     }
     for bad in [
-        json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c", "machine": null}),
-        json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c", "machine": "Home Mac"}),
-        json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c", "machine": ""}),
+        json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c", "primary": null}),
+        json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c", "primary": "Home Mac"}),
+        json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c", "primary": ""}),
         json!({"type": "pool_primary_set", "reqId": "r", "clientRequestId": "c", "extra": 1}),
         json!({"type": "pool_primary_set", "reqId": "r"}),
     ] {

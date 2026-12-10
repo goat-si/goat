@@ -14395,14 +14395,7 @@
           "type": "string"
         },
         "failover": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PoolFailoverNotice"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/PoolFailoverNotice",
           "description": "Set while the primary computer is asleep or offline."
         },
         "machine": {

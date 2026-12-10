@@ -132,6 +132,7 @@ pub struct PoolBrainStatus {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     #[ts(optional)]
+    #[schemars(with = "PoolFailoverNotice")]
     pub failover: Option<PoolFailoverNotice>,
 }
 

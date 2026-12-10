@@ -666,9 +666,9 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
                 }
             }
         }
-        Command::PoolPrimarySet { machine, .. } => {
+        Command::PoolPrimarySet { primary, .. } => {
             use crate::bot::pool_view::{PrimarySetError, set_primary};
-            match set_primary(host, machine).await {
+            match set_primary(host, primary).await {
                 Ok(result) => Ok(CommandValue {
                     pool_primary: Some(Box::new(result)),
                     ..CommandValue::default()

@@ -18,7 +18,8 @@ type Phase =
   | { readonly kind: "idle" }
   | { readonly kind: "confirm"; readonly target: string | null }
   | { readonly kind: "pending"; readonly target: string | null; readonly previous: string | null }
-  | { readonly kind: "done"; readonly target: string | null; readonly previous: string | null }
+  // seen: the primary host_status named when the answer came; a later change by another client ends this phase.
+  | { readonly kind: "done"; readonly target: string | null; readonly previous: string | null; readonly seen: string | null }
   | { readonly kind: "error"; readonly target: string | null; readonly previous: string | null; readonly message: string | null };
 
 const TEXT = { color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" } as const;
@@ -40,8 +41,11 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet }: PoolPrimaryCa
   const copy = usePoolCopy();
   const titleId = useId();
   const selectId = useId();
-  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const [shownPhase, setPhase] = useState<Phase>({ kind: "idle" });
   const current = brain.primarySet ?? null;
+  // Another client changed the primary after this one's answer: show what host_status says, not the old result.
+  const phase: Phase =
+    shownPhase.kind === "done" && current !== shownPhase.seen && current !== shownPhase.target ? { kind: "idle" } : shownPhase;
   const pending = phase.kind === "pending";
   const nameOrAuto = (target: string | null) => (target === null ? copy.auto : nameOf(target));
 
@@ -50,7 +54,7 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet }: PoolPrimaryCa
     void onSet(target).then((outcome) =>
       setPhase(
         outcome.ok
-          ? { kind: "done", target: outcome.primarySet, previous }
+          ? { kind: "done", target: outcome.primarySet, previous, seen: current }
           : { kind: "error", target, previous, message: outcome.message },
       ),
     );

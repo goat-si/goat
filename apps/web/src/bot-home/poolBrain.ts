@@ -73,9 +73,16 @@ const DISMISSED_KEY = "goat2.poolFailoverDismissed.v1";
 const MAX_DISMISSED = 16;
 // The parsed list is kept for the stored text it came from, so another window's dismissal (or a cleared store) is read.
 let dismissed: { readonly raw: string | null; readonly ids: readonly string[] } | null = null;
+// Dismissals the store could not keep (private mode, a full store): they still hold for this page.
+let unsaved: readonly string[] = [];
 const dismissListeners = new Set<() => void>();
 
 function readDismissed(): readonly string[] {
+  const stored = readStoredDismissed();
+  return unsaved.length === 0 ? stored : [...stored, ...unsaved.filter((id) => !stored.includes(id))];
+}
+
+function readStoredDismissed(): readonly string[] {
   let raw: string | null = null;
   try {
     raw = typeof localStorage === "undefined" ? null : localStorage.getItem(DISMISSED_KEY);
@@ -109,7 +116,7 @@ export function dismissFailover(id: string): void {
   try {
     localStorage.setItem(DISMISSED_KEY, raw);
   } catch {
-    // Private mode or a full store: the dismissal still holds for this page.
+    unsaved = [...unsaved, id].slice(-MAX_DISMISSED);
   }
   for (const listener of [...dismissListeners]) listener();
 }
@@ -169,7 +176,7 @@ export type PoolPrimaryOutcome =
 /** pool_primary_set: names the primary computer, or Auto with null. message null: the host gave no reason. */
 export async function setPoolPrimary(client: Pick<HostClient, "command">, machine: string | null): Promise<PoolPrimaryOutcome> {
   try {
-    const res = await client.command(machine === null ? { type: "pool_primary_set" } : { type: "pool_primary_set", machine });
+    const res = await client.command(machine === null ? { type: "pool_primary_set" } : { type: "pool_primary_set", primary: machine });
     if (!res.ok) return { ok: false, message: res.error?.message ?? null };
     return { ok: true, primarySet: res.value?.poolPrimary?.primarySet ?? null };
   } catch (error) {

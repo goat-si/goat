@@ -98,7 +98,7 @@ describe("PoolPrimaryCard", () => {
     expect(sets(transport)).toHaveLength(0);
 
     click(host, "[data-pool-primary-confirm-yes]");
-    expect(sets(transport)[0]).toMatchObject({ type: "pool_primary_set", machine: "m-travel" });
+    expect(sets(transport)[0]).toMatchObject({ type: "pool_primary_set", primary: "m-travel" });
     expect(host.querySelector("[data-pool-primary-pending]")?.textContent).toBe("Switching…");
     expect(host.querySelector<HTMLSelectElement>("[data-pool-primary-select]")?.disabled).toBe(true);
 
@@ -109,7 +109,7 @@ describe("PoolPrimaryCard", () => {
     click(host, "[data-pool-primary-switch-back]");
     const back = sets(transport)[1];
     expect(back?.type).toBe("pool_primary_set");
-    expect(back && "machine" in back).toBe(false);
+    expect(back && "primary" in back).toBe(false);
     await answer(transport, 1, { ok: true });
     expect(host.querySelector("[data-pool-primary-done]")?.textContent).toContain("The primary computer is back on Auto.");
     expect(host.querySelector("[data-pool-primary-switch-back]")?.textContent).toBe("Switch back to m-travel");
@@ -126,6 +126,19 @@ describe("PoolPrimaryCard", () => {
     expect(sets(transport)).toHaveLength(0);
   });
 
+  it("a later change by another client replaces the old result with what host_status says", async () => {
+    const { transport, host } = mount(createElement(HostPoolPrimaryCard));
+    emitStatus(transport, { poolBrain: BRAIN });
+    pick(host, "m-travel");
+    click(host, "[data-pool-primary-confirm-yes]");
+    emitStatus(transport, { poolBrain: { ...BRAIN, primarySet: "m-travel" } });
+    await answer(transport, 0, { ok: true, primarySet: "m-travel" });
+    expect(host.querySelector("[data-pool-primary-done]")).not.toBeNull();
+    emitStatus(transport, { poolBrain: { ...BRAIN, primarySet: "m-home" } });
+    expect(host.querySelector("[data-pool-primary-done]")).toBeNull();
+    expect(host.querySelector<HTMLSelectElement>("[data-pool-primary-select]")?.value).toBe("m-home");
+  });
+
   it("shows the host's reason when the Pool refuses, and Try again sends the same pick", async () => {
     const { transport, host } = mount(createElement(HostPoolPrimaryCard));
     emitStatus(transport, { poolBrain: BRAIN });
@@ -136,7 +149,7 @@ describe("PoolPrimaryCard", () => {
     expect(alert?.getAttribute("role")).toBe("alert");
     expect(alert?.textContent).toContain("Could not switch the primary computer: that machine is a worker in the Pool");
     click(host, "[data-pool-primary-retry]");
-    expect(sets(transport)[1]).toMatchObject({ machine: "m-travel" });
+    expect(sets(transport)[1]).toMatchObject({ primary: "m-travel" });
     await answer(transport, 1, { ok: true, primarySet: "m-travel" });
     expect(host.querySelector("[data-pool-primary-error]")).toBeNull();
     expect(host.querySelector("[data-pool-primary-done]")).not.toBeNull();
@@ -173,6 +186,19 @@ describe("PoolFailoverBanner", () => {
     emitStatus(transport, { poolBrain: { ...BRAIN, failover: { id: "m-home:4", sleepingMachine: "m-home", answeredBy: "m-travel" } } });
     expect(host.querySelector("[data-pool-failover]")).not.toBeNull();
     emitStatus(transport, { poolBrain: BRAIN });
+    expect(host.querySelector("[data-pool-failover]")).toBeNull();
+  });
+
+  it("a dismissal holds for the page when the store refuses the write", () => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { throw new Error("QuotaExceededError"); };
+    teardown.push(() => { Storage.prototype.setItem = setItem; });
+    const { transport, host } = mount(createElement(HostPoolFailoverBanner));
+    const failover = { id: "m-home:9", sleepingMachine: "m-home", answeredBy: "m-travel" };
+    emitStatus(transport, { poolBrain: { ...BRAIN, failover } });
+    click(host, "[data-pool-failover-dismiss]");
+    expect(host.querySelector("[data-pool-failover]")).toBeNull();
+    emitStatus(transport, { poolBrain: { ...BRAIN, answering: "m-travel", failover: { ...failover } } });
     expect(host.querySelector("[data-pool-failover]")).toBeNull();
   });
 });

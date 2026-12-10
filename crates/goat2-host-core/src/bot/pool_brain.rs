@@ -1000,7 +1000,7 @@ pub(crate) fn start(host: &Host) {
                 tracing::warn!(%err, "pool brain: not renewed this time");
             }
             // host_status.poolBrain: who answers now, the primary computer, failover.
-            super::pool_view::refresh_brain(&h, &node, &me.machine).await;
+            super::pool_view::refresh_brain(&h, &node, &me.machine, true).await;
         }
     });
     host.track(&task);
