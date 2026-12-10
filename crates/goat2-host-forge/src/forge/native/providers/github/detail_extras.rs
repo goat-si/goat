@@ -206,3 +206,76 @@ mod tests {
         ));
     }
 }
+
+#[path = "detail_policy.rs"]
+mod policy;
+pub(crate) use policy::required_policy;
+
+use super::transport::{Ctx, GhError, Graphql};
+
+/// Read queue state for this pull request through the authenticated GitHub transport.
+pub(crate) async fn merge_queue_state(
+    cx: &Ctx,
+    _host: &str,
+    repository: &str,
+    number: u64,
+) -> Result<MergeQueueState, GhError> {
+    let (owner, name) = super::api::split_repository(repository).ok_or(GhError::Invalid)?;
+    let data = cx
+        .graphql(Graphql::new(
+            "mergeQueueState",
+            include_str!("detail_MergeQueueState.graphql"),
+            "MergeQueueState",
+            json!({"owner":owner,"name":name,"number":number}),
+        ))
+        .await?;
+    parse_merge_queue_response(&data).ok_or(GhError::Invalid)
+}
+
+/// Enqueue a pull request node at the expected head; callers validate write preconditions.
+pub(crate) async fn enqueue(
+    cx: &Ctx,
+    pull_request_id: &str,
+    expected_head: &str,
+) -> Result<Value, GhError> {
+    cx.graphql(Graphql::new("mergeQueueMutation", "mutation EnqueuePullRequest($id:ID!$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id expectedHeadOid:$head}){mergeQueueEntry{id}}}", "EnqueuePullRequest", json!({"id":pull_request_id,"head":expected_head}))).await
+}
+/// Dequeue a pull request node; callers validate write preconditions.
+pub(crate) async fn dequeue(cx: &Ctx, pull_request_id: &str) -> Result<Value, GhError> {
+    cx.graphql(Graphql::new("mergeQueueMutation", "mutation DequeuePullRequest($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}", "DequeuePullRequest", json!({"id":pull_request_id}))).await
+}
+
+pub(crate) async fn closing_issues(
+    cx: &Ctx,
+    host: &str,
+    repository: &str,
+    number: u64,
+) -> Option<Value> {
+    let (owner, name) = super::api::split_repository(repository)?;
+    let mut q = Graphql::new(
+        "getPullRequestClosingIssues",
+        include_str!("detail_PullRequestClosingIssues.graphql"),
+        "PullRequestClosingIssues",
+        json!({"owner":owner,"name":name,"number":number}),
+    );
+    q.allow_reserve = true;
+    let data = cx.graphql(q).await.ok()?;
+    let conn = data.pointer("/repository/pullRequest/closingIssuesReferences")?;
+    let rows = conn.get("nodes")?.as_array()?;
+    let mut issues = Vec::new();
+    for row in rows {
+        if row.is_null() {
+            continue;
+        }
+        let state = match row.get("state")?.as_str()? {
+            "OPEN" => "open",
+            "CLOSED" => "closed",
+            _ => return None,
+        };
+        issues.push(json!({"number":row.get("number")?,"title":row.get("title")?,"state":state,"url":row.get("url")?,"repository":row.pointer("/repository/nameWithOwner")?}));
+    }
+    bounded_closing_issues(
+        &json!({"totalCount":conn.get("totalCount")?,"issues":issues}),
+        host,
+    )
+}
