@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use goat2_engine_api::LaunchSpec;
+use goat2_engine_api::{LaunchSpec, ProviderTarget};
 use goat2_engine_sdk::process::Launch;
 
 /// The CLI's own name. The installer links both `cursor-agent` and `agent` to one program; GOAT uses
@@ -40,9 +40,33 @@ pub fn base_launch(launch: Option<&LaunchSpec>, cwd: Option<&Path>) -> Launch {
     base
 }
 
-/// Build an auxiliary CLI command with the same instance settings as a turn.
-pub fn auxiliary_launch(launch: Option<&LaunchSpec>, cwd: Option<&Path>, command: &str) -> Launch {
-    base_launch(launch, cwd).arg(command)
+/// The private Cursor config folder of an instance with its own home (`<home>/cursor`, created mode
+/// 0700; a symlink is refused), or None for an instance without one, which keeps the person's own
+/// Cursor config and sign-in. Sessions, probes, sign-in and sign-out all resolve it here, so they see
+/// the same account.
+pub fn config_dir(target: Option<&ProviderTarget>) -> Result<Option<PathBuf>, String> {
+    let Some(home) = target.and_then(|target| target.home.as_ref()) else {
+        return Ok(None);
+    };
+    let dir = home.join("cursor");
+    if std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err("Cursor's private config folder is a symbolic link.".into());
+    }
+    goat2_engine_api::private_fs::create_private_dir_all(&dir)
+        .map_err(|_| "Cursor's private config folder could not be created.".to_owned())?;
+    Ok(Some(dir))
+}
+
+/// A CLI command (`status`, `--list-models`, `login`, ...) of one instance: [base_launch] with its
+/// private `CURSOR_CONFIG_DIR` set last, so an instance environment cannot point it elsewhere.
+pub fn instance_command(target: &ProviderTarget, command: &str) -> Result<Launch, String> {
+    let mut launch = base_launch(target.launch.as_ref(), None).arg(command);
+    if let Some(dir) = config_dir(Some(target))? {
+        launch
+            .env_set
+            .push(("CURSOR_CONFIG_DIR".into(), dir.into_os_string()));
+    }
+    Ok(launch)
 }
 
 #[cfg(test)]
@@ -80,5 +104,64 @@ mod base_tests {
             base_launch(None, None).program,
             PathBuf::from(DEFAULT_PROGRAM)
         );
+    }
+    fn target(home: Option<PathBuf>) -> ProviderTarget {
+        ProviderTarget {
+            instance_id: "cursor-2".into(),
+            launch: Some(LaunchSpec {
+                binary: None,
+                args: Vec::new(),
+                env: BTreeMap::from([("CURSOR_CONFIG_DIR".to_owned(), "/elsewhere".to_owned())]),
+            }),
+            home,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        }
+    }
+
+    fn config_of(launch: &Launch) -> Option<std::ffi::OsString> {
+        launch
+            .env_set
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "CURSOR_CONFIG_DIR")
+            .map(|(_, value)| value.clone())
+    }
+
+    #[test]
+    fn each_private_home_gets_its_own_config_dir_on_every_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = target(Some(dir.path().join("a")));
+        let b = target(Some(dir.path().join("b")));
+        let a_dir = config_dir(Some(&a)).unwrap().unwrap();
+        assert_eq!(a_dir, dir.path().join("a/cursor"));
+        assert!(a_dir.is_dir());
+        assert_ne!(config_dir(Some(&b)).unwrap(), Some(a_dir.clone()));
+        for command in ["status", "login", "logout", "--list-models"] {
+            let launch = instance_command(&a, command).unwrap();
+            assert_eq!(
+                config_of(&launch),
+                Some(a_dir.clone().into_os_string()),
+                "{command}"
+            );
+        }
+        // The default instance keeps whatever its environment says (the person's own config).
+        assert_eq!(config_dir(Some(&target(None))).unwrap(), None);
+        assert_eq!(
+            config_of(&instance_command(&target(None), "status").unwrap()),
+            Some("/elsewhere".into())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_config_dir_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("home")).unwrap();
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("other"), dir.path().join("home/cursor"))
+            .unwrap();
+        assert!(config_dir(Some(&target(Some(dir.path().join("home"))))).is_err());
     }
 }

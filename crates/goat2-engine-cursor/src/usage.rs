@@ -19,6 +19,13 @@ fn env<'a>(target: &'a ProviderTarget, key: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty())
 }
 
+/// The backend URL the CLI child uses: the instance environment's, else the host's (which the child
+/// inherits), else none (production).
+fn effective_backend<'a>(target: &'a ProviderTarget, host: Option<&'a str>) -> Option<&'a str> {
+    env(target, "CURSOR_BACKEND_URL")
+        .or_else(|| host.map(str::trim).filter(|value| !value.is_empty()))
+}
+
 // apps/engine-helper/src/engines/cursor/backend.ts:18-45: credentials never leave a validated backend.
 fn backend(value: Option<&str>) -> Option<String> {
     let parsed = reqwest::Url::parse(value.unwrap_or(PRODUCTION)).ok()?;
@@ -125,7 +132,11 @@ pub async fn read_usage_limits(
 }
 
 async fn read_inner(target: &ProviderTarget, checked_at: &str) -> ProbeUsageUpdate {
-    let Some(endpoint) = backend(env(target, "CURSOR_BACKEND_URL")) else {
+    // The backend the child process talks to: the instance's, else the host's it inherits. A key is
+    // only ever sent there (an instance key must not reach production when the host points the CLI
+    // at another backend).
+    let host_backend = std::env::var("CURSOR_BACKEND_URL").ok();
+    let Some(endpoint) = backend(effective_backend(target, host_backend.as_deref())) else {
         return ProbeUsageUpdate::Clear;
     };
     let client = match reqwest::Client::builder()

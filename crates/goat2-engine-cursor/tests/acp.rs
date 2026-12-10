@@ -472,3 +472,41 @@ async fn probe_reports_a_missing_cli() {
         Some("Cursor CLI (cursor-agent) is not installed.")
     );
 }
+
+#[tokio::test]
+async fn probe_and_sign_out_use_the_same_private_config_dir_as_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("requests.jsonl");
+    let home = dir.path().join("home");
+    let target = spec(
+        &dir,
+        &log,
+        "",
+        RuntimeMode::FullAccess,
+        &[],
+        Some(home.clone()),
+    )
+    .instance
+    .unwrap();
+    let factory = factory();
+    let probe = factory.probe_instance(&target).await.unwrap();
+    assert_eq!(probe.status, goat2_contracts::ServerProviderState::Ready);
+    factory.auth_logout(&target).await.unwrap();
+    let expected = home.join("cursor").to_string_lossy().into_owned();
+    let lines: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    for command in ["--version", "status", "--list-models", "logout"] {
+        let line = lines
+            .iter()
+            .find(|line| {
+                line["argv"]
+                    .as_array()
+                    .is_some_and(|argv| argv.iter().any(|a| a == command))
+            })
+            .unwrap_or_else(|| panic!("{command} did not run"));
+        assert_eq!(line["configDir"], json!(expected), "{command}");
+    }
+}

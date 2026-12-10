@@ -48,12 +48,9 @@ fn state(
         credential_owner: None,
     }
 }
+/// The same rule the probe reports with: an API key in the instance environment or the host's.
 fn api_key(target: &ProviderTarget) -> bool {
-    target
-        .launch
-        .as_ref()
-        .and_then(|l| l.env.get("CURSOR_API_KEY"))
-        .is_some_and(|s| !s.trim().is_empty())
+    crate::probe::uses_api_key(target)
 }
 fn key(target: &ProviderTarget) -> String {
     target.instance_id.to_string()
@@ -88,7 +85,8 @@ impl CursorAuth {
                 let _ = rx.await;
             }
         }
-        let mut launch = crate::args::base_launch(target.launch.as_ref(), None).arg("login");
+        let mut launch =
+            crate::args::instance_command(target, "login").map_err(EngineError::StartFailed)?;
         launch.env_set.push(("NO_OPEN_BROWSER".into(), "1".into()));
         let mut child = ChildProcess::spawn(&launch)
             .map_err(|_| EngineError::StartFailed("Could not start Cursor sign-in.".into()))?;
@@ -222,10 +220,10 @@ impl CursorAuth {
             }
         }
         drop(active);
-        let mut child = ChildProcess::spawn(
-            &crate::args::base_launch(target.launch.as_ref(), None).arg("logout"),
-        )
-        .map_err(|_| EngineError::StartFailed("Could not start Cursor sign-out.".into()))?;
+        let launch =
+            crate::args::instance_command(target, "logout").map_err(EngineError::StartFailed)?;
+        let mut child = ChildProcess::spawn(&launch)
+            .map_err(|_| EngineError::StartFailed("Could not start Cursor sign-out.".into()))?;
         let stdout = child.take_stdout();
         let drain = tokio::spawn(async move {
             if let Some(mut stdout) = stdout {

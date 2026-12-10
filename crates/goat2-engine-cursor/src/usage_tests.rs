@@ -115,3 +115,22 @@ async fn auth_failure_clears_but_unreachable_preserves_usage() {
         ProbeUsageUpdate::Unchanged
     ));
 }
+
+#[test]
+fn the_key_follows_the_backend_the_cli_uses() {
+    let mut instance = target("https://instance.example.test");
+    assert_eq!(
+        effective_backend(&instance, Some("https://host.example.test")),
+        Some("https://instance.example.test")
+    );
+    if let Some(launch) = instance.launch.as_mut() {
+        launch.env.remove("CURSOR_BACKEND_URL");
+    }
+    assert_eq!(
+        effective_backend(&instance, Some(" https://host.example.test ")),
+        Some("https://host.example.test"),
+        "a host backend the child inherits wins over production"
+    );
+    assert_eq!(effective_backend(&instance, Some("  ")), None);
+    assert_eq!(effective_backend(&instance, None), None);
+}

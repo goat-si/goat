@@ -11,7 +11,7 @@ use goat2_engine_api::ProviderTarget;
 use goat2_engine_sdk::process::{ChildProcess, Launch};
 use tokio::io::AsyncReadExt;
 
-use crate::args::auxiliary_launch;
+use crate::args::instance_command;
 
 /// Extract a version token from output such as `cursor-agent 1.2.3`.
 pub fn parse_version(output: &str) -> Option<String> {
@@ -222,13 +222,22 @@ pub async fn probe(target: &ProviderTarget) -> ProviderProbeResult {
 }
 
 async fn probe_outcome(target: &ProviderTarget) -> Outcome {
-    let launch = target.launch.as_ref();
-    let version_text = match run(
-        &auxiliary_launch(launch, None, "--version"),
-        VERSION_TIMEOUT,
-    )
-    .await
-    {
+    let command = |name: &str| instance_command(target, name);
+    let (version_launch, status_launch, models_launch) = match (
+        command("--version"),
+        command("status"),
+        command("--list-models"),
+    ) {
+        (Ok(version), Ok(status), Ok(models)) => (version, status, models),
+        _ => {
+            return Outcome::failed(
+                false,
+                None,
+                "Cursor's private config folder for this instance could not be prepared.",
+            );
+        }
+    };
+    let version_text = match run(&version_launch, VERSION_TIMEOUT).await {
         Ok((_, text)) => text,
         Err(error)
             if matches!(
@@ -250,11 +259,10 @@ async fn probe_outcome(target: &ProviderTarget) -> Outcome {
     if version_text.to_ascii_lowercase().contains("grok") {
         return Outcome::failed(true, version, GROK_MESSAGE);
     }
-    let (mut status, email) =
-        match run(&auxiliary_launch(launch, None, "status"), STATUS_TIMEOUT).await {
-            Ok((_, text)) => parse_status(&text),
-            Err(_) => (ServerProviderAuthStatus::Unknown, None),
-        };
+    let (mut status, email) = match run(&status_launch, STATUS_TIMEOUT).await {
+        Ok((_, text)) => parse_status(&text),
+        Err(_) => (ServerProviderAuthStatus::Unknown, None),
+    };
     let api_key = uses_api_key(target);
     if api_key {
         status = ServerProviderAuthStatus::Authenticated;
@@ -280,12 +288,7 @@ async fn probe_outcome(target: &ProviderTarget) -> Outcome {
         account.email = email;
         account.can_logout = Some(!api_key);
     }
-    let models = match run(
-        &auxiliary_launch(launch, None, "--list-models"),
-        MODELS_TIMEOUT,
-    )
-    .await
-    {
+    let models = match run(&models_launch, MODELS_TIMEOUT).await {
         Ok((true, text)) => parse_models(&text),
         _ => Vec::new(),
     };

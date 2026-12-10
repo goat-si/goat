@@ -43,6 +43,15 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let scenario = std::env::var("FAKE_CURSOR_SCENARIO").unwrap_or_default();
     let grok = std::env::var("FAKE_CURSOR_IDENTITY").is_ok_and(|v| v == "grok");
+    log(&json!({"argv": args, "configDir": std::env::var("CURSOR_CONFIG_DIR").ok()}))?;
+    if args.iter().any(|s| s == "login") {
+        println!("Open https://cursor.example.test/login to sign in");
+        return Ok(());
+    }
+    if args.iter().any(|s| s == "logout") {
+        println!("Logged out");
+        return Ok(());
+    }
     if args.iter().any(|s| s == "--version") {
         println!("{} 2026.12.01", if grok { "grok" } else { "cursor-agent" });
         return Ok(());
@@ -67,7 +76,6 @@ other-model - Other model"
         );
         return Ok(());
     }
-    log(&json!({"argv": args, "configDir": std::env::var("CURSOR_CONFIG_DIR").ok()}))?;
     let mut pending: Option<Value> = None;
     for line in io::stdin().lock().lines() {
         let line = line?;

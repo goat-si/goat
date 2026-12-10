@@ -31,24 +31,9 @@ impl AcpFlavor for Cursor {
                 .unwrap_or_else(|| PathBuf::from("cursor-agent")),
             ["--disable-auto-update", "acp"],
         );
-        if let Some(home) = spec
-            .instance
-            .as_ref()
-            .and_then(|instance| instance.home.as_ref())
+        if let Some(dir) =
+            crate::args::config_dir(spec.instance.as_ref()).map_err(EngineError::StartFailed)?
         {
-            let dir = home.join("cursor");
-            if std::fs::symlink_metadata(&dir)
-                .is_ok_and(|metadata| metadata.file_type().is_symlink())
-            {
-                return Err(EngineError::StartFailed(
-                    "Cursor private config directory is a symlink".into(),
-                ));
-            }
-            goat2_engine_api::private_fs::create_private_dir_all(&dir).map_err(|e| {
-                EngineError::StartFailed(format!(
-                    "Cannot create Cursor private config directory: {e}"
-                ))
-            })?;
             command = command.env("CURSOR_CONFIG_DIR", dir.to_string_lossy().into_owned());
         }
         Ok(command)
