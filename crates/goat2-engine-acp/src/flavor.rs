@@ -484,6 +484,15 @@ pub enum ExtRequest {
         questions: Vec<goat2_contracts::UserInputQuestion>,
         answer: ExtAnswer,
     },
+    /// Show a proposed plan and keep its review request open for the person.
+    ReviewPlan {
+        markdown: Option<String>,
+        fallback: String,
+        native_id: String,
+        summary: String,
+        questions: Vec<goat2_contracts::UserInputQuestion>,
+        answer: ExtAnswer,
+    },
     /// Record a proposed plan for the turn, then answer with `response` (xAI `exit_plan_mode`,
     /// v1 grok `adapter.ts:171-197`). Without `markdown` the plan is the last one captured in this
     /// turn (v1 `lastProposedPlanMarkdown`), else `fallback`.
@@ -703,6 +712,10 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// v1 `sessionModeForPolicy`: the ACP session mode for a runtime mode.
     fn session_mode_for(&self, _mode: RuntimeMode, _modes: Option<&ModeState>) -> Option<String> {
         None
+    }
+    /// Select an advertised session mode for Plan interaction.
+    fn plan_session_mode(&self, choices: &[(String, String)]) -> Option<String> {
+        crate::registry::modes::plan_mode(choices).map(str::to_owned)
     }
     /// How the session mode for `mode` is written. The default writes [Self::session_mode_for]
     /// with `session/set_mode` when the agent offers it and it is not current.

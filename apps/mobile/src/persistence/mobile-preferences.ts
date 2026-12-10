@@ -6,11 +6,11 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import { PullRequestSavedViewIdentity } from "@goat/client-runtime/pull-request-saved-views";
 import {
   PULL_REQUEST_SAVED_VIEWS_MAX_COUNT,
   PULL_REQUEST_VIEW_FIELD_MAX_LENGTH,
-  PullRequestSavedViewIdentity,
-} from "@goat/client-runtime/pull-request-saved-views";
+} from "@goat2/client/pull-request-saved-views";
 import {
   ChannelBotRef,
   EnvironmentId,

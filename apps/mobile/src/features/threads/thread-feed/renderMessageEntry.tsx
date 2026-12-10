@@ -23,7 +23,7 @@ import {
   replaceComposerContextReferences,
 } from "@goat/shared/composerContextReferences";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { TurnDiffStat } from "../TurnDiffStat";
 import { Image, Pressable, View } from "react-native";

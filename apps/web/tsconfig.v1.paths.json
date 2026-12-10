@@ -596,9 +596,6 @@
       "@goat/shared/searchRanking": [
         "./../../packages/v1/shared/src/searchRanking.ts"
       ],
-      "@goat/shared/semver": [
-        "./../../packages/v1/shared/src/semver.ts"
-      ],
       "@goat/shared/serverSettings": [
         "./../../packages/v1/shared/src/serverSettings.ts"
       ],

@@ -220,6 +220,86 @@
       "types": "./src/shared/video.ts",
       "import": "./src/shared/video.ts"
     },
+    "./goat-connect": {
+      "types": "./src/shared/goatConnect.ts",
+      "import": "./src/shared/goatConnect.ts"
+    },
+    "./mobile-app-identity": {
+      "types": "./src/shared/mobileAppIdentity.ts",
+      "import": "./src/shared/mobileAppIdentity.ts"
+    },
+    "./mobile-pairing-link": {
+      "types": "./src/shared/mobilePairingLink.ts",
+      "import": "./src/shared/mobilePairingLink.ts"
+    },
+    "./delimited-preview": {
+      "types": "./src/shared/delimitedPreview.ts",
+      "import": "./src/shared/delimitedPreview.ts"
+    },
+    "./brand-channels": {
+      "types": "./src/shared/brandChannels.ts",
+      "import": "./src/shared/brandChannels.ts"
+    },
+    "./diff-cut-lines": {
+      "types": "./src/shared/diffCutLines.ts",
+      "import": "./src/shared/diffCutLines.ts"
+    },
+    "./image-dimensions": {
+      "types": "./src/shared/imageDimensions.ts",
+      "import": "./src/shared/imageDimensions.ts"
+    },
+    "./project-favicon": {
+      "types": "./src/shared/projectFavicon.ts",
+      "import": "./src/shared/projectFavicon.ts"
+    },
+    "./speech-recommendation": {
+      "types": "./src/shared/speechRecommendation.ts",
+      "import": "./src/shared/speechRecommendation.ts"
+    },
+    "./string": {
+      "types": "./src/shared/String.ts",
+      "import": "./src/shared/String.ts"
+    },
+    "./text-direction": {
+      "types": "./src/shared/textDirection.ts",
+      "import": "./src/shared/textDirection.ts"
+    },
+    "./third-party-licenses": {
+      "types": "./src/shared/thirdPartyLicenses.ts",
+      "import": "./src/shared/thirdPartyLicenses.ts"
+    },
+    "./chat-list": {
+      "types": "./src/shared/chatList.ts",
+      "import": "./src/shared/chatList.ts"
+    },
+    "./favicon": {
+      "types": "./src/shared/favicon.ts",
+      "import": "./src/shared/favicon.ts"
+    },
+    "./host-classification": {
+      "types": "./src/shared/hostClassification.ts",
+      "import": "./src/shared/hostClassification.ts"
+    },
+    "./goat-mark": {
+      "types": "./src/shared/goatMark.ts",
+      "import": "./src/shared/goatMark.ts"
+    },
+    "./markdown-frontmatter": {
+      "types": "./src/shared/markdownFrontmatter.ts",
+      "import": "./src/shared/markdownFrontmatter.ts"
+    },
+    "./motion-tokens": {
+      "types": "./src/shared/motionTokens.ts",
+      "import": "./src/shared/motionTokens.ts"
+    },
+    "./proposed-plan-text": {
+      "types": "./src/shared/proposedPlanText.ts",
+      "import": "./src/shared/proposedPlanText.ts"
+    },
+    "./relay-url": {
+      "types": "./src/shared/relayUrl.ts",
+      "import": "./src/shared/relayUrl.ts"
+    },
     "./thread-sort": {
       "types": "./src/shared/threadSort.ts",
       "import": "./src/shared/threadSort.ts"
@@ -247,6 +327,14 @@
     "./search-ranking": {
       "types": "./src/shared/searchRanking.ts",
       "import": "./src/shared/searchRanking.ts"
+    },
+    "./standing-instructions": {
+      "types": "./src/shared/standingInstructions.ts",
+      "import": "./src/shared/standingInstructions.ts"
+    },
+    "./thread-search": {
+      "types": "./src/shared/threadSearch.ts",
+      "import": "./src/shared/threadSearch.ts"
     },
     "./filesystem-browse": {
       "types": "./src/shared/filesystemBrowse.ts",
@@ -383,6 +471,90 @@
     "./pairing-code": {
       "types": "./src/shared/pairingCode.ts",
       "import": "./src/shared/pairingCode.ts"
+    },
+    "./scheduled-task-run": {
+      "types": "./src/shared/scheduledTaskRun.ts",
+      "import": "./src/shared/scheduledTaskRun.ts"
+    },
+    "./scheduled-task-worktree": {
+      "types": "./src/shared/scheduledTaskWorktree.ts",
+      "import": "./src/shared/scheduledTaskWorktree.ts"
+    },
+    "./scheduled-task-time-zone": {
+      "types": "./src/shared/scheduledTaskTimeZone.ts",
+      "import": "./src/shared/scheduledTaskTimeZone.ts"
+    },
+    "./scheduled-task-webhook": {
+      "types": "./src/shared/scheduledTaskWebhook.ts",
+      "import": "./src/shared/scheduledTaskWebhook.ts"
+    },
+    "./memory-browsing": {
+      "types": "./src/shared/memoryBrowsing.ts",
+      "import": "./src/shared/memoryBrowsing.ts"
+    },
+    "./model-search": {
+      "types": "./src/shared/modelSearch.ts",
+      "import": "./src/shared/modelSearch.ts"
+    },
+    "./composer-model-mentions": {
+      "types": "./src/shared/composerModelMentions.ts",
+      "import": "./src/shared/composerModelMentions.ts"
+    },
+    "./provider-instance-ids": {
+      "types": "./src/shared/providerInstanceIds.ts",
+      "import": "./src/shared/providerInstanceIds.ts"
+    },
+    "./pull-request-checks": {
+      "types": "./src/shared/pullRequestChecks.ts",
+      "import": "./src/shared/pullRequestChecks.ts"
+    },
+    "./pull-request-reply": {
+      "types": "./src/shared/pullRequestReply.ts",
+      "import": "./src/shared/pullRequestReply.ts"
+    },
+    "./pull-request-project-filter": {
+      "types": "./src/shared/pullRequestProjectFilter.ts",
+      "import": "./src/shared/pullRequestProjectFilter.ts"
+    },
+    "./pull-request-editing": {
+      "types": "./src/shared/pullRequestEditing.ts",
+      "import": "./src/shared/pullRequestEditing.ts"
+    },
+    "./pull-request-reactions": {
+      "types": "./src/shared/pullRequestReactions.ts",
+      "import": "./src/shared/pullRequestReactions.ts"
+    },
+    "./pull-request-reviewers": {
+      "types": "./src/shared/pullRequestReviewers.ts",
+      "import": "./src/shared/pullRequestReviewers.ts"
+    },
+    "./pull-request-query": {
+      "types": "./src/shared/pullRequestQuery.ts",
+      "import": "./src/shared/pullRequestQuery.ts"
+    },
+    "./pull-request-saved-views": {
+      "types": "./src/shared/pullRequestSavedViews.ts",
+      "import": "./src/shared/pullRequestSavedViews.ts"
+    },
+    "./diff-file-order": {
+      "types": "./src/shared/diffFileOrder.ts",
+      "import": "./src/shared/diffFileOrder.ts"
+    },
+    "./review-guide-tour": {
+      "types": "./src/shared/reviewGuideTour.ts",
+      "import": "./src/shared/reviewGuideTour.ts"
+    },
+    "./git-patch-path": {
+      "types": "./src/shared/gitPatchPath.ts",
+      "import": "./src/shared/gitPatchPath.ts"
+    },
+    "./provider-update-required-models": {
+      "types": "./src/shared/providerUpdateRequiredModels.ts",
+      "import": "./src/shared/providerUpdateRequiredModels.ts"
+    },
+    "./provider-skills": {
+      "types": "./src/shared/providerSkills.ts",
+      "import": "./src/shared/providerSkills.ts"
     }
   },
   "scripts": {

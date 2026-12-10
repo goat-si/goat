@@ -24,8 +24,7 @@ pub const FILE_TIMEOUT: Duration = Duration::from_secs(300);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_USERNAME_CHARS: usize = 80;
 
-/// The HTTP side of the runtime: one client that follows redirects (Web API, like `fetch`) and
-/// one that never does (file hops are checked one by one).
+/// The HTTP side of the runtime: neither Web API nor file requests follow redirects implicitly.
 pub struct SlackHttp {
     api: reqwest::Client,
     files: reqwest::Client,
@@ -45,7 +44,7 @@ impl SlackHttp {
                 .map_err(|err| SlackError::other(format!("could not build the HTTP client: {err}")))
         };
         Ok(Self {
-            api: build(reqwest::redirect::Policy::default())?,
+            api: build(reqwest::redirect::Policy::none())?,
             files: build(reqwest::redirect::Policy::none())?,
             api_base: api_base.trim_end_matches('/').to_owned(),
             host_rewrite: None,

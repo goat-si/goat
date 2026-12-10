@@ -1,7 +1,9 @@
 //! Apply one patch to the index or the working tree (`git_apply_patch`: the Changes panel's hunk
 //! Stage / Unstage / Revert / Reapply). `git apply --check` runs first, so a patch that no longer
 //! applies changes nothing. Paths are checked before git runs: a binary patch, an absolute path, a
-//! `..` segment or a path into `.git/` is refused, and git runs at the repository top level so
+//! `..` segment, a path into any `.git` folder (nested, any case, with the trailing dots or spaces
+//! Windows drops, or its `GIT~1` short name), a `:` (an NTFS stream) and a symlink or submodule
+//! entry (mode `120000` / `160000`) are refused, and git runs at the repository top level so
 //! repository-relative paths mean what the diff meant.
 
 use std::path::Path;
@@ -30,14 +32,46 @@ fn invalid(message: impl Into<String>) -> ApplyPatchError {
     ApplyPatchError::InvalidRequest(message.into())
 }
 
+/// A path segment that names a `.git` folder on some file system: `.git` in any case, with the
+/// trailing dots and spaces Windows ignores, or its 8.3 short name (`GIT~1`, `GIT~2`, ...).
+fn names_git_dir(segment: &str) -> bool {
+    let trimmed = segment.trim_end_matches(['.', ' ']);
+    if trimmed.eq_ignore_ascii_case(".git") {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() > 4
+        && bytes[..4].eq_ignore_ascii_case(b"git~")
+        && bytes[4..].iter().all(u8::is_ascii_digit)
+}
+
+/// An extended header line that gives a file mode: `new file mode`, `deleted file mode`,
+/// `old mode`, `new mode`, or the mode an unchanged-mode `index` line carries.
+fn header_mode(line: &str) -> Option<&str> {
+    if let Some(rest) = [
+        "new file mode ",
+        "deleted file mode ",
+        "old mode ",
+        "new mode ",
+    ]
+    .iter()
+    .find_map(|prefix| line.strip_prefix(prefix))
+    {
+        return Some(rest.trim());
+    }
+    let mut parts = line.strip_prefix("index ")?.split_whitespace();
+    parts.next()?;
+    parts.next()
+}
+
 /// A repository-relative path from a patch header, refused when it could leave the repository.
 fn checked_path(raw: &str) -> Result<String, ApplyPatchError> {
     if raw.is_empty()
         || raw.starts_with('"')
         || raw.starts_with('/')
         || raw.contains('\\')
+        || raw.contains(':')
         || raw.chars().any(char::is_control)
-        || raw.as_bytes().get(1) == Some(&b':')
     {
         return Err(invalid(format!("Unsupported path in patch: {raw}")));
     }
@@ -48,7 +82,7 @@ fn checked_path(raw: &str) -> Result<String, ApplyPatchError> {
     {
         return Err(invalid(format!("Patch path leaves the repository: {raw}")));
     }
-    if segments[0].eq_ignore_ascii_case(".git") {
+    if segments.iter().any(|segment| names_git_dir(segment)) {
         return Err(invalid("A patch cannot change files inside .git."));
     }
     Ok(raw.to_owned())
@@ -77,6 +111,13 @@ pub fn patch_paths(patch: &str) -> Result<Vec<String>, ApplyPatchError> {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         if line.starts_with("GIT binary patch") || line.starts_with("Binary files ") {
             return Err(invalid("Binary patches are not supported."));
+        }
+        if let Some(mode) = header_mode(line)
+            && matches!(mode, "120000" | "160000")
+        {
+            return Err(invalid(
+                "Patches that change symlinks or submodules are not supported.",
+            ));
         }
         if let Some(rest) = line.strip_prefix("diff --git ") {
             for part in rest.split(' ') {

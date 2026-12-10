@@ -10,7 +10,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
 import { runWithFinally } from "../../lib/asyncFinally";
-import { MOBILE_APP_IDENTITY, PRODUCTION_SCHEME } from "@goat/shared/mobileAppIdentity";
+import { MOBILE_APP_IDENTITY, PRODUCTION_SCHEME } from "@goat2/client/mobile-app-identity";
 import {
   buildDirectPkceOAuthUrl,
   buildMobileOAuthRedirectUri,

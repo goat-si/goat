@@ -4,6 +4,52 @@ use serde_json::{Map, json};
 
 use super::*;
 
+#[tokio::test]
+async fn web_api_rejects_redirect_without_sending_bearer_to_target() {
+    use axum::{
+        Router,
+        http::{HeaderMap, StatusCode},
+        response::IntoResponse,
+        routing::any,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let target_calls = Arc::new(AtomicUsize::new(0));
+    let observed = target_calls.clone();
+    let app = Router::new()
+        .route(
+            "/api/test",
+            any(|| async { (StatusCode::FOUND, [("location", "/target")]) }),
+        )
+        .route(
+            "/target",
+            any(move |headers: HeaderMap| {
+                let observed = observed.clone();
+                async move {
+                    if headers.contains_key("authorization") {
+                        observed.fetch_add(1, Ordering::SeqCst);
+                    }
+                    (StatusCode::OK, "{\"ok\":true}").into_response()
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ctx = ApiCtx::new(
+        Arc::new(SlackHttp::new(&format!("http://{address}/api")).unwrap()),
+        Arc::new(SecretToken::new("test-token".into())),
+    );
+    let result = ctx.call("test", Map::new(), HttpMethod::Get, None).await;
+    assert_eq!(
+        target_calls.load(Ordering::SeqCst),
+        0,
+        "bearer reached redirect target"
+    );
+    assert!(result.is_err(), "redirect must be an error");
+    server.abort();
+}
+
 #[test]
 fn socket_urls_must_be_wss_on_slack_hosts_without_userinfo() {
     assert!(is_valid_slack_socket_url(

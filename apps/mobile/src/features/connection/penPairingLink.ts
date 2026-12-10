@@ -1,4 +1,4 @@
-import { MOBILE_APP_IDENTITY } from "@goat/shared/mobileAppIdentity";
+import { MOBILE_APP_IDENTITY } from "@goat2/client/mobile-app-identity";
 
 import { isPenPairingQrPayload } from "../../connection/penRelays";
 import type { PenBuildChannel } from "./pairingClipboard";

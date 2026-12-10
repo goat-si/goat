@@ -1,5 +1,5 @@
 import type { ComposerContextRecord, EnvironmentId } from "@goat/contracts";
-import { imageMimeType } from "@goat/shared/image";
+import { imageMimeType } from "@goat2/client/image-mime";
 import type { FilePreviewItem } from "../components/FilePreviewModal.types";
 import { composerImageGallery } from "./composerImageGallery";
 import type { DraftComposerAttachment } from "./composerImages";

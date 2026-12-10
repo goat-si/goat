@@ -1,4 +1,4 @@
-import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import { useAtomValue } from "@effect/atom-react";
 import { disposableConsentEnded, hubDeviceList } from "@goat/client-runtime/hub-devices";
 import {

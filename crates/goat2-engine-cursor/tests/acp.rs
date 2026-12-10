@@ -304,10 +304,25 @@ async fn ask_question_is_a_user_input_request_answered_in_cursors_envelope() {
 }
 
 #[tokio::test]
-async fn create_plan_is_always_answered_and_shown_as_a_plan() {
+async fn create_plan_waits_for_approval_and_is_shown_as_a_plan() {
     let mut run = start("plan", RuntimeMode::FullAccess).await;
     send(&run, "plan it").await;
-    let (events, outcome) = until_finished(&mut run, never).await;
+    let (events, outcome) = until_finished(&mut run, |event| match event {
+        EngineEvent::RequestOpened { key, .. } => Some((
+            key.clone(),
+            answer(
+                RequestOutcome::Answered,
+                Some(json!({"plan-approval":"accept"})),
+            ),
+        )),
+        _ => None,
+    })
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::RequestOpened { .. }))
+    );
     assert_eq!(outcome, TurnOutcome::Done);
     assert_eq!(
         reply_to_fixture(&run),
@@ -509,4 +524,62 @@ async fn probe_and_sign_out_use_the_same_private_config_dir_as_sessions() {
             .unwrap_or_else(|| panic!("{command} did not run"));
         assert_eq!(line["configDir"], json!(expected), "{command}");
     }
+}
+
+#[tokio::test]
+async fn plan_interaction_selects_advertised_ask_mode() {
+    let mut run = start("ask-mode", RuntimeMode::FullAccess).await;
+    run.settings.interaction_mode = goat2_contracts::ProviderInteractionMode::Plan;
+    send(&run, "plan it").await;
+    let (_, outcome) = until_finished(&mut run, never).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(
+        logged(&run)
+            .iter()
+            .any(|line| line["method"] == "session/set_mode" && line["params"]["modeId"] == "ask")
+    );
+}
+
+#[tokio::test]
+async fn plan_rejection_and_dismissal_reach_the_agent() {
+    for (outcome, answers, expected) in [
+        (
+            RequestOutcome::Answered,
+            Some(json!({"plan-approval":"reject"})),
+            "rejected",
+        ),
+        (RequestOutcome::Cancel, None, "cancelled"),
+    ] {
+        let mut run = start("plan", RuntimeMode::FullAccess).await;
+        send(&run, "plan it").await;
+        let (_, turn) = until_finished(&mut run, |event| match event {
+            EngineEvent::RequestOpened { key, .. } => {
+                Some((key.clone(), answer(outcome.clone(), answers.clone())))
+            }
+            _ => None,
+        })
+        .await;
+        assert_eq!(turn, TurnOutcome::Done);
+        assert_eq!(
+            reply_to_fixture(&run),
+            json!({"outcome":{"outcome":expected}})
+        );
+    }
+}
+
+#[tokio::test]
+async fn plan_interaction_selects_plan_then_returns_to_agent() {
+    let mut run = start("", RuntimeMode::FullAccess).await;
+    run.settings.interaction_mode = goat2_contracts::ProviderInteractionMode::Plan;
+    send(&run, "plan it").await;
+    assert_eq!(until_finished(&mut run, never).await.1, TurnOutcome::Done);
+    run.settings.interaction_mode = goat2_contracts::ProviderInteractionMode::Default;
+    send(&run, "do it").await;
+    assert_eq!(until_finished(&mut run, never).await.1, TurnOutcome::Done);
+    let writes: Vec<Value> = logged(&run)
+        .into_iter()
+        .filter(|line| line["method"] == "session/set_mode")
+        .map(|line| line["params"]["modeId"].clone())
+        .collect();
+    assert_eq!(writes, vec![json!("plan"), json!("agent")]);
 }

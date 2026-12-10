@@ -18,7 +18,7 @@ pub(super) fn classify(
     };
     let retry_at = if reason == FailureReason::RateLimited {
         retry_after
-            .and_then(|value| retry_after_at(value, now))
+            .and_then(|value| crate::forge::native::http::retry_after_value(value, now))
             .or_else(|| {
                 reset
                     .and_then(|value| value.trim().parse::<f64>().ok())
@@ -26,7 +26,7 @@ pub(super) fn classify(
                     .filter(|value| {
                         value.is_finite() && *value > now as f64 && *value <= u64::MAX as f64
                     })
-                    .map(|value| value as u64)
+                    .map(|value| (value as u64).min(now.saturating_add(300_000)))
             })
     } else {
         None
@@ -34,23 +34,22 @@ pub(super) fn classify(
     Failure { reason, retry_at }
 }
 
-/// `SourceControlRateLimit.ts:89`: seconds or a future HTTP date.
-fn retry_after_at(value: &str, now: u64) -> Option<u64> {
-    let value = value.trim();
-    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-        let at = now.checked_add(value.parse::<u64>().ok()?.checked_mul(1000)?)?;
-        return (at <= 9_007_199_254_740_991).then_some(at);
-    }
-    let at = chrono::DateTime::parse_from_rfc2822(value)
-        .ok()?
-        .timestamp_millis();
-    let at = u64::try_from(at).ok()?;
-    (at > now).then_some(at)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_retry_after_date_and_reset_are_bounded() {
+        let now = 1_000;
+        for (after, reset, expected) in [
+            (Some("Thu, 01 Jan 1970 00:00:00 GMT"), None, now),
+            (Some("99999"), None, now + 300_000),
+            (Some("Thu, 01 Jan 2099 00:00:00 GMT"), None, now + 300_000),
+            (None, Some("99999"), now + 300_000),
+        ] {
+            assert_eq!(classify(429, after, reset, now).retry_at, Some(expected));
+        }
+    }
 
     #[test]
     fn origin_response_status_and_retry() {

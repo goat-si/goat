@@ -123,7 +123,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", async () => {
   };
 });
 
-import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat/shared/vizChartRuntime";
+import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat2/client/viz-chart-runtime";
 import {
   buildLiveVisualBootstrapShell,
   buildLiveVisualPatchScript,

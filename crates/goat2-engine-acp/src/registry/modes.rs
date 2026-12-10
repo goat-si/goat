@@ -532,6 +532,17 @@ mod tests {
     }
 
     #[test]
+    fn default_flavor_plan_selection_does_not_treat_ask_as_plan() {
+        use crate::AcpFlavor;
+        let flavor = crate::agents::fx::Fx::default();
+        let choices = vec![
+            ("agent".into(), "Agent".into()),
+            ("ask".into(), "Ask".into()),
+        ];
+        assert_eq!(flavor.plan_session_mode(&choices), None);
+    }
+
+    #[test]
     fn plan_mode_finds_plan_or_architect_and_returns_none_when_absent() {
         let with_plan = vec![
             ("default".into(), "Default".into()),
