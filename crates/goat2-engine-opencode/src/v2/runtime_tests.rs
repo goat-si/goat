@@ -116,3 +116,25 @@ async fn rejects_an_unverified_version_and_bad_credentials() {
     assert!(connect(options, classify).await.is_err());
     task.abort();
 }
+
+#[tokio::test]
+async fn rejects_an_event_response_without_the_sse_media_type() {
+    let app = Router::new()
+        .route("/api/info", get(info))
+        .route("/api/event", get(|| async { axum::Json(json!({})) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let options = Options {
+        cwd: PathBuf::from("."),
+        launch: None,
+        external: Some(ExternalServer {
+            url: format!("http://{address}"),
+            password: "pw".into(),
+        }),
+        skill_dirs: vec![],
+        session: false,
+    };
+    assert!(connect(options, classify).await.is_err());
+    task.abort();
+}
