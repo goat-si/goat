@@ -2,7 +2,7 @@
 // Packages GOAT 2 Linux (x64/arm64) and Windows (x64/arm64) release artifacts:
 //   - Server core archive: goat2-host-linux-<arch>.tar.gz | goat2-host-windows-<arch>.zip: the four binaries plus
 //     everything a headless host needs beside them (rt.requiredServerArchiveEntries): the engine
-//     helper deploy trees (link-free), the pinned Node they run on and herdr-core hc, from --server-runtime-dir
+//     helper deploy tree (link-free), the pinned Node it runs on and herdr-core hc, from --server-runtime-dir
 //     (scripts/release/fetch-server-runtime.ts). --host-only builds just this archive (fleet and dev builds).
 //   - Desktop package:     GOAT-2-<channel>-<ver>-<sha12>-linux-<arch>.tar.gz
 //                        | GOAT-2-<channel>-<ver>-<sha12>-win-<arch>-setup.exe
