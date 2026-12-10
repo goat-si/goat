@@ -14,6 +14,7 @@ export {
   type SyntaxTokenLines,
 } from "../embeddedScriptTokens.ts";
 export { followUpModeOf, type FollowUpBehaviorSetting, type ResolveFollowUpModeOptions } from "../followUpMode.ts";
+export { parseLiveVisualFenceMeta, type LiveVisualFenceMeta, type LiveVisualFenceMode } from "../liveVisualFence.ts";
 export {
   decisionItemCommonFields,
   sanitizeDecisionOptions,

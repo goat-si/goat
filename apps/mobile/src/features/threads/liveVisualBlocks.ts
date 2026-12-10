@@ -1,5 +1,6 @@
 // Fenced live visuals in assistant Markdown (`live-html`, `chart-json`), split out of the text ahead of the native
 // Markdown renderer. Pure, so a bot bubble can ask whether it holds one without loading the renderer.
+import { parseLiveVisualFenceMeta } from "@goat2/client";
 import type { LiveVisualMode } from "./LiveVisualWebView";
 
 export type LiveVisualBlockSegment =
@@ -54,20 +55,6 @@ function isClosingFenceLine(line: string, fenceChar: "`" | "~", minLen: number):
     idx += 1;
   }
   return true;
-}
-
-function parseLiveVisualMeta(meta: string): {
-  readonly mode: LiveVisualMode;
-  readonly compact: boolean;
-  readonly title?: string | undefined;
-} {
-  const mode: LiveVisualMode = /(?:^|\s)(?:wide|mode=wide)(?=\s|$)/i.test(meta)
-    ? "wide"
-    : "inline";
-  const compact = /(?:^|\s)(?:density=)?compact(?=\s|$)/i.test(meta);
-  const titleMatch = /(?:^|\s)title=(?:"([^"]+)"|'([^']+)')/i.exec(meta);
-  const title = (titleMatch?.[1] ?? titleMatch?.[2])?.trim();
-  return title ? { mode, compact, title } : { mode, compact };
 }
 
 /**
@@ -131,7 +118,8 @@ export function splitLiveVisualBlocks(
     }
 
     const meta = firstSpace === -1 ? "" : info.slice(firstSpace + 1).trim();
-    const { mode, compact, title } = parseLiveVisualMeta(meta);
+    // The one @goat2/client reader the web's ChatMarkdown uses too (a bare title=Report counts).
+    const { mode, compact, title } = parseLiveVisualFenceMeta(meta);
     const bodyStart = nextCursor;
     let bodyEnd = markdown.length;
     let closed = false;
