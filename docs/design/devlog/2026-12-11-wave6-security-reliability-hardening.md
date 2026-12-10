@@ -80,6 +80,17 @@ Red-first (observed, failing before the fix, passing after):
 Guards that passed on the baseline and are proven to catch the regression: a dropped media job frees
 its slot (fails when the permit is leaked); a host-ws HTTP disconnect drops the handler future.
 
+Gates on `e776fb357f` (observed, Linux): `cargo fmt --all -- --check`; `cargo clippy --all-targets
+-D warnings` on goat2-host-media-gen, -forge, -ws, -engines, goat2-engine-cursor, goat2-host-assets;
+`cargo test` on the same crates (12, 587 + 1 ignored, 309, 165, 22, 245 lib tests, 0 failures);
+`pnpm -r typecheck`; `pnpm check:ratchets`, `check:parity`, `check:i18n`; discipline 0 findings;
+web media-gen and PoolBrainUi tests (13); mobile media-gen, pool, HtmlRenderWebView,
+NewChatOrTerminalSheet, components/ui and full `reactCompilerCoverage` (1864). Independent review:
+round 1 found 1 P1 (fixed above) and 1 P2 (open gap 1); round 2 found 0 P0/P1.
+
+NOT RUN: mobile simulator/emulator boot and screenshot (no simulator or emulator on the Linux lane
+machine); macOS and Windows host tests; full CI.
+
 ## Open Gaps
 
 1. P2 (review round 1): a newer mobile build against an older host gets no bridge secret, so nested
