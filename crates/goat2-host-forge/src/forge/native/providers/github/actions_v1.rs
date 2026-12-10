@@ -27,8 +27,11 @@ pub(super) async fn run(
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // v1 refuses a pinned auto-merge (GitHubPinnedAutoMergeError, reason pinned-auto-merge) before
+    // any request. It is not the helper's WritePreconditionError, so the helper server answers a
+    // failed mutating write as result_unknown, which the host sees as Transport (recorded).
     if action == "enable-auto-merge" && input.contains_key("headSha") {
-        return Err(ForgeError::WritePrecondition);
+        return Err(ForgeError::Transport);
     }
     if action == "approve-workflows" && !input.contains_key("stackNumber") {
         return approve::run(cx, params).await;
@@ -87,7 +90,9 @@ pub(super) async fn run(
             .and_then(Value::as_str)
             .is_some_and(|expected| expected != head || queue)
         {
-            return Err(ForgeError::WritePrecondition);
+            // GitHubMergeHeadChangedError / GitHubMergeHeadUnsupportedError (pinned-head-refused):
+            // like the pinned auto-merge refusal, the helper answers result_unknown -> Transport.
+            return Err(ForgeError::Transport);
         }
         if action == "update-branch" {
             if state
