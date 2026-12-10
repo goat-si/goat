@@ -410,6 +410,13 @@ impl TabPort for FallbackTabPort {
         }
     }
 
+    fn browser_install_note(&self) -> Option<super::super::relay::BrowserInstallNote> {
+        if self.desktop_ready() {
+            return None;
+        }
+        self.helper.as_ref().and_then(|h| h.browser_install_note())
+    }
+
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey> {
         self.desktop.thread_key(thread)
     }

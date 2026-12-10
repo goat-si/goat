@@ -188,7 +188,7 @@ pub(super) async fn send_list_tabs_bounded(
         };
         match send_result {
             TabSend::Unavailable => {
-                return Err((unavailable_for(port.unavailable_reason()), false));
+                return Err((unavailable_from(port), false));
             }
             TabSend::Answered(outcome) => return unwrap_tab_outcome(outcome, false),
             TabSend::NotSent => {
@@ -267,7 +267,7 @@ pub(super) async fn send_and_unwrap_with_upload_roots(
         Err(_) => TabSend::NoAnswer,
     };
     let outcome = match send_result {
-        TabSend::Unavailable => return Err((unavailable_for(port.unavailable_reason()), false)),
+        TabSend::Unavailable => return Err((unavailable_from(port), false)),
         TabSend::NotSent => {
             return Err((
                 refused(

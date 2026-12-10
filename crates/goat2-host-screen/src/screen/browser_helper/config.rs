@@ -169,6 +169,17 @@ impl BrowserHelperConfig {
         self
     }
 
+    /// The helper a host runs: discovered (bundled or checkout) on a real host, or only from
+    /// `GOAT2_BROWSER_HELPER_ENTRY` on a fake-engine test host, with the data directory's cache root.
+    pub fn for_host(real_engine: bool, data_dir: &Path) -> Option<Self> {
+        let config = if real_engine {
+            Self::discover()
+        } else {
+            Self::from_env()
+        };
+        config.map(|config| config.with_default_data_dir(data_dir))
+    }
+
     /// Fast synchronous probe for an installed Chrome/Chromium binary before spawning Node.
     pub fn has_browser_binary(&self) -> bool {
         if let Some(path) = &self.executable_path {
@@ -180,6 +191,18 @@ impl BrowserHelperConfig {
                 .chrome_headless_shell_dir
                 .as_deref()
                 .is_some_and(has_verified_chrome_headless_shell_in_dir)
+    }
+
+    /// [Self::has_browser_binary] without the system and Playwright locations: the explicit executable or the
+    /// GOAT cache only (tests on machines that have Chrome installed).
+    #[cfg(test)]
+    pub(super) fn has_explicit_or_cached_browser(&self) -> bool {
+        if let Some(path) = &self.executable_path {
+            return path.is_file();
+        }
+        self.chrome_headless_shell_dir
+            .as_deref()
+            .is_some_and(has_verified_chrome_headless_shell_in_dir)
     }
 
     pub(super) fn helper_files_present(&self) -> bool {
