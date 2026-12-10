@@ -9,7 +9,8 @@ import {
   TERMINALS_FOLDED_HEIGHT,
   type SidebarSplitState,
 } from "./sidebarSplit.ts";
-import { hiddenByZoom, shouldUnzoomForDragHover, zoomPill } from "./zoom.ts";
+import { shouldUnzoomForDragHover, zoomPill } from "./zoom.ts";
+import { soloPaneId } from "./narrowStage.ts";
 import { matchMuxShortcut, muxShortcutLabel } from "./muxShortcuts.ts";
 
 describe("SidebarSplit snap-fold", () => {
@@ -40,8 +41,10 @@ describe("zoomed pane", () => {
     expect(zoomPill(three)).toBeNull();
     const zoomed = toggleMaximizePane(three, three.focusedPaneId);
     expect(zoomPill(zoomed)).toEqual({ index: 3, total: 3 });
-    expect(hiddenByZoom(zoomed, base.focusedPaneId)).toBe(true);
-    expect(hiddenByZoom(zoomed, three.focusedPaneId)).toBe(false);
+    // The zoomed pane is the only one shown, whatever the narrow strip would pick.
+    expect(soloPaneId(zoomed, null)).toBe(three.focusedPaneId);
+    expect(soloPaneId(zoomed, { sidebar: "overlay", mode: "strip", paneIds: [base.focusedPaneId], visiblePaneId: base.focusedPaneId, index: 1, count: 3 })).toBe(three.focusedPaneId);
+    expect(soloPaneId(three, null)).toBeNull();
   });
 
   it("unzooms after a drag hovers the stage for 300ms", () => {

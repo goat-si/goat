@@ -36,6 +36,13 @@ mod fallback {
     use std::time::Duration;
     pub(in crate::forge::git_actions) const RESTAT_AFTER: Duration = Duration::MAX;
     pub(in crate::forge::git_actions) enum IndexCopy {}
+    /// Like the Unix copy, dropping one releases its pin, so a caller's early `drop(copy)` reads
+    /// the same on every platform (there is never a value here to drop).
+    impl Drop for IndexCopy {
+        fn drop(&mut self) {
+            match *self {}
+        }
+    }
     impl IndexCopy {
         pub(in crate::forge::git_actions) fn path(&self) -> &Path {
             match *self {}

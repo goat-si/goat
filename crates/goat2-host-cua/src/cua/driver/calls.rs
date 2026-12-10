@@ -38,7 +38,9 @@ impl CuaDriver {
     /// A tool outside the contract's typed slice (`check_permissions`, `launch_app`, ...).
     /// Refused here, before anything is sent, when the manifest does not allow it.
     pub async fn call_raw(&self, tool: &str, args: Value) -> Result<ToolReply, CuaError> {
-        if !manifest::manifest_allows_tool(&self.manifest, tool) {
+        if manifest::is_host_only_tool(tool)
+            || !manifest::manifest_allows_tool(&self.manifest, tool)
+        {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
         if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
@@ -147,9 +149,9 @@ impl CuaDriver {
         self.call_envelope_inner(tool, args, deadline, false).await
     }
 
-    /// Host-only secret-typing RPC (`type_secret`, `GC-3`). Bypasses the agent-facing
-    /// `ALLOWED_TOOLS` check strictly when `host_authority` is present (`>= 32` chars) and
-    /// never clones or forwards secret arguments into `mark_unverified`.
+    /// Host-only secret-typing RPC (`type_secret`, `GC-3`): the one path that may send a
+    /// `manifest::HOST_ONLY_TOOLS` entry, and only when `host_authority` is present (`>= 32`
+    /// chars). Never clones or forwards secret arguments into `mark_unverified`.
     pub(crate) async fn call_host_type_secret(
         &self,
         args: Value,
@@ -195,7 +197,10 @@ impl CuaDriver {
             }),
             images: Vec::new(),
         };
-        if !host_only_type_secret && !manifest::manifest_allows_tool(&self.manifest, tool) {
+        if !host_only_type_secret
+            && (manifest::is_host_only_tool(tool)
+                || !manifest::manifest_allows_tool(&self.manifest, tool))
+        {
             return refused(
                 "outside_manifest",
                 format!("{tool} is not in GOAT's capability manifest; nothing was sent."),

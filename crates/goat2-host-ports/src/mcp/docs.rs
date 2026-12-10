@@ -285,6 +285,7 @@ Place `goat.json` at the repository root to share worktree defaults with your te
 - `symlinkDirectories`: List up to 32 repository-relative directories to symlink from the project checkout into each new worktree. GOAT validates that every source path stays inside the project root, never overwrites an existing path in the new worktree, and records linked paths in the repository's git exclude file so trailing-slash `.gitignore` rules do not leave `git status` dirty.
 - `buildOutputs`: List up to 32 repository-relative build output paths. Configured build outputs are recognized as regenerable artifacts, excluded from `.worktreeinclude` copying, and accounted for during worktree cleanup.
 - `scripts`: Project run/check/setup scripts, including `runOnWorktreeCreate`.
+- `worktree.agentRules`: One rule or a list of rules GOAT adds to the instructions of agents in this repository's GOAT-managed worktrees, after GOAT's built-in worktree disk rules (Settings > Storage previews those). Each rule becomes one line of at most 400 characters; at most 16 rules and 2,000 characters in total are kept. Threads in the shared checkout get neither.
 
 ## `.worktreeinclude`
 

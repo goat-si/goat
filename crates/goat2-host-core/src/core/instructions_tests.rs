@@ -245,6 +245,7 @@ fn every_section_fits_one_codex_instruction_entry() {
         artifacts: false,
         artifacts_skill_path: None,
         memory_block: None,
+        worktree_block: None,
     };
     assert!(runtime_info_text(&ctx, |_| true).len() < 4000);
     assert!(browser_skill_core(|_| true).len() < 4000);
@@ -690,6 +691,7 @@ fn compose_session_instructions_gates_capabilities_accurately() {
         artifacts: false,
         artifacts_skill_path: None,
         memory_block: None,
+        worktree_block: None,
     };
     let minimal = compose_session_instructions(&base, crate::mcp::listed);
     assert!(minimal.contains("## GOAT development discipline"));
@@ -1225,6 +1227,7 @@ fn hotfix_compact_instructions_drop_pr_watch_stubs_and_catalog_bloat() {
         artifacts: false,
         artifacts_skill_path: None,
         memory_block: None,
+        worktree_block: None,
     };
     let composed = compose_session_instructions(&full_ctx, crate::mcp::listed);
     for path in ["pull_request.watch", "pull_request.unwatch"] {
@@ -1528,4 +1531,54 @@ fn phone_use_section_needs_listed_screen_run_and_active_skill() {
         ..ctx
     };
     assert!(!compose_session_instructions(&no_tools, screen_only).contains("<phone_use>"));
+}
+
+/// P5-10: the pinned worktree block reaches only sessions whose thread runs in a managed worktree
+/// (permit.rs fills `worktree_block` from goat2_host_worktree::agent_rules), before `<goat_memory>`,
+/// and leaves every other session byte-for-byte unchanged.
+#[test]
+fn pinned_worktree_block_is_added_only_for_worktree_sessions() {
+    let managed = goat2_contracts::ThreadWorkspace {
+        mode: goat2_contracts::ThreadEnvMode::Worktree,
+        root: "/repo".into(),
+        worktree_path: Some("/nonexistent/goat-p5-10-tree".into()),
+        branch: Some("feature".into()),
+        base_ref: Some("main".into()),
+        managed: true,
+        preparation: None,
+        note: None,
+        repository: None,
+        same_repository: None,
+    };
+    let block = goat2_host_worktree::agent_rules::read_pinned_worktree_instructions(Some(&managed))
+        .expect("managed worktree");
+    let local = goat2_contracts::ThreadWorkspace {
+        mode: goat2_contracts::ThreadEnvMode::Local,
+        worktree_path: None,
+        managed: false,
+        ..managed.clone()
+    };
+    assert_eq!(
+        goat2_host_worktree::agent_rules::read_pinned_worktree_instructions(Some(&local)),
+        None
+    );
+
+    let plain = SessionInstructionsContext {
+        has_goat_tools: true,
+        harness: "Codex".into(),
+        memory_block: Some("<goat_memory>m</goat_memory>".into()),
+        ..Default::default()
+    };
+    let without = compose_session_instructions(&plain, crate::mcp::listed);
+    assert!(!without.contains("<worktree_rules>"));
+    let with = compose_session_instructions(
+        &SessionInstructionsContext {
+            worktree_block: Some(block.clone()),
+            ..plain.clone()
+        },
+        crate::mcp::listed,
+    );
+    assert_eq!(with.matches("<worktree_rules>").count(), 1);
+    assert!(with.ends_with(&format!("{block}\n\n<goat_memory>m</goat_memory>")));
+    assert_eq!(with.replace(&format!("{block}\n\n"), ""), without);
 }

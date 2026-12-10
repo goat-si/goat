@@ -596,8 +596,8 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.73.1-goat.9"
-source = "git+https://github.com/goat-si/goat-cu?rev=f03270e10f3668acc1d148281f6a202a6e21289b#f03270e10f3668acc1d148281f6a202a6e21289b"
+version = "0.73.1-goat.12"
+source = "git+https://github.com/goat-si/goat-cu?rev=db24d9be468c0eaa6fbcc3c44bb56674a682b422#db24d9be468c0eaa6fbcc3c44bb56674a682b422"
 dependencies = [
  "schemars 1.2.3",
  "serde",

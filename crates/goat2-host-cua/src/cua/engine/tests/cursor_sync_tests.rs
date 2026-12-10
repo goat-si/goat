@@ -1023,7 +1023,7 @@ async fn screenshot_privacy_refusal_and_error_keep_driver_cursor_hidden_and_inva
 #[cfg(unix)]
 #[tokio::test]
 async fn screenshot_safety_blocker_during_capture_keeps_driver_cursor_hidden() {
-    use tokio::io::AsyncWriteExt as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("calls.jsonl");
@@ -1117,8 +1117,16 @@ async fn screenshot_safety_blocker_during_capture_keeps_driver_cursor_hidden() {
             .await
     });
 
-    // Wait deterministically until get_window_state is in flight, then trip emergency stop.
+    // Wait deterministically until get_window_state is in flight, then trip emergency stop. The
+    // driver's "in" is read first: closing the gate with it unread resets the connection, and a
+    // driver that reached recv() late then died instead of answering (3/50 under CPU load).
     let (mut stream, _) = gate.accept().await.unwrap();
+    let mut entered = [0u8; 3];
+    stream
+        .read_exact(&mut entered)
+        .await
+        .expect("the held driver says it is in");
+    assert_eq!(&entered, b"in\n");
     engine.pause().emergency_stop(100, "user pressed Esc");
     stream.write_all(b"go\n").await.unwrap();
     drop(stream);

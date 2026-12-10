@@ -202,7 +202,7 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
           return this.fail("not_available", "Installing the computer use driver is not available in this demo.");
         }
         this.computerUsePermissionsFixture = { ...fixture, driverState: "installed", nextStep: null };
-        return this.ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.9", source: "installed" } });
+        return this.ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.12", source: "installed" } });
       }
       case "live_view_take_control":
       case "live_view_release_control":

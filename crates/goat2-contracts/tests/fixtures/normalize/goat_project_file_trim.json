@@ -5,6 +5,9 @@
     "worktreeSparseExclude": [
       " .repos/ "
     ],
+    "worktree": {
+      "agentRules": " Use pnpm,\n\tnever npm. "
+    },
     "scripts": [
       {
         "name": " Build ",
@@ -18,6 +21,11 @@
     "worktreeSparseExclude": [
       ".repos/"
     ],
+    "worktree": {
+      "agentRules": [
+        "Use pnpm, never npm."
+      ]
+    },
     "scripts": [
       {
         "name": "Build",

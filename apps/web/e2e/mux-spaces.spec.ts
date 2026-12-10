@@ -194,3 +194,70 @@ test("terminal states: reconnecting freezes input with Retry, exited_error attac
   await expect(composer).not.toContainText("[31m");
   await expect(page.locator("[data-mux-pane-kind=terminal]")).toHaveCount(1);
 });
+
+
+// MUX-4: a window under 880px overlays the sidebar and, once a Space's panes no longer fit, shows one pane at a time
+// behind the 36px Pane Switcher Strip. Widening back to 1200px shows the same split tree and weights bit for bit.
+const spaceRoots = (page: Page) => page.evaluate(() => {
+  const raw = window.localStorage.getItem("goat:spaces:v1");
+  if (raw === null) return null;
+  const parsed = JSON.parse(raw) as { spaces?: Array<{ id: string; layoutTree?: { root?: unknown } }> };
+  return JSON.stringify((parsed.spaces ?? []).map((space) => ({ id: space.id, root: space.layoutTree?.root ?? null })));
+});
+
+test("narrow desktop: 820px overlays the sidebar and shows the Pane Switcher Strip; 1200px restores the split bit for bit", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  const stage = page.locator("[data-mux-stage]");
+  await expect(stage).toBeVisible();
+  const row = page.locator('[data-sidebar-row="goat2-local:t-auth"][data-testid=sidebar-row-card]');
+  await expect(row).toBeVisible();
+  const rowBox = (await row.boundingBox())!;
+  const stageBox = (await stage.boundingBox())!;
+  await page.mouse.move(rowBox.x + 60, rowBox.y + rowBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rowBox.x + 90, rowBox.y + rowBox.height / 2 + 12, { steps: 4 });
+  await page.mouse.move(stageBox.x + stageBox.width - 30, stageBox.y + stageBox.height * 0.3, { steps: 12 });
+  await expect(stage).toHaveAttribute("data-pending-split", "single:right");
+  await page.mouse.up();
+  const panes = page.locator("[data-mux-pane-id]");
+  await expect(panes).toHaveCount(2);
+  await panes.nth(0).locator(".goat-mux-pane-title").click();
+  await page.keyboard.press("Control+J");
+  await expect(panes).toHaveCount(3);
+  await expect(page.locator("[data-mux-pane-strip]")).toHaveCount(0);
+  await expect(page.locator("[data-shell-narrow]")).toHaveAttribute("data-shell-narrow", "false");
+  await page.waitForTimeout(700);
+  const before = await spaceRoots(page);
+  expect(before).not.toBeNull();
+  await shot(page, "mux-narrow-1200-before");
+
+  await page.setViewportSize({ width: 820, height: 900 });
+  await expect(page.locator("[data-shell-narrow]")).toHaveAttribute("data-shell-narrow", "true");
+  const strip = page.locator("[data-mux-pane-strip]");
+  await expect(strip).toBeVisible();
+  expect(Math.round((await strip.boundingBox())!.height)).toBe(36);
+  await expect(page.locator("[data-mux-strip-count]")).toHaveText(/^[1-3]\/3$/);
+  await expect(panes.locator("visible=true")).toHaveCount(1);
+  await expect(panes).toHaveCount(3);
+  await shot(page, "mux-narrow-820-strip");
+  const firstTab = page.locator("[data-mux-strip-tab]").first();
+  await firstTab.click();
+  await expect(page.locator("[data-mux-strip-count]")).toHaveText("1/3");
+  await page.locator("[data-mux-strip-next]").click();
+  await expect(page.locator("[data-mux-strip-count]")).toHaveText("2/3");
+  await expect(panes.locator("visible=true")).toHaveCount(1);
+  // The sidebar is an overlay here: Cmd/Ctrl+B opens it over the well and Escape closes it, the desktop preference untouched.
+  await page.keyboard.press("Control+B");
+  await page.waitForTimeout(300);
+  await shot(page, "mux-narrow-820-sidebar-overlay");
+  await page.keyboard.press("Escape");
+
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await expect(strip).toHaveCount(0);
+  await expect(page.locator("[data-shell-narrow]")).toHaveAttribute("data-shell-narrow", "false");
+  await expect(panes.locator("visible=true")).toHaveCount(3);
+  await page.waitForTimeout(700);
+  expect(await spaceRoots(page)).toBe(before);
+  await shot(page, "mux-narrow-1200-after");
+});
