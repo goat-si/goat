@@ -3,25 +3,27 @@
 
 The probe narrows Rust visibility in crates/goat2-host-core/src, runs
     cargo check -p goat2-host-core --lib --message-format json
-and reads rustc's privacy errors back as a list of edges. It always restores the sources with
-    git checkout -- crates/goat2-host-core/src
-and refuses to start when that folder has local changes.
+and reads rustc's privacy errors (E0603, E0624, E0616) back as a list of edges. It refuses to start when that folder
+has local changes or another probe holds the lock, writes back the original of every file it rewrote (also on
+SIGINT, SIGTERM and SIGHUP; a file someone changed during the run is left alone and reported), and exits 2 when
+cargo check fails for any reason other than privacy, so a broken build never reads as zero edges.
 
     python3 docs/design/adr-host-core-upward-probe.py paths
         lexical: every crate:: / super:: path in production files (comments, strings, cfg(test) items masked)
     python3 docs/design/adr-host-core-upward-probe.py backrefs SET... [--above SET...]
-        every line outside SET that names an item inside SET (E0603 / E0624 / E0616); lines inside --above
-        (a set that will sit above SET) are reported apart
+        every line outside SET that names an item inside SET; lines inside --above (a set that will sit above SET)
+        are reported apart. Every visibility in SET (pub, pub(crate), pub(super), pub(in ..)) becomes
+        pub(in crate::<member>). Two passes: all items, then only indented ones (impl items, struct fields),
+        because rustc can stop checking method and field privacy once a path error is reported
     python3 docs/design/adr-host-core-upward-probe.py needs SET...
-        what SET uses from the rest of the crate that is only pub(crate) / pub(super) today, in two passes:
-        paths (items and modules), then members (methods in impl blocks, struct fields), because rustc stops
-        checking method and field privacy once a path error is reported; then a lexical count of inner.<field>
-        reads in SET (a child module of core sees Inner's private fields, so rustc cannot report those)
+        what SET uses from the rest of the crate that is wider than one two-segment module today (pub(crate),
+        pub(super), pub(in crate[::x])), in the same two passes; then a lexical count of reads of struct Inner's
+        fields in SET (a child module of core sees Inner's private fields, so rustc cannot report those)
 
 SET members are module paths relative to src without .rs (mcp/remote_dispatch, core/mcp_ops, bot) or one file
 (bot/mod.rs). #[path] modules are resolved. Exit 0 when the probe ran; the counts are the output.
 """
-import collections, json, os, re, subprocess, sys
+import collections, json, os, re, signal, subprocess, sys
 
 ROOT = "crates/goat2-host-core/src"
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
@@ -159,55 +161,83 @@ def lexical_paths():
     return rows
 
 
-ITEM_VIS = re.compile(r"(?m)^([ \t]*(?:#\[[^\]\n]*\][ \t]*)*)pub(\(crate\))?([ \t]+)(?=(?:async[ \t]+|const[ \t]+|unsafe[ \t]+|extern[ \t]+(?:\"C\"[ \t]+)?)*(?:fn|struct|enum|mod|use|const|static|type|trait|union)\b|r?#?" + IDENT + r"[ \t]*:(?!:))")
+# Every visibility in masked code (pub is a reserved word, so each token is a visibility); pub(self) stays.
+VIS_TOKEN = re.compile(r"\bpub\b(?:\s*\((?:crate|super|in\s+[^)]*)\))?")
+WRITTEN = {}
 
 
 def rewrite(rel, fn):
     path = os.path.join(ROOT, rel)
     src = open(path, encoding="utf8").read()
     new = fn(src, mask(src))
-    if new != src: open(path, "w", encoding="utf8").write(new)
+    if new != src:
+        orig = WRITTEN[rel][0] if rel in WRITTEN else src
+        open(path, "w", encoding="utf8").write(new)
+        WRITTEN[rel] = (orig, new)
 
 
-def seal(specs):
-    """Items of every SET file become pub(in crate::<its SET member>)."""
+def indented(ms, start):
+    ls = ms.rfind("\n", 0, start) + 1
+    return start > ls and not ms[ls:start].strip()
+
+
+def seal(specs, members):
+    """Every visibility of a SET file becomes pub(in crate::<its SET member>). The members pass touches only
+    indented ones (impl items, struct fields), so no path error stops rustc before it checks methods and fields."""
     for rel, mp in MODS.items():
         owner = member_of(rel, mp, specs)
         if owner is None or rel == "lib.rs": continue
-        scope = "pub(in crate::" + "::".join(owner) + ")" if owner else "pub(crate)"
+        scope = "pub(in crate::" + "::".join(owner) + ")"
         # A one-file member (bot/mod.rs) keeps its child module declarations: those children are not in SET.
         keep_mods = rel in specs
         def fn(src, ms, scope=scope, keep_mods=keep_mods):
             out, last = [], 0
-            for m in ITEM_VIS.finditer(ms):
-                if keep_mods and re.match(r"pub(?:\(crate\))?[ \t]+mod\b", ms[m.start() + len(m.group(1)):]): continue
-                s = m.start() + len(m.group(1)); e = s + 3 + (len(m.group(2)) if m.group(2) else 0)
-                out += [src[last:s], scope]; last = e
-            return "".join(out + [src[last:]])
-        rewrite(rel, fn)
-
-
-def open_rest(specs, members):
-    """pub(crate) (and pub(super) of a depth-2 file) outside SET become pub(in crate::<a>::<b>)."""
-    for rel, mp in MODS.items():
-        if rel == "lib.rs" or not mp or member_of(rel, mp, specs) is not None: continue
-        scope = "pub(in crate::" + "::".join(mp[:2]) + ")"
-        def fn(src, ms, mp=mp, scope=scope):
-            out, last = [], 0
-            for m in re.finditer(r"\bpub\((crate|super)\)", ms):
-                if m.group(1) == "super" and len(mp) != 2: continue
-                if members:
-                    ls = ms.rfind("\n", 0, m.start()) + 1
-                    if m.start() == ls or ms[ls:m.start()].strip(): continue
+            for m in VIS_TOKEN.finditer(ms):
+                if members and not indented(ms, m.start()): continue
+                if keep_mods and re.match(r"\s*mod\b", ms[m.end():]): continue
                 out += [src[last:m.start()], scope]; last = m.end()
             return "".join(out + [src[last:]])
         rewrite(rel, fn)
 
 
+# Visibilities wider than a file's two-segment module: pub(crate), pub(in crate), pub(in crate::<one segment>),
+# and pub(super) of a file at depth one or two.
+WIDE = re.compile(r"\bpub\s*\((crate|super|in\s+crate(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)?)\s*\)")
+
+
+def open_rest(specs, members):
+    """Wide visibilities outside SET become pub(in crate::<a>::<b>) (the file's first two module segments)."""
+    for rel, mp in MODS.items():
+        if rel == "lib.rs" or not mp or member_of(rel, mp, specs) is not None: continue
+        scope = "pub(in crate::" + "::".join(mp[:2]) + ")"
+        def fn(src, ms, mp=mp, scope=scope):
+            out, last = [], 0
+            for m in WIDE.finditer(ms):
+                if m.group(1) == "super" and len(mp) > 2: continue
+                if members and not indented(ms, m.start()): continue
+                out += [src[last:m.start()], scope]; last = m.end()
+            return "".join(out + [src[last:]])
+        rewrite(rel, fn)
+
+
+PRIVACY = {"E0603", "E0624", "E0616"}
+
+
+def base_builds():
+    """The untouched base must build: then every error a probe causes comes from its visibility edits."""
+    proc = subprocess.run(["cargo", "check", "-p", "goat2-host-core", "--lib"], capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr[-4000:])
+        sys.exit("probe: cargo check -p goat2-host-core --lib fails on the untouched sources; no result")
+
+
 def cargo_check():
+    """Privacy errors of one cargo check, and the count of other host-core errors (each derived from a privacy
+    error, since the base builds and the probe changed only visibility). Exits 2 on an error outside host-core's
+    sources or a failed check without any privacy error, so a broken build never reads as zero edges."""
     proc = subprocess.run(["cargo", "check", "-p", "goat2-host-core", "--lib", "--message-format", "json"],
                           capture_output=True, text=True)
-    out = []
+    out, other, cascade = [], [], 0
     pfx = os.path.abspath(ROOT) + "/"
     for line in proc.stdout.splitlines():
         try: msg = json.loads(line)
@@ -215,23 +245,48 @@ def cargo_check():
         if msg.get("reason") != "compiler-message": continue
         d = msg["message"]
         if d["level"] != "error": continue
+        code = (d.get("code") or {}).get("code")
         prim = [s for s in d["spans"] if s.get("is_primary")]
-        if not prim: continue
-        f = os.path.abspath(prim[0]["file_name"])
-        if not f.startswith(pfx): continue
-        out.append({"code": (d.get("code") or {}).get("code"), "msg": d["message"],
-                    "file": f[len(pfx):], "line": prim[0]["line_start"]})
-    return out
+        f = os.path.abspath(prim[0]["file_name"]) if prim else ""
+        if code in PRIVACY and f.startswith(pfx):
+            out.append({"code": code, "msg": d["message"], "file": f[len(pfx):], "line": prim[0]["line_start"]})
+        elif f.startswith(pfx):
+            cascade += 1
+        elif code is not None or prim:
+            other.append(f"{code} {f}:{prim[0]['line_start'] if prim else '?'} {d['message']}")
+    if other or (proc.returncode != 0 and not out):
+        sys.stderr.write(proc.stderr[-4000:])
+        for o in other[:20]: sys.stderr.write("probe: unexpected error: " + o + "\n")
+        sys.exit(f"probe: cargo check failed for a reason other than privacy (exit {proc.returncode}); no result")
+    return out, cascade
+
+
+def restore():
+    """Write back the original of every file this run rewrote, unless someone changed it meanwhile."""
+    for rel, (orig, new) in list(WRITTEN.items()):
+        path = os.path.join(ROOT, rel)
+        cur = open(path, encoding="utf8").read()
+        if cur == new: open(path, "w", encoding="utf8").write(orig)
+        elif cur != orig: sys.stderr.write(f"probe: {rel} changed during the run; left as it is\n")
+    WRITTEN.clear()
 
 
 def probe(mutate):
     if subprocess.run(["git", "status", "--porcelain", "--", ROOT], capture_output=True, text=True).stdout.strip():
         sys.exit(f"probe: {ROOT} has local changes; commit or stash them first")
+    lock = os.path.join(subprocess.run(["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True).stdout.strip(),
+                        "goat2-host-core-probe.lock")
+    try: os.mkdir(lock)
+    except FileExistsError: sys.exit(f"probe: another probe holds {lock}")
+    def stop(signum, frame): raise SystemExit(f"probe: signal {signum}, sources restored")
+    old = {s_: signal.signal(s_, stop) for s_ in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
         mutate()
         return cargo_check()
     finally:
-        subprocess.run(["git", "checkout", "--", ROOT], check=True)
+        restore()
+        os.rmdir(lock)
+        for s_, h in old.items(): signal.signal(s_, h)
 
 
 def label(err, byline):
@@ -243,6 +298,24 @@ def label(err, byline):
     cand = sorted((p for p in byline.get((err["file"], err["line"]), ()) if name in p.split("::")), key=len)
     key = cand[-1] if cand else name
     return key + (" [through a re-export]" if " import " in err["msg"] else "")
+
+
+def inner_field_names():
+    code = mask(open(os.path.join(ROOT, "core/mod.rs"), encoding="utf8").read())
+    m = re.search(r"\bstruct\s+Inner\s*\{", code)
+    if not m: sys.exit("probe: struct Inner not found in core/mod.rs")
+    names, depth, i = set(), 1, m.end()
+    start = i
+    while depth:
+        ch = code[i]
+        if ch in "{([<": depth += 1
+        elif ch in "})]>" and code[i - 1] != "-": depth -= 1
+        elif depth == 1 and ch == "\n":
+            f = re.match(r"\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(" + IDENT + r")\s*:(?!:)", code[start:])
+            if f: names.add(f.group(1))
+            start = i + 1
+        i += 1
+    return names
 
 
 def split_args(argv):
@@ -266,9 +339,11 @@ def main(argv):
         print(f"{len(rows)} crate paths in production files; by first segment: {dict(tops.most_common())}")
         return 0
     specs, above = split_args(argv[1:])
+    base_builds()
     inside = lambda f: member_of(f, MODS.get(f, default_mod(f)), specs) is not None
     if argv[0] == "backrefs":
-        errs = [e for e in probe(lambda: seal(specs)) if e["code"] in ("E0603", "E0624", "E0616") and not inside(e["file"])]
+        (all_pass, c1), (member_pass, c2) = probe(lambda: seal(specs, False)), probe(lambda: seal(specs, True))
+        errs = [e for e in all_pass + member_pass if not inside(e["file"])]
         sites = collections.OrderedDict()
         for e in sorted(errs, key=lambda e: (e["file"], e["line"])):
             sites.setdefault((e["file"], e["line"]), set()).add(label(e, byline))
@@ -276,23 +351,27 @@ def main(argv):
         real = {k: v for k, v in sites.items() if k not in up and not all("re-export" in x for x in v)}
         reexp = {k: v for k, v in sites.items() if k not in up and k not in real}
         print(f"back-references into {' '.join(specs)}: {len(real)} lines in {len({k[0] for k in real})} files; "
-              f"{len(reexp)} lines reach the item only through a re-export; {len(up)} lines are in --above")
+              f"{len(reexp)} lines reach the item only through a re-export; {len(up)} lines are in --above "
+              f"(privacy errors: {len(all_pass)} + {len(member_pass)} members pass; derived errors ignored: {c1 + c2})")
         for (f, l), v in real.items(): print(f"  {f}:{l}  " + "; ".join(sorted(v)))
         for (f, l), v in reexp.items(): print(f"  re-export {f}:{l}  " + "; ".join(sorted(v)))
         return 0
-    paths_pass = [e for e in probe(lambda: open_rest(specs, False)) if inside(e["file"]) and e["code"] == "E0603"]
-    member_pass = [e for e in probe(lambda: open_rest(specs, True)) if inside(e["file"]) and e["code"] in ("E0624", "E0616")]
+    paths_pass = [e for e in probe(lambda: open_rest(specs, False))[0] if inside(e["file"]) and e["code"] == "E0603"]
+    member_pass = [e for e in probe(lambda: open_rest(specs, True))[0] if inside(e["file"]) and e["code"] in ("E0624", "E0616")]
     for title, errs in (("crate-private items and modules", paths_pass), ("methods and fields", member_pass)):
         c = collections.defaultdict(set)
         for e in errs: c[label(e, byline)].add(f"{e['file']}:{e['line']}")
         print(f"{' '.join(specs)} needs {len(c)} {title} at {len({s for v in c.values() for s in v})} lines")
         for k, v in sorted(c.items(), key=lambda x: (-len(x[1]), x[0])): print(f"  {len(v):4}  {k}")
-    # A child module of core sees core's private items, so rustc cannot flag its Inner reads: count them here.
+    # A child module of core sees core's private items, so rustc cannot flag its Inner reads: count them here,
+    # only for names that are fields of struct Inner (core/mod.rs).
+    inner_fields = inner_field_names()
     fields = collections.Counter()
     for rel in MODS:
         if not is_prod(rel) or not inside(rel): continue
         code = strip_cfg_test(mask(open(os.path.join(ROOT, rel), encoding="utf8").read()))
-        for m in re.finditer(r"\binner\s*\.\s*(" + IDENT + r")\b(?!\s*\()", code): fields[m.group(1)] += 1
+        for m in re.finditer(r"\binner\s*\.\s*(" + IDENT + r")\b(?!\s*\()", code):
+            if m.group(1) in inner_fields: fields[m.group(1)] += 1
     print(f"{' '.join(specs)} reads {len(fields)} Inner fields at {sum(fields.values())} sites (lexical)")
     for k, v in fields.most_common(): print(f"  {v:4}  inner.{k}")
     return 0

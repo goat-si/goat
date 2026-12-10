@@ -16,7 +16,7 @@ cycle and no oversized trait, plus a slice plan (S1-S4) that implementation lane
   (+43 through re-exports); 404 lines in 82 files reach into `bot/`; `bot/` reaches `mcp::remote_dispatch` at 21
   lines, so the two folders form a cycle; `remote_dispatch` is used by code that stays at 46 items, 74 sites, 19 files.
 - Observed: the chosen MCP cluster has 52 back-reference lines (2 genuine: `mcp/remote_dispatch/remote_surface.rs:151`,
-  `:169`); the bot move set has 142 (all mapped to 29 hook methods or to small moves down).
+  `:169`); the bot move set has 157 (each mapped to one of 32 hook methods, a move down or the kernel).
 
 ## Decisions
 
@@ -25,7 +25,7 @@ cycle and no oversized trait, plus a slice plan (S1-S4) that implementation lane
 - `remote_dispatch` (+ attachments, 20.6k lines), the bot policy kernel (3.7k) and 23 shared `Host` helpers (1.7k)
   stay in host-core. Result: about 110.7k lines, not ~85k; 98.4k is the ceiling for moving mcp and bot at all.
 - Hook traits live in host-core (they take `&Host`), not in `goat2-host-ports` (layer 4): `BotTurnHooks` 12 methods,
-  `BotGuardHooks` 9, `BotServices` 8, `PeerToolSurface` 1. `McpHost` moves as a newtype `McpSurface(Host)` because
+  `BotGuardHooks` 9, `BotServices` 8, a 3-method `RemoteLaneHold` guard, `PeerToolSurface` 1. `McpHost` moves as a newtype `McpSurface(Host)` because
   of the orphan rules.
 - Slices are line-neutral or negative in host-core, because `host-core-src-lines` has 45 lines of headroom and the desk
   lowers ceilings after every train: the traits land with the move that pays for them (S2, S4).
@@ -38,6 +38,11 @@ cycle and no oversized trait, plus a slice plan (S1-S4) that implementation lane
 
 - Observed: `python3 docs/design/adr-host-core-upward-probe.py paths` -> 5,101 paths; the four `backrefs` and two
   `needs` runs reproduce every count in the ADR; the audit file is their unedited output.
+- Review round 1 (independent, high effort) on `6aa7381205`: BLOCK with three P1s, all in the probe or the slice
+  acceptance (ignored `pub(super)` / `pub(in ..)`; a failed build read as zero edges; the `inner` count matched any
+  variable named `inner`, and S3 asked for zero reads before S4's accessors) and two P2s (S2 clippy named the S4
+  crate; restore could overwrite concurrent edits). Fixed in the probe and ADR §2, §7; every probe rerun. Only the bot
+  move set's back-references changed, 142 -> 157 (15 field and method lines the single pass never checked).
 - NOT RUN: builds of the proposed crates; rebuild timing; the probes on macOS, Windows and test targets.
 
 ## Open

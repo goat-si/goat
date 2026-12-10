@@ -3,8 +3,9 @@
 - **Base:** `origin/goat2` `e5d3e47385a`; paths are relative to `crates/goat2-host-core/src/`.
 - **Decision and reading guide:** [adr-host-core-upward-mcp-bot-split.md](adr-host-core-upward-mcp-bot-split.md).
 - **Tool:** [adr-host-core-upward-probe.py](adr-host-core-upward-probe.py), run from the repository root on a clean
-  `crates/goat2-host-core/src`. Each `backrefs` run is one `cargo check -p goat2-host-core --lib` and each `needs` run is two;
-  the tool restores the sources after every run. The sections below are its output, unedited.
+  `crates/goat2-host-core/src`. Each `backrefs` or `needs` run first checks that the untouched base builds, then runs two
+  `cargo check -p goat2-host-core --lib` passes (all items, then members only) and restores the files it rewrote. The
+  sections below are its output, unedited.
 
 The two move sets:
 
@@ -20,7 +21,7 @@ python3 docs/design/adr-host-core-upward-probe.py backrefs mcp
 ```
 
 ```text
-back-references into mcp: 231 lines in 45 files; 43 lines reach the item only through a re-export; 0 lines are in --above
+back-references into mcp: 231 lines in 45 files; 43 lines reach the item only through a re-export; 0 lines are in --above (privacy errors: 291 + 23 members pass; derived errors ignored: 2)
   artifacts.rs:122  mcp::remote_dispatch::resolve_target_machine
   artifacts.rs:124  mcp::remote_dispatch::artifact_render_remote
   bot/decisions.rs:639  mcp::remote_dispatch::resolve_target_host
@@ -306,7 +307,7 @@ python3 docs/design/adr-host-core-upward-probe.py backrefs bot
 ```
 
 ```text
-back-references into bot: 404 lines in 82 files; 0 lines reach the item only through a re-export; 0 lines are in --above
+back-references into bot: 404 lines in 82 files; 0 lines reach the item only through a re-export; 0 lines are in --above (privacy errors: 411 + 51 members pass; derived errors ignored: 0)
   channels/slack_runtime/flow.rs:254  bot::untrusted::frame_channel_inbound
   core/actor.rs:643  bot::escalation::Pending
   core/actor.rs:644  bot::escalation::Grant
@@ -448,7 +449,7 @@ back-references into bot: 404 lines in 82 files; 0 lines reach the item only thr
   core/commands/execute_11_13.rs:777  bot::capabilities::effective_bot_capabilities
   core/commands/execute_2_3.rs:704  bot::registry::bot_of_thread
   core/commands/execute_2_3.rs:717  bot::registry::default_model_chosen_by_host
-  core/commands/execute_2_3.rs:732  bot::model_policy::command_refusal
+  core/commands/execute_2_3.rs:732  bot::model_policy::OverrideRefusal
   core/commands/execute_2_3.rs:750  bot::registry::bot_of_thread
   core/commands/execute_2_3.rs:860  bot::registry::bot_of_thread
   core/commands/execute_4_5.rs:14  bot::asks::expired
@@ -722,7 +723,7 @@ python3 docs/design/adr-host-core-upward-probe.py backrefs mcp/artifacts mcp/con
 ```
 
 ```text
-back-references into mcp/artifacts mcp/control_extended mcp/device_dispatch mcp/docs mcp/environment mcp/extra_dispatch mcp/host_status mcp/part5_ops mcp/schedule mcp/ssh_connect core/mcp_ops: 52 lines in 29 files; 13 lines reach the item only through a re-export; 0 lines are in --above
+back-references into mcp/artifacts mcp/control_extended mcp/device_dispatch mcp/docs mcp/environment mcp/extra_dispatch mcp/host_status mcp/part5_ops mcp/schedule mcp/ssh_connect core/mcp_ops: 52 lines in 29 files; 13 lines reach the item only through a re-export; 0 lines are in --above (privacy errors: 168 + 76 members pass; derived errors ignored: 0)
   bot/escalation.rs:197  method supplied_card_in_plan_mode
   bot/escalation.rs:241  method supplied_card_in_plan_mode
   control/gate.rs:623  method card_in_plan_mode
@@ -792,14 +793,14 @@ back-references into mcp/artifacts mcp/control_extended mcp/device_dispatch mcp/
 
 ## A4. Every line outside the bot move set that names an item inside it
 
-Used in ADR §6.3 (one table row per hook method). Lines inside the MCP cluster are counted apart, because that cluster sits above the bot crate. After S3 this prints 0 lines.
+Used in ADR §6.3, where every line maps to a hook method, a move down or the kernel. Lines inside the MCP cluster are counted apart, because that cluster sits above the bot crate. After S3 this prints 0 lines.
 
 ```sh
 python3 docs/design/adr-host-core-upward-probe.py backrefs bot/alerts bot/attention bot/brief bot/chat_tabs bot/commands bot/decisions bot/expiry bot/guards bot/mcp bot/notes bot/pool bot/pool_brain bot/pool_sync bot/pool_view bot/proposals bot/receipt_lang bot/tools bot/waits bot/waits_ssrf bot/watchdog bot/work_ledger bot/async_promise bot/mod.rs --above mcp/artifacts mcp/control_extended mcp/device_dispatch mcp/docs mcp/environment mcp/extra_dispatch mcp/host_status mcp/part5_ops mcp/schedule mcp/ssh_connect core/mcp_ops
 ```
 
 ```text
-back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/commands bot/decisions bot/expiry bot/guards bot/mcp bot/notes bot/pool bot/pool_brain bot/pool_sync bot/pool_view bot/proposals bot/receipt_lang bot/tools bot/waits bot/waits_ssrf bot/watchdog bot/work_ledger bot/async_promise bot/mod.rs: 142 lines in 44 files; 5 lines reach the item only through a re-export; 28 lines are in --above
+back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/commands bot/decisions bot/expiry bot/guards bot/mcp bot/notes bot/pool bot/pool_brain bot/pool_sync bot/pool_view bot/proposals bot/receipt_lang bot/tools bot/waits bot/waits_ssrf bot/watchdog bot/work_ledger bot/async_promise bot/mod.rs: 157 lines in 45 files; 5 lines reach the item only through a re-export; 49 lines are in --above (privacy errors: 418 + 102 members pass; derived errors ignored: 2)
   bot/asks.rs:137  bot::decisions::item_id
   bot/registry.rs:760  bot::pool::remember_role_from_env
   bot/registry.rs:861  bot::pool::blocks_local_main
@@ -821,8 +822,11 @@ back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/comman
   core/actor/begin_run.rs:42  bot::tools::refusal
   core/actor/begin_run.rs:281  bot::apply_brief
   core/actor/begin_run.rs:290  bot::apply_restricted_brief
+  core/actor/begin_run.rs:298  method withhold_notes_in
   core/actor/begin_run.rs:323  bot::frame_turn
   core/actor/begin_run.rs:332  bot::inputs_bound
+  core/actor/begin_run.rs:452  method withhold_notes_in
+  core/actor/begin_run.rs:584  method withhold_notes_in
   core/actor/begin_run.rs:685  bot::brief_taken
   core/actor/begin_run.rs:759  bot::inputs_dropped
   core/actor/begin_run.rs:798  bot::inputs_unbound
@@ -857,6 +861,8 @@ back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/comman
   core/commands.rs:2362  bot::attention::refresh_snapshots
   core/commands.rs:2706  bot::alerts::watch
   core/commands.rs:2715  bot::alerts::page_after
+  core/commands.rs:2718  field bot::alerts::AttentionPage.gap
+  core/commands.rs:2720  field bot::alerts::AttentionPage.events
   core/commands.rs:2744  bot::pool_view::for_clients
   core/commands.rs:2745  bot::pool_view::brain_for_clients
   core/commands/execute_11_13.rs:670  bot::pool_view::PrimarySetError; bot::pool_view::set_primary
@@ -883,7 +889,7 @@ back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/comman
   core/host_background.rs:717  bot::attention::serve_snapshot
   core/host_background.rs:719  bot::attention::serve
   core/host_bot.rs:14  bot::BotState
-  core/host_bot.rs:37  bot::BotState::with_model_policy
+  core/host_bot.rs:37  bot::BotState::with_model_policy; method with_model_policy
   core/host_bot.rs:54  bot::BotState
   core/host_lifecycle.rs:50  bot::start
   core/host_lifecycle.rs:502  bot::shutdown
@@ -901,10 +907,12 @@ back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/comman
   core/host_publish.rs:507  bot::attention::noted
   core/host_publish.rs:508  bot::alerts::noted
   core/host_publish.rs:509  bot::guards::observed
+  core/host_services.rs:349  field bot::BotState.inbox_gen
   core/host_threads.rs:232  bot::attention::serve
   core/host_threads.rs:239  bot::attention::serve
   core/host_threads.rs:301  bot::attention::forget
   core/inbox_feed.rs:366  bot::decisions::inbox
+  core/inbox_feed.rs:367  field InboxRead.items; field InboxRead.unreadable
   core/inbox_feed.rs:412  bot::decisions::watch
   core/mcp_terminal.rs:226  bot::pool_brain::deadline_refusal
   core/mcp_terminal.rs:227  bot::pool_brain::deadline_refusal
@@ -916,14 +924,18 @@ back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/comman
   mcp/remote_dispatch/decisions.rs:293  bot::decisions::Launched
   mcp/remote_dispatch/decisions.rs:316  bot::decisions::Launched
   mcp/remote_dispatch/decisions.rs:341  bot::decisions::launched_items
+  mcp/remote_dispatch/decisions.rs:353  field InboxRead.items
+  mcp/remote_dispatch/decisions.rs:355  field InboxRead.unreadable
   mcp/remote_dispatch/decisions.rs:374  bot::decisions::find_launched
   mcp/remote_dispatch/decisions.rs:376  bot::decisions::wire_item
   mcp/remote_dispatch/decisions.rs:396  bot::decisions::find_launched
+  mcp/remote_dispatch/decisions.rs:402  field bot::decisions::Launched.launcher_title
   mcp/remote_dispatch/decisions.rs:407  bot::pool_brain::call_deadline_refusal
   mcp/remote_dispatch/decisions.rs:410  bot::decisions::answer_item
   mcp/remote_dispatch/deliver_report.rs:143  bot::work_ledger::remote_reported
   mcp/remote_dispatch/deliver_report.rs:245  bot::pool_brain::call_deadline_refusal
   mcp/remote_dispatch/peer_dispatch.rs:901  bot::pool_sync::receive
+  mcp/remote_dispatch/peer_dispatch.rs:909  method wire
   mcp/remote_dispatch/peer_entry.rs:478  bot::pool_brain::PeerFenceRefusal
   mcp/remote_dispatch/peer_entry.rs:479  bot::pool_brain::verify_peer_fence
   mcp/remote_dispatch/peer_launch.rs:599  bot::pool_brain::call_deadline_refusal
@@ -932,6 +944,9 @@ back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/comman
   mcp/remote_dispatch/peer_thread_ops.rs:415  bot::pool_brain::call_deadline_refusal
   mcp/remote_dispatch/pool_replica.rs:5  bot::pool_sync::PushError
   mcp/remote_dispatch/remote_launch.rs:28  bot::work_ledger::RemoteLaneHold
+  mcp/remote_dispatch/remote_launch.rs:202  method sending
+  mcp/remote_dispatch/remote_launch.rs:343  method failed
+  mcp/remote_dispatch/remote_launch.rs:389  method started
   mcp/remote_dispatch/remote_launch.rs:442  bot::tools::narrowed_reason
   mcp/remote_dispatch/remote_phone.rs:61  bot::pool_brain::dispatch_fence
   mcp/remote_dispatch/remote_queue.rs:236  bot::pool_brain::call_deadline_refusal
@@ -939,6 +954,7 @@ back-references into bot/alerts bot/attention bot/brief bot/chat_tabs bot/comman
   mcp/remote_dispatch/remote_surface.rs:124  bot::pool_brain::call_deadline_refusal
   mcp/remote_dispatch/task_create.rs:223  bot::work_ledger::admit_remote_start
   push/doorbell.rs:21  bot::output_allowed
+  push/doorbell.rs:32  field bot::BotState.inbox_gen
   scheduled_tasks/quiet.rs:57  bot::attention::stored_marks
   scheduled_tasks/quiet.rs:63  bot::attention::mark_read
   scheduled_tasks/quiet.rs:79  bot::attention::is_news
@@ -1209,7 +1225,7 @@ mcp/artifacts mcp/control_extended mcp/device_dispatch mcp/docs mcp/environment 
 
 ## A6. What the bot move set needs from the code that stays
 
-Used in ADR §6.6. After S3 this prints 0 in every section.
+Used in ADR §6.6. After the S4 prep commit this prints 0 in every section.
 
 ```sh
 python3 docs/design/adr-host-core-upward-probe.py needs bot/alerts bot/attention bot/brief bot/chat_tabs bot/commands bot/decisions bot/expiry bot/guards bot/mcp bot/notes bot/pool bot/pool_brain bot/pool_sync bot/pool_view bot/proposals bot/receipt_lang bot/tools bot/waits bot/waits_ssrf bot/watchdog bot/work_ledger bot/async_promise bot/mod.rs

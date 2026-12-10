@@ -51,13 +51,20 @@ Three methods were used, and every number comes from one of them:
    production files.
 3. **Compiler probes:** the same script narrows Rust visibility in a scratch edit of `crates/goat2-host-core/src`,
    runs `cargo check -p goat2-host-core --lib --message-format json` and reads rustc's privacy errors back as edges.
-   It refuses to start on a dirty tree and always restores the sources with `git checkout`.
-   - `backrefs SET` makes every item of SET `pub(in crate::<member>)`. Each E0603 (private item), E0624 (private
-     method) or E0616 (private field) outside SET is then one line that reaches into SET.
-   - `needs SET` narrows every `pub(crate)` item outside SET to its own two-segment module. Each error inside SET is
-     then something SET would need made `pub` once it lives in another crate. It runs two passes, because rustc stops
-     checking method and field privacy after a path error. It also counts `inner.<field>` reads lexically, because a
-     child module of `core` can see `Inner`'s private fields and rustc cannot flag those reads.
+   It refuses to start on a dirty tree or while another probe holds its lock, and it writes back the original of
+   every file it rewrote, also on SIGINT, SIGTERM and SIGHUP. A file changed by someone else during the run is left
+   alone and reported. It exits 2 when `cargo check` fails for any reason other than privacy, so a broken build never
+   reads as zero edges.
+   - `backrefs SET` turns every visibility in SET (`pub`, `pub(crate)`, `pub(super)`, `pub(in ..)`) into
+     `pub(in crate::<member>)`. Each E0603 (private item), E0624 (private method) or E0616 (private field) outside SET
+     is then one line that reaches into SET.
+   - `needs SET` narrows every visibility outside SET that is wider than its file's two-segment module
+     (`pub(crate)`, `pub(super)` at depth one or two, `pub(in crate[::x])`). Each error inside SET is then something
+     SET would need made `pub` once it lives in another crate. It also counts reads of `struct Inner`'s 61 field
+     names lexically, because a child module of `core` can see `Inner`'s private fields and rustc cannot flag those
+     reads.
+   - Both commands run two passes, all items and then only indented ones (impl items, struct fields), because rustc
+     can stop checking method and field privacy once a path error is reported. The result is the union.
 
 The probes cover the library target only. Tests are counted separately (§8). Macro-generated paths are covered,
 because rustc expands macros before it checks privacy.
@@ -248,12 +255,13 @@ files) by moving small items down (§6.5):
 
 ### 6.3 Every edge into the bot code that moves
 
-`backrefs <bot move set> --above <MCP cluster>`: **142 lines in 44 files**, plus 5 lines where rustc names the item
+`backrefs <bot move set> --above <MCP cluster>`: **157 lines in 45 files**, plus 5 lines where rustc names the item
 through a re-export: three re-exports of `goat2-host-ports` (`alerts::AlertsError`, `decisions::InboxError`,
 `watchdog::enabled`) and two calls of `watchdog::work_rows` through its local re-export (counted under `read` below).
-Another 28 lines are inside the MCP cluster, which sits above bot and may call it directly. Accounting: 93 lines go to
-hook methods, 37 lines carry host-free items or data types, 11 are the kernel lines of §6.2 and 3 are `BotState`:
-93 + 37 + 11 + 3 = 144 = 142 + the 2 `work_rows` lines. Each line is one row of the mapping below. The left
+Another 49 lines are inside the MCP cluster, which sits above bot and may call it directly. Accounting: 96 lines go to
+hook methods (3 of them to the lane-hold guard), 47 carry host-free items, data types or their host-free methods, 11 are
+the kernel lines of §6.2 and 5 are `BotState` and its `inbox_gen` field: 96 + 47 + 11 + 5 = 159 = 157 + the 2
+`work_rows` lines. Each line is one row of the mapping below. The left
 column names the callers by `path:line`, and the audit file (A4) prints the raw probe output.
 
 | Callers (`path:line`) | Bot item today | Goes to |
@@ -281,12 +289,14 @@ column names the callers by `path:line`, and the audit file (A4) prints the raw 
 | `core/commands.rs:2179`, `:2182`, `:2185`, `:2706`, `:2715`, `:2744`, `:2745`; `core/commands/execute_6_7.rs:253`, `:254`, `:270`; `core/commands/execute_4_5.rs:512`; `core/inbox_feed.rs:366`, `:412` | `watchdog::{serves_rows, work_rows}`, `alerts::{watch, page_after}`, `pool_view::{for_clients, brain_for_clients}`, `commands::thread_runtime_mode`, `decisions::{inbox, watch}` | `BotServices::read(.., BotRead)` |
 | `core/commands/execute_4_5.rs:482`; `core/commands/execute_6_7.rs:201`, `:219`, `:222`, `:226`, `:230`, `:233`, `:240`, `:243`, `:303`, `:320`; `core/commands/execute_8_9_14.rs:60`; `core/commands/execute_11_13.rs:670`; `core/commands.rs:2362`; `scheduled_tasks/quiet.rs:63` | `commands::*` (8), `chat_tabs::bot_chat_tab`, `proposals::{list, resolve}`, `watchdog::stall_wait`, `pool_view::set_primary`, `attention::{refresh_snapshots, mark_read}` | `BotServices::command(.., BotCommand)` |
 | `mcp/remote_dispatch.rs:334`; `mcp/remote_dispatch/remote_phone.rs:61`, `peer_entry.rs:479`, `peer_dispatch.rs:901`, `decisions.rs:341`, `:374`, `:396`, `:410`, `task_create.rs:223`, `deliver_report.rs:143` | `pool_brain::{dispatch_fence, verify_peer_fence}`, `pool_sync::receive`, `decisions::{launched_items, find_launched, answer_item}`, `work_ledger::{admit_remote_start, remote_reported}` | `BotServices::peer(.., BotPeerCall)` |
-| `core/host_bot.rs:14`, `:37`, `:54` | `bot::BotState` | replaced by the `Arc<dyn BotRuntime>` slot (§6.4) |
-| 38 references on 37 lines: `mcp/remote_dispatch/*` 15 (`call_deadline_refusal` ×8, `decisions::Launched` ×2, `parse_id`, `wire_item`, `PeerFenceRefusal`, `PushError`, `RemoteLaneHold`); `core/mcp_terminal.rs:226`, `:227`, `:527`, `:585`; `core/actor.rs:2188`, `:2387`, `core/actor/accept.rs:507`, `core/actor/begin_run_helpers.rs:8`, `:143`, `:189`; `core/host_options.rs:146`, `:363`, `:391`, `:409`; `core/queue_policy.rs:26`; `core/commands/execute_4_5.rs:464`, `:491`, `execute_6_7.rs:25`, `:204`, `execute_11_13.rs:670` (shared with `set_primary`); `scheduled_tasks/quiet.rs:57`, `:79`; `core/host_publish.rs:474` | host-free functions and plain data types | move down (§6.5); no hook |
+| `mcp/remote_dispatch/remote_launch.rs:202`, `:343`, `:389` | `sending`, `failed`, `started` on the `RemoteLaneHold` that `admit_remote_start` returns (`bot/work_ledger.rs:613`, `:643`, `:628`) | `RemoteLaneHold` guard trait (§6.4) |
+| `core/host_bot.rs:14`, `:37`, `:54`; `core/host_services.rs:349`, `push/doorbell.rs:32` (`BotState.inbox_gen`) | `bot::BotState` | replaced by the `Arc<dyn BotRuntime>` slot; `inbox_gen` moves to core's `BotState` (§6.4) |
+| 48 references on 47 lines: `core/actor/begin_run.rs:298`, `:452`, `:584` (`PendingBrief::withhold_notes_in`, `bot/mod.rs:392`); `core/commands.rs:2718`, `:2720` (`AttentionPage` fields); `core/inbox_feed.rs:367`, `mcp/remote_dispatch/decisions.rs:353`, `:355` (`InboxRead` fields); `mcp/remote_dispatch/decisions.rs:402` (`Launched.launcher_title`); `mcp/remote_dispatch/peer_dispatch.rs:909` (`ReplicaRefusal::wire`, `bot/pool_sync.rs:177`); `mcp/remote_dispatch/*` 15 (`call_deadline_refusal` ×8, `decisions::Launched` ×2, `parse_id`, `wire_item`, `PeerFenceRefusal`, `PushError`, `RemoteLaneHold`); `core/mcp_terminal.rs:226`, `:227`, `:527`, `:585`; `core/actor.rs:2188`, `:2387`, `core/actor/accept.rs:507`, `core/actor/begin_run_helpers.rs:8`, `:143`, `:189`; `core/host_options.rs:146`, `:363`, `:391`, `:409`; `core/queue_policy.rs:26`; `core/commands/execute_4_5.rs:464`, `:491`, `execute_6_7.rs:25`, `:204`, `execute_11_13.rs:670` (shared with `set_primary`); `scheduled_tasks/quiet.rs:57`, `:79`; `core/host_publish.rs:474` | host-free functions and plain data types | move down (§6.5); no hook |
 
 ### 6.4 The hook traits
 
-There are three traits with 12, 9 and 8 methods, 29 in all (`McpHost` has 170 and `WsHost` 129). Each method forwards
+There are three traits with 12, 9 and 8 methods, plus a 3-method guard object that one peer call returns: 32 methods
+in all (`McpHost` has 170 and `WsHost` 129). Each method forwards
 to one function that exists today. Where several functions are always chosen by the caller from one decision, they
 fold into one method with a small enum. They live in a new `core/bot_hooks.rs`:
 
@@ -338,6 +348,14 @@ pub trait BotServices: Send + Sync + 'static {           // feed, reads, UI comm
 pub trait BotRuntime: BotTurnHooks + BotGuardHooks + BotServices {
     fn as_any(&self) -> &dyn std::any::Any;
 }
+
+/// What BotServices::peer returns for admit_remote_start: today's RemoteLaneHold (bot/work_ledger.rs:559), which
+/// remote_dispatch keeps across the peer call. Dropping it unsettled releases the lane, as its Drop does today (:666).
+pub trait RemoteLaneHold: Send {
+    fn sending(&mut self, correlation_id: &str) -> Result<(), String>;                     // work_ledger.rs:613
+    fn started(self: Box<Self>, correlation_id: &str, thread: Option<&ThreadId>);           // :628
+    fn failed(self: Box<Self>);                                                              // :643
+}
 ```
 
 **Ownership and install.** `goat2-host-bot` defines `BotService`, which owns today's `bot::BotState` (`bot/mod.rs:56`,
@@ -366,7 +384,7 @@ reads `alerts_seq`.
 | `proposals::enabled`, `tools::SWITCH_ENV` | `bot/proposals.rs:16`, `bot/tools.rs:27` | `goat2-host-ports::bot` (next to `watchdog::enabled`, already there) |
 | `commands::{backups_refused, check_bot_runtime_mode}` (pure) | `bot/commands.rs:529`, `:536` | kernel |
 | `from_person`, `input_mode`, `engine_steers` | `bot/mod.rs:572`, `:217`, `:205` | kernel (a new `bot/turn.rs`) |
-| data types `HandoffContext`, `PendingBrief`, `GuardOptions`, `BotChange`, `Launched`, `RemoteLaneHold`, `PeerFenceRefusal`, `PushError`, `PrimarySetError` | `bot/brief.rs:120`, `bot/mod.rs`, `bot/guards.rs:55`, ... | kernel or `goat2-host-ports::bot` (wherever the hook signatures need them) |
+| data types `HandoffContext`, `PendingBrief` (with its host-free `withhold_notes_in`, `bot/mod.rs:392`), `GuardOptions`, `BotChange`, `Launched`, `AttentionPage`, `InboxRead`, `PeerFenceRefusal`, `PushError`, `ReplicaRefusal` (with `wire`, `bot/pool_sync.rs:177`), `PrimarySetError` | `bot/brief.rs:120`, `bot/mod.rs`, `bot/guards.rs:55`, `bot/alerts.rs:68`, `bot/decisions.rs:157`, `bot/pool_sync.rs:152`, ... | kernel or `goat2-host-ports::bot` (wherever the hook signatures need them); `RemoteLaneHold` becomes the guard trait of §6.4 |
 
 ### 6.6 What the bot crate needs from the code that stays
 
@@ -394,8 +412,8 @@ S2 having taken `core/mcp_ops` out of core.
 |---|---|---|---|---|
 | **S1** shared-helper and pure-item moves, in place | C3 | `core/mcp_ops/access.rs` → `core/tool_access.rs` (git mv); the 15 helpers of §5.3 → `core/peer_exec.rs`; `box_person_worktree_handoff` and `ui_command` → `core/commands/`; point every line the probes report as reaching an item only through a re-export at the defining crate; the pure bot items of §6.5 → `goat2-host-ports` / kernel; `routes`, `inbox_gen`, `alerts_seq` → `core/host_bot.rs` | ≤ 0 (moves; the items that go to ports pay for the rest) | `probe backrefs <MCP cluster>` prints exactly the 2 `remote_surface.rs` lines; `probe backrefs <bot move set> --above <MCP cluster>` prints no line from a kernel file and no pure item |
 | **S2** `goat2-host-mcp-dispatch` | C3 (orphan rewrite, crate graph) | new crate (layer 7); git mv the 24 + 25 files; `McpSurface(Host)` takes `impl McpHost for Host` and the 22 `impl Host` blocks; `PeerToolSurface` + `HostOptions.peer_tools`; `Host` accessors for the 16 `Inner` fields; visibility of the 144 items and 73 methods of §5.4; facade `server.rs:714` builds `McpSurface` and sets `peer_tools`; facade `mcp` module re-exports the moved modules at their old paths; layers: facade 6 → 8, parity 7 → 9; root `[workspace.dependencies]` entry | about −26.0k | `probe needs <MCP cluster>` on the pre-move commit prints 0 items, 0 methods and fields, 0 `Inner` reads; after the move every check below passes |
-| **S3** bot hook boundary, in place | C3 | `core/bot_hooks.rs` (the three traits); a `BotService` in `bot/runtime.rs` that owns `bot::BotState` and implements them by moving the bodies of today's hook functions (bodies move, so the traits are the only lines added); `HostOptions.bot_runtime`; the 142 call sites of §6.3 call through `host.bot_runtime()` | ≤ 0: the trait lines are paid by folding the 15 command entry points into one `BotCommand` match, plus the 9 reads and 8 peer calls likewise; the PR states the measured number | `probe backrefs <bot move set> --above <MCP cluster>` prints 0 lines; `probe needs <bot move set>` prints 0 |
-| **S4** `goat2-host-bot` | C3 | new crate (layer 6); git mv the 22 modules, `bot/mod.rs` hooks and `bot/runtime.rs`; `Host` accessors for the 8 `Inner` fields; facade builds `BotService`; facade `bot` module re-exports kernel and moved modules at their old paths; `goat2-host-mcp-dispatch`'s 28 `goat2_host_core::bot::` paths to moved items become `goat2_host_bot::`; drop `goat2-control` from host-core `[dependencies]` (only production use: `bot/pool_view.rs:12`) | about −15.2k | every check below passes |
+| **S3** bot hook boundary, in place | C3 | `core/bot_hooks.rs` (the three traits); a `BotService` in `bot/runtime.rs` that owns `bot::BotState` and implements them by moving the bodies of today's hook functions (bodies move, so the traits are the only lines added); `HostOptions.bot_runtime`; the 157 lines of §6.3 call through `host.bot_runtime()` or move down as §6.5 says | ≤ 0: the trait lines are paid by folding the 15 command entry points into one `BotCommand` match, plus the 9 reads and 8 peer calls likewise; the PR states the measured number | `probe backrefs <bot move set>` prints 0 lines; `probe needs <bot move set>` prints 0 items and 0 methods and fields, and its `Inner`-read section lists only the 8 fields of §6.6, whose accessors land in S4 |
+| **S4** `goat2-host-bot` | C3 | new crate (layer 6); git mv the 22 modules, `bot/mod.rs` hooks and `bot/runtime.rs`; `Host` accessors for the 8 `Inner` fields; facade builds `BotService`; facade `bot` module re-exports kernel and moved modules at their old paths; `goat2-host-mcp-dispatch`'s 49 lines that name moved bot items switch from `goat2_host_core::bot::` to `goat2_host_bot::`; drop `goat2-control` from host-core `[dependencies]` (only production use: `bot/pool_view.rs:12`) | about −15.2k | on the prep commit `probe needs <bot move set>` prints 0 in all three sections; after the move every check below passes |
 
 Checks for S2 and S4, run in the slice's own worktree (preflight first: `scripts/disk-preflight.sh`):
 
@@ -404,11 +422,12 @@ python3 scripts/check-layers.py --manifests                 # check-layers: ok, 
 cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py
 cargo tree -p goat2-host-core -e normal,build,dev --prefix none | rg -c 'goat2-host-(bot|mcp-dispatch)'   # prints nothing
 cargo check --workspace --all-targets --locked
-cargo test -p goat2-host-core
-cargo test -p goat2-host-bot                                # S4
-cargo test -p goat2-host-mcp-dispatch
-cargo test -p goat2-host
 cargo fmt --all --check
+# S2
+cargo test -p goat2-host-core -p goat2-host-mcp-dispatch -p goat2-host
+cargo clippy -p goat2-host-core -p goat2-host-mcp-dispatch -p goat2-host --all-targets -- -D warnings
+# S4
+cargo test -p goat2-host-core -p goat2-host-bot -p goat2-host-mcp-dispatch -p goat2-host
 cargo clippy -p goat2-host-core -p goat2-host-bot -p goat2-host-mcp-dispatch -p goat2-host --all-targets -- -D warnings
 pnpm check:ratchets
 node scripts/check-discipline.ts origin/goat2 HEAD
@@ -470,11 +489,18 @@ Run on `origin/goat2` `e5d3e47385a` (Linux; `cargo check -p goat2-host-core --li
 
 - `python3 docs/design/adr-host-core-upward-probe.py paths` → 5,101 paths.
 - `backrefs mcp` → 231 lines in 45 files + 43 re-export-only. `backrefs bot` → 404 lines in 82 files.
-  `backrefs <MCP cluster>` → 52 lines in 29 files + 13. `backrefs <bot move set> --above <MCP cluster>` → 142 lines in
-  44 files + 5, with 28 above.
+  `backrefs <MCP cluster>` → 52 lines in 29 files + 13. `backrefs <bot move set> --above <MCP cluster>` → 157 lines in
+  45 files + 5, with 49 above.
 - `needs <MCP cluster>` → 144 items at 204 lines, 84 methods and fields at 321 lines, 16 `Inner` fields at 268 sites.
   `needs <bot move set>` → 44 items at 90 lines, 21 methods and fields at 283 lines, 8 `Inner` fields at 214 sites.
 - The exact sets passed to the probe are printed at the top of each section of the audit file.
+- Review round 1 (independent, high effort) found that the first probe ignored `pub(super)` and `pub(in ..)`,
+  counted a failed build as zero edges, could overwrite concurrent edits, and over-counted `inner` reads. The probe
+  now handles every visibility form, runs a members pass for `backrefs` too, checks that the base builds and exits 2
+  on any error outside host-core, restores only the files it wrote (also on SIGINT, SIGTERM and SIGHUP) under a lock,
+  and counts only `struct Inner`'s 61 field names. Rerun with it, every count stayed the same except the bot move set's
+  back-references, which went from 142 to 157 (15 field and method lines that the single pass never checked, all
+  mapped in §6.3).
 
 NOT RUN: any build of the proposed crates (they do not exist yet); timing of host-core rebuilds before and after
 (PART_HOT_W4.md §4.3's 0.34 s per 1k lines gives about 14 s less per host-core edit, an estimate); the probes on macOS
