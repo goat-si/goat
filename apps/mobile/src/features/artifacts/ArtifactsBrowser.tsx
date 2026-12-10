@@ -270,6 +270,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   const togglePin = useCallback(
     async (state: ViewerState, version: number, pinned: boolean) => {
       setViewer((prev) => (prev === null ? prev : { ...prev, pinBusy: true, pinMessage: null }));
+      const seq = openSeq.current;
       const result = await commandsRef.current.setPinned({
         environmentId: props.environmentId,
         input: { artifactId: state.artifact.artifactId, version, pinned },
@@ -280,7 +281,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         cache.writeDetail(result.value, Date.now());
         notePinned(result.value);
         setViewer((prev) =>
-          prev === null || prev.artifact.artifactId !== id
+          prev === null || prev.artifact.artifactId !== id || openSeq.current !== seq
             ? prev
             : { ...prev, detail: result.value, detailSource: { kind: "live" }, pinBusy: false },
         );
@@ -290,7 +291,9 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
           ? gt("This artifact already has {max} pinned versions. Unpin one first.", { max: ARTIFACT_MAX_PINNED_VERSIONS })
           : (artifactsErrorMessage(error) ?? gt("Could not change the pin."));
         setViewer((prev) =>
-          prev === null || prev.artifact.artifactId !== id ? prev : { ...prev, pinBusy: false, pinMessage: message },
+          prev === null || prev.artifact.artifactId !== id || openSeq.current !== seq
+            ? prev
+            : { ...prev, pinBusy: false, pinMessage: message },
         );
       }
     },

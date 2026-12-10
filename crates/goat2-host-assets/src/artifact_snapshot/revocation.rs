@@ -2,8 +2,8 @@
 //! hierarchies never share state.
 //!
 //! A list is created only together with a new store ([RevocationStore::open] with `fresh: true`,
-//! which [super::published::PublishedSnapshotStore::open] and [RevocationStore::open_offline]
-//! decide; there is no public way to recreate one). After that, a missing, unreadable or malformed
+//! which [super::published::PublishedSnapshotStore::open] and [RevocationStore::create_offline]
+//! decide; nothing makes one implicitly). After that, a missing, unreadable or malformed
 //! list answers [Code::RevocationUnavailable] for every check: a snapshot whose revocation cannot be
 //! confirmed absent is not served. Every read and write holds an OS file lock on `<list>.lock`
 //! (shared for checks, exclusive for changes), so two handles or two processes on one folder never
@@ -90,13 +90,40 @@ impl RevocationStore {
         Ok(store)
     }
 
-    /// The offline-snapshot list of one device, kept in `dir` (a folder only this list uses).
-    /// The list is created when the folder is; a folder that exists without its list fails closed.
-    pub fn open_offline(dir: &Path) -> Result<Self, SnapshotError> {
-        let fresh = !dir.exists();
-        std::fs::create_dir_all(dir)
-            .map_err(|_| refuse(Code::IoError, "the revocation folder could not be made"))?;
-        Self::open(dir, RevocationScope::OfflineSnapshot, fresh)
+    /// Makes the offline-snapshot list of one device in a new folder `dir`, for the device key epoch
+    /// `key_epoch`: envelopes sealed in an older epoch are refused from the start. Refuses
+    /// (`already_exists`) when `dir` exists. This is the only way an offline list is made, so a
+    /// lost list or folder is never replaced by an empty one behind the caller's back; making a
+    /// new one after a loss is an explicit act that should come with a new key epoch (which retires
+    /// every envelope sealed before it).
+    pub fn create_offline(dir: &Path, key_epoch: u32) -> Result<Self, SnapshotError> {
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|_| refuse(Code::IoError, "the revocation folder could not be made"))?;
+        }
+        std::fs::create_dir(dir).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                refuse(
+                    Code::AlreadyExists,
+                    "an offline revocation list already exists here",
+                )
+            } else {
+                refuse(Code::IoError, "the revocation folder could not be made")
+            }
+        })?;
+        let store = Self::open(dir, RevocationScope::OfflineSnapshot, true)?;
+        if key_epoch > 0 {
+            store.retire_epochs_below(key_epoch)?;
+        }
+        Ok(store)
+    }
+
+    /// The offline-snapshot list made by [Self::create_offline] in `dir`. Creates nothing: a missing
+    /// folder or list fails every check closed.
+    pub fn open_offline(dir: &Path) -> Self {
+        Self {
+            path: dir.join(RevocationScope::OfflineSnapshot.file_name()),
+        }
     }
 
     fn lock(&self, exclusive: bool) -> Result<ListLock, SnapshotError> {

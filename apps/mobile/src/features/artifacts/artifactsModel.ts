@@ -147,10 +147,12 @@ export interface ArtifactListPage {
   readonly nextCursor: string | null;
 }
 
-export function asListPage(value: unknown): ArtifactListPage {
+/** One list page, or null when the host answered something that is not a list page. */
+export function asListPage(value: unknown): ArtifactListPage | null {
   const page = value as { readonly artifacts?: unknown; readonly nextCursor?: unknown } | null;
+  if (page === null || typeof page !== "object" || !Array.isArray(page.artifacts)) return null;
   return {
-    artifacts: Array.isArray(page?.artifacts) ? (page.artifacts as ReadonlyArray<ArtifactRecord>) : [],
+    artifacts: page.artifacts as ReadonlyArray<ArtifactRecord>,
     nextCursor: typeof page?.nextCursor === "string" && page.nextCursor.length > 0 ? page.nextCursor : null,
   };
 }
@@ -158,12 +160,14 @@ export function asListPage(value: unknown): ArtifactListPage {
 /** Reads every list page (at most [ARTIFACT_LIST_MAX_PAGES]) through `fetchPage`. */
 export function readAllArtifactPages<E, R>(
   fetchPage: (cursor: string | null) => Effect.Effect<unknown, E, R>,
-): Effect.Effect<ReadonlyArray<ArtifactRecord>, E, R> {
+): Effect.Effect<ReadonlyArray<ArtifactRecord>, E | ArtifactsLocalError, R> {
   return Effect.gen(function* () {
     const records: ArtifactRecord[] = [];
     let cursor: string | null = null;
     for (let page = 0; page < ARTIFACT_LIST_MAX_PAGES; page++) {
       const read = asListPage(yield* fetchPage(cursor));
+      // A malformed answer is an error, never an empty live list that would also be cached.
+      if (read === null) return yield* Effect.fail(new ArtifactsLocalError("bad_answer"));
       records.push(...read.artifacts);
       cursor = read.nextCursor;
       if (cursor === null) break;
@@ -172,3 +176,14 @@ export function readAllArtifactPages<E, R>(
   });
 }
 
+export type ArtifactsLocalErrorCode = "not_connected" | "unavailable" | "bad_answer";
+
+export class ArtifactsLocalError extends Error {
+  readonly code: ArtifactsLocalErrorCode;
+
+  constructor(code: ArtifactsLocalErrorCode) {
+    super(code);
+    this.name = "ArtifactsLocalError";
+    this.code = code;
+  }
+}

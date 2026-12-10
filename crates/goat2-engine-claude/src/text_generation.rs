@@ -395,24 +395,31 @@ pub fn completion_isolation() -> goat2_engine_api::TextCompletionIsolation {
     ))
 }
 
+/// How one attempt launches: [NO_SESSION_PERSISTENCE] or not, whether a managed MCP config
+/// exists, and whether the launch must prove it is tool-free ([admit_launch]).
+#[derive(Clone, Copy)]
+struct AttemptFlags {
+    no_session_persistence: bool,
+    managed_mcp_config: bool,
+    require_isolation: bool,
+}
+
 async fn run_attempt(
     launch_opts: &LaunchOptions,
     work_dir: &Path,
     settings_path: &Path,
     schema_json: &str,
     request: &TextGenerationRequest,
-    no_session_persistence: bool,
-    managed_mcp_config: bool,
-    require_isolation: bool,
+    flags: AttemptFlags,
 ) -> Result<AttemptOutput, EngineError> {
     let args = attempt_args(
         settings_path,
         schema_json,
         request,
-        no_session_persistence,
-        managed_mcp_config,
+        flags.no_session_persistence,
+        flags.managed_mcp_config,
     );
-    admit_launch(&args, require_isolation)?;
+    admit_launch(&args, flags.require_isolation)?;
 
     let mut launch = Launch::new(&launch_opts.binary);
     launch.args = args;
@@ -544,9 +551,11 @@ async fn run(
         &settings_path,
         &schema_json,
         &request,
-        true,
-        managed_mcp_config,
-        require_isolation,
+        AttemptFlags {
+            no_session_persistence: true,
+            managed_mcp_config,
+            require_isolation,
+        },
     )
     .await?;
 
@@ -562,9 +571,11 @@ async fn run(
             &settings_path,
             &schema_json,
             &request,
-            false,
-            managed_mcp_config,
-            require_isolation,
+            AttemptFlags {
+                no_session_persistence: false,
+                managed_mcp_config,
+                require_isolation,
+            },
         )
         .await?
     } else {

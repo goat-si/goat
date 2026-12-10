@@ -181,3 +181,14 @@ describe("list paging", () => {
     expect(calls).toBe(ARTIFACT_LIST_MAX_PAGES);
   });
 });
+
+describe("malformed list answers", () => {
+  it("fails instead of showing an empty live list", async () => {
+    const { Effect, Exit } = await import("effect");
+    const { readAllArtifactPages } = await import("./artifactsModel");
+    for (const answer of [null, {}, { artifacts: "x" }, "nope"]) {
+      const exit = await Effect.runPromiseExit(readAllArtifactPages(() => Effect.succeed(answer)));
+      expect(Exit.isFailure(exit)).toBe(true);
+    }
+  });
+});

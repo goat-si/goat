@@ -202,10 +202,8 @@ describe("ArtifactsBrowser", () => {
     mocks.read.mockResolvedValue(AsyncResult.success({ artifact: B, version: v(1, false, "art_b"), text: "<p>hi</p>" }));
     const { host, unmount } = await render(true);
     await click(q(host, "artifact-row-art_b"));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
-    expect(q(host, "artifact-sandbox")?.getAttribute("title")).toBe("<p>hi</p>");
+    // The sandboxed view is loaded lazily: wait for it to mount.
+    await vi.waitFor(() => expect(q(host, "artifact-sandbox")?.getAttribute("title")).toBe("<p>hi</p>"));
     unmount();
   });
 });
@@ -236,8 +234,9 @@ describe("ArtifactsBrowser races and pins", () => {
     await click(q(host, "artifact-row-art_b"));
     await act(async () => {
       releaseA(AsyncResult.success({ artifact: A, versions: [v(2), v(1, true)] }));
-      await new Promise((r) => setTimeout(r, 0));
     });
+    // Let the late answer and anything it would start run to the end before checking.
+    await vi.waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
     expect(host.textContent).toContain("Board");
     expect(host.textContent).not.toContain("Launch plan");
     expect(mocks.read).not.toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 2 } });
@@ -255,6 +254,41 @@ describe("ArtifactsBrowser races and pins", () => {
     await click(q(host, "artifact-pin-toggle"));
     await click(host.querySelector('[aria-label="Back to artifacts"]'));
     expect(q(host, "artifacts-pinned")?.textContent).toContain("Launch plan");
+    unmount();
+  });
+});
+
+describe("ArtifactsBrowser pin answers", () => {
+  beforeEach(() => {
+    mocks.kv.clear();
+    for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin]) fn.mockReset();
+  });
+
+  it("drops a pin answer that arrives after the artifact was closed and opened again", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success([A]));
+    mocks.get.mockResolvedValueOnce(AsyncResult.success({ artifact: A, versions: [v(1)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(1), text: "t" }));
+    let releasePin: (value: unknown) => void = () => undefined;
+    mocks.pin.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releasePin = resolve;
+        }),
+    );
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-pin-toggle"));
+    await click(host.querySelector('[aria-label="Back to artifacts"]'));
+    // Reopened: the machine now reports two versions.
+    mocks.get.mockResolvedValueOnce(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }));
+    await click(q(host, "artifact-row-art_a"));
+    expect(q(host, "artifact-version-2")).not.toBeNull();
+    await act(async () => {
+      releasePin(AsyncResult.success({ artifact: A, versions: [v(1, true)] }));
+    });
+    await vi.waitFor(() => expect(q(host, "artifacts-pinned") ?? q(host, "artifact-viewer")).not.toBeNull());
+    // The newer detail stays on screen.
+    expect(q(host, "artifact-version-2")).not.toBeNull();
     unmount();
   });
 });

@@ -5,7 +5,9 @@ import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
-import { ARTIFACT_LIST_PAGE, readAllArtifactPages } from "./artifactsModel";
+import { ARTIFACT_LIST_PAGE, ArtifactsLocalError, readAllArtifactPages } from "./artifactsModel";
+
+export { ArtifactsLocalError, type ArtifactsLocalErrorCode } from "./artifactsModel";
 
 // Durable artifacts on the paired machine (host `artifact_list`, `artifact_get`, `artifact_read_text`,
 // `artifact_set_pinned`), reached through the goat2.artifact* methods of @goat/client-runtime (goat2/session.ts).
@@ -46,18 +48,6 @@ export interface ArtifactText {
   readonly artifact: ArtifactRecord;
   readonly version: ArtifactVersionRecord;
   readonly text: string;
-}
-
-export type ArtifactsLocalErrorCode = "not_connected" | "unavailable" | "bad_answer";
-
-export class ArtifactsLocalError extends Error {
-  readonly code: ArtifactsLocalErrorCode;
-
-  constructor(code: ArtifactsLocalErrorCode) {
-    super(code);
-    this.name = "ArtifactsLocalError";
-    this.code = code;
-  }
 }
 
 /** Host error text, else null (the screen shows its own words). */

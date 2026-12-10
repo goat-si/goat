@@ -351,7 +351,7 @@ struct Offline {
 
 fn offline_fixture() -> Offline {
     let dir = TempDir::new().unwrap();
-    let revocations = RevocationStore::open_offline(&dir.path().join("offline")).unwrap();
+    let revocations = RevocationStore::create_offline(&dir.path().join("offline"), 1).unwrap();
     let key = OwnerDeviceRootKey::from_bytes([9; 32]).device_key("dev_phone", 1);
     Offline {
         _dir: dir,
@@ -594,20 +594,42 @@ fn resync_keeps_replaces_or_drops() {
 }
 
 #[test]
-fn a_lost_revocation_list_is_never_recreated_for_an_existing_store() {
+fn a_lost_revocation_list_or_folder_is_never_recreated_behind_the_callers_back() {
     let dir = TempDir::new().unwrap();
     let folder = dir.path().join("offline");
-    let first = RevocationStore::open_offline(&folder).unwrap();
+    let first = RevocationStore::create_offline(&folder, 1).unwrap();
     first.revoke("offs_x", 1).unwrap();
+    // A second create on the same folder is refused.
+    assert_eq!(
+        RevocationStore::create_offline(&folder, 1)
+            .unwrap_err()
+            .code,
+        Code::AlreadyExists
+    );
+    // The list goes missing: opening it again creates nothing and every check fails closed.
     std::fs::remove_file(first.path()).unwrap();
-    // Reopening the existing folder does not bring back an empty list that would make offs_x live.
-    let again = RevocationStore::open_offline(&folder).unwrap();
+    let again = RevocationStore::open_offline(&folder);
     assert_eq!(
         again.check("offs_x", 1).unwrap_err().code,
         Code::RevocationUnavailable
     );
     assert!(!again.path().exists());
-    // The published store behaves the same once it holds a snapshots folder.
+    // The whole folder goes missing: the same.
+    std::fs::remove_dir_all(&folder).unwrap();
+    let gone = RevocationStore::open_offline(&folder);
+    assert_eq!(
+        gone.check("offs_x", 1).unwrap_err().code,
+        Code::RevocationUnavailable
+    );
+    assert!(!folder.exists());
+    // Making a new list after a loss is explicit and starts at a new key epoch, so envelopes sealed
+    // before it (epoch 1) stay refused.
+    let fresh = RevocationStore::create_offline(&folder, 2).unwrap();
+    assert!(matches!(
+        fresh.check("offs_x", 1).unwrap(),
+        super::revocation::RevocationStatus::Revoked { .. }
+    ));
+    // The published store does not recreate a lost list either once it holds a snapshots folder.
     let f = fixture();
     std::fs::remove_file(f.store.revocations().path()).unwrap();
     let reopened = PublishedSnapshotStore::open(
@@ -623,12 +645,12 @@ fn a_lost_revocation_list_is_never_recreated_for_an_existing_store() {
 fn concurrent_revokes_from_separate_handles_are_all_kept() {
     let dir = TempDir::new().unwrap();
     let folder = dir.path().join("offline");
-    RevocationStore::open_offline(&folder).unwrap();
+    RevocationStore::create_offline(&folder, 1).unwrap();
     let workers: Vec<_> = (0..4)
         .map(|w| {
             let folder = folder.clone();
             std::thread::spawn(move || {
-                let handle = RevocationStore::open_offline(&folder).unwrap();
+                let handle = RevocationStore::open_offline(&folder);
                 for i in 0..25 {
                     handle.revoke(&format!("offs_{w}_{i}"), 1).unwrap();
                 }
@@ -638,7 +660,7 @@ fn concurrent_revokes_from_separate_handles_are_all_kept() {
     for w in workers {
         w.join().unwrap();
     }
-    let reader = RevocationStore::open_offline(&folder).unwrap();
+    let reader = RevocationStore::open_offline(&folder);
     for w in 0..4 {
         for i in 0..25 {
             assert!(

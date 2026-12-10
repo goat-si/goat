@@ -32,7 +32,8 @@ mobile Library's Artifacts segment and the `artifact_set_pinned` command are wir
    without one `target()` answers `publish_not_configured`. The cores contain no network client, so nothing leaves the
    machine whatever the setting.
 
-The revocation list (`published-revocations.json`) is created only together with a new store. After that a missing,
+The revocation list (`published-revocations.json`) is created only together with a new store (before its
+`snapshots/` folder exists). Every list read or change holds an OS file lock on `<list>.lock`. After that a missing,
 unreadable or malformed list refuses every serve (`revocation_unavailable`), and a revoke against such a list changes
 nothing.
 
@@ -43,7 +44,9 @@ live channel (a guest reading a published copy and an offline viewer get `no_liv
 provider driver's `text_completion_isolation(target)` answers `Some` with no tools, no MCP servers, no file or shell
 access, no hooks, in a private empty folder. The default answer is `None`, so every driver that has not proved it is
 refused (`provider_not_isolated`) before any call. The model answers one string through `generate_text` with a strict
-`{text}` schema, no thread, a 64 KiB prompt cap and a 120 s ceiling.
+`{text}` schema, no thread, a 64 KiB prompt cap and a 120 s ceiling. The call goes through
+`generate_text_isolated` (default: unsupported), where the driver checks the exact launch it is about to make again,
+right before starting it, and refuses when it is not tool-free; that answer maps to `provider_not_isolated` too.
 
 Claude Code is the one driver that proves it today: `completion_isolation()` builds the same argument list its text
 generation launches (`--tools ""`, `--strict-mcp-config`, `--permission-mode dontAsk`) and reads it back. When a
@@ -60,7 +63,10 @@ Two key hierarchies, HKDF-SHA256 with different salts, different Rust types and 
 
 The whole `OfflineSnapshotHeader` (artifact, version, hash, device, epoch, expiry) is the AEAD's associated data.
 `open` checks format, the offline revocation list (fail closed; `retire_epochs_below` revokes a whole key epoch),
-expiry, device and epoch, the tag, then the plaintext hash. `resync` keeps a current copy, replaces it when the machine
+expiry, device and epoch, the tag, then the plaintext hash. An offline list is made only by
+`RevocationStore::create_offline(dir, key_epoch)`, which refuses an existing folder and retires every epoch below
+`key_epoch`; `open_offline` never creates anything, so a lost list or folder refuses every envelope until the owner
+makes a new list, which should come with a new key epoch. `resync` keeps a current copy, replaces it when the machine
 has a newer version or another hash, and drops it when it is revoked, expired, deleted or its revocation cannot be read.
 
 ## 5. Mobile Artifacts
