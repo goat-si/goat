@@ -113,6 +113,10 @@ pub(super) fn forge_error(failure: Failure) -> ForgeError {
 /// `apps/forge-helper/src/drivers/cursor-origin.ts:55`: bounded version probe.
 pub(super) async fn status(program: &str, cwd: &str) -> Value {
     let mut command = std::process::Command::new(program);
+    {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        command.no_console_window();
+    }
     command
         .arg("--version")
         .current_dir(cwd)
@@ -122,40 +126,41 @@ pub(super) async fn status(program: &str, cwd: &str) -> Value {
     goat2_engine_api::process::scrub_host_runtime_env(&mut command);
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
-    let installed = if let Ok(mut child) = command.spawn() {
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let probe = async {
-            let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
-                return false;
+    let installed =
+        if let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let probe = async {
+                let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+                    return false;
+                };
+                async fn read_limited(
+                    stream: impl tokio::io::AsyncRead + Unpin,
+                ) -> std::io::Result<usize> {
+                    let mut buffer = Vec::new();
+                    stream
+                        .take(4097)
+                        .read_to_end(&mut buffer)
+                        .await
+                        .map(|_| buffer.len())
+                }
+                let (out, err) = tokio::join!(read_limited(stdout), read_limited(stderr));
+                let Ok(exit) = child.wait().await else {
+                    return false;
+                };
+                exit.success() && matches!((out, err), (Ok(out), Ok(err)) if out + err <= 4096)
             };
-            async fn read_limited(
-                stream: impl tokio::io::AsyncRead + Unpin,
-            ) -> std::io::Result<usize> {
-                let mut buffer = Vec::new();
-                stream
-                    .take(4097)
-                    .read_to_end(&mut buffer)
-                    .await
-                    .map(|_| buffer.len())
+            match tokio::time::timeout(Duration::from_secs(5), probe).await {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    false
+                }
             }
-            let (out, err) = tokio::join!(read_limited(stdout), read_limited(stderr));
-            let Ok(exit) = child.wait().await else {
-                return false;
-            };
-            exit.success() && matches!((out, err), (Ok(out), Ok(err)) if out + err <= 4096)
+        } else {
+            false
         };
-        match tokio::time::timeout(Duration::from_secs(5), probe).await {
-            Ok(result) => result,
-            Err(_) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                false
-            }
-        }
-    } else {
-        false
-    };
     json!({"kind":"cursor-origin","label":"Cursor Origin","executable":"origin",
         "status": if installed {"available"} else {"missing"}, "version":null,
         "installHint":"Install the Origin CLI.","detail":null,

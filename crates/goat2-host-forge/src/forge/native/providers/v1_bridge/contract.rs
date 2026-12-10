@@ -363,6 +363,59 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    /// A read answered 503 is sent once (no client retry that would skip the fence), and a call
+    /// whose snapshot was invalidated sends nothing at all.
+    #[tokio::test]
+    async fn every_request_passes_the_fence_and_reads_are_not_retried() {
+        use std::sync::atomic::Ordering;
+
+        use crate::forge::native::providers::v1_bridge::{Call, ClientPool, Clock};
+        use crate::forge::native::{
+            ForgeRequest,
+            replay::{Exchange, ReplayServer},
+        };
+        use crate::forge::{ForgeError, native::ForgeHttpConfig};
+        use crate::secrets::SecretValue;
+
+        let server =
+            ReplayServer::start(vec![Exchange::new("GET", "/flaky", 503)], super::TOKEN).await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 3,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let client = pool.client("https://forge.example").unwrap();
+        let params = serde_json::json!({"credential": {"provider": "forgejo",
+            "origin": "https://forge.example", "account": "me"}});
+        let snapshot = super::snapshot(&params).unwrap();
+        let fence = super::fence(&snapshot);
+        let call = Call {
+            host: "forge.example".into(),
+            repository: "acme/web".into(),
+            origin: "https://forge.example".into(),
+            token: SecretValue::new(super::TOKEN),
+            identity: Some(snapshot.identity().clone()),
+            fence: Some(fence.clone()),
+            clock: Clock::fixed(super::NOW),
+        };
+        let answer = call
+            .send(&client, ForgeRequest::get(client.url("/flaky").unwrap()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer.status(), 503);
+        assert_eq!(answer.attempts(), 1);
+        server.finish().unwrap();
+
+        fence.invalidated.store(true, Ordering::SeqCst);
+        let refused = call
+            .send(&client, ForgeRequest::get(client.url("/flaky").unwrap()))
+            .await;
+        assert!(matches!(refused, Err(ForgeError::Invalidated)));
+        assert_eq!(server.received().len(), 1);
+    }
+
     #[tokio::test]
     async fn forgejo_answers_every_recorded_helper_rpc_alike() {
         let failures = replay_dir("forgejo", "forgejo", |origin| {

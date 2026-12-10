@@ -251,7 +251,13 @@ pub(crate) struct ClientPool {
 impl ClientPool {
     pub(crate) fn new(config: ForgeHttpConfig) -> Self {
         Self {
-            config,
+            // One attempt per request: [Call::send] checks the dispatch fence before each request
+            // it sends, and a retry inside the client would send again without that check. The
+            // helper's v1 providers never retried a read either.
+            config: ForgeHttpConfig {
+                read_retries: 0,
+                ..config
+            },
             transport: None,
             clients: Mutex::new(HashMap::new()),
         }
