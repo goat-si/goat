@@ -13,6 +13,22 @@ import { COLLAPSED_EDITOR_DEFAULT_INSET, collapsedEditorInset } from "./composer
 import { compactEditorInsets } from "./compactEditorInsets";
 
 const INLINE_EDITOR_HEIGHT = 36;
+const TIMING = { duration: 180, reduceMotion: ReduceMotion.System };
+
+/**
+ * Runs `start` two frames later, once the editor has wrapped at its destination width;
+ * intermediate widths produce taller measurements mid-transition. Returns the cancel.
+ */
+function afterWrapResolves(start: () => void) {
+  let nextFrame: number | undefined;
+  const frame = requestAnimationFrame(() => {
+    nextFrame = requestAnimationFrame(start);
+  });
+  return () => {
+    cancelAnimationFrame(frame);
+    if (nextFrame !== undefined) cancelAnimationFrame(nextFrame);
+  };
+}
 
 export function useCompactComposerEditor(
   text: ScaledTextRole,
@@ -21,7 +37,9 @@ export function useCompactComposerEditor(
 ) {
   const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
   const [compactWidth, setCompactWidth] = useState(0);
-  const contentHeight = contentSize.height;
+  // An empty editor is one line. Send clears the draft before the editor reports its new size;
+  // reading the old size then would collapse in two steps once that report arrives.
+  const contentHeight = value.length > 0 ? contentSize.height : 0;
   const rowWidth = useSharedValue(0);
   const editorX = useSharedValue(0);
   const editorWidth = useSharedValue(0);
@@ -57,35 +75,37 @@ export function useCompactComposerEditor(
   const surfaceHeight = useSharedValue(compactRowHeight);
   const targetSurfaceHeight = isExpanded ? height + 52 : compactRowHeight;
   const expansion = useSharedValue(0);
+  // Each value is retimed only when its own destination changes: restarting one that is still on
+  // its way starts its easing again from rest, which shows as a hitch.
   useLayoutEffect(() => {
-    const config = { duration: 180, reduceMotion: ReduceMotion.System };
     if (Platform.OS === "android") {
       animatedHeight.set(height);
+      return;
+    }
+    return afterWrapResolves(() => animatedHeight.set(withTiming(height, TIMING)));
+  }, [animatedHeight, height]);
+  useLayoutEffect(() => {
+    if (Platform.OS === "android") {
       surfaceHeight.set(targetSurfaceHeight);
+      return;
+    }
+    return afterWrapResolves(() => surfaceHeight.set(withTiming(targetSurfaceHeight, TIMING)));
+  }, [surfaceHeight, targetSurfaceHeight]);
+  useLayoutEffect(() => {
+    if (Platform.OS === "android") {
       expansion.set(Number(isExpanded));
       return;
     }
-    // Resolve wrapping at the destination width before animating vertically.
-    // Intermediate widths otherwise produce taller measurements mid-transition.
     riseGeneration.current += 1;
     const generation = riseGeneration.current;
-    let nextFrame: number | undefined;
-    const frame = requestAnimationFrame(() => {
-      nextFrame = requestAnimationFrame(() => {
-        animatedHeight.set(withTiming(height, config));
-        surfaceHeight.set(withTiming(targetSurfaceHeight, config));
-        expansion.set(
-          withTiming(Number(isExpanded), config, (finished) => {
-            if (finished && isExpanded) runOnJS(finishRise)(generation);
-          }),
-        );
-      });
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      if (nextFrame !== undefined) cancelAnimationFrame(nextFrame);
-    };
-  }, [animatedHeight, expansion, height, isExpanded, surfaceHeight, targetSurfaceHeight]);
+    return afterWrapResolves(() =>
+      expansion.set(
+        withTiming(Number(isExpanded), TIMING, (finished) => {
+          if (finished && isExpanded) runOnJS(finishRise)(generation);
+        }),
+      ),
+    );
+  }, [expansion, isExpanded]);
   const containerStyle = useAnimatedStyle(() => ({
     height: surfaceHeight.value,
   }));
