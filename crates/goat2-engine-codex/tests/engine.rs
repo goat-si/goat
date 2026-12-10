@@ -8758,10 +8758,20 @@ async fn direct_goal_control_pause_and_clear_call_goal_rpcs_without_synthetic_as
     assert_eq!(cleared.goal, None);
     assert_eq!(cleared.resumed_turn_id, None);
 
-    let events = until(&mut h, |e| {
+    let mut events = until(&mut h, |e| {
         matches!(e, EngineEvent::GoalUpdated { goal: None })
     })
     .await;
+    // marker(2) follows the clear answer in the fake's script, but its usage report and the
+    // GoalUpdated { goal: None } the clear produces reach the host in either order. Wait for both,
+    // so shutdown finds nothing left and the checks below cover every event the session sent.
+    let marker_2 = |e: &EngineEvent| {
+        matches!(e, EngineEvent::ProviderUsage { usage }
+            if usage.windows.iter().any(|w| w.used_percent == 2.0))
+    };
+    if !events.iter().any(marker_2) {
+        events.extend(until(&mut h, marker_2).await);
+    }
     // Zero synthetic turns or assistant messages emitted.
     assert!(
         !events.iter().any(|e| matches!(
