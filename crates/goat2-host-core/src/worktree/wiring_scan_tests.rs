@@ -38,8 +38,9 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 /// open (std::fs::canonicalize gives \\?\ verbatim paths there).
 fn base_dir() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let base = goat2_host_worktree::verbatim::plain_path(&std::fs::canonicalize(dir.path()).unwrap())
-        .into_owned();
+    let base =
+        goat2_host_worktree::verbatim::plain_path(&std::fs::canonicalize(dir.path()).unwrap())
+            .into_owned();
     (dir, base)
 }
 

@@ -348,7 +348,8 @@ mod tests {
         assert_eq!(
             checkout(&lane).unwrap().main_root.as_deref(),
             // The host publishes the plain form (std::fs::canonicalize gives \\?\ verbatim paths on Windows).
-            goat2_host_worktree::verbatim::plain_path(&std::fs::canonicalize(&repo).unwrap()).to_str()
+            goat2_host_worktree::verbatim::plain_path(&std::fs::canonicalize(&repo).unwrap())
+                .to_str()
         );
         assert_eq!(checkout(&ThreadId::new("t-plain")).unwrap().main_root, None);
 

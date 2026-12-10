@@ -77,11 +77,12 @@ fn job_tree_role() {
         }
         Ok("child") => {
             // Started by plain CreateProcess: only the job it inherits can end it.
-            let leaf = rerun("leaf", &out).spawn().unwrap();
+            let mut leaf = rerun("leaf", &out).spawn().unwrap();
             let pids = format!("{} {}", std::process::id(), leaf.id());
             std::fs::write(out.join("pids.tmp"), pids).unwrap();
             std::fs::rename(out.join("pids.tmp"), out.join("pids")).unwrap();
-            std::thread::sleep(Duration::from_secs(120));
+            // Runs as long as the leaf (120 s) unless the job ends both first.
+            let _ = leaf.wait();
         }
         Ok("leaf") => std::thread::sleep(Duration::from_secs(120)),
         other => panic!("unknown role {other:?}"),

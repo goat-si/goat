@@ -2,16 +2,24 @@
 //! install result, and a real host that installs with an offline provisioner and never turns
 //! computer use on.
 
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use crate::cua::driver_setup::{DriverInstallError, DriverMissingCause};
-use crate::cua::provision::{
-    ProvisionError, ProvisionOps, ProvisionSource, ProvisionedDriver, TargetPlatform,
-};
+#[cfg(target_os = "linux")]
+use crate::cua::provision::ProvisionOps;
+use crate::cua::provision::{ProvisionError, ProvisionSource, ProvisionedDriver, TargetPlatform};
 
+// The two real-host tests (and the provisioners below) run on Linux only: the platform with a downloadable
+// driver and no bundled one.
+#[cfg(target_os = "linux")]
 use super::*;
 
 #[test]
@@ -80,11 +88,13 @@ fn a_failed_install_is_retryable_and_never_leaks_paths_or_hashes() {
 }
 
 /// Fails every download (offline) and counts the attempts.
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct OfflineOps {
     downloads: AtomicUsize,
 }
 
+#[cfg(target_os = "linux")]
 #[async_trait::async_trait]
 impl ProvisionOps for OfflineOps {
     async fn download_to_file(
@@ -164,12 +174,14 @@ async fn install_runs_the_verified_installer_and_never_turns_computer_use_on() {
 }
 
 /// Holds each download until released, and says when one started.
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct HeldOps {
     started: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
 
+#[cfg(target_os = "linux")]
 #[async_trait::async_trait]
 impl ProvisionOps for HeldOps {
     async fn download_to_file(
