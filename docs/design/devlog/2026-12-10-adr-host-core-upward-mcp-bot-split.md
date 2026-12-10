@@ -1,0 +1,46 @@
+# ADR: host-core upward split of the MCP host halves and the bot services
+
+## Goal
+
+A compiler-checked design for moving `mcp/` and `bot/` out of `crates/goat2-host-core` upward, with no crate
+cycle and no oversized trait, plus a slice plan (S1-S4) that implementation lanes can run as written. Docs only:
+`docs/design/adr-host-core-upward-mcp-bot-split.md`, its audit file and the probe script. No production code changes.
+
+## Baseline & Audit Evidence
+
+- Baseline `origin/goat2` `e5d3e47385a` (2026-12-10). Observed: `cargo check -p goat2-host-core --lib` clean
+  (Linux) before the probes.
+- Observed (ratchet rule, `measurePartHotW4`): host-core 152,045 production lines (ceiling 152,090); `mcp/` 34,404
+  (86 files, 68 production); `bot/` 19,258 (50 files, 34 production). Both folders removed whole would leave 98,383.
+- Observed (compiler probes, `docs/design/adr-host-core-upward-probe.py`): 231 lines in 45 files reach into `mcp/`
+  (+43 through re-exports); 404 lines in 82 files reach into `bot/`; `bot/` reaches `mcp::remote_dispatch` at 21
+  lines, so the two folders form a cycle; `remote_dispatch` is used by code that stays at 46 items, 74 sites, 19 files.
+- Observed: the chosen MCP cluster has 52 back-reference lines (2 genuine: `mcp/remote_dispatch/remote_surface.rs:151`,
+  `:169`); the bot move set has 142 (all mapped to 29 hook methods or to small moves down).
+
+## Decisions
+
+- Two crates above host-core: `goat2-host-bot` (layer 6) and `goat2-host-mcp-dispatch` (layer 7); facade 6 -> 8,
+  parity 7 -> 9. Extending `goat2-host-mcp` is a cycle: host-core depends on it (`crates/goat2-host-core/Cargo.toml:58`).
+- `remote_dispatch` (+ attachments, 20.6k lines), the bot policy kernel (3.7k) and 23 shared `Host` helpers (1.7k)
+  stay in host-core. Result: about 110.7k lines, not ~85k; 98.4k is the ceiling for moving mcp and bot at all.
+- Hook traits live in host-core (they take `&Host`), not in `goat2-host-ports` (layer 4): `BotTurnHooks` 12 methods,
+  `BotGuardHooks` 9, `BotServices` 8, `PeerToolSurface` 1. `McpHost` moves as a newtype `McpSurface(Host)` because
+  of the orphan rules.
+- Slices are line-neutral or negative in host-core, because `host-core-src-lines` has 45 lines of headroom and the desk
+  lowers ceilings after every train: the traits land with the move that pays for them (S2, S4).
+
+## Branch & Commits
+
+- Branch `goat2_adr-host-core-upward-mcp-bot-split` from `origin/goat2` `e5d3e47385a`.
+
+## Verification
+
+- Observed: `python3 docs/design/adr-host-core-upward-probe.py paths` -> 5,101 paths; the four `backrefs` and two
+  `needs` runs reproduce every count in the ADR; the audit file is their unedited output.
+- NOT RUN: builds of the proposed crates; rebuild timing; the probes on macOS, Windows and test targets.
+
+## Open
+
+- S1-S4 implementation lanes, strictly in order (ADR §7).
+
