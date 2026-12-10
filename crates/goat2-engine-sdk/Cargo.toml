@@ -33,3 +33,7 @@ libc = "0.2"
 [package.metadata.goat2]
 layer = 0
 same_layer_deps = ["goat2-contracts", "goat2-engine-api", "goat2-secret-redaction"]
+
+[[bin]]
+name = "goat2-fake-muse"
+path = "src/bin/fake_muse/main.rs"
