@@ -4,7 +4,7 @@
 use super::*;
 
 impl ScheduledTaskService {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: one watcher task owns the firing, its input, run id and both live receivers; a struct would only rename them
     pub(super) fn spawn_run_watcher(
         &self,
         host: &Host,
