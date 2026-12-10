@@ -1,7 +1,27 @@
-//! `docs.search` / `docs.read` arguments (moved from goat2-host `mcp/docs.rs`, PART_HOT Wave 2
-//! W2-mcp): the router validates with them, the host handlers decode them.
+//! `docs.search` (`goat_docs_search`) and `docs.read` (`goat_docs_read`): the arguments (the router
+//! validates with them), the bundled guide catalog, and the host-free search and read logic over the
+//! bundled guides and the caller's `<workspace>/docs/` folder (the logic moved from goat2-host-core
+//! `mcp/docs.rs`, host-core extraction Wave E). goat2-host-core keeps only the `Host` entrypoints.
+
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::api::{ErrorCode, SurfaceResult};
+use crate::mcp::control_extended::invalid_params;
+use crate::mcp::workspace_path::PrivateData;
+
+mod read;
+mod search;
+#[cfg(test)]
+mod tests;
+
+pub use read::read_doc;
+pub use search::search_docs;
 
 /// Scope filter for `docs.search`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,3 +416,399 @@ Use GOAT's read-only diagnostic paths first before inspecting internal files or 
 "#,
     },
 ];
+
+const DEFAULT_SEARCH_LIMIT: u32 = 10;
+const MAX_SEARCH_LIMIT: u32 = 50;
+const MAX_QUERY_UTF16: usize = 256;
+const MAX_SECTION_UTF16: usize = 256;
+const MAX_CURSOR_BYTES: usize = 128;
+
+const DEFAULT_GUIDE_LIST_LIMIT: u32 = 50;
+const DEFAULT_READ_MAX_LINES: u32 = 200;
+const MAX_READ_MAX_LINES: u32 = 500;
+const DEFAULT_READ_MAX_BYTES: u32 = 32_768;
+const MAX_READ_MAX_BYTES: u32 = 65_536;
+const MAX_PATH_BYTES: usize = 512;
+
+/// Maximum per-file size read when scanning workspace docs (256 KiB).
+const MAX_SEARCH_FILE_BYTES: u64 = 256 * 1024;
+/// Maximum per-file size read when serving a direct `docs.read` call (1 MiB).
+const MAX_READ_FILE_BYTES: u64 = 1024 * 1024;
+/// Maximum number of workspace files scanned during a single `docs.search` or guide list call.
+const MAX_WORKSPACE_FILES_SCANNED: usize = 500;
+/// Maximum snippet length in Unicode scalar values.
+const MAX_SNIPPET_CHARS: usize = 240;
+
+const ALLOWED_DOC_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "rst", "adoc"];
+
+#[derive(Debug, Clone)]
+struct SearchCandidate {
+    path: String,
+    title: String,
+    source: &'static str,
+    score: u32,
+    snippet: String,
+    line: u32,
+}
+
+/// Resolves and validates `<workspace>/docs/` so it must exist as a real directory inside the
+/// canonical workspace root and outside the host private data directory.
+fn resolve_workspace_docs_root(workspace_root: &Path, data_dir: Option<&Path>) -> Option<PathBuf> {
+    let canonical_workspace = std::fs::canonicalize(workspace_root).ok()?;
+    let docs_candidate = canonical_workspace.join("docs");
+    let meta = std::fs::symlink_metadata(&docs_candidate).ok()?;
+    if meta.file_type().is_symlink() {
+        let target = std::fs::canonicalize(&docs_candidate).ok()?;
+        if !target.starts_with(&canonical_workspace) || target == canonical_workspace {
+            return None;
+        }
+    }
+    let canonical_docs = std::fs::canonicalize(&docs_candidate).ok()?;
+    if !canonical_docs.is_dir() || !canonical_docs.starts_with(&canonical_workspace) {
+        return None;
+    }
+    if let Some(dir) = data_dir
+        && let Ok(private) = PrivateData::new(dir)
+        && private.contains(&canonical_workspace, &canonical_docs)
+    {
+        return None;
+    }
+    Some(canonical_docs)
+}
+
+fn extract_title(path: &str, content: &str) -> String {
+    for line in content.lines().take(20) {
+        let trimmed = line.trim();
+        if let Some(heading) = trimmed.strip_prefix("# ") {
+            let clean = heading.trim();
+            if !clean.is_empty() {
+                return clean.to_owned();
+            }
+        }
+    }
+    Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn tokenize_query(query: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut tokens = Vec::new();
+    for raw in query.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.') {
+        let lower = raw.trim_matches('.').to_ascii_lowercase();
+        if !lower.is_empty() && seen.insert(lower.clone()) {
+            tokens.push(lower);
+        }
+    }
+    if tokens.is_empty() {
+        let trimmed = query.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            tokens.push(trimmed);
+        }
+    }
+    tokens
+}
+
+fn clamp_chars(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in text.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn score_document(
+    path: &str,
+    title: &str,
+    source: &'static str,
+    content: &str,
+    query_lower: &str,
+    tokens: &[String],
+) -> Option<SearchCandidate> {
+    let title_lower = title.to_ascii_lowercase();
+    let path_lower = path.to_ascii_lowercase();
+    let content_lower = content.to_ascii_lowercase();
+
+    let mut score: u32 = 0;
+    let mut matched_tokens: u32 = 0;
+
+    if title_lower.contains(query_lower) {
+        score += 100;
+    }
+    if path_lower.contains(query_lower) {
+        score += 60;
+    }
+    if content_lower.contains(query_lower) {
+        score += 40;
+    }
+
+    for token in tokens {
+        let in_title = title_lower.contains(token.as_str());
+        let in_path = path_lower.contains(token.as_str());
+        let in_body = content_lower.contains(token.as_str());
+        if in_title || in_path || in_body {
+            matched_tokens += 1;
+            if in_title {
+                score += 25;
+            }
+            if in_path {
+                score += 15;
+            }
+            if in_body {
+                score += 5;
+            }
+        }
+    }
+
+    if score == 0 || matched_tokens == 0 {
+        return None;
+    }
+
+    // Strongly boost documents matching all query terms.
+    if matched_tokens as usize == tokens.len() {
+        score += 50 * matched_tokens;
+    }
+
+    // Find best matching line for snippet & 1-based line number.
+    let mut best_line_num: u32 = 1;
+    let mut best_line_score: u32 = 0;
+    let mut best_line_text = "";
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let mut line_score: u32 = 0;
+        if lower.contains(query_lower) {
+            line_score += 40;
+        }
+        if trimmed.starts_with('#') {
+            line_score += 4;
+        }
+        for token in tokens {
+            if lower.contains(token.as_str()) {
+                line_score += 10;
+            }
+        }
+        if line_score > best_line_score {
+            best_line_score = line_score;
+            best_line_num = (idx + 1) as u32;
+            best_line_text = trimmed;
+        }
+    }
+
+    if best_line_text.is_empty() {
+        best_line_text = content
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(title);
+    }
+
+    Some(SearchCandidate {
+        path: path.to_owned(),
+        title: title.to_owned(),
+        source,
+        score,
+        snippet: clamp_chars(best_line_text, MAX_SNIPPET_CHARS),
+        line: best_line_num,
+    })
+}
+
+const UNSUPPORTED_EXTENSION_MSG: &str = "unsupported documentation file extension; allowed extensions are .md, .markdown, .txt, .rst, .adoc.";
+
+fn has_allowed_doc_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ALLOWED_DOC_EXTENSIONS
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+}
+
+/// Opens a file read-only without following a final symlink on Unix (`O_NOFOLLOW`),
+/// closing the TOCTOU window between metadata checks and opening.
+fn open_regular_file_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    opts.open(path)
+}
+
+fn read_safe_utf8_file(path: &Path, max_bytes: u64) -> Option<String> {
+    let file = open_regular_file_nofollow(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max_bytes || buf.contains(&0) {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+fn parse_offset_cursor(raw: &str) -> Result<usize, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_CURSOR_BYTES {
+        return Err("cursor is invalid.");
+    }
+    let num = trimmed
+        .strip_prefix("offset:")
+        .ok_or("cursor must be a valid pagination cursor returned by nextCursor.")?;
+    if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("cursor must be a valid pagination cursor returned by nextCursor.");
+    }
+    num.parse::<usize>()
+        .map_err(|_| "cursor offset is out of range.")
+}
+
+fn format_offset_cursor(offset: usize) -> String {
+    format!("offset:{offset}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadCursor {
+    line: u32,
+    byte_offset: usize,
+}
+
+fn parse_read_cursor(raw: &str) -> Result<ReadCursor, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_CURSOR_BYTES {
+        return Err("cursor is invalid.");
+    }
+    let rest = trimmed
+        .strip_prefix("line:")
+        .ok_or("cursor must be a valid continuation cursor returned by nextCursor.")?;
+    if let Some((line_str, byte_str)) = rest.split_once(":byte:") {
+        if line_str.is_empty()
+            || byte_str.is_empty()
+            || !line_str.bytes().all(|b| b.is_ascii_digit())
+            || !byte_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err("cursor must be a valid continuation cursor returned by nextCursor.");
+        }
+        let line = line_str
+            .parse::<u32>()
+            .ok()
+            .filter(|&l| l >= 1)
+            .ok_or("cursor line is out of range.")?;
+        let byte_offset = byte_str
+            .parse::<usize>()
+            .map_err(|_| "cursor byte offset is out of range.")?;
+        Ok(ReadCursor { line, byte_offset })
+    } else {
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("cursor must be a valid continuation cursor returned by nextCursor.");
+        }
+        let line = rest
+            .parse::<u32>()
+            .ok()
+            .filter(|&l| l >= 1)
+            .ok_or("cursor line is out of range.")?;
+        Ok(ReadCursor {
+            line,
+            byte_offset: 0,
+        })
+    }
+}
+
+fn format_read_cursor(line: u32, byte_offset: usize) -> String {
+    if byte_offset == 0 {
+        format!("line:{line}")
+    } else {
+        format!("line:{line}:byte:{byte_offset}")
+    }
+}
+
+fn walk_workspace_docs(docs_root: &Path, mut visit: impl FnMut(&str, &str, &str)) {
+    let mut stack: Vec<PathBuf> = vec![docs_root.to_path_buf()];
+    let mut scanned_files: usize = 0;
+
+    while let Some(dir) = stack.pop() {
+        if scanned_files >= MAX_WORKSPACE_FILES_SCANNED {
+            break;
+        }
+        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).collect();
+        children.sort();
+
+        // Push subdirectories in reverse so sorted order is visited first.
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for child in children {
+            if scanned_files >= MAX_WORKSPACE_FILES_SCANNED {
+                break;
+            }
+            let Some(name) = child.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            // Ignore hidden files and hidden directories.
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&child) else {
+                continue;
+            };
+            // Never follow symlinks during workspace docs walk.
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.file_type().is_dir() {
+                subdirs.push(child);
+                continue;
+            }
+            if !meta.file_type().is_file() || !has_allowed_doc_extension(&child) {
+                continue;
+            }
+            scanned_files += 1;
+            let Some(content) = read_safe_utf8_file(&child, MAX_SEARCH_FILE_BYTES) else {
+                continue;
+            };
+            let Ok(rel) = child.strip_prefix(docs_root) else {
+                continue;
+            };
+            let rel_str = rel
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let doc_path = format!("docs/{rel_str}");
+            let title = extract_title(&doc_path, &content);
+            visit(&doc_path, &title, &content);
+        }
+
+        for subdir in subdirs.into_iter().rev() {
+            stack.push(subdir);
+        }
+    }
+}
+
+fn collect_workspace_doc_matches(
+    docs_root: &Path,
+    query_lower: &str,
+    tokens: &[String],
+    out: &mut Vec<SearchCandidate>,
+) {
+    walk_workspace_docs(docs_root, |doc_path, title, content| {
+        if let Some(candidate) =
+            score_document(doc_path, title, "workspace", content, query_lower, tokens)
+        {
+            out.push(candidate);
+        }
+    });
+}

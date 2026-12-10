@@ -4,14 +4,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::{REMOTE_MCP_MAX_REQUEST_BYTES, REMOTE_MCP_MAX_RESPONSE_BYTES, RemoteMcpDispatcher};
 use futures_util::{SinkExt as _, StreamExt as _};
 use goat2_host_kit::auth::remote_mcp::{
     REMOTE_MCP_GATEWAY_URL_ENV, validate_trusted_remote_mcp_gateway_url,
 };
 use goat2_host_kit::auth::{RemoteExternalMcp, RemoteMcpScope};
-use goat2_host_mcp::{
-    REMOTE_MCP_MAX_REQUEST_BYTES, REMOTE_MCP_MAX_RESPONSE_BYTES, RemoteMcpDispatcher,
-};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
@@ -39,10 +37,10 @@ const OUTBOUND_RESPONSE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITER_FLUSH_TIMEOUT: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy)]
-pub(in crate::core) struct WsTimingConfig {
-    pub(in crate::core) connect_timeout: Duration,
-    pub(in crate::core) ping_interval: Duration,
-    pub(in crate::core) pong_timeout: Duration,
+pub struct WsTimingConfig {
+    pub connect_timeout: Duration,
+    pub ping_interval: Duration,
+    pub pong_timeout: Duration,
 }
 
 impl WsTimingConfig {
@@ -56,17 +54,17 @@ impl WsTimingConfig {
     }
 }
 
-#[cfg(test)]
-pub(in crate::core) struct TestInFlightHook {
-    pub(in crate::core) started: tokio::sync::Notify,
-    pub(in crate::core) gate: tokio::sync::Notify,
-    pub(in crate::core) dropped: std::sync::atomic::AtomicUsize,
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestInFlightHook {
+    pub started: tokio::sync::Notify,
+    pub gate: tokio::sync::Notify,
+    pub dropped: std::sync::atomic::AtomicUsize,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TestInFlightDropGuard(Arc<TestInFlightHook>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestInFlightDropGuard {
     fn drop(&mut self) {
         self.0
@@ -190,7 +188,7 @@ pub(super) async fn run_tunnel_loop(
             Ok(Ok((ws_stream, _))) => {
                 backoff = Duration::from_millis(250);
                 update_state(&runtime, generation, RemoteMcpTunnelState::Connected, None);
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 let in_flight_hook = overrides
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -201,7 +199,7 @@ pub(super) async fn run_tunnel_loop(
                     dispatcher.clone(),
                     &mut shutdown_rx,
                     timing,
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     in_flight_hook,
                 )
                 .await;
@@ -242,12 +240,12 @@ pub(super) async fn run_tunnel_loop(
     }
 }
 
-pub(in crate::core) async fn serve_ws_session<S>(
+pub async fn serve_ws_session<S>(
     ws_stream: tokio_tungstenite::WebSocketStream<S>,
     dispatcher: RemoteMcpDispatcher,
     shutdown_rx: &mut watch::Receiver<bool>,
     timing: WsTimingConfig,
-    #[cfg(test)] in_flight_hook: Option<Arc<TestInFlightHook>>,
+    #[cfg(any(test, feature = "test-support"))] in_flight_hook: Option<Arc<TestInFlightHook>>,
 ) -> bool
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -320,7 +318,7 @@ where
         in_flight: &in_flight,
         resp_tx: &resp_tx,
         err_tx: &err_tx,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         in_flight_hook: in_flight_hook.as_ref(),
     };
 
@@ -429,7 +427,7 @@ struct DispatchCtx<'a> {
     in_flight: &'a Arc<Semaphore>,
     resp_tx: &'a mpsc::Sender<Message>,
     err_tx: &'a mpsc::Sender<Message>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     in_flight_hook: Option<&'a Arc<TestInFlightHook>>,
 }
 
@@ -439,7 +437,7 @@ fn handle_gateway_envelope(raw: &str, ctx: &DispatchCtx<'_>, in_flight_tasks: &m
         in_flight,
         resp_tx,
         err_tx,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         in_flight_hook,
     } = *ctx;
     // Reject oversized envelopes before JSON parsing to bound memory.
@@ -515,18 +513,18 @@ fn handle_gateway_envelope(raw: &str, ctx: &DispatchCtx<'_>, in_flight_tasks: &m
         scope,
     };
     let request_id = env.request_id;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let hook = in_flight_hook.cloned();
 
     in_flight_tasks.spawn(async move {
         let _permit = permit;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let _drop_guard = hook.as_ref().map(|h| {
             let guard = TestInFlightDropGuard(Arc::clone(h));
             h.started.notify_one();
             guard
         });
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(ref h) = hook {
             h.gate.notified().await;
         }

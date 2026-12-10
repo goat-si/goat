@@ -5,9 +5,16 @@
 //! the host halves (`handle_host`, `authorize_*`, `precheck_write`) at their old paths.
 //!
 //! The module keeps its folder (`src/mcp/`) so every moved file is a git rename.
+//!
+//! `external_mailbox` (the external MCP session mailbox store) and `remote_mcp_tunnel` (Remote MCP
+//! Connect: config, grants proxy and the outbound WebSocket bridge) moved here from
+//! `goat2-host-core::core` (host-core extraction Wave E); goat2-host-core re-exports both at their old
+//! `crate::core::*` paths.
 
+pub mod external_mailbox;
 mod mcp;
 pub mod oauth;
+pub mod remote_mcp_tunnel;
 
 pub use mcp::*;
 
