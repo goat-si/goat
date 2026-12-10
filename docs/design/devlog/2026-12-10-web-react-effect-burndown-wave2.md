@@ -27,14 +27,15 @@ Sixteen effects removed (lane, 2026-12-10):
   switch, stash menu closing when the stash empties), ThreadFind (selection on a new focus request or thread),
   V1ThreadTimeline (fork / edit-from-here popovers and rollback dialog on a thread switch), ThreadSidebarList (a
   landed pin drop).
-- useThreadComposerState history cursor: the ref is tagged with the scope it browses instead of reset by an effect;
-  the draft-keyed reset repeated a check `stepPromptHistory` already makes (a cursor whose recalledText is not the
-  current text is ignored). Behaviour change: editing away from a recalled entry and back to exactly that text, or
-  leaving a scope and coming back to the same recalled text, resumes browsing instead of starting over.
+- useThreadComposerState history cursor: state tagged with the scope it browses, let go during the render that sees
+  another scope or a draft that is not the recalled text (review r1 P2: a read-time check alone re-armed browsing
+  after an edit away and back). Test: apps/web/src/v1/seam/goat2/composer/useThreadComposerState.history.test.tsx
+  (fails when the render-time release is removed).
 - DeveloperSettingsScreen's 5 s uptime ticker reads a small clock through useSyncExternalStore.
 - V1ChangesSurface's reconnect retry moved into `installReviewHost` (apps/web/src/v1/seam/state/review.ts), the
   module that owns the failed reads: it watches the installed client and retries after the notification
-  (queueMicrotask). Test: apps/web/src/v1/seam/state/review.reconnect.test.ts (fails when the retry line is removed).
+  (queueMicrotask), only while that client is still installed. Test: apps/web/src/v1/seam/state/review.reconnect.test.ts
+  (fails when the retry line is removed).
 - The brief's 157 -> <=135 target needs 22 removals; 16 are real in this pool. The rest need an owner decision on
   honest `-- reason` justifications, or work outside `v1/seam`.
 
@@ -44,7 +45,16 @@ Sixteen effects removed (lane, 2026-12-10):
 | goat2_part3-ts-react-effects-wave2 | Lane TS-Effects-2 | this slice | see READY report (2026-12-10) |
 
 ## Verification Proofs
-See the READY report for the command output on the branch tip.
+On the branch tip (2026-12-10):
+- `cd apps/web && npx vitest run --project unit --project unit-compiled` -> 974 files passed, 6934 tests passed, 1 skipped.
+- `NODE_OPTIONS=--max-old-space-size=6144 pnpm -r typecheck` -> exit 0 (includes apps/web `scripts/tsc-v1.mjs tsconfig.v1.json`).
+- `pnpm check:ratchets` -> exit 0, `react-effect-hooks 141 / 164`, `react-compiler-bailouts 0 / 0`.
+- `node scripts/react-compiler-bailouts.ts` -> 0 bailouts.
+- `pnpm check:i18n`, `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD` -> exit 0, 0 findings.
+- Independent review (Codex gpt-6.1-terra xhigh): round 1 BLOCK (P1: v1 type errors in DeveloperSettingsScreen and the
+  history cursor, missed by a plain `tsc -p apps/web`; P2: cursor re-arming and a queued retry after uninstall, all
+  fixed); round 2 APPROVE.
+- NOT RUN: browser project, Electron dev build, manual check in the app.
 
 ## Open Gaps
 - 141 remain after this slice; the remaining `v1/seam` effects are external sync (audit above).
