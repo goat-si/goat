@@ -235,12 +235,14 @@ export function readCliBinaryVersion(binaryPath: string, _name?: CliShimName): s
 export async function readCliBinaryVersionAsync(binaryPath: string): Promise<string | null> {
   for (const args of [["version"], ["--version"]]) {
     const out = await new Promise<string | null>((done) => {
-      execFile(
+      const child = execFile(
         binaryPath,
         args,
         { encoding: "utf8", timeout: 2_000, windowsHide: true },
         (error, stdout) => done(error ? null : stdout),
       );
+      // As the synchronous probe's ignored stdin: a shim that reads stdin sees EOF instead of waiting for its timeout.
+      child.stdin?.end();
     });
     const parsed = out === null ? null : parseCliVersionOutput(out);
     if (parsed) return parsed;
@@ -641,7 +643,8 @@ export interface CliShimStartupOptions {
   readonly resourcesPath: string;
   readonly homeDir: string;
   readonly expectedVersion: string | null;
-  readonly runningServiceHost: boolean;
+  /** A function is read when the sync runs, after the background version reads (a service host may attach meanwhile). */
+  readonly runningServiceHost: boolean | (() => boolean);
   readonly log: (line: string) => void;
   readonly readVersion?: (binaryPath: string, name: CliShimName) => string | null;
 }
@@ -663,12 +666,14 @@ export async function syncCliShimsAtStartup(options: CliShimStartupOptions): Pro
     const versions = await prefetchRegularShimVersions(join(options.homeDir, ".local", "bin"), options.platform);
     readVersion = (binaryPath) => versions.get(binaryPath) ?? null;
   }
+  const runningServiceHost =
+    typeof options.runningServiceHost === "function" ? options.runningServiceHost() : options.runningServiceHost;
   const base: CliShimInspectOptions = {
     bundledBinDir: join(options.resourcesPath, "bin"),
     homeDir: options.homeDir,
     platform: options.platform,
     expectedVersion: options.expectedVersion,
-    runningServiceHost: options.runningServiceHost,
+    runningServiceHost,
     readVersion,
   };
   if (options.platform !== "darwin" || options.resourcesPath.includes("/AppTranslocation/")) {

@@ -380,6 +380,58 @@ describe("cliShim startup sync", () => {
       env.cleanup();
     }
   });
+
+  it("reads the running-service guard after the background version reads", { skip: process.platform === "win32" }, async () => {
+    const env = makeChannelEnv();
+    try {
+      // A stale goat2-host link the sync would move, and a slow regular-file goat2-pen that keeps the reads busy.
+      symlinkSync(join(env.bin(DEV), "goat2-host"), join(env.localBin, "goat2-host"));
+      writeFileSync(join(env.localBin, "goat2-pen"), "#!/bin/sh\nsleep 0.4\necho 1.0.0\n", { mode: 0o755 });
+      let serviceAttached = false;
+      const attach = setTimeout(() => {
+        serviceAttached = true;
+      }, 100);
+      const outcome = await syncCliShimsAtStartup({
+        packaged: true,
+        platform: "darwin",
+        channel: "nightly",
+        resourcesPath: env.resources(NIGHTLY),
+        homeDir: env.root,
+        expectedVersion: "1.0.0",
+        runningServiceHost: () => serviceAttached,
+        log: () => {},
+      });
+      clearTimeout(attach);
+      assert.equal(outcome, "synced");
+      assert.equal(readlinkSync(join(env.localBin, "goat2-host")), join(env.bin(DEV), "goat2-host"), "a service attached meanwhile guards it");
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("gives the version probe a closed stdin", { skip: process.platform === "win32" }, async () => {
+    const env = makeChannelEnv();
+    try {
+      // Prints its version only after stdin ends; an open stdin would hold it to the 2 s timeout.
+      writeFileSync(join(env.localBin, "goat2"), "#!/bin/sh\ncat >/dev/null\necho 7.7.7\n", { mode: 0o755 });
+      const lines: string[] = [];
+      const started = performance.now();
+      await syncCliShimsAtStartup({
+        packaged: true,
+        platform: "darwin",
+        channel: "nightly",
+        resourcesPath: env.resources(NIGHTLY),
+        homeDir: env.root,
+        expectedVersion: "1.0.0",
+        runningServiceHost: false,
+        log: (line) => lines.push(line),
+      });
+      assert.ok(performance.now() - started < 1_500, "no wait for the probe timeout");
+      assert.ok(lines.some((line) => line.includes("goat2 version 7.7.7 != bundled 1.0.0")), lines.join(" | "));
+    } finally {
+      env.cleanup();
+    }
+  });
 });
 
 describe("cliShim sync under concurrent starts", () => {

@@ -343,8 +343,6 @@ function syncCliShimsOnce(_readyState?: HostState): void {
   if (cliShimSynced || !subsystemsInstalled) return;
   cliShimSynced = true;
   afterFirstPaint.run("cli-shim sync", () => {
-    // Read when the sync runs: the host may have been replaced or stopped since it was first ready.
-    const current = supervisor.state;
     void lazy.syncCliShimsAtStartup({
       packaged: app.isPackaged,
       platform: process.platform,
@@ -352,7 +350,12 @@ function syncCliShimsOnce(_readyState?: HostState): void {
       resourcesPath: process.resourcesPath,
       homeDir: homedir(),
       expectedVersion: expectedHostVersion,
-      runningServiceHost: current.mode === "attached" && current.owner === "service",
+      // Read when the sync runs (after its background version reads): the host may have been replaced or stopped
+      // since it was first ready.
+      runningServiceHost: () => {
+        const current = supervisor.state;
+        return current.mode === "attached" && current.owner === "service";
+      },
       log,
     }).catch((error: unknown) => log(`cli-shim: sync failed: ${String(error)}`));
   });
