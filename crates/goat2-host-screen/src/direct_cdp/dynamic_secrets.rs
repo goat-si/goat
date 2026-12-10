@@ -221,7 +221,8 @@ impl DynamicSecretRedactor {
         };
         for raw in &snapshot.sensitive_values {
             let trimmed = raw.trim();
-            if raw.is_empty() {
+            // Any non-blank value counts, however short; a blank one would only mask spacing.
+            if trimmed.is_empty() {
                 continue;
             }
             let short = trimmed.len() < 4 || short_digits(trimmed);

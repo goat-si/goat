@@ -7,6 +7,7 @@ fn short_sensitive_values_redact_without_shredding_words() {
         r.redact_text("x ab abc abcdefgh no about"),
         "[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] about"
     );
+    assert!(DynamicSecretRedactor::new(&snap(&[" ", "  "], &[])).is_none());
 }
 fn snap(values: &[&str], cookies: &[(&str, &str)]) -> DynamicSecrets {
     DynamicSecrets {

@@ -376,7 +376,7 @@ fn clean(s: &str, secrets: &[String], url: bool) -> String {
     } else {
         redact_observed_text(s)
     };
-    let mut sorted: Vec<_> = secrets.iter().filter(|s| !s.is_empty()).collect();
+    let mut sorted: Vec<_> = secrets.iter().filter(|s| !s.trim().is_empty()).collect();
     sorted.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
     for secret in sorted {
         for needle in secret_needles(secret) {
@@ -754,7 +754,7 @@ pub(crate) struct FrameDecision {
 fn matches_secret(text: &str, secrets: &[String]) -> bool {
     secrets
         .iter()
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
         .flat_map(|s| secret_needles(s))
         .any(|s| {
             text.match_indices(&s).any(|(start, _)| {

@@ -17,6 +17,9 @@ fn short_secret_in_text_and_screenshot() {
     }
     assert_eq!(clean("about", &["ab".into()], false), "about");
     assert!(!matches_secret("about", &["ab".into()]));
+    // A blank value masks nothing: it would only shred the spacing of every text run.
+    assert_eq!(clean("x . . y", &[" ".into()], false), "x . . y");
+    assert!(!matches_secret("x . . y", &[" ".into()]));
 }
 #[test]
 fn sensitive_subframes_are_omitted() {
