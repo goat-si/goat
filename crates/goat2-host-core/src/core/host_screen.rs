@@ -20,8 +20,8 @@ pub(crate) struct ScreenState {
     sandbox_probe: Arc<crate::screen::win_sandbox::SandboxProbeState>,
     /// The desktop tab relay (P3-S slice 2a): its credential goes only to host.json.
     screen_relay: Arc<crate::screen::relay::TabRelay>,
-    /// Unified tab port: desktop relay when attached, headless `@goat2/browser-helper` fallback otherwise.
-    tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
+    /// Unified tab port: desktop relay when attached, the headless browser fallback otherwise.
+    tab_port: Arc<crate::screen::headless_browser::FallbackTabPort>,
     /// The port screen cells use: routes each tab to Aside, Ego or GOAT browser (`tab_port`).
     engine_router: Arc<crate::screen::engines::RoutingTabPort>,
     /// Live GOAT browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`).
@@ -63,7 +63,7 @@ impl ScreenState {
         site_notes: Arc<crate::screen::site_notes::SiteNotesStore>,
         sandbox_probe: Arc<crate::screen::win_sandbox::SandboxProbeState>,
         screen_relay: Arc<crate::screen::relay::TabRelay>,
-        tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
+        tab_port: Arc<crate::screen::headless_browser::FallbackTabPort>,
         engine_router: Arc<crate::screen::engines::RoutingTabPort>,
         browser_preview_frames: Arc<crate::screen::live_frames::BrowserLiveFramesHub>,
         devices: Arc<crate::device::DeviceService>,
@@ -122,7 +122,7 @@ impl ScreenState {
     }
 
     /// The unified tab port.
-    pub(crate) fn tab_port(&self) -> &Arc<crate::screen::browser_helper::FallbackTabPort> {
+    pub(crate) fn tab_port(&self) -> &Arc<crate::screen::headless_browser::FallbackTabPort> {
         &self.tab_port
     }
 

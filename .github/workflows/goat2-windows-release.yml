@@ -570,7 +570,7 @@ jobs:
           pnpm --filter @goat2/web build --base=./
           pnpm --filter @goat2/desktop build
           # Hoisted (link-free) on every platform: the server core archive ships these trees and
-          # install-goat2-server.sh refuses links; browser-helper ships there too (screen browser tabs).
+          # install-goat2-server.sh refuses links.
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
           if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
@@ -578,7 +578,6 @@ jobs:
             # in place (step "Probe the staged speech engine": a prebuilt host is only unpacked later).
             bash scripts/stage-speech-engine.sh build/speech-engine-deploy
           fi
-          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
 
       # The pinned Node the server helpers run on and herdr-core hc (scripts/release/release-types.ts pins, SHA-256
       # checked before extraction), laid out for the server core archive.
@@ -977,16 +976,6 @@ jobs:
                   await import(sdk);
                 }
                 console.log("windows engine-helper: cursor, opencode, muse and all SDKs loaded");
-              '
-            )
-            (
-              cd "$install_dir/resources/browser-helper"
-              ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" --input-type=module -e '
-                const mod = await import("./dist/main.js");
-                if (typeof mod.createProtocolHandlers !== "function" || typeof mod.runMain !== "function") {
-                  throw new Error("browser-helper dist/main.js missing expected exports");
-                }
-                console.log("windows browser-helper: dist/main.js loaded");
               '
             )
             forge_out="$(

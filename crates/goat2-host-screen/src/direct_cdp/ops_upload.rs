@@ -1,4 +1,4 @@
-//! upload (the "upload" case of apps/browser-helper/src/tabActions.ts with uploadSecurity.ts): attach
+//! upload (the "upload" case of the retired Node helper's tabActions.ts with uploadSecurity.ts): attach
 //! local files to a file input.
 //!
 //! The host already verified and staged every path ([crate::screen::upload_guard]) and passes the

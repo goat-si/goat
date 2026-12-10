@@ -1,10 +1,9 @@
-//! One Chromium lookup shared by html.preview (goat2-host-assets `html_render`) and the headless browser helper's
-//! readiness probe (goat2-host-screen), so both read the same overrides, the same candidate list and the same
+//! One Chromium lookup shared by html.preview (goat2-host-assets `html_render`) and the headless
+//! Rust DirectCDP backend (goat2-host-screen), so both read the same overrides, candidate list and
 //! `chrome-headless-shell` cache (R2 057, `docs/design/devlog/2026-12-08-r2-057-chromium-cache-unify.md`).
 //!
 //! The download and unzip stay in goat2-host-assets; this module only names paths and inspects the disk. The
-//! helper's own discovery (`apps/browser-helper/src/browserDiscovery.ts`) keeps the same fixed lists; the
-//! drift test below reads that file.
+//! DirectCDP uses these same candidate lists for system browser discovery.
 
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
@@ -445,28 +444,45 @@ mod tests {
         assert!(system_candidates("freebsd", &env_of(&[])).is_empty());
     }
 
-    /// The helper discovers browsers itself; its fixed lists must stay the ones the host's probe reports.
     #[test]
-    fn helper_discovery_lists_the_same_fixed_browsers() {
-        let helper = include_str!("../../../apps/browser-helper/src/browserDiscovery.ts");
-        for path in LINUX_BROWSERS.iter().chain(MACOS_BROWSERS) {
-            assert!(
-                helper.contains(&format!("\"{path}\"")),
-                "helper lacks {path}"
-            );
+    fn browser_candidate_lists_are_unique_and_cover_supported_systems() {
+        use std::collections::HashSet;
+
+        for paths in [
+            LINUX_BROWSERS,
+            MACOS_BROWSERS,
+            UNIX_PATH_NAMES,
+            WINDOWS_PATH_NAMES,
+        ] {
+            assert!(!paths.is_empty());
+            assert_eq!(paths.iter().collect::<HashSet<_>>().len(), paths.len());
         }
-        for parts in WINDOWS_BROWSERS {
-            let joined = parts
-                .iter()
-                .map(|p| format!("\"{p}\""))
-                .collect::<Vec<_>>()
-                .join(", ");
-            assert!(helper.contains(&joined), "helper lacks {joined}");
-        }
-        for name in UNIX_PATH_NAMES.iter().chain(WINDOWS_PATH_NAMES) {
-            assert!(
-                helper.contains(&format!("\"{name}\"")),
-                "helper lacks {name}"
+        assert_eq!(
+            WINDOWS_BROWSERS.iter().collect::<HashSet<_>>().len(),
+            WINDOWS_BROWSERS.len()
+        );
+        assert_eq!(
+            WINDOWS_ROOTS.iter().collect::<HashSet<_>>().len(),
+            WINDOWS_ROOTS.len()
+        );
+        assert_eq!(LINUX_BROWSERS[0], "/usr/bin/google-chrome-stable");
+        assert_eq!(
+            MACOS_BROWSERS[0],
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        );
+        assert_eq!(
+            WINDOWS_BROWSERS[0],
+            &["Google", "Chrome", "Application", "chrome.exe"]
+        );
+        assert_eq!(UNIX_PATH_NAMES[0], "google-chrome");
+        assert_eq!(WINDOWS_PATH_NAMES[0], "chrome.exe");
+        for os in ["linux", "macos", "windows"] {
+            let candidates = system_candidates(os, &env_of(&[("PROGRAMFILES", "/programs")]));
+            assert!(!candidates.is_empty(), "{os}");
+            assert_eq!(
+                candidates.iter().collect::<HashSet<_>>().len(),
+                candidates.len(),
+                "{os}"
             );
         }
     }

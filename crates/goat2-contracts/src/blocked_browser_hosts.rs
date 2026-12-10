@@ -5,8 +5,8 @@
 //! (lowercase, IDNA, IPv4 forms canonical, IPv6 bracketed) without a trailing dot. Matching follows GOAT 1
 //! `isBlockedBrowserUrl` (packages/shared/src/preview.ts:12-25 on dev): a listed name blocks itself and every
 //! subdomain; an IP literal blocks only itself; ports never matter. Electron's egress guard
-//! (apps/desktop/src/preview/automation/blockedHosts.ts) and the browser-helper
-//! (apps/browser-helper/src/blockedHosts.ts) apply the same rule to every request an agent tab makes.
+//! (apps/desktop/src/preview/automation/blockedHosts.ts) and the Rust DirectCDP backend
+//! (crates/goat2-host-screen/src/direct_cdp/) apply the same rule to every request an agent tab makes.
 
 use serde::{Deserialize, Deserializer, de};
 
