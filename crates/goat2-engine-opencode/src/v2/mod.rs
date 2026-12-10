@@ -12,6 +12,7 @@ use crate::seam::{Backend, ProbeParams, ProbeReport, Sink, StartParams, TextPara
 mod attachments;
 mod capabilities;
 mod config_content;
+mod events;
 mod forms;
 mod goat_entry;
 mod model_ref;
