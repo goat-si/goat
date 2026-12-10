@@ -424,7 +424,7 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
       assert.ok(report.checks.some((c) => c.includes("Contents/Resources/bin/goat2-pen Mach-O arm64")), "goat2-pen is a Mach-O arm64 binary");
       assert.ok(report.checks.some((c) => c.endsWith("Contents/Resources/bin/goat2-pen codesign")), "goat2-pen's own signature is verified");
       for (const archive of [".dmg", ".zip"]) {
-        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses: RunAsNode=ENABLE")), `${archive} app fuses checked`);
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses: RunAsNode=DISABLE")), `${archive} app fuses checked`);
         assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith(`ASAR integrity: Resources/app.asar SHA256=${MAC_ASAR_HASH}`)), `${archive} app.asar checked`);
       }
       assert.equal(state.attached, true);

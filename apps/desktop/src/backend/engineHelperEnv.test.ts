@@ -10,15 +10,11 @@ const ENTRY = `${RESOURCES}/engine-helper/dist/main.js`;
 const NODE = `${RESOURCES}/node/bin/node`;
 
 describe("engine helper env (P2-S launch contract)", () => {
-  it("a packaged app without its own Node falls back to its Electron binary as Node", () => {
-    const env: NodeJS.ProcessEnv = { GOAT2_ENGINE_HELPER_ENTRY: "/elsewhere/main.ts", GOAT2_ENGINE_HELPER_NODE: "node" };
-    const entry = applyEngineHelperEnv(env, { packaged: true, resourcesPath: RESOURCES, execPath: EXEC, exists: (p) => p === ENTRY });
-    assert.equal(entry, ENTRY);
-    assert.equal(env.GOAT2_ENGINE_HELPER_ENTRY, ENTRY);
-    assert.equal(env.GOAT2_ENGINE_HELPER_NODE, EXEC);
-    assert.equal(env.GOAT2_ENGINE_HELPER_RUN_AS_NODE, "1");
-    assert.equal(env.ELECTRON_RUN_AS_NODE, undefined, "only the helper child gets ELECTRON_RUN_AS_NODE, from the host");
-    assert.equal(engineHelperRuntime(env), "electron-run-as-node");
+  it("a packaged app without its own Node fails closed", () => {
+    const env: NodeJS.ProcessEnv = { GOAT2_ENGINE_HELPER_RUN_AS_NODE: "1" };
+    assert.throws(() => applyEngineHelperEnv(env, { packaged: true, resourcesPath: RESOURCES, execPath: EXEC, exists: (p) => p === ENTRY }), /Bundled Node runtime is missing/u);
+    assert.equal(env.GOAT2_ENGINE_HELPER_RUN_AS_NODE, undefined);
+    assert.equal(env.GOAT2_ENGINE_HELPER_ENTRY, undefined);
   });
 
   it("a packaged app with its own Node runs the helper on it, without ELECTRON_RUN_AS_NODE", () => {
