@@ -256,8 +256,8 @@ impl ClientPool {
         if let Some(client) = clients.get(target) {
             return Ok(client.clone());
         }
-        let client =
-            ForgeHttpClient::new(target, self.config.clone()).map_err(|_| ForgeError::Unavailable)?;
+        let client = ForgeHttpClient::new(target, self.config.clone())
+            .map_err(|_| ForgeError::Unavailable)?;
         if clients.len() >= MAX_CLIENTS {
             clients.clear();
         }
