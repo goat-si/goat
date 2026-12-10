@@ -251,22 +251,21 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     // Deps on purpose: reset the active trigger only on a thread switch or a suspend toggle.
   }, [threadId, suspended]);
 
-  // Reset expanded skill groups and stale highlight state when trigger kind or query changes.
-  useEffect(() => {
+  // A new trigger kind or query drops the expanded skill groups and the highlight, during the render that sees it.
+  const [settledTriggerKey, setSettledTriggerKey] = useState(triggerKey);
+  if (settledTriggerKey !== triggerKey) {
+    setSettledTriggerKey(triggerKey);
     setHighlightTarget(null);
     setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
-  }, [triggerKey]);
-
-  useEffect(() => {
-    setHighlightTarget((prev) => {
-      if (prev === null) return null;
-      if (prev.kind === "retry") {
-        return hasRetryAction && !isLoading ? prev : null;
-      }
-      if (items.length === 0) return null;
-      return prev;
-    });
-  }, [items.length, hasRetryAction, isLoading]);
+  }
+  // A highlighted retry row whose retry went away (or is loading), or an item highlight over an empty list, is let go
+  // for good, so the highlight does not jump back when the row returns.
+  if (
+    highlightTarget !== null &&
+    (highlightTarget.kind === "retry" ? !(hasRetryAction && !isLoading) : items.length === 0)
+  ) {
+    setHighlightTarget(null);
+  }
 
   const sectionStarts: number[] = [];
   for (let i = 0; i < items.length; i += 1) {

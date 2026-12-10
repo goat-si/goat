@@ -403,9 +403,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     SIDEBAR_VIRTUALIZE_THRESHOLD;
   const priorityWindow = windowRows(priorityRows, priorityCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
   const pinnedWindow = windowRows(pinnedRows, pinnedCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
-  useEffect(() => {
-    if (pinDropLanded) setPinDrop(null);
-  }, [pinDropLanded]);
+  // A landed drop has nothing left to hold: let it go in the render that sees it land.
+  if (pinDropLanded) setPinDrop(null);
   // One motion instance for the list's lifetime (declared before finishPinDrag, which releases it).
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // v1 Sidebar.tsx:1479-1492 (pointerSensorOptions without the context drag) and 1428-1431 (modifiers).
