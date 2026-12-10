@@ -1,7 +1,7 @@
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
-import { makeFrameAwareRegistries, type FrameRequest } from "./frame-aware-registry";
+import { frameRenderRegistry, makeFrameAwareRegistries, type FrameRequest } from "./frame-aware-registry";
 
 function frameClock() {
   const due = new Set<() => void>();
@@ -35,12 +35,12 @@ function pushedAtom(initial: number) {
 describe("makeFrameAwareRegistries", () => {
   it("delivers each React subscriber once per frame with its latest value, in first-change order", () => {
     const clock = frameClock();
-    const { reactRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
+    const { renderRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
     const a = pushedAtom(0);
     const b = pushedAtom(0);
     const heard: string[] = [];
-    reactRegistry.subscribe(a.atom, (value) => heard.push("a" + value));
-    reactRegistry.subscribe(b.atom, (value) => heard.push("b" + value));
+    renderRegistry.subscribe(a.atom, (value) => heard.push("a" + value));
+    renderRegistry.subscribe(b.atom, (value) => heard.push("b" + value));
     b.push(1);
     a.push(1);
     b.push(2);
@@ -66,25 +66,25 @@ describe("makeFrameAwareRegistries", () => {
 
   it("a write flushes what waits first, then notifies at once and cancels the frame", () => {
     const clock = frameClock();
-    const { registry, reactRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
+    const { registry, renderRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
     const stream = pushedAtom(0);
     const draft = Atom.make("").pipe(Atom.keepAlive);
     const heard: string[] = [];
-    reactRegistry.subscribe(stream.atom, (value) => heard.push("stream" + value));
-    reactRegistry.subscribe(draft, (value) => heard.push("draft:" + value));
+    renderRegistry.subscribe(stream.atom, (value) => heard.push("stream" + value));
+    renderRegistry.subscribe(draft, (value) => heard.push("draft:" + value));
     stream.push(1);
     registry.set(draft, "x");
-    reactRegistry.update(draft, (value) => value + "y");
+    renderRegistry.update(draft, (value) => value + "y");
     expect(heard).toEqual(["stream1", "draft:x", "draft:xy"]);
     expect(clock.pending()).toBe(0);
   });
 
   it("drops a waiting notification once its subscriber unsubscribes", () => {
     const clock = frameClock();
-    const { reactRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
+    const { renderRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
     const a = pushedAtom(0);
     const heard: number[] = [];
-    const unsubscribe = reactRegistry.subscribe(a.atom, (value) => heard.push(value));
+    const unsubscribe = renderRegistry.subscribe(a.atom, (value) => heard.push(value));
     a.push(1);
     unsubscribe();
     clock.run();
@@ -93,14 +93,14 @@ describe("makeFrameAwareRegistries", () => {
 
   it("delivers the rest of a frame when one subscriber throws, then reports the error", () => {
     const clock = frameClock();
-    const { reactRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
+    const { renderRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
     const a = pushedAtom(0);
     const b = pushedAtom(0);
     const heard: number[] = [];
-    reactRegistry.subscribe(a.atom, () => {
+    renderRegistry.subscribe(a.atom, () => {
       throw new Error("boom");
     });
-    reactRegistry.subscribe(b.atom, (value) => heard.push(value));
+    renderRegistry.subscribe(b.atom, (value) => heard.push(value));
     a.push(1);
     b.push(1);
     expect(() => clock.run()).toThrow("boom");
@@ -109,13 +109,36 @@ describe("makeFrameAwareRegistries", () => {
 
   it("dispose cancels the waiting frame and drops what waits", () => {
     const clock = frameClock();
-    const { registry, reactRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
+    const { registry, renderRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
     const a = pushedAtom(0);
     const heard: number[] = [];
-    reactRegistry.subscribe(a.atom, (value) => heard.push(value));
+    renderRegistry.subscribe(a.atom, (value) => heard.push(value));
     a.push(1);
     registry.dispose();
     expect(clock.pending()).toBe(0);
     expect(heard).toEqual([]);
+  });
+});
+
+describe("frameRenderRegistry", () => {
+  it("returns the frame-batched view of the app's registry and leaves any other registry as is", () => {
+    const { registry, renderRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), frameClock().request);
+    const plain = AtomRegistry.make();
+    expect(frameRenderRegistry(registry)).toBe(renderRegistry);
+    expect(frameRenderRegistry(plain)).toBe(plain);
+  });
+
+  it("lands a write even when a waiting subscriber throws, then raises the error", () => {
+    const clock = frameClock();
+    const { registry, renderRegistry } = makeFrameAwareRegistries(AtomRegistry.make(), clock.request);
+    const stream = pushedAtom(0);
+    const draft = Atom.make(0).pipe(Atom.keepAlive);
+    renderRegistry.subscribe(stream.atom, () => {
+      throw new Error("subscriber failed");
+    });
+    stream.push(1);
+    expect(() => registry.set(draft, 1)).toThrow("subscriber failed");
+    expect(registry.get(draft)).toBe(1);
+    expect(clock.pending()).toBe(0);
   });
 });

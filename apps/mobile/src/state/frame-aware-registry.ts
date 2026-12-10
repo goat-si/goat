@@ -24,8 +24,16 @@ class FrameNotifications {
   constructor(private readonly requestFrame: FrameRequest) {}
 
   write<A>(run: () => A): A {
-    this.flush();
-    return this.immediately(run);
+    // A waiting subscriber that throws must not cost the write: the write lands, then the error is raised.
+    let failure: { readonly error: unknown } | undefined;
+    try {
+      this.flush();
+    } catch (error) {
+      failure = { error };
+    }
+    const result = this.immediately(run);
+    if (failure !== undefined) throw failure.error;
+    return result;
   }
 
   immediately<A>(run: () => A): A {
@@ -161,19 +169,29 @@ class FrameAwareRegistry implements AtomRegistry.AtomRegistry {
 }
 
 export interface FrameAwareRegistries {
-  /** For code outside React: subscribers hear every change at once; its writes notify React at once. */
+  /** The app's registry: subscribers hear every change at once; its writes deliver waiting render updates first. */
   readonly registry: AtomRegistry.AtomRegistry;
-  /** For the React tree (RegistryContext): subscribers hear an atom's own changes once per frame. */
-  readonly reactRegistry: AtomRegistry.AtomRegistry;
+  /** For streamed render leaves only (useFrameAtomValue): subscribers hear an atom's own changes once per frame. */
+  readonly renderRegistry: AtomRegistry.AtomRegistry;
 }
+
+const renderRegistries = new WeakMap<AtomRegistry.AtomRegistry, AtomRegistry.AtomRegistry>();
 
 export function makeFrameAwareRegistries(
   inner: AtomRegistry.AtomRegistry,
   requestFrame: FrameRequest = requestAnimationFrameFlush,
 ): FrameAwareRegistries {
   const frames = new FrameNotifications(requestFrame);
-  return {
-    registry: new FrameAwareRegistry(inner, frames, false),
-    reactRegistry: new FrameAwareRegistry(inner, frames, true),
-  };
+  const registry = new FrameAwareRegistry(inner, frames, false);
+  const renderRegistry = new FrameAwareRegistry(inner, frames, true);
+  renderRegistries.set(registry, renderRegistry);
+  return { registry, renderRegistry };
+}
+
+/**
+ * The frame-batched view of a registry made by makeFrameAwareRegistries (the app's), or the registry itself for any
+ * other registry (tests, harnesses), whose subscribers keep hearing every change at once.
+ */
+export function frameRenderRegistry(registry: AtomRegistry.AtomRegistry): AtomRegistry.AtomRegistry {
+  return renderRegistries.get(registry) ?? registry;
 }
