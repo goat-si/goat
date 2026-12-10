@@ -23,6 +23,7 @@ pub mod models;
 pub mod notes;
 pub mod pool;
 pub mod pool_brain;
+pub mod pool_view;
 pub mod proposals;
 pub mod receipt_lang;
 pub mod registry;
@@ -76,6 +77,8 @@ pub struct BotState {
     pub(crate) pool_join: tokio::sync::Mutex<()>,
     /// The Pool switch as host start read it ([pool::start_with]).
     pub(crate) pool_on: std::sync::atomic::AtomicBool,
+    /// Where the Pool's main bot lives when it is not on this machine ([pool_view]).
+    pub(crate) pool_main_view: Mutex<Option<goat2_contracts::PoolMainBot>>,
     /// The bot model policy switch, read once when the host is made ([model_policy::SWITCH_ENV]).
     pub(crate) model_policy_on: std::sync::atomic::AtomicBool,
     /// The brain lease this machine holds ([pool_brain]).
@@ -113,6 +116,7 @@ impl Default for BotState {
             seen_batches: std::sync::atomic::AtomicU64::new(0),
             pool_join: tokio::sync::Mutex::new(()),
             pool_on: std::sync::atomic::AtomicBool::new(false),
+            pool_main_view: Mutex::default(),
             model_policy_on: std::sync::atomic::AtomicBool::new(false),
             brain: Mutex::default(),
             brain_takeover: Mutex::default(),

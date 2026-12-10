@@ -14379,6 +14379,28 @@
       ],
       "type": "object"
     },
+    "PoolMainBot": {
+      "additionalProperties": false,
+      "description": "The Pool's main bot when it lives on another machine (`host_status.poolMain`, W2-Pool). A\ndesktop that lost the Pool's main claim has no main bot of its own: its Bot home opens this\nbot's conversation on that machine instead (its session thread comes from `list_bots` with\nthat machine). Sent only while the Pool switch is on and the main is elsewhere; omitted\notherwise, as a host before this field sends.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId",
+          "description": "The bot's id on its own machine."
+        },
+        "nodeId": {
+          "description": "The machine that holds it (`MachineRef.nodeId`).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "botId",
+        "nodeId"
+      ],
+      "type": "object"
+    },
     "PreparationFailureReason": {
       "anyOf": [
         {
@@ -30750,6 +30772,10 @@
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",
           "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
+        },
+        "poolMain": {
+          "$ref": "#/$defs/PoolMainBot",
+          "description": "The Pool's main bot when it lives on another machine ([crate::PoolMainBot]): sent while\nthe Pool switch (`GOAT2_POOL`) is on and this machine lost the main claim, so it has no\nmain bot of its own. The Bot home then opens that machine's main bot conversation.\nOmitted otherwise, as a host before this field sends."
         },
         "pressure": {
           "$ref": "#/$defs/HostPressure"

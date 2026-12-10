@@ -967,3 +967,7 @@ async fn with_the_switch_off_an_active_control_plane_changes_nothing() {
     host.shutdown().await;
     cp.shutdown().await;
 }
+
+/// What clients are told about the Pool (pool_view), on the same record and hosts as the join.
+#[path = "pool_view_tests.rs"]
+mod view;

@@ -2716,6 +2716,7 @@ impl WsHost for Host {
             provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
             folders_not_responding: crate::core::folders_not_responding(),
+            pool_main: crate::bot::pool_view::for_clients(self),
         })
     }
 

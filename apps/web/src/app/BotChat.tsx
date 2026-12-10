@@ -119,16 +119,19 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     demo: s.demo,
   }));
   const botAgentThreadKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
+  // The view of a bot thread on another machine lives under its machine-scoped key (the store keys remote threads so);
+  // commands keep the raw id and name the machine.
+  const chatKey = bot.threadId && bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId;
   const agents = useAgents(client, botAgentThreadKey);
   const activeWork = useBotActiveWork(botAgentThreadKey);
   // As the Active Work pill: a worker another machine launched never counts for this bot's same-id thread.
   const localNodeId = useLocalNodeId();
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
-  const thread = useThread(bot.threadId);
-  const view = useThreadView(bot.threadId);
+  const thread = useThread(chatKey);
+  const view = useThreadView(chatKey);
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   // W3-Chat S2g: message Reply/Copy with a quote chip, table copy, the unread jump pill and the document viewer.
-  const polish = useBotChatPolish({ threadId: bot.threadId, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
+  const polish = useBotChatPolish({ threadId: chatKey, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
   const botCardSeq = bot.card?.appliedSeq ?? null;
   const botCardMachine = bot.card?.machine ?? null;
   const markBotRead = useStableCallback(() => {
@@ -336,7 +339,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   // A steer on its way into the running turn shows in the timeline with its Steer marker, not in the queue banner
   // (host/steerHandoff.ts).
   const handoff = useSteerHandoff({
-    threadKey: bot.threadId,
+    threadKey: chatKey,
     queued: bot.threadId && !fenced ? thread.queued : NO_QUEUED,
     steering: bot.threadId && !fenced ? thread.steering : NO_STEERING,
     caughtUp: view?.caughtUp === true,
@@ -445,7 +448,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     const quotedReply = polish.reply;
     const sendText = polish.quoteOutgoing(outgoingText, expanded);
     client.sendMessage(
-      bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },
+      bot.threadId ? { threadId: bot.threadId, botId: bot.botId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) } : { botId: bot.botId },
       sendText,
       followUpModeOf(bot.card, {
         followUpBehavior,
@@ -477,7 +480,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     }
     setError(null);
     client.sendMessage(
-      bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },
+      bot.threadId ? { threadId: bot.threadId, botId: bot.botId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) } : { botId: bot.botId },
       text,
       followUpModeOf(bot.card, { followUpBehavior, running }),
     );
@@ -626,6 +629,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
         key={bot.threadId}
         queued={queued}
         threadId={bot.threadId}
+        machine={bot.card?.machine}
         running={running}
         canPromoteToSteer={bot.card?.canPromoteToSteer}
         run={runCommand}

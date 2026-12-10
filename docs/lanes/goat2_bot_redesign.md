@@ -293,6 +293,11 @@ done and the second remains:
 2. Replicate the main bot's conversation and memory for live stand-in
    replies (Step 4). Wire the UI callers for `PoolPrimarySet` and
    `failover_notice`.
+3. Done (Lane B, `goat2_multidesktop-bot-pool-sync`). A desktop that lost the
+   main claim is told where the main bot lives (`host_status.poolMain`,
+   `bot/pool_view.rs`), and its Bot home opens that machine's main bot
+   conversation as its main row (`apps/web/src/bot-home/poolMainBot.ts`). See
+   `docs/design/devlog/2026-12-10-multidesktop-bot-pool-sync.md`.
 
 ### `GOAT2_BOT_OFFLINE_MODEL_POLICY=1` (default off)
 

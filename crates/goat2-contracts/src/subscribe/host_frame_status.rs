@@ -553,6 +553,18 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 bot_tools: bool,
+                /// The Pool's main bot when it lives on another machine ([crate::PoolMainBot]): sent while
+                /// the Pool switch (`GOAT2_POOL`) is on and this machine lost the main claim, so it has no
+                /// main bot of its own. The Bot home then opens that machine's main bot conversation.
+                /// Omitted otherwise, as a host before this field sends.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::PoolMainBot")]
+                pool_main: Option<crate::PoolMainBot>,
                 /// True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
                 /// Omitted when false, as a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]

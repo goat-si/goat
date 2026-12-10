@@ -425,6 +425,8 @@ pub(super) async fn host_status(
                         account_join_approvals: account_join_approvals.clone(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
+                        // W2-Pool: where the Pool's main bot lives when it is not on this machine.
+                        pool_main: value.pool_main.clone(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).

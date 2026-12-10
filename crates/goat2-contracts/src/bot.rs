@@ -484,6 +484,38 @@ pub struct BotWorkRow {
     pub deliverables: Option<BotWorkDeliverables>,
 }
 
+/// The Pool's main bot when it lives on another machine (`host_status.poolMain`, W2-Pool). A
+/// desktop that lost the Pool's main claim has no main bot of its own: its Bot home opens this
+/// bot's conversation on that machine instead (its session thread comes from `list_bots` with
+/// that machine). Sent only while the Pool switch is on and the main is elsewhere; omitted
+/// otherwise, as a host before this field sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PoolMainBot {
+    /// The bot's id on its own machine.
+    pub bot_id: BotId,
+    /// The machine that holds it (`MachineRef.nodeId`).
+    #[serde(
+        deserialize_with = "crate::machine::read_id",
+        serialize_with = "crate::machine::write_id"
+    )]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub node_id: String,
+}
+
+impl PoolMainBot {
+    /// None when either id could not be sent (an empty bot id or a node id `MachineRef` refuses).
+    pub fn new(bot_id: &str, node_id: &str) -> Option<Self> {
+        (!bot_id.trim().is_empty() && crate::machine::valid_id(node_id)).then(|| Self {
+            bot_id: BotId::new(bot_id),
+            node_id: node_id.to_owned(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
