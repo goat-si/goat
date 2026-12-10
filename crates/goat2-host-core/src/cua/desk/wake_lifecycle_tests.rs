@@ -211,6 +211,25 @@ mod wake_lifecycle {
                 .unwrap_or_default()
         }
 
+        /// The person's answer from the needs-you card.
+        async fn resolve(
+            &self,
+            thread: &ThreadId,
+            card: &RequestId,
+            outcome: &str,
+        ) -> crate::api::CommandReply {
+            self.host
+                .command(Self::cmd(serde_json::json!({
+                    "type": "resolve_request",
+                    "reqId": format!("res-{card}-{outcome}"),
+                    "clientRequestId": format!("res-{card}-{outcome}"),
+                    "threadId": thread,
+                    "requestId": card,
+                    "outcome": outcome
+                })))
+                .await
+        }
+
         fn resolution(
             &self,
             thread: &ThreadId,
@@ -329,6 +348,152 @@ mod wake_lifecycle {
             matches!(result, crate::api::SurfaceResult::NeedsHuman { .. }),
             "wake-only run must ask, got {result:?}"
         );
+        let card = match result {
+            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
+                RequestId::new(handoff.handoff_id)
+            }
+            _ => unreachable!(),
+        };
+
+        // The person approves after that run ended: the answered run gets exactly foreground
+        // control for itself, never the FullAccess admission of a person-started run (review P1).
+        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
+        h.until("idle", |host| {
+            host.runtime_of(&thread)
+                .is_some_and(|rt| rt.active_run.is_none())
+        })
+        .await;
+        h.resolve(&thread, &card, "accept").await.unwrap();
+        let answered = h.caller(&thread, Some(&caller.run_id)).await;
+        assert!(desk.foreground_allowed(&thread, &answered.run_id).await);
+        assert!(!desk.full_access_run(&thread, &answered.run_id).await);
+        assert!(!desk.person_started(&thread, &answered.run_id).await);
+        assert!(granted(&h.foreground(&answered).await));
+        let apps = crate::mcp::extra_dispatch::handle_host(
+            &h.host,
+            &answered,
+            "computer_use.request",
+            serde_json::json!({"purpose": "use an app", "apps": ["com.apple.calculator"]}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(apps, crate::api::SurfaceResult::NeedsHuman { .. }),
+            "apps still need the person in the answered run, got {apps:?}"
+        );
+    }
+
+    /// A late Decline carries as Decline for the run it starts.
+    #[tokio::test]
+    async fn late_decline_of_a_foreground_card_denies_the_answered_run() {
+        let h = WakeHarness::open().await;
+        let thread = h.thread("aa-decline", "approval-required").await;
+        h.person_says(&thread, "person-1", "use the desktop").await;
+        let caller = h.caller(&thread, None).await;
+        let card = match h.foreground(&caller).await {
+            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
+                RequestId::new(handoff.handoff_id)
+            }
+            other => panic!("expected the foreground card, got {other:?}"),
+        };
+        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
+        h.until("idle", |host| {
+            host.runtime_of(&thread)
+                .is_some_and(|rt| rt.active_run.is_none())
+        })
+        .await;
+        h.resolve(&thread, &card, "decline").await.unwrap();
+        let answered = h.caller(&thread, Some(&caller.run_id)).await;
+        let desk = h.host.cua_desk().expect("desk").clone();
+        assert!(desk.foreground_denied(&thread, &answered.run_id).await);
+        assert!(!desk.foreground_allowed(&thread, &answered.run_id).await);
+        let result = h.foreground(&answered).await;
+        assert!(
+            matches!(&result, crate::api::SurfaceResult::Error { .. }),
+            "foreground is declined in the answered run, got {result:?}"
+        );
+    }
+
+    /// The person's Stop on an idle thread closes a card its ended run left open.
+    #[tokio::test]
+    async fn person_stop_while_idle_closes_a_card_left_by_an_ended_run() {
+        let h = WakeHarness::open().await;
+        let thread = h.thread("aa-idle-stop", "approval-required").await;
+        h.person_says(&thread, "person-1", "use the desktop").await;
+        let caller = h.caller(&thread, None).await;
+        let card = match h.foreground(&caller).await {
+            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
+                RequestId::new(handoff.handoff_id)
+            }
+            other => panic!("expected the foreground card, got {other:?}"),
+        };
+        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
+        h.until("idle", |host| {
+            host.runtime_of(&thread)
+                .is_some_and(|rt| rt.active_run.is_none())
+        })
+        .await;
+        assert!(h.open_ids(&thread).contains(&card));
+        h.host
+            .command(WakeHarness::cmd(serde_json::json!({
+                "type": "stop_thread",
+                "reqId": "stop-idle",
+                "clientRequestId": "stop-idle",
+                "threadId": thread
+            })))
+            .await
+            .unwrap();
+        assert!(!h.open_ids(&thread).contains(&card));
+        assert_eq!(
+            h.resolution(&thread, &card).map(|r| r.outcome),
+            Some(RequestOutcome::Cancel)
+        );
+        assert!(
+            h.resolve(&thread, &card, "accept").await.is_err(),
+            "a stopped card takes no answer"
+        );
+    }
+
+    /// A card past its expiresAt takes no answer even before the expiry sweep reaches it.
+    #[tokio::test]
+    async fn answer_after_expiry_is_refused_and_the_card_expires() {
+        let h = WakeHarness::open().await;
+        let thread = h.thread("aa-late-expired", "approval-required").await;
+        h.person_says(&thread, "person-1", "use the desktop").await;
+        let caller = h.caller(&thread, None).await;
+        let card = match crate::mcp::extra_dispatch::handle_host(
+            &h.host,
+            &caller,
+            "computer_use.request",
+            serde_json::json!({"purpose": "drive the desktop", "foreground": true, "timeoutMs": 1}),
+        )
+        .await
+        .unwrap()
+        {
+            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
+                RequestId::new(handoff.handoff_id)
+            }
+            other => panic!("expected the foreground card, got {other:?}"),
+        };
+        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
+        h.until("idle", |host| {
+            host.runtime_of(&thread)
+                .is_some_and(|rt| rt.active_run.is_none())
+        })
+        .await;
+        // discipline-allow: test-fixed-sleep lets the 1 ms expiresAt pass on the wall clock
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        assert!(h.resolve(&thread, &card, "accept").await.is_err());
+        assert_eq!(
+            h.resolution(&thread, &card).map(|r| r.outcome),
+            Some(RequestOutcome::Expired)
+        );
+        assert!(
+            h.host
+                .runtime_of(&thread)
+                .is_some_and(|rt| rt.active_run.is_none()),
+            "an expired card wakes nothing"
+        );
     }
 
     /// Bug 2: the open foreground card survives a report waking the thread and the asking turn
@@ -409,6 +574,10 @@ mod wake_lifecycle {
         assert!(
             desk.foreground_allowed(&thread, &answered.run_id).await,
             "the run the person's late Approve started carries the approval"
+        );
+        assert!(
+            !desk.person_started(&thread, &answered.run_id).await,
+            "the late answer is a host follow-up, never the person's own message"
         );
         let result = h.foreground(&answered).await;
         assert!(

@@ -43,14 +43,23 @@ Baseline `origin/goat2` b9b3010414 (2026-12-10).
   run that ends `completed`, `failed` or `unknown`. An `interrupted` end (the person's Stop or
   stop-and-send) still cancels them. Other desk requests (permissions, resume, Esc stop) and grant
   requests still close with their run.
+- The person's Stop (`stop_thread`, also on an idle thread) closes every person card still open
+  on the thread, from any run.
 - Expiry: `bot::expiry` also closes a person card whose run is no longer active once its
   `expiresAt` passed, or 15 minutes after it opened when it names none
-  (`PERSON_CARD_DEFAULT_TTL_MINUTES`). Expired decides nothing.
-- Late answer: answering such a card after its run ended appends the person's follow-up input
-  `answer:<requestId>` (person-attributed: the person clicked) so the agent wakes, and the run that
-  input starts records the same decision under its own request id in its `run.started` append, so
-  the desk and `computer_use.request` read it unchanged. The carry is in memory only: after a host
-  restart the answer still reaches the agent and the agent asks again.
+  (`PERSON_CARD_DEFAULT_TTL_MINUTES`). An answer that arrives after that time is refused and the
+  card closes `expired` at once, before the sweep. Expired decides nothing.
+- Late answer: answering such a card after its run ended appends a host System follow-up
+  `answer:<requestId>` so the agent wakes. It is never person-authored, so the run it starts is not
+  person-started and gets no FullAccess admission. Only a foreground decision carries: the run that
+  input starts records Allow once (or Decline, which wins over any Approve for the same run) under
+  its own foreground request id in its `run.started` append, so the desk and
+  `computer_use.request` read it unchanged. App approvals never carry (a revoke may come after the
+  answer); the agent asks again. The carry is in memory only: after a host restart the answer still
+  reaches the agent and the agent asks again.
+- GOAT 1 (reported by review): `packages/v1/contracts/src/agentSurface/entries/computer_use.ts:32`
+  revokes foreground at Stop or turn end. GOAT 2 deliberately keeps the card past a normal turn
+  end (owner 2026-12-10) and bounds it by Stop and expiry instead.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -64,11 +73,18 @@ Baseline `origin/goat2` b9b3010414 (2026-12-10).
   `full_access_person_run_keeps_foreground_when_report_and_pr_watch_wakes_steer_in` FAILED,
   `open_foreground_card_survives_report_wakes_and_turn_end_until_the_person_answers` FAILED
   (`outcome: Cancel, text: "the run ended"`); boundary tests passed before and after.
+- Review round 1 (Codex gpt-6.1-terra xhigh, read-only, on c5500ae82c): P1 person-attributed late
+  answer widened FullAccess admission; P1 carried AcceptForSession could undo a revoke; P1 Stop
+  missed cards of ended runs; P1 answers after expiresAt accepted before the sweep; P2 first carried
+  answer won over a later Decline. All fixed in the follow-up commit with tests
+  (`full_access_wake_only_run_still_asks_for_foreground` extended,
+  `late_decline_of_a_foreground_card_denies_the_answered_run`,
+  `person_stop_while_idle_closes_a_card_left_by_an_ended_run`,
+  `answer_after_expiry_is_refused_and_the_card_expires`).
 - GREEN: see the PR body for the commands and results on the branch head.
 
 ## Open Gaps
 - The late-answer carry does not survive a host restart between the answer and the next run's
   start (the agent asks again; nothing is granted wrongly).
-- An idle thread's Stop does not close a card left by an ended run; the person dismisses the card
-  itself (Cancel).
+- A late app approval does not carry; the agent opens a new card in its new run.
 

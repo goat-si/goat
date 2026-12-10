@@ -264,6 +264,10 @@ impl Actor {
         }
         if mark_person {
             crate::bot::guards::child_reports_answered_by_thread(&self.host, &self.id);
+            // Cards left open by earlier runs close with the person's Stop too; the active
+            // run's close when it ends interrupted (finish.rs).
+            let active = active.cloned();
+            self.close_person_cards(active.as_ref());
         }
         // A queued start not begun yet does not happen: its input stays queued.
         self.start_only = None;

@@ -4,39 +4,82 @@ use super::*;
 
 impl Actor {
     /// The decisions a person gave late (a computer use card answered after its run ended, see
-    /// [Actor::resolve_inner]) for the inputs that start `run`: each card's request for `run`,
+    /// [Actor::resolve_inner]) for the inputs that start `run`: the run's foreground request,
     /// opened and resolved with the person's outcome in the same append as `run.started`, so
     /// every reader of the run's approvals (the desk, `computer_use.request`) sees the decision.
+    /// Only foreground decisions carry, as Allow once or Decline for that one run, and a Decline
+    /// wins over any Approve given for the same run. App approvals never carry: a revoke may
+    /// have come after the late answer, so the agent asks again in its new run.
     pub(super) fn carry_cua_answers(&mut self, run: &RunId, inputs: &[InputId]) -> Vec<LogEvent> {
         let thread = self.id.clone();
-        let mut carried = std::collections::HashSet::new();
-        let mut events = Vec::new();
+        let foreground = crate::cua::desk::foreground_request_id(&thread, run);
+        let mut carried: Option<(RequestOpened, RequestOutcome)> = None;
         self.carried_cua_answers.retain(|(input, card, outcome)| {
             if !inputs.contains(input) {
                 return true;
             }
-            if let Some(base) = crate::cua::desk::person_card_base_for(&thread, card, run)
-                && carried.insert(base.clone())
+            if crate::cua::desk::person_card_base_for(&thread, card, run).as_ref()
+                == Some(&foreground)
+                && carried
+                    .as_ref()
+                    .is_none_or(|(_, kept)| *kept != RequestOutcome::Decline)
             {
-                let mut opened = card.clone();
-                opened.request_id = base.clone();
-                opened.run_id = Some(run.clone());
-                opened.item = None;
-                opened.item_id = None;
-                opened.opened_at = None;
-                opened.expires_at = None;
-                events.push(LogEvent::RequestOpened(opened));
-                events.push(LogEvent::RequestResolved(RequestResolved {
-                    request_id: base,
-                    outcome: outcome.clone(),
-                    option_id: None,
-                    text: Some(format!("the person's answer to {}", card.request_id)),
-                    answers: None,
-                }));
+                let outcome = match outcome {
+                    RequestOutcome::Decline => RequestOutcome::Decline,
+                    _ => RequestOutcome::Accept,
+                };
+                carried = Some((card.clone(), outcome));
             }
             false
         });
-        events
+        let Some((card, outcome)) = carried else {
+            return Vec::new();
+        };
+        let mut opened = card.clone();
+        opened.request_id = foreground.clone();
+        opened.run_id = Some(run.clone());
+        opened.item = None;
+        opened.item_id = None;
+        opened.opened_at = None;
+        opened.expires_at = None;
+        vec![
+            LogEvent::RequestOpened(opened),
+            LogEvent::RequestResolved(RequestResolved {
+                request_id: foreground,
+                outcome,
+                option_id: None,
+                text: Some(format!("the person's answer to {}", card.request_id)),
+                answers: None,
+            }),
+        ]
+    }
+
+    /// The person's Stop closes every person computer use card still open on the thread, from
+    /// any run (one left by an ended run included), except those of `active`, which close when
+    /// that interrupted run ends (finish.rs).
+    pub(super) fn close_person_cards(&mut self, active: Option<&RunId>) {
+        let Some(fold) = self.host.inner.store.fold(&self.id) else {
+            return;
+        };
+        let events: Vec<LogEvent> = fold
+            .open_requests
+            .iter()
+            .filter(|r| {
+                crate::cua::desk::is_person_cua_card(&self.id, r) && r.run_id.as_ref() != active
+            })
+            .map(|r| {
+                LogEvent::RequestResolved(RequestResolved {
+                    request_id: r.request_id.clone(),
+                    outcome: RequestOutcome::Cancel,
+                    option_id: None,
+                    text: Some("stopped".to_owned()),
+                    answers: None,
+                })
+            })
+            .collect();
+        if !events.is_empty() {
+            self.append(events);
+        }
     }
 
     #[inline(never)]
@@ -66,6 +109,35 @@ impl Actor {
         let message_mode = request.kind == RequestKind::Question
             && request.response_mode == Some(goat2_contracts::RequestResponseMode::Message)
             && request.resumed_after_restart == Some(true);
+        let active_run = match &self.phase {
+            Phase::Running(run) => Some(run.run_id.clone()),
+            _ => None,
+        };
+        // A person's computer use card left by an ended run takes no answer once its time passed
+        // (GOAT 1: approval expiry counts from the request): it closes as expired now, then the
+        // answer is refused, whether or not the expiry sweep reached it yet.
+        if r.outcome != RequestOutcome::Expired
+            && crate::cua::desk::person_card_due(
+                &self.id,
+                &request,
+                active_run.as_ref(),
+                chrono::Utc::now(),
+            )
+        {
+            let expire = Resolution {
+                request_id: r.request_id.clone(),
+                outcome: RequestOutcome::Expired,
+                option_id: None,
+                text: Some("expired unanswered".to_owned()),
+                answers: None,
+                answered_by: None,
+            };
+            Box::pin(self.resolve(expire)).await?;
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "this computer use request expired before it was answered",
+            ));
+        }
         // An agent's own ask past its expiresAt takes no answer (v1 DecisionInbox answers only
         // "expires_at > now"): it closes as expired now, then the answer is refused.
         if r.outcome != RequestOutcome::Expired
@@ -89,10 +161,6 @@ impl Actor {
         }
         // An agent's own ask closes `expired` only once its expiresAt passed (the host's
         // expiry timer, v1 DecisionInbox.expire); nobody answers it that way early.
-        let active_run = match &self.phase {
-            Phase::Running(run) => Some(run.run_id.clone()),
-            _ => None,
-        };
         let expiring = r.outcome == RequestOutcome::Expired
             && (((crate::bot::asks::is_agent_ask(&request)
                 || crate::bot::escalation::is_request(&request.request_id))
@@ -104,9 +172,10 @@ impl Actor {
                     chrono::Utc::now(),
                 ));
         // A person answered their computer use card after its run ended (it stays open past a
-        // normal run end: finish.rs). The answer reaches the agent as the person's own follow-up
-        // and the run it starts carries the decision (begin_run.rs), so an Approve is not lost
-        // with the run that asked.
+        // normal run end: finish.rs). The answer reaches the agent as a host System follow-up
+        // (never person-authored: it must not make the next run person-started, which would
+        // admit every app on a FullAccess thread), and the run it starts carries exactly the
+        // foreground decision (begin_run.rs, [Actor::carry_cua_answers]).
         let late_card_answer = crate::cua::desk::is_person_cua_card(&self.id, &request)
             && request.run_id.as_ref() != active_run.as_ref()
             && matches!(
@@ -410,12 +479,19 @@ impl Actor {
         } else if late_card_answer {
             let decision = match r.outcome {
                 RequestOutcome::Decline => "declined it",
-                RequestOutcome::AcceptForSession => "allowed it for this conversation",
-                _ => "approved it for the run this message starts",
+                _ if request.computer_use_app.is_none() => {
+                    "approved foreground control for the run this message starts"
+                }
+                RequestOutcome::AcceptForSession => {
+                    "allowed the app for this conversation; ask with computer_use.request again in this run"
+                }
+                _ => {
+                    "approved it, for the run that asked only; ask with computer_use.request again in this run"
+                }
             };
             Some(NewInput {
                 caller_run: None,
-                from: InputSource::User,
+                from: InputSource::System,
                 created_by: None,
                 sender_thread_id: None,
                 creation_source: None,
