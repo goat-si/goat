@@ -161,20 +161,17 @@ impl Actor {
                             }
                         }
                         Some(TurnStatusWire::Failed) => {
+                            // Only `usageLimitExceeded` is a usage limit; a rate limit fails the
+                            // turn like every other provider error (Retry sends it again).
                             if let Some(err) = n
                                 .turn
                                 .error
                                 .as_ref()
                                 .filter(|e| crate::retry::is_usage_limit(e))
                             {
-                                let reset_at = self.usage.usage_limit_reset_at(now_ms());
-                                let message = err
-                                    .additional_details
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|d| !d.is_empty())
-                                    .unwrap_or(&err.message)
-                                    .to_owned();
+                                let now = now_ms();
+                                let reset_at = self.usage_limit_reset_at(err, now);
+                                let message = crate::retry::error_text(err).to_owned();
                                 self.emit(EngineEvent::UsageLimited {
                                     turn_id: Some(host_turn.clone()),
                                     message,
@@ -443,20 +440,21 @@ impl Actor {
                 if let Some(owned) = self.owned.as_mut()
                     && owned.turn_id == n.turn_id
                 {
-                    let (mut failure, retry) = crate::retry::retry(&n.error, owned.retry_attempt);
+                    let now = now_ms();
+                    let zone = crate::reset_text::codex_time_zone(&self.options.env_set);
+                    let (mut failure, retry) =
+                        crate::retry::retry(&n.error, owned.retry_attempt, now, &zone);
                     owned.retry_attempt = Some(retry.attempt);
                     let turn_id = owned.host_turn.clone();
                     let is_usage_limit =
                         failure.class == goat2_contracts::ProviderFailureClass::UsageLimit;
                     let reset_at = if is_usage_limit {
-                        let resolved = failure
-                            .reset_at
-                            .clone()
-                            .flatten()
-                            .or_else(|| self.usage.usage_limit_reset_at(now_ms()));
-                        if failure.reset_at.is_none() && resolved.is_some() {
-                            failure.reset_at = Some(resolved.clone());
-                        }
+                        // The account's rate-limit snapshot first, then the reset the text names.
+                        let resolved = self
+                            .usage
+                            .usage_limit_reset_at(now)
+                            .or_else(|| failure.reset_at.clone().flatten());
+                        failure.reset_at = resolved.clone().map(Some);
                         resolved
                     } else {
                         None
@@ -489,6 +487,20 @@ impl Actor {
             }
             _ => {}
         }
+    }
+
+    /// The reset of a usage-limit `err` at `now_ms`: the account's rate-limit snapshot
+    /// (`account/rateLimits/updated`, built from Codex's reset headers) first, then the reset time
+    /// the error text names, read in the Codex process's time zone.
+    fn usage_limit_reset_at(
+        &self,
+        err: &crate::protocol::client::TurnError,
+        now_ms: i64,
+    ) -> Option<String> {
+        self.usage.usage_limit_reset_at(now_ms).or_else(|| {
+            let zone = crate::reset_text::codex_time_zone(&self.options.env_set);
+            crate::retry::text_reset_at(err, now_ms, &zone)
+        })
     }
 
     /// v1 CodexAdapterV2.ts item/started (916b5ccc1b2): a command, MCP or dynamic tool, web

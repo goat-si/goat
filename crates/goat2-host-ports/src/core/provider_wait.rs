@@ -113,6 +113,10 @@ pub struct ProviderWatch {
 /// How often silence is looked at again while something is pending.
 const PENDING_RECHECK: Duration = Duration::from_secs(30);
 
+/// How long after an announced retry of a non-connection cause the host still waits for it
+/// before its budget may end the wait: an announced attempt is never cut off before it is made.
+const ANNOUNCED_RETRY_GRACE: Duration = Duration::from_secs(60);
+
 fn iso(ms: i64) -> IsoDateTime {
     IsoDateTime(crate::thread_rules::format_ms(ms))
 }
@@ -168,18 +172,34 @@ impl ProviderWatch {
             }
         };
         // A connection retry gives up after silence since this signal (and its announced delay);
-        // any other cause after a fixed budget from the episode's first signal.
+        // any other cause after a fixed budget from the episode's first signal, held open past an
+        // announced retry (its delay capped at that budget) plus a grace, and never moved earlier.
         let (deadline, gives_up_ms) = if is_connection(&failure) {
             let window = self.connection_window(delay.unwrap_or_default());
             (now.at + window, now.wall_ms + ms(window))
         } else {
-            (
+            let mut end = (
                 first.at + self.budgets.retry,
                 first.wall_ms + ms(self.budgets.retry),
-            )
+            );
+            if let Some(wait) = delay.map(|d| d.min(self.budgets.retry) + ANNOUNCED_RETRY_GRACE)
+                && let Some(at) = now.at.checked_add(wait)
+                && at > end.0
+            {
+                end = (at, now.wall_ms.saturating_add(ms(wait)));
+            }
+            if let Some(r) = self
+                .retrying
+                .as_ref()
+                .filter(|r| !is_connection(&r.failure))
+                && r.deadline > end.0
+            {
+                end = (r.deadline, r.gives_up_ms);
+            }
+            end
         };
         self.retrying = Some(Retrying {
-            next_retry_ms: delay.map(|d| now.wall_ms + ms(d)),
+            next_retry_ms: delay.map(|d| now.wall_ms.saturating_add(ms(d))),
             delay: delay.unwrap_or_default(),
             failure,
             retry,
@@ -525,6 +545,46 @@ mod tests {
                 .message
                 .starts_with("The provider kept failing")
         );
+    }
+
+    #[test]
+    fn an_announced_retry_past_the_budget_is_waited_for_and_the_deadline_never_moves_earlier() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        w.on_retry(
+            at(base, 10),
+            failure(ProviderFailureClass::ProviderError),
+            retry(1, None),
+        );
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(610)));
+        // At 500 s the provider names a 300 s wait: the attempt at 800 s plus 60 s of grace.
+        w.on_retry(
+            at(base, 500),
+            failure(ProviderFailureClass::ProviderError),
+            retry(2, Some(300_000)),
+        );
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(860)));
+        assert_eq!(
+            w.view().unwrap().gives_up_at,
+            Some(iso(at(base, 860).wall_ms))
+        );
+        // A later attempt with no announced wait keeps the later deadline.
+        w.on_retry(
+            at(base, 520),
+            failure(ProviderFailureClass::ProviderError),
+            retry(3, None),
+        );
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(860)));
+        assert_eq!(w.check(at(base, 859), false), Check::Unchanged);
+        assert!(matches!(w.check(at(base, 860), false), Check::GiveUp(_)));
+        // An absurd announced wait is capped at the budget (600 s) plus the grace.
+        let mut huge = watch(base);
+        huge.on_retry(
+            at(base, 10),
+            failure(ProviderFailureClass::ProviderError),
+            retry(1, Some(u64::MAX)),
+        );
+        assert_eq!(huge.next_check(), Some(base + Duration::from_secs(670)));
     }
 
     #[test]

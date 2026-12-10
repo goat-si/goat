@@ -6,6 +6,46 @@ use super::*;
 const USAGE_LIMIT_REQ_PREFIX: &str = "usage_limit:";
 const RETRY_INPUT_PREFIX: &str = "retry:";
 const DEFAULT_USAGE_LIMIT_SUMMARY: &str = "Usage limit reached.";
+/// `RequestOpened.context` of a usage limit whose reset the provider did not name: its
+/// `expires_at` is GOAT's next look, never a reset time (no snooze, no `resumeAt`). Durable in
+/// the log, so the distinction survives a restart (goat-si/goat#5084).
+pub(crate) const USAGE_LIMIT_RESET_UNKNOWN_CONTEXT: &str =
+    "The provider did not say when this limit resets; GOAT checks again at the time shown.";
+/// How many times the first recheck the longest wait before looking again at a usage limit with an
+/// unknown reset is (with the default first look of five minutes: one hour).
+const USAGE_LIMIT_RECHECK_MAX_STEPS: i64 = 12;
+
+/// The wait before the `streak`-th consecutive look at a usage limit with an unknown reset: the
+/// first look (`HostOptions::usage_limit_recheck`, `base_ms`) doubled per further run that hits
+/// one with no completed run between, at most [USAGE_LIMIT_RECHECK_MAX_STEPS] times the first.
+/// The streak lives in memory: a restart starts again from the first look.
+pub(crate) fn usage_limit_recheck_ms(base_ms: i64, streak: u32) -> i64 {
+    let base_ms = base_ms.max(1);
+    base_ms
+        .saturating_mul(1_i64 << streak.min(10))
+        .min(base_ms.saturating_mul(USAGE_LIMIT_RECHECK_MAX_STEPS))
+}
+
+/// True when `req`'s reset is unknown: GOAT's own next look (the marker context), or no expiry at
+/// all (a request an older build wrote).
+pub(crate) fn usage_limit_reset_unknown(req: &RequestOpened) -> bool {
+    req.expires_at.is_none() || req.context.as_deref() == Some(USAGE_LIMIT_RESET_UNKNOWN_CONTEXT)
+}
+
+/// When auto-resume may look at `req`: its expiry, or for a request an older build wrote without
+/// one, the first recheck (`base_ms`) after it opened (at once when that time is unknown). None
+/// when its expiry does not parse.
+pub(crate) fn usage_limit_due_ms(req: &RequestOpened, base_ms: i64) -> Option<i64> {
+    match req.expires_at.as_deref() {
+        Some(at) => crate::thread_actions::rules::parse_ms(at),
+        None => Some(
+            req.opened_at
+                .as_deref()
+                .and_then(crate::thread_actions::rules::parse_ms)
+                .map_or(0, |at| at.saturating_add(base_ms)),
+        ),
+    }
+}
 
 /// Outcome of an auto-resume attempt triggered by `thread_actions::timers`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +163,7 @@ fn usage_limit_request_opened(
     request_id: RequestId,
     summary: String,
     expires_at: Option<String>,
+    context: Option<String>,
 ) -> RequestOpened {
     RequestOpened {
         response_mode: None,
@@ -135,7 +176,7 @@ fn usage_limit_request_opened(
         item_id: None,
         kind: RequestKind::UsageLimit,
         summary,
-        context: None,
+        context,
         options: None,
         recommended: None,
         item: None,
@@ -148,6 +189,11 @@ fn usage_limit_request_opened(
 }
 
 impl Actor {
+    /// The first look at a usage limit with an unknown reset (`HostOptions::usage_limit_recheck`).
+    fn recheck_base_ms(&self) -> i64 {
+        i64::try_from(self.host.inner.opts.usage_limit_recheck.as_millis()).unwrap_or(i64::MAX)
+    }
+
     /// True when the thread currently has an open `RequestKind::UsageLimit` request.
     pub(super) fn has_open_usage_limit(&self) -> bool {
         self.host.inner.store.fold(&self.id).is_some_and(|fold| {
@@ -221,7 +267,9 @@ impl Actor {
     /// Handle `EngineEvent::UsageLimited` (or `ProviderRetry` with `ProviderFailureClass::UsageLimit`):
     /// opens a thread-level `RequestKind::UsageLimit` request (`run_id: None`, `expires_at` = reset
     /// time when known) and, if `HostSettings.snooze_limited_threads` is enabled with a future
-    /// reset time, snoozes the thread until reset.
+    /// reset time, snoozes the thread until reset. With no known reset the request still expires:
+    /// at GOAT's next look ([usage_limit_recheck_ms], marked [USAGE_LIMIT_RESET_UNKNOWN_CONTEXT]),
+    /// opened once per run (later notices of the run keep it) and never snoozed to.
     pub(super) fn on_usage_limited(
         &mut self,
         turn_id: Option<String>,
@@ -264,14 +312,32 @@ impl Actor {
         let mut events = Vec::new();
         if existing.is_empty() {
             let request_id = usage_limit_request_id(run_id.as_ref(), 1);
-            events.push(LogEvent::RequestOpened(usage_limit_request_opened(
-                request_id,
-                summary,
-                resolved_reset.clone(),
-            )));
+            let opened = match &resolved_reset {
+                Some(reset) => {
+                    usage_limit_request_opened(request_id, summary, Some(reset.clone()), None)
+                }
+                None => {
+                    let recheck = usage_limit_recheck_ms(
+                        self.recheck_base_ms(),
+                        self.usage_limit_recheck_streak,
+                    );
+                    self.usage_limit_recheck_streak =
+                        self.usage_limit_recheck_streak.saturating_add(1);
+                    usage_limit_request_opened(
+                        request_id,
+                        summary,
+                        Some(crate::thread_actions::format_ms(
+                            now_ms.saturating_add(recheck),
+                        )),
+                        Some(USAGE_LIMIT_RESET_UNKNOWN_CONTEXT.to_owned()),
+                    )
+                }
+            };
+            events.push(LogEvent::RequestOpened(opened));
         } else if let Some(ref next_reset) = resolved_reset {
             let already_matches = existing.iter().any(|r| {
                 r.expires_at.as_deref() == Some(next_reset.as_str())
+                    && r.context.is_none()
                     && parse_usage_limit_run_id(&r.request_id) == run_id
             });
             if !already_matches {
@@ -288,6 +354,7 @@ impl Actor {
                     new_id,
                     summary,
                     Some(next_reset.clone()),
+                    None,
                 )));
                 for old in &existing {
                     events.push(LogEvent::RequestResolved(RequestResolved {
@@ -534,21 +601,24 @@ impl Actor {
         Ok(true)
     }
 
-    /// Timer-driven auto-resume for a usage-limited thread once its `reset_at` has passed and
-    /// `HostSettings.auto_resume_limited_threads` is enabled.
+    /// Timer-driven auto-resume for a usage-limited thread once it is due ([usage_limit_due_ms]:
+    /// its `expires_at`, or for a request without one its opening plus the first recheck) and
+    /// `HostSettings.auto_resume_limited_threads` is enabled. `expires_at` is the request's stored
+    /// expiry the timer saw (None for a request an older build wrote without one): a request that
+    /// changed since is skipped.
     #[inline(never)]
     pub(super) fn auto_resume_usage_limited(
         &mut self,
         request_id: RequestId,
-        reset_at: String,
+        expires_at: Option<String>,
     ) -> BoxFuture<'_, AutoResumeOutcome> {
-        Box::pin(self.auto_resume_usage_limited_inner(request_id, reset_at))
+        Box::pin(self.auto_resume_usage_limited_inner(request_id, expires_at))
     }
 
     pub(super) async fn auto_resume_usage_limited_inner(
         &mut self,
         request_id: RequestId,
-        reset_at: String,
+        expires_at: Option<String>,
     ) -> AutoResumeOutcome {
         if !self.host.inner.settings.get().auto_resume_limited_threads {
             return AutoResumeOutcome::Skip;
@@ -580,13 +650,17 @@ impl Actor {
         else {
             return AutoResumeOutcome::Done;
         };
-        if req.expires_at.as_deref() != Some(reset_at.as_str()) {
+        if req.expires_at != expires_at {
             return AutoResumeOutcome::Skip;
         }
         let now_ms = crate::thread_actions::now_ms();
-        if crate::thread_actions::rules::parse_ms(&reset_at).is_none_or(|ms| ms > now_ms) {
+        if usage_limit_due_ms(req, self.recheck_base_ms()).is_none_or(|ms| ms > now_ms) {
             return AutoResumeOutcome::Skip;
         }
+        // Only a known reset can be the time a usage-limit snooze was set to.
+        let snoozed_reset = (!usage_limit_reset_unknown(req))
+            .then(|| expires_at.clone())
+            .flatten();
         let Some(origin_run_id) = parse_usage_limit_run_id(&req.request_id) else {
             // Session-level usage limit with no originating run: withdraw cleanly on reset.
             self.on_usage_limit_cleared("usage limit reset");
@@ -603,7 +677,7 @@ impl Actor {
             .retry_usage_limited_run(
                 origin_run_id,
                 "usage limit reset; auto-resuming".to_owned(),
-                Some(reset_at),
+                snoozed_reset,
                 true,
             )
             .await

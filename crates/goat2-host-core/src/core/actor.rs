@@ -901,7 +901,8 @@ pub enum Msg {
     /// Timer-driven auto-resume for a usage-limited thread after its `reset_at` has passed.
     AutoResumeUsageLimited {
         request_id: RequestId,
-        reset_at: String,
+        /// The request's stored `expires_at` the timer saw (None: written without one).
+        reset_at: Option<String>,
         reply: oneshot::Sender<AutoResumeOutcome>,
     },
     /// [Host::restart_stale_sessions]: stop this thread's engine session if it is idle (no run,
@@ -1631,6 +1632,9 @@ struct Actor {
     /// Reset timestamp we already attempted to auto-snooze for in the current episode, so manual
     /// unsnooze is not overwritten by a subsequent retry notification for the same reset.
     usage_limit_snooze_attempted_until: Option<String>,
+    /// Runs in a row that hit a usage limit with an unknown reset since the last completed run:
+    /// the backoff step of the next fallback expiry ([usage_limit::usage_limit_recheck_ms]).
+    usage_limit_recheck_streak: u32,
     /// When an engine's AuthRequired last re-probed this thread's provider instance.
     auth_reprobed_at: Option<Instant>,
     /// `signin` requests the engine raised outside any turn, closed when the session ends.
@@ -1873,6 +1877,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         wait_timer_at: None,
         usage_limit_snooze: None,
         usage_limit_snooze_attempted_until: None,
+        usage_limit_recheck_streak: 0,
         auth_reprobed_at: None,
         session_signins: Vec::new(),
         preserved_signins: Vec::new(),
