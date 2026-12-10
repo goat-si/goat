@@ -44,8 +44,13 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// A reset's (year, month, day).
+type ResetDate = (i16, i8, i8);
+/// A reset's 24-hour (hour, minute).
+type ResetClock = (i8, i8);
+
 /// "Mon Dth, YYYY " (the dated form's date).
-fn date(c: &mut Cursor<'_>) -> Option<(i16, i8, i8)> {
+fn date(c: &mut Cursor<'_>) -> Option<ResetDate> {
     let month = MONTHS.iter().position(|m| c.eat(m))?;
     if !c.eat(" ") {
         return None;
@@ -66,7 +71,7 @@ fn date(c: &mut Cursor<'_>) -> Option<(i16, i8, i8)> {
 }
 
 /// "H:MM AM." as a 24-hour (hour, minute).
-fn clock(c: &mut Cursor<'_>) -> Option<(i8, i8)> {
+fn clock(c: &mut Cursor<'_>) -> Option<ResetClock> {
     let hour = c.digits(2)?;
     if !c.eat(":") {
         return None;
@@ -90,7 +95,7 @@ fn clock(c: &mut Cursor<'_>) -> Option<(i8, i8)> {
 }
 
 /// One reset text at the start of `text` (just after "try again at ").
-fn reset_parts(text: &str) -> Option<(Option<(i16, i8, i8)>, (i8, i8))> {
+fn reset_parts(text: &str) -> Option<(Option<ResetDate>, ResetClock)> {
     let mut c = Cursor { rest: text };
     let saved = c.rest;
     let day = date(&mut c);
