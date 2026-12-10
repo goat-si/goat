@@ -213,6 +213,15 @@ fn a_corrupt_oversized_or_foreign_ml_dsa_signature_is_refused() {
             "ed25519 in the slot",
             fs::read(r.path("SHA256SUMS.sig")).unwrap(),
         ),
+        ("truncated", {
+            let line = good.trim_end();
+            format!("{}\n", &line[..line.len() - 4]).into_bytes()
+        }),
+        ("trailing data", format!("{good}junk\n").into_bytes()),
+        (
+            "two newlines",
+            format!("{}\n\n", good.trim_end()).into_bytes(),
+        ),
     ];
     for (label, bytes) in cases {
         fs::write(r.path(pq::SIGNATURE_FILE), bytes).unwrap();
@@ -229,12 +238,28 @@ fn a_corrupt_oversized_or_foreign_ml_dsa_signature_is_refused() {
 #[test]
 fn ml_dsa_never_stands_in_for_a_bad_ed25519_signature() {
     let r = release();
-    let mut sig = fs::read(r.path("SHA256SUMS.sig")).unwrap();
-    sig[0] ^= 0xff;
-    fs::write(r.path("SHA256SUMS.sig"), sig).unwrap();
-    assert!(r.stage_pq(&r.options()).is_err());
+    let good = fs::read(r.path("SHA256SUMS.sig")).unwrap();
+    let mut flipped = good.clone();
+    flipped[0] ^= 0xff;
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("bit flip", flipped),
+        ("truncated", good[..good.len() - 1].to_vec()),
+        ("empty", Vec::new()),
+        ("oversized", vec![0x5a; MAX_SIGNATURE_BYTES as usize + 1]),
+        // The ML-DSA-65 signature copied into the Ed25519 slot.
+        (
+            "ml-dsa in the slot",
+            fs::read(r.path(pq::SIGNATURE_FILE)).unwrap(),
+        ),
+    ];
+    // The ML-DSA-65 signature beside it stays valid in every case: it never rescues Ed25519.
+    for (label, bytes) in cases {
+        fs::write(r.path("SHA256SUMS.sig"), bytes).unwrap();
+        r.refused_in_both(&r.options(), label);
+        assert!(r.stage_pq(&r.options()).is_err(), "{label}: default policy");
+    }
     fs::remove_file(r.path("SHA256SUMS.sig")).unwrap();
-    assert!(r.stage_pq(&r.options()).is_err());
+    r.refused_in_both(&r.options(), "missing");
 }
 
 #[test]
@@ -338,4 +363,45 @@ fn channel_policy_holds_end_to_end() {
     // A nightly without an ML-DSA key updates on Ed25519 alone (the transition before the key ships).
     stage_and_publish_trusting(&r.options(), Some(Channel::Nightly), None).unwrap();
     assert!(r.ran());
+}
+
+/// A stable build carrying the key (phase 2 by default, nothing set): both signatures stage; a
+/// missing, corrupt or foreign ML-DSA-65 signature next to a valid Ed25519 one is refused before
+/// the staged binary runs.
+#[test]
+fn a_stable_build_with_the_key_requires_ml_dsa_end_to_end() {
+    let stable = |r: &Release| {
+        let pem = r.signer.public_key_pem();
+        let result = stage_and_publish_trusting(&r.options(), Some(Channel::Stable), Some(&pem));
+        if result.is_err() {
+            assert!(!r.ran(), "refused update must never run the staged binary");
+        }
+        result
+    };
+    let r = release();
+    assert_eq!(stable(&r).unwrap().version, "9.9.9");
+    assert!(r.ran());
+
+    let r = release();
+    fs::remove_file(r.path(pq::SIGNATURE_FILE)).unwrap();
+    let err = stable(&r).unwrap_err();
+    assert!(err.contains(pq::SIGNATURE_FILE), "{err}");
+
+    let r = release();
+    let mut flipped = fs::read(r.path(pq::SIGNATURE_FILE)).unwrap();
+    flipped[20] = if flipped[20] == b'A' { b'B' } else { b'A' };
+    fs::write(r.path(pq::SIGNATURE_FILE), flipped).unwrap();
+    assert!(stable(&r).is_err());
+
+    let r = release();
+    let sums = fs::read(&r.sums).unwrap();
+    fs::write(
+        r.path(pq::SIGNATURE_FILE),
+        TestSigner::new(44).sign_sums(&sums),
+    )
+    .unwrap();
+    assert!(
+        stable(&r).is_err(),
+        "signed by a key this build does not trust"
+    );
 }
