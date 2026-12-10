@@ -82,3 +82,22 @@ the fixes; the earlier full GitLab run also identified unrelated failures in
 Verification: `cargo fmt --check` and `cargo clippy -p goat2-host-forge --all-targets -- -D warnings` passed. Five runs of `cargo test -p goat2-host-forge native::providers::gitlab::actions` passed (3 tests each). Two recorder runs produced 59 byte-identical fixtures (SHA-256 comparison). Full GitLab suite: 28 passed, 3 failed as listed above.
 
 NOT RUN: full host and workspace checks; this continuation is scoped to the GitLab action and label lane.
+
+## W1 summary, detail and capabilities (2026-12-11)
+
+Baseline `092aa376f21a6dd7f7948e4b9620966ccc57c0c9`. W1 ports the helper's
+`getChangeRequestSummary`, `getChangeRequest`, capability and hold paths into
+`crates/goat2-host-forge/src/forge/native/providers/gitlab/`. The plan is to reproduce
+concurrent stats, state and permissions reads, bind pipeline IDs to the admitted project,
+and check Markdown HOLD decisions against the TypeScript parser.
+
+Observed on the W1 working tree: `cargo fmt --check` and `cargo clippy -p goat2-host-forge
+--all-targets -- -D warnings` exited 0. `cargo test -p goat2-host-forge
+native::providers::gitlab` ran 32 tests: 31 passed, and
+`diff_tests::scoped_commits_need_timeline` failed because the separate timeline lane returns
+`Unavailable`. The W1 fixture replay and 66 Markdown HOLD comparisons passed, as did the
+summary service and invalidation fence tests. All 20 new fixtures were recorded twice with
+matching SHA-256 hashes.
+
+NOT RUN: full host tests, workspace check and cross-platform validation; integration owner
+runs them after the other lanes are combined.
