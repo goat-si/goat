@@ -1,4 +1,4 @@
-function (args) {
+(function (args) {
   var key = "__goat2ActionWitness";
   var hintRe = /(?:passw(?:or)?d|passwd|passcode|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|pin[-_ ]?code|cvv|cvc|csc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|private[-_ ]?key|비밀\s*번호|패스워드|암호|인증\s*번호|보안\s*문자|보안\s*코드|주민\s*(?:등록\s*)?번호|카드\s*번호|유효\s*기간|계좌\s*번호|생년\s*월일)/i;
   var now = function () { return typeof performance !== "undefined" ? performance.now() : Date.now(); };
@@ -111,4 +111,4 @@ function (args) {
     // One task after the first change lets the rest of that update land before the read.
     w.wake.push(function () { clearTimeout(timer); setTimeout(finish, 0); });
   });
-}
+})

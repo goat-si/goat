@@ -1,4 +1,4 @@
-function(selector) {
+(function(selector) {
   var el = null;
   try {
     el = document.querySelector(selector);
@@ -14,4 +14,4 @@ function(selector) {
   var rect = el.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return { hiddenAfterScroll: true };
   return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
-}
+})

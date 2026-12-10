@@ -3,6 +3,100 @@ use goat2_host_secrets::redact::{self, FieldAttributes};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+const ROLES: &[&str] = &[
+    "alert",
+    "alertdialog",
+    "application",
+    "article",
+    "banner",
+    "blockquote",
+    "button",
+    "caption",
+    "cell",
+    "checkbox",
+    "code",
+    "columnheader",
+    "combobox",
+    "complementary",
+    "contentinfo",
+    "definition",
+    "deletion",
+    "dialog",
+    "directory",
+    "document",
+    "emphasis",
+    "feed",
+    "figure",
+    "form",
+    "generic",
+    "grid",
+    "gridcell",
+    "group",
+    "heading",
+    "img",
+    "image",
+    "insertion",
+    "link",
+    "list",
+    "listbox",
+    "listitem",
+    "log",
+    "main",
+    "marquee",
+    "math",
+    "menu",
+    "menubar",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "meter",
+    "navigation",
+    "none",
+    "note",
+    "option",
+    "paragraph",
+    "presentation",
+    "progressbar",
+    "radio",
+    "radiogroup",
+    "region",
+    "row",
+    "rowgroup",
+    "rowheader",
+    "scrollbar",
+    "search",
+    "searchbox",
+    "separator",
+    "slider",
+    "spinbutton",
+    "status",
+    "strong",
+    "subscript",
+    "superscript",
+    "switch",
+    "tab",
+    "table",
+    "tablist",
+    "tabpanel",
+    "term",
+    "textbox",
+    "time",
+    "timer",
+    "toolbar",
+    "tooltip",
+    "tree",
+    "treegrid",
+    "treeitem",
+    "StaticText",
+    "LineBreak",
+    "text",
+    "iframe",
+    "Iframe",
+    "RootWebArea",
+    "WebArea",
+    "LabelText",
+    "ListMarker",
+];
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FieldDescriptor {
@@ -159,13 +253,45 @@ pub(crate) fn redact_url(raw: &str) -> String {
     }
     redact::redact_text(u.as_str())
 }
+pub(crate) fn is_sensitive_subframe_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let first = host.split('.').next().unwrap_or("");
+    [
+        "auth", "login", "signin", "sso", "oauth", "account", "accounts", "id", "checkout", "pay",
+        "billing", "vault",
+    ]
+    .contains(&first)
+        || goat2_host_secrets::blocked_hosts::is_blocked_host(host).is_some()
+}
 pub(crate) fn redact_observed_text(raw: &str) -> String {
     if contains_luhn_card_number(raw) {
         return "[REDACTED]".into();
     }
     let mut out = String::new();
     for part in raw.split_inclusive(char::is_whitespace) {
-        if part.contains("://") || part.to_ascii_lowercase().starts_with("data:") {
+        if let Some(sep) = part.find("://") {
+            let start = part[..sep]
+                .char_indices()
+                .rev()
+                .find(|(_, c)| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'))
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            let end = part[sep + 3..]
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '"' | '\'' | '`')
+                })
+                .map_or(part.len(), |i| sep + 3 + i);
+            out.push_str(&part[..start]);
+            out.push_str(&redact_url(&part[start..end]));
+            out.push_str(&part[end..]);
+        } else if part.to_ascii_lowercase().starts_with("data:") {
             out.push_str(&redact_url(part.trim_end()));
             out.push_str(&part[part.trim_end().len()..]);
         } else {
@@ -173,6 +299,56 @@ pub(crate) fn redact_observed_text(raw: &str) -> String {
         }
     }
     redact::redact_text(&out)
+}
+pub(crate) fn scrub_log_url(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() > max_chars {
+        return String::new();
+    }
+    let Ok(mut url) = url::Url::parse(raw) else {
+        return String::new();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_fragment(None);
+    let keys: Vec<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    url.set_query(None);
+    if !keys.is_empty() {
+        url.query_pairs_mut()
+            .extend_pairs(keys.iter().map(|k| (k, "")));
+    }
+    redact::redact_text(url.as_str())
+}
+pub(crate) fn scrub_urls_in_text(text: &str, max_url_chars: usize) -> String {
+    let mut result = String::new();
+    let mut pos = 0;
+    while let Some(offset) = text[pos..].find("://") {
+        let sep = pos + offset;
+        let start = text[pos..sep]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'))
+            .map_or(pos, |(i, c)| pos + i + c.len_utf8());
+        if start == sep {
+            result.push_str(&text[pos..sep + 3]);
+            pos = sep + 3;
+            continue;
+        }
+        let end = text[sep + 3..]
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '"' | '\'' | '`')
+            })
+            .map_or(text.len(), |i| sep + 3 + i);
+        result.push_str(&text[pos..start]);
+        let scrubbed = scrub_log_url(&text[start..end], max_url_chars);
+        result.push_str(if scrubbed.is_empty() {
+            "[url]"
+        } else {
+            &scrubbed
+        });
+        pos = end;
+    }
+    result.push_str(&text[pos..]);
+    redact::redact_text(&result)
 }
 pub(crate) fn redact_unknown_value(value: &mut Value) {
     fn walk(v: &mut Value, depth: usize) {
@@ -253,9 +429,17 @@ fn clean(s: &str, secrets: &[String], url: bool) -> String {
     let mut sorted: Vec<_> = secrets.iter().filter(|s| !s.is_empty()).collect();
     sorted.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
     for secret in sorted {
-        s = s.replace(secret, "[REDACTED]");
+        for needle in secret_needles(secret) {
+            if s == needle || needle.len() >= 4 {
+                s = s.replace(&needle, "[REDACTED]");
+            }
+        }
     }
     s
+}
+fn secret_needles(secret: &str) -> Vec<String> {
+    let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+    vec![secret.to_owned(), encoded.replace('+', "%20"), encoded]
 }
 fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> String {
     let mut chars = s.chars();
@@ -285,7 +469,8 @@ pub(crate) fn finalize_observation(
     let mut reasons: HashMap<String, usize> = HashMap::new();
     let mut add = |reason: &str, n: usize| {
         if n > 0 {
-            *reasons.entry(reason.to_string()).or_default() += n;
+            let count = reasons.entry(reason.to_string()).or_default();
+            *count = count.saturating_add(n);
         }
     };
     let omitted = raw["omittedCap"].as_u64().unwrap_or(0) as usize;
@@ -305,7 +490,10 @@ pub(crate) fn finalize_observation(
         &mut budget,
         &mut truncated,
     );
-    let frames_raw = raw["frames"].as_array().cloned().unwrap_or_default();
+    let frames_raw = raw["frames"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let extra = frames_raw.len().saturating_sub(limits.max_frames);
     if extra > 0 {
         truncated = true;
@@ -315,10 +503,31 @@ pub(crate) fn finalize_observation(
     let mut known = HashSet::new();
     let mut omitted_frames = HashSet::new();
     for f in frames_raw.iter().take(limits.max_frames) {
-        let id = f["frameId"].as_str().unwrap_or("").to_string();
+        let Some(id) = f["frameId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+        else {
+            add("unresolved", 1);
+            continue;
+        };
+        let id = id.to_string();
         known.insert(id.clone());
-        let mut v = json!({"frameId":id,"parentFrameId":f["parentFrameId"]});
-        if let Some(reason) = f["omitted"].as_str() {
+        let parent = f["parentFrameId"]
+            .as_str()
+            .filter(|s| s.len() <= 256)
+            .map(|s| clean(s, secrets, false));
+        let mut v = json!({"frameId":clean(&id, secrets, false),"parentFrameId":parent});
+        let sensitive_frame = f["parentFrameId"].as_str().is_some()
+            && f["url"].as_str().is_some_and(is_sensitive_subframe_url);
+        if let Some(reason) = f["omitted"]
+            .as_str()
+            .filter(|r| ["cross_origin", "unresolved"].contains(r))
+            .or(if sensitive_frame {
+                Some("cross_origin")
+            } else {
+                None
+            })
+        {
             omitted_frames.insert(id);
             add(reason, 1);
             v["omitted"] = json!(reason);
@@ -332,10 +541,13 @@ pub(crate) fn finalize_observation(
         }
         frames.push(v);
     }
-    let items = raw["elements"].as_array().cloned().unwrap_or_default();
+    let items = raw["elements"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let mut elements = Vec::new();
     for (i, e) in items.iter().enumerate() {
-        if elements.len() >= limits.max_elements {
+        if i >= limits.max_elements {
             truncated = true;
             add("cap", items.len() - i);
             break;
@@ -354,26 +566,76 @@ pub(crate) fn finalize_observation(
             );
             continue;
         }
-        let mut v = json!({"frameId":id,"backendNodeId":e["backendNodeId"],"parentBackendNodeId":e["parentBackendNodeId"],"role":clean(e["role"].as_str().unwrap_or("generic"),secrets,false)});
-        for k in ["states", "level", "bounds"] {
-            if let Some(x) = e.get(k) {
-                v[k] = x.clone();
+        let Some(node) = e["backendNodeId"].as_u64() else {
+            add("unresolved", 1);
+            continue;
+        };
+        let role = e["role"]
+            .as_str()
+            .filter(|s| ROLES.contains(s))
+            .unwrap_or("generic");
+        let mut v = json!({"frameId":clean(id, secrets, false),"backendNodeId":node,"parentBackendNodeId":e["parentBackendNodeId"].as_u64(),"role":role});
+        let states: Vec<_> = e["states"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| {
+                [
+                    "active",
+                    "checked",
+                    "mixed",
+                    "disabled",
+                    "expanded",
+                    "pressed",
+                    "selected",
+                    "focused",
+                    "pointer",
+                    "occluded",
+                    "offscreen",
+                ]
+                .contains(s)
+            })
+            .take(11)
+            .collect();
+        if !states.is_empty() {
+            v["states"] = json!(states);
+        }
+        if let Some(level) = e["level"].as_u64().filter(|n| (1..=6).contains(n)) {
+            v["level"] = json!(level);
+        }
+        if let Some(bounds) = e["bounds"].as_object() {
+            let nums: Option<Vec<f64>> = ["x", "y", "width", "height"]
+                .iter()
+                .map(|k| bounds.get(*k)?.as_f64().filter(|n| n.is_finite()))
+                .collect();
+            if let Some(n) = nums {
+                v["bounds"] = json!({"x":n[0],"y":n[1],"width":n[2],"height":n[3]});
             }
         }
         let sensitive = e["sensitive"] == true || e["omitted"] == "sensitive";
         let reason = if sensitive {
             Some("sensitive")
         } else {
-            e["omitted"].as_str()
+            e["omitted"].as_str().filter(|r| {
+                [
+                    "cross_origin",
+                    "closed_shadow",
+                    "unresolved",
+                    "cap",
+                    "strict",
+                ]
+                .contains(r)
+            })
         };
         if let Some(reason) = reason {
             add(reason, 1);
             v["omitted"] = json!(reason);
             if sensitive && e["field"].is_object() {
                 let f = &e["field"];
-                let mut field = json!({"kind":f["kind"],"filled":f["filled"]});
-                if let Some(r) = f.get("required") {
-                    field["required"] = r.clone();
+                let mut field = json!({"kind":field_kind(&f["kind"]),"filled":f["filled"].as_bool().unwrap_or(false)});
+                if let Some(r) = f["required"].as_bool() {
+                    field["required"] = json!(r);
                 }
                 v["field"] = field;
             }
@@ -394,9 +656,17 @@ pub(crate) fn finalize_observation(
         }
         if let Some(f) = e["field"].as_object() {
             let mut field = serde_json::Map::new();
-            for k in ["kind", "filled", "required", "checked"] {
-                if let Some(x) = f.get(k) {
-                    field.insert(k.into(), x.clone());
+            field.insert(
+                "kind".into(),
+                json!(field_kind(f.get("kind").unwrap_or(&Value::Null))),
+            );
+            field.insert(
+                "filled".into(),
+                json!(f.get("filled").and_then(Value::as_bool).unwrap_or(false)),
+            );
+            for k in ["required", "checked"] {
+                if let Some(x) = f.get(k).and_then(Value::as_bool) {
+                    field.insert(k.into(), json!(x));
                 }
             }
             if let Some(selected) = f.get("selected").and_then(Value::as_array) {
@@ -422,16 +692,42 @@ pub(crate) fn finalize_observation(
         }
         elements.push(v);
     }
-    let total: usize = reasons.values().sum();
-    let mut result = json!({"version":1,"ref":raw["ref"],"surfaceGeneration":raw["surfaceGeneration"],"url":url,"title":title,"frames":frames,"elements":elements,"truncated":truncated,"omitted":{"total":total,"byReason":reasons},"limits":limits});
+    let total: usize = reasons.values().fold(0usize, |a, b| a.saturating_add(*b));
+    let reference = json!({"threadId":clean(raw["ref"]["threadId"].as_str().unwrap_or(""), secrets, false).chars().take(256).collect::<String>(),"tabId":clean(raw["ref"]["tabId"].as_str().unwrap_or(""), secrets, false).chars().take(256).collect::<String>(),"generation":raw["ref"]["generation"].as_u64().unwrap_or(0)});
+    let mut result = json!({"version":1,"ref":reference,"surfaceGeneration":raw["surfaceGeneration"].as_u64().unwrap_or(0),"url":url,"title":title,"frames":frames,"elements":elements,"truncated":truncated,"omitted":{"total":total,"byReason":reasons},"limits":limits});
     if raw["contentType"] == "application/pdf" {
         result["contentType"] = json!("application/pdf");
     }
     if let Some(dialog) = raw.get("dialog").filter(|v| v.is_object()) {
-        result["dialog"] = json!({"type":dialog["type"],"message":clamp(clean(dialog["message"].as_str().unwrap_or(""),secrets,false),limits.max_run_chars,&mut budget,&mut truncated)});
+        result["dialog"] = json!({"type":dialog["type"].as_str().filter(|s| ["alert","confirm","prompt","beforeunload"].contains(s)).unwrap_or("alert"),"message":clamp(clean(dialog["message"].as_str().unwrap_or(""),secrets,false),limits.max_run_chars,&mut budget,&mut truncated)});
         result["truncated"] = json!(truncated);
     }
     (result, truncated)
+}
+fn field_kind(v: &Value) -> &str {
+    v.as_str()
+        .filter(|s| {
+            [
+                "text",
+                "password",
+                "email",
+                "number",
+                "tel",
+                "url",
+                "search",
+                "date",
+                "textarea",
+                "contenteditable",
+                "select",
+                "checkbox",
+                "radio",
+                "range",
+                "file",
+                "other",
+            ]
+            .contains(s)
+        })
+        .unwrap_or("other")
 }
 pub(crate) fn build_read_page(obs: &Value, max_chars: Option<u32>) -> Value {
     let text = obs["elements"]
@@ -484,7 +780,7 @@ pub(crate) struct CollectedFrame {
     pub texts: Vec<CollectedText>,
     pub overflow: bool,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FrameDecision {
     pub show: Vec<usize>,
     pub mask: Vec<usize>,
@@ -493,7 +789,9 @@ pub(crate) struct FrameDecision {
 fn matches_secret(text: &str, secrets: &[String]) -> bool {
     secrets
         .iter()
-        .any(|s| !s.is_empty() && (text == s || (s.len() >= 4 && text.contains(s))))
+        .filter(|s| !s.is_empty())
+        .flat_map(|s| secret_needles(s))
+        .any(|s| text == s || (s.len() >= 4 && text.contains(&s)))
 }
 fn unsafe_text(text: &str, secrets: &[String]) -> bool {
     redact_observed_text(text) != text

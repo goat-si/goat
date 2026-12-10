@@ -1,6 +1,5 @@
-//! The CDP transport: one multiplexed browser connection carrying flattened target sessions, over a
-//! WebSocket (`ws://127.0.0.1:<port>/devtools/browser/...`) or the DevTools pipe (the browser's
-//! fds 3 and 4, NUL-delimited frames).
+//! The CDP transport: one multiplexed browser connection carrying flattened target sessions over a
+//! loopback WebSocket (`ws://127.0.0.1:<port>/devtools/browser/...`).
 //!
 //! Calls are matched to answers by id; everything without an id is an event and goes, in order, to
 //! the single [CdpEvents] receiver the port's event loop owns. When the reader ends (browser exit,
@@ -12,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -218,57 +217,6 @@ impl CdpConnection {
                     Ok(Message::Close(_)) | Err(_) => false,
                 };
                 if !ok {
-                    break;
-                }
-            }
-            wiring.close();
-        });
-        connection.tasks = vec![writer, reader];
-        (connection, events)
-    }
-
-    /// Runs the connection over the DevTools pipe: `write` feeds the browser's fd 3 and `read`
-    /// drains its fd 4.
-    pub(crate) fn over_pipe<R, W>(read: R, write: W) -> (Self, CdpEvents)
-    where
-        R: AsyncRead + Unpin + Send + 'static,
-        W: AsyncWrite + Unpin + Send + 'static,
-    {
-        let (wiring, mut out_rx, events, mut connection) = Self::wire();
-        let writer = tokio::spawn(async move {
-            let mut write = write;
-            while let Some(frame) = out_rx.recv().await {
-                let mut bytes = frame.into_bytes();
-                bytes.push(0);
-                if write.write_all(&bytes).await.is_err() || write.flush().await.is_err() {
-                    return;
-                }
-            }
-        });
-        let reader = tokio::spawn(async move {
-            let mut read = read;
-            let mut buffer: Vec<u8> = Vec::with_capacity(64 * 1024);
-            let mut chunk = vec![0u8; 64 * 1024];
-            'frames: loop {
-                let n = match read.read(&mut chunk).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                let mut index = buffer.len();
-                buffer.extend_from_slice(&chunk[..n]);
-                let mut start = 0;
-                while let Some(offset) = buffer[index..].iter().position(|b| *b == 0) {
-                    let end = index + offset;
-                    let ok = std::str::from_utf8(&buffer[start..end])
-                        .is_ok_and(|text| wiring.dispatch(text));
-                    if !ok {
-                        break 'frames;
-                    }
-                    start = end + 1;
-                    index = start;
-                }
-                buffer.drain(..start);
-                if buffer.len() > MAX_FRAME_BYTES {
                     break;
                 }
             }

@@ -1,4 +1,4 @@
-function(args) {
+(function(args) {
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -39,4 +39,4 @@ function(args) {
   if (el.disabled === true) return "field_mismatch";
   if (args.fileCount > 1 && !el.multiple) return "params_not_allowed";
   return "ok";
-}
+})

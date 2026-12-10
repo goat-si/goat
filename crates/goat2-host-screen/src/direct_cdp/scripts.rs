@@ -332,3 +332,184 @@ pub(crate) fn attach_evidence(outcome: &mut Value, evidence: &[String]) {
         json!({"verdict":"confirmed","evidence":unique}),
     );
 }
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RedactionRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RedactionField {
+    pub index: usize,
+    #[serde(rename = "type")]
+    pub type_: Option<String>,
+    pub autocomplete: Option<String>,
+    pub name: Option<String>,
+    pub id: Option<String>,
+    pub aria_label: Option<String>,
+    pub placeholder: Option<String>,
+    pub title: Option<String>,
+    pub label_texts: Vec<String>,
+    pub value: String,
+    pub masked_by_css: bool,
+    pub rects: Vec<RedactionRect>,
+}
+#[derive(Clone, Debug, serde::Deserialize)]
+pub(crate) struct RedactionText {
+    pub index: usize,
+    pub text: String,
+    pub rects: Vec<RedactionRect>,
+}
+#[derive(Clone, Debug, serde::Deserialize)]
+pub(crate) struct RedactionOpaque {
+    pub reason: String,
+    pub rect: RedactionRect,
+}
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RedactionCollection {
+    pub dpr: f64,
+    pub viewport_width: f64,
+    pub viewport_height: f64,
+    pub scroll_x: f64,
+    pub scroll_y: f64,
+    pub doc_width: f64,
+    pub doc_height: f64,
+    pub fields: Vec<RedactionField>,
+    pub texts: Vec<RedactionText>,
+    pub opaque: Vec<RedactionOpaque>,
+    pub overflow: bool,
+}
+pub(crate) fn parse_redaction_collection(v: &Value) -> Option<RedactionCollection> {
+    if !v.get("ok")?.as_bool()? {
+        return None;
+    }
+    for f in v.get("fields")?.as_array()? {
+        for key in [
+            "type",
+            "autocomplete",
+            "name",
+            "id",
+            "ariaLabel",
+            "placeholder",
+            "title",
+        ] {
+            f.get(key)?;
+        }
+    }
+    let c: RedactionCollection = serde_json::from_value(v.clone()).ok()?;
+    let nums = [
+        c.dpr,
+        c.viewport_width,
+        c.viewport_height,
+        c.scroll_x,
+        c.scroll_y,
+        c.doc_width,
+        c.doc_height,
+    ];
+    if nums.iter().any(|n| !n.is_finite())
+        || c.dpr <= 0.0
+        || c.viewport_width <= 0.0
+        || c.viewport_height <= 0.0
+        || c.doc_width <= 0.0
+        || c.doc_height <= 0.0
+    {
+        return None;
+    }
+    let valid = |r: &RedactionRect| {
+        [r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite())
+            && r.width > 0.0
+            && r.height > 0.0
+    };
+    if c.fields
+        .iter()
+        .any(|f| f.rects.is_empty() || !f.rects.iter().all(valid))
+        || c.texts
+            .iter()
+            .any(|t| t.rects.is_empty() || !t.rects.iter().all(valid))
+        || c.opaque
+            .iter()
+            .any(|o| o.reason.is_empty() || !valid(&o.rect))
+    {
+        return None;
+    }
+    let mut field_indices = std::collections::HashSet::new();
+    let mut text_indices = std::collections::HashSet::new();
+    if c.fields.iter().any(|f| !field_indices.insert(f.index))
+        || c.texts.iter().any(|t| !text_indices.insert(t.index))
+    {
+        return None;
+    }
+    Some(c)
+}
+pub(crate) fn same_layout(a: &RedactionCollection, b: &RedactionCollection) -> bool {
+    let rect = |a: &RedactionRect, b: &RedactionRect| {
+        (a.x - b.x).abs() <= 1.0
+            && (a.y - b.y).abs() <= 1.0
+            && (a.width - b.width).abs() <= 1.0
+            && (a.height - b.height).abs() <= 1.0
+    };
+    let rects = |a: &[RedactionRect], b: &[RedactionRect]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| rect(a, b))
+    };
+    a.dpr == b.dpr
+        && a.viewport_width == b.viewport_width
+        && a.viewport_height == b.viewport_height
+        && a.scroll_x == b.scroll_x
+        && a.scroll_y == b.scroll_y
+        && a.doc_width == b.doc_width
+        && a.doc_height == b.doc_height
+        && a.overflow == b.overflow
+        && a.fields.len() == b.fields.len()
+        && a.fields
+            .iter()
+            .zip(&b.fields)
+            .all(|(a, b)| a.index == b.index && rects(&a.rects, &b.rects))
+        && a.texts.len() == b.texts.len()
+        && a.texts
+            .iter()
+            .zip(&b.texts)
+            .all(|(a, b)| a.index == b.index && rects(&a.rects, &b.rects))
+        && a.opaque.len() == b.opaque.len()
+        && a.opaque
+            .iter()
+            .zip(&b.opaque)
+            .all(|(a, b)| a.reason == b.reason && rect(&a.rect, &b.rect))
+}
+pub(crate) fn to_collected_frame(
+    c: &RedactionCollection,
+) -> crate::direct_cdp::redact::CollectedFrame {
+    use crate::direct_cdp::redact::{CollectedField, CollectedFrame, CollectedText};
+    CollectedFrame {
+        fields: c
+            .fields
+            .iter()
+            .map(|f| CollectedField {
+                index: f.index,
+                type_: f.type_.clone(),
+                autocomplete: f.autocomplete.clone(),
+                name: f.name.clone(),
+                id: f.id.clone(),
+                aria_label: f.aria_label.clone(),
+                placeholder: f.placeholder.clone(),
+                title: f.title.clone(),
+                label_texts: f.label_texts.clone(),
+                value: f.value.clone(),
+                masked_by_css: f.masked_by_css,
+            })
+            .collect(),
+        texts: c
+            .texts
+            .iter()
+            .map(|t| CollectedText {
+                index: t.index,
+                text: t.text.clone(),
+            })
+            .collect(),
+        overflow: c.overflow,
+    }
+}

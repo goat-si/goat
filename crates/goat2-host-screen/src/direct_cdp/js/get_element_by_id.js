@@ -1,4 +1,4 @@
-function(backendNodeId) {
+(function(backendNodeId) {
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -33,4 +33,4 @@ function(backendNodeId) {
   }
 
   return lookupId(backendNodeId);
-}
+})

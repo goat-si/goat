@@ -1,27 +1,26 @@
 use super::*;
 use serde_json::json;
 
-fn spec(mode: LaunchMode, executable: PathBuf) -> LaunchSpec {
+fn spec(executable: PathBuf) -> LaunchSpec {
     LaunchSpec {
         executable,
         proxy_url: "socks5://127.0.0.1:9".to_owned(),
         sandbox: true,
-        mode,
     }
 }
 
 #[test]
 fn launch_args_force_the_proxy_and_turn_local_dns_off() {
-    let args = launch_args(
-        &spec(LaunchMode::Pipe, PathBuf::from("chrome")),
-        Path::new("/p"),
-    );
-    let args: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    let strings = |spec: &LaunchSpec| -> Vec<String> {
+        launch_args(spec, Path::new("/p"))
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+    let args = strings(&spec(PathBuf::from("chrome")));
     for wanted in [
-        "--remote-debugging-pipe",
+        "--remote-debugging-port=0",
+        "--remote-debugging-address=127.0.0.1",
         "--user-data-dir=/p",
         "--proxy-server=socks5://127.0.0.1:9",
         "--proxy-bypass-list=<-loopback>",
@@ -31,19 +30,9 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
         assert!(args.iter().any(|a| a == wanted), "{wanted}");
     }
     assert!(!args.iter().any(|a| a == "--no-sandbox"));
-    assert!(
-        !args
-            .iter()
-            .any(|a| a.starts_with("--remote-debugging-port"))
-    );
-    let mut port = spec(LaunchMode::Port, PathBuf::from("chrome"));
-    port.sandbox = false;
-    let args: Vec<String> = launch_args(&port, Path::new("/p"))
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    assert!(args.iter().any(|a| a == "--remote-debugging-port=0"));
-    assert!(args.iter().any(|a| a == "--no-sandbox"));
+    let mut unsandboxed = spec(PathBuf::from("chrome"));
+    unsandboxed.sandbox = false;
+    assert!(strings(&unsandboxed).iter().any(|a| a == "--no-sandbox"));
 }
 
 #[test]
@@ -106,7 +95,7 @@ fn group_members(pgid: u32) -> usize {
         .count()
 }
 
-/// Real browser smoke: both launch modes answer Browser.getVersion and leave zero processes
+/// Real browser smoke: the browser answers Browser.getVersion and leave zero processes
 /// behind after shutdown and after a plain drop. Skips (with a note) where no browser exists.
 #[cfg(target_os = "linux")]
 #[tokio::test]
@@ -115,13 +104,13 @@ async fn real_browser_launches_answers_and_leaves_no_orphans() {
         eprintln!("NOT RUN: no Chromium on this machine");
         return;
     };
-    for mode in [LaunchMode::Pipe, LaunchMode::Port] {
+    {
         for graceful in [true, false] {
             let deadline = Instant::now() + Duration::from_secs(30);
             let (process, connection, _events) =
-                BrowserProcess::launch(&spec(mode, executable.clone()), deadline)
+                BrowserProcess::launch(&spec(executable.clone()), deadline)
                     .await
-                    .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+                    .unwrap_or_else(|e| panic!("{e}"));
             let version = connection
                 .call(None, "Browser.getVersion", json!({}), deadline)
                 .await
@@ -140,7 +129,7 @@ async fn real_browser_launches_answers_and_leaves_no_orphans() {
             while group_members(pgid) > 0 && std::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            assert_eq!(group_members(pgid), 0, "{mode:?} graceful={graceful}");
+            assert_eq!(group_members(pgid), 0, "graceful={graceful}");
             if graceful {
                 assert!(!profile.exists());
             }

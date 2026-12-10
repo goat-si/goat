@@ -1,5 +1,45 @@
 use super::*;
 #[test]
+fn sensitive_subframes_are_omitted() {
+    let raw = json!({"frames":[{"frameId":"main","parentFrameId":null},{"frameId":"child","parentFrameId":"main","url":"https://login.example.org/"}],"elements":[{"frameId":"child","backendNodeId":2,"role":"text","text":"private"}]});
+    let (out, _) = finalize_observation(&raw, &ObserveLimits::default(), &[]);
+    assert_eq!(out["frames"][1]["omitted"], "cross_origin");
+    assert!(out["elements"].as_array().unwrap().is_empty());
+}
+#[test]
+fn log_urls_remove_query_values_and_credentials() {
+    let out = scrub_urls_in_text(
+        "failed (https://user:pass@example.org/a?token=secret#fragment)",
+        2048,
+    );
+    assert!(!out.contains("secret"));
+    assert!(!out.contains("pass"));
+    assert!(!out.contains("fragment"));
+    assert!(out.contains("example.org"));
+    assert_eq!(scrub_log_url("https://example.org/?token=x", 4), "");
+}
+#[test]
+fn malformed_observation_never_echoes_unvalidated_fields() {
+    let raw = json!({"ref":{"threadId":"safe", "tabId":"safe", "generation":1, "extra":"raw-secret"},"surfaceGeneration":{"value":"raw-secret"},"frames":[{"frameId":"main","parentFrameId":{"value":"raw-secret"}}],"elements":[{"frameId":"main","backendNodeId":1,"role":"button","states":["raw-secret"],"bounds":{"x":"raw-secret"},"field":{"kind":"raw-secret","filled":"raw-secret"}}]});
+    let (out, _) = finalize_observation(&raw, &ObserveLimits::default(), &[]);
+    assert!(!out.to_string().contains("raw-secret"), "{out}");
+}
+
+#[test]
+fn encoded_filled_secret_is_masked() {
+    let frame = CollectedFrame {
+        texts: vec![CollectedText {
+            index: 1,
+            text: "hello%20world".into(),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        decide_screenshot_frame(&frame, &["hello world".into()]).mask,
+        vec![1]
+    );
+}
+#[test]
 fn sensitive_fields_and_cards() {
     assert!(is_sensitive_field(&FieldDescriptor {
         type_: Some("password".into()),

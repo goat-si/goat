@@ -1,4 +1,4 @@
-function(selector) {
+(function(selector) {
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -40,4 +40,4 @@ function(selector) {
   }
   if (!found || !found.isConnected) return null;
   return getOrAssignId(found);
-}
+})

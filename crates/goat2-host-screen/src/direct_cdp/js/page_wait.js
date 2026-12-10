@@ -1,4 +1,4 @@
-function (args) {
+(function (args) {
   var started = Date.now();
   function norm(s) { return String(s).replace(/\s+/g, " ").trim(); }
   var needle = typeof args.text === "string" ? norm(args.text) : null;
@@ -160,4 +160,4 @@ function (args) {
     poll = setInterval(schedule, 100);
     timer = setTimeout(function () { finish(check()); }, Math.min(args.timeoutMs, 120000));
   });
-}
+})

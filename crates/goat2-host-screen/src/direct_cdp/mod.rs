@@ -15,12 +15,23 @@
 // INTEGRATION-TEMP: removed once every module is wired into DirectCdpTabPort.
 #![allow(dead_code)]
 
+pub(crate) mod browser;
 pub(crate) mod egress;
+pub(crate) mod events;
+pub(crate) mod guard;
+pub(crate) mod ops;
+pub(crate) mod ops_extra;
+pub(crate) mod ops_input;
+pub(crate) mod ops_nav;
+pub(crate) mod ops_wait;
+pub(crate) mod outcome;
 pub(crate) mod png_mask;
+pub(crate) mod port;
 pub(crate) mod process;
 pub(crate) mod redact;
 pub(crate) mod scripts;
 pub(crate) mod socks;
+pub(crate) mod tab;
 pub(crate) mod transport;
 
 /// Turns the direct CDP backend on for the headless fallback when set to `"1"`.

@@ -1,4 +1,4 @@
-function(backendNodeId) {
+(function(backendNodeId) {
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -42,4 +42,4 @@ function(backendNodeId) {
   var rect = el.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return { hiddenAfterScroll: true };
   return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
-}
+})

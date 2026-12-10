@@ -1,4 +1,4 @@
-function(opts) {
+(function(opts) {
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -438,4 +438,4 @@ function(opts) {
     elements: elements,
     omittedCap: omittedCap
   };
-}
+})

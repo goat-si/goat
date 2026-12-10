@@ -113,3 +113,24 @@ fn wait_condition_maps_only_page_eligible_targets() {
     .unwrap();
     assert!(wait_args_from_condition(&role).is_none());
 }
+
+#[test]
+fn redaction_collection_validation_and_layout() {
+    let mut v = serde_json::json!({"ok":true,"dpr":2,"viewportWidth":800,"viewportHeight":600,"scrollX":0,"scrollY":10,"docWidth":800,"docHeight":1200,"overflow":false,
+       "fields":[{"index":0,"type":"password","autocomplete":null,"name":null,"id":null,"ariaLabel":null,"placeholder":null,"title":null,"labelTexts":["Password"],"value":"abc","maskedByCss":false,"rects":[{"x":1,"y":2,"width":30,"height":20}]}],
+       "texts":[{"index":0,"text":"hello","rects":[{"x":1,"y":3,"width":20,"height":5}]}],"opaque":[{"reason":"iframe","rect":{"x":2,"y":2,"width":50,"height":50}}]});
+    let a = parse_redaction_collection(&v).unwrap();
+    let frame = to_collected_frame(&a);
+    assert_eq!(frame.fields[0].type_.as_deref(), Some("password"));
+    assert_eq!(frame.fields[0].label_texts, ["Password"]);
+    assert_eq!(frame.texts[0].text, "hello");
+    assert!(!frame.overflow);
+    assert!(same_layout(&a, &parse_redaction_collection(&v).unwrap()));
+    v["fields"][0]["rects"][0]["x"] = serde_json::json!(4);
+    assert!(!same_layout(&a, &parse_redaction_collection(&v).unwrap()));
+    v["dpr"] = serde_json::json!(f64::NAN);
+    assert!(parse_redaction_collection(&v).is_none());
+    v["dpr"] = serde_json::json!(2);
+    v["fields"][0].as_object_mut().unwrap().remove("name");
+    assert!(parse_redaction_collection(&v).is_none());
+}

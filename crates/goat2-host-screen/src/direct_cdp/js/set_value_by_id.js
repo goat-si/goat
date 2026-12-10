@@ -1,4 +1,4 @@
-function(args) {
+(function(args) {
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -44,4 +44,4 @@ function(args) {
   el.dispatchEvent(new Event("input", {bubbles:true}));
   el.dispatchEvent(new Event("change", {bubbles:true}));
   return "ok";
-}
+})

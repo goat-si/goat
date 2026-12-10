@@ -1,4 +1,4 @@
-function(args) {
+(function(args) {
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -101,4 +101,4 @@ function(args) {
   sel.removeAllRanges();
   sel.addRange(range);
   return "ok";
-}
+})
