@@ -31,9 +31,10 @@ const PAGE = `<!doctype html>
       modal.textContent = "Opened";
       document.getElementById("status").appendChild(modal);
     });
-    // discipline-allow: test-fixed-sleep the fixture page itself inserts an element later; the test waits on it with waitFor
     // An unrelated widget keeps firing input events on its own field.
+    // discipline-allow: test-fixed-sleep the fixture page's own ticker; nothing in the test reads state after a sleep
     setInterval(function () { document.getElementById("ticker").dispatchEvent(new Event("input", { bubbles: true })); }, 5);
+    // discipline-allow: test-fixed-sleep the fixture page itself inserts an element later; the test waits on it with waitFor
     setTimeout(function () {
       var late = document.createElement("section");
       late.setAttribute("data-testid", "late");
