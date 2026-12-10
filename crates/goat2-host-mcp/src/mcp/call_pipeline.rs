@@ -4,8 +4,26 @@
 use super::*;
 use goat2_host_ports::unshipped::Unshipped;
 
+fn decode_arg<T: serde::de::DeserializeOwned>(
+    args: Value,
+    entry: &Value,
+) -> Result<T, SurfaceResult> {
+    serde_json::from_value(args).map_err(|error| invalid(entry, error.to_string()))
+}
+
+macro_rules! decode_or_invalid {
+    ($args:expr, $entry:expr, $wrap:expr) => {
+        match decode_arg($args, $entry) {
+            Ok(value) => value,
+            Err(error) => return ($wrap)(error),
+        }
+    };
+}
+
 mod authorize;
 mod decode;
+#[cfg(test)]
+mod tests;
 mod validate;
 
 impl Service {
@@ -163,7 +181,7 @@ impl Service {
                 );
             }
             let request: goat2_contracts::CodeRunRequest =
-                serde_json::from_value(args).expect("decoded");
+                decode_or_invalid!(args, e, std::convert::identity);
             return code_run::execute_code_run(self, breaker, grant, &caller, request).await;
         }
         // Bound to the engine when its process started; never taken from the caller's arguments.
@@ -174,7 +192,7 @@ impl Service {
             false
         };
         if path == "workspace.write" {
-            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            let decoded = decode_or_invalid!(args.clone(), e, std::convert::identity);
             if let Err(error) = self.host.authorize_workspace_write(&caller, &decoded).await {
                 return error.into();
             }
@@ -260,7 +278,7 @@ impl Service {
         {
             let target = if path == "machine.trust" {
                 let decoded: api::MachineTrustArgs =
-                    serde_json::from_value(args.clone()).expect("decoded");
+                    decode_or_invalid!(args.clone(), e, std::convert::identity);
                 Some(format!("{}:{}", decoded.pen_node_id, decoded.device_id))
             } else if matches!(
                 path,
@@ -296,7 +314,7 @@ impl Service {
             let (target_task_id, mutates_execution) = match path {
                 "schedule.update" => {
                     let decoded: schedule::ScheduleUpdateArgs =
-                        serde_json::from_value(args.clone()).expect("decoded");
+                        decode_or_invalid!(args.clone(), e, std::convert::identity);
                     let mutates = decoded.prompt.is_some()
                         || decoded.schedule.is_some()
                         || decoded.bind_to_current_thread.is_some()
@@ -305,12 +323,12 @@ impl Service {
                 }
                 "schedule.delete" => {
                     let decoded: schedule::ScheduleDeleteArgs =
-                        serde_json::from_value(args.clone()).expect("decoded");
+                        decode_or_invalid!(args.clone(), e, std::convert::identity);
                     (Some(decoded.scheduled_task_id), true)
                 }
                 "schedule.run" => {
                     let decoded: schedule::ScheduleRunArgs =
-                        serde_json::from_value(args.clone()).expect("decoded");
+                        decode_or_invalid!(args.clone(), e, std::convert::identity);
                     (Some(decoded.task_id), true)
                 }
                 _ => (None, true),

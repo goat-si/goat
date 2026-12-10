@@ -49,13 +49,13 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
         return Some(invalid(e, "Invalid provider search".into()));
     }
     if path == "workspace.search" {
-        let a: api::WorkspaceSearchArgs = serde_json::from_value(args.clone()).expect("decoded");
+        let a: api::WorkspaceSearchArgs = decode_or_invalid!(args.clone(), e, Some);
         if !a.valid() {
             return Some(invalid(e, "Invalid workspace search".into()));
         }
     }
     if path == "workspace.write" {
-        let a: api::WorkspaceWriteArgs = serde_json::from_value(args.clone()).expect("decoded");
+        let a: api::WorkspaceWriteArgs = decode_or_invalid!(args.clone(), e, Some);
         if !a.valid()
             || a.client_request_id.is_empty()
             || a.contents.len() > 32768
@@ -67,7 +67,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
         }
     }
     if path == "workspace.read" {
-        let a: api::WorkspaceReadArgs = serde_json::from_value(args.clone()).expect("decoded");
+        let a: api::WorkspaceReadArgs = decode_or_invalid!(args.clone(), e, Some);
         if a.path.len() > 4096
             || a.path.trim().is_empty()
             || !workspace_path::valid_agent_relative_path(&a.path, false)
@@ -78,7 +78,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
         }
     }
     if path == "workspace.list" {
-        let a: api::WorkspaceListArgs = serde_json::from_value(args.clone()).expect("decoded");
+        let a: api::WorkspaceListArgs = decode_or_invalid!(args.clone(), e, Some);
         if a.path
             .as_ref()
             .is_some_and(|p| p.len() > 4096 || !workspace_path::valid_agent_relative_path(p, true))
@@ -160,8 +160,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             ));
         }
         if path == "thread.send_attachments" {
-            let a: api::ThreadSendAttachmentsArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let a: api::ThreadSendAttachmentsArgs = decode_or_invalid!(args.clone(), e, Some);
             let text =
                 |s: &str, max: usize| !s.trim().is_empty() && s.encode_utf16().count() <= max;
             if a.thread_id.as_ref().is_some_and(|t| !text(t.as_str(), 256))
@@ -206,8 +205,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
         }
     }
     if path == "worktree.remove" {
-        let decoded: api::WorktreeRemoveArgs =
-            serde_json::from_value(args.clone()).expect("decoded");
+        let decoded: api::WorktreeRemoveArgs = decode_or_invalid!(args.clone(), e, Some);
         if decoded.client_request_id.trim().is_empty()
             || decoded.path.is_some() == decoded.thread_id.is_some()
             || decoded
@@ -223,8 +221,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
         }
     }
     if path == "worktree.cleanup" {
-        let decoded: api::WorktreeCleanupArgs =
-            serde_json::from_value(args.clone()).expect("decoded");
+        let decoded: api::WorktreeCleanupArgs = decode_or_invalid!(args.clone(), e, Some);
         if decoded.client_request_id.trim().is_empty() {
             return Some(invalid(e, "clientRequestId is required".into()));
         }
@@ -348,7 +345,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
     match path {
         "environment.settings_read" => {
             let decoded: api::EnvironmentSettingsReadArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+                decode_or_invalid!(args.clone(), e, Some);
             if let Some(keys) = &decoded.keys
                 && let Err(err) = crate::control::settings::validate_read_keys(keys)
             {
@@ -357,7 +354,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
         }
         "environment.settings_update" => {
             let decoded: api::EnvironmentSettingsUpdateArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+                decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -366,8 +363,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "provider.set_enabled" => {
-            let decoded: api::ProviderSetEnabledArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::ProviderSetEnabledArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -376,8 +372,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "provider.update" => {
-            let decoded: api::ProviderUpdateArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::ProviderUpdateArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -392,8 +387,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "provider.set_default" => {
-            let decoded: api::ProviderSetDefaultArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::ProviderSetDefaultArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -409,8 +403,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "provider.check" => {
-            let decoded: api::ProviderCheckArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::ProviderCheckArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -423,8 +416,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.status" => {
-            let decoded: api::MachineStatusArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineStatusArgs = decode_or_invalid!(args.clone(), e, Some);
             if decoded
                 .node_id
                 .as_deref()
@@ -434,8 +426,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.connect" => {
-            let decoded: api::MachineConnectArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineConnectArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -451,8 +442,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.trust" => {
-            let decoded: api::MachineTrustArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineTrustArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -464,8 +454,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.forget" => {
-            let decoded: api::MachineForgetArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineForgetArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -474,8 +463,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.cordon" => {
-            let decoded: api::MachineCordonArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineCordonArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -486,8 +474,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.uncordon" => {
-            let decoded: api::MachineUncordonArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineUncordonArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -498,8 +485,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.drain" => {
-            let decoded: api::MachineDrainArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineDrainArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -510,8 +496,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.complete_drain" => {
-            let decoded: api::MachineCompleteDrainArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineCompleteDrainArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -522,8 +507,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.hide" | "machine.unhide" => {
-            let decoded: api::MachineHideArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineHideArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -532,8 +516,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.decommission" => {
-            let decoded: api::MachineDecommissionArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachineDecommissionArgs = decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
@@ -553,7 +536,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
         }
         "machine.decommission_status" => {
             let decoded: api::MachineDecommissionStatusArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+                decode_or_invalid!(args.clone(), e, Some);
             if (decoded.node_id.is_some() || decoded.host.is_some())
                 && let Err(message) =
                     drain_target_args(decoded.node_id.as_deref(), decoded.host.as_deref())
@@ -562,8 +545,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "machine.placement" => {
-            let decoded: api::MachinePlacementArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: api::MachinePlacementArgs = decode_or_invalid!(args.clone(), e, Some);
             for (field, val) in [
                 ("platform", decoded.platform.as_deref()),
                 (
@@ -578,8 +560,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "schedule.create" => {
-            let decoded: schedule::ScheduleCreateArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: schedule::ScheduleCreateArgs = decode_or_invalid!(args.clone(), e, Some);
             if let Err(message) = schedule::validate_create(&decoded) {
                 return Some(invalid(e, message));
             }
@@ -591,15 +572,13 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "schedule.list" => {
-            let decoded: schedule::ScheduleListArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: schedule::ScheduleListArgs = decode_or_invalid!(args.clone(), e, Some);
             if let Err(message) = schedule::validate_list(&decoded) {
                 return Some(invalid(e, message));
             }
         }
         "schedule.update" => {
-            let decoded: schedule::ScheduleUpdateArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: schedule::ScheduleUpdateArgs = decode_or_invalid!(args.clone(), e, Some);
             if let Err(message) = schedule::validate_update(&decoded) {
                 return Some(invalid(e, message));
             }
@@ -615,36 +594,34 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             }
         }
         "schedule.delete" => {
-            let decoded: schedule::ScheduleDeleteArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: schedule::ScheduleDeleteArgs = decode_or_invalid!(args.clone(), e, Some);
             if let Err(message) = schedule::validate_delete(&decoded) {
                 return Some(invalid(e, message));
             }
         }
         "schedule.run" => {
-            let decoded: schedule::ScheduleRunArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+            let decoded: schedule::ScheduleRunArgs = decode_or_invalid!(args.clone(), e, Some);
             if let Err(message) = schedule::validate_run(&decoded) {
                 return Some(invalid(e, message));
             }
         }
         "schedule.delivery_list" => {
             let decoded: schedule::ScheduleDeliveryListArgs =
-                serde_json::from_value(args.clone()).expect("decoded");
+                decode_or_invalid!(args.clone(), e, Some);
             if let Err(message) = schedule::validate_delivery_list(&decoded) {
                 return Some(invalid(e, message));
             }
         }
         "appearance.theme_set" => {
             let decoded: goat2_contracts::AppearanceThemeSetInput =
-                serde_json::from_value(args.clone()).expect("decoded");
+                decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
         }
         "machine.color_set" => {
             let decoded: goat2_contracts::MachineColorSetInput =
-                serde_json::from_value(args.clone()).expect("decoded");
+                decode_or_invalid!(args.clone(), e, Some);
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
