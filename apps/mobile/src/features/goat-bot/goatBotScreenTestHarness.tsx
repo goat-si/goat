@@ -395,6 +395,7 @@ vi.mock("../../native/GoatComposerEditor", async () => {
             props.placeholder?.startsWith("Message ") ? "Message GOAT Bot" : props.placeholder
           }
           data-style={JSON.stringify(props.textStyle)}
+          data-replace-revision={props.replaceRevision}
           value={props.value}
           readOnly={props.readOnly === true || props.editable === false}
           onChange={(event) => props.onChangeText(event.currentTarget.value)}

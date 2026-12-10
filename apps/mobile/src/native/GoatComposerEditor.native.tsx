@@ -127,6 +127,7 @@ export function ComposerEditor({
   ref,
   skills = EMPTY_SKILLS,
   selection,
+  replaceRevision,
   style,
   textStyle,
   onChangeText,
@@ -146,6 +147,16 @@ export function ComposerEditor({
   const [nativeEventSnapshots, setNativeEventSnapshots] = useState<
     ReadonlyArray<ComposerNativeEventSnapshot>
   >([]);
+  // The text the parent last replaced itself (Send clears the box); null until it replaces any.
+  const [replacement, setReplacement] = useState<{
+    readonly revision: number | undefined;
+    readonly value: string | null;
+  }>(() => ({ revision: replaceRevision, value: null }));
+  let replacedValue = replacement.value;
+  if (replacement.revision !== replaceRevision) {
+    replacedValue = props.value;
+    setReplacement({ revision: replaceRevision, value: props.value });
+  }
   // Tokens advance from the previous committed value; render-phase state keeps
   // an abandoned render from leaking a trailing token into the next one.
   const [confirmedTokens, setConfirmedTokens] = useState(() => ({
@@ -232,6 +243,7 @@ export function ComposerEditor({
     selection ?? null,
     mostRecentEventCount,
     nativeEventSnapshots,
+    replacedValue,
   );
   const acknowledgesLatestNativeEvent = isComposerNativeEcho(
     props.value,

@@ -25,7 +25,11 @@ export function resolveComposerControlledEventCount(
   selection: ComposerEditorSelection | null,
   mostRecentEventCount: number,
   snapshots: ReadonlyArray<ComposerNativeEventSnapshot>,
+  replacedValue: string | null = null,
 ): number {
+  // The parent replaced the text itself (Send clears the box): it wins over native edits React has
+  // not rendered yet, even when an older native event or the mount state had the same text.
+  if (replacedValue === value) return mostRecentEventCount;
   let newestValueEventCount: number | null = null;
   for (let index = snapshots.length - 1; index >= 0; index -= 1) {
     const snapshot = snapshots[index];

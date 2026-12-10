@@ -419,3 +419,81 @@ it("renders a recovered response whose source is missing as its existing neutral
     await act(async () => root.unmount());
   }
 });
+
+
+// GOAT Bot's composer passes no controlled selection and clears the box itself on Send. While the
+// app is busy (a reply streaming), the last keystrokes and the Send tap reach React in one batch.
+function SentBox({ sendRef }: { readonly sendRef: { current: (() => void) | null } }) {
+  const [box, setBox] = useState({ text: "", sent: 0 });
+  sendRef.current = () => setBox((current) => ({ text: "", sent: current.sent + 1 }));
+  return (
+    <ComposerEditor
+      value={box.text}
+      replaceRevision={box.sent}
+      onChangeText={(text) => setBox((current) => ({ ...current, text }))}
+      onSelectionChange={() => {}}
+    />
+  );
+}
+
+async function sendAfterTyping(
+  steps: (box: { readonly type: (value: string) => void; readonly send: () => void }) => Promise<void>,
+) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  native.value = "";
+  native.selection = { start: 0, end: 0 };
+  native.eventCount = 0;
+  native.tokensJson = "[]";
+  native.writes = [];
+  const sendRef = { current: null as (() => void) | null };
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<SentBox sendRef={sendRef} />));
+  try {
+    await steps({
+      type: (value) => native.onChange?.({ nativeEvent: nativeEdit(value, value.length) }),
+      send: () => sendRef.current?.(),
+    });
+    return native.value;
+  } finally {
+    await act(async () => root.unmount());
+  }
+}
+
+it("clears the box on Send when the first keystroke and Send arrive together", async () => {
+  expect(
+    await sendAfterTyping(async (box) => {
+      await act(async () => {
+        box.type("k");
+        box.send();
+      });
+    }),
+  ).toBe("");
+});
+
+it("clears a short Korean message whose keyboard delete passed through an empty box", async () => {
+  // ㄴ, then the keyboard deletes the syllable (an empty box) and inserts 네, then Send.
+  expect(
+    await sendAfterTyping(async (box) => {
+      await act(async () => box.type("ㄴ"));
+      await act(async () => {
+        box.type("");
+        box.type("네");
+        box.send();
+      });
+    }),
+  ).toBe("");
+});
+
+it("clears the second message when it is typed and sent in one batch after the first", async () => {
+  expect(
+    await sendAfterTyping(async (box) => {
+      await act(async () => box.type("first"));
+      await act(async () => box.send());
+      await act(async () => {
+        box.type("o");
+        box.type("ok");
+        box.send();
+      });
+    }),
+  ).toBe("");
+});

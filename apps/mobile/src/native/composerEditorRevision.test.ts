@@ -164,3 +164,26 @@ describe("typing immediately before an intercepted paste", () => {
     expect(acknowledgeComposerNativeEvent(2, 1)).toBeNull();
   });
 });
+
+describe("a value the parent replaced itself", () => {
+  // The box was empty at mount (assumed revision 0); the person typed "k" (native revision 1) and
+  // sent it before React rendered the keystroke. The parent's empty box is the sent-message clear.
+  const snapshots = [
+    { eventCount: 0, value: "", selection: null },
+    { eventCount: 1, value: "k", selection: { start: 1, end: 1 } },
+  ];
+
+  it("would otherwise stamp the clear with the stale empty revision", () => {
+    expect(resolveComposerControlledEventCount("", null, 1, snapshots)).toBe(0);
+  });
+
+  it("is current at the latest native revision even when an older revision had the same text", () => {
+    expect(resolveComposerControlledEventCount("", null, 1, snapshots, "")).toBe(1);
+  });
+
+  it("stops overriding once the box moves on from the replaced text", () => {
+    expect(resolveComposerControlledEventCount("k", { start: 1, end: 1 }, 1, snapshots, "")).toBe(1);
+    expect(resolveComposerControlledEventCount("", null, 1, snapshots, "other")).toBe(0);
+  });
+});
+

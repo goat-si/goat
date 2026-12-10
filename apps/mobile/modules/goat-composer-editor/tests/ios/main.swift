@@ -144,6 +144,32 @@ do {
 }
 
 // Two frames: compare original data so a still image cannot satisfy this check.
+do {
+  // A Japanese, Chinese or predictive keyboard is still composing when Send clears the box.
+  let view = makeEditor("")
+  view.editor.insertText("送信")
+  view.editor.setMarkedText("し", selectedRange: NSRange(location: 1, length: 0))
+  check(view.editor.markedTextRange != nil, "Harness could not start an IME composition")
+  view.apply("", tokensJson: "[]")
+  check(view.text == "", "A controlled clear during an IME composition left the sent text in the box: \(view.text)")
+  check(view.editor.markedTextRange == nil, "The cleared box kept the IME composition")
+  check(view.editor.selectedRange == NSRange(location: 0, length: 0), "The cleared box kept a stale caret")
+  print("Controlled clear during an IME composition passed")
+}
+
+do {
+  // A chip redraw on the text being composed still waits for the composition to finish.
+  let view = makeEditor("hi @README.md ", tokensJson: mention("README.md", at: 3))
+  view.editor.selectedRange = NSRange(location: view.editor.textStorage.length, length: 0)
+  view.editor.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0))
+  check(view.editor.markedTextRange != nil, "Harness could not start an IME composition after a chip")
+  let composing = view.text
+  view.apply(composing, tokensJson: mention("Readme", at: 3))
+  check(view.editor.markedTextRange != nil, "A same-text chip redraw tore down the IME composition")
+  check(view.text == composing, "A same-text chip redraw changed the composing text")
+  print("Same-text redraw during an IME composition deferred")
+}
+
 private let gifBytes = Data(base64Encoded: "R0lGODlhAQABAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAAIBAABBAQAIfkEAAoAAAAsAAAAAAEAAQCBAP8AAAAAAAAAAAAACAQAAQQEADs=")!
 private let gifProvider = NSItemProvider()
 gifProvider.registerDataRepresentation(forTypeIdentifier: UTType.gif.identifier, visibility: .all) { completion in

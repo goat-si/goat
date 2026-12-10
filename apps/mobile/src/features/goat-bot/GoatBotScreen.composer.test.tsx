@@ -114,6 +114,27 @@ it("keeps Send in place, neutral and disabled while the box is empty, then sends
   }
 });
 
+it("tells the editor each Send replaced the box, so a clear wins over keystrokes it has not drawn", async () => {
+  const chat = await open(<GoatBotScreen visible />);
+  try {
+    const revision = () => chat.box()?.getAttribute("data-replace-revision");
+    await typeInto(chat.view.container, "네");
+    const typed = revision();
+    await act(async () => chat.send()?.click());
+    expect(chat.box()?.value).toBe("");
+    const firstSend = revision();
+    expect(firstSend).not.toBe(typed);
+    // The same text sent again is a new replacement too: the box was empty before both sends.
+    await typeInto(chat.view.container, "네");
+    expect(revision()).toBe(firstSend);
+    await act(async () => chat.send()?.click());
+    expect(chat.box()?.value).toBe("");
+    expect(revision()).not.toBe(firstSend);
+  } finally {
+    await chat.view.unmount();
+  }
+});
+
 it("draws a member's composer in the theme's neutrals, never its color", async () => {
   const scout = {
     botId: "scout",

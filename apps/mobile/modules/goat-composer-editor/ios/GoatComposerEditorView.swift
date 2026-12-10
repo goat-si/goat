@@ -802,6 +802,10 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
   }
 
   public func textViewDidChange(_ textView: UITextView) {
+    // A controlled replacement commits the IME composition first; its callback is not an edit.
+    guard !isApplyingControlledValue else {
+      return
+    }
     applyRequestedSelectionAfterComposition()
     emitTextChange()
   }
@@ -886,12 +890,20 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
 
   private func applyControlledDocument(force: Bool = false) {
     // Rebuilding the attributed string tears down an active IME composition.
-    // Skip while marked text exists; committing the composition sends a new
-    // value from JS, and that update rebuilds, keeping any skipped force.
+    // Same-text redraws (chips, typography) wait while marked text exists;
+    // committing the composition sends a new value from JS, and that update
+    // rebuilds, keeping any skipped force.
     if textView.markedTextRange != nil {
-      hasDeferredForcedRebuild = hasDeferredForcedRebuild || force
-      updatePlaceholderVisibility()
-      return
+      guard textView.serializedText() != value else {
+        hasDeferredForcedRebuild = hasDeferredForcedRebuild || force
+        updatePlaceholderVisibility()
+        return
+      }
+      // A different value is a controlled replacement, such as Send clearing the box: end the
+      // composition so the keyboard drops it, then apply the new text (as Android does).
+      isApplyingControlledValue = true
+      textView.unmarkText()
+      isApplyingControlledValue = false
     }
     let shouldForce = force || hasDeferredForcedRebuild
     let currentSource = textView.serializedText()

@@ -12,6 +12,7 @@ export function ComposerEditor({
   skills: _skills,
   appChipIconUris: _appChipIconUris,
   selection,
+  replaceRevision: _replaceRevision,
   onPasteImages,
   onPasteText: _onPasteText,
   style,
