@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// Opt-in, non-blocking Windows Authenticode signing through SignPath Foundation for the GOAT 2 release
-// (.github/workflows/goat2-release.yml, Windows legs of desktop_other; runbook docs/operations/windows-signpath.md).
+// Opt-in Windows Authenticode signing through SignPath Foundation for the GOAT 2 release
+// (.github/workflows/goat2-windows-release.yml, job desktop_windows; runbook docs/operations/windows-signpath.md).
 // Modeled on lidge-jun/opencodex scripts/ci/windows-signing-plan.sh and apply-signed-windows-artifact.ps1.
 //
-// Signing improves a release and must never cost one. plan, apply and rebuild-installer always exit 0; stage and
-// verify exit 1 on a problem (the workflow's stage step continues on error, and a failed stage skips that signing):
+// A failed signing step never breaks the build itself: plan, apply, rebuild-installer and result always exit 0, and a
+// part that is not signed ships unsigned. stage and verify exit 1 on a problem (the workflow's stage step continues on
+// error, and a failed stage skips that signing). result then counts what was signed, and the workflow fails an
+// enforced leg (a dry run, or GOAT2_SIGNPATH_REQUIRED on) short of 3/3, so a refused request never looks green:
 //   plan               Decide once per leg whether to sign (mode=sign|skip, policy, trust) into GITHUB_OUTPUT.
 //   apply              Swap SignPath-signed files over the unsigned ones, all or nothing, only after each signed
 //                      file passed the Authenticode check; any failure keeps every unsigned original
@@ -14,6 +16,9 @@
 //                      (rebuilt=true|false into GITHUB_OUTPUT).
 //   stage              Copy the first-party executables (built from this repository) out of --bin-dir for upload.
 //   verify             Check Authenticode on files (exit 1 on a problem), e.g. on a downloaded release file.
+//   result             Count the signed parts of a leg (binaries set; desktop exe only once the installer was rebuilt
+//                      around it; installer) into signed_count, signed_total=3 and blocking=true|false
+//                      (signpath_signed_count=N/3 in the step summary).
 import { createHash } from "node:crypto";
 import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -438,8 +443,52 @@ function parseCliArgs(
   return { values, lists };
 }
 
+/**
+ * Whether a Windows build must be fully signed: signing is on and the run is a dry run (the evidence run for SignPath)
+ * or GOAT2_SIGNPATH_REQUIRED is on. A published release without it ships unsigned parts with a warning.
+ */
+export function isSigningEnforced(policy: { readonly enabled: string; readonly required: string; readonly dryRun: string }): boolean {
+  return policy.enabled.trim() === "on" && (policy.dryRun !== "false" || policy.required.trim() === "on");
+}
+
+export interface SigningResult {
+  readonly binaries: boolean;
+  /** Counted only when the installer was rebuilt around the signed exe: otherwise the shipped installer holds the unsigned one. */
+  readonly desktopExe: boolean;
+  readonly installer: boolean;
+  readonly signedCount: number;
+  readonly total: 3;
+  readonly enforced: boolean;
+  readonly blocking: boolean;
+}
+
+/** What a leg's signing steps reported (their outputs, passed as env), counted. */
+export function signingResult(env: Readonly<Record<string, string | undefined>>): SigningResult {
+  const binaries = env["SIGNED_BIN"] === "true";
+  const desktopExe = env["SIGNED_EXE"] === "true" && env["REBUILT_INSTALLER"] === "true";
+  const installer = env["SIGNED_SETUP"] === "true";
+  const signedCount = [binaries, desktopExe, installer].filter(Boolean).length;
+  const enforced = isSigningEnforced({
+    enabled: env["GOAT2_SIGNPATH_ENABLED"] ?? "",
+    required: env["GOAT2_SIGNPATH_REQUIRED"] ?? "",
+    dryRun: env["DRY_RUN"] ?? "",
+  });
+  return { binaries, desktopExe, installer, signedCount, total: 3, enforced, blocking: enforced && signedCount < 3 };
+}
+
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === "result") {
+    const result = signingResult(io.env);
+    const key = /^win-(x64|arm64)$/u.test(io.env["MATRIX_KEY"] ?? "") ? io.env["MATRIX_KEY"] : "unknown";
+    const unsigned = (["binaries", "desktopExe", "installer"] as const).filter((part) => !result[part]);
+    const line = `signpath_signed_count=${result.signedCount}/3 (${key}); unsigned: ${unsigned.join(", ") || "none"}`;
+    await writeOutputs(io, `signed_count=${result.signedCount}\nsigned_total=3\nblocking=${result.blocking}\n`);
+    await writeSummary(io, line);
+    if (result.blocking) io.write(`::error::${line}\n`);
+    else if ((io.env["GOAT2_SIGNPATH_ENABLED"] ?? "").trim() === "on" && unsigned.length > 0) io.write(`::warning::${line}\n`);
+    return 0;
+  }
   if (command === "plan") {
     let plan: SigningPlan;
     try {

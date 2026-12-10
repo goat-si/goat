@@ -1,15 +1,19 @@
 # Windows Authenticode signing through SignPath
 
 GOAT 2 can Authenticode-sign its Windows release files through [SignPath Foundation](https://signpath.org), the free
-code signing service for open source projects. The release workflow carries the integration, and it is **off**: until
-the repository variable `GOAT2_SIGNPATH_ENABLED` is `on` and the SignPath secret and variables are set,
-every Nightly, Stable and dry-run build ships the same unsigned Windows files as before, and no SignPath step runs.
-When it is on, signing still never fails a release: every SignPath step continues on error, and a signed file replaces
-the unsigned one only after its signature verified. On any failure the leg logs a warning and ships the unsigned file.
+code signing service for open source projects. The integration is **off**: until the repository variable
+`GOAT2_SIGNPATH_ENABLED` is `on`, every Nightly, Stable and dry-run build ships the same unsigned Windows files as before,
+built inside the release run, and no SignPath step runs.
 
-The design follows lidge-jun/opencodex (`scripts/ci/windows-signing-plan.sh`, `scripts/ci/apply-signed-windows-artifact.ps1`,
-`structure/ops/windows-code-signing.md`), adapted to GOAT 2's NSIS installer and its two Windows legs (`win-x64`,
-`win-arm64` in `desktop_other` of `.github/workflows/goat2-release.yml`).
+When it is on, the Windows legs (`win-x64`, `win-arm64`) leave `.github/workflows/goat2-release.yml` and are built and signed
+in a run of `.github/workflows/goat2-windows-release.yml` of their own, on GitHub-hosted runners only. A failed signing
+request never breaks the build itself: the part ships unsigned. What was signed is always counted and shown as
+`signpath_signed_count=N/6`, and a dry run fails below 6/6, so a refused request never looks green. A published release
+fails below 6/6 only when `GOAT2_SIGNPATH_REQUIRED` is `on`.
+
+The signing steps follow the opencodex release workflow (lidge-jun/opencodex `scripts/ci/windows-signing-plan.sh`,
+`scripts/ci/apply-signed-windows-artifact.ps1`, `structure/ops/windows-code-signing.md`), adapted to GOAT 2's NSIS installer.
+
 
 ## What gets signed
 
@@ -28,22 +32,63 @@ The binary list comes from `firstPartyWindowsBinaries()` in `scripts/release/win
 add it to the `windows-binaries` configuration too; until then SignPath returns it unsigned, the swap refuses the
 whole set, and the leg ships all five unsigned with a warning.
 
+
+## Why the Windows files are built in a run of their own
+
+SignPath's GitHub connector checks, for open source projects, that "all jobs of the GitHub workflow leading up to the
+signing request were executed on GitHub-hosted agents", and the policy `runners.require_github_hosted` "ensure[s] that all
+jobs of the workflow are executed on Github-hosted runners"
+([SignPath: GitHub](https://docs.signpath.io/trusted-build-systems/github)). Release run 48600638482 had all six
+requests refused with "At least one job that had an impact on the artifact creation was executed on a non-github-hosted
+runner". The release run builds macOS on the Mac Studio and Linux on lidge, and a reusable workflow would run inside that
+same run, so the Windows legs are dispatched as a separate run. Every job of `goat2-windows-release.yml` runs on a
+GitHub-hosted runner, and `scripts/release/signpath-workflows.test.ts` fails if the file names a self-hosted runner anywhere.
+
+1. `goat2-release.yml` `prepare` sees `GOAT2_SIGNPATH_ENABLED` on and drops the Windows legs from `desktop_other` and
+   `host_xbuild` (route `windows-run`).
+2. Its hosted job `windows_signpath` uploads a request record (`windows-signing-request-<run id>-<attempt>`: commit, tag,
+   version, channel, dry run, request id) and dispatches `goat2-windows-release.yml` on the release commit itself: the tag
+   for a tag push, or `goat2` for a workflow_dispatch run, and then only while `goat2` is at that commit. The Windows run
+   starts on that commit, so SignPath's origin data names the commit it builds.
+3. The Windows run's `prepare` refuses to build unless its inputs are well formed, its own commit is the release commit,
+   its ref is the tag or `goat2`, the commit is on `goat2`, the requesting run is an in-progress `goat2-release.yml` run of
+   that commit and attempt whose `windows_signpath` job still runs, and the request record it uploaded names exactly
+   this build. A hand-made dispatch with another tag or dry-run value has no matching record.
+4. `host_xbuild` cross-builds the Windows host binaries on `ubuntu-24.04` (set `GOAT2_WINDOWS_HOSTED_XBUILD` to `off` to build
+   them natively on the Windows runners instead), and `desktop_windows` packages, signs, verifies and smoke-tests each leg
+   on `windows-2025` / `windows-11-arm`, with the same step text as `desktop_other` for every shared step.
+5. Each leg writes `<key>-handoff.json` with the SHA-256 and size of every file it hands over, bound to the commit, tag,
+   version, channel, dry run, request and Windows run.
+6. `windows_signpath` waits (up to 300 minutes), checks that the run that finished is the one it dispatched, downloads
+   each leg's files, verifies them against the handoff manifest (exact file set, SHA-256 and size), counts
+   `signpath_signed_count=N/6` into its summary and output, and hands the files to `assemble` under the usual
+   `win-<arch>-assets` and `win-<arch>-reports` names. If the Windows run failed, it still counts what was handed over
+   (a missing leg counts 0/3) and then fails.
+
+With signing off, nothing of this runs: the Windows legs are built in the release run as before, unsigned.
+
 ## How a Windows leg signs
 
 Authenticode rewrites the bytes of each file, so each file is signed at the one point where nothing later changes it:
 
 1. **Plan** (`windows-signing.ts plan`) decides once per leg and writes `mode`, `policy` and `trust` outputs.
-2. **First-party binaries**, after the Rust and Pen builds (or the lidge cross-build download) and before packaging:
+2. **Is anyone still waiting?** Before each of the three requests the leg checks that the release run's
+   `windows_signpath` job is still running. If it was cancelled, timed out or failed, the leg stops instead of asking
+   SignPath (and an approver) to sign files nobody will collect.
+3. **First-party binaries**, after the Rust and Pen builds (or the hosted cross-build download) and before packaging:
    `stage` copies them out, the artifact goes to SignPath, and `apply` swaps the signed copies into
    `target/<triple>/release/`. The packager then puts the signed copies into both the server zip and the desktop bundle.
-3. **Desktop exe**: when the plan signs, the packager runs with `--windows-stage-dir $RUNNER_TEMP/ws`, so the fused
-   app folder and `installer.nsi` survive packaging. The fused exe goes to SignPath (Electron fuses and the
-   `app.asar` integrity resource are written first, so the signature covers them), `apply` swaps it into
-   `ws/app/`, and `rebuild-installer` runs `makensis` again. A failed rebuild restores the earlier installer.
-4. **Installer**: the setup exe goes to SignPath and `apply` swaps it into `release-platform/`.
-5. **Verify** (the existing step) installs the final setup exe silently, smoke-tests the installed binaries, and, for
-   every part the steps above reported signed, checks its Authenticode signature
+4. **Desktop exe**: the packager runs with `--windows-stage-dir $RUNNER_TEMP/ws`, so the fused app folder and
+   `installer.nsi` survive packaging. The fused exe goes to SignPath (Electron fuses and the `app.asar` integrity resource
+   are written first, so the signature covers them), `apply` swaps it into `ws/app/`, and `rebuild-installer` runs
+   `makensis` again. A failed rebuild restores the earlier installer.
+5. **Installer**: the setup exe goes to SignPath and `apply` swaps it into `release-platform/`.
+6. **Verify** installs the final setup exe silently, smoke-tests the installed binaries, and, for every part the steps
+   above reported signed, checks its Authenticode signature
    (`verify-release-artifacts.ts platform --expect-authenticode <trust> --authenticode-scopes <list>`).
+7. **Count** (`windows-signing.ts result`) writes `signpath_signed_count=N/3` for the leg: the binaries set, the desktop exe
+   (only when the installer was rebuilt around it, otherwise the shipped installer holds the unsigned exe) and the
+   installer. The leg writes its handoff manifest and uploads its files, then fails if signing is enforced and N < 3.
 
 `apply` is all or nothing for its set. It swaps nothing unless the SignPath step succeeded, every file came back
 under its own name at the artifact root, every returned file differs from the unsigned one, every signature passes for
@@ -55,34 +100,42 @@ over the signed bytes, and the in-app updater installs the same setup exe the re
 
 ## Turning it on
 
-The plan reads one secret and four repository variables (Settings > Secrets and variables > Actions):
+The plan reads one secret and four repository variables (Settings > Secrets and variables > Actions); two more
+variables tune the run:
 
 | Name | Kind | Value |
 |---|---|---|
-| `GOAT2_SIGNPATH_ENABLED` | variable | `on` to sign; anything else (or unset) keeps signing off |
+| `GOAT2_SIGNPATH_ENABLED` | variable | `on` to build Windows in the GitHub-hosted run and sign; anything else (or unset) keeps signing off |
 | `SIGNPATH_API_TOKEN` | secret | API token of the SignPath CI user (submitter role on the project) |
 | `SIGNPATH_ORGANIZATION_ID` | variable | SignPath organization ID (a GUID) |
 | `SIGNPATH_PROJECT_SLUG` | variable | `goat2` |
 | `SIGNPATH_SIGNING_POLICY_SLUG` | variable | `test-signing` during onboarding, `release-signing` once the certificate is issued |
+| `GOAT2_SIGNPATH_REQUIRED` | variable | `on` to fail a published release that is not fully signed (6/6); unset ships unsigned parts with a warning |
+| `GOAT2_WINDOWS_HOSTED_XBUILD` | variable | `off` to build the Windows host binaries natively on the Windows runners instead of cross-building them on `ubuntu-24.04` |
 
 What a run does:
 
 | Configuration | Dry run (`goat2-dryrun-v*` tag, or dispatch without publish) | Published release |
 |---|---|---|
-| `GOAT2_SIGNPATH_ENABLED` not `on` | unsigned, no SignPath step runs | unsigned, no SignPath step runs |
-| on, but the token or a variable is missing or malformed | unsigned, with a warning | unsigned, with a warning |
-| `test-signing` (any policy other than `release-signing`) | test-signed; verified for test trust | unsigned, with a notice: a test certificate never ships |
-| `release-signing` | signed and verified as trusted | signed and verified as trusted |
+| `GOAT2_SIGNPATH_ENABLED` not `on` | unsigned, built in the release run, no SignPath step | unsigned, built in the release run, no SignPath step |
+| on, but the token or a variable is missing or malformed | Windows run, unsigned, **fails** (0/6) | Windows run, unsigned, warning (fails with `GOAT2_SIGNPATH_REQUIRED` on) |
+| `test-signing` (any policy other than `release-signing`) | test-signed and verified for test trust; fails below 6/6 | unsigned with a notice: a test certificate never ships (fails with `GOAT2_SIGNPATH_REQUIRED` on) |
+| `release-signing` | signed and verified as trusted; fails below 6/6 | signed and verified as trusted; below 6/6 a warning, or a failure with `GOAT2_SIGNPATH_REQUIRED` on |
 
 Malformed means an organization ID that is not a GUID or a slug outside `[a-z0-9-]`; those values reach a step
 output and the SignPath API, so the plan refuses them instead of passing them through. Dry runs never reach the
 `publish` job, so test-signed files exist only as short-lived workflow artifacts.
 
-When signing is on, the `desktop_other` timeout grows from 120 to 180 minutes: each Windows leg sends up to three
-signing requests, each SignPath step gives up after 15 minutes (840 s of waiting), after which the leg ships that part
-unsigned, and the second `makensis` run (about 9 minutes for Stable's solid lzma) and the uploads need room too.
+A dispatched release (Actions > GOAT 2 Release > Run workflow) with signing on works only for the commit at the tip of
+`goat2`: the Windows run must start on the release commit itself. For an older commit, push a `goat2-dryrun-v<version>`
+(or `goat2-v<version>`) tag at it; `windows_signpath` says so when it refuses.
+
+Timeouts: the Windows run's legs get 180 minutes (three SignPath requests capped at 15 minutes each, 840 s of waiting,
+the second `makensis`, about 9 minutes for Stable's solid lzma, and up to 90 minutes of waiting for the hosted
+cross-build); `windows_signpath` waits up to 300 minutes inside its 330.
 
 ## SignPath project setup
+
 
 1. **Apply to SignPath Foundation** for the open source program with the public repository (`goat-si/goat`, branch
    `goat2`). Foundation requires a code signing policy page and the attribution "Free code signing provided by
@@ -91,14 +144,11 @@ unsigned, and the second `makensis` run (about 9 minutes for Stable's solid lzma
 2. **Create the project** `goat2` with the GitHub repository as its source, and link the trusted build system
    **GitHub.com** (SignPath's GitHub Actions connector). Foundation signs only artifacts the connector can trace to a
    GitHub-hosted run of this repository; both Windows legs run on GitHub-hosted runners (`windows-2025`,
-   `windows-11-arm`). Their Rust binaries must not come from a self-hosted job either: release run 48600638482
-   had all six requests refused with "At least one job that had an impact on the artifact creation was executed on a
-   non-github-hosted runner" because the Windows legs packaged binaries cross-built on lidge. With
-   `GOAT2_SIGNPATH_ENABLED` on, `host_xbuild` therefore cross-builds the Windows binaries on hosted `ubuntu-24.04` (with
-   `LIDGE_RUNNERS` off the Windows legs build them natively). SignPath's policy reference words the rule as "all jobs
-   of the workflow", and the same run still has self-hosted jobs (`linux-x64` and the `linux-arm64` cross-build on
-   lidge, macOS on the Mac Studio). If a signed run is refused again with that message, those jobs count too, and the
-   Windows legs need a GitHub-hosted-only workflow run of their own.
+2. **Create the project** `goat2` with the GitHub repository as its source, and link the trusted build system
+   **GitHub.com** (SignPath's GitHub Actions connector). Foundation signs only artifacts the connector can trace to a run
+   of this repository whose every job ran on a GitHub-hosted runner: the requests come from
+   `.github/workflows/goat2-windows-release.yml` runs, never from `goat2-release.yml`.
+
 3. **Create the three artifact configurations** below. Every GitHub artifact reaches SignPath as a zip, so each one
    starts with `<zip-file>` and names the files at the zip root.
 4. **Create the signing policies** `test-signing` (test certificate, no approval) and `release-signing` (the
@@ -159,24 +209,29 @@ resource. Confirm with SignPath during onboarding that the Foundation certificat
 the `windows-desktop-exe` configuration out: that request then fails at once without an approval, the installer keeps
 the unsigned app exe, and the binaries and the installer are still signed.
 
+
 ## Testing without publishing
 
-With `SIGNPATH_SIGNING_POLICY_SLUG=test-signing` and signing on, start a dry run: dispatch **GOAT 2 Release** on
-`goat2` with publish off, or push a `goat2-dryrun-v<version>` tag. Both Windows legs send their three requests
-with the test certificate, verify the signatures with test trust (the self-signed test root is untrusted on the runner,
-so a hash-valid signature with status `UnknownError` or `NotTrusted` passes, `HashMismatch` never does), install and
-smoke-test the signed installer, and keep the result as the `win-<arch>-assets` workflow artifact for three days.
-Each step summary lists what was signed and the reason for anything that shipped unsigned. That run is the evidence
-SignPath asks for before it issues the Foundation certificate.
+With `SIGNPATH_SIGNING_POLICY_SLUG=test-signing` and signing on, push a `goat2-dryrun-v<version>` tag (or dispatch
+**GOAT 2 Release** on `goat2` with publish off, for `goat2`'s tip). The release run's `windows_signpath` job links the
+**GOAT 2 Windows release** run it dispatched in its summary. Both Windows legs there send their three requests with
+the test certificate, verify the signatures with test trust (the self-signed test root is untrusted on the runner, so
+a hash-valid signature with status `UnknownError` or `NotTrusted` passes, `HashMismatch` never does), install and smoke-test the
+signed installer, and keep the result as the `win-<arch>-assets` workflow artifact for three days. Each leg's summary
+lists `signpath_signed_count=N/3` and the reason for anything that shipped unsigned; `windows_signpath`'s summary shows
+`signpath_signed_count=N/6`. A green dry run means 6/6; anything less fails it. That run is the evidence SignPath asks
+for before it issues the Foundation certificate.
 
 ## Switching to the production certificate
 
-Once SignPath issues it, set `SIGNPATH_SIGNING_POLICY_SLUG` to `release-signing`; no workflow change is needed.
-Every release, dry runs included, then sends six signing requests (three per Windows leg), and an approver must
-approve each in [app.signpath.io](https://app.signpath.io) within 15 minutes of its submission. The first-party
-binaries of both legs are submitted first, the desktop exe and the installer follow packaging. An unapproved request
-times out and that part ships unsigned. To stop signing at any time, set `GOAT2_SIGNPATH_ENABLED` to anything other than
-`on`.
+Once SignPath issues it, set `SIGNPATH_SIGNING_POLICY_SLUG` to `release-signing`; no workflow change is needed. Every
+release, dry runs included, then sends six signing requests (three per Windows leg), and an approver must approve each
+in [app.signpath.io](https://app.signpath.io) within 15 minutes of its submission. The first-party binaries of both legs
+are submitted first, the desktop exe and the installer follow packaging. An unapproved request times out and that part
+ships unsigned, which fails a dry run. Once releases sign reliably, set `GOAT2_SIGNPATH_REQUIRED` to `on` so a published
+release cannot ship a Windows part unsigned. To stop signing at any time, set `GOAT2_SIGNPATH_ENABLED` to anything other
+than `on`.
+
 
 ## Verifying
 
@@ -198,6 +253,20 @@ or from a checkout: `node scripts/release/windows-signing.ts verify --trust rele
 - `Uninstall.exe` is written by the installer at install time and stays unsigned. Signing it needs NSIS's
   `!uninstfinalize` hook to submit the uninstaller during `makensis`, which a GitHub-hosted SignPath request
   cannot serve; it is a follow-up.
+- If SignPath Foundation will not sign the desktop exe, every leg counts at most 2/3, so dry runs report 4/6 and fail.
+  The signed files are still kept as evidence; a switch that drops the desktop exe request from the expected set is a
+  follow-up.
+- SignPath evaluates its policies for at most three re-runs of a run; re-run a failed Windows leg sparingly, or start a
+  new release run.
+- The re-check before each request narrows, but cannot close, the window in which the release run is cancelled while a
+  request is already waiting for approval. Cancelling `windows_signpath` also cancels the Windows run, except when the
+  runner of that job is lost; a lost runner leaves the Windows run to stop at its next re-check.
+- When the Windows run failed and only some of its files could be downloaded (a handoff manifest without its files),
+  `windows_signpath` fails at the verification without writing `signpath_signed_count`; the Windows run's own leg summaries
+  still show each leg's count.
+- Someone with write access can dispatch `goat2-windows-release.yml` by hand with exactly the inputs of a waiting release
+  run; that only repeats the same build and its requests, never another tag or commit.
+- A tag whose commit predates `goat2-windows-release.yml` cannot be signed: the dispatch finds no workflow at that commit.
 - Releases published before signing is switched on stay unsigned; the workflow never rewrites a published release.
 - A double fault is not covered: if a swap or an installer rebuild fails and restoring the original copy then fails as
   well (a full disk, say), the leg reports the part unsigned, but the file in place may be damaged, and the verify step
@@ -209,11 +278,18 @@ or from a checkout: `node scripts/release/windows-signing.ts verify --trust rele
 
 ## Code
 
-- `scripts/release/windows-signing.ts`: `plan`, `stage`, `apply`, `rebuild-installer`, `verify`; tests in
+- `.github/workflows/goat2-windows-release.yml`: the GitHub-hosted-only Windows run (request checks, hosted cross-build,
+  `desktop_windows` with the signing steps), pinned to
+  `signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b` (v3.2).
+- `.github/workflows/goat2-release.yml`: `prepare`'s leg choice and job `windows_signpath` (dispatch, wait, check, verify,
+  count, hand-over to `assemble`).
+- `scripts/release/windows-handoff.ts`: `dispatch-ref`, `check-request`, `request`, `check-parent`, `find-child`,
+  `check-child`, `write`, `verify`, `count`; tests in `scripts/release/windows-handoff.test.ts`.
+- `scripts/release/windows-signing.ts`: `plan`, `stage`, `apply`, `rebuild-installer`, `verify`, `result`; tests in
   `scripts/release/windows-signing.test.ts`.
 - `scripts/release/package-platform-release.ts`: `--windows-stage-dir` (test in `package-windows-stage.test.ts`).
 - `scripts/release/verify-release-artifacts.ts`: `--expect-authenticode`, `--authenticode-scopes` (test in
   `verify-release-artifacts.test.ts`).
-- `.github/workflows/goat2-release.yml`: the signing steps of `desktop_other`, pinned to
-  `signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b` (v3.2) and the repository's
-  existing `actions/upload-artifact` pin.
+- `scripts/release/signpath-workflows.test.ts`: the workflow structure (hosted-only Windows run, leg routing, shared-step parity,
+  request binding, hand-over, `actionlint`).
+
