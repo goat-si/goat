@@ -45,7 +45,8 @@ pub(super) struct Inner {
     pub(super) browser_policy: Mutex<goat2_contracts::screen_relay::ScreenBrowserPolicy>,
     /// The one-time headless browser install on first use (lazy_install.rs).
     pub(super) lazy_install: LazyInstall,
-    /// The direct CDP backend serving every call instead of a Node child (`GOAT2_HEADLESS_CDP_DIRECT=1`).
+    /// The direct CDP backend serving every call instead of a Node child (the default of real hosts;
+    /// `GOAT2_HEADLESS_CDP_DIRECT=0` picks the Node child).
     pub(super) direct: Option<crate::direct_cdp::DirectCdpTabPort>,
 }
 

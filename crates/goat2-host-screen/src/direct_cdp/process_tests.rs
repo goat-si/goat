@@ -24,7 +24,6 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
         "--remote-debugging-address=127.0.0.1",
         "--user-data-dir=/p",
         "--disable-breakpad",
-        "--block-new-web-contents",
         "--proxy-server=socks5://127.0.0.1:9",
         "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -32,6 +31,8 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
     ] {
         assert!(args.iter().any(|a| a == wanted), "{wanted}");
     }
+    // Popups are adopted as guarded tabs (popup.rs), so the browser may create them.
+    assert!(!args.iter().any(|a| a == "--block-new-web-contents"));
     assert!(!args.iter().any(|a| a == "--no-sandbox"));
     let mut unsandboxed = spec(PathBuf::from("chrome"));
     unsandboxed.sandbox = false;

@@ -149,7 +149,7 @@ async fn egress_guard_blocks_metadata_private_and_public_to_loopback() {
 }
 
 #[tokio::test]
-async fn incognito_tabs_do_not_share_cookies_and_popups_are_closed() {
+async fn incognito_tabs_do_not_share_cookies_and_popups_are_adopted() {
     let Some(port) = port_or_skip() else { return };
     let server = Server::start(Arc::new(|path: &str| {
         let headers = if path == "/set" {
@@ -202,27 +202,19 @@ async fn incognito_tabs_do_not_share_cookies_and_popups_are_closed() {
     })
     .await;
     assert!(opened);
-    // The popup target is closed by the guard (it never ran): no page with an opener remains.
-    let browser = port.inner.browser.lock().await.clone().unwrap();
-    let popup_gone =
-        eventually(|| async {
-            let targets = browser
-                .conn
-                .call(None, "Target.getTargets", json!({}), soon())
-                .await
-                .unwrap();
-            !targets["targetInfos"].as_array().unwrap().iter().any(|t| {
-                t["type"] == "page" && t["openerId"].as_str().is_some_and(|o| !o.is_empty())
-            })
-        })
-        .await;
-    assert!(popup_gone);
-    let (_, tabs) = ok_parts(send(&port, json!({"op": "list_tabs"})).await);
-    assert_eq!(tabs.unwrap()["tabs"].as_array().unwrap().len(), 4);
-    assert!(
-        !server.hits().iter().any(|(p, _)| p == "/child"),
-        "popup loaded"
-    );
+    // The popup is adopted as the opener's managed tab and loads under the guard.
+    let opener_id = opener["tabId"].as_str().unwrap().to_owned();
+    let adopted = eventually(|| async {
+        let (_, tabs) = ok_parts(send(&port, json!({"op": "list_tabs"})).await);
+        tabs.unwrap()["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["tabId"] == format!("{opener_id}:popup:1"))
+    })
+    .await;
+    assert!(adopted);
+    assert!(eventually(|| async { server.hits().iter().any(|(p, _)| p == "/child") }).await);
     port.shutdown().await;
 }
 

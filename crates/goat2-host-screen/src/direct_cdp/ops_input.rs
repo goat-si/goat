@@ -103,7 +103,7 @@ fn expired(handle: &TabHandle) -> bool {
 }
 
 /// The observe-walker id of a ref, role selector or CSS selector target.
-async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<u64, Value> {
+pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<u64, Value> {
     match target {
         Target::Ref(id) => Ok(*id),
         Target::Selector(selector) => {
