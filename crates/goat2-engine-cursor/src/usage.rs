@@ -112,32 +112,6 @@ async fn body(mut response: reqwest::Response) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-#[cfg(target_os = "macos")]
-async fn keychain() -> Option<String> {
-    let mut cmd = tokio::process::Command::new("/usr/bin/security");
-    cmd.args([
-        "find-generic-password",
-        "-s",
-        "cursor-access-token",
-        "-a",
-        "cursor-user",
-        "-w",
-    ])
-    .kill_on_drop(true);
-    let out = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
-        .await
-        .ok()?;
-    if !out.status.success() || out.stdout.len() > 65536 {
-        return None;
-    }
-    let token = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (!token.is_empty()).then_some(token)
-}
-#[cfg(not(target_os = "macos"))]
-async fn keychain() -> Option<String> {
-    None
-}
-
 /// Probe the account dashboard; transient failures preserve the previous observation.
 pub async fn read_usage_limits(
     target: &ProviderTarget,
@@ -189,12 +163,8 @@ async fn read_inner(target: &ProviderTarget, checked_at: &str) -> ProbeUsageUpda
             Some(token) => token,
             None => return ProbeUsageUpdate::Unchanged,
         }
-    } else if endpoint == PRODUCTION {
-        match keychain().await {
-            Some(token) => token,
-            None => return ProbeUsageUpdate::Unchanged,
-        }
     } else {
+        // Only the documented API-key credential is read; a CLI login's token store is not.
         return ProbeUsageUpdate::Unchanged;
     };
     // apps/engine-helper/src/engines/cursor/usageLimits.ts:229-255.

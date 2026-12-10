@@ -40,36 +40,6 @@ pub fn base_launch(launch: Option<&LaunchSpec>, cwd: Option<&Path>) -> Launch {
     base
 }
 
-/// Build a single print-mode turn. The prompt is one positional argument, even if it contains
-/// whitespace or starts with a dash. Cursor's documented print-mode flags do not establish a
-/// supported plan mode, so interaction mode does not add a CLI flag here.
-pub fn turn_launch(
-    launch: Option<&LaunchSpec>,
-    cwd: Option<&Path>,
-    chat_id: &str,
-    settings: &goat2_engine_api::TurnSettings,
-    prompt: &str,
-) -> Launch {
-    let mut command = base_launch(launch, cwd)
-        .arg("-p")
-        .arg("--output-format")
-        .arg("stream-json")
-        .arg("--stream-partial-output")
-        .arg("--resume")
-        .arg(chat_id);
-    let model = settings.model_selection.model.trim();
-    if !model.is_empty()
-        && !model.eq_ignore_ascii_case("auto")
-        && !model.eq_ignore_ascii_case("default")
-    {
-        command = command.arg("--model").arg(model);
-    }
-    if settings.runtime_mode == goat2_contracts::RuntimeMode::FullAccess {
-        command = command.arg("--force");
-    }
-    command.arg("--").arg(prompt)
-}
-
 /// Build an auxiliary CLI command with the same instance settings as a turn.
 pub fn auxiliary_launch(launch: Option<&LaunchSpec>, cwd: Option<&Path>, command: &str) -> Launch {
     base_launch(launch, cwd).arg(command)
@@ -79,52 +49,6 @@ pub fn auxiliary_launch(launch: Option<&LaunchSpec>, cwd: Option<&Path>, command
 mod base_tests {
     use super::*;
     use std::collections::BTreeMap;
-
-    #[test]
-    fn turn_arguments_keep_prompt_one_last_argument_and_apply_policy() {
-        use goat2_contracts::{ModelSelection, ProviderInstanceId, RuntimeMode};
-        let mut settings = goat2_engine_api::TurnSettings::new(
-            ModelSelection {
-                instance_id: ProviderInstanceId::new("cursor"),
-                model: "claude-4".into(),
-                options: None,
-            },
-            RuntimeMode::FullAccess,
-        );
-        let launch = turn_launch(None, None, "chat-id", &settings, "--help\nhello");
-        assert_eq!(
-            launch.args,
-            [
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--stream-partial-output",
-                "--resume",
-                "chat-id",
-                "--model",
-                "claude-4",
-                "--force",
-                "--",
-                "--help\nhello"
-            ]
-        );
-        settings.model_selection.model = "auto".into();
-        settings.runtime_mode = RuntimeMode::ApprovalRequired;
-        let launch = turn_launch(None, None, "chat-id", &settings, "hello");
-        assert_eq!(
-            launch.args,
-            [
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--stream-partial-output",
-                "--resume",
-                "chat-id",
-                "--",
-                "hello"
-            ]
-        );
-    }
 
     #[test]
     fn the_instance_binary_arguments_and_environment_come_first() {
