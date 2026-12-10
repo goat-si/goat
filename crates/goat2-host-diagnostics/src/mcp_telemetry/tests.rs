@@ -219,6 +219,7 @@ fn an_on_demand_proxy_counts_for_its_server_and_not_for_the_builtin() {
         &[
             stdio("fs", "node", &["/srv/fs-server.js", "--root", "/data"]),
             stdio("idle", "uvx", &["idle-server"]),
+            stdio("dash", "uvx", &["dash-server"]),
         ],
     );
     t.session_registered("thr_a", 3, config, T0);
@@ -274,6 +275,14 @@ fn an_on_demand_proxy_counts_for_its_server_and_not_for_the_builtin() {
             6000,
             &format!("{bridge} http://127.0.0.1:4100/mcp"),
         ),
+        // A data folder whose path holds " -- ".
+        row(
+            241,
+            100,
+            "100",
+            2500,
+            &format!("{bridge} lazy-stdio --cache /srv/a -- b/ab.json -- uvx dash-server"),
+        ),
     ];
     let k = kinds(&[
         (201, "goat2-acp-mcp-bridge"),
@@ -282,6 +291,7 @@ fn an_on_demand_proxy_counts_for_its_server_and_not_for_the_builtin() {
         (211, "goat2-acp-mcp-bridge"),
         (221, "goat2-acp-mcp-bridge"),
         (231, "goat2-acp-mcp-bridge"),
+        (241, "goat2-acp-mcp-bridge"),
     ]);
     let snap = t.snapshot(&[live("thr_a", 3, 100)], &table(rows), &k, T0 + 10);
 
@@ -295,6 +305,9 @@ fn an_on_demand_proxy_counts_for_its_server_and_not_for_the_builtin() {
 
     let idle = server(&snap, "idle");
     assert_eq!((idle.process_count, idle.rss_bytes), (1, 3000 * 1024));
+
+    let dash = server(&snap, "dash");
+    assert_eq!((dash.process_count, dash.rss_bytes), (1, 2500 * 1024));
 
     let goat = server(&snap, BUILTIN_SERVER);
     assert_eq!((goat.process_count, goat.rss_bytes), (1, 6000 * 1024));

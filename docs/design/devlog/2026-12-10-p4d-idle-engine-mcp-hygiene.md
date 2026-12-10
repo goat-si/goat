@@ -57,9 +57,15 @@ Gaps found and fixed here:
 - `OnLaunch` forwards every `EngineSession` method to its session.
 - `SigninPending` reports the live agent's `is_resumable` and `has_pending_background_work`; with no agent running
   it reports false (there is no process to stop).
+- `AcpSession::has_pending_background_work` (review round 1, P1; GOAT 1 checks the same before an unload,
+  `apps/server/src/orchestration-v2/ProviderSessionManager.ts:1839` @ `916b5ccc1b2`): true while a client terminal's
+  command still runs after its turn (stopping the session disposes it, `client_terminals.rs` `dispose_all`), while a
+  wake the agent sent is still buffered in the driver, or while the driver still holds a turn open. A wake already
+  offered to the host is covered by the host's own continuation check.
 - Telemetry: `procs::lazy_stdio_launch` finds ` lazy-stdio ` in a bridge child's command and returns the launch after
-  its `--`; such a child is matched against the configured launches (same digest match as a direct child) and never
-  counts as the built-in server. The marker is searched instead of read from a fixed token because the bridge's path
+  each ` -- `; such a child is matched against the configured launches (same digest match as a direct child; a text
+  counts only when it equals a configured launch, so a ` -- ` inside the cache path cannot mislead it) and never counts
+  as the built-in server. The marker is searched instead of read from a fixed token because the bridge's path
   may hold spaces (macOS app bundles).
 
 ## Proofs
@@ -70,6 +76,10 @@ Commit `ef4ce221802` on lidge (Linux x86_64), `RUST_TEST_THREADS=4`.
   `is_resumable`; `a_session_started_after_a_signin_reports_its_agent_s_resumability` got `false` for a live agent
   with loadSession; `an_on_demand_proxy_counts_for_its_server_and_not_for_the_builtin` got `(0, 0)` processes for the
   opted-in server. All three pass with the fix.
+- Round 1 fix, failing first: with `AcpSession::has_pending_background_work` taken out,
+  `client_terminals::a_command_still_running_after_its_turn_is_background_work` failed at its "running command keeps
+  the session" assertion; it passes with it. `client_terminals::tests::has_running_follows_each_terminal_until_exit_or_release`
+  covers the terminal predicate.
 - `cargo test --locked --no-fail-fast -p goat2-host-diagnostics -p goat2-host-engines -p goat2-engine-acp`: exit 0, 0 failed
   (engine-acp lib 605, its `engine` suite 83; host-engines lib 148; host-diagnostics lib 59; every other target ok).
 - `cargo clippy --locked --no-deps -p goat2-host-diagnostics -p goat2-host-engines -p goat2-engine-acp --all-targets -- -D warnings`: exit 0.
@@ -78,13 +88,21 @@ Commit `ef4ce221802` on lidge (Linux x86_64), `RUST_TEST_THREADS=4`.
   `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 - Windows `cfg` hygiene: the diff adds no `cfg`-gated code or platform-only imports; `lazy_stdio_launch` is used on
   every platform (the process table is empty off Unix).
-- Review: Codex `gpt-6.1-terra` xhigh, round 1 running.
+- Review: Codex `gpt-6.1-terra` xhigh. Round 1: one P1 (a reclaimed registry agent would kill a client terminal still
+  running after its turn) and two P2 (a session started fresh after a sign-in keeps an empty engine reference; telemetry
+  split at the first ` -- `). The P1 and the ` -- ` P2 are fixed above. ROUND2_LINE
 
 NOT RUN: `cargo test --workspace`; macOS and Windows runs (no Windows target installed on this machine; the change adds
 no `cfg`-gated code); a live registry agent reclaim and a live diagnostics read with an opted-in server.
 
 ## Open
 
+- A session that went through a sign-in and then started a new conversation (no `resume` in its spec) keeps an empty
+  engine reference on its handle, so the actor's reference check still keeps it (as before this change). Carrying the
+  new reference from `SigninPending` to the actor and card is a separate fix.
+- Telemetry matches a configured executable by its first whitespace-separated token, so a configured command whose
+  path holds spaces is not attributed (direct or proxied; unchanged here).
 - Windows hosts still start opted-in servers with the session: `lazy_stdio.rs` has no Job Object stop yet, and the
   file is over the 1,000-line limit for production files, so it needs a split before it grows.
 - An unopted server is still eager and lives with its session; flipping the default stays the owner's decision.
+

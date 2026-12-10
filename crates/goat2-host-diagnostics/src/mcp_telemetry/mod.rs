@@ -616,16 +616,17 @@ impl McpTelemetry {
                 // An on-demand proxy is a bridge too, but runs an external server's launch.
                 let lazy = kind
                     .acp_bridge
-                    .then(|| procs::lazy_stdio_launch(child.command()))
+                    .then(|| procs::lazy_stdio_launches(child.command()))
                     .flatten();
                 if kind.acp_bridge && lazy.is_none() && reg.config.builtin {
                     hit.push(BUILTIN_SERVER);
                 }
-                let launch = lazy.unwrap_or(child.command());
+                let direct = [child.command()];
+                let launches: &[&str] = lazy.as_deref().unwrap_or(&direct);
                 for s in &reg.config.servers {
                     if s.launch
                         .as_ref()
-                        .is_some_and(|l| l.matches(&self.key, launch))
+                        .is_some_and(|l| launches.iter().any(|text| l.matches(&self.key, text)))
                     {
                         hit.push(s.provider_name.as_str());
                     }

@@ -366,12 +366,17 @@ fn basename(token: &str) -> &str {
 }
 
 /// For a process whose executable is the ACP MCP bridge: when it is an on-demand proxy
-/// (`<bridge> lazy-stdio [flags] -- <command> <args>`), the server launch it runs (the text after
-/// its `--`, empty when there is none); None for the built-in goat server's bridge. The marker is
-/// searched, not taken from a fixed token, because the bridge's path may hold spaces (an app
-/// bundle); a ` -- ` inside a flag value can only make the launch match nothing.
-pub(crate) fn lazy_stdio_launch(command: &str) -> Option<&str> {
+/// (`<bridge> lazy-stdio [flags] -- <command> <args>`), the texts that may be the server launch it
+/// runs, one after each ` -- ` (a flag value such as the cache path may hold one too; only a text
+/// that equals a configured launch counts); None for the built-in goat server's bridge. The marker
+/// is searched, not taken from a fixed token, because the bridge's path may hold spaces (an app
+/// bundle).
+pub(crate) fn lazy_stdio_launches(command: &str) -> Option<Vec<&str>> {
     let at = command.find(LAZY_STDIO_MARKER)?;
     let rest = &command[at + LAZY_STDIO_MARKER.len() - 1..];
-    Some(rest.split_once(" -- ").map_or("", |(_, launch)| launch))
+    Some(
+        rest.match_indices(" -- ")
+            .map(|(i, sep)| &rest[i + sep.len()..])
+            .collect(),
+    )
 }
