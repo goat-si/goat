@@ -148,7 +148,7 @@ impl AssetService {
         }
         let index_path = thread_dir.join(INDEX_FILE);
         let entry = {
-            let _guard = self.index_lock.lock().expect("asset index");
+            let _guard = self.index_lock.lock().map_err(|_| AssetError::Storage)?;
             Self::read_index(&index_path)?
                 .attachments
                 .get(attachment_id)

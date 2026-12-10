@@ -248,7 +248,11 @@ impl AttachmentUploads {
             .assets
             .index_path(thread_id)
             .map_err(|_| DiscardError::Storage)?;
-        let _index_guard = self.assets.index_lock.lock().expect("asset index");
+        let _index_guard = self
+            .assets
+            .index_lock
+            .lock()
+            .map_err(|_| DiscardError::Storage)?;
         let mut index = AssetService::read_index(&path).map_err(|_| DiscardError::Storage)?;
         if index
             .attachments
