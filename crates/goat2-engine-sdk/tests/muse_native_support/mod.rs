@@ -70,7 +70,8 @@ impl Fixture {
     pub fn frames(&self, method: &str) -> Vec<Value> {
         std::fs::read_to_string(self.root.join("frames.jsonl"))
             .unwrap()
-            .lines()
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .filter(|frame| frame["method"] == method)
             .collect()

@@ -536,19 +536,20 @@ async fn delivery_gap_and_session_close_fail_an_active_turn_and_exit() {
     use std::time::Duration;
     for method in ["view/gap", "session/closed"] {
         let fixture = Fixture::new(
-            json!({"after":{"turn/start":[[{"method":method,"params":{"sessionId":"$sessionId"}}]]}}),
+            json!({"after":{"turn/steer":[[{"method":method,"params":{"sessionId":"$sessionId"}}]]}}),
         );
         let mut handle = MuseFactory::new()
             .start(fixture.spec(RuntimeMode::FullAccess))
             .await
             .unwrap();
-        assert!(matches!(
-            handle
-                .session
-                .start_turn(input("hold"), &settings(RuntimeMode::FullAccess))
-                .await,
-            TurnStartResult::Accepted { .. }
-        ));
+        let TurnStartResult::Accepted { turn_id } = handle
+            .session
+            .start_turn(input("hold"), &settings(RuntimeMode::FullAccess))
+            .await
+        else {
+            panic!("turn declined")
+        };
+        let _ = handle.session.steer(&turn_id, input("trigger")).await;
         let mut failed = false;
         loop {
             match tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
@@ -631,5 +632,55 @@ async fn withdrawn_memory_changes_only_the_unsent_preamble() {
         frames[1]["params"]["input"],
         json!([{"type":"text","text":"second"}])
     );
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn account_and_token_usage_follow_helper_projection() {
+    use goat2_engine_api::EngineEvent;
+    use std::time::Duration;
+    let fixture = Fixture::new(json!({"after":{"turn/start":[[
+        {"method":"usage/changed","params":{"observedAtMs":1796032800000_i64,"tier":"pro","window":{"usedPercent":118.5,"windowDurationMins":299.6,"resetsAtMs":1796050800000_i64},"weekly":{"usedPercent":24.5,"resetsAtMs":1796601600000_i64}}},
+        {"method":"session/contextUsage","params":{"sessionId":"$sessionId","usedTokens":1200,"windowTokens":200000}},
+        {"method":"session/tokenUsage","params":{"sessionId":"$sessionId","turnId":"$turnId","promptTokens":900,"usage":{"inputTokens":900,"outputTokens":300,"cacheReadTokens":100,"reasoningTokens":50}}}
+    ]]}}));
+    let mut handle = MuseFactory::new()
+        .start(fixture.spec(RuntimeMode::FullAccess))
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("hold"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let mut provider = false;
+    let mut token = false;
+    while !(provider && token) {
+        match tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            EngineEvent::ProviderUsage { usage } => {
+                let value = serde_json::to_value(usage).unwrap();
+                assert_eq!(value["providerInstanceId"], "muse");
+                assert_eq!(value["windows"][0]["usedPercent"], 100.0);
+                assert_eq!(value["windows"][0]["windowDurationMins"], 300);
+                provider = true;
+            }
+            EngineEvent::TokenUsage { usage, .. } if usage.input_tokens == Some(900) => {
+                assert_eq!(usage.used_tokens, 1200);
+                assert_eq!(usage.max_tokens, Some(200000));
+                assert_eq!(usage.output_tokens, Some(300));
+                assert_eq!(usage.cached_input_tokens, Some(100));
+                assert_eq!(usage.reasoning_output_tokens, Some(50));
+                token = true;
+            }
+            EngineEvent::Exited { reason } => panic!("unexpected exit: {reason}"),
+            _ => {}
+        }
+    }
     handle.session.shutdown().await;
 }
