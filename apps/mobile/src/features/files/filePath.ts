@@ -134,12 +134,17 @@ export function isMarkdownPreviewFile(path: string): boolean {
 }
 
 export function fileBreadcrumbs(projectName: string, relativePath: string): FileBreadcrumb[] {
-  const parts = relativePath.split("/").filter(Boolean);
+  const absolute = isAbsolutePath(relativePath);
+  const windows = absolute && /^[A-Za-z]:[\\/]/.test(relativePath);
+  const separator = windows && relativePath[2] === "\\" ? "\\" : "/";
+  const parts = relativePath.split(windows ? /[\\/]/ : /\//).filter(Boolean);
   return [
     { label: projectName, path: "", kind: "project" },
     ...parts.map((part, index) => ({
       label: part,
-      path: parts.slice(0, index + 1).join("/"),
+      path: windows && index === 0
+        ? part + separator
+        : (absolute && !windows ? "/" : "") + parts.slice(0, index + 1).join(separator),
       kind: index === parts.length - 1 ? ("file" as const) : ("directory" as const),
     })),
   ];
