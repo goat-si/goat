@@ -1,0 +1,154 @@
+{
+  "name": "pr.set_assignees enterprise",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.set_assignees",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "ghe.example.com",
+      "repository": "acme/web",
+      "number": 7,
+      "assignees": [
+        "U_1"
+      ],
+      "assigned": true
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query AssigneePermission($owner:String!$name:String!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){viewerPermission}}",
+          "operationName": "AssigneePermission",
+          "variables": {
+            "owner": "acme",
+            "name": "web"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "viewerPermission": "WRITE"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query AssigneeIdentity($id:ID!){goatRateLimit:rateLimit{cost} node(id:$id){__typename ...on User{id login}}}",
+          "operationName": "AssigneeIdentity",
+          "variables": {
+            "id": "U_1"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "node": {
+              "__typename": "User",
+              "id": "U_1",
+              "login": "alice"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query AssigneeCandidates($owner:String!$name:String!$number:Int!$query:String){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){assignableUsers(first:100 query:$query){nodes{id login name avatarUrl}pageInfo{hasNextPage}}pullRequest(number:$number){assignees(first:100){nodes{id login name avatarUrl}pageInfo{hasNextPage}}}}}",
+          "operationName": "AssigneeCandidates",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "query": "alice"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "assignableUsers": {
+                "nodes": [
+                  {
+                    "id": "U_1",
+                    "login": "alice",
+                    "name": "Alice",
+                    "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              },
+              "pullRequest": {
+                "assignees": {
+                  "nodes": [],
+                  "pageInfo": {
+                    "hasNextPage": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/v3/repos/acme/web/issues/7/assignees",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "assignees": [
+            "alice"
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}
