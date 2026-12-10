@@ -359,10 +359,12 @@ impl MspClient {
     ) -> Result<Value, MspError> {
         let id = self.next_id();
         let frame = Self::frame(&id, method, params);
-        self.connection
-            .call(format!("s:{id}"), &frame, timeout)
-            .await
-            .map_err(MspError::from_call)
+        bounded(
+            timeout,
+            self.connection.call(format!("s:{id}"), &frame, timeout),
+        )
+        .await
+        .map_err(MspError::from_call)
     }
 
     /// An idempotent command: `params` gains `commandId`; `overloaded` / `backpressured` are retried with
@@ -394,7 +396,7 @@ impl MspClient {
                         .call_gated(key, &frame, Arc::clone(gate), remaining)
                         .await
                 }
-                None => self.connection.call(key, &frame, remaining).await,
+                None => bounded(remaining, self.connection.call(key, &frame, remaining)).await,
             }
             .map_err(MspError::from_call);
             match answer {
@@ -431,6 +433,19 @@ impl MspClient {
     pub(crate) async fn close_input(&self) {
         self.connection.close_input().await;
     }
+}
+
+/// The whole call under one deadline. `Connection::call` starts its own timeout only once the record is
+/// written, so a host that stops reading its stdin would hold a caller forever; a write that already began still
+/// finishes in the connection's writer, so a timed-out command may have reached Muse (callers treat Timeout as
+/// unknown).
+async fn bounded(
+    timeout: Duration,
+    call: impl std::future::Future<Output = Result<Value, CallError>>,
+) -> Result<Value, CallError> {
+    tokio::time::timeout(timeout, call)
+        .await
+        .unwrap_or(Err(CallError::Timeout(timeout)))
 }
 
 fn dropped(reason: &str) -> MspInbound {

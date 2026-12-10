@@ -1,9 +1,9 @@
 //! Muse item projection onto the helper protocol.
-#![allow(dead_code)] // Consumed by the native session in the next slice.
 
 use serde_json::{Map, Value, json};
 
 /// Helper `items.ts:64-88` base envelope; `None` native id produces no native reference.
+// discipline-allow: suppression-reason the helper envelope takes the eight base fields of items.ts item() positionally.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn item(
     turn_id: &str,

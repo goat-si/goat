@@ -1,5 +1,4 @@
 //! Muse turn input construction, ported from `engines/muse/attachments.ts:167-270`.
-#![allow(dead_code)] // Consumed by the native session in the next slice.
 
 use crate::helper::AttachmentResolver;
 use goat2_contracts::{ChatAttachmentType, ThreadId};

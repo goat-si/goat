@@ -1,5 +1,4 @@
 //! Muse error text is classified, never surfaced. `failures.ts:1-68`.
-#![allow(dead_code)] // Consumed by the native session in the next slice.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FailureCategory {

@@ -1,5 +1,4 @@
 //! GOAT screen approval identity, ported from `apps/engine-helper/src/screenApproval.ts:1-186`.
-#![allow(dead_code)] // The native session consumes this module in the following slice.
 
 use serde_json::Value;
 

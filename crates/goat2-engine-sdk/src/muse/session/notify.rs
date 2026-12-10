@@ -83,8 +83,7 @@ impl Inner {
     ) {
         let key = format!("{turn_id}:{item_id}");
         if finalize {
-            // The helper also flushed its delta holdback here; the translator's redactor flushes held text
-            // when the item completes or the turn ends.
+            self.flush_item(&key);
             state_kinds.remove(&key);
             return;
         }

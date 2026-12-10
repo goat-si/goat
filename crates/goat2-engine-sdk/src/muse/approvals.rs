@@ -1,5 +1,4 @@
 //! Muse approval formatting and choice selection.
-#![allow(dead_code)] // Consumed by the native session in the next slice.
 
 use super::screen_approval::{self, FormattedApproval};
 use serde_json::Value;

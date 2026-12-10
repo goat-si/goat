@@ -8,6 +8,7 @@ mod notify;
 mod requests;
 mod start;
 mod state;
+mod stream;
 mod turns;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -28,6 +29,7 @@ use crate::helper::AttachmentResolver;
 use crate::jsonl::Inbound;
 use crate::process::{ChildProcess, group_rss_bytes_of};
 use state::State;
+use stream::DeltaStage;
 
 pub(crate) use start::start_session;
 
@@ -62,6 +64,8 @@ struct Inner {
     config: Config,
     state: Mutex<State>,
     events: mpsc::UnboundedSender<Inbound>,
+    /// The helper's streaming stage (Bearer hold-back) in front of the translator.
+    stream: Mutex<DeltaStage>,
     process: tokio::sync::Mutex<Option<ChildProcess>>,
     pgid: u32,
     /// P0-01.8: the start's gate; `turn/start` (it carries the preamble) and `turn/steer` go through it.
@@ -82,7 +86,26 @@ impl Inner {
 
     /// One helper-protocol event, in order, to the translator.
     fn emit(&self, event: Value) {
-        let _ = self.events.send(Inbound::Record(json!({ "event": event })));
+        let out = self.stage().apply(event);
+        self.send_all(out);
+    }
+
+    fn stage(&self) -> MutexGuard<'_, DeltaStage> {
+        self.stream
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn send_all(&self, events: Vec<Value>) {
+        for event in events {
+            let _ = self.events.send(Inbound::Record(json!({ "event": event })));
+        }
+    }
+
+    /// The item stopped streaming (redact.ts `flushItem`).
+    fn flush_item(&self, item_key: &str) {
+        let out = self.stage().flush_item(item_key);
+        self.send_all(out);
     }
 
     /// index.ts `command`: a session command (`sessionId` added), 30 s, one attempt except `turn/start`

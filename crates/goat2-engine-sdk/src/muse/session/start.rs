@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::state::State;
+use super::stream::DeltaStage;
 use super::{Config, Inner, MuseSession};
 use crate::helper::AttachmentResolver;
 use crate::helper::translator::Translator;
@@ -119,6 +120,24 @@ fn environment_secrets(launch: &MuseLaunch) -> Vec<String> {
         .collect()
 }
 
+/// redact.ts `collectOrderedSecrets`: the secrets whose length sets the streaming stage's inline threshold.
+fn stage_secrets(spec: &SessionSpec, mut secrets: Vec<String>) -> Vec<String> {
+    if !spec.mcp.bearer_token.trim().is_empty() {
+        secrets.push(spec.mcp.bearer_token.clone());
+    }
+    for server in &spec.external_mcp_servers {
+        secrets.extend(server.redactable_secret_values().map(str::to_string));
+    }
+    if let Some(password) = spec
+        .instance
+        .as_ref()
+        .and_then(|t| t.server_password.clone())
+    {
+        secrets.push(password);
+    }
+    secrets
+}
+
 fn safe_mode(mode: &RuntimeMode) -> RuntimeMode {
     match mode {
         RuntimeMode::Unknown(_) => RuntimeMode::ApprovalRequired,
@@ -170,10 +189,9 @@ pub(crate) async fn start_session(
         .as_ref()
         .map(|target| target.instance_id.clone())
         .unwrap_or_else(|| spec.engine.provider_instance_id.clone());
-    let redaction = Arc::new(HelperRedaction::from_spec_with(
-        &spec,
-        &environment_secrets(&launch),
-    ));
+    let env_secrets = environment_secrets(&launch);
+    let redaction = Arc::new(HelperRedaction::from_spec_with(&spec, &env_secrets));
+    let stage = DeltaStage::new(&stage_secrets(&spec, env_secrets));
     let translator = Translator::new(
         spec.thread_id.clone(),
         instance_id.clone(),
@@ -213,6 +231,7 @@ pub(crate) async fn start_session(
         },
         state: Mutex::new(state),
         events: raw_tx,
+        stream: Mutex::new(stage),
         process: tokio::sync::Mutex::new(Some(process)),
         pgid,
         gate,

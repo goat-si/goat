@@ -1,5 +1,4 @@
 //! Muse subscription and thread usage projection.
-#![allow(dead_code)] // Consumed by the native session in the next slice.
 
 use serde_json::{Map, Number, Value, json};
 
