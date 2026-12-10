@@ -1,4 +1,4 @@
-import { classifyChangedFile } from "@goat/shared/changedFileKind";
+import { classifyChangedFile } from "@goat2/client/changed-file-kind";
 import type { ReviewParsedDiff } from "../review/reviewModel";
 
 /** Test support such as fixtures and snapshots is hidden along with the tests. */
