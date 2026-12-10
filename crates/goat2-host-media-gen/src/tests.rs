@@ -22,6 +22,7 @@ use crate::capabilities::{SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_X
 use crate::download::{DownloadPolicy, download_media_url, is_globally_routable_ip};
 use crate::error::MediaGenError;
 use crate::imaging;
+#[cfg(unix)]
 use crate::inputs::{InputRoots, read_image_input};
 use crate::providers::ProviderEndpoints;
 use crate::save_path::{SavePathPolicy, validate_output_path};
