@@ -1,0 +1,208 @@
+//! Cursor Origin helper admission, link validation, and CLI status.
+
+use std::{process::Stdio, time::Duration};
+
+use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
+use url::Url;
+
+use super::super::v1_bridge::{Failure, FailureReason};
+use crate::forge::{ForgeError, credentials::CredentialIdentity};
+use crate::secrets::SecretValue;
+
+/// `apps/forge-helper/src/host/settings.ts:29`: normalize a destination to its URL host.
+fn normalized_destination(value: &str) -> Option<String> {
+    let input = if value.contains("://") {
+        value.to_owned()
+    } else {
+        format!("https://{value}")
+    };
+    let url = Url::parse(&input).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
+/// `apps/forge-helper/src/drivers/cursor-origin.ts:13`: validate the credential and host.
+pub(super) fn admit(
+    identity: &CredentialIdentity,
+    token: &SecretValue,
+    host: &str,
+) -> Result<String, ForgeError> {
+    if identity.provider() != "cursor-origin"
+        || token.expose().trim().is_empty()
+        || !identity.origin().starts_with("https://")
+        || normalized_destination(host).as_deref() != Some("origin.cursor.com")
+        || normalized_destination(identity.origin()).as_deref() != Some("origin.cursor.com")
+    {
+        return Err(ForgeError::Unavailable);
+    }
+    Ok(host.to_owned())
+}
+
+fn decode_segment(segment: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let raw = segment.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            let pair = std::str::from_utf8(raw.get(i + 1..i + 3)?).ok()?;
+            bytes.push(u8::from_str_radix(pair, 16).ok()?);
+            i += 3;
+        } else {
+            bytes.push(raw[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// `apps/forge-helper/src/drivers/cursor-origin.ts:19`: reject links to a different pull request.
+pub(super) fn check_link(repository: &str, number: u32, value: &str) -> Result<(), ForgeError> {
+    let valid = (|| {
+        let url = Url::parse(value).ok()?;
+        if url.origin().ascii_serialization() != "https://cursor.com"
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+        let parts: Vec<_> = url
+            .path_segments()?
+            .filter(|part| !part.is_empty())
+            .map(decode_segment)
+            .collect::<Option<Vec<_>>>()?;
+        let repo: Vec<_> = repository.split('/').collect();
+        (repo.len() == 2
+            && parts.len() == 5
+            && parts[0] == "codebase"
+            && parts[1] == repo[0]
+            && parts[2] == repo[1]
+            && parts[3] == "pull"
+            && parts[4] == number.to_string())
+        .then_some(())
+    })();
+    valid.ok_or(ForgeError::Transport)
+}
+
+/// `apps/forge-helper/src/drivers/cursor-origin.ts:29`: fixed, secret-free failure mapping.
+pub(super) fn forge_error(failure: Failure) -> ForgeError {
+    match failure.reason {
+        FailureReason::NotFound => ForgeError::NotFound,
+        FailureReason::MissingTool | FailureReason::Unauthenticated | FailureReason::Forbidden => {
+            ForgeError::Unavailable
+        }
+        FailureReason::RateLimited => ForgeError::RateLimited {
+            retry_at: failure.retry_at,
+        },
+        _ => ForgeError::Transport,
+    }
+}
+
+/// `apps/forge-helper/src/drivers/cursor-origin.ts:55`: bounded version probe.
+pub(super) async fn status(program: &str, cwd: &str) -> Value {
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("--version")
+        .current_dir(cwd)
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    let installed = if let Ok(mut child) = command.spawn() {
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let probe = async {
+            let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+                return false;
+            };
+            async fn read_limited(
+                stream: impl tokio::io::AsyncRead + Unpin,
+            ) -> std::io::Result<usize> {
+                let mut buffer = Vec::new();
+                stream
+                    .take(4097)
+                    .read_to_end(&mut buffer)
+                    .await
+                    .map(|_| buffer.len())
+            }
+            let (out, err) = tokio::join!(read_limited(stdout), read_limited(stderr));
+            let Ok(exit) = child.wait().await else {
+                return false;
+            };
+            exit.success()
+                && out.is_ok_and(|n| n <= 4096)
+                && err.is_ok_and(|n| n <= 4096)
+                && out.unwrap_or(4097) + err.unwrap_or(4097) <= 4096
+        };
+        match tokio::time::timeout(Duration::from_secs(5), probe).await {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                false
+            }
+        }
+    } else {
+        false
+    };
+    json!({"kind":"cursor-origin","label":"Cursor Origin","executable":"origin",
+        "status": if installed {"available"} else {"missing"}, "version":null,
+        "installHint":"Install the Origin CLI.","detail":null,
+        "auth":{"status":"unknown","account":null,"host":"origin.cursor.com","detail":null}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destination_normalization_and_link_validation() {
+        assert_eq!(
+            normalized_destination("HTTPS://ORIGIN.CURSOR.COM:443/"),
+            Some("origin.cursor.com".into())
+        );
+        for value in [
+            "https://origin.cursor.com/path",
+            "https://user@origin.cursor.com",
+            "https://origin.cursor.com:444",
+        ] {
+            assert_ne!(
+                normalized_destination(value).as_deref(),
+                Some("origin.cursor.com")
+            );
+        }
+        assert!(check_link("a/b", 17, "https://cursor.com/codebase/a/b/pull/17?view=1").is_ok());
+        for url in [
+            "https://evil.com/codebase/a/b/pull/17",
+            "https://cursor.com/codebase/a/b/pull/18",
+            "https://user@cursor.com/codebase/a/b/pull/17",
+            "https://cursor.com/codebase/a/b/pull/%ff",
+        ] {
+            assert_eq!(check_link("a/b", 17, url), Err(ForgeError::Transport));
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_and_present_status() {
+        assert_eq!(
+            status("/definitely/not/an/origin-cli", ".").await["status"],
+            "missing"
+        );
+        assert_eq!(status("true", ".").await["status"], "available");
+        assert_eq!(status("false", ".").await["status"], "missing");
+    }
+}
