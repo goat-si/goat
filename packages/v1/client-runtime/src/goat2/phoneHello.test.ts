@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-import { readPhoneHello } from "./phoneHello.ts";
+import { readPhoneHello } from "@goat2/client/phone-hello";
 
 describe("readPhoneHello", () => {
   it("rejects a hello whose UTF-8 bytes exceed the host limit", async () => {

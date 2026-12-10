@@ -9,9 +9,8 @@ import {
   GOAT2_LIVE_ACCESS_CAPABILITY,
   GOAT2_SUBSCRIBE_REMOTE_LIVE_ACCESS_METHOD,
   normalizeGoat2RemoteLiveAccess,
-  registerGoat2RemoteLiveAccessMethods,
-  subscribeGoat2RemoteLiveAccess,
-} from "./remoteLiveAccessMethods.ts";
+} from "@goat2/client/remote-live-access";
+import { registerGoat2RemoteLiveAccessMethods, subscribeGoat2RemoteLiveAccess } from "./remoteLiveAccessMethods.ts";
 import { goat2Methods } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";

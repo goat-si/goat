@@ -1,10 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import {
-  clearRemoteSideChatForkCapability,
-  setRemoteSideChatForkCapability,
-} from "@goat/client-runtime/goat2/machine-identity";
+import { clearRemoteSideChatForkCapability, setRemoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
 
 const nav = vi.hoisted(() => ({
   routes: [] as Array<{ name: string; params?: Record<string, unknown> }>,

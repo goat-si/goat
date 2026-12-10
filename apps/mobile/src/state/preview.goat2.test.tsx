@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
-import type { BrowserOwnersState } from "@goat/client-runtime/goat2/browser-owners";
+import type { BrowserOwnersState } from "@goat2/client/browser-owners";
 
 const mocks = vi.hoisted(() => ({
   isGoat2: true,

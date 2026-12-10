@@ -1,5 +1,5 @@
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { GOAT2_SUBSCRIBE_REMOTE_LIVE_ACCESS_METHOD } from "@goat/client-runtime/goat2/remote-live-access";
+import { GOAT2_SUBSCRIBE_REMOTE_LIVE_ACCESS_METHOD } from "@goat2/client/remote-live-access";
 import type { EnvironmentId } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

@@ -1,11 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - verifies the live route contract from source.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import {
-  GOAT2_MEMORY_METHODS,
-  type Goat2MemoryClient,
-  type MemoryStatusSnapshot,
-} from "@goat/client-runtime/goat2/memory";
+import { GOAT2_MEMORY_METHODS, type MemoryStatusSnapshot } from "@goat2/client/memory";
+import type { Goat2MemoryClient } from "../../connection/goat2RuntimeBridge";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { describe, expect, it, vi } from "vite-plus/test";

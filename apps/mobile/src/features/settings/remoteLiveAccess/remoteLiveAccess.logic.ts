@@ -6,7 +6,7 @@ import type {
   Goat2LiveAccessMode,
   Goat2LiveAccessSurface,
   Goat2RemoteLiveAccess,
-} from "@goat/client-runtime/goat2/remote-live-access";
+} from "@goat2/client/remote-live-access";
 
 import type { SafeGTFn } from "../../../i18n/safeGT";
 

@@ -2,51 +2,17 @@
 // disconnect, issue_link_code, unlink_user, configure) as goat2.slackChannel.* session methods, read the way
 // goat2.phoneCapabilities is. Hosts answer slack_channel on a paired phone only when phone_hello advertises the
 // slack_channel capability; until then (every host before Lane 3) the phone sends nothing and says Slack is set up from
-// the desktop app. host_status.slackChannel tells that apart from a host that has no Slack at all.
-import { redactSlackSecrets, type SlackChannelOp, type SlackChannelResult } from "@goat2/contracts-rs";
+// the desktop app. host_status.slackChannel tells that apart from a host that has no Slack at all. The method names,
+// the capability and the result shapes are @goat2/client/slack-channel.
+import { redactSlackSecrets, type SlackChannelOp } from "@goat2/contracts-rs";
+import {
+  GOAT2_PHONE_CAPABILITY_SLACK_CHANNEL,
+  GOAT2_SLACK_CHANNEL_METHODS,
+  type Goat2SlackAvailability,
+  type Goat2SlackOpResult,
+} from "@goat2/client/slack-channel";
 import * as Effect from "effect/Effect";
 import type { Goat2Wire } from "./threadRegistry.ts";
-
-export {
-  DEFAULT_SLACK_APP_NAME,
-  SLACK_APP_NAME_MAX_LENGTH,
-  SLACK_MANIFEST_PRESETS,
-  checkSlackTokenField,
-  classifySlackToken,
-  redactSlackSecrets,
-  slackLinkCommand,
-  slackManifestBundle,
-  swapSlackTokens,
-} from "@goat2/contracts-rs";
-export type {
-  SlackChannelOp,
-  SlackChannelResult,
-  SlackConnectionConfig,
-  SlackConnectionStatus,
-  SlackLinkedUserView,
-  SlackManifestBundle,
-  SlackManifestPreset,
-  SlackTokenField,
-  SlackTokenFieldCheck,
-} from "@goat2/contracts-rs";
-
-/** phone_hello capability a host adds once its phone socket serves slack_channel (Lane 3). */
-export const GOAT2_PHONE_CAPABILITY_SLACK_CHANNEL = "slack_channel" as const;
-
-export const GOAT2_SLACK_CHANNEL_METHODS = {
-  availability: "goat2.slackChannel.availability",
-  op: "goat2.slackChannel.op",
-} as const;
-
-/**
- * phone: the phone may read and change Slack here. desktop_only: the host runs Slack but serves its settings to its
- * own desktop app only. unsupported: this host has no Slack.
- */
-export type Goat2SlackAvailability = "phone" | "desktop_only" | "unsupported";
-
-export type Goat2SlackOpResult =
-  | { readonly ok: true; readonly result: SlackChannelResult }
-  | { readonly ok: false; readonly message: string; readonly reason: string };
 
 const DESKTOP_ONLY: Goat2SlackOpResult = {
   ok: false,

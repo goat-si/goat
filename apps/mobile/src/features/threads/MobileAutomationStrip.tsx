@@ -8,7 +8,6 @@ import { AsyncResult } from "effect/reactivity";
 import { useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -23,6 +22,7 @@ import {
 } from "../../state/goat2PhoneCapabilities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { stopHostComputerUseCommand } from "./MobileComputerUseEmergencyStop";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 export interface RemoteMachineTarget {
   readonly nodeId: string;

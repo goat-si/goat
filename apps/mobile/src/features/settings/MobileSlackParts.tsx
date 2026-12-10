@@ -10,7 +10,7 @@ import {
   type SlackConnectionConfig,
   type SlackLinkedUserView,
   type SlackManifestPreset,
-} from "@goat/client-runtime/goat2/slack-channel";
+} from "@goat2/client/slack-channel";
 import { useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 

@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { EnvironmentId, ThreadId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
-import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -73,6 +72,7 @@ vi.mock("../../state/goat2PhoneCapabilities", () => ({
 
 import { MobileComputerUseEmergencyStop } from "./MobileComputerUseEmergencyStop";
 import { ThreadComputerUseCard } from "./ThreadComputerUseCard";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

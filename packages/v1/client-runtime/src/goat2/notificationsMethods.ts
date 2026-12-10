@@ -1,75 +1,21 @@
-// Host-owned cross-surface notification settings & mobile client presence over GOAT 2 phone WS.
-// Paired phones may read `subscribe_settings` and write ONLY `{ notifications, goatBotAlerts }` via
-// `update_settings` when holding `settings:write` (crates/goat2-host-ws/src/ws/phone.rs).
-import type { GoatBotAlerts, GoatBotAlertsKnown, HostNotificationSettings } from "@goat2/contracts-rs";
+// Host-owned cross-surface notification settings and mobile client presence over the GOAT 2 phone socket: the
+// session's goat2.notifications.* methods. The method names, result shapes and presence frame are
+// @goat2/client/notifications. Paired phones may read `subscribe_settings` and write ONLY
+// `{ notifications, goatBotAlerts }` via `update_settings` when holding `settings:write`
+// (crates/goat2-host-ws/src/ws/phone.rs).
+import {
+  DEFAULT_HOST_NOTIFICATION_SETTINGS,
+  GOAT2_NOTIFICATIONS_METHODS,
+  mobilePresenceFrame,
+  type Goat2MobilePresenceInput,
+  type Goat2NotificationSettingsPatch,
+  type Goat2NotificationSettingsReadResult,
+  type Goat2NotificationSettingsUpdateResult,
+} from "@goat2/client/notifications";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import type { Goat2Wire } from "./threadRegistry.ts";
-import type { NotificationDismissedFrame } from "./wire.ts";
-
-export type {
-  GoatBotAlerts,
-  GoatBotAlertsKnown,
-  HostNotificationSettings,
-  NotificationDismissReason,
-  TurnCompleteNotificationMode,
-} from "@goat2/contracts-rs";
-export type { NotificationDismissedFrame };
-
-const DEFAULT_NOTIFICATION_SETTINGS: HostNotificationSettings = {
-  turnCompleteMode: "unfocused",
-  phoneOnlyWhenAway: true,
-  awayAfterSecs: 60,
-  heldEscalationSecs: 30,
-  muteExemptNeedsYou: true,
-};
-
-export const GOAT2_NOTIFICATIONS_METHODS = {
-  get: "goat2.notifications.get",
-  update: "goat2.notifications.update",
-  setPresence: "goat2.notifications.setPresence",
-  subscribeDismissals: "goat2.notifications.subscribeDismissals",
-  consumeDismissalsOverflow: "goat2.notifications.consumeDismissalsOverflow",
-} as const;
-
-export type Goat2NotificationSettingsReadResult =
-  | {
-      readonly ok: true;
-      readonly notifications: HostNotificationSettings;
-      readonly goatBotAlerts: GoatBotAlerts;
-      readonly canWrite: boolean;
-    }
-  | {
-      readonly ok: false;
-      readonly message: string;
-    };
-
-export interface Goat2NotificationSettingsPatch {
-  readonly notifications?: HostNotificationSettings;
-  readonly goatBotAlerts?: GoatBotAlertsKnown;
-}
-
-export type Goat2NotificationSettingsUpdateResult =
-  | {
-      readonly ok: true;
-      readonly notifications: HostNotificationSettings;
-      readonly goatBotAlerts?: GoatBotAlerts;
-    }
-  | {
-      readonly ok: false;
-      readonly message: string;
-    };
-
-export interface Goat2MobilePresenceInput {
-  readonly focused: boolean;
-  readonly visible: boolean;
-  readonly activeThreadIds: ReadonlyArray<string>;
-  readonly viewingInbox: boolean;
-  readonly selectedInboxRequestId?: string;
-  readonly voiceActive?: boolean;
-  readonly bannersDeliverable?: boolean;
-}
 
 const presenceSeqByWire = new WeakMap<object, number>();
 
@@ -110,7 +56,7 @@ export function readGoat2NotificationSettings(
     }
     const result: Goat2NotificationSettingsReadResult = {
       ok: true,
-      notifications: frame.settings.notifications ?? DEFAULT_NOTIFICATION_SETTINGS,
+      notifications: frame.settings.notifications ?? DEFAULT_HOST_NOTIFICATION_SETTINGS,
       goatBotAlerts: frame.settings.goatBotAlerts,
       canWrite,
     };
@@ -148,7 +94,7 @@ export function updateGoat2NotificationSettings(
     });
     const result: Goat2NotificationSettingsUpdateResult = {
       ok: true,
-      notifications: patch.notifications ?? DEFAULT_NOTIFICATION_SETTINGS,
+      notifications: patch.notifications ?? DEFAULT_HOST_NOTIFICATION_SETTINGS,
       ...(patch.goatBotAlerts !== undefined ? { goatBotAlerts: patch.goatBotAlerts } : {}),
     };
     return result;
@@ -172,20 +118,7 @@ export function sendGoat2ClientPresence(
 ): Effect.Effect<void> {
   const seq = nextPresenceSeq(wire);
   return wire
-    .send({
-      type: "set_client_presence",
-      seq,
-      deviceKind: "mobile",
-      focused: input.focused,
-      visible: input.visible,
-      mode: input.viewingInbox ? "inbox" : "threads",
-      activeThreadIds: [...input.activeThreadIds],
-      ...(input.selectedInboxRequestId !== undefined
-        ? { selectedInboxRequestId: input.selectedInboxRequestId }
-        : {}),
-      voiceActive: input.voiceActive === true,
-      bannersDeliverable: input.bannersDeliverable === true,
-    })
+    .send(mobilePresenceFrame(seq, input))
     .pipe(Effect.catch(() => Effect.void));
 }
 
