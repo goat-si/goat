@@ -272,32 +272,39 @@ impl Shared {
     }
 
     pub(super) async fn apply_settings(&self, settings: &TurnSettings) -> Result<(), String> {
-        let (mode_changed, first_mode_write, model_changed) = {
+        let (mode_changed, interaction_changed, first_mode_write, model_changed) = {
             let state = self.state.lock().expect("state");
             (
                 state.runtime_mode != Some(settings.runtime_mode.clone()),
+                state.interaction_mode != Some(settings.interaction_mode.clone()),
                 state.runtime_mode.is_none(),
                 state.model_selection.as_ref() != Some(&settings.model_selection),
             )
         };
-        if mode_changed {
-            self.policy.lock().expect("policy").runtime_mode = settings.runtime_mode.clone();
-            let (modes, config_options, current_mode, before_full_access) = {
+        if mode_changed || interaction_changed {
+            let (modes, config_options, choices, current_mode, before_full_access, before_plan) = {
                 let state = self.state.lock().expect("state");
-                let (_, current) = crate::registry::modes::mode_choices(
+                let (choices, current) = crate::registry::modes::mode_choices(
                     state.modes.as_ref(),
                     &state.config_options,
                 );
-                let before = state
+                let before_fa = state
                     .full_access_write
+                    .as_ref()
+                    .filter(|(_, written)| current.as_deref() == Some(written.as_str()))
+                    .map(|(before, _)| before.clone());
+                let before_plan = state
+                    .before_plan_write
                     .as_ref()
                     .filter(|(_, written)| current.as_deref() == Some(written.as_str()))
                     .map(|(before, _)| before.clone());
                 (
                     state.modes.clone(),
                     state.config_options.clone(),
+                    choices,
                     current,
-                    before,
+                    before_fa,
+                    before_plan,
                 )
             };
             let context = ModeContext {
@@ -306,10 +313,32 @@ impl Shared {
                 first_write: first_mode_write,
                 before_full_access: before_full_access.as_deref(),
             };
-            let written = match self
-                .flavor
-                .mode_write(settings.runtime_mode.clone(), &context)
-            {
+            let plan_requested =
+                settings.interaction_mode == goat2_contracts::ProviderInteractionMode::Plan;
+            let desired_write = if plan_requested {
+                match crate::registry::modes::plan_mode(&choices) {
+                    Some(plan_id) => crate::flavor::runtime_set_mode(plan_id, &context),
+                    None => ModeWrite::Unavailable(
+                        "This ACP agent does not advertise a Plan session mode.".into(),
+                    ),
+                }
+            } else {
+                match self
+                    .flavor
+                    .mode_write(settings.runtime_mode.clone(), &context)
+                {
+                    ModeWrite::Keep => match before_plan.as_deref() {
+                        Some(prior) => crate::registry::modes::restore_after_plan(
+                            prior,
+                            settings.runtime_mode.clone(),
+                            &context,
+                        ),
+                        None => ModeWrite::Keep,
+                    },
+                    other => other,
+                }
+            };
+            let written = match desired_write {
                 ModeWrite::Keep => None,
                 ModeWrite::Unavailable(message) => return Err(message),
                 ModeWrite::SetMode(mode_id) => {
@@ -337,16 +366,28 @@ impl Shared {
                     write.value.as_str().map(str::to_owned)
                 }
             };
+            self.policy.lock().expect("policy").runtime_mode = settings.runtime_mode.clone();
             let mut state = self.state.lock().expect("state");
-            state.full_access_write = match (&settings.runtime_mode, current_mode, written) {
-                (goat2_contracts::RuntimeMode::FullAccess, Some(before), Some(written))
+            state.full_access_write = match (
+                plan_requested,
+                &settings.runtime_mode,
+                current_mode.as_ref(),
+                written.as_ref(),
+            ) {
+                (false, goat2_contracts::RuntimeMode::FullAccess, Some(before), Some(written))
                     if before != written =>
                 {
-                    Some((before, written))
+                    Some((before.clone(), written.clone()))
                 }
                 _ => None,
             };
+            state.before_plan_write = match (plan_requested, current_mode, written) {
+                (true, Some(before), Some(written)) if before != written => Some((before, written)),
+                (true, _, _) => state.before_plan_write.clone(),
+                (false, _, _) => None,
+            };
             state.runtime_mode = Some(settings.runtime_mode.clone());
+            state.interaction_mode = Some(settings.interaction_mode.clone());
         }
         if model_changed {
             let setup = {

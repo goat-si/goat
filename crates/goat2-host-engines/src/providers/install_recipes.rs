@@ -348,7 +348,9 @@ pub fn find_installed(recipe: &Recipe, dirs: &[PathBuf]) -> Option<PathBuf> {
     std::iter::once(recipe.binary)
         .chain(recipe.aliases.iter().copied())
         .flat_map(|name| dirs.iter().map(move |d| d.join(name)))
-        .find(|p| is_executable(p))
+        .find(|p| {
+            is_executable(p) && super::binary_identity::matches_driver_identity(recipe.driver, p)
+        })
 }
 
 fn is_executable(path: &Path) -> bool {
