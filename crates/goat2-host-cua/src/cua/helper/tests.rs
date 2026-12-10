@@ -270,7 +270,7 @@ async fn packaged_host_with_unusable_bundled_helper_fails_closed() {
         .diagnostic_reason
         .as_deref()
         .expect("policy failure diagnostic");
-    assert!(note.contains("signature policy"), "{note}");
+    assert!(note.contains("own team"), "{note}");
 }
 
 struct FakeBundleMeta {
@@ -956,24 +956,25 @@ async fn installer_aborts_swap_if_helper_becomes_busy_during_staging() {
 }
 
 #[tokio::test]
-async fn installer_refuses_arbitrary_third_party_team_and_ad_hoc_in_strict_or_release_modes() {
+async fn installer_pins_dev_helpers_to_the_apps_team_and_refuses_ad_hoc_in_strict_or_release_modes()
+{
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("GOAT 2 (Dev).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
     let root = dir.path().join("userdata/computer-use-helper");
 
-    // 1. Arbitrary third-party team on host app is refused even if helper matches that evil team.
+    // 1. A Dev app signed by another maintainer's team uses a helper signed by that same team.
     FakeInstallerOps::write_fake_bundle(
         &source,
         &FakeBundleMeta {
-            cdhash: "evil1".into(),
-            team: Some("EVIL123456".into()),
+            cdhash: "maint1".into(),
+            team: Some("MAINT12345".into()),
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
             driver: pin::DRIVER_VERSION.into(),
             valid_seal: true,
         },
     );
-    let evil_ops = FakeInstallerOps::new(Some("EVIL123456"));
+    let maintainer_ops = FakeInstallerOps::new(Some("MAINT12345"));
     let res = install_managed_helper(
         &HelperInstallInput {
             app: app.clone(),
@@ -982,16 +983,13 @@ async fn installer_refuses_arbitrary_third_party_team_and_ad_hoc_in_strict_or_re
             root: root.clone(),
             busy: false,
         },
-        &evil_ops,
+        &maintainer_ops,
     )
     .await;
-    assert!(
-        matches!(res, HelperInstallResult::Unusable { .. }),
-        "{res:?}"
-    );
+    assert!(matches!(res, HelperInstallResult::Found { .. }), "{res:?}");
 
-    // 2. Ad-hoc dev host app with a bundled source helper carrying an arbitrary third-party team is refused.
-    let adhoc_ops = FakeInstallerOps::new(None);
+    // 2. The same helper under a Dev app of a different team is refused: one team per app and helper.
+    let other_ops = FakeInstallerOps::new(Some("OTHER67890"));
     let res = install_managed_helper(
         &HelperInstallInput {
             app: app.clone(),
@@ -1000,13 +998,15 @@ async fn installer_refuses_arbitrary_third_party_team_and_ad_hoc_in_strict_or_re
             root: root.clone(),
             busy: false,
         },
-        &adhoc_ops,
+        &other_ops,
     )
     .await;
     assert!(
-        matches!(res, HelperInstallResult::Unusable { .. }),
+        matches!(res, HelperInstallResult::Unusable { ref message } if message.contains("own team")),
         "{res:?}"
     );
+    let _ = std::fs::remove_dir_all(&root);
+    let adhoc_ops = FakeInstallerOps::new(None);
 
     // 3. Non-dev (release/nightly) ad-hoc helper is ALWAYS refused, even under an ad-hoc host.
     for non_dev_helper in [

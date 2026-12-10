@@ -792,6 +792,13 @@ jobs:
         shell: bash
         run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts
 
+      # Maintainer-portable Dev signing and the computer use bench (docs/operations/computer-use-dev.md; bash and Node
+      # built-ins only): the signing identity picker and build-computer-use-helper.sh --dry-run against a fake
+      # keychain, and the bench harness against a fake helper app. Neither needs a certificate or macOS grants.
+      - name: Test the Dev helper signing choice and the computer use bench
+        shell: bash
+        run: bash scripts/test-mac-sign-identity.sh && node --test scripts/bench-cua-dev.test.ts
+
       # Surface parity gates across the Rust host, Go Pen 2, Web/Desktop and Mobile (Node built-ins only, about 1 s;
       # docs/design/devlog/2026-12-11-surface-parity-gates.md): shared-core forks, the ClientFrame/HostFrame capability
       # manifest, golden vector registry and exhaustive switches on every event; on a pull request also the paired

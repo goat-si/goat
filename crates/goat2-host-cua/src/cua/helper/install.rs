@@ -205,8 +205,8 @@ pub(super) async fn verify_bundled_source(
     let app_name = helper_app_dir_name(display_name.as_deref(), &input.source, &input.bundle_id);
 
     // 1. Verify host app's signature under GOAT's Team-ID policy:
-    //    - Release/nightly apps ALWAYS require Developer ID team U9ATA49N28.
-    //    - Dev apps signed with a Team ID MUST be U9ATA49N28 (arbitrary third-party teams refused).
+    //    - Release/nightly apps ALWAYS require GOAT_DEVELOPER_ID_TEAM.
+    //    - Dev apps signed with a Team ID are pinned to that team (any maintainer's certificate).
     //    - Unsigned/unreadable host apps fail closed.
     let app_sig = match preverified.app_sig {
         Some(sig) => sig,
@@ -249,6 +249,11 @@ pub(super) async fn verify_bundled_source(
             source_sig.bundle_id, app_sig.bundle_id
         ));
     }
+    if let Err(refusal) = crate::cua::permissions::helper_team_matches_app(&app_sig, &source_sig) {
+        return Err(format!(
+            "{app_name} in GOAT 2 is not signed by GOAT 2's own team: {refusal}."
+        ));
+    }
     let required_req = required_goat_requirement(&source_sig, Some(&input.bundle_id), trust_mode)
         .map_err(|refusal| {
         format!(
@@ -262,7 +267,8 @@ pub(super) async fn verify_bundled_source(
             preverified.source_verified_requirement.as_ref() == Some(&Some(req.clone()));
         if !already_verified && !ops.satisfies(&input.source, req).await {
             return Err(format!(
-                "{app_name} in GOAT 2 failed designated requirement check for team {GOAT_DEVELOPER_ID_TEAM}."
+                "{app_name} in GOAT 2 failed designated requirement check for team {}.",
+                source_sig.team_id.as_deref().unwrap_or("none")
             ));
         }
     }
@@ -347,7 +353,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
         };
     }
 
-    let team = GOAT_DEVELOPER_ID_TEAM;
+    let team = app_sig.team_id.clone().unwrap_or_default();
     let Some(requirement) = required_req else {
         return HelperInstallResult::Unusable {
             message: format!(
