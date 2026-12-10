@@ -316,7 +316,7 @@ impl Session {
             let active = call(5 * SECOND, api.session_active()).await?;
             if state::is_in(&active, &id) {
                 return Err(StartError::Helper(EngineError::StartFailed(
-                    "OpenCode 2 session has unowned active work".into(),
+                    "OpenCode session has unowned active work".into(),
                 )));
             }
             let pending = call(5 * SECOND, api.permission_list(&cwd)).await?;

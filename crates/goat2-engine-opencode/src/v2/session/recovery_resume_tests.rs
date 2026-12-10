@@ -51,6 +51,23 @@ fn resumed() -> StartParams {
     }
 }
 
+/// `session.ts:127`: a resumed session the server still runs (work GOAT did not start) fails the
+/// start with the fixed message, before any request cleanup or prompt.
+#[tokio::test]
+async fn resume_refuses_a_session_with_unowned_active_work() {
+    let fake = Fake::new().await;
+    active(&fake, json!({"session-v2": {"type": "running"}}));
+    let Err(error) = fake.start(resumed(), RecordingSink::new(), delay()).await else {
+        panic!("the start succeeded");
+    };
+    assert_eq!(
+        error.to_string(),
+        "engine start failed: OpenCode session has unowned active work"
+    );
+    assert_eq!(fake.count("permission.reply"), 0);
+    assert_eq!(fake.count("session.prompt"), 0);
+}
+
 #[tokio::test]
 async fn resume_waits_for_a_stale_form_cancellation_terminal_before_a_new_turn() {
     let fake = Fake::new().await;

@@ -46,7 +46,7 @@ pub(super) fn prompt_id(fake: &Fake) -> Value {
 }
 
 #[tokio::test]
-pub(super) async fn interrupt_waits_for_active_child_interruption_before_settling_the_parent() {
+async fn interrupt_waits_for_active_child_interruption_before_settling_the_parent() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
@@ -75,8 +75,7 @@ pub(super) async fn interrupt_waits_for_active_child_interruption_before_settlin
 }
 
 #[tokio::test]
-pub(super) async fn an_unconfirmed_child_interruption_fails_the_session_instead_of_claiming_success()
- {
+async fn an_unconfirmed_child_interruption_fails_the_session_instead_of_claiming_success() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
@@ -99,7 +98,7 @@ pub(super) async fn an_unconfirmed_child_interruption_fails_the_session_instead_
 }
 
 #[tokio::test]
-pub(super) async fn reconnect_recovers_a_newly_created_child_from_running_tool_history() {
+async fn reconnect_recovers_a_newly_created_child_from_running_tool_history() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
     assert_eq!(
@@ -143,7 +142,7 @@ pub(super) async fn reconnect_recovers_a_newly_created_child_from_running_tool_h
 }
 
 #[tokio::test]
-pub(super) async fn reconnect_restores_completed_compaction_and_invalidates_earlier_usage() {
+async fn reconnect_restores_completed_compaction_and_invalidates_earlier_usage() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
     assert_eq!(
@@ -172,7 +171,7 @@ pub(super) async fn reconnect_restores_completed_compaction_and_invalidates_earl
 }
 
 #[tokio::test]
-pub(super) async fn interrupt_includes_a_child_discovered_while_the_root_stop_is_in_flight() {
+async fn interrupt_includes_a_child_discovered_while_the_root_stop_is_in_flight() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
@@ -202,7 +201,7 @@ pub(super) async fn interrupt_includes_a_child_discovered_while_the_root_stop_is
 }
 
 #[tokio::test]
-pub(super) async fn child_interrupt_acknowledgement_alone_does_not_settle_a_still_active_child() {
+async fn child_interrupt_acknowledgement_alone_does_not_settle_a_still_active_child() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let gate = Signal::new();
@@ -241,7 +240,7 @@ pub(super) async fn child_interrupt_acknowledgement_alone_does_not_settle_a_stil
 }
 
 #[tokio::test]
-pub(super) async fn the_child_stop_confirmation_deadline_fails_the_session_visibly() {
+async fn the_child_stop_confirmation_deadline_fails_the_session_visibly() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let (reached, mut waits) = mpsc::unbounded_channel();
@@ -280,7 +279,7 @@ pub(super) async fn the_child_stop_confirmation_deadline_fails_the_session_visib
 }
 
 #[tokio::test]
-pub(super) async fn reconnect_discovers_an_active_child_even_before_tool_metadata_names_it() {
+async fn reconnect_discovers_an_active_child_even_before_tool_metadata_names_it() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
     assert_eq!(
@@ -324,7 +323,7 @@ pub(super) async fn reconnect_discovers_an_active_child_even_before_tool_metadat
 }
 
 #[tokio::test]
-pub(super) async fn each_todowrite_call_publishes_one_uniquely_keyed_snapshot() {
+async fn each_todowrite_call_publishes_one_uniquely_keyed_snapshot() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     assert_eq!(
@@ -374,8 +373,7 @@ pub(super) async fn each_todowrite_call_publishes_one_uniquely_keyed_snapshot() 
 }
 
 #[tokio::test]
-pub(super) async fn reconnect_buffers_new_execution_activity_before_applying_an_older_idle_snapshot()
- {
+async fn reconnect_buffers_new_execution_activity_before_applying_an_older_idle_snapshot() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
     assert_eq!(
@@ -410,7 +408,7 @@ pub(super) async fn reconnect_buffers_new_execution_activity_before_applying_an_
 }
 
 #[tokio::test]
-pub(super) async fn reconnect_backfill_and_buffered_compaction_events_yield_one_completed_item() {
+async fn reconnect_backfill_and_buffered_compaction_events_yield_one_completed_item() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
     assert_eq!(
@@ -457,7 +455,7 @@ pub(super) async fn reconnect_backfill_and_buffered_compaction_events_yield_one_
 }
 
 #[tokio::test]
-pub(super) async fn a_child_restarted_during_root_interruption_is_stopped_again() {
+async fn a_child_restarted_during_root_interruption_is_stopped_again() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
@@ -492,7 +490,7 @@ pub(super) async fn a_child_restarted_during_root_interruption_is_stopped_again(
 }
 
 #[tokio::test]
-pub(super) async fn a_replayed_terminal_waits_for_a_later_buffered_execution_start() {
+async fn a_replayed_terminal_waits_for_a_later_buffered_execution_start() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
     assert_eq!(
@@ -524,8 +522,7 @@ pub(super) async fn a_replayed_terminal_waits_for_a_later_buffered_execution_sta
 }
 
 #[tokio::test]
-pub(super) async fn a_completed_subagent_recovered_from_history_is_not_reopened_by_replayed_tool_events()
- {
+async fn a_completed_subagent_recovered_from_history_is_not_reopened_by_replayed_tool_events() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
     assert_eq!(
@@ -574,7 +571,7 @@ pub(super) async fn a_completed_subagent_recovered_from_history_is_not_reopened_
 }
 
 #[tokio::test]
-pub(super) async fn conflicting_terminal_text_during_replay_fails_the_owning_session_visibly() {
+async fn conflicting_terminal_text_during_replay_fails_the_owning_session_visibly() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
     assert_eq!(
@@ -609,7 +606,7 @@ pub(super) async fn conflicting_terminal_text_during_replay_fails_the_owning_ses
 }
 
 #[tokio::test]
-pub(super) async fn a_second_child_check_detects_a_restart_even_if_its_start_event_is_delayed() {
+async fn a_second_child_check_detects_a_restart_even_if_its_start_event_is_delayed() {
     let fake = Fake::new().await;
     let (_, session) = open(&fake).await;
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
@@ -642,7 +639,7 @@ pub(super) async fn a_second_child_check_detects_a_restart_even_if_its_start_eve
 }
 
 #[tokio::test]
-pub(super) async fn interrupt_rescans_children_restarted_while_recovery_events_are_buffered() {
+async fn interrupt_rescans_children_restarted_while_recovery_events_are_buffered() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);

@@ -70,7 +70,7 @@ pub(super) fn spawn_turn(
 }
 
 #[tokio::test]
-pub(super) async fn out_of_turn_native_requests_can_be_answered_and_closed() {
+async fn out_of_turn_native_requests_can_be_answered_and_closed() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     fake.emit("permission.asked", json!({"id": "outside-p", "sessionID": me(), "action": "shell", "resources": ["*"], "save": ["*"]}));
@@ -97,7 +97,7 @@ pub(super) async fn out_of_turn_native_requests_can_be_answered_and_closed() {
 }
 
 #[tokio::test]
-pub(super) async fn a_child_named_by_a_held_wake_can_open_an_out_of_turn_request() {
+async fn a_child_named_by_a_held_wake_can_open_an_out_of_turn_request() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     fake.emit("session.execution.started", json!({"sessionID": me()}));
@@ -125,7 +125,7 @@ pub(super) async fn a_child_named_by_a_held_wake_can_open_an_out_of_turn_request
 }
 
 #[tokio::test]
-pub(super) async fn autonomous_execution_is_offered_and_replayed_as_a_continuation() {
+async fn autonomous_execution_is_offered_and_replayed_as_a_continuation() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     fake.emit("session.execution.started", json!({"sessionID": me()}));
@@ -159,7 +159,7 @@ pub(super) async fn autonomous_execution_is_offered_and_replayed_as_a_continuati
 }
 
 #[tokio::test]
-pub(super) async fn shutdown_withdraws_a_pending_continuation() {
+async fn shutdown_withdraws_a_pending_continuation() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     fake.emit("session.execution.started", json!({"sessionID": me()}));
@@ -184,7 +184,7 @@ pub(super) async fn shutdown_withdraws_a_pending_continuation() {
 }
 
 #[tokio::test]
-pub(super) async fn native_root_deletion_withdraws_its_pending_continuation() {
+async fn native_root_deletion_withdraws_its_pending_continuation() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     fake.emit("session.execution.started", json!({"sessionID": me()}));
@@ -212,7 +212,7 @@ pub(super) async fn native_root_deletion_withdraws_its_pending_continuation() {
 }
 
 #[tokio::test]
-pub(super) async fn separate_autonomous_executions_retain_their_wake_ordering() {
+async fn separate_autonomous_executions_retain_their_wake_ordering() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     for text in ["first", "second"] {
@@ -252,7 +252,7 @@ pub(super) async fn separate_autonomous_executions_retain_their_wake_ordering() 
 }
 
 #[tokio::test]
-pub(super) async fn the_latest_offered_wake_replays_earlier_held_output_before_its_own() {
+async fn the_latest_offered_wake_replays_earlier_held_output_before_its_own() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     for text in ["first", "second"] {
@@ -292,7 +292,7 @@ pub(super) async fn the_latest_offered_wake_replays_earlier_held_output_before_i
 }
 
 #[tokio::test]
-pub(super) async fn an_earlier_detached_child_does_not_fail_a_later_parent_turn() {
+async fn an_earlier_detached_child_does_not_fail_a_later_parent_turn() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     assert_eq!(
@@ -317,7 +317,7 @@ pub(super) async fn an_earlier_detached_child_does_not_fail_a_later_parent_turn(
 }
 
 #[tokio::test]
-pub(super) async fn a_wake_terminal_during_prompt_admission_cannot_finish_the_new_user_turn() {
+async fn a_wake_terminal_during_prompt_admission_cannot_finish_the_new_user_turn() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     fake.emit("session.execution.started", json!({"sessionID": me()}));
@@ -346,7 +346,7 @@ pub(super) async fn a_wake_terminal_during_prompt_admission_cannot_finish_the_ne
 }
 
 #[tokio::test]
-pub(super) async fn a_user_input_delivered_into_the_running_wake_completes_with_that_execution() {
+async fn a_user_input_delivered_into_the_running_wake_completes_with_that_execution() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
@@ -386,7 +386,7 @@ pub(super) async fn a_user_input_delivered_into_the_running_wake_completes_with_
 }
 
 #[tokio::test]
-pub(super) async fn a_user_turn_takes_ownership_of_a_wake_that_starts_during_admission() {
+async fn a_user_turn_takes_ownership_of_a_wake_that_starts_during_admission() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("active");
@@ -418,7 +418,7 @@ pub(super) async fn a_user_turn_takes_ownership_of_a_wake_that_starts_during_adm
 }
 
 #[tokio::test]
-pub(super) async fn a_user_turn_taking_the_latest_live_wake_also_replays_earlier_held_wakes() {
+async fn a_user_turn_taking_the_latest_live_wake_also_replays_earlier_held_wakes() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     fake.emit("session.execution.started", json!({"sessionID": me()}));
@@ -459,7 +459,7 @@ pub(super) async fn a_user_turn_taking_the_latest_live_wake_also_replays_earlier
 }
 
 #[tokio::test]
-pub(super) async fn a_rejected_takeover_restores_a_wake_that_ended_during_admission() {
+async fn a_rejected_takeover_restores_a_wake_that_ended_during_admission() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
@@ -506,7 +506,7 @@ pub(super) async fn a_rejected_takeover_restores_a_wake_that_ended_during_admiss
 }
 
 #[tokio::test]
-pub(super) async fn a_child_request_after_a_rejected_takeover_remains_answerable() {
+async fn a_child_request_after_a_rejected_takeover_remains_answerable() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
@@ -546,7 +546,7 @@ pub(super) async fn a_child_request_after_a_rejected_takeover_remains_answerable
 }
 
 #[tokio::test]
-pub(super) async fn a_request_cancelled_during_rejected_admission_is_not_left_open() {
+async fn a_request_cancelled_during_rejected_admission_is_not_left_open() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
@@ -591,7 +591,7 @@ pub(super) async fn a_request_cancelled_during_rejected_admission_is_not_left_op
 }
 
 #[tokio::test]
-pub(super) async fn a_live_cancellation_cannot_overtake_a_recovered_request() {
+async fn a_live_cancellation_cannot_overtake_a_recovered_request() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
@@ -636,8 +636,7 @@ pub(super) async fn a_live_cancellation_cannot_overtake_a_recovered_request() {
 }
 
 #[tokio::test]
-pub(super) async fn a_reconnect_snapshot_invalidates_request_recovery_queued_by_a_rejected_takeover()
- {
+async fn a_reconnect_snapshot_invalidates_request_recovery_queued_by_a_rejected_takeover() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
@@ -692,8 +691,7 @@ pub(super) async fn a_reconnect_snapshot_invalidates_request_recovery_queued_by_
 }
 
 #[tokio::test]
-pub(super) async fn a_missing_native_session_form_closes_the_request_while_other_errors_remain_visible()
- {
+async fn a_missing_native_session_form_closes_the_request_while_other_errors_remain_visible() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     fake.emit("form.created", form("gone", me()));
@@ -744,7 +742,7 @@ pub(super) async fn a_missing_native_session_form_closes_the_request_while_other
 }
 
 #[tokio::test]
-pub(super) async fn a_new_turn_cannot_misattribute_requests_while_rejection_recovery_drains() {
+async fn a_new_turn_cannot_misattribute_requests_while_rejection_recovery_drains() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
@@ -804,8 +802,7 @@ pub(super) async fn a_new_turn_cannot_misattribute_requests_while_rejection_reco
 }
 
 #[tokio::test]
-pub(super) async fn cancelled_external_input_after_a_restored_terminal_does_not_exhaust_inventory()
-{
+async fn cancelled_external_input_after_a_restored_terminal_does_not_exhaust_inventory() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
@@ -843,7 +840,7 @@ pub(super) async fn cancelled_external_input_after_a_restored_terminal_does_not_
 }
 
 #[tokio::test]
-pub(super) async fn external_input_during_a_rejected_takeover_is_replayed_by_the_next_wake() {
+async fn external_input_during_a_rejected_takeover_is_replayed_by_the_next_wake() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
@@ -895,7 +892,7 @@ pub(super) async fn external_input_during_a_rejected_takeover_is_replayed_by_the
 }
 
 #[tokio::test]
-pub(super) async fn a_restored_wake_offer_cannot_overtake_a_later_live_wake_offer() {
+async fn a_restored_wake_offer_cannot_overtake_a_later_live_wake_offer() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");

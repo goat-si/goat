@@ -31,7 +31,7 @@ pub(super) fn spawn_steer(
 }
 
 #[tokio::test]
-pub(super) async fn the_selected_runtime_drives_real_sse_decoding_and_a_complete_turn() {
+async fn the_selected_runtime_drives_real_sse_decoding_and_a_complete_turn() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let start = StartParams {
@@ -85,7 +85,7 @@ pub(super) async fn the_selected_runtime_drives_real_sse_decoding_and_a_complete
 }
 
 #[tokio::test]
-pub(super) async fn a_malformed_execution_terminal_fails_visibly() {
+async fn a_malformed_execution_terminal_fails_visibly() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     assert_eq!(
@@ -108,8 +108,8 @@ pub(super) async fn a_malformed_execution_terminal_fails_visibly() {
 }
 
 #[tokio::test]
-pub(super) async fn overlapping_steers_cannot_release_an_old_terminal_after_one_delivery_and_one_cancellation()
- {
+async fn overlapping_steers_cannot_release_an_old_terminal_after_one_delivery_and_one_cancellation()
+{
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
@@ -175,7 +175,7 @@ pub(super) async fn overlapping_steers_cannot_release_an_old_terminal_after_one_
 }
 
 #[tokio::test]
-pub(super) async fn an_uncertain_steer_reply_after_native_failure_is_never_accepted_or_settled() {
+async fn an_uncertain_steer_reply_after_native_failure_is_never_accepted_or_settled() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
@@ -197,7 +197,7 @@ pub(super) async fn an_uncertain_steer_reply_after_native_failure_is_never_accep
 }
 
 #[tokio::test]
-pub(super) async fn passes_the_goat_token_and_waits_for_first_mcp_tools_on_older_servers() {
+async fn passes_the_goat_token_and_waits_for_first_mcp_tools_on_older_servers() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let gate = Signal::new();
@@ -227,7 +227,7 @@ pub(super) async fn passes_the_goat_token_and_waits_for_first_mcp_tools_on_older
 }
 
 #[tokio::test]
-pub(super) async fn newer_servers_do_not_wait_for_mcp_tools() {
+async fn newer_servers_do_not_wait_for_mcp_tools() {
     let fake = Fake::with_version("2.2.6").await;
     let (reached, mut waits) = mpsc::unbounded_channel();
     let session = fake
@@ -247,7 +247,7 @@ pub(super) async fn newer_servers_do_not_wait_for_mcp_tools() {
 }
 
 #[tokio::test]
-pub(super) async fn shutdown_during_mcp_readiness_cannot_release_a_later_prompt() {
+async fn shutdown_during_mcp_readiness_cannot_release_a_later_prompt() {
     let fake = Fake::new().await;
     let (reached, mut waits) = mpsc::unbounded_channel();
     let session = fake
@@ -268,7 +268,7 @@ pub(super) async fn shutdown_during_mcp_readiness_cannot_release_a_later_prompt(
 }
 
 #[tokio::test]
-pub(super) async fn reconnects_backfills_the_owned_prompt_and_settles_from_native_history() {
+async fn reconnects_backfills_the_owned_prompt_and_settles_from_native_history() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
@@ -311,7 +311,7 @@ pub(super) async fn reconnects_backfills_the_owned_prompt_and_settles_from_nativ
 }
 
 #[tokio::test]
-pub(super) async fn fails_visibly_when_reconnect_cannot_establish_the_owned_prompt() {
+async fn fails_visibly_when_reconnect_cannot_establish_the_owned_prompt() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
@@ -331,7 +331,7 @@ pub(super) async fn fails_visibly_when_reconnect_cannot_establish_the_owned_prom
 }
 
 #[tokio::test]
-pub(super) async fn a_stream_that_cannot_reconnect_fails_the_session() {
+async fn a_stream_that_cannot_reconnect_fails_the_session() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
@@ -347,7 +347,7 @@ pub(super) async fn a_stream_that_cannot_reconnect_fails_the_session() {
 }
 
 #[tokio::test]
-pub(super) async fn an_event_that_is_not_json_is_a_lost_stream_that_reconnects() {
+async fn an_event_that_is_not_json_is_a_lost_stream_that_reconnects() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
@@ -372,7 +372,7 @@ pub(super) async fn fake_wait(fake: &Fake, method: &str, count: usize) -> bool {
 }
 
 #[tokio::test]
-pub(super) async fn process_exit_fails_only_its_own_session() {
+async fn process_exit_fails_only_its_own_session() {
     let (one, two) = (Fake::new().await, Fake::new().await);
     let (first, a) = open(&one).await;
     let (second, b) = open(&two).await;
@@ -390,7 +390,7 @@ pub(super) async fn process_exit_fails_only_its_own_session() {
 }
 
 #[tokio::test]
-pub(super) async fn a_failed_turn_releases_an_unresolved_steer_as_unknown_before_its_http_reply() {
+async fn a_failed_turn_releases_an_unresolved_steer_as_unknown_before_its_http_reply() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
@@ -412,7 +412,7 @@ pub(super) async fn a_failed_turn_releases_an_unresolved_steer_as_unknown_before
 }
 
 #[tokio::test]
-pub(super) async fn unsettled_accepted_steering_is_cancelled_before_a_bounded_recovery_failure() {
+async fn unsettled_accepted_steering_is_cancelled_before_a_bounded_recovery_failure() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let gate = Signal::new();
@@ -452,7 +452,7 @@ pub(super) async fn unsettled_accepted_steering_is_cancelled_before_a_bounded_re
 }
 
 #[tokio::test]
-pub(super) async fn external_native_input_is_recorded_and_replayed_in_its_continuation() {
+async fn external_native_input_is_recorded_and_replayed_in_its_continuation() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     fake.emit("session.inbox.enqueued", json!({"sessionID": me(), "inboxID": "foreign", "item": {"type": "user", "payload": {"text": "external"}, "delivery": "queue"}}));
@@ -497,7 +497,7 @@ pub(super) async fn external_native_input_is_recorded_and_replayed_in_its_contin
 }
 
 #[tokio::test]
-pub(super) async fn a_late_own_prompt_is_not_replayed_as_an_external_user_message() {
+async fn a_late_own_prompt_is_not_replayed_as_an_external_user_message() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let id = format!("msg_t3_turn_{}:old", me());
@@ -534,7 +534,7 @@ pub(super) async fn a_late_own_prompt_is_not_replayed_as_an_external_user_messag
 }
 
 #[tokio::test]
-pub(super) async fn an_unsupported_form_fails_once_and_cannot_terminate_a_later_turn() {
+async fn an_unsupported_form_fails_once_and_cannot_terminate_a_later_turn() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     assert_eq!(
@@ -566,7 +566,7 @@ pub(super) async fn an_unsupported_form_fails_once_and_cannot_terminate_a_later_
 }
 
 #[tokio::test]
-pub(super) async fn pre_submission_failures_decline_and_never_claim_uncertain_prompt_delivery() {
+async fn pre_submission_failures_decline_and_never_claim_uncertain_prompt_delivery() {
     for mode in ["active", "mcp"] {
         let fake = Fake::new().await;
         let sink = RecordingSink::new();
