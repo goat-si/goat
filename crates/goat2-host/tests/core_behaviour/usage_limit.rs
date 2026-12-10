@@ -108,6 +108,17 @@ fn run_finishes(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunFinished> {
         .collect()
 }
 
+fn assert_retry_has_durable_run_guard(t: &T, id: &ThreadId, run: &goat2_contracts::RunId) {
+    let log = events(t, id);
+    let retry = log.iter().position(|event| matches!(event,
+        LogEvent::InputAccepted(input) if input.input_id.as_str().starts_with(&format!("retry:{run}:"))
+    )).expect("retry input");
+    assert!(log[..retry].iter().rev().any(|event| matches!(event,
+        LogEvent::RequestOpened(request) if request.request_id.as_str().ends_with(&format!(":{run}"))
+            && request.request_id.as_str().starts_with("usage_limit:")
+    )), "a run-scoped usage-limit guard must precede the retry admission");
+}
+
 #[tokio::test]
 async fn usage_limit_cancel_dismisses_and_clears_owned_snooze() {
     let t = setup(manual()).await;
@@ -252,6 +263,10 @@ async fn usage_limit_retry_after_cancel_uses_expected_run() {
         .await
         .unwrap();
     eventually("retry starts", || run_starts(&t, &id).len() == 2).await;
+    let log = events(&t, &id);
+    let cancelled = log.iter().position(|event| matches!(event, LogEvent::RequestResolved(r) if r.outcome == RequestOutcome::Cancel)).unwrap();
+    let retry = log.iter().position(|event| matches!(event, LogEvent::InputAccepted(i) if i.input_id.as_str().starts_with(&format!("retry:{run_id}:")))).unwrap();
+    assert!(log[cancelled + 1..retry].iter().any(|event| matches!(event, LogEvent::RequestOpened(r) if r.request_id.as_str().ends_with(&format!(":{run_id}")))), "retry after dismissal must reopen a run-scoped guard");
     let _ = t
         .host
         .command(ClientFrame::RetryThread {
@@ -300,6 +315,7 @@ async fn usage_limit_session_retry_replays_latest_failed_run() {
         .await
         .unwrap();
     eventually("session retry starts", || run_starts(&t, &id).len() == 2).await;
+    assert_retry_has_durable_run_guard(&t, &id, &run_starts(&t, &id)[0].run_id);
 }
 
 #[tokio::test]
@@ -337,6 +353,36 @@ async fn usage_limit_session_retry_refuses_without_failed_run() {
         err.message.contains("usage limit") && err.message.contains("failed run"),
         "{err:?}"
     );
+}
+
+#[tokio::test]
+async fn usage_limit_manual_retry_clears_actor_owned_snooze() {
+    let t = setup(manual()).await;
+    set_usage_limit_settings(&t, "ul-owned-snooze", Some(true), Some(false)).await;
+    let id = start_user_thread(&t, "ul-owned-start", Some("retry")).await;
+    eventually("run active", || running(&t, &id)).await;
+    emit_usage_limited(&t, &id, "limit", Some(future_rfc3339(600_000)));
+    fail_active_turn(&t, &id, "limit");
+    eventually("failed and snoozed", || {
+        run_finishes(&t, &id).len() == 1
+            && t.host.store().card(&id).unwrap().snoozed_until.is_some()
+    })
+    .await;
+    t.host
+        .command(ClientFrame::RetryThread {
+            machine: None,
+            req_id: "r-ul-owned-retry".into(),
+            client_request_id: "ul-owned-retry".into(),
+            thread_id: id.clone(),
+            skip_setup: None,
+            expected_run_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("retry started and unsnoozed", || {
+        run_starts(&t, &id).len() == 2 && t.host.store().card(&id).unwrap().snoozed_until.is_none()
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -804,6 +850,126 @@ async fn multi_input_usage_limit_replays_in_one_run_and_recovers_from_partial_cr
         run_finishes(&reopened, &id).len() == 3
     })
     .await;
+}
+
+async fn retry_partial_recovery_from_session_or_dismissed(session: bool) {
+    let mut t = setup(manual()).await;
+    set_usage_limit_settings(&t, "ul-partial-settings", Some(false), Some(false)).await;
+    let id = start_user_thread(&t, "ul-partial-start", None).await;
+    send(&t, &id, "ul-partial-one", "one", InputMode::Collect).await;
+    send(&t, &id, "ul-partial-two", "two", InputMode::Collect).await;
+    eventually("two inputs running", || {
+        running(&t, &id) && run_starts(&t, &id).len() == 1
+    })
+    .await;
+    let run = run_starts(&t, &id)[0].clone();
+    assert_eq!(run.input_ids.len(), 2);
+    if !session {
+        emit_usage_limited(&t, &id, "limit", Some(future_rfc3339(600_000)));
+    }
+    fail_active_turn(&t, &id, "limit");
+    eventually("run failed", || run_finishes(&t, &id).len() == 1).await;
+    if session {
+        assert!(t.fake.emit(
+            &id,
+            EngineEvent::UsageLimited {
+                turn_id: None,
+                message: "limit".into(),
+                reset_at: Some(future_rfc3339(600_000))
+            }
+        ));
+    }
+    eventually("limit open", || open_usage_limits(&t, &id).len() == 1).await;
+    let old = open_usage_limits(&t, &id).remove(0);
+    if !session {
+        t.host
+            .command(ClientFrame::ResolveRequest {
+                machine: None,
+                req_id: "r-ul-partial-dismiss".into(),
+                client_request_id: "ul-partial-dismiss".into(),
+                thread_id: id.clone(),
+                request_id: old.request_id.clone(),
+                outcome: RequestOutcome::Cancel,
+                text: None,
+                answers: None,
+                option_id: None,
+            })
+            .await
+            .unwrap();
+    }
+    // Model the durable prefix of a retry interrupted after its first input.
+    let mut guard = old.clone();
+    guard.request_id = goat2_contracts::RequestId::new(format!("usage_limit:2:{}", run.run_id));
+    let mut batch = vec![LogEvent::RequestOpened(guard)];
+    if session {
+        batch.push(LogEvent::RequestResolved(
+            goat2_contracts::RequestResolved {
+                request_id: old.request_id,
+                outcome: RequestOutcome::Withdrawn,
+                option_id: None,
+                text: Some("retry admission moved to originating run".into()),
+                answers: None,
+            },
+        ));
+    }
+    let mut first = events(&t, &id)
+        .into_iter()
+        .find_map(|event| match event {
+            LogEvent::InputAccepted(input) if input.input_id == run.input_ids[0] => Some(input),
+            _ => None,
+        })
+        .unwrap();
+    first.input_id = InputId::new(format!("retry:{}:{}", run.run_id, run.input_ids[0]));
+    first.client_request_id = first.input_id.as_str().to_owned();
+    first.mode = InputMode::Followup;
+    first.starts_run = false;
+    batch.push(LogEvent::InputAccepted(first));
+    t.host.store().append(&id, batch).unwrap();
+    let dir = t._dir.take().unwrap();
+    let path = dir.path().to_path_buf();
+    t.host.shutdown().await;
+    drop(t);
+    let reopened = open_at(&path, Some(dir), FakeEngine::new(manual()), 2).await;
+    // discipline-allow: test-fixed-sleep negative assertion window for restart recovery
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(
+        run_starts(&reopened, &id).len(),
+        1,
+        "partial retry must remain held"
+    );
+    reopened
+        .host
+        .command(ClientFrame::RetryThread {
+            machine: None,
+            req_id: "r-ul-partial-retry".into(),
+            client_request_id: "ul-partial-retry".into(),
+            thread_id: id.clone(),
+            skip_setup: None,
+            expected_run_id: Some(run.run_id.clone()),
+        })
+        .await
+        .unwrap();
+    eventually("whole retry starts", || {
+        run_starts(&reopened, &id).len() == 2
+    })
+    .await;
+    assert_eq!(
+        run_starts(&reopened, &id)[1].input_ids,
+        run.input_ids
+            .iter()
+            .map(|input| InputId::new(format!("retry:{}:{input}", run.run_id)))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn usage_limit_session_partial_retry_recovers_after_restart() {
+    retry_partial_recovery_from_session_or_dismissed(true).await;
+}
+
+#[tokio::test]
+async fn usage_limit_dismissed_partial_retry_recovers_after_restart() {
+    retry_partial_recovery_from_session_or_dismissed(false).await;
 }
 
 #[tokio::test]

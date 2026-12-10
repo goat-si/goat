@@ -4,8 +4,8 @@
 //! (goat2-host-core `core/actor/usage_limit.rs`).
 
 use goat2_contracts::{
-    InputId, LogEvent, LogLine, ProviderUsageWindow, RequestId, RequestKind, RequestOpened, RunId,
-    RunOutcome,
+    InputId, LogEvent, LogLine, ProviderUsageWindow, RequestId, RequestKind, RequestOpened,
+    RequestOutcome, RequestResolved, RunId, RunOutcome,
 };
 
 use crate::thread_rules::parse_ms;
@@ -92,6 +92,73 @@ pub fn recorded_usage_limit_for(lines: &[LogLine], run: &RunId) -> bool {
         LogEvent::RequestOpened(request) if request.kind == RequestKind::UsageLimit
             && parse_usage_limit_run_id(&request.request_id).as_ref() == Some(run))
     })
+}
+
+/// Persist a run-scoped hold before replaying a session or already-closed limit. The new
+/// request precedes withdrawals so every log prefix still has a recovery trigger.
+pub fn retry_guard_events(
+    lines: &[LogLine],
+    open: &[RequestOpened],
+    run: &RunId,
+) -> Option<Vec<LogEvent>> {
+    if open.iter().any(|r| {
+        r.kind == RequestKind::UsageLimit
+            && parse_usage_limit_run_id(&r.request_id).as_ref() == Some(run)
+    }) {
+        return Some(vec![]);
+    }
+    let generation = lines
+        .iter()
+        .filter_map(|line| match &line.event {
+            LogEvent::RequestOpened(r) => {
+                parse_usage_limit_request_id(&r.request_id).map(|(g, _)| g)
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)?;
+    let previous = active_usage_limit_request(open).or_else(|| {
+        lines.iter().rev().find_map(|line| match &line.event {
+            LogEvent::RequestOpened(r)
+                if r.kind == RequestKind::UsageLimit
+                    && parse_usage_limit_run_id(&r.request_id).as_ref() == Some(run) =>
+            {
+                Some(r)
+            }
+            _ => None,
+        })
+    });
+    let summary = previous.map_or_else(
+        || DEFAULT_USAGE_LIMIT_SUMMARY.to_owned(),
+        |r| r.summary.clone(),
+    );
+    let expiry = previous.and_then(|r| r.expires_at.clone());
+    let context = if active_usage_limit_request(open).is_some() {
+        previous.and_then(|r| r.context.clone())
+    } else {
+        Some(USAGE_LIMIT_RESET_UNKNOWN_CONTEXT.to_owned())
+    };
+    let mut events = vec![LogEvent::RequestOpened(usage_limit_request_opened(
+        RequestId::new(format!("{USAGE_LIMIT_REQ_PREFIX}{generation}:{run}")),
+        summary,
+        expiry,
+        context,
+    ))];
+    events.extend(
+        open.iter()
+            .filter(|r| r.kind == RequestKind::UsageLimit)
+            .map(|r| {
+                LogEvent::RequestResolved(RequestResolved {
+                    request_id: r.request_id.clone(),
+                    outcome: RequestOutcome::Withdrawn,
+                    option_id: None,
+                    text: Some("retry admission moved to originating run".to_owned()),
+                    answers: None,
+                })
+            }),
+    );
+    Some(events)
 }
 
 /// Deterministic retry input id persisted on `QueuedInput.input_id` (survives checkpoints and
