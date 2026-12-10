@@ -90,5 +90,6 @@ export function createNodeInPlaceUpdateDeps(): InPlaceUpdateDeps {
     killProcess: (pid) => {
       process.kill(pid);
     },
+    waitForHelperReady: true,
   };
 }

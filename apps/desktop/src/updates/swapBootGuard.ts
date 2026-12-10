@@ -1,15 +1,13 @@
-import { link, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import {
   parseSwapLockRecord,
   SWAP_LOCK_FILENAME,
+  SWAP_LOCK_MUTEX_STALE_MS,
+  SWAP_LOCK_MUTEX_SUFFIX,
   SWAP_LOCK_NO_HELPER_GRACE_MS,
-  SWAP_LOCK_POLL_MS,
-  SWAP_LOCK_TTL_MS,
-  SWAP_LOCK_WAIT_TIMEOUT_MS,
   type BootGuardDeps,
-  type BootGuardResult,
   type SwapLockRecord,
 } from "./swapBootGuardBoot.ts";
 
@@ -20,6 +18,8 @@ export {
   isPathUnlinkedOrReplacedSync,
   parseSwapLockRecord,
   SWAP_LOCK_FILENAME,
+  SWAP_LOCK_MUTEX_STALE_MS,
+  SWAP_LOCK_MUTEX_SUFFIX,
   SWAP_LOCK_NO_HELPER_GRACE_MS,
   SWAP_LOCK_POLL_MS,
   SWAP_LOCK_TTL_MS,
@@ -64,101 +64,132 @@ async function writeTempLockFile(tmpPath: string, body: string): Promise<void> {
   }
 }
 
+function busySwapLockError(): Error {
+  return Object.assign(
+    new UpdateDiagnostic("updateDiagnostic77", { v1: "another update swap is already in progress" }),
+    { code: "EEXIST" },
+  );
+}
+
 /**
- * Exclusive atomic lock acquisition: writes full JSON to a private temp file, fsyncs, and
- * atomically hard-links it to `swap.lock` (`link(2)` fails with EEXIST if present and NEVER
- * exposes an empty or truncated `swap.lock`). Recovers at most once from a provably stale lock
- * using compare-and-remove by generation + (dev, ino).
+ * Kernel-atomic POSIX `mkdir` mutex (`updates/swap.lock.mu`) serializing EVERY read-check-mutate
+ * and read-check-unlink transition on `swap.lock` across Node/Electron and `/bin/sh` helpers.
+ * Guarantees an older generation owner can never overwrite or unlink a newer generation's lock.
+ */
+async function withSwapLockMutex<T>(
+  updatesDir: string,
+  now: () => number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  await mkdir(updatesDir, { recursive: true, mode: 0o700 });
+  const muPath = join(updatesDir, `${SWAP_LOCK_FILENAME}${SWAP_LOCK_MUTEX_SUFFIX}`);
+  const deadline = now() + 3_000;
+  let acquired = false;
+  while (now() <= deadline) {
+    try {
+      await mkdir(muPath, { mode: 0o700 });
+      acquired = true;
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+      const st = await lstat(muPath).catch(() => null);
+      if (st !== null && now() - st.mtimeMs > SWAP_LOCK_MUTEX_STALE_MS) {
+        await rmdir(muPath).catch(() => undefined);
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  }
+  if (!acquired) throw busySwapLockError();
+  try {
+    return await fn();
+  } finally {
+    await rmdir(muPath).catch(() => undefined);
+  }
+}
+
+/**
+ * Exclusive atomic lock acquisition serialized under `swap.lock.mu`:
+ * writes full JSON to a private temp file, `datasync()`s, and atomically replaces `swap.lock`
+ * only when absent or provably stale (never exposes an empty/truncated `swap.lock`).
  */
 export async function acquireSwapLock(
   updatesDir: string,
   record: SwapLockRecord,
   deps: Pick<BootGuardDeps, "now" | "isPidAlive"> = {},
 ): Promise<string> {
-  await mkdir(updatesDir, { recursive: true, mode: 0o700 });
-  const lockPath = join(updatesDir, SWAP_LOCK_FILENAME);
-  const body = JSON.stringify(record) + "\n";
   const now = deps.now ?? Date.now;
   const isPidAlive = deps.isPidAlive ?? defaultIsPidAlive;
+  const lockPath = join(updatesDir, SWAP_LOCK_FILENAME);
+  const body = JSON.stringify(record) + "\n";
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const tmpPath = join(updatesDir, `.${SWAP_LOCK_FILENAME}.tmp.${process.pid}.${record.generation}.${attempt}`);
-    try {
-      await writeTempLockFile(tmpPath, body);
-      try {
-        await link(tmpPath, lockPath);
-        return lockPath;
-      } finally {
-        await rm(tmpPath, { force: true }).catch(() => undefined);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
-      const st = await lstat(lockPath).catch(() => null);
+  return withSwapLockMutex(updatesDir, now, async () => {
+    const st = await lstat(lockPath).catch(() => null);
+    if (st !== null) {
       const existing = await readSwapLock(updatesDir);
       if (existing !== null) {
         if (!isSwapLockStale(existing, now(), isPidAlive)) {
-          throw Object.assign(new UpdateDiagnostic("updateDiagnostic77", { v1: "another update swap is already in progress" }), { code: "EEXIST" });
+          throw busySwapLockError();
         }
-        if (attempt === 0) {
-          const again = await readSwapLock(updatesDir);
-          const stAgain = await lstat(lockPath).catch(() => null);
-          if (again !== null && again.generation === existing.generation && st !== null && stAgain !== null && stAgain.ino === st.ino) {
-            await rm(lockPath, { force: true }).catch(() => undefined);
-          }
-        }
-      } else {
-        // Never unlink an unreadable/corrupt lock immediately unless it persisted beyond the grace window.
-        if (st === null || now() - st.mtimeMs <= SWAP_LOCK_NO_HELPER_GRACE_MS) {
-          throw Object.assign(new UpdateDiagnostic("updateDiagnostic77", { v1: "another update swap is already in progress" }), { code: "EEXIST" });
-        }
-        if (attempt === 0) {
-          await rm(lockPath, { force: true }).catch(() => undefined);
-        }
+      } else if (now() - st.mtimeMs <= SWAP_LOCK_NO_HELPER_GRACE_MS) {
+        // Never unlink an unreadable/corrupt lock before the grace window expires.
+        throw busySwapLockError();
       }
     }
-  }
-  throw Object.assign(new UpdateDiagnostic("updateDiagnostic77", { v1: "another update swap is already in progress" }), { code: "EEXIST" });
+    const tmpPath = join(updatesDir, `.${SWAP_LOCK_FILENAME}.tmp.${process.pid}.${record.generation}`);
+    try {
+      await writeTempLockFile(tmpPath, body);
+      await rename(tmpPath, lockPath);
+      return lockPath;
+    } catch (error) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  });
 }
 
-/** Atomically replaces swap.lock with helperPid strictly while generation still matches (temp-file + rename). */
+/** Atomically replaces `swap.lock` with `helperPid` strictly while generation matches under `swap.lock.mu`. */
 export async function updateSwapLockHelper(
   updatesDir: string,
   generation: string,
   helperPid: number,
   helperStartId?: string,
 ): Promise<boolean> {
-  const existing = await readSwapLock(updatesDir);
-  if (existing === null || existing.generation !== generation) return false;
-  const updated: SwapLockRecord = {
-    ...existing,
-    helperPid,
-    ...(helperStartId !== undefined ? { helperStartId } : {}),
-  };
-  const lockPath = join(updatesDir, SWAP_LOCK_FILENAME);
-  const tmpPath = join(updatesDir, `.${SWAP_LOCK_FILENAME}.upd.${process.pid}.${generation}`);
   try {
-    await writeTempLockFile(tmpPath, JSON.stringify(updated) + "\n");
-    const again = await readSwapLock(updatesDir);
-    if (again === null || again.generation !== generation) {
-      await rm(tmpPath, { force: true }).catch(() => undefined);
-      return false;
-    }
-    await rename(tmpPath, lockPath);
-    return true;
+    return await withSwapLockMutex(updatesDir, Date.now, async () => {
+      const existing = await readSwapLock(updatesDir);
+      if (existing === null || existing.generation !== generation) return false;
+      const updated: SwapLockRecord = {
+        ...existing,
+        helperPid,
+        ...(helperStartId !== undefined ? { helperStartId } : {}),
+      };
+      const lockPath = join(updatesDir, SWAP_LOCK_FILENAME);
+      const tmpPath = join(updatesDir, `.${SWAP_LOCK_FILENAME}.upd.${process.pid}.${generation}`);
+      try {
+        await writeTempLockFile(tmpPath, JSON.stringify(updated) + "\n");
+        await rename(tmpPath, lockPath);
+        return true;
+      } catch {
+        await rm(tmpPath, { force: true }).catch(() => undefined);
+        return false;
+      }
+    });
   } catch {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
     return false;
   }
 }
 
-/** Compare-and-remove swap.lock strictly if its generation (and inode) still match `generation`. */
+/** Atomically compare-and-remove `swap.lock` strictly if generation matches under `swap.lock.mu`. */
 export async function releaseSwapLock(updatesDir: string, generation: string): Promise<boolean> {
-  const lockPath = join(updatesDir, SWAP_LOCK_FILENAME);
-  const stBefore = await lstat(lockPath).catch(() => null);
-  const existing = await readSwapLock(updatesDir);
-  if (existing === null || existing.generation !== generation || stBefore === null) return false;
-  const stAfter = await lstat(lockPath).catch(() => null);
-  if (stAfter === null || stAfter.dev !== stBefore.dev || stAfter.ino !== stBefore.ino) return false;
-  await rm(lockPath, { force: true });
-  return true;
+  try {
+    return await withSwapLockMutex(updatesDir, Date.now, async () => {
+      const existing = await readSwapLock(updatesDir);
+      if (existing === null || existing.generation !== generation) return false;
+      await rm(join(updatesDir, SWAP_LOCK_FILENAME), { force: true });
+      return true;
+    });
+  } catch {
+    return false;
+  }
 }

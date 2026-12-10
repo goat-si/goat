@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, lstat, rm, writeFile } from "node:fs/promises";
+import { access, lstat, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import {
@@ -75,6 +75,35 @@ async function shouldUseSystemdRun(
     }
   }
   return false;
+}
+
+/**
+ * Waits for `$STAGING/helper.ready` (`<swapGeneration>:<helperPid>`) written atomically by
+ * `SWAP_HELPER_SCRIPT` on startup. Critical for `systemd-run`, where `spawnDetached` returns the
+ * transient `systemd-run` client PID that exits immediately while the real `/bin/sh` helper runs
+ * inside the systemd user unit (C-Gate Round 2 P1 #3).
+ */
+async function waitForHelperReadyPid(
+  stagingDir: string,
+  swapGeneration: string,
+  timeoutMs: number,
+): Promise<number | null> {
+  const readyPath = join(stagingDir, "helper.ready");
+  const prefix = `${swapGeneration}:`;
+  const deadline = Date.now() + Math.max(100, timeoutMs);
+  while (Date.now() <= deadline) {
+    try {
+      const content = (await readFile(readyPath, "utf8")).trim();
+      if (content.startsWith(prefix)) {
+        const pid = Number.parseInt(content.slice(prefix.length), 10);
+        if (Number.isSafeInteger(pid) && pid > 1) return pid;
+      }
+    } catch {
+      // Not written yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return null;
 }
 
 /**
@@ -183,15 +212,35 @@ export async function handoffPreparedUpdate(
       ? ["--user", "--collect", "--quiet", `--unit=goat2-desktop-update-${request.processId}`, "/bin/sh", ...shArgs]
       : shArgs;
 
-    let helperPid: number | undefined;
+    let spawnedPid: number | undefined;
     try {
-      helperPid = await deps.spawnDetached(spawnFile, spawnArgs, helperEnvironment(request.env));
+      spawnedPid = await deps.spawnDetached(spawnFile, spawnArgs, helperEnvironment(request.env));
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EROFS") {
         throw new UpdateDiagnostic("updateInstallReadOnlyVolume");
       }
       fail("could not start the update helper: " + (error instanceof Error ? error.message : String(error)));
     }
+
+    // C-Gate Round 2 P1 #3: under systemd-run, spawnedPid is the transient systemd-run client, NOT
+    // the helper shell inside the unit. Always resolve the authenticated helper PID from helper.ready.
+    const requireReady = useSystemd || deps.waitForHelperReady === true;
+    let helperPid: number | undefined = spawnedPid;
+    if (requireReady) {
+      const readyPid = await waitForHelperReadyPid(
+        handle.stagingDir,
+        swapGeneration,
+        request.helperReadyTimeoutMs ?? 5_000,
+      );
+      if (readyPid === null) {
+        if (!useSystemd && spawnedPid !== undefined) {
+          try { deps.killProcess?.(spawnedPid); } catch { /* best effort */ }
+        }
+        fail("update helper did not report ready before handoff");
+      }
+      helperPid = readyPid;
+    }
+
     if (helperPid !== undefined) {
       await updateSwapLockHelper(request.updatesDir, swapGeneration, helperPid).catch(() => undefined);
       await writeFile(join(handle.stagingDir, HELPER_PID_FILENAME), String(helperPid), { flag: "wx" }).catch(() => undefined);

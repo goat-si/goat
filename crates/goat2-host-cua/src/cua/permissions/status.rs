@@ -126,14 +126,55 @@ impl HostTcc {
             ),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+static BOOT_RESPONSIBLE_EXE: std::sync::OnceLock<(u32, ExeIdentity)> = std::sync::OnceLock::new();
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn boot_baseline_drifted(
+    boot: &(u32, ExeIdentity),
+    pid: u32,
+    current_path: &std::path::Path,
+    current_dev_ino: Option<(u64, u64)>,
+) -> bool {
+    boot.0 == pid
+        && (boot.1.path != current_path || !exe_identity_matches(&boot.1, current_dev_ino))
+}
+
+impl HostTcc {
+    /// Captures the responsible executable's `(pid, path, dev, ino)` eagerly at host startup
+    /// (before any in-place app bundle swap can happen), so even the very first CUA probe after
+    /// an atomic same-path bundle replacement detects the inode drift as `UnlinkedBundle`.
+    pub fn capture_boot_identity() {
+        #[cfg(target_os = "macos")]
+        {
+            if BOOT_RESPONSIBLE_EXE.get().is_some() {
+                return;
+            }
+            // SAFETY: reads kernel responsibility mapping for our own pid only.
+            let responsible = unsafe { responsibility_get_pid_responsible_for_pid(libc::getpid()) };
+            if let Ok(pid) = u32::try_from(responsible)
+                && pid > 1
+                && let ExecutableLookup::Path(exe) = lookup_executable_of(pid)
+                && let Some(dev_ino) = read_path_dev_ino(&exe)
+            {
+                let _ = BOOT_RESPONSIBLE_EXE.set((
+                    pid,
+                    ExeIdentity {
+                        path: exe,
+                        dev_ino: Some(dev_ino),
+                    },
+                ));
+            }
+        }
+    }
 
     /// Reads this process's own answer along with its responsible executable identity (path + dev/ino
     /// for cache re-verification against both unlinking and atomic in-place bundle replacement).
     pub fn current_with_path() -> (Self, Option<ExeIdentity>) {
         #[cfg(target_os = "macos")]
         {
-            static BOOT_RESPONSIBLE_EXE: std::sync::OnceLock<(u32, ExeIdentity)> =
-                std::sync::OnceLock::new();
             // SAFETY: both calls only read kernel state for a pid; getpid cannot fail and a
             // failed lookup returns <= 0, which is handled.
             let responsible = unsafe { responsibility_get_pid_responsible_for_pid(libc::getpid()) };
@@ -151,7 +192,7 @@ impl HostTcc {
                                 None,
                             );
                         }
-                        let (boot_pid, boot_id) = BOOT_RESPONSIBLE_EXE.get_or_init(|| {
+                        let boot = BOOT_RESPONSIBLE_EXE.get_or_init(|| {
                             (
                                 pid,
                                 ExeIdentity {
@@ -160,10 +201,7 @@ impl HostTcc {
                                 },
                             )
                         });
-                        if *boot_pid == pid
-                            && (boot_id.path != *exe
-                                || !exe_identity_matches(boot_id, current_dev_ino))
-                        {
+                        if boot_baseline_drifted(boot, pid, exe, current_dev_ino) {
                             return (
                                 HostTcc::UnlinkedBundle {
                                     pid,

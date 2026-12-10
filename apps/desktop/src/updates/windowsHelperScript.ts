@@ -349,8 +349,9 @@ try {
   $info.WorkingDirectory = $neutralDir
   $installer = [System.Diagnostics.Process]::Start($info)
   if (-not $installer.WaitForExit($InstallerTimeoutSeconds * 1000)) {
-    # W7 + transactional recovery proof (C-Gate P1 #4): kill stalled installer tree, confirm actual exit,
-    # and fail closed unless the installer exited cleanly AND an intact backup with our marker was restored.
+    # W7 + transactional recovery proof (C-Gate Round 2 P1 #4 & #6): kill stalled installer tree,
+    # require taskkill exit 0/128, verify parent exit AND zero remaining descendant/install-tree
+    # processes, and only restore a backup carrying NSIS's .goat2-update-folder marker.
     Write-Log "the installer stalled after $InstallerTimeoutSeconds s; terminating process tree pid $($installer.Id)"
     $killExit = -1
     try {
@@ -362,24 +363,65 @@ try {
     if (-not $installerExited) {
       try { $installerExited = $installer.HasExited } catch { }
     }
-    if (-not $installerExited) {
-      Write-Log "stalled installer pid $($installer.Id) did not exit after taskkill (exit $killExit); refusing to relaunch"
-      Write-Result -HelperExitCode 4 -Reason 'installer-timeout' -Detail 'installer process could not be stopped; reinstall manually'
+    $killOk = ($killExit -eq 0 -or $killExit -eq 128)
+    $oldDir = $installDir.TrimEnd('\') + '.update-old'
+    $newDir = $installDir.TrimEnd('\') + '.update-new'
+    $strayFound = $false
+    if ($killOk -and $installerExited) {
+      try {
+        $dirPrefixes = @(
+          ($installDir.TrimEnd('\') + '\'),
+          ($oldDir + '\'),
+          ($newDir + '\')
+        )
+        $procs = Get-CimInstance -ClassName Win32_Process -ErrorAction Stop
+        foreach ($p in $procs) {
+          if ([int]$p.ProcessId -eq $PID) { continue }
+          if ([int]$p.ParentProcessId -eq $installer.Id) { $strayFound = $true; break }
+          $ep = [string]$p.ExecutablePath
+          if (-not [string]::IsNullOrWhiteSpace($ep)) {
+            foreach ($pfx in $dirPrefixes) {
+              if ($ep.StartsWith($pfx, [System.StringComparison]::OrdinalIgnoreCase)) { $strayFound = $true; break }
+            }
+          }
+          if ($strayFound) { break }
+        }
+      } catch {
+        # Cannot prove descendant termination -> fail closed.
+        $strayFound = $true
+      }
+    }
+    if (-not $killOk -or -not $installerExited -or $strayFound) {
+      Write-Log "stalled installer pid $($installer.Id) teardown unproven (killExit=$killExit exited=$installerExited stray=$strayFound); refusing to relaunch"
+      Write-Result -HelperExitCode 4 -Reason 'installer-timeout' -Detail 'installer process tree could not be stopped cleanly; reinstall manually'
       Release-Lock
       exit 4
     }
     $mainExePath = [IO.Path]::Combine($installDir, $ExeName)
-    $oldDir = $installDir.TrimEnd('\') + '.update-old'
     $oldExePath = [IO.Path]::Combine($oldDir, $ExeName)
-    $oldMarkerPath = [IO.Path]::Combine($oldDir, '.goat2-update-backup')
-    $restored = $false
-    if (-not (Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath $oldExePath -PathType Leaf) -and (Test-Path -LiteralPath $oldMarkerPath -PathType Leaf)) {
+    # Match NSIS's real marker (WINDOWS_UPDATE_FOLDER_MARKER = '.goat2-update-folder', text empty or 'goat2-update-folder/1').
+    $oldMarkerPath = [IO.Path]::Combine($oldDir, '.goat2-update-folder')
+    $markerValid = $false
+    if (Test-Path -LiteralPath $oldMarkerPath -PathType Leaf) {
       try {
-        [IO.Directory]::Move($oldDir, $installDir)
-        $restored = (Test-Path -LiteralPath $mainExePath -PathType Leaf)
-        if ($restored) { Write-Log "restored verified backup $oldDir to $installDir after installer timeout" }
-      } catch {
-        Write-Log ('could not restore backup after installer timeout: ' + $_.Exception.Message)
+        $markerText = ([IO.File]::ReadAllText($oldMarkerPath)).Trim()
+        $markerValid = ($markerText -eq '' -or $markerText -eq 'goat2-update-folder/1')
+      } catch { }
+    }
+    $restored = $false
+    if (-not (Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath $oldExePath -PathType Leaf) -and $markerValid) {
+      if (Wait-FileShareProbe $oldExePath) {
+        try {
+          [IO.Directory]::Move($oldDir, $installDir)
+          $restoredMarker = [IO.Path]::Combine($installDir, '.goat2-update-folder')
+          if (Test-Path -LiteralPath $restoredMarker -PathType Leaf) {
+            Remove-Item -LiteralPath $restoredMarker -Force -ErrorAction SilentlyContinue
+          }
+          $restored = (Test-Path -LiteralPath $mainExePath -PathType Leaf)
+          if ($restored) { Write-Log "restored verified backup $oldDir to $installDir after installer timeout" }
+        } catch {
+          Write-Log ('could not restore backup after installer timeout: ' + $_.Exception.Message)
+        }
       }
     }
     if ($restored) {

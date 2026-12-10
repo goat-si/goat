@@ -27,6 +27,8 @@ export interface InPlaceUpdateDeps {
   readonly canExchange?: () => Promise<boolean>;
   /** Test seam: checks whether a given path exists (e.g. bundled goat2-host or systemd-run). */
   readonly pathExists?: (path: string) => Promise<boolean>;
+  /** Wait for `$STAGING/helper.ready` to report the authenticated helper PID (true in production & always when using systemd-run). */
+  readonly waitForHelperReady?: boolean;
 }
 
 export interface InPlaceUpdateRequest {
@@ -424,14 +426,23 @@ async function stageBesideTarget(
   }
 }
 
-async function resolveBundledLinuxSwapBin(
+async function resolveBundledSwapBin(
+  platform: NodeJS.Platform,
   execPath: string,
+  targetPath: string | undefined,
   deps: Pick<InPlaceUpdateDeps, "pathExists">,
 ): Promise<string | null> {
-  const candidates = [
-    join(dirname(execPath), "resources", "bin", "goat2-host"),
-    join(dirname(execPath), "goat2-host"),
-  ];
+  const candidates =
+    platform === "darwin"
+      ? [
+          ...(targetPath ? [join(targetPath, "Contents", "Resources", "bin", "goat2-host")] : []),
+          join(dirname(execPath), "..", "Resources", "bin", "goat2-host"),
+          join(dirname(execPath), "goat2-host"),
+        ]
+      : [
+          join(dirname(execPath), "resources", "bin", "goat2-host"),
+          join(dirname(execPath), "goat2-host"),
+        ];
   const exists = deps.pathExists ?? ((p: string) => access(p, constants.X_OK).then(() => true, () => false));
   for (const candidate of candidates) {
     if (await exists(candidate)) return candidate;
@@ -444,17 +455,18 @@ export async function exchangeAvailable(
   env: Readonly<Record<string, string | undefined>>,
   deps: Pick<InPlaceUpdateDeps, "execFile" | "pathExists">,
   execPath?: string,
+  targetPath?: string,
 ): Promise<boolean> {
   const executable = (path: string) => access(path, constants.X_OK).then(() => true, () => false);
+  if (execPath !== undefined && (await resolveBundledSwapBin(platform, execPath, targetPath, deps)) !== null) {
+    return true;
+  }
   if (platform === "darwin") return executable("/usr/bin/perl");
   for (const dir of (env["PATH"] ?? "/usr/bin:/bin").split(":")) {
     if (dir.length > 0 && isAbsolute(dir) && (await executable(join(dir, "python3")))) return true;
   }
   const help = await deps.execFile("mv", ["--help"]).catch(() => null);
   if (help !== null && help.stdout.includes("--exchange")) return true;
-  if (execPath !== undefined) {
-    return (await resolveBundledLinuxSwapBin(execPath, deps)) !== null;
-  }
   return false;
 }
 
@@ -803,6 +815,14 @@ async function prepareInPlaceUpdateInner(
       staged = await stageMacApp(request, deps, stagingDir, method);
       const verified = await verifyMacApp(request, deps, targetPath, staged);
       expectedCdHash = verified.cdHash;
+      // Copy bundled goat2-host into $STAGING so macOS swap verification uses dirfd + openat + fstat + renameatx_np natively.
+      const macHostBin = await resolveBundledSwapBin("darwin", request.execPath, targetPath, deps);
+      if (macHostBin !== null) {
+        const copied = join(stagingDir, "goat2-swap-exchange");
+        await copyFile(macHostBin, copied);
+        await chmod(copied, 0o700);
+        swapExchangeBin = copied;
+      }
     } else if (method === "linux-appimage") {
       request.onStagingPhase?.("extracting");
       staged = join(stagingDir, basename(targetPath));
@@ -836,7 +856,7 @@ async function prepareInPlaceUpdateInner(
         relaunchPath = join(targetPath, exeName + ".sh");
       }
       // L2: Copy bundled goat2-host into $STAGING so minimal distros without python3/mv --exchange can still atomic-swap.
-      const hostBin = await resolveBundledLinuxSwapBin(request.execPath, deps);
+      const hostBin = await resolveBundledSwapBin("linux", request.execPath, targetPath, deps);
       if (hostBin !== null) {
         const copied = join(stagingDir, "goat2-swap-exchange");
         await copyFile(hostBin, copied);
@@ -847,7 +867,7 @@ async function prepareInPlaceUpdateInner(
 
     if (
       method !== "linux-appimage" &&
-      !(await (deps.canExchange ?? (() => exchangeAvailable(request.platform, request.env, deps, request.execPath)))())
+      !(await (deps.canExchange ?? (() => exchangeAvailable(request.platform, request.env, deps, request.execPath, targetPath)))())
     ) {
       fail("this system cannot replace the app folder atomically (macOS needs /usr/bin/perl, Linux python3, coreutils 9.5, or bundled goat2-host); install the update by hand");
     }

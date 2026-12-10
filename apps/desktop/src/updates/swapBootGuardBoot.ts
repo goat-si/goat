@@ -1,8 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
-import { lstatSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 export const SWAP_LOCK_FILENAME = "swap.lock";
+export const SWAP_LOCK_MUTEX_SUFFIX = ".mu";
+export const SWAP_LOCK_MUTEX_STALE_MS = 5_000;
 export const SWAP_LOCK_WAIT_TIMEOUT_MS = 15_000;
 export const SWAP_LOCK_POLL_MS = 150;
 export const SWAP_LOCK_NO_HELPER_GRACE_MS = 10_000;
@@ -115,10 +117,51 @@ function isStaleLock(rec: SwapLockRecord, nowMs: number, alive: (pid: number) =>
   return !alive(rec.oldPid) && nowMs - rec.createdAtMs > SWAP_LOCK_NO_HELPER_GRACE_MS;
 }
 
-function rmLockIfGen(lockPath: string, gen: string): boolean {
-  const cur = readLockSync(lockPath);
-  if (cur === "missing" || cur === null || cur.generation !== gen) return false;
-  try { unlinkSync(lockPath); return true; } catch { return false; }
+/**
+ * Kernel-atomic POSIX mkdir mutex (`swap.lock.mu`) serializing all read-check-mutate/unlink
+ * critical sections on `swap.lock` across Node/Electron and `/bin/sh` swap helpers (C-Gate P1 #2).
+ */
+function withSwapLockMutexSync<T>(
+  lockPath: string,
+  now: () => number,
+  sleep: (ms: number) => void,
+  fn: () => T,
+): T | null {
+  const muPath = `${lockPath}${SWAP_LOCK_MUTEX_SUFFIX}`;
+  const deadline = now() + 2_000;
+  let acquired = false;
+  while (now() <= deadline) {
+    try {
+      mkdirSync(muPath, { mode: 0o700 });
+      acquired = true;
+      break;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST") return null;
+      try {
+        const st = lstatSync(muPath);
+        if (now() - st.mtimeMs > SWAP_LOCK_MUTEX_STALE_MS) {
+          try { rmdirSync(muPath); } catch { /* raced */ }
+          continue;
+        }
+      } catch { /* vanished */ continue; }
+      sleep(15);
+    }
+  }
+  if (!acquired) return null;
+  try {
+    return fn();
+  } finally {
+    try { rmdirSync(muPath); } catch { /* ignore */ }
+  }
+}
+
+function rmLockIfGen(lockPath: string, gen: string, now: () => number, sleep: (ms: number) => void): boolean {
+  return withSwapLockMutexSync(lockPath, now, sleep, () => {
+    const cur = readLockSync(lockPath);
+    if (cur === "missing" || cur === null || cur.generation !== gen) return false;
+    try { unlinkSync(lockPath); return true; } catch { return false; }
+  }) === true;
 }
 
 export function cleanStalePosixSingletonLockSync(userDataDir: string, deps: BootGuardDeps = {}): boolean {
@@ -165,12 +208,19 @@ export function guardBootDuringActiveSwapSync(
       let mtimeMs = now();
       try { mtimeMs = lstatSync(lockPath).mtimeMs; } catch { /* absent */ }
       if (now() - mtimeMs > SWAP_LOCK_NO_HELPER_GRACE_MS) {
-        try { unlinkSync(lockPath); cleanedStaleSwapLock = true; } catch { /* ignore */ }
+        cleanedStaleSwapLock = withSwapLockMutexSync(lockPath, now, sleep, () => {
+          if (readLockSync(lockPath) !== null) return false;
+          try {
+            if (now() - lstatSync(lockPath).mtimeMs <= SWAP_LOCK_NO_HELPER_GRACE_MS) return false;
+            unlinkSync(lockPath);
+            return true;
+          } catch { return false; }
+        }) === true;
       } else {
         return { action: "exit", reason: "swap-lock-unreadable-fail-closed" };
       }
     } else if (isStaleLock(init, now(), alive)) {
-      cleanedStaleSwapLock = rmLockIfGen(lockPath, init.generation);
+      cleanedStaleSwapLock = rmLockIfGen(lockPath, init.generation, now, sleep);
     } else if (init.relaunchedAtMs === undefined) {
       // Active swap lock (even if versions match): wait without acquiring SingletonLock until swap completes.
       const deadline = now() + SWAP_LOCK_WAIT_TIMEOUT_MS;
@@ -179,7 +229,7 @@ export function guardBootDuringActiveSwapSync(
         const cur = readLockSync(lockPath);
         if (cur === "missing") return { action: "exit", reason: "swap-completed-during-wait" };
         if (cur !== null && isStaleLock(cur, now(), alive)) {
-          rmLockIfGen(lockPath, cur.generation);
+          rmLockIfGen(lockPath, cur.generation, now, sleep);
           if (platform === "darwin" && init.targetPath.endsWith(".app")) {
             if (deps.spawnRelaunch) deps.spawnRelaunch(init.targetPath);
             else try { spawn("open", ["-n", init.targetPath], { detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch { /* best effort */ }

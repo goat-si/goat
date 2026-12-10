@@ -23,8 +23,10 @@ import {
   acquireSwapLock,
   cleanStalePosixSingletonLockSync,
   guardBootDuringActiveSwapSync,
+  readSwapLock,
   releaseSwapLock,
   SWAP_LOCK_FILENAME,
+  updateSwapLockHelper,
   type SwapLockRecord,
 } from "./swapBootGuard.ts";
 
@@ -394,5 +396,145 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
     assert.equal(await verifyDetachedSignatureFile(artifact, payload.length, sig, [pubPem], "ed25519-sha512", 4), true);
     await writeFile(artifact, Buffer.from("tampered-release-artifact-content"));
     assert.equal(await verifyDetachedSignatureFile(artifact, payload.length, sig, [pubPem], "ed25519-sha512", 4), false);
+  });
+
+  it("P1#2: swap.lock.mu linearizes concurrent acquire/update/release without clobbering newer generations", async () => {
+    const root = await tempDir("goat2-u1-lock-mu-");
+    const updatesDir = join(root, "updates");
+    const now = Date.now();
+    await acquireSwapLock(updatesDir, {
+      generation: "gen-old",
+      helperPid: 999991,
+      oldPid: 1111,
+      targetPath: "/Applications/GOAT 2.app",
+      targetVersion: "2.0.1",
+      createdAtMs: now - 30_000,
+      deadlineMs: now - 1_000, // expired/stale
+    }, { now: () => now, isPidAlive: () => false });
+
+    // New generation evicts stale gen-old atomically under swap.lock.mu.
+    await acquireSwapLock(updatesDir, {
+      generation: "gen-new",
+      helperPid: 2222,
+      oldPid: 2221,
+      targetPath: "/Applications/GOAT 2.app",
+      targetVersion: "2.0.2",
+      createdAtMs: now,
+      deadlineMs: now + 60_000,
+    }, { now: () => now, isPidAlive: (p) => p === 2222 });
+
+    // Stale gen-old attempts concurrent update & release -> both MUST return false and leave gen-new intact.
+    const [updOld, relOld, updNew] = await Promise.all([
+      updateSwapLockHelper(updatesDir, "gen-old", 3333),
+      releaseSwapLock(updatesDir, "gen-old"),
+      updateSwapLockHelper(updatesDir, "gen-new", 4444),
+    ]);
+    assert.equal(updOld, false);
+    assert.equal(relOld, false);
+    assert.equal(updNew, true);
+    const cur = await readSwapLock(updatesDir);
+    assert.equal(cur?.generation, "gen-new");
+    assert.equal(cur?.helperPid, 4444);
+    assert.equal(await releaseSwapLock(updatesDir, "gen-new"), true);
+  });
+
+  it("P1#3: handoffPreparedUpdate resolves real helper PID from helper.ready (not transient systemd-run PID) and fails closed if missing", async () => {
+    const root = await tempDir("goat2-u1-ready-pid-");
+    const updatesDir = join(root, "updates");
+    const stagingDir = join(updatesDir, "staging-ready");
+    const targetPath = join(root, "GOAT 2.AppImage");
+    const stagedPath = join(root, ".GOAT 2.AppImage.goat2-update-new-ready");
+    await mkdir(stagingDir, { recursive: true });
+    await writeFile(targetPath, "v1");
+    await writeFile(stagedPath, "v2");
+    const targetStat = await lstat(targetPath);
+    const stagedStat = await lstat(stagedPath);
+    const manifest = await computeTreeManifestSha256(stagedPath);
+
+    const makeHandle = () => ({
+      version: "2.1.0",
+      downloadedFile: join(updatesDir, "v2.AppImage"),
+      method: "linux-appimage" as const,
+      targetPath,
+      targetDevIno: { dev: targetStat.dev, ino: targetStat.ino },
+      stagedPath,
+      stagedDevIno: { dev: stagedStat.dev, ino: stagedStat.ino },
+      stagingDir,
+      backupPath: join(root, ".GOAT 2.AppImage.goat2-update-old-ready"),
+      keepBackup: false,
+      relaunchKind: "exec" as const,
+      relaunchPath: targetPath,
+      expectedSealSha256: manifest,
+      expectedTreeManifestSha256: manifest,
+      preStaged: true,
+      preparedAtMs: Date.now(),
+      releaseStagingClaim: () => {},
+    });
+
+    // Case 1: waitForHelperReady=true -> helper writes helper.ready with real PID 77777 while spawnDetached returns transient PID 999999.
+    const res = await handoffPreparedUpdate(
+      makeHandle(),
+      {
+        platform: "linux",
+        downloadedFile: join(updatesDir, "v2.AppImage"),
+        updatesDir,
+        processId: process.pid,
+        isPackaged: true,
+        execPath: targetPath,
+        helperReadyTimeoutMs: 1_500,
+        env: { APPIMAGE: targetPath },
+      },
+      {
+        execFile: async () => ({ stdout: "", stderr: "" }),
+        waitForHelperReady: true,
+        spawnDetached: async (_file, args) => {
+          // args layout: ["-c", SCRIPT, "goat2-update-helper", $1..$16(swapGen)..]
+          const swapGen = args[18] as string;
+          setTimeout(() => {
+            writeFileSync(join(stagingDir, "helper.ready"), `${swapGen}:77777\n`, "utf8");
+          }, 30);
+          return 999999; // transient client pid
+        },
+      },
+    );
+    assert.equal(res.kind, "helper-spawned");
+    assert.equal(res.helperPid, 77777);
+    const lock = await readSwapLock(updatesDir);
+    assert.ok(lock !== null);
+    assert.equal(lock.helperPid, 77777);
+    await releaseSwapLock(updatesDir, lock.generation);
+
+    // Case 2: helper never writes helper.ready -> fails closed and releases swap.lock.
+    await assert.rejects(
+      handoffPreparedUpdate(
+        makeHandle(),
+        {
+          platform: "linux",
+          downloadedFile: join(updatesDir, "v2.AppImage"),
+          updatesDir,
+          processId: process.pid,
+          isPackaged: true,
+          execPath: targetPath,
+          helperReadyTimeoutMs: 120,
+          env: { APPIMAGE: targetPath },
+        },
+        {
+          execFile: async () => ({ stdout: "", stderr: "" }),
+          waitForHelperReady: true,
+          spawnDetached: async () => 888888,
+        },
+      ),
+      /did not report ready/i,
+    );
+    assert.equal(await readSwapLock(updatesDir), null);
+  });
+
+  it("P1#4 & P1#6: Windows helper uses NSIS .goat2-update-folder marker and verifies taskkill exit + Win32_Process descendants", () => {
+    assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes(".goat2-update-folder"));
+    assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes("goat2-update-folder/1"));
+    assert.ok(!WINDOWS_INSTALL_HELPER_SCRIPT.includes(".goat2-update-backup"));
+    assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes("$killExit -eq 0 -or $killExit -eq 128"));
+    assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes("Win32_Process"));
+    assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes("Wait-FileShareProbe $oldExePath"));
   });
 });

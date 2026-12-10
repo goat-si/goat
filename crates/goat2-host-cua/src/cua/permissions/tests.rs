@@ -1901,3 +1901,35 @@ fn unlinked_bundle_lookup_emits_bundle_unlinked_error_and_fails_closed() {
     assert!(next_step.contains("Quit and reopen GOAT 2"));
     assert!(!next_step.contains("terminal"));
 }
+
+#[test]
+fn boot_baseline_detects_atomic_inode_swap_before_first_cua_probe() {
+    let exe_path = std::path::PathBuf::from("/Applications/GOAT 2.app/Contents/MacOS/GOAT 2");
+    let boot = (
+        4242u32,
+        super::status::ExeIdentity {
+            path: exe_path.clone(),
+            dev_ino: Some((1, 1001)),
+        },
+    );
+    assert!(!super::status::boot_baseline_drifted(
+        &boot,
+        4242,
+        &exe_path,
+        Some((1, 1001))
+    ));
+    // Atomic renameatx_np replaces the bundle at the exact same pathname with a new inode.
+    assert!(super::status::boot_baseline_drifted(
+        &boot,
+        4242,
+        &exe_path,
+        Some((1, 2002))
+    ));
+    // Unlinked pathname (ENOENT -> None) also triggers drift.
+    assert!(super::status::boot_baseline_drifted(
+        &boot,
+        4242,
+        &exe_path,
+        None
+    ));
+}
