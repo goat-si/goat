@@ -66,6 +66,7 @@ async fn full_listing_lists_every_available_tool_and_keeps_core_resident() {
         .filter(|e| e.get("listing").is_none())
         .filter(|e| !matches!(e["path"].as_str(), Some("bot.propose" | "bot.proposals")))
         .filter(|e| !super::artifacts::handles(e["path"].as_str().unwrap()))
+        .filter(|e| goat2_contracts::SlackToolTier::of_path(e["path"].as_str().unwrap()).is_none())
         .count();
     assert_eq!(listed.len(), 2 + expected + 1, "{listed:?}");
     for tool in tools {
@@ -111,6 +112,7 @@ fn full_listing_leaves_out_what_the_caller_cannot_use() {
         kind,
     };
     let off = super::describe::Switches {
+        slack: Default::default(),
         proposals: false,
         artifacts: false,
     };

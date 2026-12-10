@@ -86,8 +86,11 @@ export function recordingFetch(respond: Responder): {
   const requests: RecordedRequest[] = [];
   const fetchImpl: SlackHttpFetch = async (url: string, init: SlackHttpRequestInit) => {
     let body: Record<string, unknown> | undefined;
+    const form = (init.headers?.["Content-Type"] ?? "").startsWith("application/x-www-form-urlencoded");
     if (typeof init.body === "string" && init.body.length > 0) {
-      body = JSON.parse(init.body) as Record<string, unknown>;
+      body = form
+        ? Object.fromEntries(new URLSearchParams(init.body).entries())
+        : (JSON.parse(init.body) as Record<string, unknown>);
     }
     const request: RecordedRequest = {
       url,

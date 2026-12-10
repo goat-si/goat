@@ -465,6 +465,8 @@ export interface SlackHttpRequestInit {
   readonly method: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
+  /** Raw request bytes (file uploads); sent instead of `body`. */
+  readonly bodyBytes?: Uint8Array<ArrayBuffer>;
   readonly signal?: AbortSignal;
   /** File downloads pass `manual` so every redirect target is checked before it is followed. */
   readonly redirect?: "follow" | "manual" | "error";

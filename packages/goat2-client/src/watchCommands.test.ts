@@ -11,6 +11,7 @@ import {
   liveViewControlBody,
   liveViewControlOf,
   liveViewInputFrame,
+  liveViewNavigateBody,
   notifyListeners,
   previewFramesSubscribeFrame,
   pullRequestSubscribeFrame,
@@ -161,6 +162,21 @@ describe("computer use and live view commands", () => {
     const event = { kind: "reload" } as never;
     expect(liveViewInputFrame("r1", { threadId: "c" }, { threadId: "c", surface: "desktop", event })).toEqual({
       type: "live_view_input", reqId: "r1", threadId: "c", surface: "desktop", event,
+    });
+    expect(
+      liveViewNavigateBody({ threadId: "c", machine }, { threadId: "k", tabId: "tab-1", url: "https://example.com", openNewTab: true }),
+    ).toEqual({
+      type: "live_view_navigate",
+      threadId: "c",
+      machine,
+      tabId: "tab-1",
+      url: "https://example.com",
+      openNewTab: true,
+    });
+    expect(liveViewNavigateBody({ threadId: "c" }, { threadId: "c", url: "https://example.com" })).toEqual({
+      type: "live_view_navigate",
+      threadId: "c",
+      url: "https://example.com",
     });
   });
 

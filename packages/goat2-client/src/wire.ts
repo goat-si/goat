@@ -152,17 +152,25 @@ export const HOST_TYPES: ReadonlySet<string> = new Set(Object.keys(HOST_TYPE_FLA
 
 // The host's serde rules, which the JSON Schema only approximates (lane C): machine::valid_id for environmentId,
 // machine::clean for label (trimmed of ECMAScript whitespace, then 1..=256 UTF-16 units, no Cc control, no
-// U+2028/2029), phone::read_phone_id for phoneId, and minProtocolVersion <= protocolVersion.
+// U+2028/2029), phone::read_phone_id for phoneId, and MeshHello's reader for hello (minProtocolVersion <=
+// protocolVersion, at most MESH_HELLO_MAX_CAPABILITIES capabilities, and hostVersion and each capability refused for
+// any control character before trimming). One deliberate difference: the host refuses protocol version 0, the phone
+// reads it so acceptPhoneHello can tell the person to update the host (server_too_old). The golden vectors in
+// fixtures/golden/phone-hello.json pin the shared rules against the host's own reader.
 const MACHINE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const PHONE_ID = /^[a-z2-7]{26}$/;
 const PHONE_SCOPE = /^[a-z][a-z0-9:_-]{1,62}[a-z0-9_-]$/;
 const MAX_PHONE_SCOPES = 64;
+const MESH_HELLO_MAX_CAPABILITIES = 256;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const cleanText = (value: unknown): string | undefined => {
   if (typeof value !== "string") return undefined;
   const text = value.trim();
   return text.length === 0 || text.length > 256 || CONTROL.test(text) ? undefined : text;
 };
+/** MeshHello text (hostVersion, a capability): no control character anywhere, then cleanText. */
+const cleanMeshText = (value: unknown): string | undefined =>
+  typeof value === "string" && !CONTROL.test(value) ? cleanText(value) : undefined;
 const u32 = (value: unknown): value is number =>
   Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0xffffffff;
 const isValidPhoneScope = (value: unknown): value is string =>
@@ -220,7 +228,7 @@ export function decodePhoneHello(value: unknown): DecodedPhoneHello | undefined 
   const h = v.hello;
   if (!h || typeof h !== "object" || Array.isArray(h)) return undefined;
   const hello = h as Record<string, unknown>;
-  const hostVersion = cleanText(hello.hostVersion);
+  const hostVersion = cleanMeshText(hello.hostVersion);
   if (
     !u32(hello.protocolVersion) ||
     !u32(hello.minProtocolVersion) ||
@@ -229,8 +237,14 @@ export function decodePhoneHello(value: unknown): DecodedPhoneHello | undefined 
   ) {
     return undefined;
   }
-  if (!Array.isArray(hello.capabilities) || !hello.capabilities.every((c) => typeof c === "string")) {
+  if (!Array.isArray(hello.capabilities) || hello.capabilities.length > MESH_HELLO_MAX_CAPABILITIES) {
     return undefined;
+  }
+  const capabilities: Array<string> = [];
+  for (const entry of hello.capabilities) {
+    const capability = cleanMeshText(entry);
+    if (capability === undefined) return undefined;
+    capabilities.push(capability);
   }
   let trustLevel: "owner" | undefined;
   if ("trustLevel" in v) {
@@ -258,7 +272,7 @@ export function decodePhoneHello(value: unknown): DecodedPhoneHello | undefined 
     hello: {
       protocolVersion: hello.protocolVersion,
       minProtocolVersion: hello.minProtocolVersion,
-      capabilities: hello.capabilities as string[],
+      capabilities,
       hostVersion,
     },
     ...(trustLevel !== undefined ? { trustLevel } : {}),

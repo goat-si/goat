@@ -2,6 +2,8 @@
 // with every caller-controlled id hashed and every field the stage does not name dropped. The platform supplies the
 // digest (Web: SHA-256 hex) and the clocks; the snapshot is read when diagnostics are copied.
 
+import { exhaustiveDefault } from "./exhaustive.ts";
+
 export type SendTraceStage =
   | "outbox_before_persist"
   | "outbox_after_persist"
@@ -52,6 +54,7 @@ const DIGEST_PATTERN = /^[a-f0-9]{64}$/;
 export function sanitizeSendTraceEvent(event: SendTraceInput, digest: (id: string) => string, clock: SendTraceClock): SendTraceEvent | null {
   if (event.clientRequestId.length === 0 || event.clientRequestId.length > 256) return null;
   const base = { requestDigest: digest(event.clientRequestId), stage: event.stage, at: clock.now(), monotonicMs: clock.monotonicNow() };
+  // parity:exhaustive SendTraceStage
   switch (event.stage) {
     case "outbox_before_persist":
     case "outbox_after_persist":
@@ -78,8 +81,12 @@ export function sanitizeSendTraceEvent(event: SendTraceInput, digest: (id: strin
         bufferedAmount:
           typeof event.bufferedAmount === "number" && Number.isFinite(event.bufferedAmount) && event.bufferedAmount >= 0 ? event.bufferedAmount : null,
       };
-    default:
+    case "transport_held":
+    case "transport_duplicate_dropped":
+    case "cards_reset":
       return null;
+    default:
+      return exhaustiveDefault(event.stage, null);
   }
 }
 

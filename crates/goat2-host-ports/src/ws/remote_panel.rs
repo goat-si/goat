@@ -88,7 +88,8 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::SubscribePreviewFrames { machine, .. }
         | ClientFrame::LiveViewTakeControl { machine, .. }
         | ClientFrame::LiveViewReleaseControl { machine, .. }
-        | ClientFrame::LiveViewInput { machine, .. } => {
+        | ClientFrame::LiveViewInput { machine, .. }
+        | ClientFrame::LiveViewNavigate { machine, .. } => {
             *machine = None;
             true
         }
@@ -109,6 +110,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
                 | ClientFrame::LiveViewTakeControl { .. }
                 | ClientFrame::LiveViewReleaseControl { .. }
                 | ClientFrame::LiveViewInput { .. }
+                | ClientFrame::LiveViewNavigate { .. }
                 | ClientFrame::PullRequestRunAction { .. }
                 | ClientFrame::PullRequestUpdate { .. }
                 | ClientFrame::PullRequestComment { .. }

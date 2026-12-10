@@ -14,6 +14,7 @@ import {
 import { slackLinkCommand, swapSlackTokens, type SlackTokenField } from "./slackManifest.ts";
 import { CredentialField, LinkCommandCopy, SlackChannelPicker, SlackManifestPanel, TokenCheckNotice, withNode } from "./SlackSetupParts.tsx";
 import { SlackSetupWizard } from "./SlackSetupWizard.tsx";
+import { SlackToolOptInsPanel } from "./SlackToolOptInsPanel.tsx";
 import { SlackLogo } from "../bot-home/BotChromeChips.tsx";
 import { useSlackChannelList } from "./useSlackChannelList.ts";
 import {
@@ -193,6 +194,8 @@ export function SlackSettingsPage({
   onDisconnect,
   onGenerateLinkCode,
   onUnlinkUser,
+  onSaveToolOptIns,
+  onSaveUserToken,
   onRetryLoad,
 }: SlackSettingsPageProps): ReactNode {
   const t = useWebT();
@@ -941,10 +944,17 @@ export function SlackSettingsPage({
                     <div data-slack-agent-view-note="" role="note" style={{ ...boxStyle(BORDER_STRONG), ...text(12, INK) }}>
                       {t("settings.slack.setupManifest.agentViewNote")}
                     </div>
-                    <SlackManifestPanel idPrefix={idPrefix + "-configured"} />
+                    <SlackManifestPanel idPrefix={idPrefix + "-configured"} toolOptIns={config?.toolOptIns} />
                   </div>
                 ) : null}
               </div>
+            )}
+
+            {showWizard || config === null ? null : (
+              <SlackToolOptInsPanel
+                key={JSON.stringify(config.toolOptIns ?? null) + String(config.hasUserToken === true)} config={config} channels={channelOptions}
+                idPrefix={idPrefix} onSaveToolOptIns={onSaveToolOptIns} onSaveUserToken={onSaveUserToken}
+              />
             )}
 
             {showWizard ? null : (

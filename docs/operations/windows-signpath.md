@@ -91,9 +91,14 @@ unsigned, and the second `makensis` run (about 9 minutes for Stable's solid lzma
 2. **Create the project** `goat2` with the GitHub repository as its source, and link the trusted build system
    **GitHub.com** (SignPath's GitHub Actions connector). Foundation signs only artifacts the connector can trace to a
    GitHub-hosted run of this repository; both Windows legs run on GitHub-hosted runners (`windows-2025`,
-   `windows-11-arm`). The Rust binaries of a leg may come from the lidge cross-build (`host_xbuild`, self-hosted)
-   when `LIDGE_RUNNERS` is `on`; ask SignPath whether that origin is acceptable, and set `LIDGE_RUNNERS` to
-   `off` for signed releases if it is not.
+   `windows-11-arm`). Their Rust binaries must not come from a self-hosted job either: release run 48600638482
+   had all six requests refused with "At least one job that had an impact on the artifact creation was executed on a
+   non-github-hosted runner" because the Windows legs packaged binaries cross-built on lidge. With
+   `GOAT2_SIGNPATH_ENABLED` on, `host_xbuild` therefore cross-builds the Windows binaries on hosted `ubuntu-24.04` (with
+   `LIDGE_RUNNERS` off the Windows legs build them natively). SignPath's policy reference words the rule as "all jobs
+   of the workflow", and the same run still has self-hosted jobs (`linux-x64` and the `linux-arm64` cross-build on
+   lidge, macOS on the Mac Studio). If a signed run is refused again with that message, those jobs count too, and the
+   Windows legs need a GitHub-hosted-only workflow run of their own.
 3. **Create the three artifact configurations** below. Every GitHub artifact reaches SignPath as a zip, so each one
    starts with `<zip-file>` and names the files at the zip root.
 4. **Create the signing policies** `test-signing` (test certificate, no approval) and `release-signing` (the

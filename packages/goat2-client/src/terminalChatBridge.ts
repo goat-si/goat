@@ -5,12 +5,27 @@ import { stripAnsi } from "./terminalOsc.ts";
 export const TERMINAL_CHIP_MAX_BYTES = 8 * 1024;
 export const TERMINAL_CHIP_MAX_LINES = 200;
 
-/** UTF-8 length of a string (no TextEncoder needed). */
+/** UTF-8 length of a string (zero-allocation charCodeAt loop matching TextEncoder, no DOM required). */
 export function utf8Length(text: string): number {
   let bytes = 0;
-  for (const char of text) {
-    const code = char.codePointAt(0) ?? 0;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const trail = text.charCodeAt(i + 1);
+      if (trail >= 0xdc00 && trail <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        // Lone high surrogate encodes as U+FFFD (3 bytes) in UTF-8.
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
   }
   return bytes;
 }
