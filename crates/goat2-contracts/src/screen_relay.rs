@@ -632,12 +632,27 @@ pub struct ScreenTabElementRef {
     pub backend_node_id: u64,
 }
 
+/// Coordinate space of a tab point (`css` viewport pixels vs `screenshot` image pixels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenTabCoordinateSpace {
+    Css,
+    Screenshot,
+}
+
 /// Viewport point coordinates inside a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenTabPoint {
     pub x: i32,
     pub y: i32,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    pub coordinate_space: Option<ScreenTabCoordinateSpace>,
 }
 
 /// How an action identifies an element or location inside a tab.

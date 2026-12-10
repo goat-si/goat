@@ -100,6 +100,70 @@ export const createPreviewManager = (
   const egress: AgentEgressOptions = { dnsCheck: true, failClosedOnDnsError: true, ...options?.egress };
   let currentMainWindow: Electron.BrowserWindow | undefined;
   const store = createTabStore(port);
+  const AGENT_RENDERING_GRACE_MS = 2_000;
+  const agentRenderingActiveTabs = new Set<string>();
+  const agentRenderingGraceTimers = new Map<string, unknown>();
+  const agentThrottlingHolds = new Map<string, () => void>();
+  const acquireAgentThrottlingHold = (reason: string): (() => void) => {
+    try {
+      return options?.backgroundThrottling?.acquire(reason) ?? (() => undefined);
+    } catch {
+      return () => undefined;
+    }
+  };
+  const publishAgentActive = (tabId: string, active: boolean): void => {
+    const current = store.get().get(tabId);
+    if (!current || (current.agentActive === true) === active) return;
+    const next = { ...current, agentActive: active, updatedAt: store.nowIso() };
+    store.set(tabId, next);
+    store.emitIfCurrent(tabId, next);
+  };
+  const clearAgentActivity = (tabId: string, emitFalse = false): void => {
+    const timer = agentRenderingGraceTimers.get(tabId);
+    if (timer !== undefined) {
+      port.clearTimeout(timer);
+      agentRenderingGraceTimers.delete(tabId);
+    }
+    const releaseHold = agentThrottlingHolds.get(tabId);
+    if (releaseHold) {
+      agentThrottlingHolds.delete(tabId);
+      releaseHold();
+    }
+    agentRenderingActiveTabs.delete(tabId);
+    if (emitFalse) publishAgentActive(tabId, false);
+  };
+  const handleAgentActivityChange = (tabId: string, active: boolean): void => {
+    if (active) {
+      const pendingTimer = agentRenderingGraceTimers.get(tabId);
+      if (pendingTimer !== undefined) {
+        port.clearTimeout(pendingTimer);
+        agentRenderingGraceTimers.delete(tabId);
+      }
+      if (!agentThrottlingHolds.has(tabId)) {
+        agentThrottlingHolds.set(tabId, acquireAgentThrottlingHold("agent-input"));
+      }
+      agentRenderingActiveTabs.add(tabId);
+      publishAgentActive(tabId, true);
+      return;
+    }
+    const releaseHold = agentThrottlingHolds.get(tabId);
+    if (releaseHold) {
+      agentThrottlingHolds.delete(tabId);
+      releaseHold();
+    }
+    if (!agentRenderingActiveTabs.has(tabId)) return;
+    const existingTimer = agentRenderingGraceTimers.get(tabId);
+    if (existingTimer !== undefined) port.clearTimeout(existingTimer);
+    agentRenderingGraceTimers.set(
+      tabId,
+      port.setTimeout(() => {
+        agentRenderingGraceTimers.delete(tabId);
+        if (agentThrottlingHolds.has(tabId)) return;
+        agentRenderingActiveTabs.delete(tabId);
+        publishAgentActive(tabId, false);
+      }, AGENT_RENDERING_GRACE_MS),
+    );
+  };
   // One answer to "must this guest keep running while hidden": an agent owns the tab or is driving it right now, or
   // its page shows a dialog. Such a guest is never throttled, frozen or closed for idleness (the closures run after
   // automation, input and tabs exist).
@@ -144,6 +208,7 @@ export const createPreviewManager = (
       onUnregister: (popupTabId) => oopifRouter.clearTab(popupTabId),
     }),
     isAgentTab: (tabId) => automation.isAgentTab(tabId),
+    isAgentActive: (tabId) => agentRenderingActiveTabs.has(tabId),
     mustStayAwake,
     // An agent tab the agent has left may hibernate like any idle tab; its next step wakes it (AutomationAgentTabSleep.ts).
     keepFromIdleClose: (tabId) => automation.keepAgentTabAwake(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId),
@@ -273,6 +338,7 @@ export const createPreviewManager = (
   });
   const automation = createAutomationPorts({
     egress,
+    onAgentActivityChange: handleAgentActivityChange,
     tabs: {
       state: (tabId) => {
         const stored = store.get().get(tabId);
@@ -299,7 +365,14 @@ export const createPreviewManager = (
       adoptPopup: tabs.adoptPopup,
       subscribe: (listener) => store.subscribe(listener),
       noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
-      withAgentInputInjection: (tabId, run, opts) => input.withAgentInputInjection(tabId, run, opts),
+      withAgentInputInjection: async (tabId, run, opts) => {
+        const releaseHold = acquireAgentThrottlingHold("agent-input");
+        try {
+          return await input.withAgentInputInjection(tabId, run, opts);
+        } finally {
+          releaseHold();
+        }
+      },
       isIncidentalHumanInput: (tabId) => input.isIncidentalHumanInput(tabId),
       isExplicitHumanTakeover: (tabId) => input.isExplicitHumanTakeover(tabId),
       dispatchDirectInput: async (tabId, method, params, admit) => {
@@ -338,9 +411,16 @@ export const createPreviewManager = (
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return found;
         try {
+          const flattened = found.session.debugger as unknown as FlattenedDebugger;
+          const offset = await oopifRouter.frameOffset(tabId, flattened, scrollInput.frameId);
           await scrollAtPointViaCdp(
-            (cdpMethod, cdpParams) => found.session.debugger.sendCommand(cdpMethod, cdpParams),
-            scrollInput,
+            (cdpMethod, cdpParams) => oopifRouter.sendForFrame(tabId, flattened, cdpMethod, cdpParams, scrollInput.frameId),
+            {
+              x: scrollInput.x - offset.x,
+              y: scrollInput.y - offset.y,
+              deltaX: scrollInput.deltaX,
+              deltaY: scrollInput.deltaY,
+            },
           );
           return "ok";
         } catch {
@@ -351,9 +431,11 @@ export const createPreviewManager = (
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return found;
         try {
+          const flattened = found.session.debugger as unknown as FlattenedDebugger;
+          const offset = await oopifRouter.frameOffset(tabId, flattened, point.frameId);
           const offsets = await scrollOffsetsAtPointViaCdp(
-            (cdpMethod, cdpParams) => found.session.debugger.sendCommand(cdpMethod, cdpParams),
-            point,
+            (cdpMethod, cdpParams) => oopifRouter.sendForFrame(tabId, flattened, cdpMethod, cdpParams, point.frameId),
+            { x: point.x - offset.x, y: point.y - offset.y },
           );
           return offsets ?? "unavailable";
         } catch {
@@ -550,6 +632,7 @@ export const createPreviewManager = (
   };
 
   const closeTab = async (tabId: string): Promise<void> => {
+    clearAgentActivity(tabId);
     oopifRouter.clearTab(tabId);
     annotation.tabClosed(tabId);
     detachFindListener(tabId);
@@ -559,6 +642,9 @@ export const createPreviewManager = (
   };
 
   const destroy = async (): Promise<void> => {
+    for (const tabId of new Set([...agentRenderingActiveTabs, ...agentRenderingGraceTimers.keys(), ...agentThrottlingHolds.keys()])) {
+      clearAgentActivity(tabId);
+    }
     tabs.disposeReservations();
     annotation.destroy();
     unsubscribeFindCleanup();

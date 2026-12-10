@@ -15,11 +15,11 @@ export const SCROLL_OFFSETS_READ_MS = 250;
 export interface ScrollFallbackPort {
   scrollAtPoint?(
     ref: AgentTabRef,
-    input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number },
+    input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string },
   ): Promise<{ readonly scrolled: boolean } | { readonly kind: "refused"; readonly reason: string }>;
   scrollOffsetsAtPoint?(
     ref: AgentTabRef,
-    point: { readonly x: number; readonly y: number },
+    point: { readonly x: number; readonly y: number; readonly frameId?: string },
   ): Promise<{ readonly left: number; readonly top: number } | { readonly kind: "refused"; readonly reason: string }>;
 }
 
@@ -47,7 +47,7 @@ export function scrollOffsetsReader(
   lease: CdpLease,
   port: ScrollFallbackPort,
   tabRef: AgentTabRef,
-  point: { readonly x: number; readonly y: number },
+  point: { readonly x: number; readonly y: number; readonly frameId?: string },
 ): (ms: number) => Promise<ScrollOffsets> {
   return async (ms) => {
     const readWindow = async (): Promise<string | null> => {

@@ -9,6 +9,7 @@ import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createAutomationDomHelpers } from "../preview/automation/AutomationDomHelpers.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
 const EPOCH = "11223344556677889900aabbccddeeff";
@@ -103,7 +104,7 @@ test("R3-P1-1: history('back') to entry 4 with new loaderId L3 and bfcache L1 re
       mainFrameLoaderId: async () => loaderId,
       mainFrameHistoryEntryId: async () => historyEntryId,
       observeSources: async () => makeMinimalObserveSources("https://shop.example.test/pay"),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       fillCardFields: async () => ({ delivery: "complete", filledFields: ["number", "cvc"] }),
       fillSecretField: async () => "ok",
       evaluateExpression: async () => {
@@ -208,7 +209,7 @@ test("R3-P2-1: loaderId changing mid-fill sets failClosed until tab closes", asy
       mainFrameLoaderId: async () => loaderId,
       mainFrameHistoryEntryId: async () => 1,
       observeSources: async () => makeMinimalObserveSources("https://mid.example.test/"),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       fillSecretField: async () => {
         // Simulate main-frame navigation racing mid-fill: preDoc was L1, postDoc is L2!
         loaderId = "L2";
@@ -267,7 +268,7 @@ test("R3-P2-2: concurrent Promise.all([evaluate, fillCard]) serializes strictly 
         mainFrameLoaderId: async () => "L-race-1",
         mainFrameHistoryEntryId: async () => 10,
         observeSources: async () => makeMinimalObserveSources("https://race.example.test/pay"),
-        cdp: async () => null,
+        cdp: async () => readyCdpStub(),
         evaluateExpression: async () => {
           await new Promise((r) => setTimeout(r, 15));
           return { value: "hook" };
@@ -419,7 +420,7 @@ test("R4-P1-1: same-doc history entry (L1, e4 -> L1, e5 -> L2, e6 -> L3, e5) re-
       observeSources: async () => makeMinimalObserveSources("https://shop.example.test/pay"),
       cdp: async () => ({
         devtoolsOpen: () => false,
-        send: async () => ({}),
+        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
         onEvent: (l) => (cdpEvents.add(l), () => cdpEvents.delete(l)),
         onDetach: () => () => undefined,
       }),
@@ -558,7 +559,7 @@ test("R5-P1-1 & R5-P2-1: restored doc without intervening evaluate stays fenced 
       observeSources: async () => makeMinimalObserveSources("https://shop.example.test/pay"),
       cdp: async () => ({
         devtoolsOpen: () => false,
-        send: async () => ({}),
+        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
         onEvent: (l) => (cdpEvents.add(l), () => cdpEvents.delete(l)),
         onDetach: () => () => undefined,
       }),
@@ -667,7 +668,7 @@ test("R4-P2-1 & R4-P3-2: origin drift inside evaluate gate refuses unavailable p
         setState(id, makeState(id, "https://other-origin.example.test/"));
         return makeMinimalObserveSources("https://other-origin.example.test/");
       },
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       fillSecretField: async () => "ok",
       evaluateExpression: async () => {
         evalCalls += 1;

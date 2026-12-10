@@ -220,8 +220,25 @@ export class FakePage implements PageLike {
     this.actions.push(`click:${x},${y}`);
     if (this.mouseClickHook) await this.mouseClickHook(x, y);
   }
+  public scrollOffsetsHook:
+    | ((x: number, y: number) => Promise<{ readonly windowX: number; readonly windowY: number; readonly innerLeft: number; readonly innerTop: number } | null>)
+    | null = null;
+  public scrollAtPointHook: ((x: number, y: number, dx: number, dy: number) => Promise<boolean>) | null = null;
+
   async mouseWheel(x: number, y: number, dx: number, dy: number): Promise<void> {
     this.actions.push(`wheel:${x},${y},${dx},${dy}`);
+  }
+  async scrollOffsetsAtPoint(
+    x: number,
+    y: number,
+  ): Promise<{ readonly windowX: number; readonly windowY: number; readonly innerLeft: number; readonly innerTop: number } | null> {
+    if (this.scrollOffsetsHook) return this.scrollOffsetsHook(x, y);
+    return null;
+  }
+  async scrollAtPoint(x: number, y: number, dx: number, dy: number): Promise<boolean> {
+    this.actions.push(`scrollBy:${x},${y},${dx},${dy}`);
+    if (this.scrollAtPointHook) return this.scrollAtPointHook(x, y, dx, dy);
+    return true;
   }
   async mouseDrag(from: { readonly x: number; readonly y: number }, to: { readonly x: number; readonly y: number }): Promise<void> {
     this.actions.push(`drag:${from.x},${from.y}->${to.x},${to.y}`);

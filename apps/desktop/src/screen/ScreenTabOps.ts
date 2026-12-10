@@ -42,6 +42,7 @@ import {
   attachVerification,
   captureActionSnapshot,
   checkCondition,
+  checkPendingDialogOutcome,
   classifyBrowserActionOutcome,
   finalizeDialogGuardedInputOutcome,
   findByRoleSelector,
@@ -51,6 +52,7 @@ import {
   parseCondition,
   parseRoleSelector,
   parseTarget,
+  POST_ACTION_SETTLE_MS,
   receiptToOutcome,
   refused,
   resolveTargetNode,
@@ -203,16 +205,34 @@ async function resolveTargetPoint(
     backendNodeId: node.backendNodeId,
     ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
   };
+  const readQuadCenter = async (): Promise<{ readonly x: number; readonly y: number } | null> => {
+    const quadsRes = await lease.send("DOM.getContentQuads", nodeTarget);
+    if (isRefusal(quadsRes)) return null;
+    const quads = quadsRes.result["quads"];
+    return Array.isArray(quads) && quads.length > 0 ? quadCenter(quads[0]) : null;
+  };
+  const quadBefore = await readQuadCenter();
   const scrolled = await sendEffectStep(lease, "DOM.scrollIntoViewIfNeeded", nodeTarget, scrollStepId, state);
   if ("kind" in scrolled) return scrolled;
   if (state.now() >= state.deadline) return failStep(state, "expired");
-  const quadsRes = await lease.send("DOM.getContentQuads", nodeTarget);
-  if (!isRefusal(quadsRes)) {
-    const quads = quadsRes.result["quads"];
-    if (Array.isArray(quads) && quads.length > 0) {
-      const center = quadCenter(quads[0]);
-      if (center) return { ...center, ...nodeTarget };
+  const quadAfter = await readQuadCenter();
+  const elementMoved =
+    quadAfter !== null && (quadBefore === null || quadAfter.x !== quadBefore.x || quadAfter.y !== quadBefore.y);
+  if (elementMoved) {
+    const remaining = Math.max(0, state.deadline - state.now());
+    if (remaining > 0) {
+      const settlePort = port as AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> };
+      if (typeof settlePort.settleFrame === "function") {
+        await raceWithTimeout(settlePort.settleFrame(tabRef, node.frameId), Math.min(100, remaining));
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(16, remaining)));
+      }
     }
+    if (state.now() >= state.deadline) return failStep(state, "expired");
+    const settledCenter = await readQuadCenter();
+    if (settledCenter) return { ...settledCenter, ...nodeTarget };
+  } else if (quadAfter) {
+    return { ...quadAfter, ...nodeTarget };
   }
   if (state.now() >= state.deadline) return failStep(state, "expired");
   const boxRes = await lease.send("DOM.getBoxModel", nodeTarget);
@@ -377,6 +397,44 @@ export async function serveExtendedTabOp(input: {
         if ("kind" in pt) return pt;
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
+      if (typeof checked === "boolean" && outcome.kind === "ok") {
+        const withDialog = await checkPendingDialogOutcome(port, tabRef, outcome, hadDialogBefore);
+        if (withDialog) return withDialog;
+        const verifyOpts = { ...verifyTargetOpts(verifyTarget, deadline, now), phase: "after" as const, settleMs: POST_ACTION_SETTLE_MS };
+        const afterFirst = await captureActionSnapshot(port, tabRef, verifyOpts);
+        const hasAffirmativeWrongChecked =
+          typeof afterFirst?.target?.checked === "boolean" && afterFirst.target.checked !== checked;
+        const hasPositiveSameSurface =
+          before?.surfaceGeneration !== undefined &&
+          afterFirst?.surfaceGeneration !== undefined &&
+          afterFirst.surfaceGeneration === before.surfaceGeneration;
+        if (hasAffirmativeWrongChecked && hasPositiveSameSurface && now() < deadline) {
+          const status = typeof port.tabStatus === "function" ? await port.tabStatus(tabRef) : null;
+          const positiveAgentControl =
+            status !== null &&
+            !isRefusal(status) &&
+            status.controller === "agent" &&
+            status.surfaceGeneration === before.surfaceGeneration;
+          const dialogOpened = await hasPendingDialogBefore(port, tabRef);
+          if (positiveAgentControl && !dialogOpened && now() < deadline) {
+            const retryOutcome = await withLease(port, tabRef, async (lease) => {
+              const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), steps, preResolvedNode);
+              if ("kind" in pt) return pt;
+              return clickAt(lease, pt, { button, count: count as number, modifiers, id, stepPrefix: "r" }, steps);
+            });
+            return finalizeDialogGuardedInputOutcome({
+              port,
+              tabRef,
+              op: "click",
+              outcome: retryOutcome,
+              hadDialogBefore,
+              before,
+              verifyOpts: verifyTargetOpts(verifyTarget, deadline, now),
+            });
+          }
+        }
+        return before ? attachVerification(outcome, classifyBrowserActionOutcome("click", before, afterFirst)) : outcome;
+      }
       return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "click", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
     }
     case "hover": {
@@ -489,16 +547,25 @@ export async function serveExtendedTabOp(input: {
       ) {
         return refused("params_not_allowed");
       }
+      const parseInnerOffsetPair = (raw: string | null): { readonly innerScrollX: number; readonly innerScrollY: number } | undefined => {
+        if (!raw) return undefined;
+        const comma = raw.indexOf(",");
+        if (comma <= 0) return undefined;
+        const left = Number(raw.slice(0, comma));
+        const top = Number(raw.slice(comma + 1));
+        return Number.isFinite(left) && Number.isFinite(top) ? { innerScrollX: left, innerScrollY: top } : undefined;
+      };
       const steps = newSteps();
       return withLease(port, tabRef, async (lease) => {
-        const before = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
-        let point: { readonly x: number; readonly y: number } = { x: 100, y: 100 };
+        const beforeBase = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
+        let point: { readonly x: number; readonly y: number; readonly frameId?: string } = { x: 100, y: 100 };
         if (target) {
           const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps);
           if ("kind" in pt) return pt;
-          point = pt;
+          point = { x: pt.x, y: pt.y, ...(pt.frameId !== undefined ? { frameId: pt.frameId } : {}) };
         } else if (typeof rawX === "number" && typeof rawY === "number") {
-          point = toCssPoint(port, tabRef, { x: rawX, y: rawY });
+          // Explicit CSS { x, y } coordinates must not be divided by Retina screenshot DPR scale.
+          point = { x: rawX, y: rawY };
         } else {
           const metrics = await lease.send("Page.getLayoutMetrics", {});
           if (!isRefusal(metrics)) {
@@ -512,6 +579,15 @@ export async function serveExtendedTabOp(input: {
         const scrollFallbackPort = port as AutomationPort & ScrollFallbackPort;
         const readOffsets = scrollOffsetsReader(lease, scrollFallbackPort, tabRef, point);
         const offsetsBefore = deltaX !== 0 || deltaY !== 0 ? await readOffsets(SCROLL_OFFSETS_READ_MS) : { window: null, inner: null };
+        const beforeInner = parseInnerOffsetPair(offsetsBefore.inner);
+        const before = beforeBase && beforeInner ? { ...beforeBase, ...beforeInner } : beforeBase;
+        const fallbackInput = {
+          x: point.x,
+          y: point.y,
+          deltaX,
+          deltaY,
+          ...(point.frameId !== undefined ? { frameId: point.frameId } : {}),
+        };
         const raced = await raceWithTimeout(
           sendEffectStep(
             lease,
@@ -527,7 +603,7 @@ export async function serveExtendedTabOp(input: {
         let wheelMoved = false;
         if (raced.timedOut) {
           if (typeof scrollFallbackPort.scrollAtPoint === "function") {
-            const fb = await scrollFallbackPort.scrollAtPoint(tabRef, { x: point.x, y: point.y, deltaX, deltaY });
+            const fb = await scrollFallbackPort.scrollAtPoint(tabRef, fallbackInput);
             if ("kind" in fb) return refused(fb.reason);
             usedFallback = true;
             outcome = { kind: "ok", value: { ok: true, fallback: "scrollBy" } };
@@ -543,16 +619,26 @@ export async function serveExtendedTabOp(input: {
           }
         }
         if (outcome.kind !== "ok" || !before) return outcome;
-        let after = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
-        const moved =
-          after != null &&
+        let afterBase = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
+        let offsetsAfter = deltaX !== 0 || deltaY !== 0 ? await readOffsets(SCROLL_OFFSETS_READ_MS) : { window: null, inner: null };
+        const windowMoved =
+          afterBase != null &&
           before.scrollX !== undefined && before.scrollY !== undefined &&
-          after.scrollX !== undefined && after.scrollY !== undefined &&
-          (after.scrollX !== before.scrollX || after.scrollY !== before.scrollY);
-        if (!usedFallback && !wheelMoved && !moved && (deltaX !== 0 || deltaY !== 0) && typeof scrollFallbackPort.scrollAtPoint === "function") {
-          const fb = await scrollFallbackPort.scrollAtPoint(tabRef, { x: point.x, y: point.y, deltaX, deltaY });
-          if (!("kind" in fb)) after = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
+          afterBase.scrollX !== undefined && afterBase.scrollY !== undefined &&
+          (afterBase.scrollX !== before.scrollX || afterBase.scrollY !== before.scrollY);
+        const innerMoved =
+          offsetsBefore.inner !== null &&
+          offsetsAfter.inner !== null &&
+          offsetsAfter.inner !== offsetsBefore.inner;
+        if (!usedFallback && !wheelMoved && !windowMoved && !innerMoved && (deltaX !== 0 || deltaY !== 0) && typeof scrollFallbackPort.scrollAtPoint === "function") {
+          const fb = await scrollFallbackPort.scrollAtPoint(tabRef, fallbackInput);
+          if (!("kind" in fb)) {
+            afterBase = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
+            offsetsAfter = await readOffsets(SCROLL_OFFSETS_READ_MS);
+          }
         }
+        const afterInner = parseInnerOffsetPair(offsetsAfter.inner);
+        const after = afterBase && afterInner ? { ...afterBase, ...afterInner } : afterBase;
         return attachVerification(outcome, classifyBrowserActionOutcome("scroll", before, after));
       });
     }

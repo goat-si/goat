@@ -17,6 +17,7 @@ import { extractInlinePdfText } from "../../screen/InlinePdfRead.ts";
 import { serveRequest } from "../../screen/ScreenRelay.ts";
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "./AutomationPorts.ts";
+import { readyCdpStub } from "./testing/automationPorts.test.harness.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
@@ -239,6 +240,7 @@ test("BD-201 (Manager + AutomationPorts + ScreenTabOps): per-child-frame AX role
       if (method === "Performance.enable" || method === "Performance.disable" || method === "Accessibility.disable" || method === "Page.enable" || method === "Emulation.setDefaultBackgroundColorOverride" || method === "Emulation.setFocusEmulationEnabled" || method === "Page.setLifecycleEventsEnabled") {
         return {};
       }
+      if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
       if (method === "Performance.getMetrics") return { metrics: [{ name: "Nodes", value: 25 }] };
       if (method === "Network.getCookies") return { cookies: [] };
       if (method === "Target.setAutoAttach") {
@@ -472,7 +474,7 @@ test("BD-210: adopted popup preserves isPopup/openerTabId/adopted metadata in li
           cookies: [],
         };
       },
-      cdp: async () => "unavailable",
+      cdp: async () => readyCdpStub(),
       listPopups: (openerTabId) => registry.listPopups(openerTabId),
       getPopup: (popupTabId) => registry.getPopup(popupTabId),
       adoptPopup: (popupTabId) => {
@@ -608,7 +610,7 @@ test("BT-K09: inline PDF read() detects Chromium PDF embed / application/pdf and
           truncated: false,
         };
       },
-      cdp: async () => "unavailable",
+      cdp: async () => readyCdpStub(),
     },
   });
 
@@ -693,7 +695,7 @@ test("BD-101: closeAgentTab synchronously removes closed tab before resolving so
       goBack: async () => undefined,
       goForward: async () => undefined,
       observeSources: async () => "unavailable",
-      cdp: async () => "unavailable",
+      cdp: async () => readyCdpStub(),
     },
   });
 

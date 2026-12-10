@@ -7,6 +7,7 @@ import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createAutomationDomHelpers } from "../preview/automation/AutomationDomHelpers.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 import { classifyBrowserActionOutcome } from "./ScreenTabVerify.ts";
 
@@ -173,7 +174,7 @@ test("R1-P1-1 & R2-P1-1: fillSecret fences evaluate/screenshot across fragment/2
         const nav = states.get(id)?.navStatus;
         return makeMinimalObserveSources(nav && nav.kind === "Success" ? nav.url : "https://app.example.test/login");
       },
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       fillSecretField: async () => "ok",
       evaluateExpression: async () => {
         evalCalls += 1;
@@ -436,6 +437,7 @@ test("R1-P2-3: S2-19 verification uses non-admitting actionProbe and NEVER calls
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "DOM.getContentQuads") return { quads: [[10, 10, 50, 10, 50, 50, 10, 50]] };
           return {};
         },
@@ -554,7 +556,7 @@ test("R2-P1-2: pre-fill evaluate taints all live docs on (threadKey, origin) acr
       goForward: async () => undefined,
       mainFrameLoaderId: async (id) => loaderIds.get(id) ?? null,
       observeSources: async () => makeMinimalObserveSources("https://bank.example.test/login"),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       evaluateExpression: async () => ({ value: "planted" }),
       fillSecretField: async () => {
         fillCalls += 1;
@@ -684,7 +686,7 @@ test("R2-P2-1 & R2-P2-2: card regex ignores company/span/Japan and matchElementV
       goForward: async () => undefined,
       mainFrameLoaderId: async () => "L-m1",
       observeSources: async () => makeMinimalObserveSources("https://app.example.test/pay"),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       fillSecretField: async () => "ok",
       matchElementValue: async () => {
         matchCalls += 1;

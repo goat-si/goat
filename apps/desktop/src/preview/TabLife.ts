@@ -115,6 +115,7 @@ export const createTabLife = (deps: {
   readonly popupRegistry?: ManagedPopupRegistry;
   readonly createManagedPopupHost?: PreviewPopupLifecycleOptions["createManagedHost"];
   readonly isAgentTab?: (tabId: string) => boolean;
+  readonly isAgentActive?: (tabId: string) => boolean;
   /** A tab that must keep running while hidden (agent-owned or agent-driven, or showing a dialog): unthrottled, and never idle-closed unless keepFromIdleClose says otherwise. */ readonly mustStayAwake?: (tabId: string) => boolean; /** Whether a tab must not hibernate (an idle agent tab may; AutomationAgentTabSleep.ts), and the hook run right before an idle close. */ readonly keepFromIdleClose?: (tabId: string) => boolean; readonly onIdleClose?: (tabId: string) => void;
   readonly authorizedLoopbackOrigin?: (tabId: string) => string | null;
   readonly isExplicitAgentLoopbackNav?: (tabId: string, url: string) => boolean;
@@ -713,17 +714,15 @@ export const createTabLife = (deps: {
       unresponsive: false,
       downloading: (activeDownloadCounts.get(webContentsId) ?? 0) > 0,
       slowLoading: false,
+      ...(deps.isAgentActive?.(tabId) ? { agentActive: true } : {}),
       updatedAt: store.nowIso(),
     };
     store.set(tabId, registered);
     // Concurrent actions targeted the previous guest; reconcile this one with committed zoom and mute.
     assertTabZoom(tabId);
-    try {
-      assertTabAudioMuted(tabId);
-    } catch {
-      // v1: Effect.ignore.
-    }
-    void control.restoreControlSession(tabId, wc);
+    try { assertTabAudioMuted(tabId); } catch { /* v1: Effect.ignore */ }
+    if (isAgentOwnedTab(tabId)) await (control.restoreControlSessionBounded?.(tabId, wc, 1_500) ?? control.restoreControlSession(tabId, wc));
+    else void control.restoreControlSession(tabId, wc);
     store.emitIfCurrent(tabId, registered);
     // Ownership checks dropped pre-attach audibility events; reconcile through the event path.
     syncTabAudible(tabId, wc, readAudible());

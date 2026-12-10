@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { cancelRelayRequest, settleRelayRequest } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
 const EPOCH = "fedcba9876543210fedcba9876543210";
@@ -82,7 +83,7 @@ function harness() {
         return "L-1";
       },
       observeSources: async () => observeSources(`${ORIGIN}/login`),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       fillSecretField: async () => {
         page.push("fill_secret");
         return "ok";

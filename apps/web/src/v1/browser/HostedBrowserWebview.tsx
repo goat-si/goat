@@ -155,6 +155,7 @@ export function HostedBrowserWebview(props: {
   const [registeredGuestId, setRegisteredGuestId] = useState<number | null>(null);
   const [stalledGuestId, setStalledGuestId] = useState<number | null>(null);
   const [slowGuest, setSlowGuest] = useState<{ id: number; host: string } | null>(null);
+  const [agentActive, setAgentActive] = useState(false);
   const [waitingForGuest, setWaitingForGuest] = useState<number | null>(null);
   const waitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -249,11 +250,13 @@ export function HostedBrowserWebview(props: {
         try { host = new URL(state.navStatus.url).host; } catch { host = state.navStatus.url; }
       }
       setSlowGuest(state.slowLoading === true ? { id: registeredGuestId, host } : null);
+      setAgentActive(state.agentActive === true);
     });
   }, [runtimeTabId, registeredGuestId]);
 
   useEffect(() => {
     setWaitingForGuest(null);
+    setAgentActive(false);
     return () => {
       if (waitTimer.current !== null) clearTimeout(waitTimer.current);
       if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
@@ -535,7 +538,7 @@ export function HostedBrowserWebview(props: {
     else void previewBridge?.goForward(runtimeTabId);
   };
 
-  const renderingActive = active || fullDetail || posterPaint;
+  const renderingActive = active || fullDetail || posterPaint || agentActive;
   // Electron clips a guest's native surface at the window edge, so a hidden guest draws scaled to fit.
   const fitScale =
     active && lastRect

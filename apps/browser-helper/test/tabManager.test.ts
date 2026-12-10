@@ -938,4 +938,50 @@ describe("TabManager", () => {
     await first.manager.shutdown();
     await second.manager.shutdown();
   });
+
+  it("B012: headless scroll falls back to Shadow-DOM-piercing scrollAtPoint when mouseWheel moves 0px", async () => {
+    const { manager, harness } = createManager();
+    const opened = await manager.handleTabRequest({
+      id: "b012-open",
+      threadKey: "env:t1",
+      request: { op: "open", url: "https://example.test/shadow" },
+    });
+    const tabRef = opened.outcome.kind === "ok" ? opened.outcome.tabRef : undefined;
+    const page = harness.pages[0];
+    expect(tabRef).toBeDefined();
+    expect(page).toBeDefined();
+    if (!tabRef || !page) return;
+
+    // Wheel moves 0px -> triggers scrollAtPoint fallback once
+    let innerTop = 0;
+    page.scrollOffsetsHook = async () => ({ windowX: 0, windowY: 0, innerLeft: 0, innerTop });
+    page.scrollAtPointHook = async (_x, _y, _dx, dy) => {
+      innerTop += dy;
+      return true;
+    };
+    const res1 = await manager.handleTabRequest({
+      id: "b012-scroll-fallback",
+      threadKey: "env:t1",
+      request: { op: "scroll", tabRef, target: { kind: "point", point: { x: 200, y: 150 } }, deltaY: 280 },
+    });
+    expect(res1.outcome.kind).toBe("ok");
+    expect(page.actions).toContain("wheel:200,150,0,280");
+    expect(page.actions).toContain("scrollBy:200,150,0,280");
+    expect(innerTop).toBe(280);
+
+    // When wheel already scrolled the container -> must NOT stack scrollAtPoint fallback
+    page.actions.length = 0;
+    let reads = 0;
+    page.scrollOffsetsHook = async () => ({ windowX: 0, windowY: 0, innerLeft: 0, innerTop: reads++ === 0 ? 280 : 560 });
+    const res2 = await manager.handleTabRequest({
+      id: "b012-scroll-wheel-moved",
+      threadKey: "env:t1",
+      request: { op: "scroll", tabRef, target: { kind: "point", point: { x: 200, y: 150 } }, deltaY: 280 },
+    });
+    expect(res2.outcome.kind).toBe("ok");
+    expect(page.actions).toContain("wheel:200,150,0,280");
+    expect(page.actions.some((a) => a.startsWith("scrollBy:"))).toBe(false);
+
+    await manager.shutdown();
+  });
 });

@@ -264,6 +264,7 @@ function dialogHarness() {
         send: (method: string) => {
           sent.push(method);
           if (method === "Emulation.setFocusEmulationEnabled" && dialogs.hasOpen(guestId)) return new Promise<unknown>(() => undefined);
+          if (method === "DOM.getDocument") return Promise.resolve({ root: { nodeId: 1 } });
           if (method === "Page.handleJavaScriptDialog") return Promise.reject(new Error("No dialog is showing"));
           return Promise.resolve({});
         },

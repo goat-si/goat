@@ -20715,6 +20715,14 @@
       },
       "type": "object"
     },
+    "ScreenTabCoordinateSpace": {
+      "description": "Coordinate space of a tab point (`css` viewport pixels vs `screenshot` image pixels).",
+      "enum": [
+        "css",
+        "screenshot"
+      ],
+      "type": "string"
+    },
     "ScreenTabDownloadWaitMs": {
       "description": "waitFor download timeout in milliseconds (0..=120000).",
       "format": "uint32",
@@ -20981,6 +20989,16 @@
       "additionalProperties": false,
       "description": "Viewport point coordinates inside a tab.",
       "properties": {
+        "coordinateSpace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenTabCoordinateSpace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "x": {
           "format": "int32",
           "type": "integer"

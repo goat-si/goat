@@ -10,6 +10,7 @@ import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import type { PreviewPort } from "../preview/previewPort.ts";
 import type { AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { makeArtifactPort, makeCaptureGuest, makeFakeCdp, pngImage, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
 import { flush } from "../test-fixtures/previewTestkit.ts";
 import { serveRequest } from "./ScreenRelay.ts";
@@ -357,6 +358,7 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           sentCdp.push({ method, params });
           if (method === "DOM.getContentQuads") return { quads: [[10, 20, 110, 20, 110, 60, 10, 60]] };
           if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
@@ -616,7 +618,7 @@ test("evaluate post-dispatch timeout settles as unknown (never claims nothingSen
           text: "Eval body",
           secretValue: "fresh-password-secret-888",
         }),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       evaluateExpression: async () => "expired",
     },
   });
@@ -776,7 +778,7 @@ test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks
           text: "Body",
           secretValue: "fresh-password-secret-888",
         }),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       evaluateExpression: async () => ({ value: evalPayload }),
     },
   });
@@ -917,6 +919,7 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "Input.dispatchMouseEvent") mouseEvents.push(params ?? {});
           return {};
         },
@@ -928,21 +931,26 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
   assert.equal(open.kind, "ok");
   const ref = open.tabRef!;
 
-  // Case 1: unresized 2x Retina PNG (800x536 pixels for 400x268 CSS viewport) -> scale = 2.0
+  // Case 1: unresized 2x Retina PNG (800x536 pixels for 400x268 CSS viewport) -> scale = 2.0 for screenshot-pixel points only
   const shot1 = await serveRequest(port, reqId(401), { op: "screenshot", tabRef: ref }, 60_000, () => 0);
   assert.equal(shot1.kind, "ok");
-  assert.equal((await serveRequest(port, reqId(402), { op: "click", tabRef: ref, target: { kind: "point", point: { x: 140, y: 100 } } }, 60_000, () => 0)).kind, "ok");
+  const shotPt = (x: number, y: number) => ({ x, y, coordinateSpace: "screenshot" as const });
+  assert.equal((await serveRequest(port, reqId(402), { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) } }, 60_000, () => 0)).kind, "ok");
   const clickPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
-  assert.equal(clickPress?.["x"], 70);
-  assert.equal(clickPress?.["y"], 50);
+  assert.deepEqual([clickPress?.["x"], clickPress?.["y"]], [70, 50]);
+
+  // Unmarked CSS point { x, y } after a screenshot MUST NOT be divided by screenshot DPR.
+  mouseEvents.length = 0;
+  assert.equal((await serveRequest(port, reqId(4021), { op: "click", tabRef: ref, target: { kind: "point", point: { x: 140, y: 100 } } }, 60_000, () => 0)).kind, "ok");
+  const cssPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
+  assert.deepEqual([cssPress?.["x"], cssPress?.["y"]], [140, 100]);
 
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(403), { op: "scroll", tabRef: ref, target: { kind: "point", point: { x: 140, y: 100 } }, deltaY: 120 }, 60_000, () => 0)).kind, "ok");
-  assert.equal(mouseEvents[0]?.["x"], 70);
-  assert.equal(mouseEvents[0]?.["y"], 50);
+  assert.equal((await serveRequest(port, reqId(403), { op: "scroll", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) }, deltaY: 120 }, 60_000, () => 0)).kind, "ok");
+  assert.deepEqual([mouseEvents[0]?.["x"], mouseEvents[0]?.["y"]], [70, 50]);
 
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(404), { op: "drag", tabRef: ref, from: { kind: "point", point: { x: 140, y: 100 } }, to: { kind: "point", point: { x: 280, y: 200 } } }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(404), { op: "drag", tabRef: ref, from: { kind: "point", point: shotPt(140, 100) }, to: { kind: "point", point: shotPt(280, 200) } }, 60_000, () => 0)).kind, "ok");
   const dragPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   const dragRelease = mouseEvents.find((ev) => ev["type"] === "mouseReleased");
   assert.deepEqual([dragPress?.["x"], dragPress?.["y"], dragRelease?.["x"], dragRelease?.["y"]], [70, 50, 140, 100]);
@@ -951,7 +959,7 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
   const hitWait = await serveRequest(
     port,
     reqId(405),
-    { op: "wait_for", tabRef: ref, condition: { target: { kind: "point", point: { x: 100, y: 50 } }, state: "visible" }, timeoutMs: 0 },
+    { op: "wait_for", tabRef: ref, condition: { target: { kind: "point", point: shotPt(100, 50) }, state: "visible" }, timeoutMs: 0 },
     60_000,
     () => 0,
   );
@@ -962,10 +970,9 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
   captureAnswer = { png: pngWithSize(1280, 720), width: 1280, height: 720, cssWidth: 1920, cssHeight: 1080 };
   assert.equal((await serveRequest(port, reqId(406), { op: "screenshot", tabRef: ref }, 60_000, () => 0)).kind, "ok");
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(407), { op: "click", tabRef: ref, target: { kind: "point", point: { x: 640, y: 360 } } }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(407), { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(640, 360) } }, 60_000, () => 0)).kind, "ok");
   const widePress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
-  assert.equal(widePress?.["x"], 960);
-  assert.equal(widePress?.["y"], 540);
+  assert.deepEqual([widePress?.["x"], widePress?.["y"]], [960, 540]);
 
   // Case 3: oversized screenshot exceeding maxReplyBytes refuses with "image_too_large" (not opaque "unavailable").
   const tooLarge = await serveExtendedTabOp({

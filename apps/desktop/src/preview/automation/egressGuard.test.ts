@@ -8,6 +8,7 @@ import {
   classifyIpAddress,
 } from "./egressGuard.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "./AutomationPorts.ts";
+import { readyCdpStub } from "./testing/automationPorts.test.harness.ts";
 import { createPreviewManager } from "../Manager.ts";
 import { createTabStore } from "../TabLife.ts";
 import { makeListenedWebContents, makeTestPort } from "../../test-fixtures/previewTestkit.ts";
@@ -126,7 +127,7 @@ describe("FA-P0-1: Desktop Electron agent egress guard", () => {
         goBack: async () => undefined,
         goForward: async () => undefined,
         observeSources: async () => "unavailable",
-        cdp: async () => "unavailable",
+        cdp: async () => readyCdpStub(),
       },
     });
 

@@ -47,6 +47,7 @@ function harness(options: { readonly partition?: () => string | null; readonly k
     onEvent: (listener: (method: string, params: unknown) => void) => (listeners.add(listener), () => listeners.delete(listener)),
     onDetach: () => () => undefined,
     send: async (method: string, params: Record<string, unknown>) => {
+      if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
       sent.push({ method, params });
       const answered = answer(method, params);
       if (answered !== undefined) return answered;

@@ -2,6 +2,7 @@
 // select option, text selection, and bounded expression evaluation. Every call runs through Manager.sessionFor,
 // so DevTools refusal and live-guest checks apply identically to observe() and cdp().
 import { probeDraggableInIsolatedWorld } from "./DragProbe.ts";
+import { querySelectorWithRetry, settleAfterScrollFrame } from "./AutomationTabReadiness.ts";
 
 export type DebuggerSend = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -163,25 +164,8 @@ export { DRAGGABLE_AT_POINT_SCRIPT } from "./DragProbe.ts";
 
 export function createAutomationDomHelpers(sessionFor: SessionLookup) {
   return {
-    async querySelector(
-      tabId: string,
-      selector: string,
-    ): Promise<{ readonly backendNodeId: number | null } | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId);
-      if (found === null || typeof found === "string") return found;
-      try {
-        const doc = (await found.send("DOM.getDocument", { depth: 0 })) as { root?: { nodeId?: number } };
-        const rootNodeId = doc.root?.nodeId;
-        if (typeof rootNodeId !== "number" || rootNodeId <= 0) return { backendNodeId: null };
-        const match = (await found.send("DOM.querySelector", { nodeId: rootNodeId, selector })) as { nodeId?: number };
-        if (typeof match.nodeId !== "number" || match.nodeId <= 0) return { backendNodeId: null };
-        const described = (await found.send("DOM.describeNode", { nodeId: match.nodeId })) as { node?: DescribedNode };
-        const backendNodeId = described.node?.backendNodeId;
-        return { backendNodeId: typeof backendNodeId === "number" && backendNodeId > 0 ? backendNodeId : null };
-      } catch {
-        return mapSessionError(found);
-      }
-    },
+    querySelector: (tabId: string, selector: string) => querySelectorWithRetry(sessionFor, tabId, selector),
+    settleAfterScroll: (tabId: string, frameId?: string) => settleAfterScrollFrame(sessionFor, tabId, frameId),
 
     async uploadFiles(
       tabId: string,

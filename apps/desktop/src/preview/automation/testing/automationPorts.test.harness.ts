@@ -6,6 +6,13 @@ import { createAutomationPorts, runtimeTabIdFor } from "../AutomationPorts.ts";
 
 export const THREAD = "env1:thread1";
 export const OTHER = "env1:thread2";
+/** Minimal ready fake CDP session for non-CDP tests whose openAgentTab verifies DOM.getDocument({ depth: 0 }). */
+export const readyCdpStub = () => ({
+  devtoolsOpen: () => false,
+  onEvent: () => () => undefined,
+  onDetach: () => () => undefined,
+  send: async (method: string) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
+});
 export const state = (tabId: string, over: Partial<DesktopPreviewTabState> = {}): DesktopPreviewTabState =>
   ({
     tabId,
@@ -79,6 +86,9 @@ export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000, opts: { rea
                 send: async (method, params) => {
                   sent.push([id, method, params]);
                   if (sendFails) throw new Error("detached");
+                  if (method === "DOM.getDocument" && sendResult && typeof sendResult === "object" && !("root" in sendResult)) {
+                    return { root: { nodeId: 1 } };
+                  }
                   return sendResult;
                 },
                 onEvent: (listener) => (eventListeners.add(listener), () => eventListeners.delete(listener)),

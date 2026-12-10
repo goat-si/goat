@@ -952,6 +952,7 @@ export type * from "./ScreenSurfaceUnavailableReason.ts";
 export type * from "./ScreenTabColorScheme.ts";
 export type * from "./ScreenTabCondition.ts";
 export type * from "./ScreenTabController.ts";
+export type * from "./ScreenTabCoordinateSpace.ts";
 export type * from "./ScreenTabDownloadWaitMs.ts";
 export type * from "./ScreenTabElementRef.ts";
 export type * from "./ScreenTabEmulation.ts";

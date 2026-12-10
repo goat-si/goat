@@ -1189,11 +1189,11 @@ fn v1_tab_legacy_point_and_screenshot_point_retirement() {
         ),
         (
             "right_click",
-            json!({"point":{"observationId":"obs","regionId":"region","x":40,"y":50}}),
+            json!({"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":40,"y":50}}),
         ),
         (
             "click",
-            json!({"point":{"observationId":"obs","regionId":"region","x":20,"y":30}}),
+            json!({"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
         ),
         ("press_key", json!({"key":"Enter"})),
     ] {
@@ -2422,4 +2422,83 @@ fn screen_app_host_sends_every_lookup_call_to_that_machine() {
     assert_eq!(res["status"], "completed", "{res}");
     assert_eq!(res["value"]["bad"], "invalid_argument", "{res}");
     assert_eq!(res["value"]["windowId"], 10);
+}
+
+#[test]
+fn prelude_scroll_accepts_target_object_and_rejects_conflicts() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "scroll-target",
+        r#"return await (async () => {
+          const tab = await screen.tab();
+          const obs = await tab.observe();
+          const sSel = await tab.scroll({ target: '#shadow-box', deltaY: 240 });
+          const sNum = await tab.scroll({ target: 1, deltaY: 180 });
+          const sHandle = await tab.scroll({ target: obs.ref(1), scrollY: 120 });
+          const shot = await tab.screenshot();
+          const sPt = await tab.scroll({ target: [400, 300], deltaX: 60 });
+
+          const invalidChecks = [];
+          for (const bad of [
+            () => tab.scroll({ x: 10, y: 20, target: '#a', deltaY: 100 }),
+            () => tab.scroll({ selector: '#a', target: '#b', deltaY: 100 }),
+            () => tab.scroll({ x: 10, y: 20, selector: '#a', target: '#b', deltaY: 100 }),
+            () => tab.scroll({ target: null, deltaY: 100 }),
+          ]) {
+            try { await bad(); invalidChecks.push(false); }
+            catch (e) { invalidChecks.push(e.code === 'invalid_argument' && e.nothingSent === true); }
+          }
+          return {
+            shotObs: shot.observationId,
+            ok: [sSel.ok, sNum.ok, sHandle.ok, sPt.ok].every(Boolean),
+            allInvalidRefused: invalidChecks.every(Boolean),
+          };
+        })()"#,
+    );
+    let reference = json!({"id":"tab-scroll","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bind = p.next_work();
+    p.send(json!({"t":"reply","cellId":"scroll-target","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"t-scroll"}}}}));
+
+    let obs = p.next_work();
+    assert_eq!(obs["method"], "observe", "{obs}");
+    let el_ref = json!({"targetId":"tab-scroll","observationId":"obs-s1","frameId":"f-main","backendNodeId":42});
+    p.send(json!({"t":"reply","cellId":"scroll-target","callId":obs["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-s1","mode":"full","indexedText":"[1] region \"Logs\"","elements":[{"index":1,"role":"region","name":"Logs","ref":el_ref}]}}}));
+
+    let s_sel = p.next_work();
+    assert_eq!(s_sel["method"], "scroll", "{s_sel}");
+    assert_eq!(s_sel["args"][0]["selector"], "#shadow-box", "{s_sel}");
+    assert_eq!(s_sel["args"][0]["deltaY"], 240, "{s_sel}");
+    p.send(json!({"t":"reply","cellId":"scroll-target","callId":s_sel["callId"],"result":{"v":{"ok":true}}}));
+
+    let s_num = p.next_work();
+    assert_eq!(s_num["method"], "scroll", "{s_num}");
+    assert_eq!(s_num["args"][0]["ref"], el_ref, "{s_num}");
+    assert_eq!(s_num["args"][0]["deltaY"], 180, "{s_num}");
+    p.send(json!({"t":"reply","cellId":"scroll-target","callId":s_num["callId"],"result":{"v":{"ok":true}}}));
+
+    let s_handle = p.next_work();
+    assert_eq!(s_handle["method"], "scroll", "{s_handle}");
+    assert_eq!(s_handle["args"][0]["ref"], el_ref, "{s_handle}");
+    assert_eq!(s_handle["args"][0]["deltaY"], 120, "{s_handle}");
+    p.send(json!({"t":"reply","cellId":"scroll-target","callId":s_handle["callId"],"result":{"v":{"ok":true}}}));
+
+    let shot = p.next_work();
+    assert_eq!(shot["method"], "observe", "{shot}");
+    assert_eq!(shot["args"][0]["screenshot"], json!(true), "{shot}");
+    p.send(json!({"t":"reply","cellId":"scroll-target","callId":shot["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-img","mode":"diff","indexedText":"[1] region \"Logs\"","elements":[{"index":1,"role":"region","name":"Logs","ref":el_ref}],"image":{"observationId":"obs-img","regionId":"reg-1","imageRef":"img-1","width":800,"height":600,"scale":2}}}}));
+
+    let s_pt = p.next_work();
+    assert_eq!(s_pt["method"], "scroll", "{s_pt}");
+    assert_eq!(
+        s_pt["args"][0]["point"],
+        json!({"coordinateSpace":"screenshot","observationId":"obs-img","regionId":"reg-1","x":400,"y":300}),
+        "{s_pt}"
+    );
+    assert_eq!(s_pt["args"][0]["deltaX"], 60, "{s_pt}");
+    p.send(json!({"t":"reply","cellId":"scroll-target","callId":s_pt["callId"],"result":{"v":{"ok":true}}}));
+
+    let res = p.next_work();
+    assert_eq!(res["status"], "completed", "{res}");
+    assert_eq!(res["value"]["ok"], json!(true), "{res}");
+    assert_eq!(res["value"]["allInvalidRefused"], json!(true), "{res}");
 }

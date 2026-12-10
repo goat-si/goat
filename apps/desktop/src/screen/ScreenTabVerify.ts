@@ -24,7 +24,16 @@ export type ScreenTabOutcome =
 export type ScreenTabTarget =
   | { readonly kind: "ref"; readonly elementRef: { readonly frameId?: string; readonly backendNodeId: number } }
   | { readonly kind: "selector"; readonly selector: string }
-  | { readonly kind: "point"; readonly point: { readonly x: number; readonly y: number } };
+  | {
+      readonly kind: "point";
+      readonly point: {
+        readonly x: number;
+        readonly y: number;
+        readonly observationId?: string;
+        readonly regionId?: string;
+        readonly coordinateSpace?: "css" | "screenshot";
+      };
+    };
 
 export type ScreenTabLoadState = "idle" | "loading" | "loaded" | "failed" | "load" | "domContentLoaded" | "networkIdle";
 
@@ -72,6 +81,8 @@ export interface BrowserActionSnapshot {
   readonly navPhase?: string;
   readonly scrollX?: number;
   readonly scrollY?: number;
+  readonly innerScrollX?: number;
+  readonly innerScrollY?: number;
   readonly dialogOpen?: boolean;
   readonly target?: BrowserActionTargetSnapshot | null;
   readonly activeElement?: BrowserActionActiveElementSnapshot | null;
@@ -272,7 +283,19 @@ export function parseTarget(raw: unknown): ScreenTabTarget | null {
     if (typeof coords["x"] !== "number" || !Number.isFinite(coords["x"]) || typeof coords["y"] !== "number" || !Number.isFinite(coords["y"])) {
       return null;
     }
-    return { kind: "point", point: { x: coords["x"], y: coords["y"] } };
+    const observationId = typeof coords["observationId"] === "string" && coords["observationId"].length > 0 ? coords["observationId"] : undefined;
+    const regionId = typeof coords["regionId"] === "string" && coords["regionId"].length > 0 ? coords["regionId"] : undefined;
+    const coordinateSpace = coords["coordinateSpace"] === "css" || coords["coordinateSpace"] === "screenshot" ? coords["coordinateSpace"] : undefined;
+    return {
+      kind: "point",
+      point: {
+        x: coords["x"],
+        y: coords["y"],
+        ...(observationId !== undefined ? { observationId } : {}),
+        ...(regionId !== undefined ? { regionId } : {}),
+        ...(coordinateSpace !== undefined ? { coordinateSpace } : {}),
+      },
+    };
   }
   return null;
 }
@@ -386,10 +409,14 @@ export function recordScreenshotScale(
 export function toCssPoint(
   port: AutomationPort,
   tabRef: AgentTabRef,
-  point: { readonly x: number; readonly y: number },
+  point: { readonly x: number; readonly y: number; readonly observationId?: string; readonly regionId?: string; readonly coordinateSpace?: "css" | "screenshot" },
 ): { readonly x: number; readonly y: number } {
+  const isScreenshotPixel =
+    point.coordinateSpace === "screenshot" ||
+    (point.observationId !== undefined && point.regionId !== undefined);
+  if (!isScreenshotPixel) return { x: point.x, y: point.y };
   const entry = screenshotScales.get(port)?.get(tabRef.tabId);
-  if (!entry || entry.generation !== tabRef.generation || (entry.scaleX === 1 && entry.scaleY === 1)) return point;
+  if (!entry || entry.generation !== tabRef.generation || (entry.scaleX === 1 && entry.scaleY === 1)) return { x: point.x, y: point.y };
   return { x: Math.round(point.x / entry.scaleX), y: Math.round(point.y / entry.scaleY) };
 }
 
@@ -598,15 +625,22 @@ export function classifyBrowserActionOutcome(
   ) {
     pushEvidence("observed:navigation");
   }
-  if (
-    op === "scroll" &&
-    before.scrollX !== undefined &&
-    after.scrollX !== undefined &&
-    before.scrollY !== undefined &&
-    after.scrollY !== undefined &&
-    (before.scrollX !== after.scrollX || before.scrollY !== after.scrollY)
-  ) {
-    pushEvidence("observed:scroll_changed");
+  if (op === "scroll") {
+    const windowMoved =
+      before.scrollX !== undefined &&
+      after.scrollX !== undefined &&
+      before.scrollY !== undefined &&
+      after.scrollY !== undefined &&
+      (before.scrollX !== after.scrollX || before.scrollY !== after.scrollY);
+    const innerMoved =
+      before.innerScrollX !== undefined &&
+      after.innerScrollX !== undefined &&
+      before.innerScrollY !== undefined &&
+      after.innerScrollY !== undefined &&
+      (before.innerScrollX !== after.innerScrollX || before.innerScrollY !== after.innerScrollY);
+    if (windowMoved || innerMoved) {
+      pushEvidence("observed:scroll_changed");
+    }
   }
   if (!isTypeText && before.dialogOpen !== undefined && after.dialogOpen !== undefined && before.dialogOpen !== after.dialogOpen) {
     pushEvidence("observed:state_changed");
@@ -896,6 +930,10 @@ export async function finalizeDialogGuardedInputOutcome(input: {
   const withDialog = await checkPendingDialogOutcome(input.port, input.tabRef, input.outcome, input.hadDialogBefore);
   if (withDialog) return withDialog;
   if (!input.before) return input.outcome;
-  const after = await captureActionSnapshot(input.port, input.tabRef, input.verifyOpts);
+  const after = await captureActionSnapshot(input.port, input.tabRef, {
+    ...input.verifyOpts,
+    phase: "after",
+    settleMs: input.verifyOpts?.settleMs ?? POST_ACTION_SETTLE_MS,
+  });
   return attachVerification(input.outcome, classifyBrowserActionOutcome(input.op, input.before, after));
 }

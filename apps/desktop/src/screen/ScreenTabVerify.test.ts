@@ -318,4 +318,53 @@ describe("BD-213: ScreenTabVerify settle, click focus transition, and activeElem
       { verdict: "confirmed", evidence: ["observed:value_changed"] },
     );
   });
+
+  it("B012: classifyBrowserActionOutcome confirms innerScrollX/innerScrollY changes when window scrollY is 0", () => {
+    assert.deepEqual(
+      classifyBrowserActionOutcome(
+        "scroll",
+        { urlHash: "u1", surfaceGeneration: 1, scrollX: 0, scrollY: 0, innerScrollX: 0, innerScrollY: 0 },
+        { urlHash: "u1", surfaceGeneration: 1, scrollX: 0, scrollY: 0, innerScrollX: 0, innerScrollY: 320 },
+      ),
+      { verdict: "confirmed", evidence: ["observed:scroll_changed"] },
+    );
+  });
+
+  it("B097: finalizeDialogGuardedInputOutcome waits POST_ACTION_SETTLE_MS before reading the post-action snapshot", async () => {
+    const { finalizeDialogGuardedInputOutcome } = await import("./ScreenTabVerify.ts");
+    const sleeps: number[] = [];
+    let settled = false;
+    const port = {
+      actionProbe: async () => ({
+        urlHash: "u1",
+        surfaceGeneration: 1,
+        navPhase: "loaded",
+        target: { exists: true, checked: settled },
+      }),
+    } as unknown as AutomationPort;
+
+    const result = await finalizeDialogGuardedInputOutcome({
+      port,
+      tabRef: REF,
+      op: "click",
+      outcome: { kind: "ok", receipt: { kind: "dispatched", requestId: "req-b097" } },
+      hadDialogBefore: false,
+      before: { urlHash: "u1", surfaceGeneration: 1, target: { backendNodeId: 7, checked: false } },
+      verifyOpts: {
+        targetBackendNodeId: 7,
+        deadline: 10_000,
+        now: () => 0,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          settled = true;
+        },
+      },
+    });
+    assert.deepEqual(sleeps, [POST_ACTION_SETTLE_MS]);
+    assert.equal(result.kind, "ok");
+    assert.deepEqual((result.value as { _verification?: unknown })?._verification, {
+      verdict: "confirmed",
+      evidence: ["observed:state_changed"],
+    });
+  });
 });
