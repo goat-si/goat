@@ -13,6 +13,7 @@ mod frames;
 mod mapping;
 mod markdown_lines;
 mod patch_paths;
+pub(super) mod schema;
 mod statuses;
 
 #[cfg(test)]

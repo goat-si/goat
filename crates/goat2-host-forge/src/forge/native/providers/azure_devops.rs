@@ -14,7 +14,6 @@ mod json;
 mod provider;
 mod repo_ref;
 mod rest;
-mod schema;
 mod writes;
 
 use std::sync::{Arc, Mutex};
@@ -75,7 +74,7 @@ fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str, ForgeError> {
 fn number_of(params: &Value) -> Result<i64, ForgeError> {
     params
         .get("number")
-        .and_then(schema::int)
+        .and_then(v1_wire::schema::int)
         .ok_or(ForgeError::Unavailable)
 }
 

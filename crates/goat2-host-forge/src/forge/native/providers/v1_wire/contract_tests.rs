@@ -30,9 +30,11 @@ async fn recorded_helper_contracts() {
             let result = if provider == "azure-devops" {
                 run_wire_fixture(&fixture, |_| backend(AzureDevOps::new(&context))).await
             } else {
-                // Bitbucket's native adapter needs the test-only trusted-host/API-base knob
-                // supplied by its parallel implementation before loopback recordings can pass.
-                run_wire_fixture(&fixture, |_| backend(Bitbucket::new(&context))).await
+                // The recordings ran the helper with GOAT_BITBUCKET_API_BASE_URL=<loopback>/2.0.
+                run_wire_fixture(&fixture, |origin| {
+                    backend(Bitbucket::with_api_base(&context, &format!("{origin}/2.0")))
+                })
+                .await
             };
             if let Err(error) = result {
                 failures.push(format!("{}: {error}", path.display()));
@@ -63,8 +65,10 @@ async fn bitbucket_api_token_uses_basic_authorization() {
         },
     };
     let received = run_contract(&fixture, TOKEN, |target| async move {
-        // Use Bitbucket's test-only trusted-host/API-base constructor when that lane supplies it.
-        let backend = backend(Bitbucket::new(&context));
+        let backend = backend(Bitbucket::with_api_base(
+            &context,
+            &format!("{}/2.0", target.origin),
+        ));
         let authority = authority_of(&target.origin);
         let mut params = target.params;
         fill_host(&mut params, &authority);

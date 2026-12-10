@@ -4,12 +4,12 @@
 
 use serde_json::{Value, json};
 
-use super::super::v1_wire::{Actor, Check, Label, js_trim};
-use super::repo_ref::encode_segment;
-use super::schema::{
+use super::super::v1_wire::schema::{
     Checked, Invalid, Obj, nested, object, opt_bool, opt_int, opt_number, opt_obj, opt_str,
     req_int, req_obj, req_str, req_trimmed, trimmed,
 };
+use super::super::v1_wire::{Actor, Check, Label, js_trim};
+use super::repo_ref::encode_segment;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Location {

@@ -3,17 +3,17 @@
 
 use serde_json::{Map, Value};
 
-use super::super::v1_wire::js_trim;
+use super::frames::js_trim;
 
-pub(super) type Obj = Map<String, Value>;
+pub(in super::super) type Obj = Map<String, Value>;
 /// A struct failed its schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Invalid;
-pub(super) type Checked<T> = Result<T, Invalid>;
+pub(in super::super) struct Invalid;
+pub(in super::super) type Checked<T> = Result<T, Invalid>;
 
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 
-pub(super) fn object(value: &Value) -> Checked<&Obj> {
+pub(in super::super) fn object(value: &Value) -> Checked<&Obj> {
     value.as_object().ok_or(Invalid)
 }
 
@@ -29,28 +29,28 @@ fn optional<'a, T>(
     }
 }
 
-pub(super) fn opt_str<'a>(map: &'a Obj, key: &str) -> Checked<Option<&'a str>> {
+pub(in super::super) fn opt_str<'a>(map: &'a Obj, key: &str) -> Checked<Option<&'a str>> {
     optional(map, key, Value::as_str)
 }
 
-pub(super) fn opt_bool(map: &Obj, key: &str) -> Checked<Option<bool>> {
+pub(in super::super) fn opt_bool(map: &Obj, key: &str) -> Checked<Option<bool>> {
     optional(map, key, Value::as_bool)
 }
 
-pub(super) fn opt_obj<'a>(map: &'a Obj, key: &str) -> Checked<Option<&'a Obj>> {
+pub(in super::super) fn opt_obj<'a>(map: &'a Obj, key: &str) -> Checked<Option<&'a Obj>> {
     optional(map, key, Value::as_object)
 }
 
-pub(super) fn opt_int(map: &Obj, key: &str) -> Checked<Option<i64>> {
+pub(in super::super) fn opt_int(map: &Obj, key: &str) -> Checked<Option<i64>> {
     optional(map, key, int)
 }
 
-pub(super) fn opt_number(map: &Obj, key: &str) -> Checked<Option<f64>> {
+pub(in super::super) fn opt_number(map: &Obj, key: &str) -> Checked<Option<f64>> {
     optional(map, key, Value::as_f64)
 }
 
 /// `Schema.Int`: a safe integer.
-pub(super) fn int(value: &Value) -> Option<i64> {
+pub(in super::super) fn int(value: &Value) -> Option<i64> {
     if let Some(number) = value.as_i64() {
         return (number.unsigned_abs() as f64 <= MAX_SAFE).then_some(number);
     }
@@ -58,20 +58,20 @@ pub(super) fn int(value: &Value) -> Option<i64> {
     (number.fract() == 0.0 && number.abs() <= MAX_SAFE).then_some(number as i64)
 }
 
-pub(super) fn req_int(map: &Obj, key: &str) -> Checked<i64> {
+pub(in super::super) fn req_int(map: &Obj, key: &str) -> Checked<i64> {
     map.get(key).and_then(int).ok_or(Invalid)
 }
 
-pub(super) fn req_str<'a>(map: &'a Obj, key: &str) -> Checked<&'a str> {
+pub(in super::super) fn req_str<'a>(map: &'a Obj, key: &str) -> Checked<&'a str> {
     map.get(key).and_then(Value::as_str).ok_or(Invalid)
 }
 
-pub(super) fn req_obj<'a>(map: &'a Obj, key: &str) -> Checked<&'a Obj> {
+pub(in super::super) fn req_obj<'a>(map: &'a Obj, key: &str) -> Checked<&'a Obj> {
     map.get(key).and_then(Value::as_object).ok_or(Invalid)
 }
 
 /// `TrimmedNonEmptyString`: decodes to the trimmed text and refuses a blank one.
-pub(super) fn req_trimmed<'a>(map: &'a Obj, key: &str) -> Checked<&'a str> {
+pub(in super::super) fn req_trimmed<'a>(map: &'a Obj, key: &str) -> Checked<&'a str> {
     let text = js_trim(req_str(map, key)?);
     if text.is_empty() {
         Err(Invalid)
@@ -81,7 +81,7 @@ pub(super) fn req_trimmed<'a>(map: &'a Obj, key: &str) -> Checked<&'a str> {
 }
 
 /// v1 `trimmed`: the trimmed text, or none when blank or absent.
-pub(super) fn trimmed(value: Option<&str>) -> Option<String> {
+pub(in super::super) fn trimmed(value: Option<&str>) -> Option<String> {
     value
         .map(js_trim)
         .filter(|text| !text.is_empty())
@@ -89,7 +89,7 @@ pub(super) fn trimmed(value: Option<&str>) -> Option<String> {
 }
 
 /// An optional nested struct read through a chain of optional nullable structs.
-pub(super) fn nested<'a>(map: &'a Obj, path: &[&str]) -> Checked<Option<&'a Obj>> {
+pub(in super::super) fn nested<'a>(map: &'a Obj, path: &[&str]) -> Checked<Option<&'a Obj>> {
     let mut current = map;
     for key in path {
         match opt_obj(current, key)? {

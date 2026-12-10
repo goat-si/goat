@@ -5,11 +5,11 @@
 use serde_json::{Map, Value, json};
 
 use super::super::super::ForgeMethod;
+use super::super::v1_wire::schema::int;
 use super::super::v1_wire::{Admitted, HttpPool, js_trim};
 use super::json::{self, Viewer};
 use super::repo_ref::{RepoRef, encode_segment};
 use super::rest::{Call, Rest, RestError, Route};
-use super::schema::int;
 use crate::forge::ForgeError;
 
 pub(super) const ACTIONS: [&str; 5] = ["merge", "close", "reopen", "ready", "draft"];
