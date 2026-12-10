@@ -209,5 +209,13 @@ export const extraScenarios = [
   { provider: "bitbucket", name: "forge-providers", method: "forge.providers", providers: true, routes: [["^GET /2.0/user", 200, { nickname: "me", display_name: "Me" }]] },
   { provider: "bitbucket", name: "forge-providers-401", method: "forge.providers", providers: true, routes: [["^GET /2.0/user", 401, {}]] },
   { provider: "bitbucket", name: "pr-get-429-retry-after", routes: [[`^GET ${bbBase}\\?fields`, 429, {}, "application/json", { headers: [["retry-after", "120"]] }]], expect: "rate_limited" },
+  // A renamed repository: v1 follows same-origin GET redirects (BitbucketApi.ts MAX_REDIRECTS = 3).
+  { provider: "bitbucket", name: "pr-get-redirect-same-origin", routes: [
+    [`^GET ${bbBase}\\?fields`, 301, {}, "application/json", { headers: [["location", "/2.0/repositories/acme/renamed/pullrequests/7?fields=%2Bclosed_on"]] }],
+    ["^GET /2.0/repositories/acme/renamed/pullrequests/7\\?fields", 200, bbPr()],
+  ] },
+  { provider: "bitbucket", name: "pr-get-redirect-loop", expect: "transport", routes: [
+    ["^GET /2.0/repositories/acme/", 302, {}, "application/json", { headers: [["location", "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on"]] }],
+  ] },
 ];
 

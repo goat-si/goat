@@ -1,0 +1,124 @@
+{
+  "name": "bitbucket pr-get-redirect-loop",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.get",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      }
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 302,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "location",
+            "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on"
+          ]
+        ],
+        "body": "{}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 302,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "location",
+            "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on"
+          ]
+        ],
+        "body": "{}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 302,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "location",
+            "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on"
+          ]
+        ],
+        "body": "{}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 302,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "location",
+            "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on"
+          ]
+        ],
+        "body": "{}"
+      }
+    }
+  ]
+}

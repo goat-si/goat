@@ -6,7 +6,7 @@
 //! One difference: v1 followed up to three same-origin redirects (a renamed repository); the native
 //! client never follows a redirect (`ForgeHttpClient` rule 1), so such a read fails as untrusted.
 
-use super::super::super::{ForgeAuth, ForgeHttpError, ForgeMethod, ForgeRequest, http::now_ms};
+use super::super::super::{ForgeAuth, ForgeMethod, ForgeRequest, http::now_ms};
 use super::super::v1_wire::{Admitted, HttpPool};
 use super::rate::{RateLimits, retry_at_from_header};
 use crate::forge::credentials::SecretKind;
@@ -15,6 +15,8 @@ use crate::secrets::SecretValue;
 /// Bitbucket Cloud's API; Server and Data Center speak another API.
 pub(super) const DEFAULT_API_BASE_URL: &str = "https://api.bitbucket.org/2.0";
 pub(super) const DEFAULT_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// v1 `BitbucketApi.ts` `MAX_REDIRECTS`: same-origin hops a GET follows.
+const MAX_REDIRECTS: usize = 3;
 
 /// v1 `BitbucketApiError` and `BitbucketPullRequestApiError` kinds the provider tells apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,30 +207,58 @@ impl Api {
         max_bytes: usize,
         bound: &Bound<'_>,
     ) -> ApiResult<Response> {
-        let url = self.trusted_url(url).ok_or(ApiError::Failed)?;
+        let mut url = self.trusted_url(url).ok_or(ApiError::Failed)?;
         let client = self.http.client(api_origin).map_err(|_| ApiError::Failed)?;
-        let mut request = ForgeRequest::new(method, url)
-            .auth(auth)
-            .credential(bound.credential.identity())
-            .header("accept", "*/*");
-        if let Some(body) = body {
-            request = request.body(body.into_bytes(), "application/json");
+        let mut redirects = 0;
+        let mut first = Some(auth);
+        loop {
+            // The header value is zeroizing and not cloneable: each hop derives it again.
+            let auth = match first.take() {
+                Some(auth) => auth,
+                None => bound.auth().ok_or(ApiError::Failed)?,
+            };
+            let mut request = ForgeRequest::new(method, url.clone())
+                .auth(auth)
+                .credential(bound.credential.identity())
+                .header("accept", "*/*");
+            if method == ForgeMethod::Get {
+                // v1 `send` follows a GET's redirects itself, to the API origin only.
+                request = request.manual_redirects();
+            }
+            if let Some(body) = &body {
+                request = request.body(body.clone().into_bytes(), "application/json");
+            }
+            bound
+                .credential
+                .before_send(method)
+                .map_err(ApiError::Fenced)?;
+            // A redirected write is the client's UnknownOutcome (v1 re-sent a 307/308 write).
+            let Ok(response) = client.send(request).await else {
+                return Err(ApiError::Failed);
+            };
+            let status = response.status();
+            if (200..300).contains(&status) {
+                return Ok(collect(response.into_body(), max_bytes));
+            }
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                // v1 refuses a Location off the API origin, or past MAX_REDIRECTS hops
+                // (BitbucketUntrustedUrlError, which the adapter reports as transport).
+                let next = response
+                    .header("location")
+                    .and_then(|location| url.join(location).ok())
+                    .and_then(|next| self.trusted_url(next.as_str()));
+                match next {
+                    Some(next) if redirects < MAX_REDIRECTS => {
+                        url = next;
+                        redirects += 1;
+                        continue;
+                    }
+                    _ => return Err(ApiError::Failed),
+                }
+            }
+            let retry_at = retry_at_from_header(response.header("retry-after"), now_ms());
+            return Err(ApiError::Status { status, retry_at });
         }
-        bound
-            .credential
-            .before_send(method)
-            .map_err(ApiError::Fenced)?;
-        let response = match client.send(request).await {
-            Ok(response) => response,
-            Err(ForgeHttpError::Redirected { .. }) => return Err(ApiError::Failed),
-            Err(_) => return Err(ApiError::Failed),
-        };
-        let status = response.status();
-        if (200..300).contains(&status) {
-            return Ok(collect(response.into_body(), max_bytes));
-        }
-        let retry_at = retry_at_from_header(response.header("retry-after"), now_ms());
-        Err(ApiError::Status { status, retry_at })
     }
 }
 
