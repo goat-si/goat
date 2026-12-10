@@ -13,6 +13,41 @@ use crate::ws::router;
 
 struct ProblemReportTestHost;
 
+#[tokio::test]
+async fn help_docs_negotiates_compression_and_conditional_requests() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router(Arc::new(ProblemReportTestHost)))
+            .await
+            .unwrap();
+    });
+    let url = format!("http://127.0.0.1:{}/help/docs", addr.port());
+    let client = reqwest::Client::new();
+    let response = client
+        .get(&url)
+        .bearer_auth("test-ui-secret-token")
+        .header("accept-encoding", "zstd")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.headers().get("content-encoding").unwrap(), "zstd");
+    let tag = response.headers().get("etag").unwrap().clone();
+    let compressed = response.bytes().await.unwrap();
+    let decoded = zstd::decode_all(compressed.as_ref()).unwrap();
+    assert!(serde_json::from_slice::<serde_json::Value>(&decoded).is_ok());
+    let response = client
+        .get(&url)
+        .bearer_auth("test-ui-secret-token")
+        .header("if-none-match", tag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert!(response.bytes().await.unwrap().is_empty());
+    server.abort();
+}
+
 #[async_trait::async_trait]
 impl WsHost for ProblemReportTestHost {
     fn ui_token(&self) -> String {

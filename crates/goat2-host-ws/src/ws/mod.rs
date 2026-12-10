@@ -392,14 +392,20 @@ fn router_inner(
     remote_app::install(&host);
     Router::new()
         .route("/ws", get(upgrade))
-        .route("/diagnostics", get(get_diagnostics))
+        .route(
+            "/diagnostics",
+            get(get_diagnostics).layer(axum::middleware::from_fn(crate::http_wire::snapshot)),
+        )
         .route(
             "/diagnostics/problem-report",
             post(post_problem_report).layer(DefaultBodyLimit::max(
                 crate::diagnostics::MAX_PROBLEM_REPORT_BODY_BYTES,
             )),
         )
-        .route("/help/docs", get(get_help_docs))
+        .route(
+            "/help/docs",
+            get(get_help_docs).layer(axum::middleware::from_fn(crate::http_wire::snapshot)),
+        )
         .with_state(App {
             host,
             options,

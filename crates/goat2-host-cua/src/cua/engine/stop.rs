@@ -281,36 +281,7 @@ impl CuaAppEngine {
     }
 
     pub(super) fn mark_unconfirmed_stop_locked(&self, inner: &mut Inner) {
-        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self
-            .embedded_callbacks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
-        self.overlay_bridge
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear_active_for_suppression();
-        hide_active_overlay_with_reason(&self.active_kill, "stop_unconfirmed");
-        self.hide_all_cursors(CursorHideReason::Ended);
-        let released = inner.leases.release_all();
-        inner.foreground_window_leases.clear();
-        let now = now_ms();
-        {
-            let mut pause = self.pause();
-            for thread in &released {
-                pause.owner_ended(thread.as_str(), now);
-            }
-        }
-        inner.monitor = None;
-        inner.cursor_synced = None;
-        inner.secret_fill_host_key = None;
-        inner.unconfirmed_stop_fence = true;
-        self.unconfirmed_stop_fenced
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        for bound in inner.bound.values_mut() {
-            retire_driver_reads(bound);
-        }
-        self.live_frames_signal.bump();
+        self.stop_handle().mark_unconfirmed_stop_locked(inner);
     }
 
     /// Clears the unconfirmed-stop follow-up fence after recovery verification confirms no
