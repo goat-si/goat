@@ -1,0 +1,54 @@
+{
+  "name": "azure-devops pr-comment-success",
+  "provider": "azure-devops",
+  "rpc": {
+    "method": "pr.comment",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "coll/proj/_git/repo",
+      "number": 7,
+      "credential": {
+        "provider": "azure-devops",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}"
+      },
+      "body": "Hello from fixture"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/coll/proj/_apis/git/repositories/repo/pullRequests/7/threads?api-version=7.1",
+        "headers": {
+          "accept": "application/json",
+          "content-type": "application/json"
+        },
+        "json": {
+          "comments": [
+            {
+              "parentCommentId": 0,
+              "content": "Hello from fixture",
+              "commentType": 1
+            }
+          ],
+          "status": "active"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{}"
+      }
+    }
+  ]
+}

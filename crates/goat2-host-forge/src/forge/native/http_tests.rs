@@ -689,7 +689,7 @@ async fn status_errors_map_to_forge_errors() {
             ForgeHttpError::Unauthorized,
             ForgeHttpError::Forbidden,
             ForgeHttpError::RateLimited {
-                retry_at: Some(4_102_444_800_000)
+                retry_at: Some(now + 300_000)
             },
             ForgeHttpError::NotFound,
             ForgeHttpError::RateLimited {
@@ -707,7 +707,7 @@ async fn status_errors_map_to_forge_errors() {
             ForgeError::Unauthenticated,
             ForgeError::Forbidden,
             ForgeError::RateLimited {
-                retry_at: Some(4_102_444_800_000)
+                retry_at: Some(now + 300_000)
             },
             ForgeError::NotFound,
             ForgeError::RateLimited {

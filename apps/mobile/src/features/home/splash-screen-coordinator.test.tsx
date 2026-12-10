@@ -134,7 +134,7 @@ vi.mock("../../lib/appLinking", () => ({
   withoutPairingTarget: (state: unknown) => state,
   pairingFormLinkAction: () => undefined,
 }));
-vi.mock("@goat/shared/mobileAppIdentity", () => ({
+vi.mock("@goat2/client/mobile-app-identity", () => ({
   APP_SCHEMES: ["goat2"],
 }));
 vi.mock("../cloud/publicConfig", () => ({

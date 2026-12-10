@@ -1,0 +1,19 @@
+{
+  "name": "pr.check_log ignores foreign URLs before network",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.check_log",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "checkUrl": "https://example.com/check"
+    },
+    "result": {
+      "log": null,
+      "detail": "not a GitHub Actions job"
+    }
+  },
+  "exchanges": []
+}

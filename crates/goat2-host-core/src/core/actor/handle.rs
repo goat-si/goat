@@ -282,22 +282,42 @@ impl Actor {
                         let _ = reply.send(Ok(()));
                     }
                 }
-                Msg::StopForProviderLogout(reply) => {
+                Msg::StopForProviderAuthChange {
+                    mode: goat2_host_engines::AuthStopMode::Release,
+                    reply,
+                } => {
+                    self.auth_held = false;
+                    self.maybe_start();
+                    let _ = reply.send(false);
+                }
+                msg @ (Msg::StopForProviderLogout(_) | Msg::StopForProviderAuthChange { .. }) => {
+                    use goat2_host_engines::AuthStopMode;
+                    let (reason, logout_hold, auth_hold, resume_after, reply) = match msg {
+                        Msg::StopForProviderLogout(r) => {
+                            ("provider signed out", true, false, false, r)
+                        }
+                        Msg::StopForProviderAuthChange { mode, reply } => (
+                            "provider account changed",
+                            false,
+                            mode == AuthStopMode::Hold,
+                            mode == AuthStopMode::Recycle,
+                            reply,
+                        ),
+                        _ => unreachable!(),
+                    };
                     let had_active = !matches!(self.phase, Phase::Idle);
                     let had_session = self.session.is_some() || had_active;
-                    let had_queued = !self.pending().is_empty();
-                    // Hold the queue before ending the active run so `finish_run`'s `maybe_start()`
-                    // cannot immediately admit a queued follow-up and respawn the provider session.
-                    if had_active || had_queued {
+                    if logout_hold && (had_active || !self.pending().is_empty()) {
                         self.set_held(true);
+                    }
+                    let prev_auth_held = self.auth_held;
+                    if auth_hold || resume_after {
+                        self.auth_held = true;
                     }
                     match self.phase {
                         Phase::Running(_) => {
-                            self.finish_run(
-                                RunOutcome::Interrupted,
-                                Some("provider signed out".to_owned()),
-                            )
-                            .await;
+                            self.finish_run(RunOutcome::Interrupted, Some(reason.to_owned()))
+                                .await;
                         }
                         Phase::WaitingPermit | Phase::Starting(_) => {
                             let _ = self.stop(true).await;
@@ -305,7 +325,11 @@ impl Actor {
                         Phase::Idle => {}
                     }
                     if self.session.is_some() {
-                        self.stop_session("provider signed out").await;
+                        self.stop_session(reason).await;
+                    }
+                    if resume_after {
+                        self.auth_held = prev_auth_held;
+                        self.maybe_start();
                     }
                     let _ = reply.send(had_session);
                 }

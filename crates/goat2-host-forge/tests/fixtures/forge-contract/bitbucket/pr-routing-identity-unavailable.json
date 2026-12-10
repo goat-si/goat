@@ -1,0 +1,23 @@
+{
+  "name": "bitbucket pr-routing-identity-unavailable",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.routing_identity",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      }
+    },
+    "error": "unavailable"
+  },
+  "exchanges": []
+}

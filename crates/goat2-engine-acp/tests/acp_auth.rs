@@ -559,6 +559,7 @@ async fn antigravity_four_auth_modes_configure_profile_probe_and_direct_credenti
         api_key: "AIza-platform-key".into(),
         gcp_project: "proj-1".into(),
         gcp_location: "us-central1".into(),
+        ..Default::default()
     };
     let p_plat = dir.path().join("p-plat");
     let profile_plat = AntigravityProfile::new(&p_plat, String::new());

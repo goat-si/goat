@@ -2,6 +2,8 @@
 //!
 //! 1. Redirects are never followed: a 3xx answer (other than a conditional 304) is an error, so a
 //!    credential header never travels to a `Location` the provider chose.
+//!    A read built with [ForgeRequest::manual_redirects] gets the 3xx back as a response instead;
+//!    the client still never follows it, and a caller that does builds a new request itself.
 //! 2. A mutation (`POST`, `PUT`, `PATCH`, `DELETE`) is sent at most once. A transport failure after
 //!    the connection opened, a timeout, an unreadable answer, or any answer other than 2xx or 4xx
 //!    (a redirect, a 5xx) is [ForgeHttpError::UnknownOutcome]; only a failure to connect (nothing
@@ -252,6 +254,7 @@ pub struct ForgeRequest {
     conditional: bool,
     priority: QuotaPriority,
     invalid: bool,
+    manual_redirects: bool,
 }
 
 impl ForgeRequest {
@@ -266,6 +269,7 @@ impl ForgeRequest {
             conditional: false,
             priority: QuotaPriority::Background,
             invalid: false,
+            manual_redirects: false,
         }
     }
     pub fn get(url: url::Url) -> Self {
@@ -347,6 +351,13 @@ impl ForgeRequest {
     /// The person is waiting on this request: it may spend the 10% quota reserve.
     pub fn interactive(mut self) -> Self {
         self.priority = QuotaPriority::Interactive;
+        self
+    }
+
+    /// A read answers a 3xx as a response (with its `Location`) instead of
+    /// [ForgeHttpError::Redirected]. Never applies to a mutation.
+    pub fn manual_redirects(mut self) -> Self {
+        self.manual_redirects = true;
         self
     }
 }
@@ -456,19 +467,70 @@ fn exhausted(headers: &HeaderMap) -> bool {
             .any(|name| headers.get(*name).and_then(|v| v.to_str().ok()) == Some("0"))
 }
 
-/// When to retry, in epoch milliseconds: `Retry-After` seconds, else a reset header.
+pub(crate) fn retry_after_value(value: &str, now_ms: u64) -> Option<u64> {
+    let value = value.trim();
+    let ceiling = now_ms.saturating_add(300_000);
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        let seconds = value.bytes().fold(0u64, |n, byte| {
+            n.saturating_mul(10).saturating_add(u64::from(byte - b'0'))
+        });
+        return Some(
+            now_ms
+                .saturating_add(seconds.saturating_mul(1000))
+                .min(ceiling),
+        );
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .timestamp_millis();
+    Some(u64::try_from(at).unwrap_or(0).clamp(now_ms, ceiling))
+}
+
+/// When to retry, in epoch milliseconds: `Retry-After` seconds or date, else a reset header.
 fn retry_at(headers: &HeaderMap, now_ms: u64) -> Option<u64> {
     let seconds = |name: &str| -> Option<u64> {
         headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok()
     };
-    if let Some(after) = seconds(header::RETRY_AFTER.as_str()) {
-        return now_ms.checked_add(after.checked_mul(1000)?);
+    if let Some(after) = headers
+        .get(header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| retry_after_value(v, now_ms))
+    {
+        return Some(after);
     }
     ["x-ratelimit-reset", "ratelimit-reset"]
         .iter()
         .find_map(|name| seconds(name))
-        .and_then(|reset| reset.checked_mul(1000))
+        .map(|reset| reset.saturating_mul(1000))
         .filter(|at| *at > now_ms)
+        .map(|at| at.min(now_ms.saturating_add(300_000)))
+}
+
+#[cfg(test)]
+mod retry_after_tests {
+    use super::*;
+    use reqwest::header::HeaderValue;
+
+    #[test]
+    fn retry_after_date_and_all_delays_are_bounded() {
+        let now = 1_000;
+        let mut headers = HeaderMap::new();
+        for (name, value, expected) in [
+            ("retry-after", "Thu, 01 Jan 1970 00:02:01 GMT", 121_000),
+            ("retry-after", "Thu, 01 Jan 1970 00:00:00 GMT", now),
+            ("retry-after", "99999", now + 300_000),
+            (
+                "retry-after",
+                "Thu, 01 Jan 2099 00:00:00 GMT",
+                now + 300_000,
+            ),
+            ("x-ratelimit-reset", "99999", now + 300_000),
+        ] {
+            headers.clear();
+            headers.insert(name, HeaderValue::from_str(value).unwrap());
+            assert_eq!(retry_at(&headers, now), Some(expected), "{name}: {value}");
+        }
+    }
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -725,7 +787,7 @@ impl ForgeHttpClient {
                 // A redirect, a 5xx or anything else after the write left: it may have been applied.
                 return Err(ForgeHttpError::UnknownOutcome);
             }
-            if (300..400).contains(&status) && status != 304 {
+            if (300..400).contains(&status) && status != 304 && !request.manual_redirects {
                 return Err(ForgeHttpError::Redirected { status });
             }
             let body = if request.method == ForgeMethod::Head {

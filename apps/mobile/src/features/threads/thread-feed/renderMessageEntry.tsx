@@ -23,7 +23,7 @@ import {
   replaceComposerContextReferences,
 } from "@goat/shared/composerContextReferences";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { TurnDiffStat } from "../TurnDiffStat";
 import { Image, Pressable, View } from "react-native";
@@ -55,7 +55,7 @@ import { PrWatchEventRow } from "./PrWatchEventRow";
 import { parsePrWatchWake } from "@goat2/client";
 import type { FeedEntryRenderProps } from "./types";
 import { UserMessageContent } from "./UserMessageContent";
-import { parseRemoteReports } from "@goat/client-runtime/remote-reports";
+import { parseRemoteReports } from "@goat2/client/remote-reports";
 import { RemoteReportCard } from "../RemoteReportCard";
 
 export function renderMessageEntry(

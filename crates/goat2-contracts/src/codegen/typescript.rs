@@ -336,6 +336,12 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<LiveViewInputEvent>(&cfg)?;
         export::<LiveViewControlState>(&cfg)?;
         export::<LiveViewInputAck>(&cfg)?;
+        export::<LiveViewRemoteViewer>(&cfg)?;
+        export::<LiveViewRemoteSession>(&cfg)?;
+        export::<LiveViewRemoteState>(&cfg)?;
+        export::<LiveViewRemoteGuardAction>(&cfg)?;
+        export::<GitApplyPatchAction>(&cfg)?;
+        export::<GitApplyPatchResult>(&cfg)?;
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;

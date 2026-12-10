@@ -32,6 +32,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "git_checkout_branch",
     "git_prepare_pull_request_thread",
     "git_init",
+    "git_apply_patch",
     "publish_repository",
     "git_delete_branch",
     "forge_providers",
@@ -128,6 +129,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::GitCheckoutBranch { thread_id, .. }
         | ClientFrame::GitPreparePullRequestThread { thread_id, .. }
         | ClientFrame::GitInit { thread_id, .. }
+        | ClientFrame::GitApplyPatch { thread_id, .. }
         | ClientFrame::PublishRepository { thread_id, .. }
         | ClientFrame::GitDeleteBranch { thread_id, .. }
         | ClientFrame::ForgeProviders { thread_id, .. }
@@ -222,6 +224,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::GitCheckoutBranch { machine, .. }
         | ClientFrame::GitPreparePullRequestThread { machine, .. }
         | ClientFrame::GitInit { machine, .. }
+        | ClientFrame::GitApplyPatch { machine, .. }
         | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }

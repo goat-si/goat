@@ -144,4 +144,18 @@ it("Auto asks before it sends null, Cancel sends nothing, and another client's c
   render({ machine: "studio", primarySet: "laptop", primary: "laptop", answering: "laptop" }, onSet);
   expect(container.textContent).not.toContain("The primary computer is back on Auto.");
   expect(container.querySelector("[data-detail]")?.getAttribute("data-detail")).toBe("Laptop");
+  render({ machine: "studio", primarySet: "studio", primary: "studio", answering: "studio" }, onSet);
+  expect(container.textContent).not.toContain("The primary computer is back on Auto.");
+});
+
+it("clears feedback when status acknowledges the pick then returns to its original value", async () => {
+  const onSet = vi.fn<(target: string | null) => Promise<PoolPrimaryOutcome>>().mockResolvedValue({ ok: true, primarySet: null });
+  render({ machine: "studio", primarySet: "studio", primary: "studio", answering: "studio" }, onSet);
+  await press("Choose the primary computer");
+  await press("Auto (the main bot's computer)");
+  await press("Switch");
+  render({ machine: "studio", primary: "studio", answering: "studio" }, onSet);
+  expect(container.textContent).toContain("The primary computer is back on Auto.");
+  render({ machine: "studio", primarySet: "studio", primary: "studio", answering: "studio" }, onSet);
+  expect(container.textContent).not.toContain("The primary computer is back on Auto.");
 });

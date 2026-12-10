@@ -137,10 +137,30 @@ impl Host {
         stopped
     }
 
-    /// Interrupt active runs and shut down warm engine sessions bound to `instance_id` before
-    /// signing that provider instance out, preventing live agent processes (e.g. `agy acp`) from
-    /// refreshing and rewriting stale OAuth credentials back onto disk after logout.
+    /// Stop sessions bound to `instance_id` before sign-out (holding queues).
     pub async fn stop_sessions_for_instance(&self, instance_id: &str) -> usize {
+        self.stop_sessions_for_instance_with(instance_id, actor::Msg::StopForProviderLogout)
+            .await
+            .stopped
+    }
+
+    /// Apply an auth-transition action (`Hold`, `Release`, or `Recycle`) to `id`'s sessions.
+    pub async fn auth_transition_sessions(
+        &self,
+        id: &str,
+        mode: goat2_host_engines::AuthStopMode,
+    ) -> goat2_host_engines::AuthSessionStopReport {
+        self.stop_sessions_for_instance_with(id, move |reply| {
+            actor::Msg::StopForProviderAuthChange { mode, reply }
+        })
+        .await
+    }
+
+    async fn stop_sessions_for_instance_with(
+        &self,
+        instance_id: &str,
+        make_msg: impl Fn(oneshot::Sender<bool>) -> actor::Msg,
+    ) -> goat2_host_engines::AuthSessionStopReport {
         let mut live: std::collections::HashSet<ThreadId> = self
             .inner
             .sessions
@@ -160,23 +180,33 @@ impl Host {
             })
             .collect();
         if threads.is_empty() {
-            return 0;
+            return goat2_host_engines::AuthSessionStopReport::default();
         }
         let deadline = tokio::time::Instant::now() + self.inner.opts.restart_stale_deadline;
         let mut asks = tokio::task::JoinSet::new();
         for id in threads {
             let (tx, rx) = oneshot::channel();
-            if self.send_if_live(&id, actor::Msg::StopForProviderLogout(tx)) {
+            if self.send_if_live(&id, make_msg(tx)) {
                 asks.spawn(tokio::time::timeout_at(deadline, rx));
             }
         }
-        let mut stopped = 0;
+        let mut report = goat2_host_engines::AuthSessionStopReport::default();
         while let Some(answer) = asks.join_next().await {
-            if matches!(answer, Ok(Ok(Ok(true)))) {
-                stopped += 1;
+            match answer {
+                Ok(Ok(Ok(true))) => report.stopped += 1,
+                Ok(Err(_elapsed)) => report.timed_out += 1,
+                _ => {}
             }
         }
-        stopped
+        if report.timed_out > 0 {
+            tracing::warn!(
+                instance = instance_id,
+                timed_out = report.timed_out,
+                stopped = report.stopped,
+                "stopping provider sessions for auth change timed out for some threads"
+            );
+        }
+        report
     }
 
     /// Sample every live engine group once (idle-stopped processes have no session).

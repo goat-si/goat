@@ -1,0 +1,95 @@
+{
+  "name": "delete moved branch",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "action": "delete-branch"
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestBranchToDelete($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){state headRefName baseRefName headRefOid headRepository{id}}}}",
+          "operationName": "PullRequestBranchToDelete",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "state": "CLOSED",
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "headRepository": {
+                  "id": "R_1"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestSourceBranch($repositoryId:ID!$ref:String!){goatRateLimit:rateLimit{cost} node(id:$repositoryId){__typename...on Repository{defaultBranchRef{name}ref(qualifiedName:$ref){target{__typename oid}}}}}",
+          "operationName": "PullRequestSourceBranch",
+          "variables": {
+            "repositoryId": "R_1",
+            "ref": "refs/heads/feature"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "node": {
+              "__typename": "Repository",
+              "defaultBranchRef": {
+                "name": "main"
+              },
+              "ref": {
+                "target": {
+                  "__typename": "Commit",
+                  "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

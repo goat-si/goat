@@ -1,0 +1,250 @@
+{
+  "name": "diff file page with next cursor",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "cursor": "2"
+    },
+    "result": {
+      "patch": "diff --git a/f0 b/f0\nnew file mode 100644\n--- /dev/null\n+++ b/f0\n@@ -0,0 +1 @@\n+x\ndiff --git a/f1 b/f1\nnew file mode 100644\n--- /dev/null\n+++ b/f1\n@@ -0,0 +1 @@\n+x\ndiff --git a/f2 b/f2\nnew file mode 100644\n--- /dev/null\n+++ b/f2\n@@ -0,0 +1 @@\n+x\ndiff --git a/f3 b/f3\nnew file mode 100644\n--- /dev/null\n+++ b/f3\n@@ -0,0 +1 @@\n+x\ndiff --git a/f4 b/f4\nnew file mode 100644\n--- /dev/null\n+++ b/f4\n@@ -0,0 +1 @@\n+x\ndiff --git a/f5 b/f5\nnew file mode 100644\n--- /dev/null\n+++ b/f5\n@@ -0,0 +1 @@\n+x\ndiff --git a/f6 b/f6\nnew file mode 100644\n--- /dev/null\n+++ b/f6\n@@ -0,0 +1 @@\n+x\ndiff --git a/f7 b/f7\nnew file mode 100644\n--- /dev/null\n+++ b/f7\n@@ -0,0 +1 @@\n+x\ndiff --git a/f8 b/f8\nnew file mode 100644\n--- /dev/null\n+++ b/f8\n@@ -0,0 +1 @@\n+x\ndiff --git a/f9 b/f9\nnew file mode 100644\n--- /dev/null\n+++ b/f9\n@@ -0,0 +1 @@\n+x\ndiff --git a/f10 b/f10\nnew file mode 100644\n--- /dev/null\n+++ b/f10\n@@ -0,0 +1 @@\n+x\ndiff --git a/f11 b/f11\nnew file mode 100644\n--- /dev/null\n+++ b/f11\n@@ -0,0 +1 @@\n+x\ndiff --git a/f12 b/f12\nnew file mode 100644\n--- /dev/null\n+++ b/f12\n@@ -0,0 +1 @@\n+x\ndiff --git a/f13 b/f13\nnew file mode 100644\n--- /dev/null\n+++ b/f13\n@@ -0,0 +1 @@\n+x\ndiff --git a/f14 b/f14\nnew file mode 100644\n--- /dev/null\n+++ b/f14\n@@ -0,0 +1 @@\n+x\ndiff --git a/f15 b/f15\nnew file mode 100644\n--- /dev/null\n+++ b/f15\n@@ -0,0 +1 @@\n+x\ndiff --git a/f16 b/f16\nnew file mode 100644\n--- /dev/null\n+++ b/f16\n@@ -0,0 +1 @@\n+x\ndiff --git a/f17 b/f17\nnew file mode 100644\n--- /dev/null\n+++ b/f17\n@@ -0,0 +1 @@\n+x\ndiff --git a/f18 b/f18\nnew file mode 100644\n--- /dev/null\n+++ b/f18\n@@ -0,0 +1 @@\n+x\ndiff --git a/f19 b/f19\nnew file mode 100644\n--- /dev/null\n+++ b/f19\n@@ -0,0 +1 @@\n+x\ndiff --git a/f20 b/f20\nnew file mode 100644\n--- /dev/null\n+++ b/f20\n@@ -0,0 +1 @@\n+x\ndiff --git a/f21 b/f21\nnew file mode 100644\n--- /dev/null\n+++ b/f21\n@@ -0,0 +1 @@\n+x\ndiff --git a/f22 b/f22\nnew file mode 100644\n--- /dev/null\n+++ b/f22\n@@ -0,0 +1 @@\n+x\ndiff --git a/f23 b/f23\nnew file mode 100644\n--- /dev/null\n+++ b/f23\n@@ -0,0 +1 @@\n+x\ndiff --git a/f24 b/f24\nnew file mode 100644\n--- /dev/null\n+++ b/f24\n@@ -0,0 +1 @@\n+x\ndiff --git a/f25 b/f25\nnew file mode 100644\n--- /dev/null\n+++ b/f25\n@@ -0,0 +1 @@\n+x\ndiff --git a/f26 b/f26\nnew file mode 100644\n--- /dev/null\n+++ b/f26\n@@ -0,0 +1 @@\n+x\ndiff --git a/f27 b/f27\nnew file mode 100644\n--- /dev/null\n+++ b/f27\n@@ -0,0 +1 @@\n+x\ndiff --git a/f28 b/f28\nnew file mode 100644\n--- /dev/null\n+++ b/f28\n@@ -0,0 +1 @@\n+x\ndiff --git a/f29 b/f29\nnew file mode 100644\n--- /dev/null\n+++ b/f29\n@@ -0,0 +1 @@\n+x\n",
+      "truncated": false,
+      "nextCursor": "3"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/pulls/7/files?per_page=30&page=2",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "filename": "f0",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f1",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f2",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f3",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f4",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f5",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f6",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f7",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f8",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f9",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f10",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f11",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f12",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f13",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f14",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f15",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f16",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f17",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f18",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f19",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f20",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f21",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f22",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f23",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f24",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f25",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f26",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f27",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f28",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          },
+          {
+            "filename": "f29",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1 @@\n+x"
+          }
+        ]
+      }
+    }
+  ]
+}

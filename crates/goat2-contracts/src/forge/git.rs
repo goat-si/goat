@@ -437,6 +437,32 @@ pub struct GitInitResult {
     pub cwd: String,
 }
 
+/// Largest patch `git_apply_patch` accepts, in bytes.
+pub const GIT_APPLY_PATCH_MAX_BYTES: usize = 1_048_576;
+
+/// What `git_apply_patch` does with its patch (the Changes panel's hunk actions).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitApplyPatchAction {
+    /// Add the change to the index (`git apply --cached`).
+    Stage,
+    /// Take the change out of the index (`git apply --cached --reverse`).
+    Unstage,
+    /// Take the change out of the working tree (`git apply --reverse`).
+    Revert,
+    /// Put a reverted change back into the working tree (`git apply`): the Undo of `revert`.
+    Reapply,
+}
+
+/// Answer to `git_apply_patch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitApplyPatchResult {
+    pub action: GitApplyPatchAction,
+    /// Repository-relative paths the patch touched.
+    pub files: Vec<String>,
+}
+
 /// Repository created by a publish operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]

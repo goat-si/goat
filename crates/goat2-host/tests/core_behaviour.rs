@@ -7298,6 +7298,275 @@ async fn an_api_key_reaches_the_driver_and_is_never_kept() {
 }
 
 #[tokio::test]
+async fn non_antigravity_sign_in_does_not_interrupt_active_turns() {
+    let t = setup(manual()).await;
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "chatgpt", "name": "Sign in with ChatGPT", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    t.fake.set_provider_setup(
+        Some((vec![method], auth_state("codex", "waiting", None))),
+        None,
+    );
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host
+        .command(refresh("codex-no-int-0", None))
+        .await
+        .unwrap();
+    eventually_provider(&t, |e| e.auth_flow.is_some()).await;
+
+    let id = start_user_thread(&t, "codex-active-thread", Some("keep running")).await;
+    eventually("codex turn active", || t.fake.active_turn(&id).is_some()).await;
+    assert_eq!(starts_of(&t, &id).len(), 1);
+
+    t.host
+        .command(auth_start("codex-no-int-auth"))
+        .await
+        .unwrap();
+    let tx = t.fake.auth_updates().unwrap();
+    tx.send(auth_state("codex", "succeeded", None)).unwrap();
+    // Duplicate terminal event for the same flow must be ignored cleanly.
+    tx.send(auth_state("codex", "succeeded", None)).unwrap();
+    eventually_provider(&t, |e| {
+        e.auth_flow
+            .as_ref()
+            .is_some_and(|a| a.phase == goat2_contracts::ProviderAuthPhase::Succeeded)
+    })
+    .await;
+
+    // Non-Antigravity active turn is NOT interrupted or shut down by sign-in completion.
+    assert_eq!(shutdowns_of(&t, &id), 0);
+    assert!(t.fake.active_turn(&id).is_some());
+    assert!(t.fake.finish_turn(&id, "completed uninterrupted"));
+    eventually("codex turn idle", || {
+        t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn antigravity_auth_switch_barrier_holds_admission_and_recycles_active_on_external_switch() {
+    use goat2_host_engines::ProvidersHost;
+    let dir = tempfile::tempdir().unwrap();
+    let codex_fake = FakeEngine::new(manual());
+    let agy_fake = FakeEngine::new(manual());
+    let mut factories: std::collections::BTreeMap<
+        String,
+        Arc<dyn goat2_host::engine::EngineFactory>,
+    > = std::collections::BTreeMap::new();
+    factories.insert("codex".into(), Arc::new(codex_fake));
+    factories.insert("antigravity".into(), Arc::new(agy_fake.clone()));
+    let (store, report) = LaneAStore::open(dir.path()).unwrap();
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let store = Arc::new(store);
+    let stall = StallRecorder::open(dir.path()).unwrap();
+    let host = Host::open_with_factories(opts(dir.path(), 1), store, factories, stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&settled).await.unwrap();
+
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "oauth-personal", "name": "Log in with Google", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    agy_fake.set_provider_setup(
+        Some((vec![method], auth_state("antigravity", "waiting", None))),
+        None,
+    );
+    let mut probe_a = ready_probe("1.5.28");
+    probe_a.auth.email = Some("old@example.com".into());
+    agy_fake.set_probe(Ok(probe_a));
+    host.command(refresh("agy-barrier-0", Some("antigravity")))
+        .await
+        .unwrap();
+
+    // Start an Antigravity thread and finish turn 1 so a warm session stays live on account A.
+    let id = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "r-agy-1".into(),
+            client_request_id: "agy-barrier-thread".into(),
+            kind: ThreadKind::User,
+            title: Some("agy".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(goat2_contracts::ModelSelection {
+                instance_id: "antigravity".into(),
+                model: "m1".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("first turn".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("turn 1 active", || agy_fake.active_turn(&id).is_some()).await;
+    assert!(agy_fake.finish_turn(&id, "done 1"));
+    eventually("turn 1 idle", || {
+        host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+
+    // Begin OAuth sign-in and submit code (`auth_respond` -> `Verifying`).
+    host.command(ClientFrame::ProviderAuthStart {
+        machine: None,
+        req_id: "r-auth-start".into(),
+        client_request_id: "agy-auth-start".into(),
+        instance_id: "antigravity".into(),
+        method_id: Some("oauth-personal".into()),
+    })
+    .await
+    .unwrap();
+    host.command(ClientFrame::ProviderAuthRespond {
+        machine: None,
+        req_id: "r-auth-resp".into(),
+        client_request_id: "agy-auth-resp".into(),
+        instance_id: "antigravity".into(),
+        flow_id: "flow-1".into(),
+        interaction_id: "int-1".into(),
+        response: goat2_contracts::ProviderAuthResponse::Credentials {
+            values: [("code".to_owned(), "oauth-code-123".to_owned())].into(),
+        },
+    })
+    .await
+    .unwrap();
+    let agy_shutdowns = || {
+        agy_fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Shutdown { thread_id } if thread_id == &id))
+            .count()
+    };
+    // Old warm session was stopped BEFORE code exchange, and admission barrier is now active.
+    assert_eq!(agy_shutdowns(), 1);
+    assert!(host.providers().is_auth_transition_active("antigravity"));
+
+    // Queue turn 2 while `Verifying`: admission barrier must hold it without starting a session.
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r-agy-2".into(),
+        client_request_id: "agy-turn-2".into(),
+        thread_id: id.clone(),
+        text: "second turn".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    // discipline-allow: test-fixed-sleep negative assertion confirming queued turn does not start while auth barrier is active
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(agy_fake.active_turn(&id).is_none());
+
+    // Even if code exchange FAILS, releasing the barrier resumes queued work cleanly.
+    agy_fake
+        .auth_updates()
+        .unwrap()
+        .send(auth_state("antigravity", "failed", None))
+        .unwrap();
+    eventually("barrier released and turn 2 starts fresh", || {
+        !host.providers().is_auth_transition_active("antigravity")
+            && agy_fake.active_turn(&id).is_some()
+    })
+    .await;
+
+    // Queue a follow-up while turn 2 is STILL ACTIVE, then trigger an external account switch:
+    // the admission barrier must stop the old session BEFORE starting the queued follow-up on a
+    // fresh session (never admitting the follow-up onto the old session inside finish_run).
+    let agy_starts = || {
+        agy_fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &id))
+            .count()
+    };
+    assert_eq!(agy_starts(), 2);
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r-agy-2b".into(),
+        client_request_id: "agy-turn-2b".into(),
+        thread_id: id.clone(),
+        text: "queued followup before external switch".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+
+    let mut probe_b = ready_probe("1.5.28");
+    probe_b.auth.email = Some("new@example.com".into());
+    agy_fake.set_probe(Ok(probe_b));
+    host.command(refresh("agy-ext-switch", Some("antigravity")))
+        .await
+        .unwrap();
+    eventually(
+        "active session stopped and queued followup starts fresh",
+        || agy_shutdowns() == 2 && agy_starts() == 3 && agy_fake.active_turn(&id).is_some(),
+    )
+    .await;
+
+    // External sign-out (`agy logout` outside GOAT: Authenticated -> Unauthenticated) must also
+    // stop the active Antigravity session so it cannot keep using or refreshing old credentials.
+    let mut probe_signed_out = ready_probe("1.5.28");
+    probe_signed_out.auth.status = goat2_contracts::ServerProviderAuthStatus::Unauthenticated;
+    probe_signed_out.auth.email = None;
+    agy_fake.set_probe(Ok(probe_signed_out));
+    host.command(refresh("agy-ext-logout", Some("antigravity")))
+        .await
+        .unwrap();
+    eventually("active session stopped on external logout", || {
+        agy_shutdowns() == 3 && !host.providers().is_auth_transition_active("antigravity")
+    })
+    .await;
+
+    // Turn 3 after re-auth starts cleanly on a fresh session with no stale hold left behind.
+    let mut probe_c = ready_probe("1.5.28");
+    probe_c.auth.email = Some("reauthed@example.com".into());
+    agy_fake.set_probe(Ok(probe_c));
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r-agy-3".into(),
+        client_request_id: "agy-turn-3".into(),
+        thread_id: id.clone(),
+        text: "third turn".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    eventually("turn 3 active on fresh session", || {
+        agy_starts() == 4 && agy_fake.active_turn(&id).is_some()
+    })
+    .await;
+    assert!(agy_fake.finish_turn(&id, "done on new account"));
+    eventually("turn 3 idle", || {
+        host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_finished_sign_in_or_install_never_shows_running_again() {
     let t = setup(manual()).await;
     let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({

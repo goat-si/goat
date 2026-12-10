@@ -1,0 +1,335 @@
+{
+  "name": "detail queue-stale",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.detail",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "result": {
+      "summary": {
+        "host": "github.com",
+        "repository": "acme/web",
+        "number": 7,
+        "url": "https://github.com/acme/web/pull/7",
+        "state": "closed",
+        "title": "Pull request 7",
+        "headBranch": "feature",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-07-02T00:00:00Z",
+        "syncedAt": "2026-12-11T00:00:00.000Z",
+        "labels": [],
+        "additions": 0,
+        "deletions": 0,
+        "changedFiles": 0,
+        "mergeability": "mergeable"
+      },
+      "mergeStateStatus": "BLOCKED",
+      "body": "",
+      "headSha": "abc123",
+      "reviewers": [],
+      "checks": [],
+      "mergeCapabilities": {
+        "merge": true,
+        "squash": false,
+        "rebase": true
+      },
+      "maintainerCanModify": true,
+      "canEditMaintainerEdits": false,
+      "requiredPolicy": {
+        "state": "complete",
+        "contexts": [],
+        "checkApps": []
+      },
+      "closingIssues": {
+        "totalCount": 0,
+        "issues": []
+      },
+      "assignees": [],
+      "milestone": {
+        "current": null
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/issues/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "number": 7,
+          "url": "{{origin}}/repos/acme/web/issues/7",
+          "milestone": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestAssignees($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){assignees(first:100){nodes{login name avatarUrl}pageInfo{hasNextPage}}}}}",
+          "operationName": "PullRequestAssignees",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "assignableUsers": {
+                "nodes": [],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              },
+              "pullRequest": {
+                "assignees": {
+                  "nodes": [],
+                  "pageInfo": {
+                    "hasNextPage": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestCore($owner:String!$name:String!$number:Int!$headRef:String!$required:Boolean!$requestedReviewers:Int!$mergeQueue:Boolean!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission pullRequest(number:$number){number title url body state isDraft mergeable mergeStateStatus reviewDecision additions deletions changedFiles createdAt updatedAt mergedAt closedAt headRefName baseRefName headRefOid isCrossRepository maintainerCanModify headRepositoryOwner{__typename login}headRepository{nameWithOwner viewerPermission}headRef{id}author{__typename login avatarUrl...on User{id name}}autoMergeRequest{mergeMethod}mergeQueueRemovals:timelineItems(last:1 itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT])@include(if:$mergeQueue){nodes{__typename...on RemovedFromMergeQueueEvent{id createdAt reason}}}viewerCanUpdate viewerDidAuthor viewerCanUpdateBranch baseRef{compare(headRef:$headRef){behindBy}}reviewRequests(first:$requestedReviewers){nodes{requestedReviewer{__typename...on User{login name}...on Bot{login}...on Team{slug combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}labels(first:100){totalCount pageInfo{hasNextPage}nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename...CheckContext}pageInfo{hasNextPage}}}}}}}}}fragment CheckContext on StatusCheckRollupContext{__typename...on StatusContext{context state targetUrl createdAt description isRequired(pullRequestNumber:$number)@include(if:$required)}...on CheckRun{name status conclusion startedAt completedAt detailsUrl isRequired(pullRequestNumber:$number)@include(if:$required)checkSuite{workflowRun{event runNumber workflow{id name}}}}}",
+          "operationName": "PullRequestCore",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "headRef": "refs/pull/7/head",
+            "required": true,
+            "requestedReviewers": 100,
+            "mergeQueue": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "mergeCommitAllowed": true,
+              "squashMergeAllowed": false,
+              "rebaseMergeAllowed": true,
+              "autoMergeAllowed": true,
+              "viewerPermission": "WRITE",
+              "pullRequest": {
+                "number": 7,
+                "title": "Pull request 7",
+                "url": "https://github.com/acme/web/pull/7",
+                "body": "",
+                "isDraft": false,
+                "mergeable": "MERGEABLE",
+                "mergeStateStatus": "BLOCKED",
+                "reviewDecision": null,
+                "additions": 0,
+                "deletions": 0,
+                "changedFiles": 0,
+                "mergedAt": null,
+                "closedAt": null,
+                "isCrossRepository": false,
+                "maintainerCanModify": true,
+                "headRepositoryOwner": null,
+                "headRepository": null,
+                "headRef": null,
+                "author": null,
+                "autoMergeRequest": null,
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "headRefOid": "abc123",
+                "state": "CLOSED",
+                "createdAt": "2026-07-01T00:00:00Z",
+                "updatedAt": "2026-07-02T00:00:00Z",
+                "viewerCanUpdate": true,
+                "viewerDidAuthor": false,
+                "viewerCanUpdateBranch": true,
+                "baseRef": {
+                  "compare": {
+                    "behindBy": 2
+                  }
+                },
+                "reviewRequests": {
+                  "nodes": []
+                },
+                "commits": {
+                  "nodes": []
+                },
+                "labels": {
+                  "nodes": [],
+                  "totalCount": 0,
+                  "pageInfo": {
+                    "hasNextPage": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query MergeQueueState($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){autoMergeAllowed pullRequest(number:$number){id headRefOid isMergeQueueEnabled mergeQueueEntry{state}}}}",
+          "operationName": "MergeQueueState",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "autoMergeAllowed": true,
+              "pullRequest": {
+                "id": "PR_1",
+                "headRefOid": "stale",
+                "isMergeQueueEnabled": true,
+                "mergeQueueEntry": null
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query RequiredCheckContexts($owner:String!$name:String!$number:Int!$after:String){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){headRefOid baseRef{name branchProtectionRule{requiresStatusChecks requiredStatusChecks{context app{databaseId}}} rules(first:50 after:$after){nodes{type parameters{__typename ... on RequiredStatusChecksParameters{requiredStatusChecks{context integrationId}}}} pageInfo{hasNextPage endCursor}}} commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on StatusContext{context targetUrl} ... on CheckRun{name detailsUrl checkSuite{app{databaseId}}}}}}}}}}}}",
+          "operationName": "RequiredCheckContexts",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "after": null
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "headRefOid": "abc123",
+                "baseRef": {
+                  "name": "main",
+                  "branchProtectionRule": null,
+                  "rules": {
+                    "nodes": [],
+                    "pageInfo": {
+                      "hasNextPage": false,
+                      "endCursor": null
+                    }
+                  }
+                },
+                "commits": {
+                  "nodes": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestClosingIssues($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){closingIssuesReferences(first:10){totalCount nodes{number title state url repository{nameWithOwner}}}}}}",
+          "operationName": "PullRequestClosingIssues",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "closingIssuesReferences": {
+                  "totalCount": 0,
+                  "nodes": []
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

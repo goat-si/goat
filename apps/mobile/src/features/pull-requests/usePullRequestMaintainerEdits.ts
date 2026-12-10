@@ -2,7 +2,7 @@ import { useAtomRefresh } from "@effect/atom-react";
 import {
   maintainerEditsChoiceInForce,
   type MaintainerEditsChoice,
-} from "@goat/client-runtime/pull-request-editing";
+} from "@goat2/client/pull-request-editing";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import type { PullRequestDetail } from "@goat/contracts";
 import { AsyncResult } from "effect/reactivity";

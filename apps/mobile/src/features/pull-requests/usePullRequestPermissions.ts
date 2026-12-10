@@ -3,8 +3,8 @@ import {
   canEditPullRequestChangeRequest,
   canEditPullRequestComment,
   canEditPullRequestMaintainerEdits,
-} from "@goat/client-runtime/pull-request-editing";
-import { canReactPullRequestComment } from "@goat/client-runtime/pull-request-reactions";
+} from "@goat2/client/pull-request-editing";
+import { canReactPullRequestComment } from "@goat2/client/pull-request-reactions";
 import type { PullRequestComment, PullRequestDetail } from "@goat/contracts";
 import { usePullRequestConnected } from "./usePullRequestConnected";
 import { composerPullRequests } from "../../state/pull-requests";

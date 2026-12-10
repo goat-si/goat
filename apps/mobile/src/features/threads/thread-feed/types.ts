@@ -14,7 +14,7 @@ import {
   type ScopedThreadRef,
 } from "@goat/contracts";
 import type { ToolCallVisibility } from "@goat/contracts/settings";
-import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
+import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
 import type { ReactNode, RefObject } from "react";
 import type { FilePreviewSource } from "../../../components/FilePreviewModal";
 import type { SharedValue } from "react-native-reanimated";

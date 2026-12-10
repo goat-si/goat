@@ -1,22 +1,8 @@
-export function normalizeSecureRelayUrl(value: string): string | null {
-  try {
-    const url = new URL(value.trim());
-    if (
-      url.protocol !== "https:" ||
-      url.username.length > 0 ||
-      url.password.length > 0 ||
-      url.search.length > 0 ||
-      url.hash.length > 0 ||
-      !/^\/+$/u.test(url.pathname)
-    ) {
-      return null;
-    }
-    return url.origin;
-  } catch {
-    return null;
-  }
-}
+// Moved to @goat2/client (Cut 2C): apps/mobile imports it from there; v1 callers keep this path.
+export * from "@goat2/client/relay-url";
+import { normalizeSecureRelayUrl } from "@goat2/client/relay-url";
 
+// Only v1 tests call this, so it stays with v1 instead of shipping in @goat2/client without a caller.
 export function isSecureRelayUrl(value: string): boolean {
   return normalizeSecureRelayUrl(value) !== null;
 }

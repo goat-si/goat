@@ -1,0 +1,53 @@
+{
+  "name": "issue.candidates: primary limit",
+  "provider": "github",
+  "rpc": {
+    "method": "issue.candidates",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query IssueWriteCandidates($owner:String!$name:String!$query:String){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){labels(first:30 query:$query){nodes{name}pageInfo{hasNextPage}} assignableUsers(first:30 query:$query){nodes{login}pageInfo{hasNextPage}}}}",
+          "operationName": "IssueWriteCandidates",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "query": null
+          }
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": [
+          [
+            "x-ratelimit-remaining",
+            "0"
+          ],
+          [
+            "x-ratelimit-reset",
+            "1796950800"
+          ]
+        ],
+        "json": {
+          "message": "API rate limit exceeded"
+        }
+      }
+    }
+  ]
+}

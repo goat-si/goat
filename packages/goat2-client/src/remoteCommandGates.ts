@@ -9,7 +9,7 @@ export const REMOTE_PANEL_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([
   "workspace_search_entries", "workspace_search_contents",
   "terminal_open", "terminal_open_tui", "terminal_list", "terminal_close", "terminal_clear", "terminal_restart",
   "git_status", "git_run_action", "git_create_branch", "git_checkout_branch", "git_prepare_pull_request_thread",
-  "git_delete_branch", "git_init", "publish_repository", "forge_providers",
+  "git_delete_branch", "git_init", "git_apply_patch", "publish_repository", "forge_providers",
   "pull_request_list", "pull_request_get", "pull_request_run_action", "pull_request_update", "pull_request_comment",
   "pull_request_update_comment", "pull_request_submit_review", "pull_request_reply_thread",
   "pull_request_set_thread_resolution", "pull_request_set_reaction", "pull_request_set_file_viewed",

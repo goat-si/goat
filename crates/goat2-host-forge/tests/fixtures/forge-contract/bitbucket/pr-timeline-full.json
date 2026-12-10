@@ -1,0 +1,256 @@
+{
+  "name": "bitbucket pr-timeline-full",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.timeline",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      }
+    },
+    "result": {
+      "comments": [
+        {
+          "id": "13",
+          "kind": "issue-comment",
+          "author": {
+            "login": "ann",
+            "name": null,
+            "avatarUrl": null
+          },
+          "body": "General",
+          "createdAt": "2026-01-01T12:00:00.000Z",
+          "url": null,
+          "path": null,
+          "reviewState": null
+        },
+        {
+          "id": "14",
+          "kind": "review-comment",
+          "author": null,
+          "body": "Old side",
+          "createdAt": "2026-01-01T13:00:00.000Z",
+          "url": null,
+          "path": "src/b.rs",
+          "reviewState": null
+        },
+        {
+          "id": "11",
+          "kind": "review-comment",
+          "author": {
+            "login": "bo",
+            "name": null,
+            "avatarUrl": null
+          },
+          "body": "Root note",
+          "createdAt": "2026-01-02T00:00:00.000Z",
+          "url": "https://bitbucket.example/c/11",
+          "path": "src/a.rs",
+          "reviewState": null
+        },
+        {
+          "id": "12",
+          "kind": "issue-comment",
+          "author": {
+            "login": "Cy",
+            "name": "Cy",
+            "avatarUrl": null
+          },
+          "body": "Reply",
+          "createdAt": "2026-01-02T01:00:00.000Z",
+          "url": null,
+          "path": null,
+          "reviewState": null
+        },
+        {
+          "id": "7:bo",
+          "kind": "review",
+          "author": {
+            "login": "bo",
+            "name": "Bo",
+            "avatarUrl": null
+          },
+          "body": "",
+          "createdAt": "2026-01-03T00:00:00.000Z",
+          "url": null,
+          "path": null,
+          "reviewState": "approved"
+        }
+      ],
+      "commentCount": 5,
+      "commentsTruncated": false,
+      "reviewThreads": [
+        {
+          "id": "11",
+          "path": "src/a.rs",
+          "line": 4,
+          "side": "right",
+          "isResolved": false,
+          "isOutdated": false,
+          "comments": [
+            {
+              "id": "11",
+              "author": {
+                "login": "bo",
+                "name": null,
+                "avatarUrl": null
+              },
+              "body": "Root note",
+              "createdAt": "2026-01-02T00:00:00.000Z",
+              "url": "https://bitbucket.example/c/11"
+            },
+            {
+              "id": "12",
+              "author": {
+                "login": "Cy",
+                "name": "Cy",
+                "avatarUrl": null
+              },
+              "body": "Reply",
+              "createdAt": "2026-01-02T01:00:00.000Z",
+              "url": null
+            }
+          ]
+        },
+        {
+          "id": "14",
+          "path": "src/b.rs",
+          "line": 2,
+          "side": "left",
+          "isResolved": true,
+          "isOutdated": true,
+          "comments": [
+            {
+              "id": "14",
+              "author": null,
+              "body": "Old side",
+              "createdAt": "2026-01-01T13:00:00.000Z",
+              "url": null
+            }
+          ]
+        }
+      ],
+      "commits": [
+        {
+          "oid": "bbbbbbb111111111111111111111111111111111",
+          "messageHeadline": "First",
+          "committedDate": "2026-01-01T00:00:00.000Z",
+          "authors": [
+            {
+              "login": "Bo <bo@example.test>",
+              "name": "Bo <bo@example.test>",
+              "avatarUrl": null
+            }
+          ]
+        },
+        {
+          "oid": "2222222222222222222222222222222222222222",
+          "messageHeadline": "Second",
+          "committedDate": "2026-01-02T00:00:00.000Z",
+          "authors": [
+            {
+              "login": "ann",
+              "name": null,
+              "avatarUrl": null
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"state\":\"OPEN\",\"created_on\":\"2026-01-01T00:00:00.123456+00:00\",\"updated_on\":\"2026-01-02T00:00:00+00:00\",\"author\":{\"nickname\":\"ann\",\"display_name\":\"Ann\",\"uuid\":\"{a}\",\"links\":{\"avatar\":{\"href\":\"https://avatars.example/ann.png\"}}},\"source\":{\"branch\":{\"name\":\"feature\"},\"commit\":{\"hash\":\"abcdef0\"},\"repository\":{\"full_name\":\"acme/web\"}},\"destination\":{\"branch\":{\"name\":\"main\"}},\"reviewers\":[{\"display_name\":\"Bo\",\"nickname\":\"bo\",\"uuid\":\"{b}\"}],\"participants\":[{\"user\":{\"nickname\":\"bo\",\"display_name\":\"Bo\"},\"role\":\"REVIEWER\",\"approved\":true,\"state\":\"approved\",\"participated_on\":\"2026-01-03T00:00:00+00:00\"}],\"links\":{\"html\":{\"href\":\"{{origin}}/acme/web/pull-requests/7\"}}}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/comments?pagelen=50",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"id\":11,\"content\":{\"raw\":\"Root note\"},\"user\":{\"nickname\":\"bo\"},\"created_on\":\"2026-01-02T00:00:00+00:00\",\"inline\":{\"path\":\"src/a.rs\",\"to\":4},\"links\":{\"html\":{\"href\":\"https://bitbucket.example/c/11\"}}},{\"id\":12,\"content\":{\"raw\":\"Reply\"},\"user\":{\"display_name\":\"Cy\"},\"created_on\":\"2026-01-02T01:00:00+00:00\",\"parent\":{\"id\":11}},{\"id\":13,\"content\":{\"raw\":\"General\"},\"user\":{\"nickname\":\"ann\"},\"created_on\":\"2026-01-01T12:00:00+00:00\",\"resolution\":null},{\"id\":14,\"content\":{\"raw\":\"Old side\"},\"created_on\":\"2026-01-01T13:00:00+00:00\",\"inline\":{\"path\":\"src/b.rs\",\"from\":2,\"outdated\":true},\"resolution\":{\"type\":\"resolved\"}},{\"id\":15,\"content\":{\"raw\":\"\"},\"created_on\":\"2026-01-01T13:00:00+00:00\"}]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/commits?pagelen=50",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"hash\":\"2222222222222222222222222222222222222222\",\"message\":\"Second\\n\\nbody\",\"date\":\"2026-01-02T00:00:00+00:00\",\"author\":{\"raw\":\"Ann <ann@example.test>\",\"user\":{\"nickname\":\"ann\"}}}],\"next\":\"{{origin}}/2.0/repositories/acme/web/pullrequests/7/commits?page=2\"}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/commits?page=2",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"hash\":\"bbbbbbb111111111111111111111111111111111\",\"message\":\"First\",\"date\":\"2026-01-01T00:00:00+00:00\",\"author\":{\"raw\":\"Bo <bo@example.test>\"}}]}"
+      }
+    }
+  ]
+}

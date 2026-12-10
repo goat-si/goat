@@ -1,13 +1,6 @@
-import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import { useAtomValue } from "@effect/atom-react";
-import {
-  cloudAutoJoinSaveError,
-  connectHubProxySaveError,
-  disposableConsentEnded,
-  disposableSwitchSaveError,
-  hubDeviceList,
-  missingCliLabel,
-} from "@goat/client-runtime/hub-devices";
+import { disposableConsentEnded, hubDeviceList } from "@goat/client-runtime/hub-devices";
 import {
   canRemoveHubNode,
   HUB_NODE_IMPORT_NOTICE,
@@ -19,13 +12,19 @@ import {
   isHubMachinesUnsupportedError,
   isHubNodesUnsupportedError,
   isUnknownRequestTagError,
-} from "@goat/client-runtime/hub-nodes";
+} from "@goat2/client/hub-nodes";
 import {
   HUB_TRANSPORT_LABEL,
   hubDeviceFacts,
   hubSnapshot,
 } from "@goat/client-runtime/state/hub-fleet";
-import { hubRelayWarningLabel } from "@goat/client-runtime/state/hub-link-traffic";
+import {
+  cloudAutoJoinSaveError,
+  connectHubProxySaveError,
+  disposableSwitchSaveError,
+  missingCliLabel,
+} from "@goat2/client/hub-devices";
+import { hubRelayWarningLabel } from "@goat2/client/hub-link-traffic";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,

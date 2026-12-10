@@ -24,6 +24,8 @@ pub struct ProviderEndpoints {
     pub openai_base: String,
     pub google_base: String,
     pub vertex_base_template: String,
+    #[cfg(test)]
+    pub allow_non_google_vertex_host: bool,
     pub xai_base: String,
     pub download_policy: DownloadPolicy,
     pub poll_interval: Duration,
@@ -36,6 +38,8 @@ impl Default for ProviderEndpoints {
             openai_base: "https://api.openai.com".to_owned(),
             google_base: "https://generativelanguage.googleapis.com".to_owned(),
             vertex_base_template: "https://{location}-aiplatform.googleapis.com".to_owned(),
+            #[cfg(test)]
+            allow_non_google_vertex_host: false,
             xai_base: "https://api.x.ai".to_owned(),
             download_policy: DownloadPolicy::strict(),
             poll_interval: Duration::from_secs(3),
@@ -108,4 +112,39 @@ pub(crate) fn data_url(mime: &str, bytes: &[u8]) -> String {
 
 pub(crate) fn bearer_header(secret: &SecretPlaintext) -> String {
     format!("Bearer {}", secret.as_str())
+}
+
+/// Bound metadata and inline-media JSON before allocating the entire response.
+pub(crate) const METADATA_JSON_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const IMAGE_JSON_MAX_BYTES: usize = goat2_contracts::MEDIA_GENERATED_IMAGE_MAX_BYTES * 2;
+pub(crate) const VIDEO_JSON_MAX_BYTES: usize =
+    (goat2_contracts::MEDIA_GENERATED_VIDEO_MAX_BYTES / 3 + 1) * 4 + METADATA_JSON_MAX_BYTES;
+
+pub(crate) async fn read_body_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, MediaGenError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(MediaGenError::Provider(
+            "Provider response too large".into(),
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| MediaGenError::Provider(format!("Provider response read failed: {e}")))?
+    {
+        if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
+            return Err(MediaGenError::Provider(
+                "Provider response too large".into(),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| MediaGenError::Provider("Provider response is not valid UTF-8".into()))
 }

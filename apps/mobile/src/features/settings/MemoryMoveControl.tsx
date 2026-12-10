@@ -3,12 +3,12 @@ import type { EnvironmentId, MemoryId, MemoryScope, MemorySpaceId } from "@goat/
 import {
   memoryProjectScope,
   canSubmitMemoryMove,
-  memoryMoveOutcomeMessage,
   memoryMoveRows,
   submitMemoryMoves,
   type MemoryMoveAttempts,
   type MemoryMoveCandidate,
 } from "@goat/client-runtime/memory-browsing";
+import { memoryMoveOutcomeMessage } from "@goat2/client/memory-browsing";
 import { useContext, useState } from "react";
 import { Pressable } from "react-native";
 import { Menu } from "../../components/ui/Menu";

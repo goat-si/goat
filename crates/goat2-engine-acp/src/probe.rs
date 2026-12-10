@@ -327,10 +327,24 @@ pub async fn probe_instance_full(
     let config = factory.probe_config().clone();
     match factory.flavor().driver() {
         "antigravity" => {
+            let identity_changed = antigravity::probe_antigravity_login_status(
+                &factory,
+                &config,
+                antigravity::LOGIN_STATUS_TIMEOUT,
+            )
+            .await;
             let probe = {
                 let factory_for_probe = factory.clone();
                 let config_for_probe = config.clone();
-                let options_for_probe = options.clone();
+                let mut options_for_probe = options.clone();
+                if identity_changed
+                    && !matches!(
+                        factory.flavor().observed_account(),
+                        Some(crate::flavor::ObservedAccount::SignedOut)
+                    )
+                {
+                    options_for_probe.refresh_models = true;
+                }
                 match tokio::task::spawn_blocking(move || {
                     antigravity::check_antigravity_provider_with(
                         &factory_for_probe,

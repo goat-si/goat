@@ -12,8 +12,8 @@ use crate::error::MediaGenError;
 use crate::imaging;
 use crate::inputs::AdmittedMediaInput;
 use crate::providers::{
-    ProviderEndpoints, ProviderMediaOutput, api_http_client, bearer_header, classify_http_error,
-    data_url,
+    IMAGE_JSON_MAX_BYTES, METADATA_JSON_MAX_BYTES, ProviderEndpoints, ProviderMediaOutput,
+    api_http_client, bearer_header, classify_http_error, data_url, read_body_limited,
 };
 use crate::validate::{ValidatedImageRequest, ValidatedVideoRequest};
 
@@ -84,10 +84,15 @@ pub async fn run_image(
         })?;
 
     let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| MediaGenError::Provider(format!("xAI image read failed: {e}")))?;
+    let text = read_body_limited(
+        resp,
+        if status.is_success() {
+            IMAGE_JSON_MAX_BYTES
+        } else {
+            METADATA_JSON_MAX_BYTES
+        },
+    )
+    .await?;
     if !status.is_success() {
         return Err(classify_http_error("xAI", status, &text));
     }
@@ -216,10 +221,7 @@ pub async fn run_video(
             )))
         })?;
     let status = submit.status();
-    let text = submit
-        .text()
-        .await
-        .map_err(|e| MediaGenError::Provider(format!("xAI video submit read failed: {e}")))?;
+    let text = read_body_limited(submit, METADATA_JSON_MAX_BYTES).await?;
     if !status.is_success() {
         return Err(classify_http_error("xAI", status, &text));
     }
@@ -249,10 +251,7 @@ pub async fn run_video(
                 )))
             })?;
         let p_status = poll.status();
-        let p_text = poll
-            .text()
-            .await
-            .map_err(|e| MediaGenError::Provider(format!("xAI video poll read failed: {e}")))?;
+        let p_text = read_body_limited(poll, METADATA_JSON_MAX_BYTES).await?;
         if !p_status.is_success() {
             if matches!(p_status.as_u16(), 502..=504) && transient_poll_errors < 3 {
                 transient_poll_errors += 1;

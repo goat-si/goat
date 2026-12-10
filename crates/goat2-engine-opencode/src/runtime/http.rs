@@ -48,6 +48,11 @@ pub(crate) enum HttpError {
     Decode,
     #[error("The OpenCode server redirected the request.")]
     Redirect,
+    /// A password would be sent as cleartext `http://` to a server on another machine.
+    #[error(
+        "The OpenCode server password is only sent over https://, or over http:// to this machine (127.0.0.1, [::1] or localhost)."
+    )]
+    InsecureCredentials,
 }
 
 impl HttpError {
@@ -61,6 +66,7 @@ impl HttpError {
             Self::TooLarge => "TooLarge",
             Self::Decode => "Decode",
             Self::Redirect => "Redirect",
+            Self::InsecureCredentials => "InsecureCredentials",
         }
     }
 
@@ -249,6 +255,17 @@ impl Reply {
     }
 }
 
+/// Strictly this machine: `127.0.0.1`, `[::1]` or `localhost` (other loopback spellings and
+/// names that merely resolve to loopback count as remote).
+fn is_loopback_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
 /// A client bound to one server: base URL, credentials and default headers.
 #[derive(Clone)]
 pub(crate) struct Http {
@@ -267,10 +284,15 @@ impl std::fmt::Debug for Http {
 
 impl Http {
     /// A client for `base_url` (http or https), with Basic auth when `password` is non-empty.
+    /// A password goes in cleartext `http://` only to this machine; another host needs https.
     pub(crate) fn new(base_url: &str, password: Option<&str>) -> Result<Self, HttpError> {
         let base = Url::parse(base_url.trim()).map_err(|_| HttpError::InvalidUrl)?;
         if !matches!(base.scheme(), "http" | "https") || base.host_str().is_none() {
             return Err(HttpError::InvalidUrl);
+        }
+        let password = password.filter(|p| !p.is_empty());
+        if password.is_some() && base.scheme() == "http" && !is_loopback_host(&base) {
+            return Err(HttpError::InsecureCredentials);
         }
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -279,7 +301,7 @@ impl Http {
             .build()
             .map_err(|_| HttpError::Connect)?;
         let mut headers = HeaderMap::new();
-        if let Some(password) = password.filter(|p| !p.is_empty()) {
+        if let Some(password) = password {
             let mut value = HeaderValue::from_str(&basic_auth_header(password))
                 .map_err(|_| HttpError::InvalidUrl)?;
             value.set_sensitive(true);
@@ -481,6 +503,40 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_password_never_travels_over_cleartext_http_to_another_machine() {
+        for remote in [
+            "http://example.test:4096",
+            "http://192.168.1.20:4096",
+            "http://127.0.0.2:4096",
+            "http://[::2]:4096",
+            "http://localhost.example.test:4096",
+            "http://0.0.0.0:4096",
+        ] {
+            assert!(
+                matches!(
+                    Http::new(remote, Some("pw")),
+                    Err(HttpError::InsecureCredentials)
+                ),
+                "{remote}"
+            );
+            // Without a password nothing secret is sent, and https carries one safely.
+            assert!(Http::new(remote, None).is_ok(), "{remote}");
+            assert!(Http::new(remote, Some("")).is_ok(), "{remote}");
+            let secure = remote.replacen("http://", "https://", 1);
+            assert!(Http::new(&secure, Some("pw")).is_ok(), "{secure}");
+        }
+        for local in [
+            "http://127.0.0.1:4096",
+            "http://[::1]:4096/prefix/",
+            "http://localhost:4096",
+            "http://LOCALHOST:4096",
+        ] {
+            assert!(Http::new(local, Some("pw")).is_ok(), "{local}");
+        }
+        assert!(!HttpError::InsecureCredentials.to_string().contains("pw"));
     }
 
     #[test]

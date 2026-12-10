@@ -1,11 +1,11 @@
-import { isProviderSkillUserInvocable } from "@goat/client-runtime/providerSkills";
+import { isProviderSkillUserInvocable } from "@goat2/client/provider-skills";
 import { collectComposerModelTokens } from "./composerModelTokens";
-import type { ComposerModelMentionOccurrence } from "@goat/client-runtime/composer-model-mentions";
+import type { ComposerModelMentionOccurrence } from "@goat2/client/composer-model-mentions";
 export { collectComposerModelTokens } from "./composerModelTokens";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { serializeLegacyContextMessage } from "@goat/shared/composerContextLegacySend";
-import { filePreviewKind } from "@goat/shared/filePreview";
-import { videoMimeType } from "@goat/shared/video";
+import { filePreviewKind } from "@goat2/client/file-preview";
+import { videoMimeType } from "@goat2/client/video-mime";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,

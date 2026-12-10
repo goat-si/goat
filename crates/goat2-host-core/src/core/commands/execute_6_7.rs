@@ -155,7 +155,7 @@ pub(super) async fn execute_6(
             let id = instance_id.to_string();
             host.inner
                 .providers
-                .set_instance(
+                .set_instance_with_auth_barrier(
                     host,
                     crate::providers::ProviderInstance {
                         instance_id: id.clone(),
@@ -168,6 +168,7 @@ pub(super) async fn execute_6(
                     &config,
                     &environment,
                 )
+                .await
                 .map_err(provider_refusal)?;
             if enabled {
                 let probing = host.clone();

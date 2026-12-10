@@ -64,6 +64,9 @@ pub(super) struct LiveViewControlQueue {
     pub(super) op_tx: mpsc::Sender<LiveViewControlOp>,
     pub(super) thread_alive: Arc<std::sync::Mutex<LiveViewThreadAliveMap>>,
     pub(super) navigate_sem: Arc<tokio::sync::Semaphore>,
+    /// Set for a phone or a peer machine's stream (never for this machine's own UI): its browser
+    /// takeovers are listed as remote sessions and follow the person's Pause / Cut here.
+    pub(super) remote_viewer: Option<goat2_contracts::LiveViewRemoteViewer>,
 }
 
 impl Drop for LiveViewControlQueue {
@@ -83,9 +86,16 @@ pub(crate) struct SpawnNavigateRequest {
 }
 
 impl LiveViewControlQueue {
-    /// local_person: this connection is the person at this host (the local UI socket, not a phone
-    /// or a peer), whose desktop Take over keeps the hold while they use their own keyboard and mouse.
-    pub(super) fn spawn(host: Arc<dyn WsHost>, tx: Tx, conn_id: u64, local_person: bool) -> Self {
+    /// remote_viewer: None for the person at this host (the local UI socket), whose desktop Take
+    /// over keeps the hold while they use their own keyboard and mouse; a phone or a peer machine's
+    /// stream names itself so its browser control shows in the "Remote viewer active" indicator.
+    pub(super) fn spawn(
+        host: Arc<dyn WsHost>,
+        tx: Tx,
+        conn_id: u64,
+        remote_viewer: Option<goat2_contracts::LiveViewRemoteViewer>,
+    ) -> Self {
+        let local_person = remote_viewer.is_none();
         let (op_tx, mut op_rx) = mpsc::channel::<LiveViewControlOp>(LIVE_VIEW_CONTROL_QUEUE_CAP);
         let worker_host = host.clone();
         let worker_tx = tx.clone();
@@ -126,16 +136,31 @@ impl LiveViewControlQueue {
                                                 },
                                             );
                                         });
-                                        match hub
-                                            .take_control(
-                                                conn_id,
-                                                alive,
-                                                &thread_id,
-                                                tab_id.as_ref().map(|t| t.as_str()),
-                                                Some(on_revoked),
-                                            )
-                                            .await
-                                        {
+                                        let tab = tab_id.as_ref().map(|t| t.as_str());
+                                        let taken = match remote_viewer {
+                                            Some(viewer) => {
+                                                hub.take_control_remote(
+                                                    conn_id,
+                                                    alive,
+                                                    &thread_id,
+                                                    tab,
+                                                    Some(on_revoked),
+                                                    viewer,
+                                                )
+                                                .await
+                                            }
+                                            None => {
+                                                hub.take_control(
+                                                    conn_id,
+                                                    alive,
+                                                    &thread_id,
+                                                    tab,
+                                                    Some(on_revoked),
+                                                )
+                                                .await
+                                            }
+                                        };
+                                        match taken {
                                             Ok(control) => HostFrame::command_ok(
                                                 req_id,
                                                 goat2_contracts::CommandValue {
@@ -374,6 +399,7 @@ impl LiveViewControlQueue {
             op_tx,
             thread_alive: Arc::new(std::sync::Mutex::new(HashMap::new())),
             navigate_sem: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_NAVIGATES)),
+            remote_viewer,
         }
     }
 
@@ -632,6 +658,7 @@ impl LiveViewControlQueue {
         let host = self.host.clone();
         let tx = self.tx.clone();
         let conn_id = self.conn_id;
+        let remote = self.remote_viewer.is_some();
         tokio::spawn(async move {
             let _permit = permit;
             if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {
@@ -655,13 +682,14 @@ impl LiveViewControlQueue {
                 return;
             };
             let result = hub
-                .navigate_tab(
+                .navigate_tab_as(
                     conn_id,
                     alive.clone(),
                     &thread_id,
                     tab_id.as_ref().map(|t| t.as_str()),
                     url,
                     open_new_tab,
+                    remote,
                 )
                 .await;
             if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {

@@ -1,0 +1,56 @@
+{
+  "name": "issue.get: a pull request is not an issue",
+  "provider": "github",
+  "rpc": {
+    "method": "issue.get",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "error": "not_found"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/issues/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "number": 7,
+          "html_url": "https://github.com/acme/web/issues/7",
+          "title": "A bug",
+          "state": "open",
+          "state_reason": null,
+          "body": "description",
+          "comments": 1,
+          "user": {
+            "login": "octocat",
+            "name": null,
+            "avatar_url": null
+          },
+          "labels": [
+            {
+              "name": "bug",
+              "color": "ff0000"
+            }
+          ],
+          "assignees": [],
+          "updated_at": "2026-12-10T00:00:00Z",
+          "pull_request": {}
+        }
+      }
+    }
+  ]
+}

@@ -77,12 +77,15 @@ function isRecentNativeTouch(lastTouchEndAt: number, now = Date.now()): boolean 
   return lastTouchEndAt > 0 && now >= lastTouchEndAt && now - lastTouchEndAt <= TOUCH_RECENCY_MS;
 }
 
+// The secret lives only in this closure. The render bootstrap (host html_bootstrap.html), which runs
+// before any author script, takes it once through a non-writable hand-off and deletes the hand-off;
+// later callers get "". No window property ever holds the secret itself.
 function buildBridgeSecretPreloadScript(secret: string): string {
   const encodedSecret = JSON.stringify(secret)
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-  return `(function(){window.__GOAT_BRIDGE_SECRET__=${encodedSecret};})();true;`;
+  return `(function(){"use strict";var secret=${encodedSecret};var taken=false;try{Object.defineProperty(window,"__goatTakeBridgeSecret",{value:function(){if(taken)return "";taken=true;var value=secret;secret="";return value;},writable:false,enumerable:false,configurable:true});}catch(_){}})();true;`;
 }
 
 type Overflow = { readonly x: boolean; readonly y: boolean };

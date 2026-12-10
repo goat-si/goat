@@ -4,7 +4,7 @@ import {
   GOAT_MARK_INK_BOX,
   GOAT_MARK_PEAK_PATH,
   GOAT_MARK_PEAK_WIDTH,
-} from "@goat/shared/goatMark";
+} from "@goat2/client/goat-mark";
 import type { ColorValue } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { withUniwind } from "uniwind";

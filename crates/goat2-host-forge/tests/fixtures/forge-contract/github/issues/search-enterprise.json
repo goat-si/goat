@@ -1,0 +1,47 @@
+{
+  "name": "issue.search: enterprise server",
+  "provider": "github",
+  "rpc": {
+    "method": "issue.search",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "ghe.example.com",
+      "repository": "acme/web",
+      "number": 7,
+      "page": 1,
+      "state": "open",
+      "query": "",
+      "labels": [],
+      "assignedToMe": false
+    },
+    "result": {
+      "items": [],
+      "hasMore": false,
+      "incomplete": false
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v3/search/issues?q=repo%3Aacme%2Fweb+is%3Aissue+is%3Aopen&per_page=30&page=1",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "total_count": 0,
+          "incomplete_results": false,
+          "items": []
+        }
+      }
+    }
+  ]
+}

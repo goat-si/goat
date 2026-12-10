@@ -109,6 +109,8 @@ vi.mock("react-native", () => ({
   Linking: { openURL: vi.fn(async (_url: string) => {}) },
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: async () => {} }));
+vi.mock("expo-haptics", () => ({ selectionAsync: async () => {} }));
 vi.mock("../../components/ProviderIcon", () => ({
   ProviderIcon: () => null,
   ProviderInstanceIcon: () => null,
