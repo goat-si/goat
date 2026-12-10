@@ -1,7 +1,8 @@
 //! Cross-OS (macOS / Linux) bundled atomic directory-exchange and dirfd-anchored manifest
 //! verification helper. Runs before Tokio/logging/lockfiles in `goat2-host`, using `openat` +
-//! `O_NOFOLLOW` + `fstat` (zero path-based traversal), full-tree second-pass metadata verification,
-//! and atomic `renameatx_np` (macOS) / raw `SYS_renameat2` (`RENAME_EXCHANGE`, Linux glibc 2.28 safe).
+//! `O_NOFOLLOW` + `fstat` (zero path-based traversal), a full-tree second pass that re-checks
+//! metadata and re-hashes every file's content, and atomic `renameatx_np` (macOS) / raw
+//! `SYS_renameat2` (`RENAME_EXCHANGE`, Linux glibc 2.28 safe).
 
 pub const SWAP_EXCHANGE_FLAG: &str = "--internal-swap-exchange";
 pub const SWAP_VERIFY_AND_EXCHANGE_FLAG: &str = "--internal-verify-and-exchange";
@@ -69,7 +70,8 @@ mod unix_impl {
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum EntryKind {
-        File,
+        /// Regular file with the SHA-256 digest of its content at first-pass time.
+        File(String),
         Dir(Vec<TreeSnapshotEntry>),
         Link(String),
     }
@@ -276,7 +278,7 @@ mod unix_impl {
                 snapshot.push(TreeSnapshotEntry {
                     name: name_bytes,
                     stamp,
-                    kind: EntryKind::File,
+                    kind: EntryKind::File(digest),
                 });
             } else {
                 return Err(());
@@ -285,9 +287,14 @@ mod unix_impl {
         Ok(snapshot)
     }
 
-    /// Second-pass dirfd-anchored metadata re-verification immediately before atomic exchange:
-    /// confirms every directory's entry list and every file/dir/symlink's `(dev, ino, size, mode,
-    /// uid, mtime, ctime)` match the exact snapshot hashed moments earlier.
+    /// Second-pass dirfd-anchored re-verification immediately before atomic exchange: confirms
+    /// every directory's entry list and every file/dir/symlink's `(dev, ino, size, mode, uid,
+    /// mtime, ctime)` match the snapshot taken moments earlier, and re-hashes every regular file.
+    ///
+    /// Metadata alone is not enough: an in-place rewrite of the same length keeps `dev`/`ino`/
+    /// `size`, and on filesystems with coarse timestamps (ext3, many Linux kernels' jiffy-based
+    /// file times, FAT, HFS+) it can land in the same mtime/ctime tick as the first pass, so the
+    /// content digest is compared too.
     fn reverify_snapshot_dirfd(
         dirfd: libc::c_int,
         expected: &[TreeSnapshotEntry],
@@ -306,7 +313,23 @@ mod unix_impl {
                 return Err(());
             }
             match &exp.kind {
-                EntryKind::File => {}
+                EntryKind::File(exp_digest) => {
+                    // SAFETY: openat on verified dirfd with O_NOFOLLOW.
+                    let file_fd = unsafe {
+                        libc::openat(
+                            dirfd,
+                            name_c.as_ptr(),
+                            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                        )
+                    };
+                    if file_fd < 0 {
+                        return Err(());
+                    }
+                    let (digest, stamp) = sha256_and_fstat_reg_fd(file_fd, exp.stamp.uid)?;
+                    if stamp != exp.stamp || &digest != exp_digest {
+                        return Err(());
+                    }
+                }
                 EntryKind::Link(exp_target) => {
                     let mut lbuf = vec![0u8; 4096];
                     // SAFETY: valid dirfd, NUL-terminated name, writable buffer.
@@ -451,7 +474,7 @@ mod unix_impl {
                 let mut lines: Vec<String> = Vec::new();
                 let ftype = st_new.st_mode & libc::S_IFMT;
                 let root_snapshot: Option<(StatStamp, Vec<TreeSnapshotEntry>)>;
-                let file_stamp: Option<StatStamp>;
+                let file_stamp: Option<(StatStamp, String)>;
                 if ftype == libc::S_IFREG {
                     let file_fd = unsafe {
                         libc::openat(
@@ -467,7 +490,7 @@ mod unix_impl {
                         return 10;
                     };
                     lines.push(format!("F\t.\t{}\t{digest}\n", stamp.size));
-                    file_stamp = Some(stamp);
+                    file_stamp = Some((stamp, digest));
                     root_snapshot = None;
                 } else if ftype == libc::S_IFDIR {
                     let root_fd = unsafe {
@@ -519,10 +542,25 @@ mod unix_impl {
                 if st_after.st_dev != st_new.st_dev || st_after.st_ino != st_new.st_ino {
                     return 14;
                 }
-                if let Some(exp_file_stamp) = file_stamp
-                    && StatStamp::from_stat(&st_after) != exp_file_stamp
-                {
-                    return 14;
+                if let Some((exp_file_stamp, exp_digest)) = file_stamp {
+                    if StatStamp::from_stat(&st_after) != exp_file_stamp {
+                        return 14;
+                    }
+                    // Re-hash: a same-length in-place rewrite can keep every stat field.
+                    let file_fd2 = unsafe {
+                        libc::openat(
+                            dirfd,
+                            new_c.as_ptr(),
+                            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                        )
+                    };
+                    if file_fd2 < 0 {
+                        return 14;
+                    }
+                    match sha256_and_fstat_reg_fd(file_fd2, euid) {
+                        Ok((digest, stamp)) if stamp == exp_file_stamp && digest == exp_digest => {}
+                        _ => return 14,
+                    }
                 }
                 if let Some((exp_root_stamp, children)) = root_snapshot {
                     if StatStamp::from_stat(&st_after) != exp_root_stamp {
@@ -576,7 +614,50 @@ mod unix_impl {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        /// Sets explicit modes on every directory and regular file under `root` (root included),
+        /// so test trees do not depend on the process umask (Debian/Ubuntu default to 0002, which
+        /// makes `create_dir_all`/`fs::write` output group-writable and correctly refused).
+        fn set_tree_modes(root: &Path, dir_mode: u32, file_mode: u32) {
+            let meta = std::fs::symlink_metadata(root).unwrap();
+            if meta.is_dir() {
+                std::fs::set_permissions(root, std::fs::Permissions::from_mode(dir_mode)).unwrap();
+                for entry in std::fs::read_dir(root).unwrap() {
+                    set_tree_modes(&entry.unwrap().path(), dir_mode, file_mode);
+                }
+            } else if meta.is_file() {
+                std::fs::set_permissions(root, std::fs::Permissions::from_mode(file_mode)).unwrap();
+            }
+        }
+
+        fn walk_tree(root: &Path) -> Result<Vec<TreeSnapshotEntry>, ()> {
+            let fd = open_dirfd_nofollow(root).expect("open root");
+            // SAFETY: geteuid has no preconditions.
+            let euid = unsafe { libc::geteuid() };
+            let mut lines = Vec::new();
+            let res = walk_manifest_dirfd(fd, "", euid, &mut lines);
+            unsafe { libc::close(fd) };
+            res
+        }
+
+        fn find_entry_mut<'a>(
+            entries: &'a mut [TreeSnapshotEntry],
+            path: &[&str],
+        ) -> &'a mut TreeSnapshotEntry {
+            let (first, rest) = path.split_first().expect("non-empty path");
+            let entry = entries
+                .iter_mut()
+                .find(|e| e.name == first.as_bytes())
+                .expect("entry present");
+            if rest.is_empty() {
+                return entry;
+            }
+            match &mut entry.kind {
+                EntryKind::Dir(children) => find_entry_mut(children, rest),
+                _ => panic!("not a directory"),
+            }
+        }
 
         fn compute_expected_manifest(root: &Path) -> String {
             let mut lines = Vec::new();
@@ -601,6 +682,8 @@ mod unix_impl {
             std::fs::create_dir_all(target_dir.join("Contents/MacOS")).unwrap();
             std::fs::write(new_dir.join("Contents/MacOS/GOAT 2"), b"v2-binary").unwrap();
             std::fs::write(target_dir.join("Contents/MacOS/GOAT 2"), b"v1-binary").unwrap();
+            set_tree_modes(&new_dir, 0o755, 0o644);
+            set_tree_modes(&target_dir, 0o755, 0o644);
 
             let meta = std::fs::symlink_metadata(&new_dir).unwrap();
             let devino = format!("{}:{}", meta.dev(), meta.ino());
@@ -652,6 +735,7 @@ mod unix_impl {
             std::fs::create_dir_all(root.join("Contents/Resources")).unwrap();
             let nested = root.join("Contents/Resources/app.asar");
             std::fs::write(&nested, b"authentic-asar").unwrap();
+            set_tree_modes(&root, 0o755, 0o644);
 
             let root_fd = open_dirfd_nofollow(&root).expect("open root");
             // SAFETY: geteuid has no preconditions.
@@ -660,10 +744,121 @@ mod unix_impl {
             let snap = walk_manifest_dirfd(root_fd, "", euid, &mut lines).expect("walk");
             assert!(reverify_snapshot_dirfd(root_fd, &snap).is_ok());
 
-            // Mutate nested file with same byte length -> ctime/mtime/ino change caught immediately.
+            // Mutate nested file in place with the same byte length. On coarse-timestamp
+            // filesystems this can keep every stat field identical; the content re-hash catches it.
             std::fs::write(&nested, b"mutated!!-asar").unwrap();
             assert!(reverify_snapshot_dirfd(root_fd, &snap).is_err());
             unsafe { libc::close(root_fd) };
+        }
+
+        #[test]
+        fn reverify_snapshot_detects_same_length_rewrite_with_identical_stat_stamp() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path().join("staged.app");
+            std::fs::create_dir_all(root.join("Contents/Resources")).unwrap();
+            let nested = root.join("Contents/Resources/app.asar");
+            std::fs::write(&nested, b"authentic-asar").unwrap();
+            set_tree_modes(&root, 0o755, 0o644);
+
+            let mut snap = walk_tree(&root).expect("walk");
+            std::fs::write(&nested, b"mutated!!-asar").unwrap();
+
+            // Model the worst case deterministically: the rewrite landed in the same timestamp
+            // tick, so the file's (dev, ino, size, mode, uid, mtime, ctime) equal the snapshot.
+            let st = std::fs::symlink_metadata(&nested).unwrap();
+            let entry = find_entry_mut(&mut snap, &["Contents", "Resources", "app.asar"]);
+            assert_eq!(
+                entry.stamp.ino,
+                st.ino() as libc::ino_t,
+                "rewrite kept the inode"
+            );
+            assert_eq!(
+                entry.stamp.size,
+                st.size() as libc::off_t,
+                "rewrite kept the length"
+            );
+            entry.stamp.mtime_sec = st.mtime() as libc::time_t;
+            entry.stamp.mtime_nsec = st.mtime_nsec() as libc::c_long;
+            entry.stamp.ctime_sec = st.ctime() as libc::time_t;
+            entry.stamp.ctime_nsec = st.ctime_nsec() as libc::c_long;
+
+            let root_fd = open_dirfd_nofollow(&root).expect("open root");
+            let res = reverify_snapshot_dirfd(root_fd, &snap);
+            unsafe { libc::close(root_fd) };
+            assert!(
+                res.is_err(),
+                "same-length same-stamp rewrite must be detected"
+            );
+
+            // Authentic content with the same stamp still verifies.
+            std::fs::write(&nested, b"authentic-asar").unwrap();
+            let st = std::fs::symlink_metadata(&nested).unwrap();
+            let entry = find_entry_mut(&mut snap, &["Contents", "Resources", "app.asar"]);
+            entry.stamp.mtime_sec = st.mtime() as libc::time_t;
+            entry.stamp.mtime_nsec = st.mtime_nsec() as libc::c_long;
+            entry.stamp.ctime_sec = st.ctime() as libc::time_t;
+            entry.stamp.ctime_nsec = st.ctime_nsec() as libc::c_long;
+            let root_fd = open_dirfd_nofollow(&root).expect("open root");
+            let res = reverify_snapshot_dirfd(root_fd, &snap);
+            unsafe { libc::close(root_fd) };
+            assert!(res.is_ok());
+        }
+
+        #[test]
+        fn verify_manifest_single_file_root_hashes_content() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let new_file = tmp.path().join("new.AppImage");
+            let target_file = tmp.path().join("GOAT 2.AppImage");
+            std::fs::write(&new_file, b"v2-appimage").unwrap();
+            std::fs::write(&target_file, b"v1-appimage").unwrap();
+            set_tree_modes(&new_file, 0o755, 0o755);
+            let digest = format!("{:x}", Sha256::digest(b"v2-appimage"));
+            let manifest = format!(
+                "{:x}",
+                Sha256::digest(format!("F\t.\t{}\t{digest}\n", b"v2-appimage".len()).as_bytes())
+            );
+            let args = |m: &str| {
+                [
+                    new_file.as_os_str().to_os_string(),
+                    target_file.as_os_str().to_os_string(),
+                    OsString::new(),
+                    OsString::from(m),
+                ]
+            };
+            assert_eq!(run_verify_and_exchange(&args(&manifest), false), 0);
+            std::fs::write(&new_file, b"v2-tampered").unwrap();
+            assert_eq!(run_verify_and_exchange(&args(&manifest), false), 13);
+        }
+
+        #[test]
+        fn walk_rejects_group_or_world_writable_nested_entries() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path().join("staged.app");
+            std::fs::create_dir_all(root.join("Contents/Resources")).unwrap();
+            let nested_dir = root.join("Contents/Resources");
+            let nested_file = nested_dir.join("app.asar");
+            std::fs::write(&nested_file, b"authentic-asar").unwrap();
+            set_tree_modes(&root, 0o755, 0o644);
+            assert!(walk_tree(&root).is_ok());
+
+            for mode in [0o775, 0o757] {
+                std::fs::set_permissions(&nested_dir, std::fs::Permissions::from_mode(mode))
+                    .unwrap();
+                assert!(
+                    walk_tree(&root).is_err(),
+                    "dir mode {mode:o} must be refused"
+                );
+            }
+            std::fs::set_permissions(&nested_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            for mode in [0o664, 0o646] {
+                std::fs::set_permissions(&nested_file, std::fs::Permissions::from_mode(mode))
+                    .unwrap();
+                assert!(
+                    walk_tree(&root).is_err(),
+                    "file mode {mode:o} must be refused"
+                );
+            }
         }
     }
 }
