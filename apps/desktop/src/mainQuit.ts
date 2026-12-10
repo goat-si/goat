@@ -11,6 +11,7 @@ export interface MainQuitContext {
   readonly isInstalled: () => boolean;
   readonly abandonSubsystems: () => void;
   readonly supervisor: HostSupervisor;
+  readonly dataDir?: string;
   readonly mainWindow: () => BrowserWindow | undefined;
   readonly powerGuard: DesktopPowerGuard;
   readonly backgroundThrottling: { releaseAll(): void };
@@ -18,6 +19,7 @@ export interface MainQuitContext {
     clearQuittingForUpdate(): void;
     cancelHandOff(): Promise<void>;
     isQuittingForUpdate(): boolean;
+    stopOwnedEngineGroups?(dataDir: string | undefined, ownedPid: number): Promise<void>;
     dispose(): void;
     installOnQuit(): Promise<boolean>;
   };
@@ -160,18 +162,20 @@ export function createMainQuit(ctx: MainQuitContext): {
         ctx.log(ctx.supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
         if (ctx.isInstalled()) ctx.cua().dispose();
         ctx.powerGuard.releaseAll();
-        await Promise.allSettled([ctx.supervisor.stop(), ...(ctx.isInstalled() ? [ctx.shell().stop()] : [])]);
+        const pid = ctx.supervisor.state.mode === "owned" ? ctx.supervisor.state.pid : null;
+        await Promise.allSettled([
+          ctx.supervisor.stop(),
+          ...(ctx.isInstalled() ? [ctx.shell().stop()] : []),
+          ...(ctx.isInstalled() && ctx.updater().isQuittingForUpdate() && pid !== null ? [ctx.updater().stopOwnedEngineGroups?.(ctx.dataDir, pid)] : []),
+        ]);
         hostStopped = true;
         ctx.log("quit: host stopped or disconnected");
         app.quit();
       })();
     });
-    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-      process.on(signal, () => {
-        quitFromSignal = true;
-        app.quit();
-      });
-    }
+    const quitNow = () => { quitFromSignal = true; app.quit(); };
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, quitNow);
+    if (process.platform === "win32") app.on("session-end" as "will-quit", quitNow);
   }
 
   return { finishWillQuit, registerBeforeQuit };

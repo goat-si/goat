@@ -245,8 +245,21 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       return response === 0 ? "now" : response === 1 ? "when-work-finishes" : "later";
     },
     openVerifiedArtifact: (filePath: string) => shell.openPath(filePath),
+    openUpdateLog: async (logPath: string) => {
+      shell.showItemInFolder(logPath);
+      return true;
+    },
+    hasLiveWindow: () => liveAppWindows().some((win) => isAppUrl(win.webContents.getURL())),
+    forceQuitAndRelaunch: () => {
+      if (process.platform === "darwin" && app.isPackaged) {
+        app.relaunch();
+      } else if (process.platform !== "win32") {
+        app.relaunch();
+      }
+      app.exit(0);
+    },
     quitApp: () => app.quit(),
-    // Windows: the update helper waits for the host this app started (it runs from the install folder).
+    // Windows & Unix: wait for the host this app started (or owns inside the app bundle).
     hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
     log,
   };

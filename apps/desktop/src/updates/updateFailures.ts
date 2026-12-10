@@ -1,5 +1,6 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { desktopText } from "../i18n/desktopText.ts";
+import type { DesktopUpdateErrorDetail, DesktopUpdateStatus } from "./updateMachine.ts";
 // Adapted from apps/desktop/src/updates/updateFailures.ts:30-109 @ 916b5ccc1b2.
 export class UpdaterRequestStalledError extends Error {}
 function errorTag(cause: unknown): string {
@@ -92,4 +93,78 @@ export function isAbandonedCheckFailure(detail: unknown, activeAction: string | 
     activeAction !== undefined &&
     activeAction !== "check"
   );
+}
+
+/** Classifies staging/restart errors into typed FSM error statuses and structured details. */
+export function classifyTypedUpdateError(
+  error: unknown,
+  context: DesktopUpdateErrorDetail["context"],
+  message: string,
+  extra: { readonly logPath?: string; readonly manualDownloadVersion?: string } = {},
+): { readonly status: DesktopUpdateStatus; readonly detail: DesktopUpdateErrorDetail } {
+  const errObj = typeof error === "object" && error !== null
+    ? (error as { code?: unknown; textId?: unknown; requiredBytes?: unknown; availableBytes?: unknown })
+    : null;
+  const code = typeof errObj?.code === "string" ? errObj.code : null;
+  const textId = typeof errObj?.textId === "string" ? errObj.textId : null;
+  const requiredBytes = typeof errObj?.requiredBytes === "number" ? errObj.requiredBytes : undefined;
+  const availableBytes = typeof errObj?.availableBytes === "number" ? errObj.availableBytes : undefined;
+
+  if (code === "ENOSPC" || code === "EDQUOT" || requiredBytes !== undefined) {
+    return {
+      status: "error_disk_space",
+      detail: {
+        context,
+        code: code ?? "ENOSPC",
+        message,
+        ...(requiredBytes !== undefined ? { requiredBytes } : {}),
+        ...(availableBytes !== undefined ? { availableBytes } : {}),
+        ...(extra.logPath ? { logPath: extra.logPath } : {}),
+        ...(extra.manualDownloadVersion ? { manualDownloadVersion: extra.manualDownloadVersion } : {}),
+      },
+    };
+  }
+  if (
+    code === "EROFS" ||
+    textId === "updateInstallTranslocated" ||
+    textId === "updateInstallReadOnly" ||
+    textId === "updateInstallReadOnlyVolume" ||
+    textId === "updateInstallLinuxFlatpak" ||
+    textId === "updateInstallLinuxSnap" ||
+    textId === "updateInstallLinuxNix" ||
+    textId === "updateInstallLinuxReadOnly"
+  ) {
+    return {
+      status: "error_translocated_or_readonly",
+      detail: {
+        context,
+        code: code ?? textId,
+        message,
+        ...(extra.logPath ? { logPath: extra.logPath } : {}),
+        ...(extra.manualDownloadVersion ? { manualDownloadVersion: extra.manualDownloadVersion } : {}),
+      },
+    };
+  }
+  if (code === "EACCES" || code === "EPERM" || textId === "updateInstallNeedsAdmin") {
+    return {
+      status: "error_permission",
+      detail: {
+        context,
+        code: code ?? textId ?? "EACCES",
+        message,
+        ...(extra.logPath ? { logPath: extra.logPath } : {}),
+        ...(extra.manualDownloadVersion ? { manualDownloadVersion: extra.manualDownloadVersion } : {}),
+      },
+    };
+  }
+  return {
+    status: "error_retryable",
+    detail: {
+      context,
+      code: code ?? textId,
+      message,
+      ...(extra.logPath ? { logPath: extra.logPath } : {}),
+      ...(extra.manualDownloadVersion ? { manualDownloadVersion: extra.manualDownloadVersion } : {}),
+    },
+  };
 }

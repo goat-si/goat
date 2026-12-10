@@ -8,6 +8,7 @@ test("classifies installation constraints and describes recovery", () => {
   assert.equal(classifyDesktopUpdateInstallation({ ...writable, appBundlePath: "/private/var/AppTranslocation/a/GOAT.app", readOnlyVolume: true }), "translocated");
   assert.equal(classifyDesktopUpdateInstallation({ ...writable, readOnlyVolume: true }), "read-only-volume");
   assert.equal(classifyDesktopUpdateInstallation({ ...writable, parentWritable: false }), "needs-admin");
-  assert.equal(classifyDesktopUpdateInstallation({ ...writable, platform: "linux", parentWritable: false }), null);
+  assert.equal(classifyDesktopUpdateInstallation({ ...writable, platform: "linux", parentWritable: false }), "needs-admin");
+  assert.equal(classifyDesktopUpdateInstallation({ ...writable, platform: "linux", parentWritable: true, bundleWritable: true }), null);
   for (const reason of ["translocated", "read-only-volume", "needs-admin"] as const) assert.match(getDesktopUpdateInstallationMessage(reason), /servers? this app connects to/i);
 });

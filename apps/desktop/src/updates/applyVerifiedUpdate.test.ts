@@ -184,10 +184,12 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
 
     const attach = deps.calls.find((c) => c.file === "hdiutil" && c.args[0] === "attach");
     assert.ok(attach);
-    const mountDir = attach.args[attach.args.indexOf("-mountpoint") + 1] as string;
-    assert.deepEqual(attach.args, ["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-mountpoint", mountDir, f.downloadedFile]);
-    assert.ok(mountDir.startsWith(join(f.updatesDir, "staging-")));
-    assert.deepEqual(deps.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "detach").map((c) => c.args), [["detach", mountDir]]);
+    const mountParent = attach.args[attach.args.indexOf("-mountrandom") + 1] as string;
+    assert.deepEqual(attach.args, ["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-mountrandom", mountParent, "-plist", f.downloadedFile]);
+    assert.ok(mountParent.startsWith(join(f.updatesDir, "staging-")));
+    const detach = deps.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "detach");
+    assert.equal(detach.length, 1);
+    assert.ok((detach[0]?.args[1] ?? "").startsWith(mountParent));
     assert.equal(deps.calls.some((c) => c.file === "codesign"), false, "unpackaged runs skip codesign");
 
     assert.equal(deps.spawns.length, 1);
@@ -376,7 +378,8 @@ describe("applyVerifiedUpdateInPlace: Windows", () => {
       logPath: join(request.updatesDir, "install-helper.log"),
       helperPid: FAKE_WINDOWS_HELPER_PID,
     });
-    assert.equal(deps.calls.length, 0, "nothing is unpacked or run before the helper");
+    assert.equal(deps.calls.length, 1, "only the W1 pre-quit Authenticode check runs before spawning the helper");
+    assert.match(deps.calls[0]!.file, /powershell\.exe$/i);
     assert.equal(deps.spawns.length, 1);
     const spawn = deps.spawns[0]!;
     assert.equal(spawn.file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");

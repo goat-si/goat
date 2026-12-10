@@ -1,0 +1,187 @@
+import { desktopText, DESKTOP_TEXT_EN, relocalizeDesktopText } from "../i18n/desktopText.ts";
+import type { DesktopUpdateState } from "./updateMachine.ts";
+import type { UpdateInfo } from "./UpdaterPort.ts";
+
+type DesktopTextCatalog = Parameters<typeof relocalizeDesktopText>[2];
+type RestartSnapshot = NonNullable<DesktopUpdateState["restart"]>;
+
+export const INSTALLATION_NOTICE_IDS = [
+  "updateInstallTranslocated",
+  "updateInstallReadOnly",
+  "updateInstallNeedsAdmin",
+  "updateInstallWindowsCustomFolder",
+  "updateInstallLinuxFlatpak",
+  "updateInstallLinuxSnap",
+  "updateInstallLinuxNix",
+  "updateInstallLinuxReadOnly",
+] as const;
+
+export type InstallationNoticeId = (typeof INSTALLATION_NOTICE_IDS)[number];
+
+const RELOCALIZABLE_UPDATE_TEXT_IDS = [
+  "updateArtifactSwap",
+  "updateBackgroundError",
+  "updateRestoreFailed",
+  "updateRefreshFailed",
+  "updateConfirmFailed",
+  "updateCheckReason",
+  "updateAccessDenied",
+  "updateReadOnly",
+  "updateDownloadStopped",
+  "updateDownloadFailed",
+] as const;
+
+export function resolveInstallationNoticeId(notice: string | undefined): InstallationNoticeId | undefined {
+  if (!notice) return undefined;
+  return INSTALLATION_NOTICE_IDS.find((id) => DESKTOP_TEXT_EN[id] === notice);
+}
+
+export function relocalizeUpdateMessage(
+  message: string | null,
+  retainedDiagnostic: { value: string; render: () => string } | null,
+  previous: DesktopTextCatalog,
+): string | null {
+  if (message === null) return null;
+  if (retainedDiagnostic && message === retainedDiagnostic.value) {
+    const next = retainedDiagnostic.render();
+    retainedDiagnostic.value = next;
+    return next;
+  }
+  return relocalizeDesktopText(message, RELOCALIZABLE_UPDATE_TEXT_IDS, previous);
+}
+
+export function renderInstallationNotice(
+  noticeId: InstallationNoticeId | undefined,
+  current: string | undefined,
+): string | undefined {
+  return noticeId ? desktopText(noticeId) : current;
+}
+
+export function parseUpdateInfo(value: unknown): UpdateInfo | null {
+  if (!value || typeof value !== "object") return null;
+  const data = value as Record<string, unknown>;
+  if (typeof data.version !== "string" || !data.version) return null;
+  return {
+    version: data.version,
+    releaseNotes: data.releaseNotes,
+    ...(typeof data.releaseName === "string" ? { releaseName: data.releaseName } : {}),
+    ...(typeof data.releaseDate === "string" ? { releaseDate: data.releaseDate } : {}),
+    ...(typeof data.downloadedFile === "string" ? { downloadedFile: data.downloadedFile } : {}),
+  };
+}
+
+export function parseDownloadProgress(raw: unknown): {
+  percent: number;
+  progress: NonNullable<DesktopUpdateState["progress"]>;
+} | null {
+  if (!raw || typeof raw !== "object") return null;
+  const payload = raw as { percent?: unknown; transferred?: unknown; total?: unknown; bytesPerSecond?: unknown };
+  const percent = payload.percent;
+  if (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100) return null;
+  return {
+    percent,
+    progress: {
+      percent,
+      ...(typeof payload.transferred === "number" && Number.isFinite(payload.transferred) && payload.transferred >= 0
+        ? { transferredBytes: payload.transferred }
+        : {}),
+      ...(typeof payload.total === "number" && Number.isFinite(payload.total) && payload.total >= 0
+        ? { totalBytes: payload.total }
+        : {}),
+      ...(typeof payload.bytesPerSecond === "number" && Number.isFinite(payload.bytesPerSecond) && payload.bytesPerSecond >= 0
+        ? { bytesPerSecond: payload.bytesPerSecond }
+        : {}),
+    },
+  };
+}
+
+export function buildRestartSnapshot(options: {
+  attemptId: string;
+  startedAtMs: number;
+  stallMs: number;
+  activeWorkCount: number | null;
+  preStaged: boolean;
+  stoppingStep?: RestartSnapshot["stoppingStep"];
+}): RestartSnapshot {
+  return {
+    attemptId: options.attemptId,
+    startedAtMs: options.startedAtMs,
+    deadlineMs: options.startedAtMs + options.stallMs,
+    activeWorkCount: options.activeWorkCount,
+    preStaged: options.preStaged,
+    ...(options.stoppingStep !== undefined ? { stoppingStep: options.stoppingStep } : {}),
+  };
+}
+
+export function buildDownloadReadyPatch(options: {
+  status: "staging" | "ready" | "downloaded";
+  version: string;
+  preStaged: boolean;
+  pending: NonNullable<DesktopUpdateState["pendingUpdate"]>;
+  pendingRestartReason: DesktopUpdateState["pendingRestartReason"];
+}): Partial<DesktopUpdateState> {
+  return {
+    status: options.status,
+    availableVersion: options.version,
+    downloadedVersion: options.version,
+    stagedVersion: options.status === "ready" ? options.version : null,
+    stagingPhase: options.status === "staging" ? "mounting" : null,
+    preStaged: options.preStaged,
+    pendingUpdate: options.pending,
+    recoveryStatus: null,
+    downloadPercent: 100,
+    progress: { percent: 100 },
+    message: null,
+    errorContext: null,
+    errorDetail: null,
+    canRetry: options.status !== "staging",
+    pendingRestartReason: options.pendingRestartReason,
+  };
+}
+
+export function buildUnlinkedBundlePatch(updateLogPath?: string): Partial<DesktopUpdateState> {
+  const message = desktopText("updateArtifactSwap");
+  return {
+    status: "unlinked_bundle_restart_required",
+    restart: null,
+    stagingPhase: null,
+    message,
+    errorContext: "install",
+    errorDetail: {
+      context: "environment",
+      code: "ENOENT",
+      message,
+      ...(updateLogPath ? { logPath: updateLogPath } : {}),
+    },
+    canRetry: false,
+  };
+}
+
+export function buildBundleSwapResetPatch(): Partial<DesktopUpdateState> {
+  return {
+    status: "available",
+    downloadedVersion: null,
+    stagedVersion: null,
+    preStaged: false,
+    restart: null,
+    message: desktopText("updateArtifactSwap"),
+    errorContext: "install",
+    canRetry: true,
+  };
+}
+
+export function buildDownloadStartPatch(): Partial<DesktopUpdateState> {
+  return {
+    status: "downloading",
+    downloadedVersion: null,
+    stagedVersion: null,
+    stagingPhase: null,
+    preStaged: false,
+    downloadPercent: 0,
+    progress: { percent: 0 },
+    message: null,
+    errorContext: null,
+    errorDetail: null,
+    canRetry: false,
+  };
+}

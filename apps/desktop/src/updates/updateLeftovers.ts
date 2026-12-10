@@ -299,16 +299,52 @@ export async function sweepStaleStaging(updatesDir: string, deps: LeftoverDeps, 
   return removed;
 }
 
-/** Remove only updater-owned swap paths, and defer while any staging attempt may still own them. */
-export async function sweepSwapSiblings(targetPath: string, updatesDir: string): Promise<string[]> {
+/** File recording a live background-prepared handle inside a staging folder. */
+export const PREPARED_CLAIM_FILENAME = "prepared.json";
+
+async function hasLivePreparedClaim(stagingDir: string): Promise<boolean> {
+  let text: string;
+  try {
+    text = await readFile(join(stagingDir, PREPARED_CLAIM_FILENAME), "utf8");
+  } catch {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(text) as { ownerPid?: unknown };
+    const pid = typeof parsed?.ownerPid === "number" ? parsed.ownerPid : 0;
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "EPERM";
+    }
+  } catch {
+    return false;
+  }
+}
+
+/** Remove only updater-owned swap paths, and defer while any active staging attempt still owns them. */
+export async function sweepSwapSiblings(
+  targetPath: string,
+  updatesDir: string,
+  options: { readonly now?: () => number } = {},
+): Promise<string[]> {
+  const now = (options.now ?? Date.now)();
   const stages = await readdir(updatesDir).catch(() => null);
   if (stages === null) return [];
   for (const name of stages) {
     if (!name.startsWith(STAGING_PREFIX)) continue;
     const dir = join(updatesDir, name);
-    // A helper can exist before its pid marker is written; any remaining stage may own a swap.
-    if (await stagingClaimed(dir) || await helperStillWaiting(dir)) return [];
-    return [];
+    // Defer only when this staging dir is actively claimed, owned by a live waiting helper,
+    // owns a live background-prepared handle, or is still young enough to be starting a helper.
+    if (await stagingClaimed(dir) || await helperStillWaiting(dir) || await hasLivePreparedClaim(dir)) {
+      return [];
+    }
+    const stageInfo = await lstat(dir).catch(() => null);
+    if (stageInfo !== null && !stageInfo.isSymbolicLink() && now - stageInfo.mtimeMs < STALE_STAGING_MS) {
+      return [];
+    }
   }
   // A claim can exist before its staging directory is created.
   const updateRoots = await pathForms(updatesDir);
@@ -322,7 +358,7 @@ export async function sweepSwapSiblings(targetPath: string, updatesDir: string):
     const path = join(parent, name);
     try {
       const info = await lstat(path);
-      if (info.isSymbolicLink() || Date.now() - info.mtimeMs < STALE_STAGING_MS) continue;
+      if (info.isSymbolicLink() || now - info.mtimeMs < STALE_STAGING_MS) continue;
       await rm(path, { recursive: true, force: true });
       removed.push(name);
     } catch {

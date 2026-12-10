@@ -659,6 +659,37 @@ export async function verifyDetachedSignatureFile(
   }
 
   if (oneShotKeys.length > 0) {
+    const normalizedAlg = (signatureAlgorithm ?? "").trim().toLowerCase();
+    // Versioned streaming pre-hash signature mode ("ed25519-sha512"): streams any-size file in 64 KiB
+    // chunks without hitting the 1 GiB single-buffer ceiling, while keeping legacy "ed25519" untouched.
+    if (normalizedAlg === "ed25519-sha512") {
+      const hash = createHash("sha512");
+      const handle = await open(filePath, "r");
+      const buf = Buffer.allocUnsafe(65_536);
+      try {
+        const st = await handle.stat();
+        if (!st.isFile()) return false;
+        for (;;) {
+          const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+          if (bytesRead === 0) break;
+          hash.update(buf.subarray(0, bytesRead));
+        }
+      } finally {
+        await handle.close();
+      }
+      const prehashPayload = Buffer.concat([Buffer.from("goat2-ed25519-sha512\0", "utf8"), hash.digest()]);
+      for (const key of oneShotKeys) {
+        try {
+          if (verify(null, prehashPayload, key, signature)) {
+            return true;
+          }
+        } catch {
+          // Try next key.
+        }
+      }
+      return false;
+    }
+
     if (fileSizeBytes > maxEd25519Bytes) {
       throw new UpdateDiagnostic("updateDiagnostic50");
     }

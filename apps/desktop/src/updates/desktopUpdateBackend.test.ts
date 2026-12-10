@@ -324,19 +324,9 @@ describe("createDesktopUpdaterBackend", () => {
       assert.equal(check.state.status, "available");
       assert.equal(check.state.availableVersion, "1.2.0");
 
-      const dl = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent)) as {
-        accepted: boolean;
-        completed: boolean;
-        state: DesktopUpdateState;
-      };
-      assert.equal(dl.completed, true);
-      assert.equal(dl.state.status, "downloaded");
-
-      const install = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as {
-        accepted: boolean;
-        completed: boolean;
-        state: DesktopUpdateState;
-      };
+      const dl = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent)) as { accepted: boolean; completed: boolean; state: DesktopUpdateState };
+      assert.deepEqual([dl.completed, dl.state.status, dl.state.downloadedVersion, dl.state.stagedVersion], [true, "ready", "1.2.0", "1.2.0"]);
+      const install = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as { accepted: boolean; completed: boolean; state: DesktopUpdateState };
       assert.equal(install.completed, true);
       // The .dmg is never handed to Finder: mounted privately and staged; a detached helper swaps the app after quit.
       assert.deepEqual(openedFiles, []);
@@ -352,7 +342,8 @@ describe("createDesktopUpdaterBackend", () => {
       assert.ok(broadcastStatuses.includes("checking"));
       assert.ok(broadcastStatuses.includes("available"));
       assert.ok(broadcastStatuses.includes("downloading"));
-      assert.ok(broadcastStatuses.includes("downloaded"));
+      assert.ok(broadcastStatuses.includes("staging"));
+      assert.ok(broadcastStatuses.includes("ready"));
     } finally {
       backend.dispose();
     }
