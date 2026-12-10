@@ -21,7 +21,10 @@ interface EditingDetail {
   };
 }
 
-type EditingSubject = Pick<EditingDetail, "author" | "capabilities" | "viewer" | "viewerPermissions">;
+type EditingSubject = Pick<
+  EditingDetail,
+  "author" | "capabilities" | "viewer" | "viewerPermissions"
+>;
 
 function sameLogin(one: string | null | undefined, other: string | null | undefined): boolean {
   if (one == null || other == null) return false;

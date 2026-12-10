@@ -1,4 +1,8 @@
-type RunFields = { lastRun?: { status: string; dispatchStatus: string } | undefined; lastRunStatus: string; lastRunError?: string | null | undefined };
+type RunFields = {
+  lastRun?: { status: string; dispatchStatus: string } | undefined;
+  lastRunStatus: string;
+  lastRunError?: string | null | undefined;
+};
 
 // Older servers wrote the bare terminal status into lastRunError; a client showing the
 // badge drops that repeat and keeps a real reason.

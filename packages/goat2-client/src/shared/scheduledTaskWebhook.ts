@@ -8,7 +8,11 @@ export type WebhookFilterOp = "equals" | "notEquals" | "startsWith" | "in" | "ex
 
 /** A saved filter as the server returns it. */
 export type WebhookFilterValue =
-  | { readonly path: string; readonly op: "equals" | "notEquals" | "startsWith"; readonly value: string }
+  | {
+      readonly path: string;
+      readonly op: "equals" | "notEquals" | "startsWith";
+      readonly value: string;
+    }
   | { readonly path: string; readonly op: "in"; readonly value: ReadonlyArray<string> }
   | { readonly path: string; readonly op: "exists" };
 
