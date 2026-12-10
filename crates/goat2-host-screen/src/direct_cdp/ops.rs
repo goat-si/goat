@@ -72,8 +72,9 @@ pub(crate) async fn observe_value(
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
     let raw = if let Some(dialog) = &dialog {
-        // A pending dialog blocks the page's scripts: report the dialog only (observation.ts).
-        let url = handle.with_tab(|t| t.url.clone()).unwrap_or_default();
+        // A pending dialog blocks the page's scripts: report the dialog only (observation.ts). The
+        // field values the URL might carry cannot be read while it is open, so the URL is withheld.
+        let url = crate::secrets::redact::replacement();
         json!({
             "url": url,
             "title": "",

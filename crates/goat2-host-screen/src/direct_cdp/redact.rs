@@ -774,11 +774,22 @@ pub(crate) fn decide_screenshot_frame(frame: &CollectedFrame, secrets: &[String]
         .iter()
         .filter(|t| unsafe_text(&t.text, secrets))
         .map(|t| t.index)
+        .collect::<Vec<_>>();
+    // A secret split across adjacent text runs (spans, inline nodes) is invisible to the per-run
+    // check: the runs not already masked are joined (with and without a space between them) and
+    // checked once more; a match that no single run explains masks every text run.
+    let rest: Vec<&str> = frame
+        .texts
+        .iter()
+        .filter(|t| !mask.contains(&t.index))
+        .map(|t| t.text.as_str())
         .collect();
+    let split_secret =
+        unsafe_text(&rest.concat(), secrets) || unsafe_text(&rest.join(" "), secrets);
     FrameDecision {
         show,
         mask,
-        mask_all_text: frame.overflow,
+        mask_all_text: frame.overflow || split_secret,
     }
 }
 #[cfg(test)]

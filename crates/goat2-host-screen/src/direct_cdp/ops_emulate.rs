@@ -226,6 +226,18 @@ fn has_foreign_frame(tree: &Value) -> bool {
 }
 
 fn holds_secret(text: &str, known: &[String]) -> bool {
+    // Checked strings are joined by newlines; text rendered side by side from separate nodes is
+    // checked joined with a space and with nothing between the parts too.
+    [
+        text.to_owned(),
+        text.replace('\n', " "),
+        text.replace('\n', ""),
+    ]
+    .iter()
+    .any(|joined| holds_secret_in(joined, known))
+}
+
+fn holds_secret_in(text: &str, known: &[String]) -> bool {
     super::redact::redact_observed_text(text) != text
         || super::redact::contains_luhn_card_number(text)
         || known
