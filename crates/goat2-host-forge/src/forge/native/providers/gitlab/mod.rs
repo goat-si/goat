@@ -202,7 +202,7 @@ fn admit(request: &PullRequestRef, identity: &CredentialIdentity) -> Result<MrKe
         _ => return Err(ForgeError::Transport),
     };
     if identity.provider() != "gitlab"
-        || authority.to_ascii_lowercase() != request.host.to_ascii_lowercase()
+        || !authority.eq_ignore_ascii_case(&request.host)
         || !valid_repository(&request.repository)
     {
         return Err(ForgeError::Transport);
@@ -381,7 +381,8 @@ fn boxed(error: ForgeError) -> ForgeBackendError {
 }
 
 impl GitLabBackend {
-    /// Admit the call synchronously, then run it: the fence is checked before the first request.
+    /// Admit the call synchronously, then run it. The fence is checked right before every request
+    /// (`GitLabApi::with_fence`), so a credential invalidated after admission sends nothing more.
     fn start<T: Send + 'static>(
         &self,
         request: &PullRequestRef,
@@ -399,9 +400,8 @@ impl GitLabBackend {
             let result = async {
                 let token = shared.token(&identity, value).await?;
                 let client = shared.client(identity.origin())?;
-                fence.run(|| ())?;
                 let call = Call {
-                    api: GitLabApi::new(client, token, identity),
+                    api: GitLabApi::new(client, token, identity).with_fence(fence),
                     key,
                 };
                 run(call).await

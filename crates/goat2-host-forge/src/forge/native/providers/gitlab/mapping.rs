@@ -100,12 +100,15 @@ pub(crate) fn percent_decode(value: &str) -> Result<String, ()> {
     String::from_utf8(out).map_err(|_| ())
 }
 
-/// The helper's `containsCredential`: any string anywhere in the answer that contains the token.
+/// The helper's `containsCredential` (server side): any string or object key anywhere in the
+/// answer that contains the token.
 pub(crate) fn contains_credential(value: &Value, token: &str) -> bool {
     match value {
         Value::String(text) => !token.is_empty() && text.contains(token),
         Value::Array(items) => items.iter().any(|item| contains_credential(item, token)),
-        Value::Object(map) => map.values().any(|item| contains_credential(item, token)),
+        Value::Object(map) => map.iter().any(|(key, item)| {
+            (!token.is_empty() && key.contains(token)) || contains_credential(item, token)
+        }),
         _ => false,
     }
 }

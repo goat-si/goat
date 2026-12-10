@@ -10,8 +10,8 @@ use reqwest::header::HeaderMap;
 use serde_json::Value;
 
 use super::super::super::{ForgeAuth, ForgeHttpClient, ForgeHttpError, ForgeMethod, ForgeRequest};
-use crate::forge::ForgeError;
 use crate::forge::credentials::CredentialIdentity;
+use crate::forge::{DispatchFence, ForgeError};
 use crate::secrets::SecretValue;
 
 /// The helper's per-read cap (`gitlab.ts` RAW_LIMIT); also the client's body limit.
@@ -55,11 +55,14 @@ impl GlError {
     pub fn into_forge(self) -> ForgeError {
         match self {
             Self::Http { status: 401 } => ForgeError::Unavailable,
-            Self::Http { .. } | Self::Transport | Self::UnknownOutcome | Self::Decode => {
-                ForgeError::Transport
-            }
+            // A glab child that timed out was a command failure too; the operation's own budget
+            // (mod.rs) is what answers `Timeout`, like the host's deadline on a helper call.
+            Self::Http { .. }
+            | Self::Transport
+            | Self::UnknownOutcome
+            | Self::Decode
+            | Self::Timeout => ForgeError::Transport,
             Self::RateLimited { retry_at } => ForgeError::RateLimited { retry_at },
-            Self::Timeout => ForgeError::Timeout,
             Self::TooLarge => ForgeError::PayloadTooLarge,
             Self::Forge(error) => error,
         }
@@ -114,6 +117,7 @@ pub(crate) struct GitLabApi {
     http: ForgeHttpClient,
     token: SecretValue,
     identity: CredentialIdentity,
+    fence: Option<DispatchFence>,
 }
 
 impl std::fmt::Debug for GitLabApi {
@@ -130,7 +134,15 @@ impl GitLabApi {
             http,
             token,
             identity,
+            fence: None,
         }
+    }
+
+    /// Check `fence` immediately before every request: a credential replaced or revoked since
+    /// admission sends nothing more (the helper fenced each frame write the same way).
+    pub fn with_fence(mut self, fence: DispatchFence) -> Self {
+        self.fence = Some(fence);
+        self
     }
 
     pub fn origin(&self) -> &str {
@@ -208,6 +220,10 @@ impl GitLabApi {
         if let Some(body) = body {
             request = request.json(body);
         }
+        // The request is fully built; nothing awaits between the fence check and the send.
+        if let Some(fence) = &self.fence {
+            fence.run(|| ()).map_err(GlError::Forge)?;
+        }
         let response = self.http.send(request).await.map_err(from_http)?;
         let status = response.status();
         if (200..300).contains(&status) {
@@ -217,10 +233,17 @@ impl GitLabApi {
                 body: response.into_body(),
             });
         }
-        Err(response
+        // glab's stderr carried GitLab's message; the helper classified rate limits by its text
+        // (apps/forge-helper/src/host/process.ts) whatever the status.
+        let limited = rate_limit_text(response.body());
+        let error = response
             .error_for_status()
             .err()
-            .map_or(GlError::Http { status }, from_http))
+            .map_or(GlError::Http { status }, from_http);
+        Err(match error {
+            GlError::Http { .. } if limited => GlError::RateLimited { retry_at: None },
+            other => other,
+        })
     }
 
     async fn split_page(&self, paged: &PagedPath) -> Result<Answer, GlError> {
@@ -313,7 +336,7 @@ impl SplitState {
 fn smallest_factor(value: usize) -> usize {
     let mut factor = 2;
     while factor * factor <= value {
-        if value % factor == 0 {
+        if value.is_multiple_of(factor) {
             return factor;
         }
         factor += 1;
@@ -386,10 +409,30 @@ fn positive(value: &str) -> Option<usize> {
 
 /// `/api/v4/<path>` for a relative API path; an absolute or scheme-bearing path is refused.
 fn rest_path(path: &str) -> Result<String, GlError> {
-    if path.is_empty() || path.starts_with('/') || path.contains("://") || path.contains("..") {
+    let route = path.split('?').next().unwrap_or("");
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains("://")
+        || route
+            .split('/')
+            .any(|segment| matches!(segment, "" | "." | ".."))
+    {
         return Err(GlError::Transport);
     }
     Ok(format!("/api/v4/{path}"))
+}
+
+/// `process.ts` `classify`: GitLab's message names a rate limit.
+fn rate_limit_text(body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body).to_lowercase();
+    [
+        "api rate limit",
+        "rate limit exceeded",
+        "secondary rate limit",
+        "too many requests",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
 }
 
 /// `encodeURIComponent`: everything but `A-Z a-z 0-9 - _ . ! ~ * ' ( )` percent-encoded (UTF-8).
@@ -436,6 +479,13 @@ mod tests {
         );
         assert!(rest_path("/projects").is_err());
         assert!(rest_path("https://evil").is_err());
+        assert!(rest_path("projects/../user").is_err());
+        assert!(rest_path("projects//x").is_err());
+        assert!(rest_path("projects/group%2Ffoo..bar").is_ok());
+        assert!(rate_limit_text(
+            br#"{"message":"403 Forbidden - API rate limit exceeded"}"#
+        ));
+        assert!(!rate_limit_text(br#"{"message":"403 Forbidden"}"#));
         assert_eq!(rest_path("user").unwrap(), "/api/v4/user");
     }
 

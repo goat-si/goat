@@ -242,6 +242,34 @@ async fn an_invalidated_fence_sends_nothing() {
 }
 
 struct Fixed(CredentialSnapshot);
+
+/// A credential invalidated after the dispatch was admitted sends nothing: the fence is checked
+/// right before each request, not only at admission.
+#[tokio::test]
+async fn invalidation_after_admission_stops_every_request() {
+    let fixture = Fixture::load("comment-write");
+    let server = super::testkit::Server::start_fixture(&fixture).await;
+    let backend = GitLabBackend::for_tests(Glab::from_path());
+    let snap = snapshot(&server.origin);
+    let value = SecretValue::new(TOKEN);
+    let live = fence(&snap);
+    let dispatched = backend.dispatch_pr_write(
+        &request(&server.host),
+        "pr.comment",
+        &json!({"body": "Looks good"}),
+        snap.identity(),
+        Some(&value),
+        live.clone(),
+    );
+    live.invalidated
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(answer(dispatched).await.is_err());
+    assert_eq!(
+        server.served(),
+        0,
+        "no request may leave after invalidation"
+    );
+}
 #[async_trait]
 impl CredentialSource for Fixed {
     async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {

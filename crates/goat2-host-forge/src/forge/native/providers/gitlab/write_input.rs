@@ -156,7 +156,7 @@ fn positive(value: Option<&Value>) -> bool {
         v.as_u64()
             .is_some_and(|n| n > 0 && n <= 9_007_199_254_740_991)
             || v.as_f64()
-                .is_some_and(|f| f.fract() == 0.0 && f >= 1.0 && f <= 9_007_199_254_740_991.0)
+                .is_some_and(|f| f.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(&f))
     })
 }
 fn optional(input: &Obj, key: &str, check: impl Fn(Option<&Value>) -> bool) -> bool {
@@ -668,7 +668,7 @@ pub(crate) fn is_write_result(method: &str, result: &Value, key: &MrKey) -> bool
                 && object.get("summary").is_none_or(|summary| {
                     summary["host"] == Value::String(key.host.clone())
                         && summary["repository"] == Value::String(key.repository.clone())
-                        && summary["number"] == Value::from(key.number)
+                        && summary["number"] == key.number
                 })
         }
         _ => object.is_empty(),

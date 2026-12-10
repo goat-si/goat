@@ -40,6 +40,8 @@ pub(crate) struct Exchange {
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     content_type: Option<&'static str>,
+    /// The helper may or may not have reached it (recorder `optional`); unused is fine.
+    optional: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -135,6 +137,7 @@ impl Fixture {
                         .unwrap_or_default(),
                     body,
                     content_type,
+                    optional: exchange["optional"] == Value::Bool(true),
                 }
             })
             .collect();
@@ -228,7 +231,7 @@ impl Server {
         let state = self.state.lock().expect("replay state");
         let mut problems = state.problems.clone();
         for (exchange, used) in &state.exchanges {
-            if !used {
+            if !used && !exchange.optional {
                 problems.push(format!(
                     "unused exchange {} {}",
                     exchange.method, exchange.path
@@ -370,13 +373,19 @@ fn same_error(left: &ForgeError, right: &ForgeError) -> bool {
     std::mem::discriminant(left) == std::mem::discriminant(right)
 }
 
-/// `syncedAt` is the helper's clock: accept any string where the fixture says `{{syncedAt}}`.
+/// `syncedAt` is the helper's clock: accept any RFC 3339 instant where the fixture says
+/// `{{syncedAt}}`.
 fn normalize(actual: &mut Value, expected: &Value) {
     match (actual, expected) {
         (Value::Object(actual), Value::Object(expected)) => {
             for (key, value) in actual.iter_mut() {
                 if let Some(want) = expected.get(key) {
-                    if key == "syncedAt" && want == "{{syncedAt}}" && value.is_string() {
+                    if key == "syncedAt"
+                        && want == "{{syncedAt}}"
+                        && value
+                            .as_str()
+                            .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_ok())
+                    {
                         *value = want.clone();
                     } else {
                         normalize(value, want);

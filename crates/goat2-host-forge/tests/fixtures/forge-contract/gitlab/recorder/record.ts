@@ -79,13 +79,22 @@ for (const name of names) {
       credential = {...identity.result, source:'glab-cli'};
     } else if (scenario.credential) credential = {...credential, ...scenario.credential};
     const frame = await send(3, scenario.rpc.method, {...scenario.rpc.params, cwd:repo, credential});
-    if (remaining.length) problems.push(`${name}: unused exchange(s): ${remaining.map(x => `${x.request.method} ${x.request.path}`).join(', ')}`);
+    // `optional: true` marks an exchange the helper may or may not reach (concurrent reads it
+    // abandons after another one failed); every other exchange must be used.
+    const unused = remaining.filter(x => x.optional !== true);
+    if (unused.length) problems.push(`${name}: unused exchange(s): ${unused.map(x => `${x.request.method} ${x.request.path}`).join(', ')}`);
     if (problems.length) throw Error(problems.join('\n'));
     if (!frame.error && !Object.hasOwn(frame, 'result')) throw Error(`${name}: missing result`);
     const sanitize = value => JSON.parse(JSON.stringify(value, (key, item) => key === 'syncedAt' ? '{{syncedAt}}' : typeof item === 'string' ? item.replaceAll(origin, '{{origin}}').replaceAll(host, '{{host}}').replaceAll(token, '{{token}}') : item));
     // Concurrent glab children reach the matcher in varying order: keep the scenario's order so a
     // recording is reproducible. The Rust replay matches requests regardless of order.
-    const exchanges = recorded.sort((a, b) => a.index - b.index).map(({index: _index, ...exchange}) => exchange);
+    // Written from the scenario (a match is exact), so a recording does not depend on which
+    // optional exchanges this run happened to reach.
+    const used = new Set(recorded.map(x => x.index));
+    const exchanges = scenario.exchanges.flatMap((x, index) => used.has(index) || x.optional === true ? [{
+      request: {method: x.request.method, path: x.request.path === 'graphql' ? '/api/graphql' : `/api/v4/${x.request.path}`, ...(x.request.json === undefined ? {} : {json: x.request.json})},
+      response: x.response, ...(x.optional === true ? {optional: true} : {}),
+    }] : []);
     const fixture = sanitize({name, provider:'gitlab', rpc:{method:scenario.rpc.method, params:scenario.rpc.params, ...(frame.error ? {error:frame.error.code} : {result:frame.result})}, exchanges});
     await writeFile(join(root, `${name}.json`), JSON.stringify(fixture, null, 2) + '\n');
     console.log(`${name}: recorded ${recorded.length} exchange(s)`);
