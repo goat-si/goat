@@ -97,7 +97,7 @@ func TestDirectAddrCacheDialPathNeverWaitsForTheFile(t *testing.T) {
 
 	t.Run("the file still being read", func(t *testing.T) {
 		path, feed := slowFile(t)
-		c := NewDirectAddrCacheLoading(path)
+		c := LoadDirectAddrCache(path)
 		node, pub := expired(c)
 		within(t, "Hints dropping an expired entry", func() { c.Hints(node.nodeID, pub) }, func() { feed(nil) })
 		other, _ := cacheNode(t)
@@ -128,12 +128,12 @@ func waitStored(t *testing.T, c *DirectAddrCache, nodeID string) {
 	}
 }
 
-// The file may be read after this run already changed the cache (NewDirectAddrCacheLoading on slow storage). What the
+// The file may be read after this run already changed the cache (LoadDirectAddrCache on slow storage). What the
 // file alone holds survives, and what this run stored, emptied or forgot wins: the file is written with both, and a
 // node this run dropped does not come back from it.
 func TestDirectAddrCacheFileReadLateKeepsWhatThisRunChanged(t *testing.T) {
 	path, feed := slowFile(t)
-	c := NewDirectAddrCacheLoading(path)
+	c := LoadDirectAddrCache(path)
 	phone, err := NewIdentity()
 	if err != nil {
 		t.Fatal(err)

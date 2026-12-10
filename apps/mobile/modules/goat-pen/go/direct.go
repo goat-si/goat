@@ -29,7 +29,7 @@ func SetDirectAddrCacheFile(path string) {
 	if path == direct.path {
 		return
 	}
-	direct.path, direct.cache = path, mobile.NewDirectAddrCacheLoading(path)
+	direct.path, direct.cache = path, mobile.LoadDirectAddrCache(path)
 }
 
 // NodeWithDirectHints describes a node for a dial: the relays the node itself told this phone earlier, then its saved
