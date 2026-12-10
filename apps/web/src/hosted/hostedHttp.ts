@@ -144,7 +144,7 @@ export function hostedHttp(): HostedHttp | null {
   return fetcher === null ? null : { fetch: fetcher, base: HOSTED_HTTP_ORIGIN };
 }
 
-/** HTTP to the connected host for larger media/asset payloads (up to 50 MiB), falling back to `hostedHttp()`. */
+/** HTTP to the connected host for larger media/asset payloads (up to 64 MiB), falling back to `hostedHttp()`. */
 export function hostedAssetHttp(): HostedHttp | null {
   const fetcher = assetSource?.() ?? source?.() ?? null;
   return fetcher === null ? null : { fetch: fetcher, base: HOSTED_HTTP_ORIGIN };
@@ -183,7 +183,7 @@ export function parseSafeHostedBlobMime(rawContentType: string | null | undefine
 /**
  * Fetches a host-minted `/api/assets/...` path over the open Pen E2EE session and returns a same-origin `blob:` URL
  * backed by a bounded LRU cache. Fails closed (`null`) when disconnected, on unsafe MIME types (e.g. HTML/SVG),
- * oversized payloads (> 50 MiB), or when the hosted session epoch changes mid-flight.
+ * oversized payloads (> 64 MiB), or when the hosted session epoch changes mid-flight.
  */
 export async function fetchHostedAssetBlobUrl(relativeUrl: string): Promise<string | null> {
   const normalizedPath = normalizeHostedAssetPath(relativeUrl);

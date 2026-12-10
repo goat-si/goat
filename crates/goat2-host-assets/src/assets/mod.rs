@@ -358,6 +358,7 @@ pub enum AssetSource {
         ino: u64,
         mime: String,
         thread_id: Option<ThreadId>,
+        allowed_network_root: Option<PathBuf>,
     },
     NativeAppIcon {
         cache_filename: String,

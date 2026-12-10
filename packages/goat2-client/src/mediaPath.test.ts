@@ -65,13 +65,13 @@ describe("mediaPath (shared Web/Desktop/Mobile media & path helpers)", () => {
   });
 
   it("expands ~/ when cwd implies home and preserves ~/ verbatim otherwise", () => {
-    expect(inferHomeFromCwd("/Users/jun/Developer/goat")).toBe("/Users/jun");
+    expect(inferHomeFromCwd("/Users/alice/Developer/goat")).toBe("/Users/alice");
     expect(inferHomeFromCwd("/home/dev/project")).toBe("/home/dev");
-    expect(inferHomeFromCwd("C:\\Users\\jun\\repo")).toBe("C:\\Users\\jun");
+    expect(inferHomeFromCwd("C:\\Users\\alice\\repo")).toBe("C:\\Users\\alice");
     expect(inferHomeFromCwd("/tmp/scratch")).toBeUndefined();
 
-    expect(expandHomeWithCwd("~/.gestalt/doc.md", "/Users/jun/Developer/goat")).toBe(
-      "/Users/jun/.gestalt/doc.md",
+    expect(expandHomeWithCwd("~/.gestalt/doc.md", "/Users/alice/Developer/goat")).toBe(
+      "/Users/alice/.gestalt/doc.md",
     );
     expect(expandHomeWithCwd("~/.gestalt/doc.md", "/tmp/scratch")).toBe("~/.gestalt/doc.md");
   });

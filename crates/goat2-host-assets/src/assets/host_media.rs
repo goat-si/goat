@@ -272,13 +272,42 @@ fn open_canonical_no_follow(
     Ok((file, meta.len(), dev, ino))
 }
 
+/// Normalizes a Windows path (stripping `\\?\` / `\\?\UNC\`, converting `/` -> `\`, trimming
+/// trailing `\` unless drive root like `C:\`, and lowercasing) and checks whether `path` is equal
+/// to `root` or strictly nested below `root` on a `\` component boundary (preventing
+/// `\\server\share` from matching `\\server\share2\secret.png`).
+pub(crate) fn path_within_windows_root(path: &Path, root: &Path) -> bool {
+    fn fold(p: &Path) -> String {
+        let stripped = super::agent_files::strip_verbatim(&p.to_string_lossy());
+        let mut s = stripped.replace('/', "\\").to_lowercase();
+        while s.len() > 1 && s.ends_with('\\') && !(s.len() == 3 && s.as_bytes()[1] == b':') {
+            s.pop();
+        }
+        s
+    }
+    let p = fold(path);
+    let r = fold(root);
+    if r.is_empty() {
+        return false;
+    }
+    if p == r {
+        return true;
+    }
+    if r.ends_with('\\') {
+        p.starts_with(&r)
+    } else {
+        p.strip_prefix(&r)
+            .is_some_and(|rest| rest.starts_with('\\'))
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn open_windows_handle_verified(
     canonical_path: &Path,
     allowed_network_root: Option<&Path>,
-    guard: &InternalGuard,
-    scope: Option<&ThreadInternalScope>,
+    internal_check: Option<(&InternalGuard, Option<&ThreadInternalScope>)>,
 ) -> Result<(File, u64, PathBuf), HostMediaReject> {
+    use std::os::windows::ffi::OsStringExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
 
@@ -333,13 +362,7 @@ pub(crate) fn open_windows_handle_verified(
     if file_io::is_network_path(&final_path) {
         let allowed = allowed_network_root
             .and_then(|r| std::fs::canonicalize(r).ok())
-            .map(|p| PathBuf::from(super::agent_files::strip_verbatim(&p.to_string_lossy())))
-            .is_some_and(|rr| {
-                final_path
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .starts_with(&rr.to_string_lossy().to_lowercase())
-            });
+            .is_some_and(|rr| path_within_windows_root(&final_path, &rr));
         if !allowed {
             return Err(HostMediaReject::Outside);
         }
@@ -347,7 +370,9 @@ pub(crate) fn open_windows_handle_verified(
     if policy::is_sensitive_path(&final_path, AccessPurpose::MediaAsset) {
         return Err(HostMediaReject::Sensitive);
     }
-    if guard.is_blocked_resolved_for(&final_path, AccessPurpose::MediaAsset, scope) {
+    if let Some((guard, scope)) = internal_check
+        && guard.is_blocked_resolved_for(&final_path, AccessPurpose::MediaAsset, scope)
+    {
         return Err(HostMediaReject::Outside);
     }
     let expected_str = super::agent_files::strip_verbatim(&canonical_path.to_string_lossy());
@@ -361,8 +386,8 @@ pub(crate) fn open_windows_handle_verified(
 impl AssetService {
     fn thread_internal_scope(&self, thread_id: Option<&ThreadId>) -> Option<ThreadInternalScope> {
         let tid = thread_id?;
-        let card = self.store.card(tid);
-        Some(ThreadInternalScope::from_card(tid, card.as_ref()))
+        let card = self.store.card(tid)?;
+        Some(ThreadInternalScope::from_card(tid, Some(&card)))
     }
 
     /// Resolves and opens an owner-authorized local media/document file for minting, returning the
@@ -453,7 +478,13 @@ impl AssetService {
             let allowed = allowed_network_root
                 .as_deref()
                 .and_then(|r| std::fs::canonicalize(r).ok())
-                .is_some_and(|rr| canonical_path.starts_with(&rr));
+                .is_some_and(|rr| {
+                    if cfg!(windows) {
+                        path_within_windows_root(&canonical_path, &rr)
+                    } else {
+                        canonical_path.starts_with(&rr)
+                    }
+                });
             if !allowed {
                 return Err(HostMediaReject::Outside);
             }
@@ -465,8 +496,7 @@ impl AssetService {
         let (mut file, file_len, canonical_path) = open_windows_handle_verified(
             &canonical_path,
             allowed_network_root.as_deref(),
-            &guard,
-            scope.as_ref(),
+            Some((&guard, scope.as_ref())),
         )?;
         #[cfg(not(any(unix, windows)))]
         let (mut file, file_len) = {
@@ -492,6 +522,7 @@ impl AssetService {
             ino,
             mime: mime.to_owned(),
             thread_id: thread_id.cloned(),
+            allowed_network_root,
         };
         Ok((source, file, name, mime.to_owned()))
     }
@@ -505,6 +536,7 @@ impl AssetService {
         #[cfg(unix)] pinned_ino: u64,
         expected_mime: &str,
         thread_id: Option<&ThreadId>,
+        allowed_network_root: Option<&Path>,
     ) -> Result<(File, String), AssetError> {
         let guard =
             InternalGuard::new(self.internal_dir.as_deref()).map_err(|_| AssetError::Outside)?;
@@ -518,13 +550,30 @@ impl AssetService {
         {
             return Err(AssetError::Outside);
         }
+        if file_io::is_network_path(canonical_path) {
+            let allowed = allowed_network_root
+                .and_then(|r| std::fs::canonicalize(r).ok())
+                .is_some_and(|rr| {
+                    if cfg!(windows) {
+                        path_within_windows_root(canonical_path, &rr)
+                    } else {
+                        canonical_path.starts_with(&rr)
+                    }
+                });
+            if !allowed {
+                return Err(AssetError::Outside);
+            }
+        }
 
         #[cfg(unix)]
         let (mut file, file_len, _, _) =
             open_canonical_no_follow(canonical_path, Some((pinned_dev, pinned_ino)))?;
         #[cfg(windows)]
-        let (mut file, file_len, _) =
-            open_windows_handle_verified(canonical_path, None, &guard, scope.as_ref())?;
+        let (mut file, file_len, _) = open_windows_handle_verified(
+            canonical_path,
+            allowed_network_root,
+            Some((&guard, scope.as_ref())),
+        )?;
         #[cfg(not(any(unix, windows)))]
         let (mut file, file_len) = {
             let file = File::open(canonical_path).map_err(|_| AssetError::NotFound)?;
@@ -812,5 +861,44 @@ mod tests {
         std::fs::write(&replacement, VALID_PNG).unwrap();
         std::fs::rename(&replacement, &real_png).unwrap();
         assert_eq!(assets.serve(token).unwrap_err(), AssetError::NotFound);
+    }
+}
+
+#[cfg(test)]
+mod windows_path_tests {
+    use super::path_within_windows_root;
+    use std::path::Path;
+
+    #[test]
+    fn windows_root_boundary_and_verbatim_prefix_matching() {
+        assert!(path_within_windows_root(
+            Path::new(r"\\server\share\docs\shot.png"),
+            Path::new(r"\\?\UNC\server\share"),
+        ));
+        assert!(path_within_windows_root(
+            Path::new(r"\\?\UNC\SERVER\Share\docs\shot.png"),
+            Path::new(r"\\server\share\"),
+        ));
+        assert!(path_within_windows_root(
+            Path::new(r"\\server\share"),
+            Path::new(r"\\?\UNC\server\share"),
+        ));
+        // Component boundary: `\\server\share` MUST NOT match `\\server\share2\secret.png`!
+        assert!(!path_within_windows_root(
+            Path::new(r"\\server\share2\secret.png"),
+            Path::new(r"\\server\share"),
+        ));
+        assert!(!path_within_windows_root(
+            Path::new(r"\\?\UNC\server\share2\secret.png"),
+            Path::new(r"\\?\UNC\server\share"),
+        ));
+        assert!(path_within_windows_root(
+            Path::new(r"C:\Repo\img.png"),
+            Path::new(r"\\?\c:\repo"),
+        ));
+        assert!(!path_within_windows_root(
+            Path::new(r"C:\Repo2\img.png"),
+            Path::new(r"\\?\c:\repo"),
+        ));
     }
 }

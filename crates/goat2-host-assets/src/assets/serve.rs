@@ -47,6 +47,7 @@ impl AssetService {
                 ino,
                 mime,
                 thread_id,
+                allowed_network_root,
             } => {
                 let (file, verified_mime) = self.open_host_media_file(
                     canonical_path,
@@ -56,6 +57,7 @@ impl AssetService {
                     *ino,
                     mime,
                     thread_id.as_ref(),
+                    allowed_network_root.as_deref(),
                 )?;
                 let name = canonical_path
                     .file_name()
@@ -265,6 +267,7 @@ impl AssetService {
                 ino,
                 mime,
                 thread_id,
+                allowed_network_root,
             } => {
                 let (file, verified_mime) = self.open_host_media_file(
                     &canonical_path,
@@ -274,6 +277,7 @@ impl AssetService {
                     ino,
                     &mime,
                     thread_id.as_ref(),
+                    allowed_network_root.as_deref(),
                 )?;
                 (file, verified_mime, true)
             }

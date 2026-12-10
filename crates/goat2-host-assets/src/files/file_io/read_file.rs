@@ -15,6 +15,23 @@ pub fn resolve_asset_file(cwd: &str, requested: &str, internal: Option<&Path>) -
     let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
     let (absolute, _) = paths::resolve_within_root(&root, requested)
         .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
+    if in_git_folder(&absolute) {
+        return Err(FileFailure::ResolvedPathOutsideRoot);
+    }
+    let guard = InternalGuard::new(internal)?;
+    let allowed_network_root = is_network_path(&root).then_some(root.as_path());
+    // Pre-canonicalize policy check: blocks sensitive paths (including missing files and dangling
+    // symlinks) and host internals before `canonicalize`, eliminating existence/permission oracles.
+    match guard.hits_candidate_for(
+        &absolute,
+        allowed_network_root,
+        AccessPurpose::MediaAsset,
+        None,
+    ) {
+        CandidateHit::Sensitive => return Err(FileFailure::SensitivePathBlocked),
+        CandidateHit::Internal => return Err(FileFailure::WorkspacePathOutsideRoot),
+        CandidateHit::None => {}
+    }
     let real_root = fs::canonicalize(&root).or_else(failed)?;
     // A missing file fails like v1 readFile without allowMissing (realpath fails).
     let target = fs::canonicalize(&absolute).or_else(failed)?;
@@ -30,7 +47,6 @@ pub fn resolve_asset_file(cwd: &str, requested: &str, internal: Option<&Path>) -
     {
         return Err(FileFailure::SensitivePathBlocked);
     }
-    let guard = InternalGuard::new(internal)?;
     if guard.is_blocked_resolved(&target) {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }

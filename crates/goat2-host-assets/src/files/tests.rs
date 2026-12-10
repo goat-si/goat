@@ -3501,4 +3501,32 @@ mod s4b_host_cross_platform_tests {
             .unwrap();
         assert_eq!(skills_list.entries.len(), 1);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_asset_file_blocks_missing_secret_and_dangling_secret_symlink_before_canonicalize() {
+        use crate::files::file_io::FileFailure;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let repo = base.join("repo");
+        let ssh = base.join(".ssh");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&ssh).unwrap();
+
+        // Dangling symlink pointing at a non-existent file inside `.ssh/`.
+        std::os::unix::fs::symlink(ssh.join("missing.png"), repo.join("dangling-secret.png"))
+            .unwrap();
+
+        let cwd = repo.to_str().unwrap();
+        assert_eq!(
+            file_io::resolve_asset_file(cwd, ".ssh/missing.png", None).unwrap_err(),
+            FileFailure::SensitivePathBlocked
+        );
+        assert_eq!(
+            file_io::resolve_asset_file(cwd, "dangling-secret.png", None).unwrap_err(),
+            FileFailure::SensitivePathBlocked
+        );
+    }
 }
