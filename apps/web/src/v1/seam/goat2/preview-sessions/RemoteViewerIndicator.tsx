@@ -19,9 +19,11 @@ export function RemoteViewerIndicator() {
   const [state, setState] = useState<LiveViewRemoteState | null>(null);
   const [busy, setBusy] = useState<LiveViewRemoteGuardAction | null>(null);
 
+  // oxlint-disable-next-line goat/react-effect-budget -- subscribes to the host's pushed remote viewer state (an external store with no snapshot to read)
   useEffect(() => client.subscribeLiveViewRemote(setState), [client]);
   // Read the state on every (re)connect: the host pushes only changes. A host without the guard answers with an
   // error and the pill stays hidden.
+  // oxlint-disable-next-line goat/react-effect-budget -- asks the host for the current remote viewer state on each (re)connect
   useEffect(() => {
     if (connection !== "open") return;
     void client.liveViewRemoteGuard("status");
