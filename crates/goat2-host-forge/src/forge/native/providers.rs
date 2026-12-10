@@ -8,12 +8,12 @@ use super::{NativeContext, NativeForgeBackend, NativeProvider};
 
 mod azure_devops;
 mod bitbucket;
-pub(crate) mod cursor_origin;
-pub(crate) mod forgejo;
-pub(crate) mod gitcafe;
+mod cursor_origin;
+mod forgejo;
+mod gitcafe;
 mod github;
 mod gitlab;
-pub(crate) mod v1_bridge;
+mod v1_bridge;
 
 pub(super) fn build(
     provider: NativeProvider,
