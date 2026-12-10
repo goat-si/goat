@@ -81,8 +81,7 @@ impl CredentialedGit {
         let mut command = self.command(args);
         let mut running = self.spawn(&mut command)?;
         let mut stdout = running.child.stdout.take().ok_or(GhError::Request)?;
-        let child = &mut running.child;
-        let work = async move {
+        let work = async {
             let mut buffer = Vec::new();
             let mut chunk = [0u8; 8192];
             loop {
@@ -98,14 +97,11 @@ impl CredentialedGit {
                 }
                 buffer.extend_from_slice(&chunk[..read]);
             }
-            let status = child.wait().await.map_err(|_| GhError::Request)?;
+            let status = running.finish().await.map_err(|_| GhError::Request)?;
             Ok((status, buffer))
         };
         let (status, buffer) = match tokio::time::timeout(STEP_TIMEOUT, work).await {
-            Ok(Ok(done)) => {
-                running.reaped = true;
-                done
-            }
+            Ok(Ok(done)) => done,
             Ok(Err(error)) => {
                 running.end().await;
                 return Err(error);
@@ -193,9 +189,10 @@ impl CredentialedGit {
 }
 
 /// One git child and its process tree (`ProcessTree::spawn` sets `kill_on_drop`; on Windows it
-/// holds the kill-on-close job). Until the child is reaped, ending or dropping this kills every
-/// process of the tree: on Unix the child leads its own process group, signalled only while the
-/// unreaped leader still pins the group's ID.
+/// holds the kill-on-close job). Every way out kills the whole tree, a git that exits on its own
+/// included (a background hook keeps the inherited authorization): on Unix the child leads its own
+/// process group, signalled only while the unreaped leader still pins the group's ID; on Windows
+/// the job closes.
 struct Running {
     child: tokio::process::Child,
     tree: ProcessTree,
@@ -203,10 +200,11 @@ struct Running {
 }
 
 impl Running {
-    fn kill_tree(&mut self) {
-        #[cfg(unix)]
+    /// SIGKILL the leader's process group if the leader is still ours to wait for.
+    #[cfg(unix)]
+    fn signal_group(&self) {
         if let Some(pid) = self.child.id()
-            && leader_unreaped(pid)
+            && leader_exited(pid).is_ok()
         {
             // SAFETY: plain syscall. The child was started with process_group(0) and is not
             // reaped, so -pid names only its own group.
@@ -214,7 +212,30 @@ impl Running {
                 libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
             }
         }
+    }
+
+    fn kill_tree(&mut self) {
+        #[cfg(unix)]
+        self.signal_group();
         self.tree.kill(&mut self.child);
+    }
+
+    /// The leader ended on its own (its stdout closed): wait for its exit without reaping it, end
+    /// what is left of its group while the exited leader still pins the ID, then reap it.
+    async fn finish(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            let mut pause = Duration::from_millis(1);
+            while !leader_exited(pid)? {
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_millis(20));
+            }
+            self.signal_group();
+        }
+        let status = self.child.wait().await;
+        self.reaped = true;
+        self.tree.close();
+        status
     }
 
     /// Kill the tree and reap the leader.
@@ -233,10 +254,10 @@ impl Drop for Running {
     }
 }
 
-/// Whether `pid` is still our unreaped child (running, or exited and waiting to be reaped). WNOWAIT
-/// leaves it waitable, so its ID cannot be reused while this answers true.
+/// Whether our unreaped child `pid` has exited; an error once it is no longer ours to wait for
+/// (reaped). WNOWAIT leaves it waitable, so its ID cannot be reused while this answers `Ok`.
 #[cfg(unix)]
-fn leader_unreaped(pid: u32) -> bool {
+fn leader_exited(pid: u32) -> std::io::Result<bool> {
     // SAFETY: zero is a valid initial value for siginfo_t; waitid only writes into it.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     loop {
@@ -250,10 +271,12 @@ fn leader_unreaped(pid: u32) -> bool {
             )
         };
         if result == 0 {
-            return true;
+            // SAFETY: waitid initialized info; a zero si_pid means no waitable exit yet.
+            return Ok(unsafe { info.si_pid() } != 0);
         }
-        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return false;
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
         }
     }
 }

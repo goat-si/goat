@@ -104,3 +104,43 @@ async fn dropping_a_running_step_ends_git_and_every_descendant() {
         panic!("git's descendant outlived the cancelled step");
     }
 }
+
+/// A step whose git exits on its own (here non-zero) still ends its tree: a background
+/// descendant that closed stdout (a hook or alias started with `&`) must not keep the
+/// authorization alive past the step. The leader's own exit code is kept.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_step_that_exits_on_its_own_ends_its_background_descendants() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let pid_file = scratch.path().join("descendant.pid");
+    let cx = context();
+    let mut git = cx
+        .credentialed_git("https://github.com/acme/web.git")
+        .expect("git");
+    git.config.push((
+        "alias.goat-detach".to_owned(),
+        Zeroizing::new(format!(
+            "!sleep 600 >/dev/null 2>&1 & echo $! > '{0}.tmp' && mv '{0}.tmp' '{0}'; exit 3",
+            pid_file.display()
+        )),
+    ));
+    let answer = git.run(&["goat-detach"], true).await.expect("step");
+    assert_eq!(answer.exit_code, 3, "the leader's exit code is kept");
+    let pid = descendant_pid(&pid_file).await;
+    let mut gone = false;
+    for _ in 0..1000 {
+        if !alive(pid) {
+            gone = true;
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll (10 s max) until init reaps the killed descendant; no fixed wait is relied on.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if !gone {
+        // SAFETY: ends the leaked test descendant before failing.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        panic!("git's background descendant outlived the finished step");
+    }
+}
