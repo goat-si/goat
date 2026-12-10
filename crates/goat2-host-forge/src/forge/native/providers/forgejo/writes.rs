@@ -1,6 +1,6 @@
 //! Forgejo write operations shared by the provider implementation.
 
-use super::{ForgejoProvider, branch::encode_component, http};
+use super::{ForgejoProvider, api, branch::encode_component, http, json as fj};
 use crate::forge::native::{
     ForgeMethod,
     providers::v1_bridge::{Call, Failure, FailureReason, V1Result},
@@ -8,6 +8,165 @@ use crate::forge::native::{
 use serde_json::{Map, Value, json};
 
 impl ForgejoProvider {
+    /// `setReaction`, `ForgejoPullRequestProvider.ts:759-785`.
+    pub(super) async fn reaction(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        let failure = || Failure::new(FailureReason::Failed);
+        let subject = input.get("subjectId").and_then(Value::as_str);
+        let mut id = subject.map(str::to_owned);
+        if let Some(review_id) = subject.and_then(|value| value.strip_prefix("review:")) {
+            if !valid_id(review_id) {
+                return Err(failure().into());
+            }
+            let review: fj::Review = api::read(
+                &self.pool,
+                call,
+                &format!("{}/reviews/{review_id}", Self::pull_path(call, number)),
+            )
+            .await?;
+            let candidate = review
+                .html_url
+                .as_deref()
+                .and_then(|url| url.rsplit_once("#issuecomment-"))
+                .map(|(_, id)| id)
+                .filter(|id| valid_id(id))
+                .ok_or_else(failure)?;
+            id = Some(candidate.to_owned());
+        }
+        if id.as_deref().is_some_and(|id| !valid_id(id)) {
+            return Err(failure().into());
+        }
+        let content = match input.get("content").and_then(Value::as_str) {
+            Some("thumbs-up") => "+1",
+            Some("thumbs-down") => "-1",
+            Some("laugh") => "laugh",
+            Some("hooray") => "hooray",
+            Some("confused") => "confused",
+            Some("heart") => "heart",
+            Some("rocket") => "rocket",
+            Some("eyes") => "eyes",
+            _ => return Err(failure().into()),
+        };
+        let path = match id {
+            Some(id) => format!("{}/issues/comments/{id}/reactions", Self::repo_path(call)),
+            None => format!("{}/reactions", Self::issue_path(call, number)),
+        };
+        let reacted = input
+            .get("reacted")
+            .and_then(Value::as_bool)
+            .ok_or_else(failure)?;
+        http::request(
+            &self.pool,
+            call,
+            if reacted {
+                ForgeMethod::Post
+            } else {
+                ForgeMethod::Delete
+            },
+            &path,
+            Some(&json!({"content":content})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// `runAction`, `ForgejoPullRequestProvider.ts:540-587`.
+    pub(super) async fn action(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<Option<Value>> {
+        let failure = || Failure::new(FailureReason::Failed);
+        let action = input
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or_else(failure)?;
+        let path = Self::pull_path(call, number);
+        match action {
+            "merge" => {
+                let repo: fj::Repository =
+                    api::read(&self.pool, call, &Self::repo_path(call)).await?;
+                let delete = repo.default_delete_branch_after_merge.unwrap_or(false);
+                let method = input
+                    .get("mergeMethod")
+                    .and_then(Value::as_str)
+                    .unwrap_or("merge");
+                let mut body = json!({"Do":if method == "fast-forward" {"fast-forward-only"} else {method},"delete_branch_after_merge":delete});
+                if let Some(sha) = input.get("headSha") {
+                    body["head_commit_id"] = sha.clone();
+                }
+                let result = http::request(
+                    &self.pool,
+                    call,
+                    ForgeMethod::Post,
+                    &format!("{path}/merge"),
+                    Some(&body),
+                )
+                .await;
+                if let Err(error) = result {
+                    if !delete || !self.get_pull(call, number).await.is_ok_and(|pr| pr.merged) {
+                        return Err(error);
+                    }
+                }
+                Ok(None)
+            }
+            "close" | "reopen" => {
+                let response = http::request(
+                    &self.pool,
+                    call,
+                    ForgeMethod::Patch,
+                    &path,
+                    Some(&json!({"state":if action == "close" {"closed"} else {"open"}})),
+                )
+                .await?;
+                let Ok(pr) = response.json::<fj::PullRequest>() else {
+                    return Ok(None);
+                };
+                let mut summary = fj::change_request(&pr);
+                if summary["mergeability"] == "unknown" {
+                    summary
+                        .as_object_mut()
+                        .map(|object| object.remove("mergeability"));
+                }
+                if pr.additions.is_none() {
+                    summary
+                        .as_object_mut()
+                        .map(|object| object.remove("additions"));
+                }
+                if pr.deletions.is_none() {
+                    summary
+                        .as_object_mut()
+                        .map(|object| object.remove("deletions"));
+                }
+                if !pr.head.sha.trim().is_empty() {
+                    summary["headSha"] = json!(pr.head.sha);
+                }
+                Ok(Some(summary))
+            }
+            "update-branch" => {
+                let method = input
+                    .get("updateMethod")
+                    .and_then(Value::as_str)
+                    .unwrap_or("merge");
+                http::request(
+                    &self.pool,
+                    call,
+                    ForgeMethod::Post,
+                    &format!("{path}/update?style={method}"),
+                    None,
+                )
+                .await?;
+                Ok(None)
+            }
+            _ => Err(failure().into()),
+        }
+    }
+
     /// `updateChangeRequest`, `ForgejoPullRequestProvider.ts:588-597`.
     pub(super) async fn update_pr(
         &self,
@@ -180,6 +339,10 @@ impl ForgejoProvider {
     }
 }
 
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +448,55 @@ mod tests {
             clock: Clock::default(),
         };
         provider.review(&call, 7, json!({"verdict":"approve","body":"ok","comments":[{"path":"new","oldPath":"old","body":"fix","position":{"kind":"deleted","oldLine":4}}]}).as_object().unwrap()).await.unwrap();
+        server.finish().unwrap();
+    }
+
+    #[tokio::test]
+    async fn close_action_and_issue_reaction_are_sent() {
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("PATCH", "/api/v1/repos/o/r/pulls/7", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .expect_json(json!({"state":"closed"}))
+                    .json(json!({})),
+                Exchange::new("POST", "/api/v1/repos/o/r/issues/7/reactions", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .expect_json(json!({"content":"+1"}))
+                    .json(json!({})),
+            ],
+            "fixture-token",
+        )
+        .await;
+        let provider = ForgejoProvider::new(
+            ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
+        );
+        let call = Call {
+            cwd: "/".into(),
+            host: "example.test".into(),
+            repository: "o/r".into(),
+            origin: server.origin().into(),
+            token: SecretValue::new("fixture-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        assert_eq!(
+            provider
+                .action(&call, 7, json!({"action":"close"}).as_object().unwrap())
+                .await
+                .unwrap(),
+            None
+        );
+        provider
+            .reaction(
+                &call,
+                7,
+                json!({"content":"thumbs-up","reacted":true})
+                    .as_object()
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         server.finish().unwrap();
     }
 }
