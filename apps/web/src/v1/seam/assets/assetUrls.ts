@@ -7,7 +7,7 @@
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
-import { useDeadlinePassed } from "../../hooks/useDeadline.ts";
+import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { filesThreadFolder } from "../goat2/files/hostFiles.ts";
@@ -207,10 +207,9 @@ export function useAssetUrlState(
     () => (key !== null ? (assetUrlCache.get(key) ?? null) : null),
   );
 
-  // Fresh until MIN_LIFE_MS before expiry (isFresh): a subscribed deadline, so the hook also re-renders and mints again
-  // when a shown URL goes stale with nothing else re-rendering it.
-  const stale = useDeadlinePassed(entry?.kind === "ok" ? entry.value.expiresAt - MIN_LIFE_MS : null);
-  const entryFresh = entry?.kind === "ok" && !stale;
+  // Freshness reads the clock: decide it on every render, as before this hook compiled. Deliberately no expiry timer: a
+  // stale entry turns the state to loading, which unmounts a live MCP app frame or a playing audio preview.
+  const entryFresh = useRenderPhase(() => entry?.kind === "ok" && isFresh(entry.value));
   const needsMint =
     key !== null &&
     client !== null &&
