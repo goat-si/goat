@@ -1,4 +1,5 @@
 import { useEnvironmentHues } from "../threads/useEnvironmentHues";
+import { filterPriorityListItems, useThreadsTabFilter } from "../workspace/threadsTabFilter";
 import { machineTransportId, threadMachineLabel } from "../fleet/threadMachine";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadListSkeleton } from "../../components/ui/ShimmerSkeleton";
@@ -441,7 +442,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const pendingOrder = usePendingThreadOrder();
   const {
     layout: threadListV2Layout,
-    items: threadListV2Items,
+    items: threadListV2AllItems,
     contentOnlyThreadKeys,
     olderSettledShelf,
     priorityRead,
@@ -468,6 +469,12 @@ export function HomeScreen(props: HomeScreenProps) {
     settledShelfExpanded,
     selectedThreadKey,
   });
+  // MUX-4: the phone Threads tab's Priority chip lists only the Priority section.
+  const threadsFilter = useThreadsTabFilter();
+  const threadListV2Items = useMemo(
+    () => (threadsFilter === "priority" ? filterPriorityListItems(threadListV2AllItems) : threadListV2AllItems),
+    [threadsFilter, threadListV2AllItems],
+  );
   const nextSnoozeWakeAt = threadListV2Layout.nextSnoozeWakeAt;
   useEffect(() => {
     if (nextSnoozeWakeAt === null) return;

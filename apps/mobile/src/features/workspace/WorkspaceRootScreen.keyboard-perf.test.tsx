@@ -5,6 +5,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 const keyboardStateSpy = vi.fn(() => 0);
 
+// MUX-4 children render nothing here.
+vi.mock("./ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
+vi.mock("./NewChatOrTerminalSheet", () => ({ NewChatOrTerminalSheet: () => null }));
+vi.mock("./ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", Version: "18.0", select: (s: Record<string, unknown>) => s.ios },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,

@@ -114,7 +114,7 @@ it("leaves the history a viewer was reading when operate is granted", () => {
 const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("thread");
 
-function setup(options: { readonly initialInput?: string } = {}) {
+function setup(options: { readonly initialInput?: string; readonly keepEnded?: boolean } = {}) {
   // Tests flush the registry's scheduled work to control when driver finalizers run.
   const scheduled: Array<() => void> = [];
   const registry = AtomRegistry.make({
@@ -156,6 +156,7 @@ function setup(options: { readonly initialInput?: string } = {}) {
       target: { environmentId, threadId, terminalId: "term-1" },
       gridSize: { cols: 120, rows: 40 },
       initialInput: options.initialInput,
+      keepEnded: options.keepEnded,
       canOperate: () => access.canOperate,
       onExit: () => exits.push(true),
       onLiveChange: (value) => live.push(value),
@@ -215,6 +216,25 @@ it("closes and reports a shell that exits while attached", () => {
   emit({ status: "running", version: 1, lifecycleVersion: 0 });
   emit({ status: "exited", version: 2 });
   expect(of("close")).toEqual([{ threadId, terminalId: "term-1" }]);
+  expect(of("open")).toEqual([]);
+  expect(exits).toHaveLength(1);
+  expect(live).toEqual([true, false]);
+});
+
+it("leaves an already-exited shell ended when a keepEnded view visits it (Restart stays explicit)", () => {
+  const { attached, emit, mount, of } = setup({ keepEnded: true });
+  mount(attached);
+  emit({ status: "exited", version: 1 });
+  expect(of("open")).toEqual([]);
+  expect(of("close")).toEqual([]);
+});
+
+it("keeps an exited shell open with its output when the caller shows it ended (thread lens)", () => {
+  const { attached, emit, mount, of, exits, live } = setup({ keepEnded: true });
+  mount(attached);
+  emit({ status: "running", version: 1, lifecycleVersion: 0 });
+  emit({ status: "exited", version: 2 });
+  expect(of("close")).toEqual([]);
   expect(of("open")).toEqual([]);
   expect(exits).toHaveLength(1);
   expect(live).toEqual([true, false]);

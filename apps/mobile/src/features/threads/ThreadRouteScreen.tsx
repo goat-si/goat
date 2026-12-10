@@ -123,6 +123,8 @@ import {
 } from "./thread-route-fallback";
 import { useThreadPromptLink } from "../prompt-links/useThreadPromptLink";
 import { ThreadHeader } from "./ThreadHeader";
+import { ThreadTerminalLensHost } from "../terminal/lens/ThreadTerminalLensHost";
+import { useThreadTerminalLens } from "../terminal/lens/useThreadTerminalLens";
 import { useAndroidWorkspaceBack } from "../workspace/useAndroidWorkspaceNavigation";
 import { openSettings } from "../settings/settings-navigation";
 import { ThreadInspectorHeader, ThreadInspectorPreview } from "./thread-inspector-preview";
@@ -793,6 +795,13 @@ function ThreadRouteContent(
     }
   };
 
+  // MUX-4: on phones and foldables the thread's terminals open in its lens, beside or instead of the chat.
+  const terminalLens = useThreadTerminalLens({
+    environmentId: selectedThread?.environmentId ?? null,
+    threadId: selectedThread?.id ?? null,
+    available: Boolean(selectedThreadProject?.workspaceRoot) && !props.inspectorPresentation,
+  });
+
   const handleOpenTerminal = (nextTerminalId?: string | null) => {
     terminalDebugLog("terminal-menu:open-existing", {
       terminalId: nextTerminalId ?? null,
@@ -806,6 +815,11 @@ function ThreadRouteContent(
       (!readEnvironmentScope(selectedThread.environmentId, AuthTerminalReadScope) &&
         !readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope))
     ) {
+      return;
+    }
+
+    if (terminalLens.enabled) {
+      terminalLens.showTerminal(nextTerminalId ?? null);
       return;
     }
 
@@ -1175,6 +1189,7 @@ function ThreadRouteContent(
         onDismiss={dismissGitActionResult}
         onOpenPullRequest={openPullRequest}
       />
+      <ThreadTerminalLensHost lens={terminalLens}>
       <ThreadScreenBinding
         header={
           props.inspectorPresentation ? null : (
@@ -1314,6 +1329,7 @@ function ThreadRouteContent(
         onSubmitUserInput={requests.onSubmitUserInput}
         onDismissUserInput={requests.onDismissUserInput}
       />
+      </ThreadTerminalLensHost>
     </>
   );
 }

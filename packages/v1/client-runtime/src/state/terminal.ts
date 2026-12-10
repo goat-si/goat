@@ -257,6 +257,11 @@ export interface TerminalSessionOptions {
   readonly canOperate: () => boolean;
   /** The shell ended while attached; the store has already closed it. */
   readonly onExit: () => void;
+  /**
+   * The caller keeps an ended shell on screen with its output and offers Restart (the mobile thread lens), so an exit is
+   * reported but the terminal is not closed, and visiting an ended shell does not reopen it.
+   */
+  readonly keepEnded?: boolean | undefined;
   /** Fires when the shell starts or stops accepting input, and on every restart. */
   readonly onLiveChange?: (live: boolean) => void;
   readonly debugLog?: (message: string, data: Record<string, unknown>) => void;
@@ -347,14 +352,17 @@ export function createTerminalSession(
     lifecycle = step.state;
     if (step.command === "exit") {
       if (!options.canOperate()) return;
-      void runAtomCommand(registry, atoms.close, {
-        environmentId,
-        input: { threadId, terminalId },
-      });
+      if (options.keepEnded !== true) {
+        void runAtomCommand(registry, atoms.close, {
+          environmentId,
+          input: { threadId, terminalId },
+        });
+      }
       options.onExit();
       return;
     }
-    if (step.command !== "reopen") return;
+    // A keepEnded caller shows an ended shell with its output and reopens it only through its own Restart.
+    if (step.command !== "reopen" || options.keepEnded === true) return;
     const reopen = async () => {
       if (input.cwd === undefined || !options.canOperate()) return false;
       const result = await runAtomCommand(registry, atoms.open, {

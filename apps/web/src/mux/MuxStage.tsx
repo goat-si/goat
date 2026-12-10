@@ -15,7 +15,9 @@ import { CloseGlyph, PencilGlyph } from "./muxIcons.tsx";
 import { muxShortcutLabel } from "./muxShortcuts.ts";
 import { activeSpace, entityOfContent, focusedEntity, spacePanes, type MuxEntity, type MuxSpace } from "./spaces.ts";
 import { spacesStore, useSpaces, type SpacesStore } from "./spacesStore.ts";
-import { hiddenByZoom, shouldUnzoomForDragHover, ZOOM_DRAG_HOVER_UNZOOM_MS, zoomPill } from "./zoom.ts";
+import { shouldUnzoomForDragHover, ZOOM_DRAG_HOVER_UNZOOM_MS, zoomPill } from "./zoom.ts";
+import { narrowStageView, soloPaneId, useStageViewport } from "./narrowStage.ts";
+import { PaneSwitcherStrip } from "./PaneSwitcherStrip.tsx";
 import "./mux.css";
 
 /** The single view is one pane for the drop geometry. */
@@ -254,6 +256,12 @@ export function MuxStage(props: MuxStageProps) {
     if (focusedThreadKey !== null) latest.current.props.onFocusThread(focusedThreadKey);
   }, [focusedThreadKey]);
 
+  // MUX-4: under 880px a Space whose panes no longer fit shows one pane at a time behind the Pane Switcher Strip.
+  const viewport = useStageViewport(stage);
+  const narrowView = narrowStageView(space?.layoutTree ?? null, viewport);
+  const solo = space ? soloPaneId(space.layoutTree, narrowView) : null;
+  const strip = space !== null && narrowView?.mode === "strip" ? narrowView : null;
+
   const overlay = frame.overlay;
   return (
     <div
@@ -262,6 +270,7 @@ export function MuxStage(props: MuxStageProps) {
       data-mux-stage=""
       data-mux-pane-kind="chat"
       data-mux-space={space?.id ?? ""}
+      data-mux-strip={strip ? "true" : undefined}
       data-drag-over-composer={overlay.dragOverComposerPaneId ?? undefined}
       data-pending-split={overlay.pendingSplitDrop ? overlay.pendingSplitDrop.paneId + ":" + overlay.pendingSplitDrop.zone : undefined}
       {...muxThreadDropTargetProps()}
@@ -277,7 +286,13 @@ export function MuxStage(props: MuxStageProps) {
       onDragLeave={(event) => { if (event.relatedTarget === null || !stage?.contains(event.relatedTarget as Node)) setFrame(NO_FRAME); }}
       onDrop={() => setFrame(NO_FRAME)}
     >
-      {space === null ? props.single : <NodeView node={space.layoutTree.root} space={space} stage={props} store={store} hidden={false} />}
+      {space === null ? props.single : <NodeView node={space.layoutTree.root} space={space} stage={props} store={store} hidden={false} solo={solo} />}
+      {strip !== null && space !== null ? (
+        <PaneSwitcherStrip view={strip} onShow={(paneId) => store.focusPane(space.id, paneId)} titleOf={(paneId) => {
+          const entity = entityOfContent(spacePanes(space).find((pane) => pane.id === paneId)?.content ?? { kind: "launcher" });
+          return entity ? props.titleOf(entity) : t("mux.pane.missing");
+        }} />
+      ) : null}
       {frame.rect !== null && overlay.pendingSplitDrop !== null ? (
         <div className="goat-mux-drop-preview" data-mux-drop-preview={overlay.pendingSplitDrop.zone} data-allowed={overlay.pendingSplitDrop.allowed ? "true" : "false"}
           aria-label={overlay.pendingSplitDrop.allowed ? undefined : t("mux.drop.refused")}
@@ -326,16 +341,18 @@ interface NodeViewProps {
   readonly store: SpacesStore;
   /** An ancestor is hidden by the zoom. */
   readonly hidden: boolean;
+  /** The one pane shown (zoomed, or the narrow strip's pane); null shows every pane. */
+  readonly solo: string | null;
 }
 
 /** Same element tree whether or not a pane is zoomed: the zoom only changes display and inert (zero unmount). */
-function NodeView({ node, space, stage, store, hidden }: NodeViewProps) {
-  if (node.type === "pane") return <PaneView pane={node} space={space} stage={stage} store={store} hidden={hidden || hiddenByZoom(space.layoutTree, node.id)} />;
-  return <SplitView split={node} space={space} stage={stage} store={store} hidden={hidden} />;
+function NodeView({ node, space, stage, store, hidden, solo }: NodeViewProps) {
+  if (node.type === "pane") return <PaneView pane={node} space={space} stage={stage} store={store} hidden={hidden || (solo !== null && solo !== node.id)} solo={solo} />;
+  return <SplitView split={node} space={space} stage={stage} store={store} hidden={hidden} solo={solo} />;
 }
 
-function SplitView({ split, space, stage, store, hidden }: Omit<NodeViewProps, "node"> & { readonly split: MuxSplitNode }) {
-  const zoomed = space.layoutTree.maximizedPaneId;
+function SplitView({ split, space, stage, store, hidden, solo }: Omit<NodeViewProps, "node"> & { readonly split: MuxSplitNode }) {
+  const zoomed = solo;
   const [first, second] = split.children;
   const showFirst = zoomed === null || containsPane(first, zoomed);
   const showSecond = zoomed === null || containsPane(second, zoomed);
@@ -344,11 +361,11 @@ function SplitView({ split, space, stage, store, hidden }: Omit<NodeViewProps, "
   return (
     <div className="goat-mux-split" data-mux-split={split.id} data-direction={split.direction}>
       <div className="goat-mux-cell" style={cell(showFirst, split.weights[0])} inert={!showFirst || undefined}>
-        <NodeView node={first} space={space} stage={stage} store={store} hidden={hidden || !showFirst} />
+        <NodeView node={first} space={space} stage={stage} store={store} hidden={hidden || !showFirst} solo={solo} />
       </div>
       <Divider split={split} spaceId={space.id} store={store} hidden={!both} />
       <div className="goat-mux-cell" style={cell(showSecond, split.weights[1])} inert={!showSecond || undefined}>
-        <NodeView node={second} space={space} stage={stage} store={store} hidden={hidden || !showSecond} />
+        <NodeView node={second} space={space} stage={stage} store={store} hidden={hidden || !showSecond} solo={solo} />
       </div>
     </div>
   );
