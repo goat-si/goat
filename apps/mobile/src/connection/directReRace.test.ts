@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { DIRECT_RE_RACE_DEBOUNCE_MS } from "@goat2/client";
 
-import { startMobileDirectReRace, type MobileDirectReRaceDeps } from "./directReRace";
+import {
+  FORGET_RELAY_WINNERS_WAIT_MS,
+  startMobileDirectReRace,
+  type MobileDirectReRaceDeps,
+} from "./directReRace";
 
 function fakes() {
   let now = 0;
@@ -166,12 +170,12 @@ describe("startMobileDirectReRace (Part 8 TS-4)", () => {
     f.path("satisfied|wifi,other|other:utun4,wifi:en0");
     await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
     expect(f.calls).toEqual(["forget"]);
-    await f.advance(3_000);
+    await f.advance(FORGET_RELAY_WINNERS_WAIT_MS);
     expect(f.calls).toEqual(["forget", "wakeup"]);
 
     f.state.tailnet = false;
     f.path("satisfied|wifi|wifi:en0");
-    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS + 3_000);
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS + FORGET_RELAY_WINNERS_WAIT_MS);
     expect(f.calls).toEqual(["forget", "wakeup", "forget", "wakeup"]);
 
     // The first forget answering late sends nothing more.

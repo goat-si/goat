@@ -9,6 +9,13 @@ import { createDirectReRace, type DirectReRaceTimers } from "@goat2/client";
 
 type Subscription = { remove(): void };
 
+/**
+ * How long a run waits for forgetRelayWinners before it sends the wakeup anyway. The forget itself is
+ * in memory, but it is a GoatPen native call: it waits behind whatever holds that module's serial queue
+ * (a dead tunnel's WebSocket close took seconds), and a call that never answered ended every later re-race.
+ */
+export const FORGET_RELAY_WINNERS_WAIT_MS = 3_000;
+
 export interface MobileDirectReRaceDeps {
   readonly pen: {
     addNetworkPathListener(listener: (event: { summary: string; satisfied: boolean }) => void): Subscription;
@@ -38,7 +45,7 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
     now: deps.now,
     run: async (_signature, signal) => {
       if (signal.aborted) return;
-      await deps.pen.forgetRelayWinners().catch(() => undefined);
+      await forgetWithin(deps, FORGET_RELAY_WINNERS_WAIT_MS);
       if (signal.aborted) return;
       deps.onRun();
     },
@@ -81,4 +88,20 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
       for (const subscription of subscriptions.splice(0)) subscription.remove();
     },
   };
+}
+
+/** Settles when forgetRelayWinners answers, fails, or the wait runs out, whichever comes first. */
+function forgetWithin(deps: MobileDirectReRaceDeps, ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = deps.timers.setTimeout(resolve, ms);
+    const done = () => {
+      deps.timers.clearTimeout(timer);
+      resolve();
+    };
+    try {
+      deps.pen.forgetRelayWinners().then(done, done);
+    } catch {
+      done();
+    }
+  });
 }
