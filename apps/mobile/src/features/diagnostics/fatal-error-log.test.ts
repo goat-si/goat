@@ -9,7 +9,7 @@ import {
   readRecordedFatalErrors,
   recordFatalError,
   redactFatalErrorText,
-  type ErrorUtilsLike,
+  type ExceptionReporter,
   type FatalErrorLogFile,
 } from "./fatal-error-log";
 
@@ -24,15 +24,10 @@ function memoryFile(initial: string | null = null) {
   return { file, text: () => text };
 }
 
-function errorUtils(previous: (error: unknown, isFatal?: boolean) => void) {
-  let handler = previous;
-  const utils: ErrorUtilsLike = {
-    getGlobalHandler: () => handler,
-    setGlobalHandler: (next) => {
-      handler = next;
-    },
-  };
-  return { utils, raise: (error: unknown, isFatal?: boolean) => handler(error, isFatal) };
+/** ExceptionsManager stand-in; raise calls the method as React Native's callers do, at call time. */
+function errorUtils(previous: (error: unknown, isFatal: boolean) => void) {
+  const utils: ExceptionReporter = { handleException: previous };
+  return { utils, raise: (error: unknown, isFatal: boolean) => utils.handleException(error, isFatal) };
 }
 
 describe("installFatalErrorRecorder", () => {
@@ -47,6 +42,7 @@ describe("installFatalErrorRecorder", () => {
     raise(error, true);
 
     expect(order).toEqual(["handler"]);
+    expect(previous).toHaveBeenCalledOnce();
     expect(previous).toHaveBeenCalledWith(error, true);
     expect(readRecordedFatalErrors(log.file, 1_000)).toEqual([
       {
@@ -146,6 +142,8 @@ describe("readRecordedFatalErrors", () => {
 
     const write = vi.fn();
     pruneRecordedFatalErrors({ read: () => current, write }, now);
+    expect(write).not.toHaveBeenCalled();
+    pruneRecordedFatalErrors({ read: () => "{not json", write }, now);
     expect(write).not.toHaveBeenCalled();
   });
 });

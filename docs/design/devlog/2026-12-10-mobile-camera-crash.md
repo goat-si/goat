@@ -56,12 +56,20 @@ between, #5024, #5025, #5026 and #5029, touch no camera code).
   "No crashes recorded"; the recorder installs from `apps/mobile/index.ts` before `App` loads; the log
   lives in the cache folder (not backed up) and expired records are pruned at startup; the replaced handler
   runs in a `finally`.
+- Review round 2 (same reviewer on `ea7bbf8d35b`, CHANGES REQUIRED, one P1): hooking only `ErrorUtils` missed
+  the renderer's fatal path: React Native 0.88 `src/private/renderer/errorhandling/ErrorHandlers.js:59-66`
+  (`onUncaughtError`, a render or effect error no boundary caught) calls
+  `ExceptionsManager.handleException(error, true)` directly. The recorder now wraps
+  `ExceptionsManager.handleException` on React Native's default export object, which both paths look up
+  at call time (`Libraries/Core/setUpErrorHandling.js:25` and the renderer), so each fatal error is
+  recorded once. P2s taken: the startup prune leaves an unreadable log as it is; an unreadable expo-updates
+  log is told apart from a build without one.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_mobile-camera-crash` | mobile camera crash lane | fatal error recorder + Diagnostics | red `440d4c7b603`, fix `7abed350ae6`, review fixes on top (2026-12-10) |
+| `goat2_mobile-camera-crash` | mobile camera crash lane | fatal error recorder + Diagnostics | red `440d4c7b603`, fix `7abed350ae6`, review rounds 1 and 2 on top (2026-12-10) |
 
 ## Verification Proofs
 

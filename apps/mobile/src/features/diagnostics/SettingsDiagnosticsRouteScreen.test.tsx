@@ -6,7 +6,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 const files = vi.hoisted(() => new Map<string, string>());
-const updates = vi.hoisted(() => ({ isEnabled: false, entries: [] as unknown[] }));
+const updates = vi.hoisted(() => ({ isEnabled: false, entries: [] as unknown[], fails: false }));
+const copied = vi.hoisted(() => [] as string[]);
 
 vi.mock("expo-file-system", () => {
   class File {
@@ -33,7 +34,10 @@ vi.mock("expo-updates", () => ({
   get isEnabled() {
     return updates.isEnabled;
   },
-  readLogEntriesAsync: async () => updates.entries,
+  readLogEntriesAsync: async () => {
+    if (updates.fails) throw new Error("log store closed");
+    return updates.entries;
+  },
 }));
 vi.mock("expo-application", () => ({ nativeBuildVersion: "29947809" }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.0.0" } } }));
@@ -51,8 +55,19 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { readonly children?: ReactNode }) => <span>{props.children}</span>,
 }));
-vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: async () => true }));
-vi.mock("../settings/components/SettingsActionRow", () => ({ SettingsActionRow: () => null }));
+vi.mock("../../lib/copyTextWithHaptic", () => ({
+  tryCopyTextWithHaptic: async (text: string) => {
+    copied.push(text);
+    return true;
+  },
+}));
+vi.mock("../settings/components/SettingsActionRow", () => ({
+  SettingsActionRow: (props: { readonly label: string; readonly onPress: () => void }) => (
+    <button type="button" onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
+}));
 vi.mock("../settings/components/SettingsScreen", () => ({
   SettingsScreen: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
 }));
@@ -69,20 +84,24 @@ vi.mock("./ThreadStreamsSection", () => ({
   useThreadStreamDiagnostics: () => [],
 }));
 
-import { SettingsDiagnosticsRouteScreen } from "./SettingsDiagnosticsRouteScreen";
-
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.resetModules();
   files.clear();
+  copied.length = 0;
   updates.isEnabled = false;
   updates.entries = [];
+  updates.fails = false;
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 async function renderScreen() {
+  // The screen reads Updates.isEnabled when it loads: import it after a test sets the flag.
+  const { SettingsDiagnosticsRouteScreen } = await import("./SettingsDiagnosticsRouteScreen");
   const container = document.createElement("div");
   const root = createRoot(container);
   await act(async () =>
@@ -133,6 +152,46 @@ it("says the crash log is unavailable when the app's log cannot be read", async 
 
   expect(screen.container.textContent).toContain("Crash log unavailable");
   expect(screen.container.textContent).not.toContain("No crashes recorded");
+  await screen.unmount();
+});
+
+
+it("shows and copies an expo-updates launch crash with the pairing link in it redacted", async () => {
+  updates.isEnabled = true;
+  updates.entries = [
+    {
+      timestamp: Date.now() - 1_000,
+      code: "JSRuntimeError",
+      level: "fatal",
+      message:
+        "ErrorRecovery fatal exception: \nDescription: Unhandled JS Exception: Error: pairing failed for goat2://pair?pairingUrl=https%3A%2F%2Fh%2Fpair%23token%3Dlaunch-secret\n    at pair (address at index.bundle:1:9)",
+    },
+  ];
+
+  const screen = await renderScreen();
+  expect(screen.container.textContent).toContain("Error: pairing failed for goat2://pair?pairingUrl=***");
+  expect(screen.container.textContent).not.toContain("launch-secret");
+
+  const copy = [...screen.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Copy crash report",
+  );
+  await act(async () => copy?.click());
+  expect(copied).toHaveLength(1);
+  expect(copied[0]).toContain("pairingUrl=***");
+  expect(copied[0]).not.toContain("launch-secret");
+  await screen.unmount();
+});
+
+it("says the launch crash log could not be read when expo-updates fails, not that it is store-only", async () => {
+  updates.isEnabled = true;
+  updates.fails = true;
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  const screen = await renderScreen();
+
+  expect(screen.container.textContent).toContain("No crashes recorded");
+  expect(screen.container.textContent).toContain("The launch crash log could not be read.");
+  expect(screen.container.textContent).not.toContain("store and TestFlight");
   await screen.unmount();
 });
 

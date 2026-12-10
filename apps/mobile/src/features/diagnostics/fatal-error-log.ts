@@ -19,11 +19,9 @@ export interface RecordedFatalError {
   readonly stack: string;
 }
 
-type GlobalErrorHandler = (error: unknown, isFatal?: boolean) => void;
-
-export interface ErrorUtilsLike {
-  readonly getGlobalHandler: () => GlobalErrorHandler;
-  readonly setGlobalHandler: (handler: GlobalErrorHandler) => void;
+/** React Native's ExceptionsManager: every fatal JavaScript error is reported through it. */
+export interface ExceptionReporter {
+  handleException: (error: unknown, isFatal: boolean) => void;
 }
 
 // "=", "&" and "#" at any percent-encoding depth: a pairing link nests URLs inside query values.
@@ -117,7 +115,9 @@ export function recordFatalError(file: FatalErrorLogFile, error: unknown, now: n
 export function pruneRecordedFatalErrors(file: FatalErrorLogFile, now: number): void {
   const text = file.read();
   if (text === null) return;
-  const kept = readRecordedFatalErrors(file, now) ?? [];
+  const kept = readRecordedFatalErrors(file, now);
+  // An unreadable log stays as it is, so Diagnostics can say it could not be read.
+  if (kept === null) return;
   const next = JSON.stringify(kept);
   if (next !== text) file.write(next);
 }
@@ -125,25 +125,28 @@ export function pruneRecordedFatalErrors(file: FatalErrorLogFile, now: number): 
 /**
  * Release builds turn a fatal JavaScript error into an Objective-C exception (RCTFatal) whose
  * reason iOS no longer keeps in the crash report, and expo-updates logs only the ones raised during
- * launch. This writes every fatal error to the device file first, synchronously because the app
- * aborts right after, then hands it to the handler it replaced, so the app still stops as before.
+ * launch. Both fatal paths meet in ExceptionsManager.handleException, looked up at call time: the
+ * ErrorUtils global handler (an uncaught throw) and the renderer's onUncaughtError (a render or
+ * effect error no boundary caught). This writes every fatal error to the device file first,
+ * synchronously because the app aborts right after, then calls the method it replaced, so the app
+ * reports and stops as before.
  */
 export function installFatalErrorRecorder(
-  errorUtils: ErrorUtilsLike,
+  reporter: ExceptionReporter,
   file: FatalErrorLogFile,
   now: () => number = Date.now,
 ): void {
-  const previous = errorUtils.getGlobalHandler();
-  errorUtils.setGlobalHandler((error, isFatal) => {
+  const previous = reporter.handleException;
+  reporter.handleException = (error, isFatal) => {
     try {
       if (isFatal) recordFatalError(file, error, now());
     } catch (cause) {
       console.warn("[diagnostics] could not record a fatal JavaScript error", cause);
     } finally {
       // Whatever the recording did, the app reports and stops as it did before.
-      previous(error, isFatal);
+      previous.call(reporter, error, isFatal);
     }
-  });
+  };
 }
 
 /** A crash row with its text redacted, for the screen and the copied report. */

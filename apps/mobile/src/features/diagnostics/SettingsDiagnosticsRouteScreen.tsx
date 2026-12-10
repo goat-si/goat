@@ -35,37 +35,42 @@ type CrashLogState =
   | {
       readonly status: "ready";
       readonly records: ReadonlyArray<StartupCrashRecord>;
-      /** expo-updates keeps launch crashes only in store and TestFlight builds. */
-      readonly startupLog: boolean;
+      /** expo-updates keeps launch crashes only in store and TestFlight builds; its log can fail to read. */
+      readonly startupLog: "kept" | "disabled" | "unreadable";
       /** False when the app's own fatal error log could not be read. */
       readonly recordedLog: boolean;
     };
 
-const startupCrashRecords: Effect.Effect<ReadonlyArray<StartupCrashRecord> | null> = Updates.isEnabled
+type StartupCrashLog =
+  | { readonly status: "kept"; readonly records: ReadonlyArray<StartupCrashRecord> }
+  | { readonly status: "disabled" | "unreadable" };
+
+const startupCrashLog: Effect.Effect<StartupCrashLog> = Updates.isEnabled
   ? Effect.tryPromise(() => Updates.readLogEntriesAsync(LOG_WINDOW_MS)).pipe(
-      Effect.map(parseStartupCrashRecords),
+      Effect.map((entries): StartupCrashLog => ({ status: "kept", records: parseStartupCrashRecords(entries) })),
       Effect.catch((error) =>
-        Effect.sync(() => {
+        Effect.sync((): StartupCrashLog => {
           console.warn("[diagnostics] could not read the expo-updates log", error);
-          return null;
+          return { status: "unreadable" };
         }),
       ),
     )
-  : Effect.succeed(null);
+  : Effect.succeed({ status: "disabled" });
 
 // Not kept alive: each visit to the screen re-reads both logs.
 const crashLogAtom = Atom.make(
   Effect.map(
-    startupCrashRecords,
+    startupCrashLog,
     (startup): CrashLogState => {
       const recorded = readRecordedFatalErrors(appFatalErrorLogFile(), Date.now());
+      const startupRecords = startup.status === "kept" ? startup.records : [];
       return {
         status: "ready",
         // Redacted for the screen and the copied report, expo-updates records included.
-        records: mergeCrashRecords(startup ?? [], fatalErrorCrashRecords(recorded ?? [])).map(
+        records: mergeCrashRecords(startupRecords, fatalErrorCrashRecords(recorded ?? [])).map(
           redactCrashRecord,
         ),
-        startupLog: startup !== null,
+        startupLog: startup.status,
         recordedLog: recorded !== null,
       };
     },
@@ -131,11 +136,7 @@ export function SettingsDiagnosticsRouteScreen() {
             <EmptyState
               icon="checkmark.circle"
               title="No crashes recorded"
-              detail={
-                state.startupLog
-                  ? "No JavaScript error has closed the app in the last 7 days."
-                  : "No JavaScript error has closed the app in the last 7 days. Errors during launch are kept only in store and TestFlight builds."
-              }
+              detail={emptyCrashLogDetail(state.startupLog)}
             />
           ) : (
             records.map((record, index) => (
@@ -170,6 +171,15 @@ export function SettingsDiagnosticsRouteScreen() {
       </ScrollView>
     </SettingsScreen>
   );
+}
+
+function emptyCrashLogDetail(startupLog: "kept" | "disabled" | "unreadable"): string {
+  const recorded = "No JavaScript error has closed the app in the last 7 days.";
+  if (startupLog === "disabled") {
+    return `${recorded} Errors during launch are kept only in store and TestFlight builds.`;
+  }
+  if (startupLog === "unreadable") return `${recorded} The launch crash log could not be read.`;
+  return recorded;
 }
 
 function EmptyState(props: {
