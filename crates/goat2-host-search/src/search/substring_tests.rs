@@ -194,3 +194,144 @@ fn both_connections_check_cell_sizes_and_read_without_mmap() {
         }
     }
 }
+
+fn table_count(index: &SearchIndex, table: &str) -> i64 {
+    super::lock(&index.write)
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+struct PausedBackfill {
+    first: std::sync::atomic::AtomicBool,
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl super::backfill::Pressure for PausedBackfill {
+    fn ok(&self) -> bool {
+        if !self.first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        self.entered.send(()).unwrap();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        true
+    }
+}
+
+#[test]
+fn mislabeled_current_schema_rebuilds_and_preserves_writes_across_reopens() {
+    let mut w = World::new();
+    let t = w.thread("old", "기존 스레드", None);
+    w.say(&t, "오래된 메시지", None);
+    downgrade_tokenizer(&mut w);
+    {
+        let conn = rusqlite::Connection::open(w.dir().join(super::FILE_NAME)).unwrap();
+        conn.execute("UPDATE meta SET value = '6' WHERE key = 'schema'", [])
+            .unwrap();
+        conn.execute("UPDATE meta SET value = '1' WHERE key = 'complete'", [])
+            .unwrap();
+    }
+    let index = w.open();
+    assert!(!index.is_complete());
+    for table in ["threads", "messages", "pair_search"] {
+        assert_eq!(table_count(&index, table), 0, "{table}");
+    }
+    index.catch_up(&**w.store().inner()).unwrap();
+    let store: Arc<dyn ThreadStore> = w.store().inner().clone();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    index.start_backfill(
+        Arc::downgrade(&store),
+        Arc::new(PausedBackfill {
+            first: std::sync::atomic::AtomicBool::new(true),
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+        }),
+    );
+    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    w.say(&t, "동시추가표식", None);
+    release_tx.send(()).unwrap();
+    wait_complete(&index);
+    assert!(index.wait_indexed(Duration::from_secs(10)));
+    assert_eq!(w.find("동시추가"), vec!["old"]);
+    let counts: Vec<_> = ["threads", "messages", "pair_search"]
+        .iter()
+        .map(|t| table_count(&index, t))
+        .collect();
+    assert!(counts.iter().all(|count| *count > 0));
+    index.stop_backfill();
+    drop(index);
+    drop(store);
+    let reopened = w.open();
+    assert!(reopened.is_complete());
+    for (table, count) in ["threads", "messages", "pair_search"].iter().zip(counts) {
+        assert_eq!(table_count(&reopened, table), count, "{table}");
+    }
+    assert_eq!(w.find("동시추가"), vec!["old"]);
+}
+
+#[test]
+fn valid_trigram_tokenizer_variants_do_not_rebuild() {
+    for tokenizer in ["TRIGRAM", "trigram case_sensitive 0"] {
+        let mut w = World::new();
+        let t = w.thread("kept", "보존 제목", None);
+        w.say(&t, "보존 메시지", None);
+        w.close();
+        {
+            let conn = rusqlite::Connection::open(w.dir().join(super::FILE_NAME)).unwrap();
+            conn.execute_batch(&format!("DROP TABLE message_search; CREATE VIRTUAL TABLE message_search USING fts5(text, content='', contentless_delete=1, tokenize='{tokenizer}'); INSERT INTO message_search(rowid,text) SELECT rowid,text FROM messages;")).unwrap();
+        }
+        let index = w.open();
+        assert!(index.is_complete(), "{tokenizer}");
+        assert!(table_count(&index, "messages") > 0, "{tokenizer}");
+        assert_eq!(w.find("메시지"), vec!["kept"], "{tokenizer}");
+    }
+}
+
+#[test]
+fn garbage_file_is_recreated_as_incomplete_index() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(super::FILE_NAME),
+        b"not a sqlite database at all",
+    )
+    .unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    assert!(!index.is_complete());
+    assert!(message_search_sql(&index).contains("trigram"));
+    for table in ["threads", "messages", "pair_search"] {
+        assert_eq!(table_count(&index, table), 0);
+    }
+}
+
+#[test]
+fn schema_five_with_non_trigram_table_is_recreated() {
+    let mut w = World::new();
+    let t = w.thread("legacy", "legacy title", None);
+    w.say(&t, "이전검색자료", None);
+    downgrade_tokenizer(&mut w);
+    {
+        let conn = rusqlite::Connection::open(w.dir().join(super::FILE_NAME)).unwrap();
+        conn.execute("UPDATE meta SET value = '5' WHERE key = 'schema'", [])
+            .unwrap();
+    }
+    let index = w.open();
+    assert!(!index.is_complete());
+    for table in ["threads", "messages", "pair_search"] {
+        assert_eq!(table_count(&index, table), 0);
+    }
+    index.catch_up(&**w.store().inner()).unwrap();
+    let store: Arc<dyn ThreadStore> = w.store().inner().clone();
+    index.start_backfill(
+        Arc::downgrade(&store),
+        Arc::new(super::backfill::NoPressure),
+    );
+    wait_complete(&index);
+    assert_eq!(w.find("검색자료"), vec!["legacy"]);
+}
