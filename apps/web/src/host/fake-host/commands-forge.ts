@@ -361,6 +361,7 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
       case "git_checkout_branch":
       case "git_prepare_pull_request_thread":
       case "git_init":
+      case "git_apply_patch":
       case "publish_repository":
       case "git_delete_branch":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
