@@ -82,7 +82,7 @@ All on macOS (aarch64) at the PR head unless noted; base `e7efde8e569`, `origin/
   `a_panic_while_holding_the_registry_does_not_break_later_calls` panics with `owned groups: PoisonError` on the old
   expect. Both pass now. New typed paths also tested: `hmac_key` tags equal `new_from_slice` for 0-200-byte keys;
   `call_serialized` never sends an unserializable input.
-- Linux (lidge, x86_64, head `9d132962229`): `cargo clippy -p goat2-sandbox -p goat2-engine-api -p goat2-engine-claude
+- Linux (an x86_64 lane host, head `9d132962229`): `cargo clippy -p goat2-sandbox -p goat2-engine-api -p goat2-engine-claude
   -p goat2-host-store -p goat2-memory --all-targets -- -D warnings` exit 0; `cargo test -p goat2-sandbox` (53
   passed) and `cargo test -p goat2-engine-api --lib` (88 passed) exit 0. This covers the Linux-only `linux.rs` and
   `agent_memory_limit/imp.rs` splits.
