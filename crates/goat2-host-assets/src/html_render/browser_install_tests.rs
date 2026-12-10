@@ -193,6 +193,7 @@ async fn serve(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::Atom
                     }
                 }
                 // Slow enough that concurrent callers overlap with the one download.
+                // discipline-allow: test-fixed-sleep fake server latency; the test asserts the hit count, not a file read after it
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
