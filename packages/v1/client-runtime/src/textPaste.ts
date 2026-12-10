@@ -1,8 +1,9 @@
-export const PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES = 32 * 1024;
+// Moved to @goat2/client (Cut 3B): text-paste; v1 callers keep this path.
+export * from "@goat2/client/text-paste";
+
+import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES, type PastedTextDisposition } from "@goat2/client/text-paste";
 
 const textEncoder = new TextEncoder();
-
-export type PastedTextDisposition = "attachment" | "inline";
 
 /** Non-Latin layouts (Cyrillic, Greek) report the typed letter; fall back to the physical key. */
 function isVKey(event: { readonly key: string; readonly code?: string }): boolean {
@@ -11,7 +12,12 @@ function isVKey(event: { readonly key: string; readonly code?: string }): boolea
 }
 
 export function isPasteAsTextShortcut(
-  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & {
+  event: {
+    readonly key: string;
+    readonly metaKey: boolean;
+    readonly ctrlKey: boolean;
+    readonly altKey: boolean;
+    readonly shiftKey: boolean;
     readonly code?: string;
   },
   macPlatform: boolean,
@@ -42,32 +48,6 @@ export function pastedTextDisposition(input: {
     textEncoder.encode(input.text).byteLength >= PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES
     ? "attachment"
     : "inline";
-}
-
-export function nextPastedTextFileName(existingNames: ReadonlyArray<string>): string {
-  const names = new Set(existingNames.map((name) => name.toLowerCase()));
-  if (!names.has("pasted-text.txt")) {
-    return "pasted-text.txt";
-  }
-  for (let sequence = 2; ; sequence += 1) {
-    const candidate = `pasted-text-${sequence}.txt`;
-    if (!names.has(candidate)) {
-      return candidate;
-    }
-  }
-}
-
-export function replaceTextSelection(input: {
-  readonly value: string;
-  readonly selection: { readonly start: number; readonly end: number };
-  readonly text: string;
-}): { readonly value: string; readonly cursor: number } {
-  const start = Math.max(0, Math.min(input.value.length, input.selection.start));
-  const end = Math.max(start, Math.min(input.value.length, input.selection.end));
-  return {
-    value: `${input.value.slice(0, start)}${input.text}${input.value.slice(end)}`,
-    cursor: start + input.text.length,
-  };
 }
 
 export function wouldTextPasteExceedLimit(input: {

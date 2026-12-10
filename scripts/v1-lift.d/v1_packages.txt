@@ -5,7 +5,6 @@ adapted:packages/shared/src/usageMerge.ts 3caf4f959f7218edf3f03d788604f8841a8edd
 
 # client-runtime (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): GOAT 2 edits packages/v1 lanes made to lifted
 # client-runtime modules, now the web's too since it uses packages/v1/client-runtime in place.
-adapted:packages/client-runtime/src/filePreview.ts d13b4db2c1f9cdf9da2089215e4f770cbaef87964c6fe62b4d06113e334ea91e  # GOAT 2: readable workspace file read errors (ProjectReadFileError reasons)
 adapted:packages/client-runtime/src/mediaSource.ts 8efa49a97b4263cdd11993951c8ad2f90614c73560ca885f2599ad0e94e72900  # GOAT 2: a resolved workspace image keeps its authored relative flag
 adapted:packages/client-runtime/src/connection/model.ts 2e14d92e581e1345fe8b3ee0135fca21a5bca9c93d79f07cb822283f4b1ad37a  # GOAT 2: Goat2PenConnectionTarget (Pen 2 pairing QR, phone)
 adapted:packages/client-runtime/src/work-log/itemDetail.ts 4be51e8954b36079bac569a98357e9baca300e9d63cc8b7292a99e24d025a825  # GOAT 2: output images also mark an item as having detail
