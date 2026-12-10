@@ -1596,6 +1596,7 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
         binding: None,
         target_ref: None,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     };
 
