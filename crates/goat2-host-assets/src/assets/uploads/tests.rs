@@ -571,7 +571,8 @@ async fn upload_dirs_records_parts_and_blobs_enforce_owner_only_unix_modes() {
 
 #[test]
 fn poisoned_active_parts_does_not_panic_on_cleanup() {
-    let path = std::path::PathBuf::from("test-part");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test-part");
     let active = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::from([
         path.clone(),
     ])));
