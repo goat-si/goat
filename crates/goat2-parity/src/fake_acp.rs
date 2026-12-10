@@ -24,10 +24,12 @@ use std::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::transcript::{self, Record};
+use crate::transcript::{self, ExitStatus, Record};
 
 /// The method whose response ends a turn: held until the runner releases it.
 pub const TURN_END: &str = "session/prompt";
+/// GOAT's request to stop the running turn: the turn end after it is not held.
+pub const CANCEL: &str = "session/cancel";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
@@ -77,6 +79,16 @@ pub fn sessions(bytes: &[u8]) -> Result<Vec<Vec<Entry>>, String> {
                     .last_mut()
                     .expect("one")
                     .push(Entry::Emit { frame });
+            }
+            // v1 refuses a recorded error exit (acp-replay-agent.ts:233-237): GOAT would see the
+            // agent die, which this replay does not act out.
+            Record::RuntimeExit {
+                status: ExitStatus::Error,
+                ..
+            } => {
+                return Err(format!(
+                    "line {line}: a recorded runtime_exit with status error is not replayed"
+                ));
             }
             Record::RuntimeExit { .. } => segments.push(Vec::new()),
             Record::GoatMcpCall { .. } => {
@@ -167,9 +179,12 @@ pub fn text_problem(actual: &Value, contains: &[String], excludes: &[String]) ->
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
-    /// Entries of the session replayed so far (expected and emitted).
+    /// Entries of the session replayed so far: expected frames GOAT sent as recorded, and
+    /// emitted frames written to GOAT (a queued frame, such as a held turn end, is not).
     pub consumed: usize,
-    /// expect_outbound entries in the session, and how many GOAT sent as recorded.
+    /// Every entry of the session (expected and emitted), and how many are consumed: the runner
+    /// calls the stream consumed only when the two are equal, so a recorded answer that was
+    /// never delivered fails it.
     pub significant_total: usize,
     pub significant_consumed: usize,
     pub outbound_checked: usize,
@@ -183,6 +198,8 @@ pub struct Replay {
     claim: usize,
     dir: PathBuf,
     stopped: bool,
+    /// GOAT sent `session/cancel` and the turn it stops has not ended yet.
+    cancelled: bool,
     next_agent_id: u64,
     /// GOAT's open requests by method, in arrival order.
     client_requests: BTreeMap<String, VecDeque<Value>>,
@@ -224,6 +241,7 @@ impl Replay {
             claim,
             dir: dir.to_path_buf(),
             stopped: false,
+            cancelled: false,
             next_agent_id: 1,
             client_requests: BTreeMap::new(),
             agent_requests: BTreeMap::new(),
@@ -231,10 +249,7 @@ impl Replay {
         };
         match sessions.into_iter().nth(claim) {
             Some(entries) => {
-                replay.report.significant_total = entries
-                    .iter()
-                    .filter(|e| matches!(e, Entry::Expect { .. }))
-                    .count();
+                replay.report.significant_total = entries.len();
                 replay.entries = entries;
             }
             None => {
@@ -252,9 +267,27 @@ impl Replay {
         self.claim
     }
 
-    /// Every recorded entry replayed and no mismatch.
+    /// Every recorded entry replayed and delivered, and no mismatch.
     pub fn done(&self) -> bool {
-        !self.stopped && self.cursor == self.entries.len()
+        !self.stopped
+            && self.cursor == self.entries.len()
+            && self.report.significant_consumed == self.report.significant_total
+    }
+
+    /// The process wrote one emitted frame (from [Self::flush] or [Self::handle]) to GOAT.
+    pub fn delivered(&mut self) {
+        self.report.consumed += 1;
+        self.report.significant_consumed += 1;
+    }
+
+    /// GOAT's side ended with emitted frames still queued (a turn end the runner never
+    /// released, or one GOAT stopped reading before): the recording was not delivered whole.
+    pub fn undelivered(&mut self, queued: usize) {
+        if queued > 0 {
+            self.report.mismatches.push(format!(
+                "{queued} recorded frame(s) were never delivered to GOAT (a held turn end included)"
+            ));
+        }
     }
 
     pub fn write_report(&self) -> Result<(), String> {
@@ -317,15 +350,18 @@ impl Replay {
                         break;
                     };
                     message["id"] = id;
-                    out.push(if method == TURN_END {
-                        Out::HoldTurnEnd(message)
-                    } else {
-                        Out::Send(message)
-                    });
+                    // A turn end GOAT asked for with session/cancel answers it at once; any
+                    // other waits for the runner, so commands meant for a running turn reach it.
+                    out.push(
+                        if method == TURN_END && !std::mem::take(&mut self.cancelled) {
+                            Out::HoldTurnEnd(message)
+                        } else {
+                            Out::Send(message)
+                        },
+                    );
                 }
             }
             self.cursor += 1;
-            self.report.consumed += 1;
         }
         out
     }
@@ -362,6 +398,9 @@ impl Replay {
             return refuse(message);
         }
         let method = actual["method"].as_str().unwrap_or_default().to_owned();
+        if method == CANCEL {
+            self.cancelled = true;
+        }
         match actual["kind"].as_str() {
             Some("request") => self
                 .client_requests
@@ -529,6 +568,10 @@ mod tests {
                 ),
             ]
         );
+        // Queued is not delivered: the session is done only once both frames are written.
+        assert!(!first.done());
+        first.delivered();
+        first.delivered();
         assert!(first.done());
         let second = Replay::open(&path, &dir).unwrap();
         assert_eq!(second.claim(), 1);
@@ -536,6 +579,80 @@ mod tests {
         assert!(!third.report.mismatches.is_empty());
         third.write_report().unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review r1 P1: a turn end still held when GOAT closes the agent leaves the session
+    /// unconsumed and named, so the runner never reports the stream consumed.
+    #[test]
+    fn a_turn_end_held_at_shutdown_leaves_the_session_unconsumed() {
+        let dir = scratch("held");
+        let path = transcript(&dir);
+        let mut replay = Replay::open(&path, &dir).unwrap();
+        let out = replay
+            .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}));
+        assert!(matches!(out.last(), Some(Out::HoldTurnEnd(_))));
+        replay.delivered(); // the session/update; the turn end stays held
+        replay.closed();
+        replay.undelivered(1);
+        assert!(!replay.done());
+        assert_eq!(
+            (
+                replay.report.significant_consumed,
+                replay.report.significant_total
+            ),
+            (2, 3)
+        );
+        assert!(
+            replay.report.mismatches[0].contains("never delivered"),
+            "{:?}",
+            replay.report.mismatches
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The turn end that answers session/cancel goes out at once (the runner's release may come
+    /// after GOAT has stopped the agent); a natural turn end stays held.
+    #[test]
+    fn the_turn_end_after_a_cancel_is_not_held() {
+        let dir = scratch("cancel");
+        let path = dir.join("c.ndjson");
+        let lines = [
+            json!({"type": "transcript_start", "provider": "fx", "protocol": "acp", "version": "1", "scenario": "unit"}),
+            json!({"type": "expect_outbound", "frame": {"kind": "request", "method": "session/prompt", "params": "<any>"}}),
+            json!({"type": "expect_outbound", "frame": {"kind": "notification", "method": "session/cancel", "params": "<any>"}}),
+            json!({"type": "emit_inbound", "frame": {"kind": "response", "method": "session/prompt", "result": {"stopReason": "cancelled"}}}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        fs::write(&path, text).unwrap();
+        let mut replay = Replay::open(&path, &dir).unwrap();
+        assert!(
+            replay
+                .handle(
+                    &json!({"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": {}})
+                )
+                .is_empty()
+        );
+        let out =
+            replay.handle(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {}}));
+        assert_eq!(
+            out,
+            vec![Out::Send(
+                json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "cancelled"}})
+            )]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_exits_separate_sessions_and_an_error_exit_is_refused() {
+        let start = r#"{"type":"transcript_start","provider":"fx","protocol":"acp","version":"1","scenario":"s"}"#;
+        let expect = r#"{"type":"expect_outbound","frame":{"kind":"request","method":"initialize","params":"<any>"}}"#;
+        let exit = |status: &str| format!(r#"{{"type":"runtime_exit","status":"{status}"}}"#);
+        let text = |status: &str| format!("{start}\n{expect}\n{}\n{expect}\n", exit(status));
+        assert_eq!(sessions(text("success").as_bytes()).unwrap().len(), 2);
+        assert_eq!(sessions(text("cancelled").as_bytes()).unwrap().len(), 2);
+        let refused = sessions(text("error").as_bytes()).unwrap_err();
+        assert!(refused.contains("status error"), "{refused}");
     }
 
     #[test]

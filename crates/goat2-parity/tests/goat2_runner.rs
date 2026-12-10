@@ -151,6 +151,22 @@ fn fx_simple_turn_passes_on_goat2() {
     );
 }
 
+/// A Codex scenario needs no ACP replay agent (review r1): it runs with that program missing.
+#[test]
+fn a_codex_scenario_runs_without_the_acp_replay_agent() {
+    let dir = scenarios().join("simple_turn");
+    let missing = std::env::temp_dir().join("goat2-parity-no-such-fake-acp");
+    let Some(trace) = run_with(
+        &dir,
+        &[("GOAT2_PARITY_FAKE_ACP_BIN", missing.to_str().unwrap())],
+    ) else {
+        return;
+    };
+    assert_eq!(trace.outcome, Outcome::Ok, "{trace:?}");
+    let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
+    assert!(report.passed(), "{report:?}");
+}
+
 /// GOAT stops a streaming fx turn: session/cancel reaches the agent and the run ends interrupted.
 #[test]
 fn fx_interrupt_ack_then_terminal_passes_on_goat2() {

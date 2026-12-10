@@ -127,6 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             serde_json::to_writer(&mut stdout, message)?;
             writeln!(stdout)?;
             pending.pop_front();
+            replay.delivered();
         }
         stdout.flush()?;
         replay.write_report()?;
@@ -149,6 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     replay.closed();
+    replay.undelivered(pending.len());
     replay.write_report()?;
     Ok(())
 }

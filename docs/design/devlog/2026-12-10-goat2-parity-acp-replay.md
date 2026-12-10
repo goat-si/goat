@@ -38,7 +38,14 @@ Base: `origin/goat2` `97814a7b8c`. Branch: `goat2_acp_parity_fx`. Scope: `crates
 - Green (observed): `cargo test -p goat2-parity --locked` all pass, including the 10 `tests/goat2_runner.rs` process
   tests (the 2-4 failures the 2026-12-09 entry saw do not reproduce on this base).
 - `an_fx_prompt_breaking_the_text_check_fails_on_goat2` proves the prompt check bites.
-- Further checks and review: see the PR body for this branch.
+- Review round 1 (Codex gpt-6.1-terra xhigh, on `396174b614`): P1 a held turn end counted as consumed when
+  queued, so a never-sent `session/prompt` response could still pass; P2 the ACP binary was required for Codex
+  runs; P2 error `runtime_exit` records were ignored. Fixed in the next commit: emitted frames count only once
+  written, a frame still queued at shutdown is a named mismatch, the turn end that answers `session/cancel` goes
+  out at once (with strict counting the interrupt scenario failed: the host stopped the agent before the runner's
+  release), the ACP binary is checked only for an ACP stream, and an error exit is refused at load (v1
+  `acp-replay-agent.ts:233`). New tests cover each.
+- Further checks and round 2: see the PR body for this branch.
 
 ## Next
 

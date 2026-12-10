@@ -1121,11 +1121,15 @@ pub mod drive {
         let fake_acp = std::env::var_os("GOAT2_PARITY_FAKE_ACP_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| sibling("goat2-parity-fake-acp"));
-        for (what, path) in [
+        // The fake codex always answers title jobs; the ACP replay agent only an ACP recording.
+        let mut needed = vec![
             ("goat2-host", &host_bin),
             ("goat2-parity-fake-codex", &fake),
-            ("goat2-parity-fake-acp", &fake_acp),
-        ] {
+        ];
+        if acp.is_some() {
+            needed.push(("goat2-parity-fake-acp", &fake_acp));
+        }
+        for (what, path) in needed {
             if !path.is_file() {
                 return Err(format!(
                     "{what} not found at {} (build the workspace first)",
