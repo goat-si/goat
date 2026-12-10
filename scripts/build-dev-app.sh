@@ -905,8 +905,9 @@ mkdir -p "$HC_STAGE"
 tar -xzf "$HC_TARBALL" -C "$HC_STAGE" herdr-core LICENSE THIRD-PARTY-NOTICES
 
 # Lane P3-U computer use: goat-cu's cua-driver, the release asset goat2-host pins (cua/pin.rs).
-# scripts/fetch-cua-driver.sh proves it (the release's SHA256SUMS, the pinned sha256, its SLSA build
-# attestation from goat-ci at the pinned commit, and its --version; needs gh) and prints its path.
+# scripts/fetch-cua-driver.sh downloads it from the public mirror goat-si/goat-cu-releases (no credentials) and
+# proves it (the release's SHA256SUMS, the pinned sha256, its SLSA build attestation from goat-ci at the pinned
+# commit, checked offline from the mirrored bundle, and its --version; needs gh) and prints its path.
 # Since G36 the driver ships only inside the computer use helper below (its Contents/Resources/cua-driver):
 # a packaged goat2-host runs computer use only through that helper and never an inherited GOAT2_CUA_DRIVER. MIT: LICENSE and THIRD_PARTY_NOTICES.md ship in the helper (Resources/notices). Cached
 # in fetch-cua-driver.sh's own folder (~/.cache/goat2/cua-driver/<version>/<platform>); it re-checks a cached

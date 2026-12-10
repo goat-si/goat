@@ -12,6 +12,7 @@ export {
   redactSlackSecrets,
   slackLinkCommand,
   slackManifestBundle,
+  slackToolOptInScopes,
   swapSlackTokens,
 } from "@goat2/contracts-rs";
 export type {
@@ -22,6 +23,8 @@ export type {
   SlackLinkedUserView,
   SlackManifestBundle,
   SlackManifestPreset,
+  SlackManifestToolOptIns,
+  SlackToolOptIns,
   SlackTokenField,
   SlackTokenFieldCheck,
 } from "@goat2/contracts-rs";

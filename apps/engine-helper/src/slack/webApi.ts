@@ -119,7 +119,11 @@ export const defaultFetchImpl: SlackHttpFetch = async (url, init): Promise<Slack
   const response = await globalThis.fetch(url, {
     method: init.method,
     ...(init.headers !== undefined ? { headers: init.headers } : {}),
-    ...(init.body !== undefined ? { body: init.body } : {}),
+    ...(init.bodyBytes !== undefined
+      ? { body: init.bodyBytes }
+      : init.body !== undefined
+        ? { body: init.body }
+        : {}),
     ...(init.signal !== undefined ? { signal: init.signal } : {}),
     ...(init.redirect !== undefined ? { redirect: init.redirect } : {}),
   });
@@ -561,24 +565,32 @@ async function readErrorBody(response: SlackHttpResponse): Promise<string> {
   }
 }
 
+/** GET: query string; POST: JSON body; FORM: POST with a form-encoded body (methods without JSON support). */
+export type SlackHttpMethod = "GET" | "POST" | "FORM";
+
 async function sendSlackWebApiRequest(
   ctx: SlackWebApiContext,
   method: string,
   body: Record<string, unknown>,
-  httpMethod: "GET" | "POST",
+  httpMethod: SlackHttpMethod,
   signal: AbortSignal | undefined,
 ): Promise<Record<string, unknown>> {
   const compact = compactBody(body);
   let endpoint = `${ctx.apiBaseUrl}/${method}`;
   const headers: Record<string, string> = { Authorization: `Bearer ${ctx.botToken}` };
   let requestBody: string | undefined;
-  if (httpMethod === "GET") {
+  if (httpMethod === "GET" || httpMethod === "FORM") {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(compact)) {
       query.set(key, typeof value === "string" ? value : JSON.stringify(value));
     }
     const qs = query.toString();
-    if (qs.length > 0) endpoint = `${endpoint}?${qs}`;
+    if (httpMethod === "FORM") {
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      requestBody = qs;
+    } else if (qs.length > 0) {
+      endpoint = `${endpoint}?${qs}`;
+    }
   } else {
     headers["Content-Type"] = "application/json; charset=utf-8";
     requestBody = JSON.stringify(compact);
@@ -587,7 +599,7 @@ async function sendSlackWebApiRequest(
   let response: SlackHttpResponse;
   try {
     response = await ctx.fetchImpl(endpoint, {
-      method: httpMethod,
+      method: httpMethod === "FORM" ? "POST" : httpMethod,
       headers,
       ...(requestBody !== undefined ? { body: requestBody } : {}),
       ...(signal !== undefined ? { signal } : {}),
@@ -648,7 +660,7 @@ export async function callSlackWebApi(
   ctx: SlackWebApiContext,
   method: string,
   body: Record<string, unknown>,
-  options: { readonly httpMethod?: "GET" | "POST"; readonly channelId?: string } = {},
+  options: { readonly httpMethod?: SlackHttpMethod; readonly channelId?: string } = {},
 ): Promise<Record<string, unknown>> {
   const httpMethod = options.httpMethod ?? "POST";
   const exec = (queueSignal: AbortSignal | undefined) =>

@@ -69,10 +69,11 @@ const DECL_PATTERNS = [
   /^\s*([A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?(?:function\b|(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*)?=>)/,
 ];
 
-function declaredOn(line: string): string | undefined {
-  for (const pattern of DECL_PATTERNS) {
+/** The name a line declares, and whether it is a binding (function, const/let/var) or a class, method or property. */
+function declaredOn(line: string): { readonly name: string; readonly binding: boolean } | undefined {
+  for (const [index, pattern] of DECL_PATTERNS.entries()) {
     const name = pattern.exec(line)?.[1];
-    if (name && !KEYWORDS.has(name)) return name;
+    if (name && !KEYWORDS.has(name)) return { name, binding: index < 2 };
   }
   return undefined;
 }
@@ -84,6 +85,12 @@ export interface SharedReach {
   readonly owners: ReadonlyMap<string, ReadonlySet<string>>;
   readonly calls: ReadonlyMap<string, ReadonlySet<string>>;
   readonly declared: ReadonlySet<string>;
+  /**
+   * Declarations a surface can name: top-level ones, and class or object members at any depth. A function's local
+   * binding (const blocked = ... inside a method) is reached only through its function, never by a surface that
+   * happens to read a property of the same name.
+   */
+  readonly entries: ReadonlySet<string>;
 }
 
 /** "" owns code at module level, outside any declaration. */
@@ -91,6 +98,7 @@ export function indexSharedReach(files: readonly SourceFile[]): SharedReach {
   const owners = new Map<string, Set<string>>();
   const calls = new Map<string, Set<string>>();
   const declared = new Set<string>();
+  const entries = new Set<string>();
   for (const file of files) {
     const stack: Array<{ readonly indent: number; readonly name: string }> = [];
     for (const line of codeOnly(file.text).split("\n")) {
@@ -98,10 +106,11 @@ export function indexSharedReach(files: readonly SourceFile[]): SharedReach {
       if (content.length === 0) continue;
       const indent = line.length - line.trimStart().length;
       while (stack.length > 0 && (stack[stack.length - 1]?.indent ?? 0) >= indent && !/^[)\]}]/.test(content)) stack.pop();
-      const name = declaredOn(line);
-      if (name !== undefined) {
-        declared.add(name);
-        stack.push({ indent, name });
+      const declaration = declaredOn(line);
+      if (declaration !== undefined) {
+        declared.add(declaration.name);
+        if (!declaration.binding || stack.length === 0) entries.add(declaration.name);
+        stack.push({ indent, name: declaration.name });
       }
       const owner = stack[stack.length - 1]?.name ?? "";
       for (const literal of stringLiterals(line)) {
@@ -114,14 +123,14 @@ export function indexSharedReach(files: readonly SourceFile[]): SharedReach {
       for (const m of line.matchAll(IDENTIFIER)) named.add(m[0]);
     }
   }
-  return { owners, calls, declared };
+  return { owners, calls, declared, entries };
 }
 
 /** The shared declarations a surface reaches: those its code names, and everything they name in turn. */
 export function reachedDeclarations(reach: SharedReach, surfaceIdentifiers: ReadonlySet<string>): Set<string> {
   const reached = new Set<string>([""]);
   const queue: string[] = [];
-  for (const name of reach.declared) if (surfaceIdentifiers.has(name)) queue.push(name);
+  for (const name of reach.entries) if (surfaceIdentifiers.has(name)) queue.push(name);
   while (queue.length > 0) {
     const name = queue.pop() ?? "";
     if (reached.has(name)) continue;

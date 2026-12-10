@@ -29,6 +29,10 @@ export function sceneUi(scene: string): Partial<UiState> {
     // #4631 follow-up (not boards): t-copy runs on Studio Mac; its ≡ details show Studio Mac's project scripts, or why not.
     case "remote-project-scripts": case "remote-project-scripts-outdated": return { ...base, mode: "threads", threadId: threadKey("t-copy", { nodeId: "peer-studio" }) };
     case "settings-general": return { ...base, mode: "settings", settingsPath: "/settings/general", settingsSearch: {} };
+    // Settings > Storage with the host's folder measurement (measure_storage).
+    case "storage-measure": return { ...base, mode: "settings", settingsPath: "/settings/storage", settingsSearch: {} };
+    // The billing thread with a linked pull request (watch toggle in its PR popover).
+    case "pr-watch": return { ...base, mode: "threads", threadId: "t-billing", panelOpen: false };
     // #4245 verification scenes (not boards): Settings > Appearance; the Reviewer bot with a long table-and-code answer.
     case "settings-appearance": return { ...base, mode: "settings", settingsPath: "/settings/appearance", settingsSearch: {} };
     case "bot-long-answer": return base;

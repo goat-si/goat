@@ -383,6 +383,16 @@ export function createAutomationPorts(deps: {
       },
       isDisposed: () => disposed || destroyed,
       emitState: (runtimeTabId, tab, state) => emit(runtimeTabId, tab as AgentTab, state),
+      validateNavigationUrl: async (url) => {
+        const checkedUrl = checkAgentUrlSync(url, deps.egress);
+        if ("kind" in checkedUrl) return checkedUrl;
+        if (needsDnsCheck) {
+          const dnsBad = await checkAgentUrlDns(checkedUrl.normalized, deps.egress);
+          if (dnsBad) return dnsBad;
+        }
+        return checkedUrl;
+      },
+      onAfterNavigate: async (runtimeTabId) => { if (fence.hasTabFence(runtimeTabId)) await fence.learnCurrentDoc(runtimeTabId, readDoc); },
     });
     liveControls.add(liveControl);
     const actions = createAutomationActions({
@@ -882,7 +892,7 @@ export function createAutomationPorts(deps: {
         }),
         onPopupClosed: (popup, record) => finalizeClosedTab(popup.tabId, record as AgentTab, syntheticPopupTabState(popup)),
       }, actions),
-      humanTakeControl: liveControl.humanTakeControl, humanReleaseControl: liveControl.humanReleaseControl, humanInput: liveControl.humanInput,
+      humanTakeControl: liveControl.humanTakeControl, humanReleaseControl: liveControl.humanReleaseControl, humanInput: liveControl.humanInput, humanNavigate: liveControl.humanNavigate,
       verifyHumanEdits: (ref, node, frameId, requestId) => collabGuards.verifyHumanEdit(ref.tabId, node, requestId, async (expected) => node !== null && actions.matchElementValue ? actions.matchElementValue(ref, node, expected, frameId) : refusal("unavailable", "Element value matching is not wired on this desktop build.")),
       noteAgentFieldWrite: (ref, node, value) => collabGuards.noteAgentFieldWrite(ref.tabId, node, value),
       async requestHandoff() { return notYet("requestHandoff()"); },

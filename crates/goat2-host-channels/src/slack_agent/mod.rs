@@ -162,6 +162,8 @@ impl From<&Card> for SlackPostedCard {
 #[derive(Default)]
 pub struct AgentInner {
     pub threads: HashMap<String, ThreadState>,
+    /// The live progress message of each conversation ([crate::slack::progress]).
+    pub progress: crate::slack::progress::ProgressBook,
     /// Connections whose workspace cannot stream (not_allowed, missing_scope, ...).
     pub no_stream: HashSet<String>,
     /// Connections without chat:write.customize: a bound bot's name goes before the text.

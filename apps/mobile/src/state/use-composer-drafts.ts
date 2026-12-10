@@ -7,6 +7,11 @@ import {
   type ComposerDraftInsertion,
 } from "./composerDraftInsertion";
 import { sameDraftAttachmentIds } from "./composerDraftAttachmentIds";
+import {
+  canUnwrapPastedTextInline,
+  COMPOSER_PASTE_MAX_INPUT_CHARS,
+  unwrapPastedTextInline,
+} from "@goat2/client";
 import { deduplicateComposerAttachments } from "./composerAttachmentDedup";
 import { useAtomValue } from "@effect/atom-react";
 import { hasPendingThreadPick, type PendingThreadIdsAtom } from "./modelPickPending";
@@ -1378,6 +1383,76 @@ export function replaceComposerDraftAttachments(
   scheduleUnusedComposerAttachmentCleanup(
     previousAttachments.filter((attachment) => !retainedIds.has(attachment.id)),
   );
+}
+
+export type UnwrapDraftPastedTextResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: "missing" | "too_large_for_inline" | "exceeds_input_limit" };
+
+/**
+ * Atomically and idempotently unwraps a draft pasted-text `.txt` attachment back into the composer text.
+ * Replaces the first matching inline `goat-context://` chip token in place (stripping duplicates),
+ * or appends via `@goat2/client`'s `unwrapPastedTextInline` when no inline token existed.
+ */
+export function unwrapComposerDraftPastedText(
+  draftKey: string,
+  attachmentId: string,
+  pastedText: string,
+  maxInputChars = COMPOSER_PASTE_MAX_INPUT_CHARS,
+): UnwrapDraftPastedTextResult {
+  if (!canUnwrapPastedTextInline(pastedText)) {
+    return { ok: false, reason: "too_large_for_inline" };
+  }
+  let outcome: UnwrapDraftPastedTextResult = { ok: false, reason: "missing" };
+  let removedAttachment: DraftComposerAttachment | null = null;
+  updateComposerDrafts((current) => {
+    const existing = normalizeDraft(current[draftKey]);
+    const target = existing.attachments.find((item) => item.id === attachmentId);
+    if (!target || target.type !== "file" || target.source?._tag !== "pasted-text") {
+      outcome = { ok: false, reason: "missing" };
+      return current;
+    }
+    const targetIds = new Set(
+      existing.context?.records
+        .filter((record) => "attachmentId" in record && record.attachmentId === attachmentId)
+        .map((record) => record.contextId),
+    );
+    let replacedReference = false;
+    let nextText = replaceComposerContextReferences(existing.text, (ref) => {
+      if (!targetIds.has(ref.contextId)) return ref.source;
+      if (replacedReference) return "";
+      replacedReference = true;
+      return pastedText;
+    });
+    if (!replacedReference) {
+      const appended = unwrapPastedTextInline({
+        currentText: existing.text,
+        pasteText: pastedText,
+        maxInputChars,
+      });
+      if (!appended.ok) {
+        outcome = { ok: false, reason: appended.reason };
+        return current;
+      }
+      nextText = appended.text;
+    } else if (nextText.length > maxInputChars) {
+      outcome = { ok: false, reason: "exceeds_input_limit" };
+      return current;
+    }
+    removedAttachment = target;
+    outcome = { ok: true };
+    const draft = {
+      ...existing,
+      text: nextText,
+      context: referencedComposerContext(nextText, existing.context),
+      attachments: existing.attachments.filter((item) => item.id !== attachmentId),
+    };
+    return withComposerDraft(current, draftKey, draft);
+  });
+  if (removedAttachment !== null) {
+    scheduleUnusedComposerAttachmentCleanup([removedAttachment]);
+  }
+  return outcome;
 }
 
 export function removeComposerDraftAttachment(draftKey: string, imageId: string): void {

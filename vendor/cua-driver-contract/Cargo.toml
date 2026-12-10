@@ -1,0 +1,26 @@
+# Vendored from goat-si/goat-cu rust/crates/cua-driver-contract at db24d9be468c0eaa6fbcc3c44bb56674a682b422
+# (release cua-driver-rs-v0.73.1-goat.12), MIT. This manifest differs from that commit: the
+# `*.workspace = true` fields are written out with goat-cu's rust/Cargo.toml values at the same commit,
+# and `[lints] workspace = true` is left out (goat-cu's workspace lints do not exist here); src/witness.rs gains one
+# discipline-allow comment. See README.md.
+[package]
+name = "cua-driver-contract"
+version = "0.73.1-goat.12"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "cua-contract-gen"
+path = "src/bin/cua-contract-gen.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1.2.1"
+uniffi = "=0.31.0"
+
+# Crate layer for scripts/check-layers.py: a crate may depend only on lower
+# layers, or on same-layer crates listed in same_layer_deps.
+[package.metadata.goat-cu]
+layer = 0

@@ -4,6 +4,7 @@ mod code_mode;
 mod host_parity;
 mod operation;
 mod registry_contract;
+mod slack_tiers;
 mod tool_listing;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
@@ -63,6 +64,10 @@ struct Fake {
     replies_read_response: std::sync::Mutex<Option<SurfaceResult>>,
     /// Senders created by `thread_replies_watch`, so tests can emit updates and verify drop cleanup.
     replies_watch_senders: std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<()>>>,
+    /// What the host's Slack connection turns on (default: not connected).
+    slack_gate: std::sync::Mutex<goat2_contracts::SlackToolGate>,
+    /// `slack.*` paths that reached the host.
+    slack_calls: std::sync::Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -79,6 +84,13 @@ impl Fake {
 
 #[async_trait]
 impl McpHost for Fake {
+    fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
+        *self.slack_gate.lock().unwrap()
+    }
+    async fn slack_tool(&self, _: &api::Caller, path: &str, _: Value) -> SurfaceResult {
+        self.slack_calls.lock().unwrap().push(path.to_owned());
+        SurfaceResult::ok(json!({"ran": path}))
+    }
     async fn surface_remote(
         &self,
         _: &api::Caller,
@@ -2481,8 +2493,11 @@ fn registry_examples_decode() {
                     serde_json::from_value::<pending_request::PendingRequestRespondArgs>(a)
                         .map(|_| ())
                 }
-                // These meta tools use JSON values directly instead of dedicated serde types.
-                "surface.describe" | "surface.call" => {
+                // These meta tools use JSON values directly instead of dedicated serde types; the
+                // Slack tools are decoded by goat2-host-channels slack::tools behind McpHost.
+                "surface.describe" | "surface.call" | "slack.reply" | "slack.thread_read"
+                | "slack.react" | "slack.upload" | "slack.members_list" | "slack.user_lookup"
+                | "slack.history" | "slack.search" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
                     assert!(
                         validator.is_valid(&a),
@@ -3164,8 +3179,11 @@ fn registry_schema_fields_match_structs() {
             ),
             "bot.proposals" => fields::<api::BotProposalsArgs>(e),
             "thread.set_model" => fields_host::<api::ThreadSetModelArgs>(e),
-            // The meta tools have no dedicated serde input structs.
+            // The meta tools have no dedicated serde input structs; goat2-host-channels decodes the
+            // Slack tools (slack::tools_tests covers their arguments).
             "surface.describe" | "surface.call" => (),
+            "slack.reply" | "slack.thread_read" | "slack.react" | "slack.upload"
+            | "slack.members_list" | "slack.user_lookup" | "slack.history" | "slack.search" => (),
             path => panic!("no schema comparison for {path}"),
         }
     }
@@ -3504,6 +3522,15 @@ async fn every_canonical_example_reaches_a_handler() {
                 "pending_request.read" | "pending_request.respond" => {
                     assert_eq!(result["status"], "error", "{path}: {result}");
                     assert_eq!(&recorded[before..], &["decision.read"]);
+                }
+                // The fake host's Slack is not connected: refused before the host is asked.
+                "slack.reply" | "slack.thread_read" | "slack.react" | "slack.upload"
+                | "slack.members_list" | "slack.user_lookup" | "slack.history" | "slack.search" => {
+                    assert_eq!(
+                        result["error"]["reason"], "slack_not_connected",
+                        "{path}: {result}"
+                    );
+                    assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");
                 }
                 _ => panic!("no dispatch expectation for {path}"),
             }

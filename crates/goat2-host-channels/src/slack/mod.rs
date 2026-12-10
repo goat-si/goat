@@ -13,13 +13,23 @@ pub mod lease;
 mod manager_connections;
 mod manager_inbound;
 mod manager_outbox;
+mod manager_tools;
+mod manager_views;
 pub mod outbox;
+pub mod progress;
+#[cfg(test)]
+mod progress_tests;
 #[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_support;
+#[cfg(test)]
+mod tool_opt_ins_tests;
+pub mod tools;
+#[cfg(test)]
+mod tools_tests;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -48,6 +58,7 @@ use self::lease::{LeaseError, SlackLeaseBackend, SlackLeaseCoordinator};
 use self::outbox::{OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxError, SlackOutboxLedger};
 
 pub use self::chunk::{SLACK_CHUNK_UTF16_UNITS, chunk_slack_text};
+pub use self::manager_tools::SLACK_OWNER_ACCOUNT_ID;
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
 pub(super) const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
@@ -133,6 +144,11 @@ pub fn bot_token_secret_name(connection_id: &str) -> String {
     format!("slack-{connection_id}-bot-token")
 }
 
+/// Secret store key for a Slack connection's user token (`xoxp-...`, search opt-in only).
+pub fn user_token_secret_name(connection_id: &str) -> String {
+    format!("slack-{connection_id}-user-token")
+}
+
 /// Secret store key for a Slack connection's Signing Secret.
 pub fn signing_secret_name(connection_id: &str) -> String {
     format!("slack-{connection_id}-signing-secret")
@@ -162,6 +178,9 @@ pub struct SlackCredentialsUpdate {
     pub app_token: Option<String>,
     pub bot_token: Option<String>,
     pub signing_secret: Option<String>,
+    /// `xoxp-` user token for the search opt-in.
+    pub user_token: Option<String>,
+    pub clear_user_token: bool,
     pub clear_credentials: bool,
 }
 
@@ -171,6 +190,8 @@ impl std::fmt::Debug for SlackCredentialsUpdate {
             .field("has_app_token", &self.app_token.is_some())
             .field("has_bot_token", &self.bot_token.is_some())
             .field("has_signing_secret", &self.signing_secret.is_some())
+            .field("has_user_token", &self.user_token.is_some())
+            .field("clear_user_token", &self.clear_user_token)
             .field("clear_credentials", &self.clear_credentials)
             .finish()
     }
@@ -191,7 +212,7 @@ impl std::fmt::Debug for SlackSocketCredentials {
 }
 
 /// Configuration request for creating or updating a Slack connection.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SlackConfigureRequest {
     pub connection_id: String,
     pub enabled: bool,
@@ -203,6 +224,8 @@ pub struct SlackConfigureRequest {
     pub channel_scope: Option<SlackChannelScope>,
     pub allowed_channel_ids: Option<Vec<String>>,
     pub bot_bindings: Option<Vec<SlackBotBinding>>,
+    /// None keeps the saved Slack tool opt-ins.
+    pub tool_opt_ins: Option<goat2_contracts::SlackToolOptIns>,
 }
 
 /// Normalized inbound Slack message envelope delivered by the Socket Mode bridge.
@@ -359,6 +382,8 @@ pub enum SlackManagerError {
     },
     #[error("invalid slack token: {0}")]
     InvalidToken(String),
+    #[error("invalid slack tool opt-ins: {0}")]
+    InvalidToolOptIns(String),
     #[error("slack workspace mismatch: expected {expected}, verified {actual}")]
     WorkspaceMismatch { expected: String, actual: String },
     #[error(transparent)]
@@ -397,6 +422,9 @@ struct StoredSlackConnection {
     status: SlackConnectionStatus,
     last_error: Option<String>,
     last_delivery_error: Option<SlackDeliveryError>,
+    tool_opt_ins: goat2_contracts::SlackToolOptIns,
+    /// A user token is saved (kept here so the tool gate never reads the secret store).
+    has_user_token: bool,
 }
 
 impl StoredSlackConnection {
@@ -419,6 +447,8 @@ impl StoredSlackConnection {
             status,
             last_error: record.last_error,
             last_delivery_error: record.last_delivery_error,
+            tool_opt_ins: record.tool_opt_ins,
+            has_user_token: false,
         }
     }
 
@@ -435,6 +465,7 @@ impl StoredSlackConnection {
             bot_bindings: self.bot_bindings.clone(),
             last_error: self.last_error.clone(),
             last_delivery_error: self.last_delivery_error.clone(),
+            tool_opt_ins: self.tool_opt_ins.clone(),
         }
     }
 }
@@ -506,7 +537,11 @@ impl SlackChannelManager {
 
         let mut restored = BTreeMap::new();
         for record in config_store.load_all()? {
-            let stored = StoredSlackConnection::from_persisted(record);
+            let mut stored = StoredSlackConnection::from_persisted(record);
+            let user_token = user_token_secret_name(&stored.connection_id);
+            stored.has_user_token = secret_store
+                .get(&user_token)?
+                .is_some_and(|b| !b.is_empty());
             restored.insert(stored.connection_id.clone(), stored);
         }
 
@@ -724,6 +759,19 @@ impl SlackChannelManager {
         }
     }
 
+    /// Writes the connection's current in-memory opt-ins, holding the connections lock so the last
+    /// write always carries the latest value (a stale snapshot never reaches this column).
+    fn persist_tool_opt_ins(&self, connection_id: &str) -> Result<(), SlackManagerError> {
+        let map = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let (Some(store), Some(conn)) = (&self.config_store, map.get(connection_id)) {
+            store.set_tool_opt_ins(connection_id, &conn.tool_opt_ins)?;
+        }
+        Ok(())
+    }
+
     fn persist_connection(&self, stored: &StoredSlackConnection) -> Result<(), SlackManagerError> {
         if let Some(store) = &self.config_store {
             store.upsert(&stored.to_persisted())?;
@@ -736,6 +784,7 @@ impl SlackChannelManager {
             app_token_secret_name(connection_id),
             bot_token_secret_name(connection_id),
             signing_secret_name(connection_id),
+            user_token_secret_name(connection_id),
         ]
         .into_iter()
         .filter_map(|name| self.secret_store.get(&name).ok().flatten())
@@ -849,6 +898,8 @@ impl SlackChannelManager {
             last_error: stored.last_error.clone(),
             last_delivery_error: stored.last_delivery_error.clone(),
             lease,
+            tool_opt_ins: stored.tool_opt_ins.clone(),
+            has_user_token: stored.has_user_token,
         })
     }
 }

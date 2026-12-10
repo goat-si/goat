@@ -11,11 +11,13 @@ import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation, type HostContextValue } from "./host/HostProvider.tsx";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
+import { installMotionController } from "./motion/index.ts";
 import { installOverlayScrollbars } from "./shell/overlayScrollbars.ts";
 import { UiStore, type UiState } from "./ui-state/uiState.ts";
 
 guardDomAgainstPageTranslation();
 initializeAppearance();
+installMotionController();
 installOverlayScrollbars();
 
 function rootElement(): HTMLElement {

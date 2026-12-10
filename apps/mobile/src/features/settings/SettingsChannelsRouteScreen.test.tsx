@@ -188,5 +188,41 @@ describe("Settings › Channels (Slack) on the phone", () => {
     expect(byTestId(el, "slack-action-feedback")?.textContent).toBe("bad auth [redacted]");
     expect(el.textContent).not.toContain(tok("xoxb"));
   });
-});
 
+  it("saves the agent tools with the token-free op, checks history channels, and keeps the manifest in sync", async () => {
+    mocks.openURL.mockResolvedValue(undefined);
+    const run = vi.fn<MobileSlackChannel["run"]>().mockResolvedValue({ ok: true, result: { config: CONFIG, linkedUsers: [] } });
+    const el = await mount(<MobileSlackChannelBody slack={slack({ kind: "ready", computer: "Studio", config: CONFIG, linkedUsers: [] }, run)} />);
+    expect(byTestId(el, "slack-tool-opt-ins")).not.toBeNull();
+    expect((byTestId(el, "slack-tools-save") as HTMLButtonElement).disabled).toBe(true);
+    expect(byTestId(el, "slack-history-channels")).toBeNull();
+    await press(byTestId(el, "slack-tool-members"));
+    await press(byTestId(el, "slack-tool-history"));
+    const input = byTestId(el, "slack-history-input") as HTMLInputElement;
+    const typeInto = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await typeInto("#general");
+    await press(byTestId(el, "slack-history-add"));
+    expect(byTestId(el, "slack-tools-feedback")?.textContent).toBe("Use a Slack channel ID that starts with C or G.");
+    await typeInto("c0123456789");
+    await press(byTestId(el, "slack-history-add"));
+    expect(byTestId(el, "slack-history-channel-C0123456789")).not.toBeNull();
+    await press(byTestId(el, "slack-tool-search"));
+    expect(byTestId(el, "slack-search-token-note")?.textContent).toContain("GOAT desktop app");
+    await press(byTestId(el, "slack-tools-manifest-toggle"));
+    await press(byTestId(el, "slack-create-app"));
+    const opened = decodeURIComponent(String(mocks.openURL.mock.calls[0]?.[0]));
+    expect(opened).toContain('"users:read.email"');
+    expect(opened).toContain('"search:read"');
+    await press(byTestId(el, "slack-tools-save"));
+    expect(run).toHaveBeenCalledWith({
+      op: "set_tool_opt_ins",
+      connectionId: "slack-main",
+      toolOptIns: { members: true, history: true, historyChannelIds: ["C0123456789"], search: true },
+    });
+    expect(byTestId(el, "slack-tools-feedback")?.textContent).toBe("Agent tools saved.");
+    expect(run.mock.calls.map(([op]) => op.op)).not.toContain("configure");
+  });
+});

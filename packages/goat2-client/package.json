@@ -120,6 +120,14 @@
       "types": "./src/shared/markdownLinks.ts",
       "import": "./src/shared/markdownLinks.ts"
     },
+    "./composer-paste": {
+      "types": "./src/composerPaste.ts",
+      "import": "./src/composerPaste.ts"
+    },
+    "./composer-attachment-policy": {
+      "types": "./src/composerAttachmentPolicy.ts",
+      "import": "./src/composerAttachmentPolicy.ts"
+    },
     "./composer-trigger": {
       "types": "./src/shared/composerTrigger.ts",
       "import": "./src/shared/composerTrigger.ts"
@@ -151,6 +159,10 @@
     "./video-mime": {
       "types": "./src/shared/video.ts",
       "import": "./src/shared/video.ts"
+    },
+    "./motion": {
+      "types": "./src/motion/index.ts",
+      "import": "./src/motion/index.ts"
     },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
