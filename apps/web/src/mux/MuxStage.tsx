@@ -107,7 +107,9 @@ function attrValue(value: string): string {
 
 function paneRect(stage: HTMLElement, paneId: string): MuxRect {
   const element = paneId === SINGLE_PANE_ID ? stage : stage.querySelector<HTMLElement>("[data-mux-pane-id=\"" + attrValue(paneId) + "\"]") ?? stage;
-  return element.getBoundingClientRect();
+  // A plain object: DOMRect's fields are prototype getters, so spreading one (zonePreviewRect) would drop them.
+  const { left, top, width, height } = element.getBoundingClientRect();
+  return { left, top, width, height };
 }
 
 /** A thread drag ref (v1 environment + thread id) as a GOAT 2 thread key. */
@@ -159,7 +161,9 @@ export function MuxStage(props: MuxStageProps) {
       if (overlay === prev.overlay) return prev;
       if (overlay.dragOverComposerPaneId !== null) {
         const composer = elementAt(stage, px, py)?.closest<HTMLElement>("[data-chat-composer-drop-target]");
-        return { overlay, rect: composer ? relative(stage, composer.getBoundingClientRect()) : null };
+        // The ring outlines the composer card (its own drop surface), not the full-width area around it.
+        const card = composer?.querySelector<HTMLElement>("[data-thread-context-drop]") ?? composer;
+        return { overlay, rect: card ? relative(stage, card.getBoundingClientRect()) : null };
       }
       const split = overlay.pendingSplitDrop;
       return { overlay, rect: split ? relative(stage, zonePreviewRect(paneRect(stage, split.paneId), split.zone)) : null };
