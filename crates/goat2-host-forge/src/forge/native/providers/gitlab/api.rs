@@ -49,12 +49,13 @@ impl GlError {
         matches!(self, Self::Http { status: 404 })
     }
 
-    /// v1 `gitLabProviderFailure` + the helper's `call` mapping (`gitlab.ts`): an authentication
-    /// failure is `unavailable`, a rate limit `rate_limited`, anything else `transport`. A plain
-    /// `api` 404 is a command failure (`transport`), never `not_found`.
+    /// v1 `gitLabProviderFailure` + the helper's `call` mapping (`gitlab.ts`): a rate limit is
+    /// `rate_limited`, anything else `transport`. glab prints an API failure as
+    /// `glab: <message> (HTTP <status>)`, which v1 classifies as a plain command failure: a 401
+    /// (no `glab auth login` hint) and a 404 are `transport`, never `unavailable` or
+    /// `not_found` (recorded: `diff-http-401`, `labels-http-401`, `timeline-notes-401`).
     pub fn into_forge(self) -> ForgeError {
         match self {
-            Self::Http { status: 401 } => ForgeError::Unavailable,
             // A glab child that timed out was a command failure too; the operation's own budget
             // (mod.rs) is what answers `Timeout`, like the host's deadline on a helper call.
             Self::Http { .. }
@@ -514,7 +515,7 @@ mod tests {
         );
         assert_eq!(
             GlError::Http { status: 401 }.into_forge(),
-            ForgeError::Unavailable
+            ForgeError::Transport
         );
         assert_eq!(GlError::TooLarge.into_forge(), ForgeError::PayloadTooLarge);
         assert_eq!(
