@@ -63,4 +63,22 @@
 - `python3 scripts/v1-lift.py --check`: PASS (`1571 lifted, 228 bridges, 68 externals, 0 problems`)
 - `bash scripts/test-computer-use-helper.sh`: PASS (9/9 Swift suites, `HelperSafetyTests.swift` 132 checks)
 - `find target/debug/deps -maxdepth 1 -name '*.dSYM' | wc -l`: `0`
-- **Round 2**: *(Pending dispatch on post-R1 commit.)*
+- **Round 2** (`2797989f539bfd45954cadc236e9ffe4832a7a99`, thread `thr_1aed3c390a56c2c93601a59c2ceaf2b6`): P1-4 & P1-5 RESOLVED; P1-1, P1-2, P1-3, P2-2 follow-ups identified and fixed with RED-first tests:
+  - **P1-1 R2 (A->B->A CSS animation / transform drift mid-capture)**: Added `freezeAnimations()`/`resumeAnimations()`/`animationsClean()` (`document.getAnimations()`) and a continuous `requestAnimationFrame` geometry sampler during `captureFrozen` in both `apps/desktop/src/preview/captureRedactionPage.ts` and `apps/browser-helper/src/screenshotRedactionPage.ts`. Verified via deterministic A->B->A and mid-capture running Web Animation tests in `apps/desktop/src/preview/CaptureRedactionFreeze.test.ts`.
+  - **P1-2 R2 (Mid-recording `<dialog>.showModal()` & `[popover]` top-layer ordering)**: Replaced one-shot `promoteOverlayToTopLayer` with `knownTopLayer` tracking + synchronous `hidePopover(); showPopover()` topmost re-promotion triggered from `MutationObserver` (`childList`, `open`/`popover`/`style`/`class`/`hidden`), `beforetoggle`/`toggle` capture listeners, `rAF`, `apply()`, `showOwner()`, and `verify()` in both `captureRedactionPage.ts` and `screenshotRedactionPage.ts`, failing closed if re-promotion fails or any `:modal, :popover-open` element is not in `knownTopLayer`. Verified via `CaptureRedactionFreeze.test.ts` and real headless Chromium mid-session `[popover]` + `<dialog>.showModal()` tests in `apps/browser-helper/test/securityHardening.test.ts` (0 leaked bright-red pixels in decoded `live_frame` JPEG).
+  - **P1-3 R2 (`send_live_input`, paced swipe per-event binding & capability negotiation)**: Added `SidecarTransport::live_input_with_foreground` & `supports_foreground_binding` (`crates/goat2-phone/src/sidecar/secret_fill.rs`), wired `send_live_input` & `swipe_with_options` (`crates/goat2-phone/src/adapter.rs`) to enforce fresh Tier-A foreground verification (`verify_sidecar_mutation_foreground`), send `expectedForegroundBundle` on every `live_input` event, re-verify live foreground on every `TouchMove` when the sidecar has not advertised `capabilities.foregroundBinding: true`, and support fail-closed capability negotiation (`with_require_device_foreground_binding(true)` -> `foreground_binding_unsupported`). Verified via `p1_3_r2_live_input_and_paced_swipe_enforce_foreground_binding_and_strict_capability` in `crates/goat2-phone/src/secret_fill_tests.rs`.
+  - **P2-2 R2 (Partial login outcome after confirmed username)**: Tracked `username_landed` in `handle_fill_login` (`crates/goat2-host-screen/src/screen/phone_engine_handlers.rs`) so post-username password failure never returns `Effect::NotSent` (returns `Effect::Started` / `Effect::Unknown`) and post-username settlement failure always returns `Effect::Unknown` (`"secret_settlement_failed"`).
+
+### Final Post-R2 Verification (final HEAD)
+- `scripts/disk-preflight.sh`: PASS (814 GB free, kache 2.4.0 ok)
+- `pnpm --filter @goat2/desktop typecheck && pnpm --filter @goat2/desktop test`: PASS (1410 passed, 0 failed, 6 skipped; includes all R1/R2 `CaptureRedactionFreeze.test.ts` tests)
+- `pnpm --filter @goat2/browser-helper typecheck && pnpm --filter @goat2/browser-helper test`: PASS (24/24 files, 158/158 tests; includes real headless Chromium `<dialog>.showModal()` + mid-session `[popover]` `live_frame` JPEG + `screenshot` PNG tests)
+- `cargo fmt --all --check`: PASS
+- `cargo test -p goat2-host-secrets -p goat2-phone -p goat2-host-screen -p goat2-host-cua --lib`: PASS (`goat2-host-secrets`: 153/0, `goat2-phone`: 82/0, `goat2-host-screen`: 411/0/1 ignored, `goat2-host-cua`: 754/0/7 ignored)
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: PASS (0 warnings, 0 errors)
+- `pnpm -r typecheck`: PASS
+- `pnpm check:ratchets`: PASS (0 regressions, `scripts/ratchets.json` untouched)
+- `python3 scripts/v1-lift.py --check`: PASS (`1571 lifted, 228 bridges, 68 externals, 0 problems`)
+- `bash scripts/test-computer-use-helper.sh`: PASS (9/9 Swift suites, `HelperSafetyTests.swift` 132 checks)
+- `find target/debug/deps -maxdepth 1 -name '*.dSYM' | wc -l`: `0`
+- `NOT RUN:`: Live `cua-driver` `goat.10` binary and live `agent-iphone` `AI-4` sidecar binary E2E (pending Wave 3 pin bump in Lane G2-4; tested against synced wire-contract mock drivers/UDS daemons). Non-blocking P2-1 (`serde_json::Value` wire serialization copies) deferred to follow-up.

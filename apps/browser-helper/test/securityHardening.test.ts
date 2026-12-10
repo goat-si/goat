@@ -918,6 +918,82 @@ describe.skipIf(!browserAvailable)("browser-helper security hardening (real head
       }
     }
 
+    // 3) Mid-session popover opened AFTER initial live_frame capture (R2 P1-2 lifecycle):
+    //    open a [popover] with a bright-red password input and verify 0 leaked red pixels in live_frame JPEG!
+    const popRectRes = await manager.handleTabRequest({
+      id: "p12-open-pop",
+      threadKey,
+      request: {
+        op: "evaluate",
+        tabRef,
+        expression: `(() => {
+          const prevDlg = document.getElementById("p12-modal");
+          if (prevDlg && typeof prevDlg.close === "function") prevDlg.close();
+          const pop = document.createElement("div");
+          pop.id = "late-pop";
+          pop.setAttribute("popover", "manual");
+          pop.style.cssText = "position:fixed;left:120px;top:120px;padding:12px;background:#fff;border:0;";
+          const inp = document.createElement("input");
+          inp.type = "password";
+          inp.value = "LatePopoverSecret999";
+          inp.style.cssText = "width:240px;height:44px;background:#ff0000;color:#ff0000;border:0;outline:0;";
+          pop.appendChild(inp);
+          document.body.appendChild(pop);
+          pop.showPopover();
+          const r = inp.getBoundingClientRect();
+          return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+        })()`,
+      },
+    });
+    expect(popRectRes.outcome.kind).toBe("ok");
+    const popRect = (popRectRes.outcome as { kind: "ok"; value: { result: { x: number; y: number; width: number; height: number } } }).value.result;
+    const livePopShot = await manager.handleTabRequest({
+      id: "p12-live-pop",
+      threadKey,
+      request: { op: "live_frame", tabRef, maxWidth: Math.min(960, vw), quality: 90 },
+    });
+    expect(livePopShot.outcome.kind).toBe("ok");
+    if (livePopShot.outcome.kind === "ok") {
+      const val = livePopShot.outcome.value as { base64: string; width: number; height: number };
+      const checkPopJpeg = await manager.handleTabRequest({
+        id: "p12-decode-pop-jpeg",
+        threadKey,
+        request: {
+          op: "evaluate",
+          tabRef,
+          expression: `(async () => {
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+              img.onload = resolve;
+              img.onerror = reject;
+              img.src = "data:image/jpeg;base64," + ${JSON.stringify(val.base64)};
+            });
+            const c = document.createElement("canvas");
+            c.width = img.width;
+            c.height = img.height;
+            const ctx = c.getContext("2d");
+            ctx.drawImage(img, 0, 0);
+            const sx = img.width / ${vw};
+            const sy = img.height / ${vh};
+            const x0 = Math.max(0, Math.floor(${popRect.x} * sx) + 2);
+            const y0 = Math.max(0, Math.floor(${popRect.y} * sy) + 2);
+            const w = Math.max(1, Math.floor(${popRect.width} * sx) - 4);
+            const h = Math.max(1, Math.floor(${popRect.height} * sy) - 4);
+            const data = ctx.getImageData(x0, y0, w, h).data;
+            let redCount = 0;
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] > 180 && data[i + 1] < 80 && data[i + 2] < 80) redCount += 1;
+            }
+            return { redCount };
+          })()`,
+        },
+      });
+      expect(checkPopJpeg.outcome.kind).toBe("ok");
+      if (checkPopJpeg.outcome.kind === "ok") {
+        expect((checkPopJpeg.outcome.value as { result: { redCount: number } }).result.redCount).toBe(0);
+      }
+    }
+
     await manager.handleTabRequest({ id: "p12-close", threadKey, request: { op: "close", tabRef } });
   }, 30_000);
 });

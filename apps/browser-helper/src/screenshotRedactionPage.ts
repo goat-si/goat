@@ -90,7 +90,12 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
   var overlayShadow = null;
   var overlayLayer = null;
   var overlayBoxes = [];
+  var knownTopLayer = new Set();
+  var topLayerPromotionFailed = false;
   var frozenGeom = null;
+  var animDriftedSinceFreeze = false;
+  var captureWatchFrame = 0;
+  var pausedAnimations = [];
 
   function isOverlayInTopLayer() {
     if (!overlayHost) return false;
@@ -100,28 +105,93 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
       return false;
     }
   }
-  function hasOtherTopLayerElements() {
+  function otherTopLayerElements() {
     try {
-      if (typeof document.querySelectorAll !== "function") return false;
+      if (typeof document.querySelectorAll !== "function") return [];
       var nodes = document.querySelectorAll(":modal, :popover-open");
+      var out = [];
       for (var i = 0; i < nodes.length; i += 1) {
-        if (nodes[i] !== overlayHost) return true;
+        if (nodes[i] !== overlayHost) out.push(nodes[i]);
       }
-      return false;
+      return out;
+    } catch (e) {
+      return [];
+    }
+  }
+  function ensureOverlayTopmost(forceRepromote) {
+    var others = otherTopLayerElements();
+    knownTopLayer.forEach(function(el) {
+      if (others.indexOf(el) === -1) knownTopLayer.delete(el);
+    });
+    var hasNew = false;
+    for (var i = 0; i < others.length; i += 1) {
+      if (!knownTopLayer.has(others[i])) { hasNew = true; break; }
+    }
+    if (!overlayHost) return others.length === 0;
+    if (forceRepromote || hasNew || !isOverlayInTopLayer()) {
+      if (typeof overlayHost.showPopover !== "function") {
+        topLayerPromotionFailed = others.length > 0;
+        return others.length === 0;
+      }
+      try {
+        if (isOverlayInTopLayer() && typeof overlayHost.hidePopover === "function") {
+          runInternal(function() { overlayHost.hidePopover(); });
+        }
+        runInternal(function() { overlayHost.showPopover(); });
+        if (!isOverlayInTopLayer()) {
+          topLayerPromotionFailed = true;
+          return false;
+        }
+        knownTopLayer.clear();
+        for (var j = 0; j < others.length; j += 1) knownTopLayer.add(others[j]);
+        topLayerPromotionFailed = false;
+      } catch (e) {
+        topLayerPromotionFailed = true;
+        return false;
+      }
+    }
+    return others.length === 0 || (isOverlayInTopLayer() && !topLayerPromotionFailed);
+  }
+  function freezeAnimations() {
+    if (typeof document.getAnimations !== "function") return;
+    try {
+      var list = document.getAnimations();
+      for (var i = 0; i < list.length; i += 1) {
+        var anim = list[i];
+        if (anim.playState === "running") {
+          anim.pause();
+          pausedAnimations.push({ anim: anim, time: anim.currentTime });
+        }
+      }
+    } catch (e) {
+      animDriftedSinceFreeze = true;
+    }
+  }
+  function resumeAnimations() {
+    if (captureWatchFrame !== 0 && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(captureWatchFrame);
+    }
+    captureWatchFrame = 0;
+    for (var i = 0; i < pausedAnimations.length; i += 1) {
+      try { pausedAnimations[i].anim.play(); } catch (e) {}
+    }
+    pausedAnimations = [];
+  }
+  function animationsClean() {
+    if (typeof document.getAnimations !== "function") return true;
+    try {
+      var list = document.getAnimations();
+      for (var i = 0; i < list.length; i += 1) {
+        if (list[i].playState === "running") return false;
+      }
+      for (var j = 0; j < pausedAnimations.length; j += 1) {
+        var entry = pausedAnimations[j];
+        if (entry.anim.playState !== "paused" || entry.anim.currentTime !== entry.time) return false;
+      }
+      return true;
     } catch (e) {
       return false;
     }
-  }
-  function promoteOverlayToTopLayer(forceRepromote) {
-    if (!overlayHost || typeof overlayHost.showPopover !== "function") return;
-    try {
-      if (forceRepromote && isOverlayInTopLayer() && typeof overlayHost.hidePopover === "function") {
-        runInternal(function() { overlayHost.hidePopover(); });
-      }
-      if (!isOverlayInTopLayer()) {
-        runInternal(function() { overlayHost.showPopover(); });
-      }
-    } catch (e) {}
   }
 
   function ensureOverlay() {
@@ -154,8 +224,7 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
     if (overlayHost.parentNode !== docEl) {
       runInternal(function() { docEl.appendChild(overlayHost); });
     }
-    promoteOverlayToTopLayer(false);
-    return overlayHost.isConnected && overlayHost.parentNode === docEl && overlayShadow !== null;
+    return ensureOverlayTopmost(false) && overlayHost.isConnected && overlayHost.parentNode === docEl && overlayShadow !== null;
   }
 
   function isFormControl(node) {
@@ -591,9 +660,11 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
           eachText(root, maskText);
         });
       }
+      resumeAnimations();
       frozenGeom = null;
+      animDriftedSinceFreeze = false;
       if (useOverlay) {
-        promoteOverlayToTopLayer(true);
+        ensureOverlayTopmost(true);
         var g = collectMaskGeometry();
         if (g.failures === 0) syncOverlay(g.rects);
       }
@@ -606,10 +677,13 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
     },
     showOwner: function(element, frameId) {
       if (!(element instanceof Element) || !element.matches(OWNERS)) return false;
+      resumeAnimations();
+      frozenGeom = null;
+      animDriftedSinceFreeze = false;
       shownOwners.add(element);
       if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
       if (useOverlay) {
-        promoteOverlayToTopLayer(true);
+        ensureOverlayTopmost(true);
         var g = collectMaskGeometry();
         if (g.failures === 0) syncOverlay(g.rects);
       }
@@ -628,37 +702,63 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
           unshown += 1;
         }
       });
+      var rectEq = function(a, b) {
+        return (
+          Math.abs(a.x - b.x) <= 0.5 &&
+          Math.abs(a.y - b.y) <= 0.5 &&
+          Math.abs(a.width - b.width) <= 0.5 &&
+          Math.abs(a.height - b.height) <= 0.5
+        );
+      };
+      var geomMatches = function(a, b) {
+        if (
+          Math.abs(a.dpr - b.dpr) > 0.01 ||
+          Math.abs(a.viewportWidth - b.viewportWidth) > 0.5 ||
+          Math.abs(a.viewportHeight - b.viewportHeight) > 0.5 ||
+          a.rects.length !== b.rects.length
+        ) return false;
+        for (var i = 0; i < a.rects.length; i += 1) {
+          if (!rectEq(a.rects[i], b.rects[i])) return false;
+        }
+        return true;
+      };
+      if (frozenGeom === null) freezeAnimations();
       var geom = collectMaskGeometry();
       var failures = geom.failures;
       if (frozenGeom === null) {
+        animDriftedSinceFreeze = false;
         frozenGeom = geom;
-      } else {
-        var rectEq = function(a, b) {
-          return (
-            Math.abs(a.x - b.x) <= 0.5 &&
-            Math.abs(a.y - b.y) <= 0.5 &&
-            Math.abs(a.width - b.width) <= 0.5 &&
-            Math.abs(a.height - b.height) <= 0.5
-          );
-        };
-        var same =
-          observedMutations === 0 &&
-          Math.abs(frozenGeom.dpr - geom.dpr) <= 0.01 &&
-          Math.abs(frozenGeom.viewportWidth - geom.viewportWidth) <= 0.5 &&
-          Math.abs(frozenGeom.viewportHeight - geom.viewportHeight) <= 0.5 &&
-          frozenGeom.rects.length === geom.rects.length;
-        if (same) {
-          for (var ri = 0; ri < frozenGeom.rects.length; ri += 1) {
-            if (!rectEq(frozenGeom.rects[ri], geom.rects[ri])) { same = false; break; }
-          }
+        if (typeof requestAnimationFrame === "function" && captureWatchFrame === 0) {
+          var watchTick = function() {
+            if (frozenGeom === null) { captureWatchFrame = 0; return; }
+            var sample = collectMaskGeometry();
+            if (sample.failures > 0 || !geomMatches(frozenGeom, sample) || !animationsClean()) {
+              animDriftedSinceFreeze = true;
+            }
+            captureWatchFrame = requestAnimationFrame(watchTick);
+          };
+          captureWatchFrame = requestAnimationFrame(watchTick);
         }
-        if (!same) failures += 1;
+      } else {
+        if (
+          observedMutations !== 0 ||
+          animDriftedSinceFreeze ||
+          !animationsClean() ||
+          !geomMatches(frozenGeom, geom)
+        ) {
+          failures += 1;
+        }
       }
       if (useOverlay) {
         if (!syncOverlay(geom.rects) || !overlayHost || !overlayHost.isConnected) {
           failures += 1;
         } else {
-          if (geom.rects.length > 0 && hasOtherTopLayerElements() && !isOverlayInTopLayer()) {
+          var others = otherTopLayerElements();
+          var allKnown = true;
+          for (var k = 0; k < others.length; k += 1) {
+            if (!knownTopLayer.has(others[k])) { allKnown = false; break; }
+          }
+          if (geom.rects.length > 0 && others.length > 0 && (!isOverlayInTopLayer() || topLayerPromotionFailed || !allKnown)) {
             failures += 1;
           }
           try {
@@ -685,6 +785,11 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(_showAttribute, _mask
       };
     },
     cleanup: function() {
+      resumeAnimations();
+      frozenGeom = null;
+      animDriftedSinceFreeze = false;
+      knownTopLayer.clear();
+      topLayerPromotionFailed = false;
       observer.disconnect();
       roots.forEach(function(root) {
         root.removeEventListener("input", onInput, true);

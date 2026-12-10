@@ -688,6 +688,7 @@ impl Goat2PhoneEngine {
         let foreground_bundle = self.adapter.last_foreground_bundle(&binding.device_id);
         let reply: std::sync::Mutex<Option<Result<PhoneReply, PhoneError>>> =
             std::sync::Mutex::new(None);
+        let username_landed = std::sync::atomic::AtomicBool::new(false);
         let outcome = secrets
             .use_app_login(
                 &secret_ref,
@@ -695,6 +696,7 @@ impl Goat2PhoneEngine {
                 foreground_bundle.as_deref(),
                 |login_secret| {
                     let reply_slot = &reply;
+                    let username_landed = &username_landed;
                     let secret_ref = &secret_ref;
                     let handle = handle.clone();
                     let snapshot_id = snapshot_id.clone();
@@ -742,6 +744,7 @@ impl Goat2PhoneEngine {
                             *reply_slot.lock().unwrap() = Some(map_receipt(user_receipt, true));
                             return Ok(crate::secrets::LoginDelivery::Uncertain);
                         }
+                        username_landed.store(true, std::sync::atomic::Ordering::SeqCst);
 
                         let pass_provider = Arc::new(HostSecretRefProvider {
                             secret_ref: secret_ref.clone(),
@@ -776,7 +779,25 @@ impl Goat2PhoneEngine {
                             }));
                             Ok(crate::secrets::LoginDelivery::Complete)
                         } else {
-                            *reply_slot.lock().unwrap() = Some(map_receipt(pass_receipt, true));
+                            // Username already landed on the phone: never report Effect::NotSent
+                            // even if the password step itself returned nothing_sent / NotSent.
+                            let code = pass_receipt
+                                .error_code
+                                .clone()
+                                .unwrap_or_else(|| "password_fill_failed".to_owned());
+                            let eff = if pass_receipt.nothing_sent
+                                || pass_receipt.effect == ActionEffect::NotSent
+                            {
+                                Effect::Started
+                            } else {
+                                Effect::Unknown
+                            };
+                            *reply_slot.lock().unwrap() = Some(Err(PhoneError::new(
+                                "password_fill_failed",
+                                "Username was filled on the phone, but password fill did not complete.",
+                                eff,
+                            )
+                            .with_raw_code(SafeRefusalCode::parse_or_unknown(&code))));
                             Ok(crate::secrets::LoginDelivery::Partial)
                         }
                     }
@@ -784,6 +805,11 @@ impl Goat2PhoneEngine {
             )
             .await;
         let recorded_reply = reply.into_inner().unwrap();
+        let any_landed = username_landed.load(std::sync::atomic::Ordering::SeqCst)
+            || recorded_reply.as_ref().is_some_and(|r| match r {
+                Ok(ok) => ok.effect.may_have_landed(),
+                Err(e) => e.effect().may_have_landed(),
+            });
         use goat2_contracts::SecretRequestFailureReason as R;
         match outcome {
             Ok(_) => match recorded_reply {
@@ -791,11 +817,7 @@ impl Goat2PhoneEngine {
                 None => Err(refusal("secret_unavailable")),
             },
             Err(crate::secrets::UseError::Secret(err)) => {
-                let may_have_landed = recorded_reply.as_ref().is_some_and(|r| match r {
-                    Ok(ok) => ok.effect.may_have_landed(),
-                    Err(e) => e.effect().may_have_landed(),
-                });
-                if may_have_landed {
+                if any_landed {
                     return Err(PhoneError::new(
                         "secret_settlement_failed",
                         "Login fill may have landed on the phone, but host secret settlement failed.",
@@ -810,7 +832,17 @@ impl Goat2PhoneEngine {
                     _ => "secret_unavailable",
                 }))
             }
-            Err(crate::secrets::UseError::Fill(_)) => Err(refusal("secret_unavailable")),
+            Err(crate::secrets::UseError::Fill(_)) => {
+                if any_landed {
+                    Err(PhoneError::new(
+                        "secret_settlement_failed",
+                        "Login fill may have landed on the phone, but completion failed.",
+                        Effect::Unknown,
+                    ))
+                } else {
+                    Err(refusal("secret_unavailable"))
+                }
+            }
         }
     }
 

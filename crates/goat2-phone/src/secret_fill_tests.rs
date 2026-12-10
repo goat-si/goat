@@ -528,3 +528,236 @@ async fn p1_3_stale_foreground_switch_to_denied_app_and_unknown_bundle_refuse_mu
 
     task.abort();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn p1_3_r2_live_input_and_paced_swipe_enforce_foreground_binding_and_strict_capability() {
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("r2-live-input.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let live_bundle = Arc::new(Mutex::new(Some("com.example.shop".to_owned())));
+    let advertise_cap = Arc::new(Mutex::new(false));
+    let switch_to_denied_after_touch_begin = Arc::new(Mutex::new(false));
+    let seen_live = Arc::new(Mutex::new(Vec::<Value>::new()));
+
+    let live_srv = Arc::clone(&live_bundle);
+    let cap_srv = Arc::clone(&advertise_cap);
+    let switch_srv = Arc::clone(&switch_to_denied_after_touch_begin);
+    let seen_srv = Arc::clone(&seen_live);
+
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let params = req["params"].clone();
+            let resp = match method {
+                "status" => {
+                    let cap = *cap_srv.lock().unwrap();
+                    json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "status": "ready",
+                            "capabilities": { "foregroundBinding": cap }
+                        }
+                    })
+                }
+                "lock_state" | "control" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "deviceId": "ios-live-01",
+                        "allowControl": true,
+                        "paused": false,
+                        "owner": "test",
+                        "controlEpoch": 9
+                    }
+                }),
+                "observe" => {
+                    let fg = live_srv.lock().unwrap().clone();
+                    let mut detail = json!({
+                        "method": "phone.observe",
+                        "deviceId": "ios-live-01",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "elements": [],
+                    });
+                    if let Some(b) = fg {
+                        detail["foregroundBundle"] = Value::String(b);
+                    }
+                    json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "verdict": "confirmed",
+                            "effect": "done",
+                            "snapshotId": "snap_live_1",
+                            "errorCode": null,
+                            "nothingSent": false,
+                            "detail": detail,
+                        }
+                    })
+                }
+                "live_input" => {
+                    seen_srv.lock().unwrap().push(params.clone());
+                    if params["event"]["type"] == "touchBegin" && *switch_srv.lock().unwrap() {
+                        *live_srv.lock().unwrap() = Some("com.apple.Passwords".to_owned());
+                    }
+                    json!({ "id": id, "ok": true, "result": { "effect": "done" } })
+                }
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_vec(&resp).unwrap();
+            out.push(b'\n');
+            let _ = write_half.write_all(&out).await;
+            let _ = write_half.flush().await;
+        }
+    });
+
+    // 1) Strict capability negotiation: fails closed when sidecar omits capabilities.foregroundBinding.
+    let strict_adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path)
+        .with_require_device_foreground_binding(true);
+    let err = strict_adapter
+        .send_live_input(
+            "ios-live-01",
+            9,
+            crate::LiveInputEvent::TouchBegin {
+                contact_id: 1,
+                x: 50.0,
+                y: 50.0,
+                edge: crate::DigitizerEdge::None,
+            },
+        )
+        .await
+        .expect_err("strict foregroundBinding must refuse sidecar without capability");
+    assert!(
+        err.to_string().contains("foreground_binding_unsupported"),
+        "expected foreground_binding_unsupported, got: {err}"
+    );
+    assert!(seen_live.lock().unwrap().is_empty());
+
+    // 2) Direct send_live_input refuses denied app (com.apple.Passwords) without dispatching wire event.
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    *live_bundle.lock().unwrap() = Some("com.apple.Passwords".to_owned());
+    let denied = adapter
+        .send_live_input(
+            "ios-live-01",
+            9,
+            crate::LiveInputEvent::TouchBegin {
+                contact_id: 1,
+                x: 50.0,
+                y: 50.0,
+                edge: crate::DigitizerEdge::None,
+            },
+        )
+        .await
+        .expect_err("send_live_input must refuse hard_denied_app");
+    assert!(
+        denied.to_string().contains("hard_denied_app"),
+        "expected hard_denied_app, got: {denied}"
+    );
+    assert!(seen_live.lock().unwrap().is_empty());
+
+    // 3) Benign direct send_live_input binds expectedForegroundBundle on the wire.
+    *live_bundle.lock().unwrap() = Some("com.example.shop".to_owned());
+    assert_eq!(
+        adapter
+            .observe(CommandTarget::with_epoch("ios-live-01", 9))
+            .await
+            .verdict,
+        CommandVerdict::Confirmed
+    );
+    let ok = adapter
+        .send_live_input(
+            "ios-live-01",
+            9,
+            crate::LiveInputEvent::TouchBegin {
+                contact_id: 1,
+                x: 50.0,
+                y: 50.0,
+                edge: crate::DigitizerEdge::None,
+            },
+        )
+        .await
+        .expect("benign live_input succeeds");
+    assert_eq!(ok, ActionEffect::Done);
+    assert_eq!(
+        seen_live.lock().unwrap()[0]["expectedForegroundBundle"],
+        json!("com.example.shop")
+    );
+
+    // 4) Paced swipe mid-gesture switch to com.apple.Passwords aborts on TouchMove, cancels touch, and taints!
+    seen_live.lock().unwrap().clear();
+    *switch_to_denied_after_touch_begin.lock().unwrap() = true;
+    let swipe_res = adapter
+        .swipe_with_options(
+            CommandTarget::with_epoch("ios-live-01", 9),
+            crate::SwipeRequest {
+                start_x: 100.0,
+                start_y: 400.0,
+                end_x: 100.0,
+                end_y: 200.0,
+                duration_ms: 80,
+                motion: crate::SwipeMotion::Place,
+                edge: crate::DigitizerEdge::None,
+            },
+        )
+        .await;
+    assert_eq!(swipe_res.verdict, CommandVerdict::Unverifiable);
+    assert!(adapter.is_tainted("ios-live-01").await.unwrap());
+    let events = seen_live.lock().unwrap().clone();
+    assert!(
+        events
+            .iter()
+            .all(|e| e["expectedForegroundBundle"] == json!("com.example.shop")),
+        "every live_input event must bind expectedForegroundBundle: {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| e["event"]["type"] == "touchCancel"),
+        "aborted swipe must cancel touch: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e["event"]["type"] == "touchMove"),
+        "TouchMove must NOT be sent after foreground switched to com.apple.Passwords: {events:?}"
+    );
+
+    // 5) With sidecar advertising capabilities.foregroundBinding: true, strict adapter succeeds!
+    *switch_to_denied_after_touch_begin.lock().unwrap() = false;
+    *live_bundle.lock().unwrap() = Some("com.example.shop".to_owned());
+    *advertise_cap.lock().unwrap() = true;
+    let strict_ok_adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path)
+        .with_require_device_foreground_binding(true);
+    let ok2 = strict_ok_adapter
+        .send_live_input(
+            "ios-live-01",
+            9,
+            crate::LiveInputEvent::TouchBegin {
+                contact_id: 1,
+                x: 60.0,
+                y: 60.0,
+                edge: crate::DigitizerEdge::None,
+            },
+        )
+        .await
+        .expect("strict adapter with foregroundBinding capability succeeds");
+    assert_eq!(ok2, ActionEffect::Done);
+
+    task.abort();
+}

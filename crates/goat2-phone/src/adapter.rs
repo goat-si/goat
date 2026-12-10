@@ -79,6 +79,11 @@ pub struct Goat2PhoneAdapter {
     sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
     /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
+    /// Cached probe of whether the attached sidecar advertises `capabilities.foregroundBinding`.
+    sidecar_fg_binding_cap: StdMutex<Option<bool>>,
+    /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
+    /// `capabilities.foregroundBinding: true` (Wave 3 `AI-4` strict enforcement mode).
+    require_device_foreground_binding: bool,
 }
 
 impl fmt::Debug for Goat2PhoneAdapter {
@@ -127,7 +132,17 @@ impl Goat2PhoneAdapter {
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
+            sidecar_fg_binding_cap: StdMutex::new(None),
+            require_device_foreground_binding: false,
         }
+    }
+
+    /// Requires the sidecar to explicitly advertise `capabilities.foregroundBinding: true` before
+    /// any mutating sidecar action is dispatched; fails closed with `foreground_binding_unsupported`
+    /// otherwise.
+    pub fn with_require_device_foreground_binding(mut self, required: bool) -> Self {
+        self.require_device_foreground_binding = required;
+        self
     }
 
     /// Builds a host-rooted adapter configured with `<data_dir>/tools/agent-iphone/...`
@@ -176,6 +191,8 @@ impl Goat2PhoneAdapter {
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
+            sidecar_fg_binding_cap: StdMutex::new(None),
+            require_device_foreground_binding: false,
         }
     }
 
@@ -960,6 +977,26 @@ impl Goat2PhoneAdapter {
             .and_then(|o| o.foreground_bundle.clone())
     }
 
+    async fn sidecar_supports_foreground_binding(&self) -> bool {
+        if let Some(cached) = *self
+            .sidecar_fg_binding_cap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return cached;
+        }
+        let supported = self
+            .sidecar
+            .supports_foreground_binding()
+            .await
+            .unwrap_or(false);
+        *self
+            .sidecar_fg_binding_cap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(supported);
+        supported
+    }
+
     /// Refreshes live foreground bundle state from the sidecar and evaluates Tier-A `policy_guard`
     /// fail-closed before dispatching any mutating sidecar command (`P1-3`).
     async fn verify_sidecar_mutation_foreground(
@@ -977,6 +1014,15 @@ impl Goat2PhoneAdapter {
             nothing_sent: true,
             detail: json!({ "method": method, "reason": reason }),
         };
+        if self.require_device_foreground_binding
+            && open_app_bundle.is_none()
+            && !self.sidecar_supports_foreground_binding().await
+        {
+            return Err(refused(
+                "foreground_binding_unsupported",
+                "sidecar does not advertise atomic on-device foregroundBinding capability",
+            ));
+        }
         if let Some(bundle) = open_app_bundle {
             if let PolicyDecision::Deny { code, reason } =
                 self.policy_guard.evaluate(&PolicyContext {
@@ -1662,13 +1708,17 @@ impl Goat2PhoneAdapter {
                 }
             };
 
-            if self.use_sidecar_for(&target.device_id).await
-                && let Err(refusal) = self
+            let verified_fg = if self.use_sidecar_for(&target.device_id).await {
+                match self
                     .verify_sidecar_mutation_foreground(&target, "phone.swipe", None)
                     .await
-            {
-                return refusal;
-            }
+                {
+                    Ok(fg) => fg,
+                    Err(refusal) => return refusal,
+                }
+            } else {
+                None
+            };
 
             if let Some(cached) = self
                 .last_observed
@@ -1714,7 +1764,7 @@ impl Goat2PhoneAdapter {
             let start_instant = tokio::time::Instant::now();
 
             match self
-                .send_live_input(
+                .send_live_input_bound(
                     &target.device_id,
                     active_epoch,
                     LiveInputEvent::TouchBegin {
@@ -1723,6 +1773,8 @@ impl Goat2PhoneAdapter {
                         y: request.start_y,
                         edge: request.edge,
                     },
+                    verified_fg.as_deref(),
+                    true,
                 )
                 .await
             {
@@ -1796,16 +1848,24 @@ impl Goat2PhoneAdapter {
             for (due, event) in move_events {
                 tokio::time::sleep_until(start_instant + due).await;
                 match self
-                    .send_live_input(&target.device_id, active_epoch, event)
+                    .send_live_input_bound(
+                        &target.device_id,
+                        active_epoch,
+                        event,
+                        verified_fg.as_deref(),
+                        false,
+                    )
                     .await
                 {
                     Ok(ActionEffect::Done) => {}
                     other => {
                         let _ = self
-                            .send_live_input(
+                            .send_live_input_bound(
                                 &target.device_id,
                                 active_epoch,
                                 LiveInputEvent::TouchCancel { contact_id: 1 },
+                                verified_fg.as_deref(),
+                                true,
                             )
                             .await;
                         self.mark_adapter_tainted(&target.device_id);
@@ -1864,12 +1924,24 @@ impl Goat2PhoneAdapter {
     }
 
     /// Dispatches a low-latency 60Hz interactive live input event enforcing `control_epoch`,
-    /// [`PrivacyCurtainGate`], [`PolicyGuard`], taint, and cached AX hit-test.
+    /// [`PrivacyCurtainGate`], [`PolicyGuard`], taint, and Tier-A foreground binding.
     pub async fn send_live_input(
         &self,
         device_id: &str,
         control_epoch: u64,
         event: LiveInputEvent,
+    ) -> Result<ActionEffect, PhoneError> {
+        self.send_live_input_bound(device_id, control_epoch, event, None, false)
+            .await
+    }
+
+    async fn send_live_input_bound(
+        &self,
+        device_id: &str,
+        control_epoch: u64,
+        event: LiveInputEvent,
+        preverified_fg: Option<&str>,
+        skip_probe_if_preverified: bool,
     ) -> Result<ActionEffect, PhoneError> {
         if self.is_adapter_tainted(device_id) {
             return Err(PhoneError::TaintedSession {
@@ -1892,9 +1964,53 @@ impl Goat2PhoneAdapter {
                     "privacy curtain active; live input blocked".to_owned(),
                 ));
             }
+            let expected_fg = if lifts_touch {
+                preverified_fg
+                    .map(str::to_owned)
+                    .or_else(|| self.last_foreground_bundle(device_id))
+            } else if skip_probe_if_preverified && let Some(fg) = preverified_fg {
+                Some(fg.to_owned())
+            } else if matches!(event, LiveInputEvent::TouchMove { .. })
+                && let Some(fg) = preverified_fg
+                && self.sidecar_supports_foreground_binding().await
+            {
+                // Sidecar enforces `expectedForegroundBundle` atomically on-device per TouchMove.
+                Some(fg.to_owned())
+            } else {
+                let target = CommandTarget::with_epoch(device_id, control_epoch);
+                let fresh = self
+                    .verify_sidecar_mutation_foreground(&target, "phone.live_input", None)
+                    .await
+                    .map_err(|refusal| {
+                        let code = refusal.error_code.as_deref().unwrap_or("policy_denied");
+                        let reason = refusal
+                            .detail
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("live input refused by Tier-A foreground guard");
+                        PhoneError::PolicyDenied {
+                            code: code.to_owned(),
+                            reason: reason.to_owned(),
+                        }
+                    })?;
+                if let (Some(expected), Some(actual)) = (preverified_fg, fresh.as_deref())
+                    && !expected.eq_ignore_ascii_case(actual)
+                {
+                    return Err(PhoneError::PolicyDenied {
+                        code: "foreground_changed".to_owned(),
+                        reason: "foreground app changed during gesture".to_owned(),
+                    });
+                }
+                fresh
+            };
             return self
                 .sidecar
-                .live_input(device_id, control_epoch, &event)
+                .live_input_with_foreground(
+                    device_id,
+                    control_epoch,
+                    &event,
+                    expected_fg.as_deref(),
+                )
                 .await;
         }
         self.engine

@@ -155,6 +155,52 @@ impl SidecarTransport {
         serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid batch receipt: {e}")))
     }
+
+    /// Sends one `live_input` event with optional `expectedForegroundBundle` so the sidecar
+    /// enforces Tier-A foreground binding atomically per event/gesture on-device (`P1-3`).
+    pub async fn live_input_with_foreground(
+        &self,
+        device_id: &str,
+        control_epoch: u64,
+        event: &crate::protocol::LiveInputEvent,
+        expected_foreground_bundle: Option<&str>,
+    ) -> Result<crate::protocol::ActionEffect, PhoneError> {
+        let mut params = json!({
+            "deviceId": device_id,
+            "controlEpoch": control_epoch,
+            "event": event,
+        });
+        if let Some(fg) = expected_foreground_bundle
+            && let Some(map) = params.as_object_mut()
+        {
+            map.insert(
+                "expectedForegroundBundle".to_owned(),
+                Value::String(fg.to_owned()),
+            );
+        }
+        let val = self.call_result("live_input", params).await?;
+        if let Some(eff) = val.get("effect") {
+            serde_json::from_value(eff.clone())
+                .map_err(|e| PhoneError::Transport(format!("invalid live_input effect: {e}")))
+        } else {
+            serde_json::from_value(val)
+                .map_err(|e| PhoneError::Transport(format!("invalid live_input response: {e}")))
+        }
+    }
+
+    /// Probes the sidecar's `status` endpoint for explicit `capabilities.foregroundBinding: true`
+    /// support so the host knows whether on-device `expectedForegroundBundle` enforcement is active.
+    pub async fn supports_foreground_binding(&self) -> Result<bool, PhoneError> {
+        let val = self.status().await?;
+        let cap_flag = val
+            .get("capabilities")
+            .and_then(|c| c.get("foregroundBinding"))
+            .and_then(Value::as_bool);
+        let top_flag = val
+            .get("foregroundBindingSupported")
+            .and_then(Value::as_bool);
+        Ok(cap_flag.or(top_flag).unwrap_or(false))
+    }
 }
 
 /// Scrubs any accidental echo of secret bytes from a receipt's detail object.
