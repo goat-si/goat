@@ -1282,6 +1282,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-engine-opencode"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-engine-sdk",
+ "goat2-secret-redaction",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "goat2-engine-sdk"
 version = "0.0.0"
 dependencies = [
