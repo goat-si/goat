@@ -118,3 +118,27 @@ file differs from recorded SHA-256". The case now drifts `modelShortName.ts`, wh
 (`timeline.txt`). `GOAT_V1_LIFT_SOURCE=$PWD bash scripts/test-v1-lift.sh`: `test-v1-lift: ok`. `origin/goat2` had not
 moved past the base (`97315b2ae3`), so no merge was needed.
 
+
+## Merge of origin/goat2 at df1717c909 (2026-12-10)
+
+`origin/goat2` `df1717c909` (53 commits past `95af614366`) was merged into the branch with a merge commit, with no
+rebase or force-push. Cuts 2B, 2C, 3C, 3D and 3E had meanwhile moved `filePreview`, `imageDimensions` and
+`remoteReports` into `@goat2/client` and added `./forge-definitions`. None of them added Cut 3B's subpaths, so the
+conflicts kept both sides with no duplicate exports.
+- `packages/goat2-client/package.json`: `goat2`'s `./forge-definitions` plus Cut 3B's 7 subpaths (`zip-directory`,
+  `image-attachment-size`, `delayed-status`, `text-paste`, `clock`, `workspace-file-read`, `queued-run-edit`);
+  145 exports, no duplicate keys.
+- `apps/mobile/src/lib/attachmentDocument.ts`, `composerImageFit.ts`, `pastedThreadChips.ts`: each import now uses
+  the `@goat2/client` subpath from whichever side moved it.
+- `docs/v1-lift-inventory.md` regenerated: 1,528 lifted, 244 bridges, 69 externals, 0 problems.
+
+The module count is unchanged: 7 modules moved or split, 22 mobile files repointed.
+Verification on the merge head: `pnpm install --frozen-lockfile` with no lockfile change; `python3 scripts/v1-lift.py
+--check` 0 problems; `bash scripts/test-v1-lift.sh` ok; `pnpm check:ratchets` exit 0, with no new orphaned exports;
+`NODE_OPTIONS=--max-old-space-size=6144 pnpm -r --workspace-concurrency=1 typecheck` exit 0 (without the larger
+heap, the plain `apps/web` `tsc` ran out of Node's default 2 GB heap on the 16 GB lane VM, with no type errors);
+`@goat2/client` vitest 199 files and 1,934 tests passed; `apps/mobile` unit tests 77 files and 544 tests passed;
+`node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings. The PR touches no `apps/web` files.
+
+NOT RUN: GOAT Dev iPhone simulator boot and PR screenshot for this head (Linux lane, AGENTS.md section 8); full
+cross-platform CI.
