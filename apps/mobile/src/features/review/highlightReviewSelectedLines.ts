@@ -1,5 +1,6 @@
 import { resolveHighlightLanguage } from "../../lib/highlightLanguage";
 import { highlightCode, type HighlightScheme } from "../../lib/highlights";
+import { MAX_CHAT_HIGHLIGHT_CHARACTERS } from "../../native/codeBlockMarkdown";
 import type { ReviewHighlightedToken } from "./reviewHighlightedToken.types";
 import type { ReviewRenderableLineRow } from "./reviewModel";
 import { applyDiffRangesToTokens, computeWordAltDiffRanges } from "./reviewWordDiffs";
@@ -85,6 +86,13 @@ export function highlightReviewSelectedLines(input: {
 }): Record<string, ReadonlyArray<ReviewHighlightedToken>> {
   if (input.lines.length === 0) {
     return {};
+  }
+  // A selection can span a whole file and every token becomes a nested Text in the sheet: past the
+  // inline limit the selected lines stay plain, like a large fence in the feed.
+  let characters = 0;
+  for (const line of input.lines) {
+    characters += line.content.length + 1;
+    if (characters > MAX_CHAT_HIGHLIGHT_CHARACTERS) return {};
   }
 
   // Deleted and added lines each read as their own continuous source.

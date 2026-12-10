@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { DIRECT_RE_RACE_DEBOUNCE_MS } from "@goat2/client";
 
-import { startMobileDirectReRace, type MobileDirectReRaceDeps } from "./directReRace";
+import {
+  FORGET_RELAY_WINNERS_WAIT_MS,
+  PATH_READ_WAIT_MS,
+  startMobileDirectReRace,
+  type MobileDirectReRaceDeps,
+} from "./directReRace";
 
 function fakes() {
   let now = 0;
@@ -144,6 +149,86 @@ describe("startMobileDirectReRace (Part 8 TS-4)", () => {
     f.state.tailnet = true;
     f.foreground();
     await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    race.dispose();
+  });
+
+  // forgetRelayWinners is a GoatPen AsyncFunction: it waits behind whatever holds the module's serial
+  // native queue (a dead tunnel's WebSocket close took 5 s + 5 s each). A run must still send the
+  // wakeup within a bound, and a forget that never answers must not end every later re-race.
+  it("sends the wakeup within a bound while forgetRelayWinners is stuck, and later changes still re-race", async () => {
+    const f = fakes();
+    let answerForget: (() => void) | null = null;
+    f.deps.pen.forgetRelayWinners = () => {
+      f.calls.push("forget");
+      return new Promise<void>((resolve) => {
+        answerForget ??= resolve;
+      });
+    };
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    f.state.tailnet = true;
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0");
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget"]);
+    await f.advance(FORGET_RELAY_WINNERS_WAIT_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+
+    f.state.tailnet = false;
+    f.path("satisfied|wifi|wifi:en0");
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS + FORGET_RELAY_WINNERS_WAIT_MS);
+    expect(f.calls).toEqual(["forget", "wakeup", "forget", "wakeup"]);
+
+    // The first forget answering late sends nothing more.
+    answerForget!();
+    await f.advance(10_000);
+    expect(f.calls).toHaveLength(4);
+    race.dispose();
+  });
+
+  it("sends the wakeup as soon as forgetRelayWinners answers", async () => {
+    const f = fakes();
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    f.state.tailnet = true;
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0");
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    race.dispose();
+  });
+
+  // localTailnet, networkPathSummary and expo-network's state are native calls on the same shared queues: with them
+  // stuck, the path the native monitor reports must still be observed and re-raced within a bound.
+  it("re-races on a native path change while the path reads are stuck behind a blocked queue", async () => {
+    const f = fakes();
+    const stuck = () => new Promise<never>(() => {});
+    f.deps.pen.localTailnet = stuck;
+    f.deps.pen.networkPathSummary = stuck;
+    f.deps.network.current = stuck;
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(PATH_READ_WAIT_MS);
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0");
+    await f.advance(PATH_READ_WAIT_MS + DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    // A read that timed out keeps the last value, so later stuck reads alone change nothing.
+    f.foreground();
+    await f.advance(60_000);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    race.dispose();
+  });
+
+  it("comes back online from the native monitor's event when the stuck network read last said offline", async () => {
+    const f = fakes();
+    f.state.connected = false;
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    const stuck = () => new Promise<never>(() => {});
+    f.deps.pen.localTailnet = stuck;
+    f.deps.pen.networkPathSummary = stuck;
+    f.deps.network.current = stuck;
+    f.state.tailnet = true;
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0", true);
+    await f.advance(PATH_READ_WAIT_MS + DIRECT_RE_RACE_DEBOUNCE_MS);
     expect(f.calls).toEqual(["forget", "wakeup"]);
     race.dispose();
   });

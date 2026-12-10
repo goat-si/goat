@@ -2,7 +2,7 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import { TextInputWrapper } from "expo-paste-input";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, ScrollView, View, useWindowDimensions } from "react-native";
+import { FlatList, Platform, Pressable, ScrollView, View, useWindowDimensions } from "react-native";
 import { KeyboardAvoidingView, KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Dialog from "../../components/ui/Dialog";
@@ -34,6 +34,8 @@ import { highlightReviewSelectedLines } from "./highlightReviewSelectedLines";
 import { useSafeGT } from "../../i18n/safeGT";
 
 const REVIEW_COMMENT_PREVIEW_MAX_LINES = 5;
+// A selection can span a whole file: the preview mounts the rows near the visible ones only.
+const REVIEW_COMMENT_PREVIEW_INITIAL_ROWS = REVIEW_COMMENT_PREVIEW_MAX_LINES * 2;
 const NO_LINES: ReturnType<typeof getSelectedReviewCommentLines> = [];
 const NO_HIGHLIGHTS: ReturnType<typeof highlightReviewSelectedLines> = {};
 
@@ -236,7 +238,17 @@ export function ReviewCommentComposerSheet(props: ReviewCommentComposerSheetProp
                   keyboardShouldPersistTaps="always"
                   showsHorizontalScrollIndicator={false}
                 >
-                  <ScrollView
+                  <FlatList
+                    data={selectedLines}
+                    keyExtractor={(line) => line.id}
+                    initialNumToRender={REVIEW_COMMENT_PREVIEW_INITIAL_ROWS}
+                    maxToRenderPerBatch={REVIEW_COMMENT_PREVIEW_INITIAL_ROWS}
+                    windowSize={5}
+                    getItemLayout={(_, index) => ({
+                      length: codeSurface.rowHeight,
+                      offset: codeSurface.rowHeight * index,
+                      index,
+                    })}
                     bounces={false}
                     scrollEnabled={selectedLines.length > REVIEW_COMMENT_PREVIEW_MAX_LINES}
                     nestedScrollEnabled
@@ -245,35 +257,28 @@ export function ReviewCommentComposerSheet(props: ReviewCommentComposerSheetProp
                       selectedLines.length > REVIEW_COMMENT_PREVIEW_MAX_LINES
                     }
                     style={{ height: previewHeight }}
-                  >
-                    <View style={{ minWidth: previewViewportWidth }}>
-                      {selectedLines.map((line) => {
-                        const lineNumber = getReviewUnifiedLineNumber(line);
-
-                        return (
-                          <View
-                            key={line.id}
-                            className={cn("flex-row items-start", changeTone(line.change))}
-                            style={{ height: codeSurface.rowHeight }}
-                          >
-                            <ReviewChangeBar change={line.change} height={codeSurface.rowHeight} />
-                            <Text className="w-9 py-1 pr-1 text-right text-2xs font-mono text-foreground-muted">
-                              {lineNumber ?? ""}
-                            </Text>
-                            <View className="min-w-0 flex-1 shrink-0 px-1 py-1">
-                              <DiffTokenText
-                                fallback={line.content}
-                                tokens={highlightedLinesById[line.id] ?? null}
-                                change={line.change}
-                                fontSize={codeSurface.fontSize}
-                                lineHeight={codeSurface.rowHeight}
-                              />
-                            </View>
-                          </View>
-                        );
-                      })}
-                    </View>
-                  </ScrollView>
+                    contentContainerStyle={{ minWidth: previewViewportWidth }}
+                    renderItem={({ item: line }) => (
+                      <View
+                        className={cn("flex-row items-start", changeTone(line.change))}
+                        style={{ height: codeSurface.rowHeight }}
+                      >
+                        <ReviewChangeBar change={line.change} height={codeSurface.rowHeight} />
+                        <Text className="w-9 py-1 pr-1 text-right text-2xs font-mono text-foreground-muted">
+                          {getReviewUnifiedLineNumber(line) ?? ""}
+                        </Text>
+                        <View className="min-w-0 flex-1 shrink-0 px-1 py-1">
+                          <DiffTokenText
+                            fallback={line.content}
+                            tokens={highlightedLinesById[line.id] ?? null}
+                            change={line.change}
+                            fontSize={codeSurface.fontSize}
+                            lineHeight={codeSurface.rowHeight}
+                          />
+                        </View>
+                      </View>
+                    )}
+                  />
                 </ScrollView>
               </View>
 

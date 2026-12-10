@@ -9,6 +9,20 @@ import { createDirectReRace, type DirectReRaceTimers } from "@goat2/client";
 
 type Subscription = { remove(): void };
 
+/**
+ * How long a run waits for forgetRelayWinners before it sends the wakeup anyway. The forget itself is
+ * in memory, but it is a GoatPen native call: it waits behind whatever holds that module's serial queue
+ * (a dead tunnel's WebSocket close took seconds), and a call that never answered ended every later re-race.
+ */
+export const FORGET_RELAY_WINNERS_WAIT_MS = 3_000;
+
+/**
+ * How long a path read (expo-network's state, localTailnet, networkPathSummary) may take before the last value it
+ * answered stands in for it. They are native calls on shared serial queues too; the path the native monitor reports
+ * in its event still counts at once.
+ */
+export const PATH_READ_WAIT_MS = 3_000;
+
 export interface MobileDirectReRaceDeps {
   readonly pen: {
     addNetworkPathListener(listener: (event: { summary: string; satisfied: boolean }) => void): Subscription;
@@ -32,13 +46,16 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
   let disposed = false;
   let nativeSummary: string | null = null;
   let nativeSatisfied: boolean | null = null;
+  let lastNetwork: { readonly type: string; readonly isConnected: boolean | null | undefined } | null = null;
+  let lastTailnet: boolean | null = null;
+  let lastSummary: string | null = null;
   let seq = 0;
   const race = createDirectReRace({
     timers: deps.timers,
     now: deps.now,
     run: async (_signature, signal) => {
       if (signal.aborted) return;
-      await deps.pen.forgetRelayWinners().catch(() => undefined);
+      await within(deps, () => deps.pen.forgetRelayWinners(), FORGET_RELAY_WINNERS_WAIT_MS, undefined);
       if (signal.aborted) return;
       deps.onRun();
     },
@@ -47,15 +64,24 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
     if (disposed) return;
     const mine = ++seq;
     void (async () => {
-      const [network, tailnet, summary] = await Promise.all([
-        deps.network.current().catch(() => null),
-        deps.pen.localTailnet().catch(() => null),
-        nativeSummary === null ? deps.pen.networkPathSummary().catch(() => null) : Promise.resolve(nativeSummary),
+      const [networkRead, tailnetRead, summaryRead] = await Promise.all([
+        within(deps, () => deps.network.current(), PATH_READ_WAIT_MS, timedOut),
+        within(deps, () => deps.pen.localTailnet(), PATH_READ_WAIT_MS, timedOut),
+        nativeSummary === null
+          ? within(deps, () => deps.pen.networkPathSummary(), PATH_READ_WAIT_MS, timedOut)
+          : Promise.resolve(nativeSummary),
       ]);
       // Only the latest read counts: an older one answering late must not stand for the current path.
       if (disposed || mine !== seq) return;
-      const offline = network?.isConnected === false || nativeSatisfied === false;
-      const signature = [network?.type ?? "unknown", String(network?.isConnected ?? "unknown"), summary ?? "", `tailnet:${String(tailnet)}`].join("|");
+      // A read that timed out keeps the last answer; only the latest refresh records new ones.
+      const networkFresh = networkRead !== timedOut;
+      const network = networkFresh ? (lastNetwork = networkRead) : lastNetwork;
+      const tailnet = tailnetRead !== timedOut ? (lastTailnet = tailnetRead) : lastTailnet;
+      const summary = summaryRead !== timedOut ? (lastSummary = summaryRead) : lastSummary;
+      // A stale network answer must not outvote the native monitor's newer event about connectivity.
+      const connected = networkFresh || nativeSatisfied === null ? network?.isConnected : nativeSatisfied;
+      const offline = connected === false || nativeSatisfied === false;
+      const signature = [network?.type ?? "unknown", String(connected ?? "unknown"), summary ?? "", `tailnet:${String(tailnet)}`].join("|");
       race.observe(signature, { offline });
     })();
   };
@@ -81,4 +107,30 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
       for (const subscription of subscriptions.splice(0)) subscription.remove();
     },
   };
+}
+
+const timedOut: unique symbol = Symbol("timed out");
+
+/**
+ * The call's answer, or null when it fails, or onTimeout when it has not answered within ms. A native call queued
+ * behind a blocked queue may never answer; nothing here waits for it past the bound.
+ */
+function within<T, D>(
+  deps: Pick<MobileDirectReRaceDeps, "timers">,
+  call: () => Promise<T>,
+  ms: number,
+  onTimeout: D,
+): Promise<T | D | null> {
+  return new Promise((resolve) => {
+    const timer = deps.timers.setTimeout(() => resolve(onTimeout), ms);
+    const settle = (value: T | null) => {
+      deps.timers.clearTimeout(timer);
+      resolve(value);
+    };
+    try {
+      call().then(settle, () => settle(null));
+    } catch {
+      settle(null);
+    }
+  });
 }
