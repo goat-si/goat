@@ -20993,7 +20993,7 @@
     },
     "ScreenBrowserPolicy": {
       "additionalProperties": false,
-      "description": "The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless\nbrowser-helper: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent\negress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).",
+      "description": "The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless\nRust DirectCDP backend: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent\negress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).",
       "properties": {
         "agentAccess": {
           "description": "Agents may use browser tabs (HostSettings::enable_agent_browser_access and the browser skill). False: every\nagent request is refused and agent tabs are closed.",
@@ -21008,7 +21008,7 @@
           "type": "array"
         },
         "generation": {
-          "description": "Grows by one with each change within one host start; a browser ignores a policy older than the one it holds\n(the floor resets when the desktop attaches or the helper starts).",
+          "description": "Grows by one with each change within one host start; a browser ignores a policy older than the one it holds\n(the floor resets when the desktop attaches or the headless backend starts).",
           "format": "uint64",
           "maximum": 9007199254740991,
           "minimum": 0,

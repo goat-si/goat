@@ -461,7 +461,7 @@ impl Host {
             truncated.push("context_reset");
         }
         // Tabs are ready when a desktop adapter is attached to the relay OR the headless
-        // `@goat2/browser-helper` fallback is ready (S2-16).
+        // browser fallback is ready (S2-16).
         let settings = self.inner.settings.get();
         let off = disabled_screen_surfaces(&settings);
         let tab_availability = if self.is_computer_use_emergency_stopped() {

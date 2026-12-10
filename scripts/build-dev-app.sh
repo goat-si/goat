@@ -846,12 +846,6 @@ HELPER_DEPLOY="$REPO/build/engine-helper-deploy"
 echo "==> apps/forge-helper (vite build, pnpm deploy --prod, prune)"
 FORGE_HELPER_DEPLOY="$REPO/build/forge-helper-deploy"
 "$REPO/scripts/stage-forge-helper.sh" "$FORGE_HELPER_DEPLOY"
-# Lane N4: the browser helper (apps/browser-helper) ships as package.json + dist/ (including
-# dist/node_modules/@goat2/secret-redaction) + production node_modules, slimmed and checked by
-# scripts/stage-browser-helper.sh (zero *.map, size budget).
-echo "==> apps/browser-helper (tsc, pnpm deploy --prod, prune)"
-BROWSER_HELPER_DEPLOY="$REPO/build/browser-helper-deploy"
-"$REPO/scripts/stage-browser-helper.sh" "$BROWSER_HELPER_DEPLOY"
 # Stage the native engine for the host's speech worker.
 echo "==> native speech engine"
 SPEECH_ENGINE_DEPLOY="$REPO/build/speech-engine-deploy"
@@ -1083,10 +1077,6 @@ mkdir -p "$RES/forge-helper"
 cp "$FORGE_HELPER_DEPLOY/package.json" "$RES/forge-helper/package.json"
 ditto "$FORGE_HELPER_DEPLOY/dist" "$RES/forge-helper/dist"
 ditto "$FORGE_HELPER_DEPLOY/node_modules" "$RES/forge-helper/node_modules"
-mkdir -p "$RES/browser-helper"
-cp "$BROWSER_HELPER_DEPLOY/package.json" "$RES/browser-helper/package.json"
-ditto "$BROWSER_HELPER_DEPLOY/dist" "$RES/browser-helper/dist"
-ditto "$BROWSER_HELPER_DEPLOY/node_modules" "$RES/browser-helper/node_modules"
 ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"
 # Use the same pinned, checksum-verified Node distribution as the server release.
 node --input-type=module -e '
@@ -1194,31 +1184,6 @@ SPEECH_CHECK="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
   || { echo "the bundled speech worker failed to run: not installing $APP_NAME" >&2; exit 1; }
 [[ "$SPEECH_CHECK" == *'"engine":"transcribe-cpp"'* ]] \
   || { echo "the bundled speech worker did not load transcribe-cpp ($SPEECH_CHECK): not installing $APP_NAME" >&2; exit 1; }
-echo "==> checks: browser helper initializes, probes, and shuts down in the signed app"
-BROWSER_CHECK="$(printf '%s\n%s\n%s\n' \
-  '{"id":1,"method":"initialize","params":{"protocol":1}}' \
-  '{"id":2,"method":"probe","params":{}}' \
-  '{"id":3,"method":"shutdown"}' | \
-  env -i PATH=/usr/bin:/bin HOME="$HOME" \
-    "$RES/node/bin/node" "$RES/browser-helper/dist/main.js")" \
-  || { echo "the bundled browser helper failed to run: not installing $APP_NAME" >&2; exit 1; }
-node -e '
-  const lines = process.argv[1].trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
-  const byId = new Map(lines.map((m) => [m.id, m]));
-  const init = byId.get(1);
-  const probe = byId.get(2);
-  const shut = byId.get(3);
-  if (!init || init.error || init.result?.protocol !== 1 || !Array.isArray(init.result?.capabilities) || !init.result.capabilities.includes("headless_browser")) {
-    throw new Error("browser helper initialize failed: " + JSON.stringify(init));
-  }
-  if (!probe || probe.error || typeof probe.result?.available !== "boolean") {
-    throw new Error("browser helper probe failed: " + JSON.stringify(probe));
-  }
-  if (!shut || shut.error || shut.result?.ok !== true) {
-    throw new Error("browser helper shutdown failed: " + JSON.stringify(shut));
-  }
-' "$BROWSER_CHECK" \
-  || { echo "the bundled browser helper smoke check failed: not installing $APP_NAME" >&2; exit 1; }
 # The bundled goat2 CLI must run and print its usage text.
 CLI_CHECK="$(env -i "$RES/bin/goat2" --help 2>&1 || true)"
 [[ "$CLI_CHECK" == *"Usage: goat2"* ]] \
@@ -1275,9 +1240,6 @@ cu_helper_check "$APP" || exit 1
 # The bundled forge helper must carry no sourcemaps.
 [[ -z "$(find "$RES/forge-helper" -name '*.js.map' -print -quit)" ]] \
   || { echo "the bundled forge helper contains a .js.map: not installing $APP_NAME" >&2; exit 1; }
-# The bundled browser helper must carry no sourcemaps.
-[[ -z "$(find "$RES/browser-helper" -name '*.js.map' -print -quit)" ]] \
-  || { echo "the bundled browser helper contains a .js.map: not installing $APP_NAME" >&2; exit 1; }
 # The bundle must carry no .dSYM (AGENTS.md disk hygiene).
 [[ -z "$(find "$APP" -name '*.dSYM' -print -quit)" ]] \
   || { echo "the app bundle contains a .dSYM: not installing $APP_NAME" >&2; exit 1; }

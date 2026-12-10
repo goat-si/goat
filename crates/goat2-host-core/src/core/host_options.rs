@@ -224,9 +224,9 @@ pub struct HostOptions {
     /// Optional clock override for the host's [crate::scheduled_tasks::ScheduledTaskService];
     /// `None` uses the system clock. Tests inject one to advance time deterministically.
     pub schedule_clock: Option<crate::scheduled_tasks::ScheduleClock>,
-    /// Optional headless server browser helper (`apps/browser-helper`) used as fallback when no
-    /// Electron desktop screen relay is attached.
-    pub browser_helper: Option<Arc<crate::screen::browser_helper::BrowserHelperClient>>,
+    /// Optional headless browser (Rust DirectCDP, `goat2_host_screen::direct_cdp`) used as fallback
+    /// when no Electron desktop screen relay is attached.
+    pub headless_browser: Option<Arc<crate::screen::headless_browser::HeadlessBrowser>>,
     /// Whether `MemoryService::start_background` automatically downloads missing Bekko semantic
     /// model artifacts on startup. Defaults to `false` in `HostOptions::new` so unit/integration
     /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
@@ -435,7 +435,7 @@ impl HostOptions {
             grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
             usage_ledger_config: None,
             schedule_clock: None,
-            browser_helper: None,
+            headless_browser: None,
             memory_auto_download: false,
             auto_update_service: None,
             // The serving binary sets the real owner from its parsed config (server.rs).

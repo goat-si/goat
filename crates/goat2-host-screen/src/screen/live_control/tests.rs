@@ -914,7 +914,7 @@ async fn navigate_tab_opens_when_missing_keeps_lease_on_human_navigate_and_falls
         ]
     );
 
-    // 3. Backend without `human_navigate` (e.g. unmodified browser-helper):
+    // 3. Backend without `human_navigate` (e.g. the headless browser):
     //    - Unleased tab is refused without dispatch.
     //    - Controlled tab opens via `Open` first; if `Open` fails, old lease stays intact;
     //      if `Open` succeeds, old lease is released cleanly and new tab_id is returned.

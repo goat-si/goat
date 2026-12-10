@@ -368,7 +368,6 @@ export interface AsarIntegrityEntry {
 export const BUNDLED_NODE_HELPERS: readonly { readonly dir: string; readonly onShippedNode: boolean }[] = [
   { dir: "engine-helper", onShippedNode: true },
   { dir: "forge-helper", onShippedNode: true },
-  { dir: "browser-helper", onShippedNode: true },
 ];
 
 export interface HelperRuntimeAuditResult {

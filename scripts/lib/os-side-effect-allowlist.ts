@@ -7,8 +7,6 @@
  * its key in the same commit.
  */
 export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly rules: string; readonly reason: string }>> = {
-  "apps/browser-helper/src/contextEgressGuard.ts": { maxMatches: 1, rules: "OS-LISTEN", reason: "host classification in the egress guard (blocks 0.0.0.0 as a destination), not a bind" },
-  "apps/browser-helper/src/egressPolicy.ts": { maxMatches: 1, rules: "OS-LISTEN", reason: "CIDR table of blocked egress ranges, not a bind; the SOCKS proxy listens on 127.0.0.1 only" },
   "apps/desktop/native/computer-use-helper/main.swift": { maxMatches: 2, rules: "OS-TCC", reason: "AXIsProcessTrustedWithOptions / CGRequestScreenCaptureAccess run only for an explicit request with prompt=true (the person's Settings permission button); every probe passes prompt=false" },
   "apps/desktop/native/passkey-helper/main.swift": { maxMatches: 1, rules: "OS-FOCUS", reason: "OPEN (docs/backlog/P2.md 'Passkey helper takes focus'): activates to show the system passkey sheet for a WebAuthn ceremony a page started; not yet tied to a person's gesture" },
   "apps/desktop/scripts/sign-macos-ad-hoc.ts": { maxMatches: 1, rules: "OS-KEYCHAIN", reason: "developer build script (security find-identity lists signing identities), never shipped or run by the app" },

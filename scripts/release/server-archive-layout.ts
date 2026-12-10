@@ -111,7 +111,17 @@ export function speechEngineEntries(platform: ReleasePlatform, arch: CrossArch):
  */
 export const LEGACY_SPEECH_HELPER_ENTRIES = ["speech-helper/package.json", "speech-helper/dist/main.js", "speech-helper/node_modules/"] as const;
 
+/**
+ * Stand-ins for the retired Node browser helper. Hosts from before NE-3 check new archives with their own updater,
+ * which requires these entries (server_archive.rs required_entries and the installers' piece lists before NE-3).
+ * New hosts and installers do not require them; the release verifier does, so they cannot be dropped by accident.
+ * Remove once no supported host predates NE-3.
+ */
+export const LEGACY_BROWSER_HELPER_ENTRIES = ["browser-helper/package.json", "browser-helper/dist/main.js", "browser-helper/node_modules/"] as const;
+
 /** The legacy stand-ins a target's server archive carries (the same targets that once required the helper). */
 export function legacyUpdateCompatEntries(platform: ReleasePlatform, arch: CrossArch): readonly string[] {
-  return speechEngineForTarget(platform, arch) ? LEGACY_SPEECH_HELPER_ENTRIES : [];
+  return speechEngineForTarget(platform, arch)
+    ? [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_SPEECH_HELPER_ENTRIES]
+    : LEGACY_BROWSER_HELPER_ENTRIES;
 }
