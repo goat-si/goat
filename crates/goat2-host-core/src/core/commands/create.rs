@@ -51,7 +51,7 @@ pub(in crate::core) fn record_child_started(
 }
 
 /// Ask an actor and wait for its answer.
-pub(crate) async fn ask<T>(
+pub async fn ask<T>(
     host: &Host,
     id: &ThreadId,
     make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
@@ -123,7 +123,7 @@ pub(crate) fn change_fence(host: &Host, thread_id: &ThreadId) -> Arc<tokio::sync
 }
 
 /// Refusal text for a `botWorkKind` argument from a caller that is not a bot's thread.
-pub(crate) const BOT_WORK_KIND_NOT_A_BOT: &str =
+pub const BOT_WORK_KIND_NOT_A_BOT: &str =
     "botWorkKind is only for work a bot's thread starts; leave it out";
 
 /// Whether `card` is a bot's thread for [bot_work_kind_for] (S1b), from provenance the host
@@ -133,7 +133,7 @@ pub(crate) const BOT_WORK_KIND_NOT_A_BOT: &str =
 /// thread the host stamped with a `botWorkKind` when a bot's thread started it (here or on a
 /// peer that checked its caller). A card's `botId` alone does not count: a person's
 /// `start_thread` may set it on a user thread.
-pub(crate) fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
+pub fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
     card.bot_work_kind.is_some()
         || crate::bot::registry::is_bot_thread(host, &card.id)
         || (card.kind == ThreadKind::Bot
@@ -150,7 +150,7 @@ pub(crate) fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
 /// worktree (`worktree`, false for Scratch), else `general`. Another caller records nothing,
 /// and naming a kind is refused with [BOT_WORK_KIND_NOT_A_BOT]. Never read from the title or
 /// the provider.
-pub(crate) fn bot_work_kind_for(
+pub fn bot_work_kind_for(
     bot_caller: bool,
     requested: Option<goat2_contracts::BotWorkKindKnown>,
     worktree: bool,
@@ -166,7 +166,7 @@ pub(crate) fn bot_work_kind_for(
 }
 
 /// Create a thread; `id` = a derived id (idempotency key) or a new random one.
-pub(crate) fn create_thread(
+pub fn create_thread(
     host: &Host,
     id: Option<ThreadId>,
     t: NewThread,
@@ -175,7 +175,7 @@ pub(crate) fn create_thread(
 }
 
 /// Create a thread with an optional workspace strategy recorded atomically on its initial card.
-pub(crate) fn create_thread_with_workspace(
+pub fn create_thread_with_workspace(
     host: &Host,
     id: Option<ThreadId>,
     t: NewThread,
@@ -184,7 +184,7 @@ pub(crate) fn create_thread_with_workspace(
     create_thread_with_workspace_and_capabilities(host, id, t, workspace, None)
 }
 
-pub(crate) fn create_thread_with_workspace_and_capabilities(
+pub fn create_thread_with_workspace_and_capabilities(
     host: &Host,
     id: Option<ThreadId>,
     mut t: NewThread,
@@ -250,7 +250,7 @@ pub(crate) const DEFAULT_RUNTIME_MODE: RuntimeMode = RuntimeMode::FullAccess;
 /// the mode the start names, else the parent's when there is one (a child never starts above a
 /// parent a person lowered), else full-access. A parent mode this build does not know counts as
 /// approval-required, never as more.
-pub(crate) fn start_runtime_mode(
+pub fn start_runtime_mode(
     chosen: Option<RuntimeMode>,
     parent: Option<&RuntimeMode>,
 ) -> RuntimeMode {
@@ -264,7 +264,7 @@ pub(crate) fn start_runtime_mode(
 /// v1 `DEFAULT_MODEL` for Codex (`packages/contracts/src/model.ts:126,143`).
 pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-6-astra";
 
-pub(crate) fn engine_config(
+pub fn engine_config(
     selection: &ModelSelection,
     runtime_mode: RuntimeMode,
     cwd: String,

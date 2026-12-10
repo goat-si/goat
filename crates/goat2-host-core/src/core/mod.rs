@@ -11,13 +11,7 @@ pub(crate) mod child_preparation;
 pub(crate) use goat2_host_ports::core::command_lock;
 pub mod presence;
 pub(crate) use goat2_host_ports::core::command_receipts;
-#[cfg(test)]
-pub(crate) mod bot_work_kind_tests;
-#[cfg(test)]
-mod child_model_inherit_tests;
 pub mod commands;
-#[cfg(test)]
-mod context_screen_tests;
 pub use disk_reader::DiskReader;
 use goat2_host_ports::core::disk_reader;
 mod card_overlay;
@@ -26,8 +20,6 @@ mod child_plan;
 mod command_tail_tests;
 pub use goat2_host_mcp::external_mailbox;
 use goat2_host_ports::core::disk_schedule;
-#[cfg(test)]
-mod external_mailbox_tests;
 mod facade_access;
 mod folder_status;
 pub(crate) mod fork;
@@ -37,7 +29,7 @@ mod host_background;
 pub mod host_bot;
 pub mod host_files;
 pub mod host_forge;
-mod host_lifecycle;
+pub mod host_lifecycle;
 mod host_maintenance;
 pub mod host_mcp;
 pub mod host_mesh;
@@ -61,12 +53,7 @@ pub mod live_residency;
 mod live_residency_tests;
 pub(crate) mod mcp_lazy;
 mod mcp_oauth_scope;
-pub mod mcp_ops;
-#[cfg(all(test, unix))]
-mod mcp_telemetry_tests;
-mod mcp_terminal;
-#[cfg(all(test, unix))]
-mod mcp_terminal_tests;
+pub mod mcp_terminal;
 pub mod memory_withdraw;
 #[cfg(test)]
 mod memory_withdraw_tests;
@@ -74,7 +61,7 @@ mod memory_withdraw_tests;
 pub use goat2_host_ports::phone_policy;
 pub(crate) mod phone_wait_auth;
 pub(crate) mod pr_sync;
-pub(crate) mod pr_watch;
+pub mod pr_watch;
 use goat2_host_ports::core::pressure_schedule;
 pub mod production;
 pub use goat2_host_ports::core::provider_wait;
@@ -82,28 +69,28 @@ mod providers_host;
 pub(crate) mod queue_policy;
 mod queued_start;
 pub use goat2_host_mcp::remote_mcp_tunnel;
-pub(crate) mod peer_exec;
+pub mod peer_exec;
 pub mod peer_tools;
 pub use peer_tools::PeerToolSurface;
-pub(crate) mod queue_ops;
-#[cfg(test)]
-mod remote_mcp_tunnel_tests;
+pub mod queue_ops;
 pub mod repository_keys;
-mod restart_recovery_helpers;
+pub mod restart_recovery_helpers;
 pub mod sched;
-pub(crate) mod schedule_writes;
-pub(crate) mod secret_ledger;
+pub mod schedule_writes;
+pub mod secret_ledger;
 pub mod settle;
 pub(crate) mod side_chat;
 #[cfg(test)]
 mod start_gate_tests;
 mod stop_agents;
-pub(crate) mod thread_list;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hosts;
+pub mod thread_list;
 mod tool_access;
 pub(crate) mod tool_images;
-pub(crate) mod wait_promotion;
+pub mod wait_promotion;
 use card_overlay::project_card_pull_requests;
-pub(crate) use child_plan::{
+pub use child_plan::{
     check_child_plan_support, check_child_plan_support_now, child_interaction_mode,
 };
 pub(crate) use folder_status::folders_not_responding;
@@ -144,7 +131,7 @@ const MERGE_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 const CARDS_TX_CAPACITY: usize = 2048;
 
 /// An engine start admitted before shutdown (see `Inner::starting`).
-struct StartInFlight {
+pub struct StartInFlight {
     /// The engine's process group once the factory produced it.
     group: Option<i32>,
     task: Option<tokio::task::AbortHandle>,
@@ -253,19 +240,19 @@ pub struct Runtime {
     /// Live engine session while `begin_run` awaits `start_turn` / `start_continuation`, so
     /// `stop_held_turn` and `stop_thread` reach the engine immediately without queueing behind
     /// the actor's inline start await.
-    pub(crate) pending_start: Option<PendingStart>,
+    pub pending_start: Option<PendingStart>,
     /// Stops and cancels that found no start registered and went to the actor
     /// ([Host::stop_thread], [Host::cancel_task], [Host::stop_for_capability_change]): a start that
     /// registers while one is armed registers already stopped, so it never reaches the engine.
-    pub(crate) stop_requests: Vec<StopRequest>,
+    pub stop_requests: Vec<StopRequest>,
     /// Out-of-band interrupts of a stopped start still on their way to the engine: they name no
     /// turn, so the thread's next start does not dispatch until they were delivered or abandoned.
-    pub(crate) start_interrupts: StartInterruptFence,
+    pub start_interrupts: StartInterruptFence,
     /// The session (process generation) whose next turn waits on [Runtime::start_interrupts],
     /// and when that wait runs past the stop grace.
-    pub(crate) start_interrupts_overdue_at: Option<(u64, tokio::time::Instant)>,
+    pub start_interrupts_overdue_at: Option<(u64, tokio::time::Instant)>,
     /// A waiter is armed to wake the actor when those interrupts settle or the wait is due.
-    pub(crate) start_interrupts_waiter: bool,
+    pub start_interrupts_waiter: bool,
     /// An interrupt/stop was requested for an active run (`runStop`): in memory only, served on
     /// the thread's card as `runStop`.
     pub run_stop: Option<goat2_contracts::RunStopState>,
@@ -292,7 +279,7 @@ pub(crate) enum StartDispatchPhase {
 }
 
 #[derive(Clone)]
-pub(crate) struct PendingStart {
+pub struct PendingStart {
     pub(crate) run_id: RunId,
     pub(crate) session: Arc<dyn goat2_engine_api::EngineSession>,
     /// Set by any stop of this start (a person's Stop or task.cancel); [PendingStart::stop_cause]
@@ -389,7 +376,7 @@ impl std::fmt::Debug for PendingStart {
 /// (`answer`): once the actor answered (or dropped) that message, the request stops nothing, and
 /// no other message can retire it. Its requester withdraws it once answered.
 #[derive(Clone)]
-pub(crate) struct StopRequest {
+pub struct StopRequest {
     pub(crate) token: u64,
     pub(crate) cause: StartStopCause,
     /// The Pool brain deadline of the call it came from: past it, the request stops nothing.
@@ -424,7 +411,7 @@ pub(crate) trait StopAnswer: Send + Sync {
 /// generation) of a thread ([Runtime::start_interrupts]); each [StartInterruptGuard] counts one
 /// until dropped. Such an interrupt names no turn and reaches only its own session.
 #[derive(Clone, Default)]
-pub(crate) struct StartInterruptFence(Arc<StartInterruptFenceState>);
+pub struct StartInterruptFence(Arc<StartInterruptFenceState>);
 
 #[derive(Default)]
 struct StartInterruptFenceState {
@@ -460,7 +447,7 @@ impl StartInterruptFence {
     }
 
     /// Waits until no interrupt to session process_generation is outstanding.
-    pub(crate) async fn settled(&self, process_generation: u64) {
+    pub async fn settled(&self, process_generation: u64) {
         loop {
             let notified = self.0.settled.notified();
             tokio::pin!(notified);
@@ -841,7 +828,7 @@ pub struct Inner {
     /// Merge commands must finish their blocking receipt operations before shutdown returns.
     merge_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     shutdown_lock: tokio::sync::Mutex<()>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     merge_shutdown: tokio::sync::Notify,
     /// Per-thread lock held from a log write until its lines and card are broadcast, so live
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
@@ -889,7 +876,7 @@ impl Drop for SecretAnswerGuard {
 }
 
 /// A reserved child slot; see [Host::reserve_child].
-pub(crate) struct ChildReservation {
+pub struct ChildReservation {
     host: Host,
     parent: ThreadId,
 }
@@ -925,20 +912,18 @@ fn new_live() -> LiveThread {
 mod phone_invite_tests;
 #[cfg(test)]
 mod snapshot_reads_tests;
-#[cfg(test)]
-mod thread_start_replay_tests;
 
 #[cfg(test)]
 mod shutdown_tests;
 /// The tool outputs of a batch as they came, and the approval-value registrations they were
 /// redacted against ([Host::seal_tool_outputs]).
-struct SealedToolOutputs {
+pub struct SealedToolOutputs {
     generation: u64,
     originals: Vec<(usize, ToolOutput)>,
 }
 
 /// A command's, dynamic tool's, or file change's output/patch as the engine gave it.
-enum ToolOutput {
+pub enum ToolOutput {
     Command(String),
     Dynamic(serde_json::Value),
     FileChangePatch(String),
@@ -966,6 +951,3 @@ impl ToolOutput {
 mod pen_shutdown_tests;
 #[cfg(test)]
 mod tool_output_seal_tests;
-
-#[cfg(test)]
-mod host_tokens_tests;

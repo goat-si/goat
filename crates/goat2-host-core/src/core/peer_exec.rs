@@ -17,7 +17,7 @@ use crate::core::commands::ask;
 use goat2_host_ports::core::mcp_ops::{card_json, outside_client_for_caller};
 
 impl Host {
-    pub(crate) async fn wait_child(
+    pub async fn wait_child(
         &self,
         caller: &Caller,
         child: &ThreadId,
@@ -69,7 +69,7 @@ impl Host {
                             match rx.try_recv() {
                                 Ok(outcome) => Some(Ok(Ok(outcome))),
                                 Err(_) => {
-                                    #[cfg(test)]
+                                    #[cfg(any(test, feature = "test-support"))]
                                     run_promotion_race_hook(child);
                                     drop(rx);
                                     self.prune_waiters(child);
@@ -169,7 +169,7 @@ impl Host {
     /// Reply mode of `thread.wait` (docs/lanes/goat2_mcp_reply_delivery.md S1): follows `target`'s
     /// log until the run that answers `after_seq` / `input` ends, a request it waits on is open,
     /// the thread is idle or `timeout` passes. It only watches: a parent keeps its child's wake.
-    pub(crate) async fn wait_reply(
+    pub async fn wait_reply(
         &self,
         target: &ThreadId,
         after_seq: u64,
@@ -184,7 +184,7 @@ impl Host {
     /// [Self::wait_reply]; with `settle_only` it ends only on the run end or dropped input (or the
     /// thread's deletion) and the timeout, never on an open request or an idle thread: the reply
     /// inbox's watch (S3) waits through a question someone answers later.
-    pub(crate) async fn wait_reply_until(
+    pub async fn wait_reply_until(
         &self,
         target: &ThreadId,
         after_seq: u64,
@@ -259,7 +259,7 @@ impl Host {
     }
 
     /// Shared local & remote-peer execution for `thread.set_model`, delegating to `ChangeThread`.
-    pub(crate) async fn apply_thread_set_model(
+    pub async fn apply_thread_set_model(
         &self,
         id: &ThreadId,
         patch: crate::api::ThreadModelSelectionPatch,
@@ -338,7 +338,7 @@ impl Host {
 
     /// Waits for a run of `target` (`run`, else the active or next one) to end. Owned targets use
     /// [Self::wait_child]; any other is only watched, so its parent keeps the wake (MCP-T3 S1).
-    pub(crate) async fn wait_run_end(
+    pub async fn wait_run_end(
         &self,
         caller: &Caller,
         target: &ThreadId,
@@ -461,7 +461,7 @@ impl Host {
     }
 
     /// Lines of `thread` after `after` (a reply wait's reads; runs in spawn_blocking).
-    pub(crate) async fn log_after(
+    pub async fn log_after(
         &self,
         thread: &ThreadId,
         after: u64,
@@ -484,7 +484,7 @@ impl Host {
 
     /// Mirrors a remote `thread.send { host, replyTo }` final answer into the origin host's
     /// durable SQLite `external_mailboxes` store (closes G4 even during mixed-version rollouts).
-    pub(crate) fn watch_remote_for_external_mailbox(
+    pub fn watch_remote_for_external_mailbox(
         &self,
         caller: Caller,
         peer_host: String,
@@ -573,7 +573,7 @@ impl Host {
     /// `input`'s `input.accepted` line, looked for after `from` first (a send reads only what it just
     /// wrote), then in the whole log. A log that cannot be read leaves `baselineUnavailable` with
     /// the reason instead; the send itself stands.
-    pub(crate) async fn add_baseline(
+    pub async fn add_baseline(
         &self,
         value: &mut serde_json::Value,
         thread: &ThreadId,
@@ -612,11 +612,7 @@ impl Host {
     /// A reply wait on a thread of this machine, for a local caller or a peer: checks the reply
     /// arguments, defaults `afterSeq` (with an input, the whole log, so the input's run is found even
     /// if it already ended; without one, the thread's current end) and bounds the wait.
-    pub(crate) async fn reply_wait_on(
-        &self,
-        card: &ThreadCard,
-        args: &ThreadWaitArgs,
-    ) -> SurfaceResult {
+    pub async fn reply_wait_on(&self, card: &ThreadCard, args: &ThreadWaitArgs) -> SurfaceResult {
         if args.run_id.is_some() || args.until_delegated_work_settled.is_some() {
             return err(
                 ErrorCode::InvalidRequest,
@@ -662,7 +658,7 @@ impl Host {
         }
     }
     /// A run-end `thread.wait` on `card` here, following only delegated threads `may_follow` admits.
-    pub(crate) async fn run_wait_on(
+    pub async fn run_wait_on(
         &self,
         caller: &Caller,
         card: ThreadCard,
@@ -780,7 +776,7 @@ impl Host {
     }
     /// Checks `host.diagnostics` options (here and for a peer's read of this machine).
     #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type
-    pub(crate) fn host_diagnostics_options(
+    pub fn host_diagnostics_options(
         include_logs: Option<bool>,
         log_limit: Option<usize>,
         min_log_level: Option<crate::diagnostics::HostLogLevel>,
@@ -825,7 +821,7 @@ impl Host {
     }
 
     /// This machine's diagnostics snapshot as the `host.diagnostics` answer.
-    pub(crate) async fn host_diagnostics_value(
+    pub async fn host_diagnostics_value(
         &self,
         opts: crate::diagnostics::HostDiagnosticsOptions,
     ) -> SurfaceResult {
@@ -850,7 +846,7 @@ impl Host {
     /// Installs the per-call screen surface check that reads the live built-in skill toggles, so
     /// a turned-off surface refuses calls in `screen.run` and `code.run` cells alike. Fails
     /// closed (every surface off) once the host is gone.
-    pub(crate) fn install_screen_surface_policy(&self) {
+    pub fn install_screen_surface_policy(&self) {
         let inner = std::sync::Arc::downgrade(&self.inner);
         self.inner
             .screen
@@ -871,7 +867,7 @@ impl Host {
     /// that hold: nothing reached the engine, so a resend is safe. A "Not sure a message reached
     /// the agent" hold stays with the person (a resend could do the work twice). Local and peer
     /// `thread.resend` both end here.
-    pub(crate) async fn apply_thread_resend(
+    pub async fn apply_thread_resend(
         &self,
         id: &ThreadId,
         choice: crate::api::ResendChoice,
@@ -946,7 +942,7 @@ impl Host {
     /// is dropped (its held messages are discarded), recorded as dropped by `by`, each only
     /// while the thread's runtime mode is within `ceiling` (checked in its actor, as the archive
     /// was): a raise between the archive and the drop leaves the hold for the person.
-    pub(crate) async fn drop_resends_on_archive(
+    pub async fn drop_resends_on_archive(
         &self,
         id: &ThreadId,
         by: &str,
@@ -998,7 +994,7 @@ impl Host {
     /// under the target thread's card write lock (`append_decided`) so a concurrent runtime-mode
     /// raise can never race past the client's ceiling. A peer's `thread.organize` with `host`
     /// runs here too, under the caller's ceiling (remote_dispatch `handle_remote_organize`).
-    pub(crate) fn apply_outside_client_organize(
+    pub fn apply_outside_client_organize(
         &self,
         id: &ThreadId,
         action: goat2_contracts::ThreadOrganizeInput,
@@ -1205,7 +1201,7 @@ impl Host {
 /// A target actor's refusal of a `thread.send` (local or from a peer): an argument it could not
 /// take is `invalid_params` / `invalid_request` / `payload_too_large` (nothing was written and the
 /// thread still takes sends); anything else is `thread_not_sendable`.
-pub(crate) fn thread_send_refusal(r: crate::core::actor::Refusal) -> SurfaceResult {
+pub fn thread_send_refusal(r: crate::core::actor::Refusal) -> SurfaceResult {
     use crate::api::Reason;
     match r.code {
         Reason::InvalidParams => err(ErrorCode::InvalidRequest, "invalid_params", r.message),
@@ -1216,37 +1212,37 @@ pub(crate) fn thread_send_refusal(r: crate::core::actor::Refusal) -> SurfaceResu
     }
 }
 
-pub(crate) fn err(code: ErrorCode, reason: &str, message: impl Into<String>) -> SurfaceResult {
+pub fn err(code: ErrorCode, reason: &str, message: impl Into<String>) -> SurfaceResult {
     SurfaceResult::err(code, reason, message, false)
 }
 
-pub(crate) fn internal(e: impl std::fmt::Display) -> SurfaceResult {
+pub fn internal(e: impl std::fmt::Display) -> SurfaceResult {
     err(ErrorCode::Internal, "internal", e.to_string())
 }
 
 /// Initial and capped exponential backoff between remote Pen 2 `thread.wait` retries while a
 /// remote thread is waiting in `needs_human`, preventing zero-backoff WS handshake hot-loops.
-pub(crate) const REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_INITIAL: Duration = Duration::from_secs(2);
+pub const REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_INITIAL: Duration = Duration::from_secs(2);
 
-pub(crate) const REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_MAX: Duration = Duration::from_secs(5);
+pub const REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_MAX: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct RemoteMailboxWatchConfig {
-    pub(crate) max_total: Duration,
-    pub(crate) needs_human_initial_backoff: Duration,
-    pub(crate) needs_human_max_backoff: Duration,
+pub struct RemoteMailboxWatchConfig {
+    pub max_total: Duration,
+    pub needs_human_initial_backoff: Duration,
+    pub needs_human_max_backoff: Duration,
 }
 
-pub(crate) struct RemoteMailboxWatchTarget<'a> {
-    pub(crate) peer_host: &'a str,
-    pub(crate) peer_id: &'a str,
-    pub(crate) remote_thread: &'a ThreadId,
-    pub(crate) remote_input: &'a goat2_contracts::InputId,
-    pub(crate) after_seq: u64,
-    pub(crate) cfg: RemoteMailboxWatchConfig,
+pub struct RemoteMailboxWatchTarget<'a> {
+    pub peer_host: &'a str,
+    pub peer_id: &'a str,
+    pub remote_thread: &'a ThreadId,
+    pub remote_input: &'a goat2_contracts::InputId,
+    pub after_seq: u64,
+    pub cfg: RemoteMailboxWatchConfig,
 }
 
-pub(crate) async fn run_remote_external_mailbox_watch_loop<F, Fut>(
+pub async fn run_remote_external_mailbox_watch_loop<F, Fut>(
     host: &Host,
     target: RemoteMailboxWatchTarget<'_>,
     mut poll_once: F,
@@ -1379,7 +1375,7 @@ pub(crate) async fn run_remote_external_mailbox_watch_loop<F, Fut>(
 
 /// Screen surfaces turned off by a built-in skill toggle in Settings: `browser` turns off tabs,
 /// `phone-use` the phone surface and `computer-use` desktop apps.
-pub(crate) fn disabled_screen_surfaces(
+pub fn disabled_screen_surfaces(
     settings: &goat2_contracts::HostSettings,
 ) -> crate::screen::supervisor::DisabledScreenSurfaces {
     let off = |skill: &str| settings.disabled_built_in_skills.iter().any(|s| s == skill);
@@ -1390,7 +1386,7 @@ pub(crate) fn disabled_screen_surfaces(
     }
 }
 
-pub(crate) fn task_with_role_prefix(
+pub fn task_with_role_prefix(
     task: &str,
     role: Option<goat2_contracts::ThreadStartMcpRole>,
 ) -> String {
@@ -1406,15 +1402,15 @@ pub(crate) fn task_with_role_prefix(
     format!("Act as the {role_str} sub-agent for this task.\n\n{task}")
 }
 
-#[cfg(test)]
-pub(crate) type PromotionRaceHook = (ThreadId, Box<dyn FnOnce() + Send>);
+#[cfg(any(test, feature = "test-support"))]
+pub type PromotionRaceHook = (ThreadId, Box<dyn FnOnce() + Send>);
 
-#[cfg(test)]
-pub(crate) static PROMOTION_RACE_HOOK: std::sync::Mutex<Option<PromotionRaceHook>> =
+#[cfg(any(test, feature = "test-support"))]
+pub static PROMOTION_RACE_HOOK: std::sync::Mutex<Option<PromotionRaceHook>> =
     std::sync::Mutex::new(None);
 
-#[cfg(test)]
-pub(crate) fn run_promotion_race_hook(child: &ThreadId) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn run_promotion_race_hook(child: &ThreadId) {
     let hook = {
         let mut slot = PROMOTION_RACE_HOOK.lock().unwrap();
         if slot.as_ref().is_some_and(|(id, _)| id == child) {
@@ -1430,7 +1426,7 @@ pub(crate) fn run_promotion_race_hook(child: &ThreadId) {
 
 /// Whether a thread's fold has nothing in flight for a reply wait: no run, and no input queued,
 /// held for a resend, steering, steered, or starting a run.
-pub(crate) fn fold_is_idle(fold: &goat2_contracts::Fold) -> bool {
+pub fn fold_is_idle(fold: &goat2_contracts::Fold) -> bool {
     fold.active_run_id.is_none()
         && fold.queued_inputs.is_empty()
         && fold.held_inputs.is_empty()
@@ -1439,7 +1435,7 @@ pub(crate) fn fold_is_idle(fold: &goat2_contracts::Fold) -> bool {
         && fold.starting_input_ids.is_empty()
 }
 
-pub(crate) fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
+pub fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
     json!({
         "childThreadId": o.child_thread_id,
         "childRunId": o.child_run_id,

@@ -18,11 +18,7 @@ use goat2_host_ports::scheduled_tasks::derive_schedule_title;
 impl Host {
     /// A full peer's schedule read here (remote host MCP parity Slice 2): `schedule.list` of
     /// `projectId` or of every project, `schedule.delivery_list` of any task, `scheduler.status`.
-    pub(crate) async fn peer_schedule_read(
-        &self,
-        path: &str,
-        args: serde_json::Value,
-    ) -> SurfaceResult {
+    pub async fn peer_schedule_read(&self, path: &str, args: serde_json::Value) -> SurfaceResult {
         use crate::mcp::schedule as s;
         let tasks = self.inner.bot.scheduled_tasks();
         match path {
@@ -71,7 +67,7 @@ impl Host {
     /// thread in its folder with its default model, at `ceiling` (what a `thread.launch` with
     /// `host` runs under). `schedule.update` keeps the local privilege rule with `ceiling` as the
     /// caller's mode; `schedule.delete` reaches any project, as a full peer reads them all.
-    pub(crate) async fn peer_schedule_write(
+    pub async fn peer_schedule_write(
         &self,
         path: &str,
         args: serde_json::Value,
@@ -149,7 +145,7 @@ impl Host {
     /// Stores a scheduled task of `project_id` whose runs use `creator` (model, runtime mode,
     /// folder), bound to `bound_thread_id` or a fresh thread per run: the local `schedule.create`
     /// and a full peer's ([Host::peer_schedule_write]) build the same request.
-    pub(crate) fn schedule_create_as(
+    pub fn schedule_create_as(
         &self,
         args: goat2_host_ports::mcp::schedule::ScheduleCreateArgs,
         project_id: String,
@@ -194,7 +190,7 @@ impl Host {
 
     /// Changes a scheduled task for a caller in `caller_mode`: the local `schedule.update` (its
     /// `project` and its thread to bind) or a full peer's (any project, nothing to bind).
-    pub(crate) fn schedule_update_as(
+    pub fn schedule_update_as(
         &self,
         args: goat2_host_ports::mcp::schedule::ScheduleUpdateArgs,
         project: Option<String>,
@@ -357,7 +353,7 @@ impl Host {
     }
 
     /// The answer to a scheduled task's deletion; wakes its open runs' threads.
-    pub(crate) async fn schedule_deleted(
+    pub async fn schedule_deleted(
         &self,
         id: &str,
         deleted: Result<
@@ -383,14 +379,14 @@ impl Host {
 }
 
 /// The model, runtime mode and folder a scheduled task's runs use.
-pub(crate) type ScheduleCreator = (
+pub type ScheduleCreator = (
     Option<goat2_contracts::ModelSelection>,
     Option<goat2_contracts::RuntimeMode>,
     Option<String>,
 );
 
 /// What `schedule.create` refuses before any gate, here and from another machine.
-pub(crate) fn schedule_create_refusal(
+pub fn schedule_create_refusal(
     args: &goat2_host_ports::mcp::schedule::ScheduleCreateArgs,
 ) -> Option<SurfaceResult> {
     if let Err(msg) = goat2_host_ports::mcp::schedule::validate_create(args) {
@@ -404,7 +400,7 @@ pub(crate) fn schedule_create_refusal(
 }
 
 /// What `schedule.update` refuses before any gate, here and from another machine.
-pub(crate) fn schedule_update_refusal(
+pub fn schedule_update_refusal(
     args: &goat2_host_ports::mcp::schedule::ScheduleUpdateArgs,
 ) -> Option<SurfaceResult> {
     if let Err(msg) = goat2_host_ports::mcp::schedule::validate_update(args) {
@@ -419,6 +415,6 @@ pub(crate) fn schedule_update_refusal(
         .then(webhook_unavailable)
 }
 
-pub(crate) fn webhook_unavailable() -> SurfaceResult {
+pub fn webhook_unavailable() -> SurfaceResult {
     Unshipped::WebhookSchedule.surface()
 }

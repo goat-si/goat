@@ -274,7 +274,7 @@ pub(super) async fn execute_6(
                 )));
             }
             if crate::bot::watchdog::stall_can_stop(host, &thread_id, &run_id, &last_activity_at) {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 pause_stall_stop(&thread_id).await;
                 let stopped = ask(host, &thread_id, |reply| Msg::StopStalled {
                     run_id,
@@ -324,19 +324,18 @@ pub(super) async fn execute_6(
     }
 }
 
-#[cfg(test)]
-pub(super) type StallStopHook = (
+#[cfg(any(test, feature = "test-support"))]
+pub type StallStopHook = (
     goat2_contracts::ThreadId,
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
 
-#[cfg(test)]
-pub(crate) static STALL_STOP_HOOK: std::sync::Mutex<Option<StallStopHook>> =
-    std::sync::Mutex::new(None);
+#[cfg(any(test, feature = "test-support"))]
+pub static STALL_STOP_HOOK: std::sync::Mutex<Option<StallStopHook>> = std::sync::Mutex::new(None);
 
-#[cfg(test)]
-pub(super) async fn pause_stall_stop(thread: &goat2_contracts::ThreadId) {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn pause_stall_stop(thread: &goat2_contracts::ThreadId) {
     let hook = {
         let mut slot = STALL_STOP_HOOK.lock().unwrap();
         if slot.as_ref().is_some_and(|(id, _, _)| id == thread) {

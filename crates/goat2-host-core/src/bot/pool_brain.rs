@@ -344,7 +344,7 @@ impl std::fmt::Display for BrainRefusal {
 }
 
 /// The control record as the keeper and the gate see it.
-pub(crate) trait BrainRecord: Send + Sync {
+pub trait BrainRecord: Send + Sync {
     /// The brain in this replica (may lag the leader).
     fn view(&self) -> impl Future<Output = BrainView> + Send;
     /// Commits [`Command::PoolBrainAcquire`] through the leader, with this machine's clock and how
@@ -366,7 +366,7 @@ pub(crate) trait BrainRecord: Send + Sync {
 }
 
 /// The host's control node.
-pub(crate) struct NodeBrain(pub Arc<ControlNode>);
+pub struct NodeBrain(pub Arc<ControlNode>);
 
 impl BrainRecord for NodeBrain {
     async fn view(&self) -> BrainView {
@@ -410,7 +410,7 @@ impl BrainRecord for NodeBrain {
 
 /// This machine for the keeper.
 #[derive(Debug, Clone)]
-pub(crate) struct BrainCtx {
+pub struct BrainCtx {
     pub machine: String,
     pub node: u64,
     pub role: PoolRole,
@@ -418,7 +418,7 @@ pub(crate) struct BrainCtx {
 
 /// The role the brain sees: a worker that holds the Pool's main bot (W2-Pool-1 keeps it there)
 /// still answers for it, so it counts as a desktop.
-pub(crate) fn brain_role(journal: &JoinJournal) -> PoolRole {
+pub fn brain_role(journal: &JoinJournal) -> PoolRole {
     if journal.role == PoolRole::Worker && journal.local_main != LocalMain::Kept {
         PoolRole::Worker
     } else {
@@ -426,7 +426,7 @@ pub(crate) fn brain_role(journal: &JoinJournal) -> PoolRole {
     }
 }
 
-pub(crate) fn set_held(host: &Host, held: Option<HeldBrain>) {
+pub fn set_held(host: &Host, held: Option<HeldBrain>) {
     *host.inner.bot.state().brain.lock().expect("brain") = held;
 }
 
@@ -436,7 +436,7 @@ pub fn held(host: &Host) -> Option<HeldBrain> {
 }
 
 /// Milliseconds since the Unix epoch (the record's clock is the leaders' clocks).
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -445,7 +445,7 @@ fn now_ms() -> u64 {
 /// One keeper tick at `now_ms`: renews, takes over or asks back as [`route_main_request`] says,
 /// and records what the record granted. A takeover from another machine waits one ttl on
 /// `mono` (this process's monotonic clock) from the answer that first showed it pending.
-pub(crate) async fn keep_once(
+pub async fn keep_once(
     host: &Host,
     record: &impl BrainRecord,
     me: &BrainCtx,
@@ -552,7 +552,7 @@ pub(crate) async fn keep_once(
 
 /// The gate itself: this machine holds the brain and a quorum confirms its fence. Returns how
 /// long the confirmation may be used.
-pub(crate) async fn gate(
+pub async fn gate(
     host: &Host,
     record: &impl BrainRecord,
     machine: &str,
@@ -616,7 +616,7 @@ async fn in_pool(host: &Host, journal: &JoinJournal) -> bool {
 
 /// Records what [`output_allowed`] decided for the write on `thread` now: `Some(None)` not
 /// gated, `Some(Some(_))` gated and confirmed, removed when refused.
-pub(crate) fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>>) {
+pub fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>>) {
     let mut permits = host
         .inner
         .bot
@@ -640,7 +640,7 @@ pub(crate) fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<B
 /// stand-in ([`super::pool_sync::STANDIN_BOT_ID`]) counts as the main bot whatever its role, so
 /// it is fenced while it starts or stops standing in too. Any other thread, member bots'
 /// included, is not gated.
-pub(crate) fn main_bot_of(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
+pub fn main_bot_of(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
     let answers_for_main =
         |bot: &BotProfile| bot.role == BotRole::Main || super::pool_sync::is_standin(&bot.bot_id);
     if let Some(bot) = registry::bot_of_thread(host, thread) {
@@ -669,7 +669,7 @@ fn ungated_unless_standin(host: &Host, thread: &ThreadId) -> Result<(), BrainRef
 /// A permit an earlier gate of `thread` recorded that is still good now under the fence this
 /// machine still holds on `machine`: by the permit's construction no other machine can be granted
 /// the brain before it ends, so a second write in that window needs no new quorum answer.
-fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<BrainPermit> {
+pub fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<BrainPermit> {
     let permit = host
         .inner
         .bot
@@ -691,7 +691,7 @@ fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<Brai
 /// write fence `Host::fence`): whether a bot run on `thread` may change anything. Only the
 /// Pool's main bot ([`main_bot_of`]) on a machine with the Pool on is gated (see the module
 /// docs); a gated write's permit is kept for [`output_still_valid`] and [`dispatch_fence`].
-pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
+pub async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
         return ungated_unless_standin(host, thread);
     }
@@ -737,7 +737,7 @@ pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(),
 
 /// Hook (right before a gated write lands, under the same thread fence as [`output_allowed`]):
 /// the permit it got is still good now. Writes [`output_allowed`] did not gate pass.
-pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
+pub fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
         return ungated_unless_standin(host, thread);
     }
@@ -767,12 +767,12 @@ pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), B
 /// Hook (right before the mutation of an MCP handler that waited since the router's check, with no
 /// await between this and the write): refused once the brain deadline of the call this task runs
 /// has passed (`goat2_host_ports::brain_deadline`); None when it has not or the call is not gated.
-pub(crate) fn call_deadline_refusal() -> Option<crate::api::SurfaceResult> {
+pub fn call_deadline_refusal() -> Option<crate::api::SurfaceResult> {
     goat2_host_ports::brain_deadline::call_brain_deadline_passed().then(deadline_refusal)
 }
 
 /// The refusal of a write that comes after its call's brain deadline.
-pub(crate) fn deadline_refusal() -> crate::api::SurfaceResult {
+pub fn deadline_refusal() -> crate::api::SurfaceResult {
     crate::api::SurfaceResult::err(
         crate::api::ErrorCode::FailedPrecondition,
         "brain_fenced",
@@ -785,10 +785,7 @@ pub(crate) fn deadline_refusal() -> crate::api::SurfaceResult {
 /// after its write fence): the permit that check confirmed, whose deadline bounds the writes that
 /// follow (`goat2_host_ports::brain_deadline`). None when the write is not gated; refused when
 /// the permit is gone.
-pub(crate) fn output_permit(
-    host: &Host,
-    thread: &ThreadId,
-) -> Result<Option<BrainPermit>, BrainRefusal> {
+pub fn output_permit(host: &Host, thread: &ThreadId) -> Result<Option<BrainPermit>, BrainRefusal> {
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
         return ungated_unless_standin(host, thread).map(|()| None);
     }
@@ -818,7 +815,7 @@ pub(crate) fn output_permit(
 /// brain fence the request carries. None when the write is not gated (the Pool off, not the
 /// Pool's main bot, outside a Pool); this machine's held lease while the permit the fence
 /// recorded for `thread` is still good under it; refused otherwise (nothing is sent).
-pub(crate) fn dispatch_fence(
+pub fn dispatch_fence(
     host: &Host,
     thread: &ThreadId,
 ) -> Result<Option<PeerBrainFence>, BrainRefusal> {
@@ -904,7 +901,7 @@ impl std::fmt::Display for PeerFenceRefusal {
 /// must name `peer` (the Pen-proved sender) and be its live lease with [`BRAIN_CHECK_MARGIN_MS`]
 /// to spare, as a quorum confirms it now. Returns the permit that confirmation gives (from before
 /// the check was sent), which bounds the writes the request then makes.
-pub(crate) async fn verify_fence_with(
+pub async fn verify_fence_with(
     record: Option<&impl BrainRecord>,
     pool_on: bool,
     peer: &str,
@@ -1034,7 +1031,3 @@ pub(crate) fn start(host: &Host) {
     });
     host.track(&task);
 }
-
-#[cfg(test)]
-#[path = "pool_brain_tests.rs"]
-mod tests;

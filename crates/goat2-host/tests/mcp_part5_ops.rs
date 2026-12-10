@@ -2,6 +2,7 @@
 //! `worktree.status`, `worktree.handoff`, `worktree.restore`, `project.clone`, `project.delete`,
 //! `thread.diff`, and `queue.promote_to_steer`.
 
+use goat2_host_mcp_dispatch::HostMcp as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,7 +54,7 @@ impl TestEnv {
         .unwrap();
 
         let router = goat2_host::mcp::router_with_challenge_store(
-            Arc::new(host.clone()),
+            Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
             Arc::new(McpChallengeStore::new()),
             false,
         );
@@ -211,8 +212,8 @@ async fn live_token(host: &Host, fake: &FakeEngine, id: &ThreadId) -> String {
                 ..
             } if &thread_id == id => Some(mcp_token),
             _ => None,
-        }) && let Some(grant) = host.grant(&token)
-            && host.caller(&grant).await.is_ok()
+        }) && let Some(grant) = host.mcp().grant(&token)
+            && host.mcp().caller(&grant).await.is_ok()
         {
             return token;
         }
@@ -1536,10 +1537,11 @@ async fn thread_diff_never_follows_untracked_symlinks_and_caps_files_array() {
     }
 
     // Verify exact handler output via `McpHost::dispatch_part5` (before outbound 32 KiB transport cap).
-    let grant = env.host.grant(&token).expect("valid grant");
-    let caller = env.host.caller(&grant).await.expect("live caller");
+    let grant = env.host.mcp().grant(&token).expect("valid grant");
+    let caller = env.host.mcp().caller(&grant).await.expect("live caller");
     let direct = env
         .host
+        .mcp()
         .dispatch_part5(&caller, "thread.diff", json!({ "includePatch": false }))
         .await
         .expect("dispatched");

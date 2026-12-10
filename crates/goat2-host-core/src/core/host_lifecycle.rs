@@ -167,7 +167,7 @@ impl Host {
     }
 
     /// Admits an engine start, or None once shutdown began (nothing new starts after that).
-    pub(crate) fn admit_start(&self) -> Option<u64> {
+    pub fn admit_start(&self) -> Option<u64> {
         let _sessions = self.inner.sessions.lock().expect("sessions");
         if self.is_shutting_down() {
             return None;
@@ -235,7 +235,7 @@ impl Host {
         }
     }
 
-    pub(crate) fn is_shutting_down(&self) -> bool {
+    pub fn is_shutting_down(&self) -> bool {
         self.inner
             .shutting_down
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -323,7 +323,7 @@ impl Host {
             (sessions.drain().collect(), retiring)
         };
         self.inner.bot.scheduled_tasks().notify_shutdown();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.inner.merge_shutdown.notify_waiters();
         // Workspace preparations stop with the host: their git and setup children are killed
         // with the task (cancel-safe runs), and the card stays `preparing` for the next start.
@@ -516,9 +516,9 @@ pub(crate) fn kill_engine_group(group: i32) {
         group,
         "engine did not stop in time; killing its process group"
     );
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let intercepted = test_groups::intercept(group);
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let intercepted = false;
     #[cfg(unix)]
     if !intercepted && group > 1 {
@@ -535,8 +535,8 @@ pub(crate) fn kill_engine_group(group: i32) {
 /// kill of one instead of sending a signal, so a test sees which engine the host killed without a
 /// real process. Each id is handed out once, so tests running in parallel never see each other's
 /// kills.
-#[cfg(test)]
-pub(crate) mod test_groups {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_groups {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicI32, Ordering};
@@ -546,14 +546,14 @@ pub(crate) mod test_groups {
     static KILLS: Mutex<BTreeMap<i32, usize>> = Mutex::new(BTreeMap::new());
 
     /// A fresh group id whose kills are recorded.
-    pub(crate) fn fake_group() -> i32 {
+    pub fn fake_group() -> i32 {
         let group = NEXT.fetch_add(1, Ordering::SeqCst);
         KILLS.lock().expect("test groups").insert(group, 0);
         group
     }
 
     /// How many times [super::kill_engine_group] was called for `group`.
-    pub(crate) fn kills(group: i32) -> usize {
+    pub fn kills(group: i32) -> usize {
         KILLS
             .lock()
             .expect("test groups")

@@ -30,7 +30,7 @@ pub(crate) use goat2_host_ports::core::commands::require_local_thread_for_comman
 
 // The rest of the command handlers, by topic (PART_HOT W3 slice 2). Each module reads this one's
 // names through `use super::*;` and its items are re-exported here, so `commands::<item>` paths hold.
-pub(crate) mod artifact_ui;
+pub mod artifact_ui;
 mod computer_use;
 mod create;
 mod dedupe;
@@ -52,13 +52,15 @@ mod send;
 mod thread_change;
 mod turn_item;
 mod workspace;
-pub(crate) mod worktree_handoff;
+pub mod worktree_handoff;
 use self::computer_use::*;
-pub(crate) use self::create::*;
+pub use self::create::*;
 pub(crate) use self::dedupe::*;
 use self::execute_0_1::*;
 pub(crate) use self::execute_2_3::*;
 use self::execute_4_5::*;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::execute_6_7::STALL_STOP_HOOK;
 #[cfg(not(test))]
 use self::execute_6_7::*;
 #[cfg(test)]
@@ -68,14 +70,14 @@ use self::execute_10_16::*;
 use self::execute_11_13::*;
 use self::merge_back::*;
 pub(crate) use self::providers::*;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use self::refresh::*;
-#[cfg(test)]
-pub(crate) use self::refresh::*;
-pub(crate) use self::routing::*;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::refresh::*;
+pub use self::routing::*;
 use self::secrets::*;
 pub(crate) use self::send::*;
-pub(crate) use self::thread_change::*;
+pub use self::thread_change::*;
 use self::turn_item::*;
 use self::workspace::*;
 
@@ -83,7 +85,7 @@ use self::workspace::*;
 /// original send (or initial `start_thread`) while mismatched arguments or another command fail
 /// with `idempotency_conflict`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RebuiltInput {
+pub struct RebuiltInput {
     pub thread_id: ThreadId,
     pub text: String,
     pub attachments: Vec<ChatAttachment>,
@@ -95,13 +97,15 @@ pub(crate) struct RebuiltInput {
     /// `input.accepted.modelOverride`: a resend with another override (or none) is not this send.
     pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
+#[cfg(test)]
+mod dedupe_tests;
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (checked via
 /// `rebuilt` when recovered from `input.accepted`).
 #[derive(Debug, Clone)]
 pub struct DedupeEntry {
     pub args: Option<Value>,
-    pub(crate) rebuilt: Option<RebuiltInput>,
+    pub rebuilt: Option<RebuiltInput>,
     pub reply: CommandReply,
     /// A state-free command (`handoff_take_over`) or a refusal of a passing condition
     /// ([passing_refusal]): the key is reserved with its arguments, so another command reusing it
@@ -110,7 +114,7 @@ pub struct DedupeEntry {
 }
 
 impl DedupeEntry {
-    pub(crate) fn matches(&self, frame: &Command, args: &Value) -> bool {
+    pub fn matches(&self, frame: &Command, args: &Value) -> bool {
         if let Some(saved) = &self.args {
             return saved == args;
         }
@@ -257,7 +261,7 @@ impl DedupeCache {
 
     // Reserve before launching. Active starts never expire; completed starts are retained for
     // the full reconciliation window and are not displaced by unrelated cache traffic.
-    fn reserve_start(&mut self, key: String, args: Value) -> bool {
+    pub fn reserve_start(&mut self, key: String, args: Value) -> bool {
         let now = std::time::Instant::now();
         self.starts
             .retain(|_, (until, _)| until.is_none_or(|until| until > now));
@@ -366,7 +370,7 @@ const START_OUTCOME_TTL: std::time::Duration = std::time::Duration::from_secs(30
 /// A command's refusal on its way to the dedupe: the wire error and whether it is a refusal of a
 /// passing condition ([passing_refusal]). `passing` never reaches the wire.
 #[derive(Debug, Clone)]
-pub(crate) struct Refused {
+pub struct Refused {
     error: CommandError,
     passing: bool,
     reconcile_fork: bool,
@@ -374,7 +378,7 @@ pub(crate) struct Refused {
 
 impl Refused {
     /// A fork exists, but its parent notification needs reconciliation on retry.
-    pub(super) fn fork_reconcile(error: CommandError) -> Self {
+    pub fn fork_reconcile(error: CommandError) -> Self {
         tracing::warn!(detail = %error.message, "fork parent reconciliation failed");
         let mut outcome = command_error(
             Reason::UnknownOutcome,
@@ -389,7 +393,7 @@ impl Refused {
     }
     /// A refusal of a passing condition given before the command wrote or sent anything. Use it
     /// only where both hold (see [passing_refusal] for the sites).
-    pub(crate) fn passing(reason: Reason, message: impl Into<String>) -> Self {
+    pub fn passing(reason: Reason, message: impl Into<String>) -> Self {
         Self {
             error: command_error(reason, message),
             passing: true,
@@ -452,10 +456,10 @@ impl From<Refusal> for Refused {
 }
 
 /// What [execute] answers before the dedupe keeps it.
-type Executed = Result<CommandValue, Refused>;
+pub type Executed = Result<CommandValue, Refused>;
 
 /// Settings for a new thread.
-pub(crate) struct NewThread {
+pub struct NewThread {
     pub kind: ThreadKind,
     pub title: String,
     pub bot_id: Option<BotId>,
@@ -471,7 +475,7 @@ pub(crate) struct NewThread {
 
 /// Run one command with the dedupe rule.
 #[derive(Debug, Clone)]
-pub(crate) struct CallerRun {
+pub struct CallerRun {
     pub thread_id: ThreadId,
     pub run_id: goat2_contracts::RunId,
     pub process_generation: u64,
@@ -1480,7 +1484,7 @@ async fn locked_admission<'a>(
             );
             // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
             // thread's actor when it admits the input (see [send_with_attachments]).
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if matches!(frame, Command::FleetUpdateCheck { .. }) {
                 pause_test_memory(&key).await;
             }
@@ -1723,7 +1727,7 @@ async fn execute(
 }
 
 /// The part of [execute] that holds this command's arms.
-fn execute_part(frame: &Command) -> u8 {
+pub fn execute_part(frame: &Command) -> u8 {
     match frame {
         Command::ForgetMachine { .. }
         | Command::ForkThread { .. }
@@ -3169,6 +3173,3 @@ impl WsHost for Host {
         self.inner.screen.cursor().subscribe(thread_id)
     }
 }
-
-#[cfg(test)]
-mod dedupe_tests;

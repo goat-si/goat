@@ -113,7 +113,7 @@ pub(super) async fn handle_remote_list(
         process_generation: 0,
         kind: ThreadKind::Bot,
     };
-    host.thread_list_peer_authorized(&caller, args).await
+    host.thread_list_peer_authorized(None, &caller, args).await
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -145,6 +145,7 @@ pub fn all_hosts_peers(host: &Host) -> Vec<String> {
 /// Merge bounded local and peer pages, retaining a per-host cursor for each consumed item.
 pub async fn thread_list_everywhere(
     host: &Host,
+    tools: Option<&dyn crate::api::McpHost>,
     caller: &Caller,
     mut args: ThreadListArgs,
 ) -> SurfaceResult {
@@ -195,7 +196,13 @@ pub async fn thread_list_everywhere(
     }
     let mut local_args = args.clone();
     local_args.cursor = cursor.cursors.get("").cloned();
-    let local = host.thread_list(caller, local_args).await;
+    let local = match tools {
+        Some(tools) => tools.thread_list(caller, local_args).await,
+        None => match host.mcp_tools() {
+            Ok(tools) => tools.thread_list(caller, local_args).await,
+            Err(refused) => refused,
+        },
+    };
     let calls = peers.iter().map(|peer| {
         let mut peer_args = args.clone();
         peer_args.cursor = cursor.cursors.get(peer).cloned();

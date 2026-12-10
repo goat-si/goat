@@ -58,12 +58,12 @@ impl SecretsState {
     }
 
     /// Bearer tokens of paired clients (`<dataDir>`).
-    pub(super) fn client_tokens(&self) -> &crate::auth::ClientTokenStore {
+    pub fn client_tokens(&self) -> &crate::auth::ClientTokenStore {
         &self.client_tokens
     }
 
     /// Approved secret values that every outgoing text is redacted against.
-    pub(crate) fn approval_values(&self) -> &Arc<crate::secrets::approval_values::ApprovalValues> {
+    pub fn approval_values(&self) -> &Arc<crate::secrets::approval_values::ApprovalValues> {
         &self.approval_values
     }
 
@@ -135,7 +135,7 @@ impl SecretsState {
     }
 
     /// The memory store and sync service.
-    pub(crate) fn memory(&self) -> &Arc<crate::memory::MemoryService> {
+    pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
         &self.memory
     }
 }

@@ -251,7 +251,7 @@ pub(crate) async fn expire(host: &Host) -> Result<(), String> {
 }
 
 #[allow(clippy::result_large_err)]
-pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) -> SurfaceResult {
+pub async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) -> SurfaceResult {
     if !host.options().bot_proposals_enabled {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
@@ -409,7 +409,7 @@ fn request_hash(caller: &Caller, key: &str) -> String {
     )
 }
 
-pub(crate) async fn list_for_bot(
+pub async fn list_for_bot(
     host: &Host,
     caller: &Caller,
     key: &str,

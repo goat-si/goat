@@ -1,6 +1,7 @@
 //! UI-to-peer thread subscriptions across two in-process hosts.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::collections::{BTreeSet, HashSet};
@@ -1886,8 +1887,8 @@ async fn running_thread_with_caller(owner: &TestHost) -> (ThreadId, Caller) {
                 _ => None,
             });
             if let Some(token) = token
-                && let Some(grant) = owner.host.grant(&token)
-                && let Ok(caller) = owner.host.caller(&grant).await
+                && let Some(grant) = owner.host.mcp().grant(&token)
+                && let Ok(caller) = owner.host.mcp().caller(&grant).await
             {
                 return caller;
             }
@@ -1917,7 +1918,13 @@ async fn a_remote_thread_s_run_gets_the_secret_answered_from_another_machine() {
         client_request_id: Some("remote-file-1".into()),
         wait: Some(false),
     };
-    let request_id = match mesh.b.host.handoff_create(&caller, input.clone()).await {
+    let request_id = match mesh
+        .b
+        .host
+        .mcp()
+        .handoff_create(&caller, input.clone())
+        .await
+    {
         SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
         other => panic!("expected needs_human, got {other:?}"),
     };
@@ -1930,7 +1937,7 @@ async fn a_remote_thread_s_run_gets_the_secret_answered_from_another_machine() {
     assert!(!answered.to_string().contains(SECRET_CANARY), "{answered}");
     drop(ws);
 
-    let delivered = match mesh.b.host.handoff_create(&caller, input).await {
+    let delivered = match mesh.b.host.mcp().handoff_create(&caller, input).await {
         SurfaceResult::Ok { value, .. } => {
             assert_eq!(value["status"], "saved", "{value}");
             assert!(!value.to_string().contains(SECRET_CANARY), "{value}");
@@ -4925,7 +4932,7 @@ async fn remote_artifact_commands_and_feed_run_on_owner() {
         process_generation: 1,
         kind: ThreadKind::User,
     };
-    let update = mesh.b.host.dispatch_extra(&caller, "artifact.update", json!({"artifactId":id,"expectedVersion":1,"text":"new","clientRequestId":"owner-update"})).await.unwrap();
+    let update = mesh.b.host.mcp().dispatch_extra(&caller, "artifact.update", json!({"artifactId":id,"expectedVersion":1,"text":"new","clientRequestId":"owner-update"})).await.unwrap();
     assert!(matches!(update, SurfaceResult::Ok { .. }), "{update:?}");
     let event = loop {
         let f = receive(&mut feed).await;

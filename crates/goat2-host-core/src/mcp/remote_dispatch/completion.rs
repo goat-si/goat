@@ -355,7 +355,7 @@ pub(super) async fn deliver_remote_wake(
     }
 }
 
-pub(super) fn spawn_local_completion_watcher(
+pub fn spawn_local_completion_watcher(
     host: Host,
     thread_id: ThreadId,
     launcher_thread_id: ThreadId,

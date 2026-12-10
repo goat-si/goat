@@ -13,7 +13,7 @@ use goat2_host_ports::remote_symmetry::{decode_surface_call, surface_args};
 
 /// Calling machine: `path` whose machine argument (`host`; `machine` on `pull_request.list`) names
 /// a peer runs there. `None` runs it here: not a remote surface path, no machine named, or this one.
-pub(crate) async fn surface_with_host(
+pub async fn surface_with_host(
     host: &Host,
     caller: &Caller,
     path: &str,
@@ -91,7 +91,7 @@ pub(crate) async fn surface_with_host(
 /// answered by the local read with that thread as its caller (each of these reads uses its caller
 /// only to find that one thread); the schedules for full peers only, a write under
 /// `caller_runtime_mode`. The answer is redacted with this machine's secrets before it leaves.
-pub(super) async fn handle_remote_surface(
+pub async fn handle_remote_surface(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,

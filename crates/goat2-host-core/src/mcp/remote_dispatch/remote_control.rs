@@ -82,7 +82,7 @@ pub async fn thread_send_remote(
     // Nor may it have turned to Plan mode meanwhile: the router refused a Plan caller only when the
     // call came in (GOAT 1: a remote write needs a caller in default interaction mode, checked again
     // right before the request, HostToolAuthorization.ts:23-28, SshRemoteDispatch.ts:1775-1790).
-    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+    if host.is_caller_in_plan_mode(caller) {
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "caller_changed",
@@ -403,7 +403,7 @@ pub async fn thread_interrupt_remote(
 /// `thread.interrupt` with `stopCascade` on this machine, as GOAT 1 stops a whole thread
 /// (`OrchestratorMcpService.ts:3615-3651` @ 916b5ccc1b2): cancelled as `task.cancel` does (run
 /// ended, start withdrawn, queue held), then the threads it started or launched here.
-pub(crate) async fn stop_cascade_here(
+pub async fn stop_cascade_here(
     host: &Host,
     id: &ThreadId,
     reason: Option<String>,

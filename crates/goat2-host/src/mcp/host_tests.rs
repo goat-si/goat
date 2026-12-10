@@ -75,11 +75,12 @@ async fn real_host_unvalidated_token_does_not_record_a_cell_or_key() {
         rt.active_run = Some(run.clone());
     });
     let bearer = host.issue_token(&thread, 3, true);
-    let grant = host.grant(&bearer).unwrap();
-    let caller = host.caller(&grant).await.unwrap();
+    let surface = Arc::new(goat2_host_mcp_dispatch::McpSurface((*host).clone()));
+    let grant = surface.grant(&bearer).unwrap();
+    let caller = surface.caller(&grant).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(axum::serve(listener, router(host.clone())).into_future());
+    tokio::spawn(axum::serve(listener, router(surface.clone())).into_future());
     let url = format!("http://{address}/mcp");
     let args = json!({"code":"return CELL_CANARY", "title":"TITLE_CANARY", "invocationToken":format!("scrnv1_{}", "A".repeat(43))});
     let direct = call(&url, &bearer, "goat_screen_run", args.clone()).await;
@@ -137,7 +138,7 @@ async fn real_host_unvalidated_token_does_not_record_a_cell_or_key() {
     );
     assert!(!path.join("threads").join(thread.as_str()).exists());
     host.runtime_update(&thread, |rt| rt.active_run = None);
-    let result = host
+    let result = surface
         .screen_run(&caller, serde_json::from_value(args).unwrap(), true)
         .await;
     let value = serde_json::to_value(result).unwrap();

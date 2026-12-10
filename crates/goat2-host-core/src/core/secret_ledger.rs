@@ -41,7 +41,7 @@ impl HostSecretLedger {
 }
 
 /// Whether `opened`'s `expiresAt` has passed at `now_ms`.
-pub(crate) fn is_expired_at(opened: &RequestOpened, now_ms: i64) -> bool {
+pub fn is_expired_at(opened: &RequestOpened, now_ms: i64) -> bool {
     opened
         .expires_at
         .as_deref()
@@ -51,7 +51,7 @@ pub(crate) fn is_expired_at(opened: &RequestOpened, now_ms: i64) -> bool {
 
 /// Remaining milliseconds until `opened.expires_at` at `now_ms`, or `None` when no valid expiry is
 /// set. Returns `0` when already at or past expiry.
-pub(crate) fn remaining_until_expiry_ms(opened: &RequestOpened, now_ms: i64) -> Option<u64> {
+pub fn remaining_until_expiry_ms(opened: &RequestOpened, now_ms: i64) -> Option<u64> {
     let at = opened
         .expires_at
         .as_deref()
@@ -133,7 +133,7 @@ fn status_from_outcome(outcome: &RequestOutcome) -> SecretRequestStatus {
 /// Closes an open `RequestKind::Secret` with `outcome` (value-free `RequestResolved`) using CAS
 /// (`Host::append_if`). Returns `true` if this call closed it, `false` if it was already closed or
 /// the write could not be committed.
-pub(crate) fn close_secret_request_if_open(
+pub fn close_secret_request_if_open(
     host: &Host,
     thread_id: &ThreadId,
     request_id: &RequestId,

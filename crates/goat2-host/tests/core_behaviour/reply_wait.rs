@@ -97,6 +97,7 @@ async fn each_caller_gets_the_reply_to_its_own_send_and_not_the_run_in_front() {
 
     let sent_a = ok(t
         .host
+        .mcp()
         .thread_send(&me_a, send(&b, "from a", Some(InputMode::Followup)))
         .await);
     let input_a = sent_a["inputId"].as_str().unwrap().to_owned();
@@ -106,13 +107,15 @@ async fn each_caller_gets_the_reply_to_its_own_send_and_not_the_run_in_front() {
     let host = t.host.clone();
     let (me, b2, input) = (me_a.clone(), b.clone(), input_a.clone());
     let wait_a = tokio::spawn(async move {
-        host.thread_wait(&me, reply_args(&b2, Some(baseline_a), Some(&input), 20_000))
+        host.mcp()
+            .thread_wait(&me, reply_args(&b2, Some(baseline_a), Some(&input), 20_000))
             .await
     });
     let host = t.host.clone();
     let (me, b2) = (me_c.clone(), b.clone());
     let wait_any = tokio::spawn(async move {
-        host.thread_wait(&me, reply_args(&b2, Some(baseline_a), None, 20_000))
+        host.mcp()
+            .thread_wait(&me, reply_args(&b2, Some(baseline_a), None, 20_000))
             .await
     });
 
@@ -120,6 +123,7 @@ async fn each_caller_gets_the_reply_to_its_own_send_and_not_the_run_in_front() {
     let second_turn = next_turn(&t, &b, &first_turn).await;
     let sent_c = ok(t
         .host
+        .mcp()
         .thread_send(&me_c, send(&b, "from c", Some(InputMode::Followup)))
         .await);
     let input_c = sent_c["inputId"].as_str().unwrap().to_owned();
@@ -143,6 +147,7 @@ async fn each_caller_gets_the_reply_to_its_own_send_and_not_the_run_in_front() {
     // C's run has already ended: the wait finds it in the log at once.
     let got_c = ok(t
         .host
+        .mcp()
         .thread_wait(
             &me_c,
             reply_args(&b, Some(baseline_c), Some(&input_c), 1_000),
@@ -164,6 +169,7 @@ async fn send_with_wait_for_reply_returns_the_reply_in_the_same_call() {
 
     let bad = t
         .host
+        .mcp()
         .thread_send(
             &me,
             ThreadSendArgs {
@@ -183,15 +189,16 @@ async fn send_with_wait_for_reply_returns_the_reply_in_the_same_call() {
     let host = t.host.clone();
     let (me2, b2) = (me.clone(), b.clone());
     let sent = tokio::spawn(async move {
-        host.thread_send(
-            &me2,
-            ThreadSendArgs {
-                wait_for_reply: Some(true),
-                wait_timeout_ms: Some(20_000),
-                ..send(&b2, "please answer", None)
-            },
-        )
-        .await
+        host.mcp()
+            .thread_send(
+                &me2,
+                ThreadSendArgs {
+                    wait_for_reply: Some(true),
+                    wait_timeout_ms: Some(20_000),
+                    ..send(&b2, "please answer", None)
+                },
+            )
+            .await
     });
     eventually("b running", || running(&t, &b)).await;
     assert!(t.fake.finish_turn(&b, "here is the answer"));
@@ -220,6 +227,7 @@ async fn reply_waits_report_needs_human_still_running_and_idle() {
 
     let still = ok(t
         .host
+        .mcp()
         .thread_wait(&me, reply_args(&b, Some(after), None, 50))
         .await);
     assert_eq!(still["outcome"], "still_running", "{still}");
@@ -238,6 +246,7 @@ async fn reply_waits_report_needs_human_still_running_and_idle() {
     ));
     let asks = ok(t
         .host
+        .mcp()
         .thread_wait(&me, reply_args(&b, Some(after), None, 10_000))
         .await);
     assert_eq!(asks["outcome"], "needs_human", "{asks}");
@@ -246,6 +255,7 @@ async fn reply_waits_report_needs_human_still_running_and_idle() {
 
     let idle = ok(t
         .host
+        .mcp()
         .thread_wait(
             &me,
             ThreadWaitArgs {
@@ -258,6 +268,7 @@ async fn reply_waits_report_needs_human_still_running_and_idle() {
 
     let mixed = t
         .host
+        .mcp()
         .thread_wait(
             &me,
             ThreadWaitArgs {
@@ -283,6 +294,7 @@ async fn a_message_in_a_held_queue_is_not_idle() {
     let me = caller(&t, &a).await;
     let sent = ok(t
         .host
+        .mcp()
         .thread_send(&me, send(&b, "from a", Some(InputMode::Followup)))
         .await);
     let input = sent["inputId"].as_str().unwrap().to_owned();
@@ -303,12 +315,14 @@ async fn a_message_in_a_held_queue_is_not_idle() {
 
     let mine = ok(t
         .host
+        .mcp()
         .thread_wait(&me, reply_args(&b, Some(baseline), Some(&input), 300))
         .await);
     assert_eq!(mine["outcome"], "still_running", "{mine}");
     assert_eq!(mine["nextAfterSeq"], baseline, "{mine}");
     let any = ok(t
         .host
+        .mcp()
         .thread_wait(&me, reply_args(&b, Some(last_seq(&t, &b)), None, 300))
         .await);
     assert_eq!(any["outcome"], "still_running", "{any}");

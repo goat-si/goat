@@ -64,6 +64,7 @@ async fn remote_task_report_result_reaches_the_origin_with_its_outcome() {
     let task = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 remote_task("Fix the build", "remote-report-result"),
@@ -77,6 +78,7 @@ async fn remote_task_report_result_reaches_the_origin_with_its_outcome() {
     let recorded = unwrap_ok(
         peer_b
             .host
+            .mcp()
             .report_result(
                 &worker,
                 ReportResultArgs {
@@ -164,29 +166,30 @@ async fn local_launch_restart_case(strip_completion_seq: bool) {
     )
     .await;
     let launched = unwrap_ok(
-        host.thread_launch(
-            &coord_caller,
-            ThreadLaunchArgs {
-                capabilities: None,
-                interaction_mode: None,
-                title: "Lane cut by a restart".into(),
-                host: None,
-                project_id: None,
-                cwd: Some("/tmp".into()),
-                scratch: Some(true),
-                generate_title: None,
-                model_selection: None,
-                runtime_mode: None,
-                workspace_strategy: None,
-                message: Some("Long work".into()),
-                notify_on_completion: Some(true),
-                report_delivery: None,
-                client_request_id: Some("launch-before-restart".into()),
-                bot_work_kind: None,
-                attachments: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .thread_launch(
+                &coord_caller,
+                ThreadLaunchArgs {
+                    capabilities: None,
+                    interaction_mode: None,
+                    title: "Lane cut by a restart".into(),
+                    host: None,
+                    project_id: None,
+                    cwd: Some("/tmp".into()),
+                    scratch: Some(true),
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    workspace_strategy: None,
+                    message: Some("Long work".into()),
+                    notify_on_completion: Some(true),
+                    report_delivery: None,
+                    client_request_id: Some("launch-before-restart".into()),
+                    bot_work_kind: None,
+                    attachments: None,
+                },
+            )
+            .await,
     );
     let lane_id = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
     wait_for_active_caller(&host, &fake, &lane_id).await;
@@ -312,6 +315,7 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
     let task = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(&coord_caller, remote_task("Two rounds", "remote-replay"))
             .await,
     );
@@ -329,6 +333,7 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
     unwrap_ok(
         peer_b
             .host
+            .mcp()
             .report_result(
                 &first,
                 report(
@@ -343,6 +348,7 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
     unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_send(
                 &coord_caller,
                 ThreadSendArgs {
@@ -374,6 +380,7 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
     unwrap_ok(
         peer_b
             .host
+            .mcp()
             .report_result(
                 &second,
                 report(
@@ -454,7 +461,7 @@ async fn a_task_whose_first_message_cannot_be_taken_leaves_no_child() {
     let task = "\"".repeat(40_000);
     let mut args = remote_task(&task, "big-first-message");
     args.target = None;
-    let error = match peer.host.task_create(&coord_caller, args).await {
+    let error = match peer.host.mcp().task_create(&coord_caller, args).await {
         SurfaceResult::Error { error } => error,
         other => panic!("expected a refusal, got {other:?}"),
     };
@@ -504,7 +511,7 @@ async fn a_long_key_counts_toward_the_task_log_line() {
     );
     // 256 control characters: 1536 bytes once JSON escapes them.
     args.client_request_id = Some("\u{1}".repeat(256));
-    let result = peer.host.thread_start(&coord_caller, args).await;
+    let result = peer.host.mcp().thread_start(&coord_caller, args).await;
     match result {
         SurfaceResult::Error { error } => {
             assert_eq!(error.reason, "payload_too_large", "{error:?}")
@@ -556,6 +563,7 @@ async fn a_remote_binding_saved_without_a_completion_position_still_wakes_the_or
     let task = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 remote_task("Long remote work", "legacy-remote"),

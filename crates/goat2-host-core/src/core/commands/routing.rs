@@ -321,7 +321,7 @@ pub(super) fn spawn_memory_command_task(
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         pause_test_memory(&key).await;
         let executed = Box::pin(execute_11(&owned_host, frame)).await;
         let _guard = owned_host.inner.command_lock.lock(command_label).await;
@@ -417,7 +417,7 @@ pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
 }
 
 #[inline(never)]
-pub(crate) fn handle<'a>(
+pub fn handle<'a>(
     host: &'a Host,
     frame: Command,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
@@ -480,7 +480,7 @@ pub(super) async fn slack_channel_command(host: &Host, frame: Command) -> Comman
 }
 
 #[inline(never)]
-pub(crate) fn handle_merge_back_for<'a>(
+pub fn handle_merge_back_for<'a>(
     host: &'a Host,
     frame: Command,
     caller_run: Option<CallerRun>,

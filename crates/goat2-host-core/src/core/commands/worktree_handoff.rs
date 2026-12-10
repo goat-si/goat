@@ -17,16 +17,16 @@ use crate::worktree::{
     setup_script::default_shell,
 };
 
-pub(crate) struct BoundWorktree {
+pub struct BoundWorktree {
     // Keep a rebind, cleanup or restore from moving the target during setup and continuation.
-    pub(crate) _checkout: crate::worktree::lease::SharedHold,
-    pub(crate) workspace: goat2_contracts::ThreadWorkspace,
-    pub(crate) card: ThreadCard,
-    pub(crate) session_detached: bool,
-    pub(crate) started_from_origin: bool,
+    pub _checkout: crate::worktree::lease::SharedHold,
+    pub workspace: goat2_contracts::ThreadWorkspace,
+    pub card: ThreadCard,
+    pub session_detached: bool,
+    pub started_from_origin: bool,
 }
 
-pub(crate) fn receipt_error(error: std::io::Error) -> goat2_contracts::CommandError {
+pub fn receipt_error(error: std::io::Error) -> goat2_contracts::CommandError {
     let reason = if error.kind() == std::io::ErrorKind::AlreadyExists {
         crate::api::Reason::IdempotencyConflict
     } else {
@@ -35,7 +35,7 @@ pub(crate) fn receipt_error(error: std::io::Error) -> goat2_contracts::CommandEr
     crate::api::command_error(reason, error.to_string())
 }
 
-pub(crate) fn managed_handoff_digest(
+pub fn managed_handoff_digest(
     host: &Host,
     thread_id: &ThreadId,
     path: &Path,
@@ -51,17 +51,14 @@ pub(crate) fn managed_handoff_digest(
 }
 
 #[inline(never)]
-pub(crate) fn box_person_worktree_handoff(
+pub fn box_person_worktree_handoff(
     host: &Host,
     frame: Command,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::api::CommandReply> + Send + '_>> {
     Box::pin(person_worktree_handoff(host, frame))
 }
 
-pub(crate) async fn person_worktree_handoff(
-    host: &Host,
-    frame: Command,
-) -> crate::api::CommandReply {
+pub async fn person_worktree_handoff(host: &Host, frame: Command) -> crate::api::CommandReply {
     let arguments = serde_json::to_value(&frame).map_err(|_| {
         crate::api::command_error(
             crate::api::Reason::InvalidRequest,
@@ -263,7 +260,7 @@ pub(crate) async fn person_worktree_handoff(
     })
 }
 
-pub(crate) fn handoff_binding_event(
+pub fn handoff_binding_event(
     workspace: goat2_contracts::ThreadWorkspace,
     marker: Option<&str>,
 ) -> LogEvent {
@@ -274,7 +271,7 @@ pub(crate) fn handoff_binding_event(
     }))
 }
 
-pub(crate) async fn bind_worktree(
+pub async fn bind_worktree(
     host: &Host,
     caller: Option<&Caller>,
     thread_id: &ThreadId,
@@ -681,11 +678,11 @@ pub(crate) async fn bind_worktree(
     })
 }
 
-pub(crate) fn invalid_params(message: impl Into<String>) -> SurfaceResult {
+pub fn invalid_params(message: impl Into<String>) -> SurfaceResult {
     SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false)
 }
 
-pub(crate) async fn git_read(git: &WorktreeGit, cwd: &Path, args: &[&str]) -> Option<String> {
+pub async fn git_read(git: &WorktreeGit, cwd: &Path, args: &[&str]) -> Option<String> {
     let out = git
         .run(
             "part5.git",
@@ -705,7 +702,7 @@ pub(crate) async fn git_read(git: &WorktreeGit, cwd: &Path, args: &[&str]) -> Op
     }
 }
 
-pub(crate) async fn cleanup_created_worktree(
+pub async fn cleanup_created_worktree(
     git: &WorktreeGit,
     repo_root: &Path,
     wt_path: &str,

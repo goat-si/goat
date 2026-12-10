@@ -12,6 +12,13 @@ use crate::core::peer_exec::err;
 use goat2_host_ports::core::mcp_ops::outside_client_for_caller;
 
 impl Host {
+    /// Whether `caller` runs in Plan mode (McpHost::is_plan_mode and caller_in_plan_mode): an outside
+    /// MCP client never does.
+    pub fn is_caller_in_plan_mode(&self, caller: &Caller) -> bool {
+        outside_client_for_caller(caller).is_none()
+            && self.is_thread_in_plan_mode(&caller.thread_id)
+    }
+
     /// Host-authoritative check for whether `thread_id` is currently in read-only Plan mode.
     /// Always false while Plan is off (HostOptions::plan_mode_enabled): a thread saved in Plan runs as default.
     pub fn is_thread_in_plan_mode(&self, thread_id: &ThreadId) -> bool {
@@ -25,7 +32,7 @@ impl Host {
     }
 
     /// Evaluate the exact card being served, without reloading its fold from the store.
-    pub(crate) fn supplied_card_in_plan_mode(&self, card: &ThreadCard) -> bool {
+    pub fn supplied_card_in_plan_mode(&self, card: &ThreadCard) -> bool {
         if !self.inner.opts.plan_mode_enabled {
             return false;
         }
@@ -41,13 +48,13 @@ impl Host {
     }
 
     /// `is_plan_mode_card` under the host switch: false for every card while Plan is off.
-    pub(crate) fn card_in_plan_mode(&self, card: &ThreadCard) -> bool {
+    pub fn card_in_plan_mode(&self, card: &ThreadCard) -> bool {
         self.inner.opts.plan_mode_enabled && crate::core::is_plan_mode_card(card)
     }
 
     /// Writes commit only while the caller's run is still the thread's active run (the MCP
     /// layer checks the caller once at admission; this fences a call that outlived its run).
-    pub(crate) async fn fence(
+    pub async fn fence(
         &self,
         caller: &Caller,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, Box<SurfaceResult>> {
@@ -103,10 +110,7 @@ impl Host {
         Ok(guard)
     }
 
-    pub(crate) fn authorize_worktree_remover(
-        &self,
-        caller: &Caller,
-    ) -> Result<(), Box<SurfaceError>> {
+    pub fn authorize_worktree_remover(&self, caller: &Caller) -> Result<(), Box<SurfaceError>> {
         let card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
             Box::new(SurfaceError::new(
                 ErrorCode::NotFound,
@@ -130,7 +134,7 @@ impl Host {
     }
 
     /// Lend the caller run's slot while it waits on a child or person approval (see sched::RunSlot::park).
-    pub(crate) fn park_caller(&self, caller: &Caller) -> Option<crate::core::sched::Parked> {
+    pub fn park_caller(&self, caller: &Caller) -> Option<crate::core::sched::Parked> {
         let rt = self.runtime_of(&caller.thread_id)?;
         if rt.active_run.as_ref() != Some(&caller.run_id) {
             return None;
@@ -140,7 +144,7 @@ impl Host {
 
     /// The whole log of a thread (keyed retries only; runs in spawn_blocking). A read failure
     /// is an error: a keyed write must not run when it cannot tell whether it already ran.
-    pub(crate) async fn whole_log(
+    pub async fn whole_log(
         &self,
         thread: &ThreadId,
     ) -> Result<Vec<goat2_contracts::LogLine>, Box<SurfaceResult>> {
@@ -163,7 +167,7 @@ impl Host {
     }
 
     /// An earlier input to `thread` with this clientRequestId, from its whole log.
-    pub(crate) async fn input_with_key(
+    pub async fn input_with_key(
         &self,
         thread: &ThreadId,
         key: &str,
@@ -178,7 +182,7 @@ impl Host {
             }))
     }
 
-    pub(crate) fn is_caller_run_active(&self, caller: &Caller) -> bool {
+    pub fn is_caller_run_active(&self, caller: &Caller) -> bool {
         self.runtime_of(&caller.thread_id)
             .and_then(|rt| {
                 (!rt.stopping && rt.fenced.is_none())
@@ -189,7 +193,7 @@ impl Host {
             == Some(&caller.run_id)
     }
 
-    pub(crate) async fn resolved_secret_outcome(
+    pub async fn resolved_secret_outcome(
         &self,
         thread_id: &ThreadId,
         request_id: &RequestId,
@@ -208,7 +212,7 @@ impl Host {
         }))
     }
 
-    pub(crate) async fn wait_for_secret_answer_confirm(
+    pub async fn wait_for_secret_answer_confirm(
         &self,
         thread_id: &ThreadId,
         request_id: &RequestId,
@@ -222,7 +226,7 @@ impl Host {
         }
     }
 
-    pub(crate) async fn finish_secret_handoff(
+    pub async fn finish_secret_handoff(
         &self,
         caller: &Caller,
         request_id: &RequestId,
@@ -295,7 +299,7 @@ impl Host {
 
     /// The caller's own child, or a refusal.
     /// card.parent is immutable; a future reparent must hold the old parent's fence lock.
-    pub(crate) fn own_child(
+    pub fn own_child(
         &self,
         caller: &Caller,
         child: &ThreadId,
@@ -311,11 +315,7 @@ impl Host {
         Ok(card)
     }
 
-    pub(crate) fn is_owned_child_or_launch(
-        &self,
-        caller_thread_id: &ThreadId,
-        card: &ThreadCard,
-    ) -> bool {
+    pub fn is_owned_child_or_launch(&self, caller_thread_id: &ThreadId, card: &ThreadCard) -> bool {
         let is_child = card.parent.as_ref().map(|p| &p.thread_id) == Some(caller_thread_id);
         let is_local_launch = self
             .inner
@@ -328,7 +328,7 @@ impl Host {
         is_child || is_local_launch || is_launched_by
     }
 
-    pub(crate) fn own_child_or_launch(
+    pub fn own_child_or_launch(
         &self,
         caller: &Caller,
         target: &ThreadId,
@@ -350,7 +350,7 @@ impl Host {
     /// Any local thread: reads (`thread.read/status/wait/turn_diff`) reach every thread on this host as
     /// in GOAT 1 (docs/lanes/MCP-T3.md section 1), and so does `thread.send` within the caller's
     /// runtime mode; other writes keep [Self::own_child_or_launch].
-    pub(crate) fn readable_local_thread(
+    pub fn readable_local_thread(
         &self,
         target: &ThreadId,
     ) -> Result<ThreadCard, Box<SurfaceResult>> {

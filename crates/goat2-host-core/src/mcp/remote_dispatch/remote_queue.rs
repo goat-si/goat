@@ -15,7 +15,7 @@ use goat2_host_ports::remote_symmetry::{
 /// `path` (a queue path, `args` without `host`, already decoded here) sent to `peer_host`. A write
 /// carries the caller's runtime mode and brain stamp; any failure after it was sent is an unknown
 /// outcome to check with `queue.list`, never a plain retry.
-pub(crate) async fn queue_remote(
+pub async fn queue_remote(
     host: &Host,
     caller: &Caller,
     peer_host: &str,
@@ -91,7 +91,7 @@ pub(super) async fn caller_op_remote(
     } else {
         None
     };
-    if write && (host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await) {
+    if write && (host.is_caller_in_plan_mode(caller)) {
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "plan_mode",
@@ -159,7 +159,7 @@ pub(super) async fn caller_op_remote(
 /// Right before a write that carries `mode` leaves for another machine (after the handshake, as
 /// `thread_send_remote` checks it): the caller is still live, still in `mode` and not in Plan mode.
 /// Nothing was sent when this refuses.
-pub(super) async fn recheck_caller(
+pub async fn recheck_caller(
     host: &Host,
     caller: &Caller,
     mode: &RuntimeMode,
@@ -173,7 +173,7 @@ pub(super) async fn recheck_caller(
             false,
         ));
     }
-    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+    if host.is_caller_in_plan_mode(caller) {
         return Err(SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "caller_changed",
@@ -186,7 +186,7 @@ pub(super) async fn recheck_caller(
 
 /// Peer side of [queue_remote]: a read for the thread's launcher or any thread for a full peer; a
 /// write for the thread a remote send reaches ([remote_write_target]), run under its ceiling.
-pub(super) async fn handle_remote_queue(
+pub async fn handle_remote_queue(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,
@@ -242,7 +242,7 @@ pub(super) async fn handle_remote_queue(
 
 /// `project.list` or `project.read` (`args` without `host`) read on `peer_host`, its answer redacted
 /// here too.
-pub(crate) async fn project_remote(
+pub async fn project_remote(
     host: &Host,
     caller: &Caller,
     peer_host: &str,
@@ -274,7 +274,7 @@ pub(crate) async fn project_remote(
 
 /// Peer side of [project_remote]: full peers only. Projects leave as [remote_project_summary] (no
 /// script commands), redacted with this machine's secrets.
-pub(super) async fn handle_remote_projects(
+pub async fn handle_remote_projects(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,

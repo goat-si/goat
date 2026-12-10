@@ -21,6 +21,7 @@ const NO_TOOL_SURFACE: &str =
 
 impl Host {
     /// This host's MCP tool surface, or the refusal a call gets when [HostOptions::peer_tools] is empty.
+    #[allow(clippy::result_large_err)] // reason: the refusal is the SurfaceResult every caller returns as is
     pub fn mcp_tools(&self) -> Result<Arc<dyn McpHost>, SurfaceResult> {
         match &self.inner.opts.peer_tools {
             Some(surface) => Ok(surface.tools(self)),

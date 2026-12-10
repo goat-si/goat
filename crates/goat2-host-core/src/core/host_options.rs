@@ -364,7 +364,7 @@ impl HostOptions {
         rollout: bool,
     ) -> Self {
         Self {
-            peer_tools: Some(super::mcp_ops::in_place_tools()),
+            peer_tools: None,
             bot_proposals_enabled: crate::bot::proposals::enabled(),
             data_dir,
             clone_allowed_roots: None,
@@ -456,7 +456,7 @@ impl HostOptions {
         }
     }
 
-    pub(crate) fn child_budget_message(&self) -> String {
+    pub fn child_budget_message(&self) -> String {
         format!(
             "this thread already runs {} children; wait for one to finish",
             self.max_children

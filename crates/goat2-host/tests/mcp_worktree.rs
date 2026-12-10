@@ -13,6 +13,7 @@ use goat2_host::{
     stall::StallRecorder,
     store::{LaneAStore, ThreadStore},
 };
+use goat2_host_mcp_dispatch::HostMcp as _;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
@@ -146,7 +147,7 @@ async fn worktree_list_reads_only_own_thread_and_own_children() {
         let args: WorktreeListArgs = serde_json::from_value(args).unwrap();
         let host = &host;
         let caller = &caller;
-        async move { serde_json::to_value(host.worktree_list(caller, args).await).unwrap() }
+        async move { serde_json::to_value(host.mcp().worktree_list(caller, args).await).unwrap() }
     };
     let names = |result: &Value| -> Vec<String> {
         result["value"]["refs"]
@@ -340,7 +341,7 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
         };
         let host = &host;
         let caller = caller(id);
-        async move { serde_json::to_value(host.worktree_inventory(&caller, args).await).unwrap() }
+        async move { serde_json::to_value(host.mcp().worktree_inventory(&caller, args).await).unwrap() }
     };
     let preview = |id: &'static str, repo: Option<&Path>| {
         let args = WorktreeCleanupArgs {
@@ -350,7 +351,7 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
         };
         let host = &host;
         let caller = caller(id);
-        async move { serde_json::to_value(host.worktree_cleanup(&caller, args).await).unwrap() }
+        async move { serde_json::to_value(host.mcp().worktree_cleanup(&caller, args).await).unwrap() }
     };
     let inventory_paths = |result: &Value| -> Vec<String> {
         result["value"]["worktrees"]
@@ -655,18 +656,19 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         kind: ThreadKind::Worker,
     };
     let refs = value(
-        host.worktree_list(
-            &caller,
-            WorktreeListArgs {
-                thread_id: None,
-                query: None,
-                cursor: None,
-                limit: None,
-                ref_kind: None,
-                include_matching_remote_refs: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .worktree_list(
+                &caller,
+                WorktreeListArgs {
+                    thread_id: None,
+                    query: None,
+                    cursor: None,
+                    limit: None,
+                    ref_kind: None,
+                    include_matching_remote_refs: None,
+                },
+            )
+            .await,
     );
     let branches = refs["refs"].as_array().unwrap();
     assert!(
@@ -686,13 +688,14 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     assert_eq!(refs["isRepo"], true);
     assert_eq!(refs["nextCursor"], serde_json::Value::Null);
     let inventory = value(
-        host.worktree_inventory(
-            &caller,
-            WorktreeInventoryArgs {
-                repo: Some(root.display().to_string()),
-            },
-        )
-        .await,
+        host.mcp()
+            .worktree_inventory(
+                &caller,
+                WorktreeInventoryArgs {
+                    repo: Some(root.display().to_string()),
+                },
+            )
+            .await,
     );
     let entries = inventory["worktrees"].as_array().unwrap();
     serde_json::from_value::<goat2_contracts::WorktreeMcpInventoryResult>(inventory.clone())
@@ -710,15 +713,16 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     assert_eq!(clean_entry["managed"], true);
     assert_eq!(clean_entry["threads"][0]["threadId"], "finished");
     let preview = value(
-        host.worktree_cleanup(
-            &caller,
-            WorktreeCleanupArgs {
-                repo: Some(root.display().to_string()),
-                dry_run: true,
-                client_request_id: "sweep".into(),
-            },
-        )
-        .await,
+        host.mcp()
+            .worktree_cleanup(
+                &caller,
+                WorktreeCleanupArgs {
+                    repo: Some(root.display().to_string()),
+                    dry_run: true,
+                    client_request_id: "sweep".into(),
+                },
+            )
+            .await,
     );
     assert_eq!(preview["remaining"], 0);
     serde_json::from_value::<goat2_contracts::WorktreeMcpCleanupResult>(preview.clone())
@@ -751,8 +755,8 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                 } if thread_id == caller_id => Some(mcp_token),
                 _ => None,
             });
-            if let Some(grant) = token.as_deref().and_then(|t| host.grant(t))
-                && let Ok(caller) = host.caller(&grant).await
+            if let Some(grant) = token.as_deref().and_then(|t| host.mcp().grant(t))
+                && let Ok(caller) = host.mcp().caller(&grant).await
             {
                 break caller;
             }
@@ -775,20 +779,28 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         ..live.clone()
     };
     assert_eq!(
-        reason(host.worktree_remove(&ended, input(&clean, false)).await),
+        reason(
+            host.mcp()
+                .worktree_remove(&ended, input(&clean, false))
+                .await
+        ),
         "no_active_run"
     );
     assert!(clean.exists());
     assert_eq!(
-        reason(host.worktree_remove(&live, input(&root, false)).await),
+        reason(host.mcp().worktree_remove(&live, input(&root, false)).await),
         "main_checkout"
     );
     assert_eq!(
-        reason(host.worktree_remove(&live, input(&busy, false)).await),
+        reason(host.mcp().worktree_remove(&live, input(&busy, false)).await),
         "busy"
     );
     assert_eq!(
-        reason(host.worktree_remove(&live, input(&dirty, false)).await),
+        reason(
+            host.mcp()
+                .worktree_remove(&live, input(&dirty, false))
+                .await
+        ),
         "unsaved_work"
     );
     assert!(dirty.join("draft").exists());
@@ -798,11 +810,11 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         ..input(path, true)
     };
     assert_eq!(
-        reason(host.worktree_remove(&live, delete(&default)).await),
+        reason(host.mcp().worktree_remove(&live, delete(&default)).await),
         "default_branch"
     );
     assert_eq!(
-        reason(host.worktree_remove(&live, delete(&spaced)).await),
+        reason(host.mcp().worktree_remove(&live, delete(&spaced)).await),
         "unsaved_work"
     );
     assert!(default.exists() && spaced.exists());
@@ -812,7 +824,8 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         std::os::unix::fs::symlink(&managed, &alias).unwrap();
         assert_eq!(
             reason(
-                host.worktree_remove(&live, input(&alias.join("clean"), false))
+                host.mcp()
+                    .worktree_remove(&live, input(&alias.join("clean"), false))
                     .await
             ),
             "invalid_request"
@@ -820,16 +833,17 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         assert!(clean.exists());
     }
     let removed = value(
-        host.worktree_remove(
-            &live,
-            WorktreeRemoveArgs {
-                path: None,
-                thread_id: Some("finished".into()),
-                delete_branch: Some(true),
-                ..input(&clean, false)
-            },
-        )
-        .await,
+        host.mcp()
+            .worktree_remove(
+                &live,
+                WorktreeRemoveArgs {
+                    path: None,
+                    thread_id: Some("finished".into()),
+                    delete_branch: Some(true),
+                    ..input(&clean, false)
+                },
+            )
+            .await,
     );
     assert_eq!(removed["removed"], true);
     assert_eq!(removed["branchDeleted"], true);
@@ -845,13 +859,14 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     assert_eq!(removed["path"], clean.to_str().unwrap());
     assert!(!clean.exists());
     let inventory = value(
-        host.worktree_inventory(
-            &live,
-            WorktreeInventoryArgs {
-                repo: Some(root.display().to_string()),
-            },
-        )
-        .await,
+        host.mcp()
+            .worktree_inventory(
+                &live,
+                WorktreeInventoryArgs {
+                    repo: Some(root.display().to_string()),
+                },
+            )
+            .await,
     );
     assert!(
         !inventory["worktrees"]
@@ -1022,15 +1037,16 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
             .spawn()
             .unwrap();
         let guarded = value(
-            host.worktree_cleanup(
-                &live,
-                WorktreeCleanupArgs {
-                    repo: Some(root.display().to_string()),
-                    dry_run: false,
-                    client_request_id: "foreign-with-engine".into(),
-                },
-            )
-            .await,
+            host.mcp()
+                .worktree_cleanup(
+                    &live,
+                    WorktreeCleanupArgs {
+                        repo: Some(root.display().to_string()),
+                        dry_run: false,
+                        client_request_id: "foreign-with-engine".into(),
+                    },
+                )
+                .await,
         );
         assert!(
             guarded["kept"]
@@ -1047,15 +1063,16 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         intruder.wait().await.unwrap();
     }
     let result = value(
-        host.worktree_cleanup(
-            &live,
-            WorktreeCleanupArgs {
-                repo: Some(root.display().to_string()),
-                dry_run: false,
-                client_request_id: "actual-sweep".into(),
-            },
-        )
-        .await,
+        host.mcp()
+            .worktree_cleanup(
+                &live,
+                WorktreeCleanupArgs {
+                    repo: Some(root.display().to_string()),
+                    dry_run: false,
+                    client_request_id: "actual-sweep".into(),
+                },
+            )
+            .await,
     );
     let entry = |list: &str, path: &Path| {
         result[list]
@@ -1117,7 +1134,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
             .unwrap()
             .success()
     );
-    let kept = value(host.worktree_remove(&live, input(&dirty, true)).await);
+    let kept = value(host.mcp().worktree_remove(&live, input(&dirty, true)).await);
     assert_eq!(kept["removed"], true);
     assert!(kept["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Thread finished-kept still points at this path; the removed worktree's branch was kept")));
     assert!(!dirty.exists());

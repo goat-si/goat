@@ -91,7 +91,7 @@ impl FilesState {
     }
 
     /// The terminal service.
-    pub(crate) fn terminals(&self) -> &Arc<crate::terminal::TerminalService> {
+    pub fn terminals(&self) -> &Arc<crate::terminal::TerminalService> {
         &self.terminals
     }
 
@@ -101,17 +101,17 @@ impl FilesState {
     }
 
     /// Thread files and the URLs that serve them.
-    pub(crate) fn assets(&self) -> &Arc<crate::assets::AssetService> {
+    pub fn assets(&self) -> &Arc<crate::assets::AssetService> {
         &self.assets
     }
 
     /// Attachment uploads.
-    pub(crate) fn uploads(&self) -> &Arc<crate::assets::uploads::AttachmentUploads> {
+    pub fn uploads(&self) -> &Arc<crate::assets::uploads::AttachmentUploads> {
         &self.uploads
     }
 
     /// html.render references kept per thread.
-    pub(super) fn html_renders(&self) -> &crate::html_render::recover::Recorded {
+    pub fn html_renders(&self) -> &crate::html_render::recover::Recorded {
         &self.html_renders
     }
 }

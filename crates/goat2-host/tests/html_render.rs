@@ -3,6 +3,7 @@
 //! apps/server/src/mcp/toolkits/html/handlers.ts @916b5ccc1b2).
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -108,8 +109,8 @@ impl Fixture {
                 .iter()
                 .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == id))
             {
-                let grant = self.host.grant(&self.token(id)).expect("token valid");
-                match self.host.caller(&grant).await {
+                let grant = self.host.mcp().grant(&self.token(id)).expect("token valid");
+                match self.host.mcp().caller(&grant).await {
                     Ok(caller) => return caller,
                     Err(err) if start.elapsed() > Duration::from_secs(10) => {
                         panic!("no active run: {err:?}")
@@ -127,7 +128,7 @@ impl Fixture {
 
     async fn render(&self, caller: &Caller, args: Value) -> Value {
         let args: HtmlRenderArgs = serde_json::from_value(args).unwrap();
-        serde_json::to_value(self.host.html_render(caller, args).await).unwrap()
+        serde_json::to_value(self.host.mcp().html_render(caller, args).await).unwrap()
     }
 
     fn page(&self, thread: &ThreadId, result: &Value) -> String {
@@ -174,7 +175,8 @@ async fn html_list_reports_live_pages_in_only_the_calling_thread() {
         let host = f.host.clone();
         let caller = caller.clone();
         async move {
-            serde_json::to_value(host.html_list(&caller, args).await).unwrap()["value"].clone()
+            serde_json::to_value(host.mcp().html_list(&caller, args).await).unwrap()["value"]
+                .clone()
         }
     };
     assert_eq!(
@@ -476,7 +478,7 @@ async fn a_retry_with_the_same_client_request_id_returns_the_first_page() {
     let _ = f.caller(&thread).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let mcp: Arc<dyn McpHost> = Arc::new(f.host.clone());
+    let mcp: Arc<dyn McpHost> = Arc::new(goat2_host_mcp_dispatch::McpSurface(f.host.clone()));
     tokio::spawn(axum::serve(listener, goat2_host::mcp::router(mcp)).into_future());
     let token = f.token(&thread);
 
@@ -648,8 +650,8 @@ async fn a_call_from_a_run_that_has_ended_keeps_nothing() {
     let me = f.caller(&thread).await;
     f.fake.finish_turn(&thread, "done");
     let start = Instant::now();
-    let grant = f.host.grant(&f.token(&thread)).unwrap();
-    while f.host.caller(&grant).await.is_ok() {
+    let grant = f.host.mcp().grant(&f.token(&thread)).unwrap();
+    while f.host.mcp().caller(&grant).await.is_ok() {
         assert!(start.elapsed() < Duration::from_secs(10), "run never ended");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

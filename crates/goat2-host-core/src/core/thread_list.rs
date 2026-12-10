@@ -13,13 +13,17 @@ use goat2_host_mcp::thread_search::{SUMMARY_LINE_MAX_CHARS, compact_single_line}
 
 impl Host {
     /// List implementation for a peer whose identity and scope were already checked.
-    pub(crate) async fn thread_list_peer_authorized(
+    /// `tools` is the MCP surface the call came in on (none for a peer's call); `allHosts` lists
+    /// this machine through it.
+    pub async fn thread_list_peer_authorized(
         &self,
+        tools: Option<&dyn crate::api::McpHost>,
         caller: &Caller,
         args: ThreadListArgs,
     ) -> SurfaceResult {
         if args.all_hosts == Some(true) {
-            return crate::mcp::remote_dispatch::thread_list_everywhere(self, caller, args).await;
+            return crate::mcp::remote_dispatch::thread_list_everywhere(self, tools, caller, args)
+                .await;
         }
         let remote_host =
             match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
@@ -306,7 +310,7 @@ impl Host {
     }
 }
 
-pub(crate) fn card_matches_statuses(card: &ThreadCard, busy: bool, wanted: &[String]) -> bool {
+pub fn card_matches_statuses(card: &ThreadCard, busy: bool, wanted: &[String]) -> bool {
     let card_status = serde_json::to_value(&card.status)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
@@ -333,13 +337,13 @@ pub(crate) fn card_matches_statuses(card: &ThreadCard, busy: bool, wanted: &[Str
     })
 }
 
-pub(crate) const THREAD_LIST_DEFAULT_LIMIT: u32 = 20;
-pub(crate) const THREAD_LIST_MAX_LIMIT: u32 = 100;
+pub const THREAD_LIST_DEFAULT_LIMIT: u32 = 20;
+pub const THREAD_LIST_MAX_LIMIT: u32 = 100;
 /// Per-page serialized JSON budget for `thread.read` lines so one page of large messages
 /// paginates cleanly instead of hitting the outbound MCP byte cap.
-pub(crate) const THREAD_READ_PAGE_MAX_BYTES: usize = 24 * 1024;
+pub const THREAD_READ_PAGE_MAX_BYTES: usize = 24 * 1024;
 
-pub(crate) fn thread_card_order(
+pub fn thread_card_order(
     updated_at: &str,
     id: &str,
     other_updated_at: &str,
@@ -350,7 +354,7 @@ pub(crate) fn thread_card_order(
         .then_with(|| id.cmp(other_id))
 }
 
-pub(crate) fn sort_and_filter_thread_cards(
+pub fn sort_and_filter_thread_cards(
     mut cards: Vec<ThreadCard>,
     after: Option<&ThreadListCursor>,
 ) -> Vec<ThreadCard> {
@@ -370,8 +374,8 @@ pub(crate) fn sort_and_filter_thread_cards(
     cards
 }
 
-#[cfg(test)]
-pub(crate) fn paginate_thread_cards(
+#[cfg(any(test, feature = "test-support"))]
+pub fn paginate_thread_cards(
     cards: Vec<ThreadCard>,
     limit: usize,
     after: Option<&ThreadListCursor>,
@@ -393,7 +397,7 @@ pub(crate) fn paginate_thread_cards(
     (cards, truncated, next_cursor)
 }
 
-pub(crate) fn is_message_view_event(event: &LogEvent) -> bool {
+pub fn is_message_view_event(event: &LogEvent) -> bool {
     match event {
         LogEvent::InputAccepted(_) | LogEvent::UserNotified(_) | LogEvent::ChildReported(_) => true,
         LogEvent::ItemCompleted(ic) => matches!(
@@ -406,7 +410,7 @@ pub(crate) fn is_message_view_event(event: &LogEvent) -> bool {
     }
 }
 
-pub(crate) fn is_activity_view_event(event: &LogEvent) -> bool {
+pub fn is_activity_view_event(event: &LogEvent) -> bool {
     match event {
         LogEvent::RunStarted(_)
         | LogEvent::RunFinished(_)
@@ -423,7 +427,7 @@ pub(crate) fn is_activity_view_event(event: &LogEvent) -> bool {
     }
 }
 
-pub(crate) fn log_event_run_id(event: &LogEvent) -> Option<goat2_contracts::RunId> {
+pub fn log_event_run_id(event: &LogEvent) -> Option<goat2_contracts::RunId> {
     match event {
         LogEvent::RunStarted(e) => Some(e.run_id.clone()),
         LogEvent::RunAccepted(e) => Some(e.run_id.clone()),
@@ -435,7 +439,7 @@ pub(crate) fn log_event_run_id(event: &LogEvent) -> Option<goat2_contracts::RunI
     }
 }
 
-pub(crate) fn truncate_log_line_text(line: &mut goat2_contracts::LogLine, max_chars: usize) {
+pub fn truncate_log_line_text(line: &mut goat2_contracts::LogLine, max_chars: usize) {
     match &mut line.event {
         LogEvent::InputAccepted(i) => {
             i.text = clamp_chars(&i.text, max_chars);
@@ -470,7 +474,7 @@ pub(crate) fn truncate_log_line_text(line: &mut goat2_contracts::LogLine, max_ch
 /// Trim oldest lines from the front of an ascending `thread.read` page so the kept tail stays
 /// within `max_bytes` while always preserving at least the newest 1 line for forward progress.
 /// Returns `(kept_lines, trimmed_any)`.
-pub(crate) fn cap_thread_read_lines(
+pub fn cap_thread_read_lines(
     mut lines: Vec<goat2_contracts::LogLine>,
     max_bytes: usize,
 ) -> (Vec<goat2_contracts::LogLine>, bool) {
@@ -496,7 +500,7 @@ pub(crate) fn cap_thread_read_lines(
 }
 
 /// Compact high-signal summary for `thread.list` / `thread.search` (`detail: "summary"`).
-pub(crate) fn thread_summary_json(card: &ThreadCard, busy: bool) -> serde_json::Value {
+pub fn thread_summary_json(card: &ThreadCard, busy: bool) -> serde_json::Value {
     goat2_host_ports::core::mcp_ops::thread_summary_json(
         card,
         busy,
@@ -506,7 +510,7 @@ pub(crate) fn thread_summary_json(card: &ThreadCard, busy: bool) -> serde_json::
 }
 
 /// Full thread record for `thread.list` / `thread.search` (`detail: "full"`).
-pub(crate) fn thread_full_json(card: &ThreadCard, busy: bool) -> serde_json::Value {
+pub fn thread_full_json(card: &ThreadCard, busy: bool) -> serde_json::Value {
     goat2_host_ports::core::mcp_ops::thread_full_json(
         card,
         busy,
@@ -517,7 +521,7 @@ pub(crate) fn thread_full_json(card: &ThreadCard, busy: bool) -> serde_json::Val
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ThreadListCursor {
+pub struct ThreadListCursor {
     updated_at: String,
     id: String,
 }

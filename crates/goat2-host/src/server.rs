@@ -363,7 +363,8 @@ async fn start_inner(
         None => built_in_factories(&cfg, &data_dir),
     };
     let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
-    let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
+    let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd)
+        .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;
@@ -723,7 +724,7 @@ async fn start_inner(
             http_guard.clone(),
         ))
         .merge(crate::mcp::router_with_challenge_store(
-            Arc::new(host.clone()),
+            Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
             http_guard.challenges(),
             http_guard.config().require_mcp_runtime_challenge,
         ))

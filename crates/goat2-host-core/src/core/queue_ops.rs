@@ -16,7 +16,7 @@ use goat2_host_ports::remote_symmetry::RemoteQueueCall;
 /// One queue call's effect on `card`, after the caller's checks: here its own thread, child or
 /// launch, approval and fence; from another machine [crate::mcp::remote_dispatch] under the
 /// caller's ceiling. `key` turns the caller's clientRequestId into this machine's command key.
-pub(crate) async fn queue_effect(
+pub async fn queue_effect(
     host: &Host,
     card: &ThreadCard,
     call: RemoteQueueCall,
@@ -162,7 +162,7 @@ pub(crate) async fn queue_effect(
 }
 
 /// A queue read (`queue.list`, `queue.read`) of `card`, after the caller's checks.
-pub(crate) fn queue_view(host: &Host, card: &ThreadCard, call: RemoteQueueCall) -> SurfaceResult {
+pub fn queue_view(host: &Host, card: &ThreadCard, call: RemoteQueueCall) -> SurfaceResult {
     let fold = host.store().fold(&card.id).unwrap_or_default();
     let held = host.is_queue_held(&card.id);
     match call {
@@ -198,7 +198,7 @@ pub(crate) fn queue_view(host: &Host, card: &ThreadCard, call: RemoteQueueCall) 
 }
 
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
-pub(crate) fn validate_queue_reorder_args(args: &QueueReorderArgs) -> Result<(), SurfaceResult> {
+pub fn validate_queue_reorder_args(args: &QueueReorderArgs) -> Result<(), SurfaceResult> {
     if args.queued_run_id.is_some() == args.queued_run_ids.is_some() {
         return Err(invalid_params(
             "Provide either queuedRunId (with optional beforeRunId) or queuedRunIds.",
@@ -232,11 +232,11 @@ pub(crate) fn validate_queue_reorder_args(args: &QueueReorderArgs) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn invalid_params(message: impl Into<String>) -> SurfaceResult {
+pub fn invalid_params(message: impl Into<String>) -> SurfaceResult {
     SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false)
 }
 
-pub(crate) fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
+pub fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
     match reply {
         Ok(value) => SurfaceResult::ok(value),
         Err(error) => SurfaceError {

@@ -9,6 +9,7 @@
 #![cfg(unix)]
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::collections::BTreeMap;
@@ -121,7 +122,7 @@ impl Env {
             name: "Local Test".to_owned(),
         });
         let router = goat2_host::mcp::router_with_challenge_store(
-            Arc::new(host.clone()),
+            Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
             Arc::new(McpChallengeStore::new()),
             false,
         );
@@ -194,8 +195,8 @@ impl Env {
                     ..
                 } if thread_id == tid => Some(mcp_token),
                 _ => None,
-            }) && let Some(grant) = self.host.grant(&token)
-                && self.host.caller(&grant).await.is_ok()
+            }) && let Some(grant) = self.host.mcp().grant(&token)
+                && self.host.mcp().caller(&grant).await.is_ok()
             {
                 break token;
             }

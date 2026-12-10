@@ -82,7 +82,7 @@ fn require_key(key: Option<&str>) -> Result<(), SurfaceResult> {
 }
 
 /// `artifact.pull` on the caller: the file into this thread's `artifacts/` folder.
-pub(crate) async fn pull(host: &Host, caller: &Caller, args: ArtifactPullArgs) -> SurfaceResult {
+pub async fn pull(host: &Host, caller: &Caller, args: ArtifactPullArgs) -> SurfaceResult {
     let fingerprint = {
         let mut unkeyed = args.clone();
         unkeyed.client_request_id = None;
@@ -296,7 +296,7 @@ async fn pull_inner(
 
 /// `artifact.push` on the caller: an admitted file of this thread into a remote thread's
 /// `artifacts/` folder.
-pub(crate) async fn push(host: &Host, caller: &Caller, args: ArtifactPushArgs) -> SurfaceResult {
+pub async fn push(host: &Host, caller: &Caller, args: ArtifactPushArgs) -> SurfaceResult {
     let fingerprint = {
         let mut unkeyed = args.clone();
         unkeyed.client_request_id = None;

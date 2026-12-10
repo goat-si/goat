@@ -93,12 +93,12 @@ impl ForgeState {
     }
 
     /// The latest storage cleanup report.
-    pub(crate) fn storage_cleanup(&self) -> &crate::worktree::storage::StorageCleanup {
+    pub fn storage_cleanup(&self) -> &crate::worktree::storage::StorageCleanup {
         &self.storage_cleanup
     }
 
     /// The worktree snapshot ledger.
-    pub(crate) fn worktree_snapshots(&self) -> &crate::worktree::snapshot::SnapshotStore {
+    pub fn worktree_snapshots(&self) -> &crate::worktree::snapshot::SnapshotStore {
         &self.worktree_snapshots
     }
 
@@ -136,7 +136,7 @@ impl ForgeState {
     }
 
     /// Turn checkpoints and the Changes tab's diffs.
-    pub(crate) fn checkpoints(&self) -> &Arc<crate::checkpoint::CheckpointService> {
+    pub fn checkpoints(&self) -> &Arc<crate::checkpoint::CheckpointService> {
         &self.checkpoints
     }
 
@@ -147,12 +147,12 @@ impl ForgeState {
 
     /// Waits for the pull request watch lock; the caller's work runs while the guard is held. A
     /// caller holding its run fence takes the fence first (see `core/pr_watch.rs`).
-    pub(crate) async fn lock_pr_watch(&self) -> tokio::sync::MutexGuard<'_, ()> {
+    pub async fn lock_pr_watch(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.pr_watch_lock.lock().await
     }
 
     /// Takes the pull request watch lock if it is free, as `try_lock()` did.
-    pub(crate) fn try_lock_pr_watch(
+    pub fn try_lock_pr_watch(
         &self,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>, tokio::sync::TryLockError> {
         self.pr_watch_lock.try_lock()
@@ -192,7 +192,7 @@ impl ForgeState {
     }
 
     /// The projects store, or why `projects.json` could not be opened.
-    pub(crate) fn projects(&self) -> &Result<Arc<crate::projects::Projects>, String> {
+    pub fn projects(&self) -> &Result<Arc<crate::projects::Projects>, String> {
         &self.projects
     }
 

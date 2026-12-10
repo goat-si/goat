@@ -6,7 +6,13 @@ use super::*;
 
 /// `task.create` MCP handler: local tasks delegate to `thread.start`, remote `target.host` / `host`
 /// / `machine` tasks route over Pen 2 peer RPC.
-pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> SurfaceResult {
+/// `tools` is the MCP surface the call came in on: a local task starts through its `thread.start`.
+pub async fn task_create(
+    host: &Host,
+    tools: &dyn crate::api::McpHost,
+    caller: &Caller,
+    args: TaskCreateArgs,
+) -> SurfaceResult {
     if args.interaction_mode == Some(goat2_contracts::ChildInteractionMode::Plan)
         && !host.inner.opts.plan_mode_enabled
     {
@@ -298,10 +304,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         bot_work_kind: args.bot_work_kind,
         attachments: args.attachments,
     };
-    let result = match host.mcp_tools() {
-        Ok(tools) => tools.thread_start(caller, input).await,
-        Err(refused) => refused,
-    };
+    let result = tools.thread_start(caller, input).await;
     let mut result = local_task_result(result, role);
     if let SurfaceResult::Ok {
         value: Value::Object(ref mut out),

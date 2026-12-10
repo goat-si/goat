@@ -21,12 +21,9 @@ use crate::core::Host;
 
 use goat2_host_ports::mcp::artifacts::*;
 
-/// Opening marker of an `artifact.read` page; the closing one is [END_MARKER]. Both carry a nonce
-/// fresh per read, so text inside the artifact cannot forge the end of the data.
-
 /// A store error as an MCP refusal: the store's stable code is the reason, its value-free detail the
 /// message.
-pub(crate) fn store_refusal(e: ArtifactStoreError) -> SurfaceResult {
+pub fn store_refusal(e: ArtifactStoreError) -> SurfaceResult {
     use ArtifactErrorCode as C;
     let (code, retryable) = match &e.code {
         C::InvalidRequest | C::PatchNotFound | C::PatchAmbiguous | C::TooLarge => {
@@ -46,7 +43,7 @@ pub(crate) fn store_refusal(e: ArtifactStoreError) -> SurfaceResult {
 }
 
 /// Runs a blocking store call off the async runtime.
-pub(crate) async fn blocking<T: Send + 'static>(
+pub async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, SurfaceResult> + Send + 'static,
 ) -> Result<T, SurfaceResult> {
     tokio::task::spawn_blocking(f).await.unwrap_or_else(|_| {
@@ -64,7 +61,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
 /// never showed under its project's "Artifacts (N)" row). A thread with no project leaves it unset.
 /// The flag says the project came from the thread, so the request ledger keeps hashing the call's own
 /// arguments (`CreateArtifact::project_from_thread`).
-pub(crate) fn project_or_thread_project(
+pub fn project_or_thread_project(
     host: &Host,
     explicit: Option<String>,
     thread_id: &ThreadId,
@@ -83,7 +80,7 @@ pub(crate) fn project_or_thread_project(
 /// Runs one store write on a blocking thread and, when it committed (not a replay), publishes it
 /// to `subscribe_artifacts` clients in the same task under the host's artifact write order: the
 /// caller going away cannot drop the publication, and subscribers see changes in commit order.
-pub(crate) async fn committed<T: Send + 'static>(
+pub async fn committed<T: Send + 'static>(
     host: &Host,
     write: impl FnOnce() -> Result<T, ArtifactStoreError> + Send + 'static,
     announce: fn(&T) -> Option<(goat2_contracts::ArtifactRecord, bool)>,
@@ -101,17 +98,12 @@ pub(crate) async fn committed<T: Send + 'static>(
     .await
 }
 
-pub(crate) fn announce_write(
-    out: &WriteOutcome,
-) -> Option<(goat2_contracts::ArtifactRecord, bool)> {
+pub fn announce_write(out: &WriteOutcome) -> Option<(goat2_contracts::ArtifactRecord, bool)> {
     (!out.replayed).then(|| (out.artifact.clone(), false))
 }
 
 /// UI artifact commands bypass command receipts and use the store ledger for writes.
-pub(crate) async fn ui_command(
-    host: &Host,
-    frame: crate::api::Command,
-) -> crate::api::CommandReply {
+pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::CommandReply {
     use crate::api::{Command, CommandError, CommandValue};
     fn convert(result: SurfaceResult) -> CommandError {
         match result {
@@ -318,7 +310,7 @@ pub(crate) async fn ui_command(
     Ok(value)
 }
 
-pub(crate) async fn promote_with_key(
+pub async fn promote_with_key(
     host: &Host,
     store: &ArtifactStore,
     thread_id: &ThreadId,
@@ -423,7 +415,7 @@ pub(crate) async fn promote_with_key(
 }
 
 /// SHA-256 over the promote call's own arguments (the ledger payload of `opKind` `promote`).
-pub(crate) fn promote_args_sha256(a: &ArtifactPromoteArgs) -> String {
+pub fn promote_args_sha256(a: &ArtifactPromoteArgs) -> String {
     let canonical = json!([
         a.path,
         a.title,
@@ -433,7 +425,7 @@ pub(crate) fn promote_args_sha256(a: &ArtifactPromoteArgs) -> String {
     hex(&Sha256::digest(canonical.to_string().as_bytes()))
 }
 
-pub(crate) fn unreadable() -> SurfaceResult {
+pub fn unreadable() -> SurfaceResult {
     refusal(
         ErrorCode::FailedPrecondition,
         "attachment_unreadable",
@@ -442,11 +434,11 @@ pub(crate) fn unreadable() -> SurfaceResult {
     )
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(crate) fn refusal(
+pub fn refusal(
     code: ErrorCode,
     reason: &str,
     message: impl Into<String>,
@@ -455,11 +447,11 @@ pub(crate) fn refusal(
     SurfaceResult::err(code, reason, message, retryable)
 }
 
-pub(crate) fn invalid(message: impl Into<String>) -> SurfaceResult {
+pub fn invalid(message: impl Into<String>) -> SurfaceResult {
     refusal(ErrorCode::InvalidRequest, "invalid_params", message, false)
 }
 
-pub(crate) fn written(outcome: WriteOutcome) -> SurfaceResult {
+pub fn written(outcome: WriteOutcome) -> SurfaceResult {
     SurfaceResult::ok(json!({
         "artifact": outcome.artifact,
         "version": outcome.version,

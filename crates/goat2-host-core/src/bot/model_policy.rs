@@ -58,8 +58,8 @@ pub fn enabled(host: &Host) -> bool {
 }
 
 /// Turns the policy on or off (tests; production reads [SWITCH_ENV] once).
-#[cfg(test)]
-pub(crate) fn set_enabled(host: &Host, on: bool) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_enabled(host: &Host, on: bool) {
     host.inner
         .bot
         .state()

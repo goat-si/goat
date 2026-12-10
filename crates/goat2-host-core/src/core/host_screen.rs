@@ -92,12 +92,12 @@ impl ScreenState {
     }
 
     /// The screen-cell supervisor.
-    pub(crate) fn supervisor(&self) -> &Arc<crate::screen::supervisor::Supervisor> {
+    pub fn supervisor(&self) -> &Arc<crate::screen::supervisor::Supervisor> {
         &self.screen
     }
 
     /// Cell replay journals for Universal Code Mode.
-    pub(crate) fn cell_journals(&self) -> &Arc<crate::screen::journal::CellJournalStore> {
+    pub fn cell_journals(&self) -> &Arc<crate::screen::journal::CellJournalStore> {
         &self.cell_journals
     }
 
@@ -107,27 +107,27 @@ impl ScreenState {
     }
 
     /// Ephemeral redacted code-cell script blobs.
-    pub(super) fn ephemeral_scripts(&self) -> &Arc<crate::screen::journal::EphemeralScriptStore> {
+    pub fn ephemeral_scripts(&self) -> &Arc<crate::screen::journal::EphemeralScriptStore> {
         &self.ephemeral_scripts
     }
 
     /// Machine-level OS sandbox probe state.
-    pub(super) fn sandbox_probe(&self) -> &Arc<crate::screen::win_sandbox::SandboxProbeState> {
+    pub fn sandbox_probe(&self) -> &Arc<crate::screen::win_sandbox::SandboxProbeState> {
         &self.sandbox_probe
     }
 
     /// The desktop tab relay.
-    pub(crate) fn screen_relay(&self) -> &Arc<crate::screen::relay::TabRelay> {
+    pub fn screen_relay(&self) -> &Arc<crate::screen::relay::TabRelay> {
         &self.screen_relay
     }
 
     /// The unified tab port.
-    pub(crate) fn tab_port(&self) -> &Arc<crate::screen::browser_helper::FallbackTabPort> {
+    pub fn tab_port(&self) -> &Arc<crate::screen::browser_helper::FallbackTabPort> {
         &self.tab_port
     }
 
     /// The engine router screen cells use.
-    pub(crate) fn engine_router(&self) -> &Arc<crate::screen::engines::RoutingTabPort> {
+    pub fn engine_router(&self) -> &Arc<crate::screen::engines::RoutingTabPort> {
         &self.engine_router
     }
 
@@ -154,13 +154,13 @@ impl ScreenState {
     }
 
     /// Live host-wide computer-use emergency stop state.
-    pub(crate) fn computer_use_state(
+    pub fn computer_use_state(
         &self,
     ) -> &tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState> {
         &self.computer_use_state
     }
 
-    pub(crate) fn record_pending_dispatched_input(
+    pub fn record_pending_dispatched_input(
         &self,
         target_thread: &ThreadId,
         client_request_id: &str,
@@ -175,7 +175,7 @@ impl ScreenState {
         );
     }
 
-    pub(crate) fn bind_dispatched_input(
+    pub fn bind_dispatched_input(
         &self,
         target_thread: &ThreadId,
         client_request_id: &str,

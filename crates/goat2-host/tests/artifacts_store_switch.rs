@@ -5,6 +5,7 @@
 //! that cannot open leaves the host running without it.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::path::Path;
@@ -244,7 +245,7 @@ async fn switch_env_child() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_at(dir.path(), None, None).await;
     assert_eq!(host.artifact_store().is_some(), on);
-    assert_eq!(McpHost::artifacts_enabled(&host), on);
+    assert_eq!(McpHost::artifacts_enabled(host.mcp()), on);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
     let app = goat2_host::ws::router(Arc::new(host.clone()));
@@ -299,7 +300,11 @@ async fn switch_env_child() {
             serde_json::json!({"path":"/missing/page.html","clientRequestId":"promote"}),
         ),
     ] {
-        let result = host.dispatch_extra(&caller, path, args).await.unwrap();
+        let result = host
+            .mcp()
+            .dispatch_extra(&caller, path, args)
+            .await
+            .unwrap();
         match result {
             SurfaceResult::Ok { .. } if on => {}
             SurfaceResult::Error { error } if on => {

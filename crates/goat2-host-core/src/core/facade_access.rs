@@ -175,4 +175,45 @@ impl Host {
     pub fn stall_recorder(&self) -> &StallRecorder {
         &self.inner.stall
     }
+
+    /// The lock that serializes a follow-up child.started read-check-append across MCP and person sends.
+    pub fn child_registrations(&self) -> &Mutex<()> {
+        &self.inner.child_registrations
+    }
+
+    /// The parent runs blocked on each thread, for tests that take a wait's sender out from under it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn waiters(&self) -> &Mutex<HashMap<ThreadId, Vec<Waiter>>> {
+        &self.inner.waiters
+    }
+
+    /// Each thread's runtime state, for tests that set it up directly.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn runtime_table(&self) -> &Mutex<HashMap<ThreadId, Runtime>> {
+        &self.inner.runtime
+    }
+
+    /// The live engine sessions, for tests that check one was registered or dropped.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sessions_table(&self) -> &Mutex<HashMap<ThreadId, LiveSession>> {
+        &self.inner.sessions
+    }
+
+    /// The engine starts in flight, for tests that wait for them to settle.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn starting_table(&self) -> &Mutex<HashMap<u64, StartInFlight>> {
+        &self.inner.starting
+    }
+
+    /// The child slots reserved by in-flight starts, per parent.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn child_reservations_table(&self) -> &Mutex<HashMap<ThreadId, usize>> {
+        &self.inner.child_reservations
+    }
+
+    /// The card broadcast, for tests that send a card update themselves.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn card_sender(&self) -> &broadcast::Sender<CardUpdate> {
+        &self.inner.cards_tx
+    }
 }

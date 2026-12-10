@@ -44,19 +44,17 @@ impl BotState {
     }
 
     /// Locks the bot profiles; the caller handles a poisoned lock as it did on `.lock()`.
-    pub(crate) fn lock_bots(
-        &self,
-    ) -> std::sync::LockResult<std::sync::MutexGuard<'_, Vec<BotProfile>>> {
+    pub fn lock_bots(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Vec<BotProfile>>> {
         self.bots.lock()
     }
 
     /// The bots' runtime state.
-    pub(crate) fn state(&self) -> &crate::bot::BotState {
+    pub fn state(&self) -> &crate::bot::BotState {
         &self.state
     }
 
     /// The open decision items every `subscribe_inbox` reads.
-    pub(crate) fn inbox_feed(&self) -> &inbox_feed::InboxFeed {
+    pub fn inbox_feed(&self) -> &inbox_feed::InboxFeed {
         &self.inbox_feed
     }
 
@@ -80,7 +78,7 @@ impl BotState {
     }
 
     /// The scheduled task service.
-    pub(crate) fn scheduled_tasks(&self) -> &Arc<crate::scheduled_tasks::ScheduledTaskService> {
+    pub fn scheduled_tasks(&self) -> &Arc<crate::scheduled_tasks::ScheduledTaskService> {
         &self.scheduled_tasks
     }
 }
