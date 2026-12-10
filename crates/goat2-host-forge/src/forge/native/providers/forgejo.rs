@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::super::{NativeContext, NativeForgeBackend};
 
+mod api;
 mod branch;
 mod capabilities;
 mod driver;
