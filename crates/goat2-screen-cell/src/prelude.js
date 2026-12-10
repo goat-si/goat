@@ -1346,17 +1346,19 @@ const __target = (binding, note, owner, extraProps = {}) => {
         if (tab && target !== null && typeof target === 'object' && !Array.isArray(target) && !('point' in target)) {
           if (['ref', 'elementRef', 'targetRef', 'sourceRef', 'destinationRef', 'sourcePoint', 'toPoint', 'fromEnd', 'toEnd'].some((key) => key in target))
             throw new ScreenError('invalid_argument', 'Use an observed handle for element references; nothing was sent.', true);
-          const opts = __only('scroll options', target, ['x', 'y', 'deltaX', 'deltaY', 'scrollX', 'scrollY', 'selector', 'verify', 'throwOnRefusal']);
+          const opts = __only('scroll options', target, ['x', 'y', 'deltaX', 'deltaY', 'scrollX', 'scrollY', 'selector', 'target', 'verify', 'throwOnRefusal']);
           if (['verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
             throw new ScreenError('invalid_argument', 'verify and throwOnRefusal must be booleans; nothing was sent.', true);
           const hasXY = 'x' in opts || 'y' in opts;
           const hasSel = 'selector' in opts;
-          if (hasXY && hasSel)
+          const hasTarget = 'target' in opts;
+          if (Number(hasXY) + Number(hasSel) + Number(hasTarget) > 1)
             throw new ScreenError('invalid_argument', 'Use one target; nothing was sent.', true);
           if (hasXY && (!Number.isFinite(opts.x) || !Number.isFinite(opts.y)))
             throw new ScreenError('invalid_argument', 'Coordinates need numeric x and y; nothing was sent.', true);
           if (hasSel && (typeof opts.selector !== 'string' || opts.selector.length === 0))
             throw new ScreenError('invalid_argument', 'selector must be a nonempty string; nothing was sent.', true);
+          const aimedTarget = hasTarget ? aim(opts.target) : {};
           if (opts.deltaX !== undefined && opts.scrollX !== undefined && opts.deltaX !== opts.scrollX)
             throw new ScreenError('invalid_argument', 'Pass either deltaX or scrollX, not conflicting values; nothing was sent.', true);
           if (opts.deltaY !== undefined && opts.scrollY !== undefined && opts.deltaY !== opts.scrollY)
@@ -1370,6 +1372,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           return act('scroll', 'scroll', {
             ...(hasXY ? { x: opts.x, y: opts.y } : {}),
             ...(hasSel ? { selector: opts.selector } : {}),
+            ...aimedTarget,
             ...(deltaX !== undefined ? { deltaX } : {}),
             ...(deltaY !== undefined ? { deltaY } : {}),
           }, opts.verify === true, opts.throwOnRefusal === true);
@@ -1893,8 +1896,27 @@ const __target = (binding, note, owner, extraProps = {}) => {
     surface[key] = (...args) => {
       // Methods see a JSON snapshot of every other argument, so nothing can change or hide between check and send.
       const slots = targetSlots[key] ?? [];
-      __checkArgs(args, slots);
-      const plain = args.map((arg, index) => {
+      let scrollTargetHandle;
+      let checkedArgs = args;
+      if (tab && key === 'scroll' && args.length === 1 && args[0] !== null && typeof args[0] === 'object' && !Array.isArray(args[0]) && !__handles.has(args[0])) {
+        const proto = Object.getPrototypeOf(args[0]);
+        const plainProto = proto === Object.prototype || proto === __guestObjectPrototype || proto === null;
+        const desc = plainProto ? Object.getOwnPropertyDescriptor(args[0], 'target') : undefined;
+        if (desc && desc.enumerable && 'value' in desc && desc.value !== null && typeof desc.value === 'object' && __handles.has(desc.value)) {
+          const rest = {};
+          for (const k of Reflect.ownKeys(args[0])) {
+            if (k === 'target') continue;
+            if (typeof k === 'symbol') throw new ScreenError('invalid_argument', 'Arguments are plain data: objects, arrays, strings, numbers and booleans, without getters, functions or class instances; nothing was sent.', true);
+            const field = Object.getOwnPropertyDescriptor(args[0], k);
+            if (!field || !('value' in field) || !field.enumerable) throw new ScreenError('invalid_argument', 'Arguments are plain data: objects, arrays, strings, numbers and booleans, without getters, functions or class instances; nothing was sent.', true);
+            rest[k] = field.value;
+          }
+          scrollTargetHandle = desc.value;
+          checkedArgs = [rest];
+        }
+      }
+      __checkArgs(checkedArgs, slots);
+      const plain = checkedArgs.map((arg, index) => {
         if (arg === null || typeof arg !== 'object') return arg;
         if (__handles.has(arg) && slots.includes(index)) return arg;
         let copy;
@@ -1904,6 +1926,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         return copy;
       });
       __checkArgs(plain, slots);
+      if (scrollTargetHandle !== undefined) plain[0].target = scrollTargetHandle;
       return __publicResult(method(...plain));
     };
   }

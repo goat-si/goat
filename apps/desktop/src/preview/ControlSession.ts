@@ -224,6 +224,20 @@ export const createControlSessions = (deps: {
     }
   };
 
+  const restoreControlSessionBounded = async (tabId: string, wc: Electron.WebContents, timeoutMs = 1_500): Promise<void> => {
+    let timer: unknown;
+    try {
+      await Promise.race([
+        restoreControlSession(tabId, wc),
+        new Promise<void>((resolve) => {
+          timer = port.setTimeout(resolve, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) port.clearTimeout(timer);
+    }
+  };
+
   const applyColorScheme = async (tabId: string, wc: Electron.WebContents): Promise<void> => {
     try {
       if (wc.isDestroyed() || lifecycle.get(wc.id)?.pending) return;
@@ -370,6 +384,7 @@ export const createControlSessions = (deps: {
     ensureControlSession,
     detachControlSession,
     restoreControlSession,
+    restoreControlSessionBounded,
     applyColorScheme,
     leaveBusyPage,
     openDevTools,

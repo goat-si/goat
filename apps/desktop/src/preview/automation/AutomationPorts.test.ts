@@ -550,3 +550,105 @@ test("I2 fix-forward: destroy ends every live lease", async () => {
   h.ports.destroy();
   assert.equal(h.listenerCount(), 0);
 });
+
+test("B029/B031: immediate_query_selector_after_open_tab_succeeds_without_observe", async () => {
+  const { createAutomationPorts } = await import("./AutomationPorts.ts");
+  const { newAutomationEpoch } = await import("./AutomationPort.ts");
+  const { createAutomationDomHelpers } = await import("./AutomationDomHelpers.ts");
+  const EPOCH = newAutomationEpoch();
+  let getDocCalls = 0;
+  let queryCalls = 0;
+
+  // 1. openAgentTab verifies DOM.getDocument({ depth: 0 }) readiness before resolving
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "t-b029",
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => {
+          const st: DesktopPreviewTabState = {
+            tabId: runtimeTabId,
+            webContentsId: 901,
+            navStatus: { kind: "Success", url, title: "Ready" },
+            canGoBack: false,
+            canGoForward: false,
+            zoomFactor: 1,
+            pictureInPicture: false,
+            colorScheme: "system",
+            audioMuted: false,
+            audible: false,
+            controller: "none",
+            capturing: false,
+            updatedAt: "2026-12-10T00:00:00.000Z",
+          };
+          states.set(runtimeTabId, st);
+          for (const listener of subs) listener(runtimeTabId, st);
+        });
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (listener) => {
+        subs.add(listener);
+        return () => subs.delete(listener);
+      },
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async (method) => {
+          if (method === "DOM.getDocument") {
+            getDocCalls += 1;
+            if (getDocCalls === 1) throw new Error("Document is not available");
+            return { root: { nodeId: 1 } };
+          }
+          return {};
+        },
+      }),
+    },
+  });
+  const port = ports.portFor(THREAD);
+  const opened = await port.openAgentTab({ requestId: `${EPOCH}.b029:90`, url: "https://example.com/" });
+  assert.equal("kind" in opened, false, "openAgentTab must recover after transient DOM.getDocument error");
+  assert.ok(getDocCalls >= 2, `expected openAgentTab to verify DOM.getDocument readiness (>=2 calls), got ${getDocCalls}`);
+  ports.destroy();
+
+  // 2. AutomationDomHelpers.querySelector retries once on transient document-not-ready error, never on syntax error
+  let transientAttempts = 0;
+  const helpers = createAutomationDomHelpers(async () => ({
+    isDestroyed: () => false,
+    isDevToolsOpened: () => false,
+    send: async (method, params) => {
+      if (method === "DOM.getDocument") {
+        transientAttempts += 1;
+        if (transientAttempts === 1) throw new Error("Cannot find context with specified id");
+        return { root: { nodeId: 5 } };
+      }
+      if (method === "DOM.querySelector") {
+        queryCalls += 1;
+        if (params?.["selector"] === "[[invalid") throw new Error("DOM.querySelector: '[[invalid' is not a valid selector.");
+        return { nodeId: 12 };
+      }
+      if (method === "DOM.describeNode") return { node: { backendNodeId: 77 } };
+      return {};
+    },
+  }));
+
+  const found = await helpers.querySelector("tab-1", "#submit");
+  assert.deepEqual(found, { backendNodeId: 77 });
+  assert.equal(transientAttempts, 2);
+
+  queryCalls = 0;
+  const badSyntax = await helpers.querySelector("tab-1", "[[invalid");
+  assert.equal(badSyntax, "unavailable");
+  assert.equal(queryCalls, 1, "invalid CSS selector must not retry");
+});

@@ -1,6 +1,7 @@
 // Unit tests for unfocused <webview> direct widget key/text input and scroll fallback (BD-207, BD-215).
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import * as NodeVm from "node:vm";
 import {
   dispatchGuestDirectInput,
   isUnfocusedWebviewGuest,
@@ -186,6 +187,97 @@ describe("scrollOffsetsAtPointViaCdp", () => {
       return { exceptionDetails: { text: "Execution was terminated" } };
     };
     assert.equal(await scrollOffsetsAtPointViaCdp(thrown, { x: 1, y: 1 }), null);
+  });
+
+  it("B012: pierces nested open ShadowRoots and assignedSlots in both scrollAtPointViaCdp and scrollOffsetsAtPointViaCdp with bounded traversal", async () => {
+    interface FakeNode {
+      nodeType?: number;
+      parentElement: FakeNode | null;
+      parentNode: FakeNode | null;
+      assignedSlot?: FakeNode | null;
+      host?: FakeNode | null;
+      shadowRoot?: { elementFromPoint: (x: number, y: number) => FakeNode | null } | null;
+      overflowY?: string;
+      overflowX?: string;
+      scrollHeight?: number;
+      clientHeight?: number;
+      scrollWidth?: number;
+      clientWidth?: number;
+      scrollTop: number;
+      scrollLeft: number;
+      scrollBy?: (opts: { left?: number; top?: number; behavior?: string }) => void;
+    }
+
+    const body: FakeNode = { parentElement: null, parentNode: null, scrollTop: 0, scrollLeft: 0 };
+    const docEl: FakeNode = { parentElement: null, parentNode: null, scrollTop: 0, scrollLeft: 0 };
+    const outerHost: FakeNode = { parentElement: body, parentNode: body, scrollTop: 0, scrollLeft: 0 };
+    const shadow1: FakeNode = { nodeType: 11, host: outerHost, parentElement: null, parentNode: null, scrollTop: 0, scrollLeft: 0 };
+    const scrollBox: FakeNode = {
+      parentElement: null,
+      parentNode: shadow1,
+      overflowY: "auto",
+      overflowX: "hidden",
+      scrollHeight: 2_000,
+      clientHeight: 300,
+      scrollWidth: 400,
+      clientWidth: 400,
+      scrollTop: 120,
+      scrollLeft: 0,
+      scrollBy({ left = 0, top = 0 }) {
+        this.scrollLeft = Math.max(0, this.scrollLeft + left);
+        this.scrollTop = Math.max(0, Math.min(1_700, this.scrollTop + top));
+      },
+    };
+    const innerHost: FakeNode = { parentElement: scrollBox, parentNode: scrollBox, scrollTop: 0, scrollLeft: 0 };
+    const shadow2: FakeNode = { nodeType: 11, host: innerHost, parentElement: null, parentNode: null, scrollTop: 0, scrollLeft: 0 };
+    const slotEl: FakeNode = { parentElement: null, parentNode: shadow2, scrollTop: 0, scrollLeft: 0 };
+    const leafInShadow2: FakeNode = { parentElement: null, parentNode: shadow2, assignedSlot: slotEl, scrollTop: 0, scrollLeft: 0 };
+    outerHost.shadowRoot = { elementFromPoint: () => innerHost };
+    innerHost.shadowRoot = { elementFromPoint: () => leafInShadow2 };
+
+    let windowScrollY = 0;
+    const makeSandbox = () => ({
+      document: {
+        body,
+        documentElement: docEl,
+        elementFromPoint: () => outerHost,
+      },
+      window: {
+        get scrollX() { return 0; },
+        get scrollY() { return windowScrollY; },
+        scrollBy: ({ top = 0 }: { top?: number }) => { windowScrollY += top; },
+      },
+      getComputedStyle: (el: FakeNode) => ({
+        overflowY: el.overflowY ?? "visible",
+        overflowX: el.overflowX ?? "visible",
+      }),
+    });
+
+    // 1. scrollOffsetsAtPointViaCdp reads inner shadow scrollBox offsets (not [0, 0])
+    const offsetsBefore = await scrollOffsetsAtPointViaCdp(
+      async (method, params) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
+        if (method === "Runtime.evaluate") {
+          return { result: { value: NodeVm.runInNewContext(String(params["expression"]), makeSandbox()) } };
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+      { x: 200, y: 200 },
+    );
+    assert.deepEqual(offsetsBefore, { left: 0, top: 120 });
+
+    // 2. scrollAtPointViaCdp scrolls scrollBox inside open ShadowRoot without scrolling window
+    const scrolled = await scrollAtPointViaCdp(
+      async (method, params) => {
+        assert.equal(method, "Runtime.evaluate");
+        return { result: { value: NodeVm.runInNewContext(String(params["expression"]), makeSandbox()) } };
+      },
+      { x: 200, y: 200, deltaX: 0, deltaY: 250 },
+    );
+    assert.equal(scrolled, true);
+    assert.equal(scrollBox.scrollTop, 370);
+    assert.equal(windowScrollY, 0);
   });
 });
 

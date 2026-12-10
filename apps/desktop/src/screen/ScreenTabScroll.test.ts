@@ -144,3 +144,111 @@ test("scroll waits for an animated wheel to finish and never stacks the scrollBy
 
   ports.destroy();
 });
+
+test("B012: inner container scroll confirms observed:scroll_changed with window.scrollY === 0, CSS {x,y} skips DPR scale, and frameId is forwarded", async () => {
+  const { recordScreenshotScale } = await import("./ScreenTabVerify.ts");
+  const store = createTabStore(makeTestPort("darwin").port);
+  let innerTop = 0;
+  let wheelMovesInner = true;
+  const seenWheelCoords: Array<{ x: number; y: number }> = [];
+  const seenFallbackCalls: Array<{ x: number; y: number; deltaX: number; deltaY: number; frameId?: string }> = [];
+  const seenOffsetCalls: Array<{ x: number; y: number; frameId?: string }> = [];
+
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "t-b012",
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const id = runtimeTabIdFor(threadKey, tabId) ?? "";
+        const initial = makeBaseState(id, 709, url);
+        store.set(id, initial);
+        store.emitIfCurrent(id, initial);
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (id) => store.get().get(id) ?? null,
+      subscribe: (listener) => store.subscribe(listener),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      scrollByAt: async (_id, input) => {
+        seenFallbackCalls.push(input as { x: number; y: number; deltaX: number; deltaY: number; frameId?: string });
+        innerTop += input.deltaY;
+        return "ok";
+      },
+      scrollOffsetsAt: async (_id, point) => {
+        seenOffsetCalls.push(point as { x: number; y: number; frameId?: string });
+        return { left: 0, top: innerTop };
+      },
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async (method, params) => {
+          if (method === "Page.getLayoutMetrics") {
+            return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 1000, clientHeight: 800 } };
+          }
+          if (method === "DOM.getContentQuads") {
+            return { quads: [[100, 100, 300, 100, 300, 300, 100, 300]] };
+          }
+          if (method === "Input.dispatchMouseEvent" && params["type"] === "mouseWheel") {
+            seenWheelCoords.push({ x: Number(params["x"]), y: Number(params["y"]) });
+            if (wheelMovesInner) innerTop += Number(params["deltaY"]);
+          }
+          return {};
+        },
+      }),
+    },
+  });
+
+  const port = ports.portFor(THREAD);
+  const ref = (await port.openAgentTab({ requestId: reqId(70), url: "https://example.com/" })) as AgentTabRef;
+  // Simulate a 2x Retina screenshot having been captured on this tab.
+  recordScreenshotScale(port, ref, 2000, 1600, 1000, 800);
+
+  // 1. Explicit CSS { x: 450, y: 770 } must NOT be divided by 2x DPR, and inner scroll confirms observed:scroll_changed!
+  const cssScroll = await serveExtendedTabOp({
+    port,
+    op: "scroll",
+    id: reqId(71),
+    tabRef: ref,
+    request: { op: "scroll", tabRef: ref, x: 450, y: 770, deltaY: 300 },
+    deadline: Date.now() + 60_000,
+    now: () => Date.now(),
+    maxReplyBytes: 65_536,
+  });
+  assert.equal(cssScroll.kind, "ok");
+  assert.deepEqual(seenWheelCoords[0], { x: 450, y: 770 }, "explicit CSS {x,y} must not be DPR-scaled");
+  assert.deepEqual(
+    (cssScroll.value as { _verification?: unknown })?._verification,
+    { verdict: "confirmed", evidence: ["observed:scroll_changed"] },
+    "inner container scroll must confirm even when window.scrollY === 0",
+  );
+
+  // 2. Fallback scroll on an iframe ref forwards frameId and still confirms observed:scroll_changed!
+  wheelMovesInner = false;
+  seenFallbackCalls.length = 0;
+  seenOffsetCalls.length = 0;
+  const iframeFallback = await serveExtendedTabOp({
+    port,
+    op: "scroll",
+    id: reqId(72),
+    tabRef: ref,
+    request: { op: "scroll", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 55, frameId: "frame-child-1" } }, deltaY: 240 },
+    deadline: Date.now() + 60_000,
+    now: () => Date.now(),
+    maxReplyBytes: 65_536,
+  });
+  assert.equal(iframeFallback.kind, "ok");
+  assert.equal(seenOffsetCalls[0]?.frameId, "frame-child-1");
+  assert.equal(seenFallbackCalls[0]?.frameId, "frame-child-1");
+  assert.deepEqual(
+    (iframeFallback.value as { _verification?: unknown })?._verification,
+    { verdict: "confirmed", evidence: ["observed:scroll_changed"] },
+  );
+
+  ports.destroy();
+});

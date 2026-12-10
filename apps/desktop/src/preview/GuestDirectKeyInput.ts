@@ -221,9 +221,47 @@ export async function dispatchGuestDirectInput(
   return true;
 }
 
+const MAX_SHADOW_DESCENT_DEPTH = 32;
+const MAX_SHADOW_ASCENT_HOPS = 512;
+
+function buildDeepElementHitSnippet(x: number, y: number): string {
+  return `
+    let doc = document;
+    let curX = ${x}, curY = ${y};
+    let el = typeof document.elementFromPoint === "function" ? document.elementFromPoint(${x}, ${y}) : null;
+    for (let depth = 0; el && depth < ${MAX_SHADOW_DESCENT_DEPTH}; depth += 1) {
+      if (el.shadowRoot && typeof el.shadowRoot.elementFromPoint === "function") {
+        const inner = el.shadowRoot.elementFromPoint(curX, curY);
+        if (!inner || inner === el) break;
+        el = inner;
+        continue;
+      }
+      if (el.tagName === "IFRAME" && el.contentDocument && typeof el.contentDocument.elementFromPoint === "function") {
+        const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+        if (!rect) break;
+        const nextX = curX - rect.left, nextY = curY - rect.top;
+        const inner = el.contentDocument.elementFromPoint(nextX, nextY);
+        if (!inner) break;
+        doc = el.contentDocument;
+        curX = nextX;
+        curY = nextY;
+        el = inner;
+        continue;
+      }
+      break;
+    }
+    const win = doc.defaultView || window;
+    const styleOf = (node) => (typeof win.getComputedStyle === "function" ? win.getComputedStyle(node) : getComputedStyle(node));
+    const nextParent = (node) =>
+      node.assignedSlot ??
+      node.parentElement ??
+      (node.parentNode && node.parentNode.nodeType === 11 ? node.parentNode.host : null);
+  `;
+}
+
 /**
  * Fallback scroll for hidden/uncomposited `<webview>` guests when CDP `mouseWheel` stalls or moves 0px (BD-215).
- * Targets the nearest scrollable container under `(x, y)` (e.g., AG Grid `.ag-body-viewport`) before `window.scrollBy`.
+ * Targets the nearest scrollable container under `(x, y)` (piercing open ShadowRoots & same-origin iframes) before `window.scrollBy`.
  */
 export async function scrollAtPointViaCdp(
   sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
@@ -235,22 +273,27 @@ export async function scrollAtPointViaCdp(
   const dy = Math.round(input.deltaY);
   const expression = `(() => {
     const dx = ${dx}, dy = ${dy};
-    const canScroll = (el) => {
-      if (!el || el === document.documentElement || el === document.body) return false;
-      const st = getComputedStyle(el);
+    ${buildDeepElementHitSnippet(x, y)}
+    const canScroll = (node) => {
+      if (!node || node === doc.documentElement || node === doc.body || node === document.documentElement || node === document.body) return false;
+      const st = styleOf(node);
       const ovY = st.overflowY, ovX = st.overflowX;
-      const yOk = dy !== 0 && (ovY === "auto" || ovY === "scroll" || ovY === "overlay") && el.scrollHeight > el.clientHeight + 1;
-      const xOk = dx !== 0 && (ovX === "auto" || ovX === "scroll" || ovX === "overlay") && el.scrollWidth > el.clientWidth + 1;
+      const yOk = dy !== 0 && (ovY === "auto" || ovY === "scroll" || ovY === "overlay") && node.scrollHeight > node.clientHeight + 1;
+      const xOk = dx !== 0 && (ovX === "auto" || ovX === "scroll" || ovX === "overlay") && node.scrollWidth > node.clientWidth + 1;
       return yOk || xOk;
     };
-    let el = typeof document.elementFromPoint === "function" ? document.elementFromPoint(${x}, ${y}) : null;
-    while (el) {
+    for (let hops = 0; el && hops < ${MAX_SHADOW_ASCENT_HOPS}; hops += 1) {
       if (canScroll(el)) {
         const beforeTop = el.scrollTop, beforeLeft = el.scrollLeft;
         el.scrollBy({ left: dx, top: dy, behavior: "instant" });
         if (el.scrollTop !== beforeTop || el.scrollLeft !== beforeLeft) return true;
       }
-      el = el.parentElement;
+      el = nextParent(el);
+    }
+    if (win !== window) {
+      const beforeWinY = win.scrollY, beforeWinX = win.scrollX;
+      win.scrollBy({ left: dx, top: dy, behavior: "instant" });
+      if (win.scrollY !== beforeWinY || win.scrollX !== beforeWinX) return true;
     }
     const beforeY = window.scrollY, beforeX = window.scrollX;
     window.scrollBy({ left: dx, top: dy, behavior: "instant" });
@@ -267,9 +310,10 @@ const SCROLL_PROBE_WORLD_NAME = "goat2-scroll-probe";
 const SCROLL_PROBE_TIMEOUT_MS = 200;
 
 /**
- * Scroll offsets of the nearest scrollable container under `(x, y)` (the one `scrollAtPointViaCdp` would scroll),
- * or `{ left: 0, top: 0 }` when only the window scrolls there. Lets a wheel scroll be judged by what actually moved,
- * including inner containers such as virtualized tables. Only two finite numbers come back.
+ * Scroll offsets of the nearest scrollable container under `(x, y)` (the one `scrollAtPointViaCdp` would scroll,
+ * piercing open ShadowRoots and same-origin iframes), or `{ left: 0, top: 0 }` when only the window scrolls there.
+ * Lets a wheel scroll be judged by what actually moved, including inner containers such as Shadow DOM panels and
+ * virtualized tables. Only two finite numbers come back.
  */
 export async function scrollOffsetsAtPointViaCdp(
   sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
@@ -287,15 +331,22 @@ export async function scrollOffsetsAtPointViaCdp(
   } | null;
   if (typeof world?.executionContextId !== "number") return null;
   const expression = `(() => {
-    const scrollable = (el) => {
-      if (!el || el === document.documentElement || el === document.body) return false;
-      const st = getComputedStyle(el);
+    ${buildDeepElementHitSnippet(x, y)}
+    const scrollable = (node) => {
+      if (!node || node === doc.documentElement || node === doc.body || node === document.documentElement || node === document.body) return false;
+      const st = styleOf(node);
       const ok = (v) => v === "auto" || v === "scroll" || v === "overlay";
-      return (ok(st.overflowY) && el.scrollHeight > el.clientHeight + 1) || (ok(st.overflowX) && el.scrollWidth > el.clientWidth + 1);
+      return (ok(st.overflowY) && node.scrollHeight > node.clientHeight + 1) || (ok(st.overflowX) && node.scrollWidth > node.clientWidth + 1);
     };
-    let el = typeof document.elementFromPoint === "function" ? document.elementFromPoint(${x}, ${y}) : null;
-    while (el && !scrollable(el)) el = el.parentElement;
-    return el ? [Number(el.scrollLeft), Number(el.scrollTop)] : [0, 0];
+    let found = null;
+    for (let hops = 0; el && hops < ${MAX_SHADOW_ASCENT_HOPS}; hops += 1) {
+      if (scrollable(el)) {
+        found = el;
+        break;
+      }
+      el = nextParent(el);
+    }
+    return found ? [Number(found.scrollLeft), Number(found.scrollTop)] : [0, 0];
   })()`;
   const reply = (await sendCdp("Runtime.evaluate", {
     contextId: world.executionContextId,

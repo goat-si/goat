@@ -26,6 +26,7 @@ import { CONSOLE_KINDS, consoleText, cut, LOG_TIMESTAMP_THRESHOLD_MS, MAX_TRACKE
 
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
+import { createAgentActivityTracker, waitForDomDocumentReady } from "./AutomationTabReadiness.ts";
 
 export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
@@ -42,6 +43,8 @@ export function createAutomationPorts(deps: {
   /** Bounded wait after guest attach for the initial navigation to commit before settling openAgentTab (DF-804). */
   readonly openCommitWaitMs?: number;
   readonly egress?: AgentEgressOptions;
+  /** Notifies Manager when a tab's agent CDP lease or stepsInFlight transitions between idle and active. */
+  readonly onAgentActivityChange?: (runtimeTabId: string, active: boolean) => void;
 }) {
   const openWaitMs = deps.openWaitMs ?? 30_000;
   const openCommitWaitMs = Math.max(0, deps.openCommitWaitMs ?? 5_000);
@@ -154,6 +157,7 @@ export function createAutomationPorts(deps: {
   };
   /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
+  const activity = createAgentActivityTracker({ agentTabs, isDestroyed: () => destroyed, ...(deps.onAgentActivityChange ? { onChange: deps.onAgentActivityChange } : {}) });
   /** P3-09: held-input releases, in-flight agent input and outlived presses per tab (AutomationHeldInput.ts). */
   const heldInput = createHeldInputTracker();
   /** Idle agent tabs may hibernate; the agent's next step wakes them (AutomationAgentTabSleep.ts). */
@@ -193,6 +197,7 @@ export function createAutomationPorts(deps: {
     ledger.forThread(tab.threadKey).forgetTab(runtimeTabId);
     emit(runtimeTabId, tab, state, "closed");
     agentTabs.delete(runtimeTabId);
+    activity.clearTab(runtimeTabId);
     const settle = pendingOpens.get(runtimeTabId);
     if (settle) { pendingOpens.delete(runtimeTabId); settle(tab); }
     const settleCommit = pendingInitialCommits.get(runtimeTabId);
@@ -354,7 +359,7 @@ export function createAutomationPorts(deps: {
         const blocked = collabGuards.checkMutationAllowed(ref.tabId);
         if (blocked) return threadLedger().settle(requestId, blocked);
       }
-      if (touched) touched.stepsInFlight = (touched.stepsInFlight ?? 0) + 1;
+      if (touched) { touched.stepsInFlight = (touched.stepsInFlight ?? 0) + 1; activity.sync(ref.tabId); }
       try {
         await run();
         return threadLedger().settle(requestId, { kind: "dispatched", requestId, ref, at: now() });
@@ -363,7 +368,7 @@ export function createAutomationPorts(deps: {
         if (!skipCollabGuard) collabGuards.latchUnknownEffect(ref.tabId, requestId, fingerprint.split("|", 1)[0] ?? "effect", now());
         return threadLedger().settle(requestId, { kind: "unknown", requestId, ref, at: now(), reason: "lost_channel" });
       } finally {
-        if (touched) touched.stepsInFlight = Math.max(0, (touched.stepsInFlight ?? 1) - 1);
+        if (touched) { touched.stepsInFlight = Math.max(0, (touched.stepsInFlight ?? 1) - 1); activity.sync(ref.tabId); }
       }
     };
     const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
@@ -474,6 +479,7 @@ export function createAutomationPorts(deps: {
             pendingInitialCommits.delete(runtimeTabId);
           }
         }
+        await waitForDomDocumentReady({ tabs: deps.tabs, runtimeTabId, startedAt, openWaitMs, openCommitWaitMs, ...(deadlineAt !== undefined ? { deadlineAt } : {}), isCancelled: () => waited.closed || destroyed || disposed });
         const ref = refOf(runtimeTabId, waited);
         const landed = profile && !waited.closed ? await landAgentTabInProfile({ tabs: deps.tabs, runtimeTabId, threadKey, profile, url, deadlineAt, close: () => { deps.renderer.close({ threadKey, tabId }); finalizeClosedTab(runtimeTabId, waited, deps.tabs.state(runtimeTabId)); } }) : null;
         if (landed) return landed;
@@ -632,12 +638,14 @@ export function createAutomationPorts(deps: {
           leases.delete(leaseId);
           closeSharedLease();
           allLeases.delete(endLease);
+          activity.closeLease(ref.tabId);
           for (const off of offs.splice(0)) off();
           if (reason !== null) for (const listener of [...own]) listener({ kind: "lease_lost", ref, leaseId, reason });
         };
         leases.set(leaseId, { tabId: ref.tabId, end: endLease });
         const closeSharedLease = heldInput.openLease(ref.tabId);
         allLeases.add(endLease);
+        activity.openLease(ref.tabId);
         offs.push(
           session.onDetach(() => endLease("lease_lost")),
           session.onEvent((method, params) => {
@@ -972,6 +980,7 @@ export function createAutomationPorts(deps: {
       fence.clear(); sleep.dispose();
       collabGuards.clearAll();
       for (const endLease of [...allLeases]) endLease("disconnected");
+      activity.clearAll();
       for (const lc of [...liveControls]) { liveControls.delete(lc); void lc.disposeAll(); }
       for (const tab of agentTabs.values()) { tab.logs?.stop(); tab.logs = undefined; }
       for (const cleanup of [...popupCleanups.values()]) cleanup();
