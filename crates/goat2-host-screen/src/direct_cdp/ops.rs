@@ -55,8 +55,15 @@ async fn dispatch_core(
         "emulate" | "clear_storage" | "dialog" | "evaluate" | "pdf" => {
             super::ops_extra::run(handle, op, request).await
         }
-        // logs, fetch, upload, network, ws_frames, analyze, wait_for_download, export_har, route,
-        // unroute, live_frame, human_*, fill_*: Phase 2B. Refused before anything happens.
+        "live_frame" | "human_take_control" | "human_release_control" | "human_input" => {
+            super::ops_live::run(handle, op, request).await
+        }
+        "logs" => super::ops_logs::run(handle, request).await,
+        "upload" => super::ops_upload::run(handle, request, upload_roots).await,
+        "fetch" => super::ops_fetch::run(handle, request).await,
+        // network, ws_frames, analyze, wait_for_download, export_har, route, unroute, human_navigate
+        // (the Node helper serves none of these either), fill_* (the fallback port refuses them
+        // first): refused before anything happens.
         _ => refused("unsupported_op"),
     }
 }
@@ -175,6 +182,30 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
 /// hidden by layout, in open shadow roots), so redaction never depends on what is in view.
 const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
 
+/// Distinct sensitive values remembered per tab.
+const MAX_SEEN_SECRETS: usize = 1024;
+
+/// Adds `values` to the tab's seen secrets.
+fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]) {
+    for value in values {
+        if value.is_empty() || tab.seen_secrets.contains(value) {
+            continue;
+        }
+        if tab.seen_secrets.len() >= MAX_SEEN_SECRETS {
+            tab.seen_overflow = true;
+            return;
+        }
+        tab.seen_secrets.push(value.clone());
+    }
+}
+
+/// Every sensitive value seen on the tab while it lived; None when more were seen than are kept.
+pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+    handle
+        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.clone()))
+        .flatten()
+}
+
 /// The cookie values of the tab's browser context (read from the browser, so a dialog that blocks
 /// the page's scripts does not stop it).
 pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
@@ -207,11 +238,12 @@ pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bo
         return None;
     }
     let swept = handle.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
-    let values = swept["values"]
+    let values: Vec<String> = swept["values"]
         .as_array()?
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
+    handle.with_tab(|t| remember_secrets(t, &values));
     Some((values, swept["complete"].as_bool()?))
 }
 
@@ -366,34 +398,9 @@ async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         None | Some("png") => {}
         Some(_) => return refused("unsupported_op"),
     }
-    // The page's own scripts and every CSS/Web animation and transition are stopped for the capture:
-    // timers, rAF, handlers and animations cannot reveal or move anything between the collection and
-    // the pixels, and a DOM mutation during it refuses the shot (screenshotRedaction.ts freeze +
-    // mutation check). Cross-origin frames need no freeze: the collector masks their whole box, whose
-    // position the frozen parent document decides. Both are always turned back on.
-    let frozen = match freeze(handle, true).await {
-        Ok(()) => capture_frozen(handle).await,
-        Err(()) => Err(refused("redaction_refused")),
-    };
-    let _ = freeze(handle, false).await;
-    let (before, shot) = match frozen {
-        Ok(captured) => captured,
+    let masked = match masked_viewport_png(handle).await {
+        Ok(masked) => masked,
         Err(refusal) => return refusal,
-    };
-    let Some(png) = shot
-        .get("data")
-        .and_then(Value::as_str)
-        .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
-    else {
-        return refused("unavailable");
-    };
-    let masked = if before.decision.mask_all_text || before.collection.overflow {
-        png_mask::mask_all(&png)
-    } else {
-        png_mask::mask_png(&png, &mask_rects(&before), before.collection.dpr)
-    };
-    let Ok(masked) = masked else {
-        return refused("redaction_refused");
     };
     let Ok(image) = image::load_from_memory_with_format(&masked, image::ImageFormat::Png) else {
         return refused("redaction_refused");
@@ -409,4 +416,31 @@ async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         return refused("unavailable");
     }
     ok_value(value, false)
+}
+
+/// The viewport as a PNG with every field, flagged text run and opaque frame masked, or the refusal.
+/// Pixels never leave this function unmasked (screenshot and live_frame both encode from its result).
+pub(crate) async fn masked_viewport_png(handle: &TabHandle) -> Result<Vec<u8>, Value> {
+    // The page's own scripts and every CSS/Web animation and transition are stopped for the capture:
+    // timers, rAF, handlers and animations cannot reveal or move anything between the collection and
+    // the pixels, and a DOM mutation during it refuses the shot (screenshotRedaction.ts freeze +
+    // mutation check). Cross-origin frames need no freeze: the collector masks their whole box, whose
+    // position the frozen parent document decides. Both are always turned back on.
+    let frozen = match freeze(handle, true).await {
+        Ok(()) => capture_frozen(handle).await,
+        Err(()) => Err(refused("redaction_refused")),
+    };
+    let _ = freeze(handle, false).await;
+    let (before, shot) = frozen?;
+    let png = shot
+        .get("data")
+        .and_then(Value::as_str)
+        .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+        .ok_or_else(|| refused("unavailable"))?;
+    let masked = if before.decision.mask_all_text || before.collection.overflow {
+        png_mask::mask_all(&png)
+    } else {
+        png_mask::mask_png(&png, &mask_rects(&before), before.collection.dpr)
+    };
+    masked.map_err(|_| refused("redaction_refused"))
 }

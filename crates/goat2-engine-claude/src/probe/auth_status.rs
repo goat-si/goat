@@ -3,18 +3,7 @@
 use super::*;
 
 pub(super) fn auth(status: ServerProviderAuthStatus) -> ServerProviderAuth {
-    ServerProviderAuth {
-        status,
-        auth_type: None,
-        label: None,
-        email: None,
-        action: None,
-        can_logout: None,
-        subscription_sharing: None,
-        profile_id: None,
-        workspace_id: None,
-        endpoint: None,
-    }
+    ServerProviderAuth::with_status(status)
 }
 
 pub(super) struct AuthProbeStatus {
@@ -50,6 +39,7 @@ pub(super) fn apply_cloud_api_provider(auth: &mut ServerProviderAuth, api_provid
     }
     auth.status = ServerProviderAuthStatus::Authenticated;
     auth.can_logout = Some(false);
+    auth.source = Some(goat2_contracts::ProviderAuthSource::CloudIam);
     if let Some((auth_type, label)) = cloud_api_provider_metadata(trimmed) {
         auth.auth_type = Some(auth_type.to_owned());
         auth.label = Some(label.to_owned());
@@ -89,7 +79,9 @@ pub(super) fn parse_auth_status_with_meta(text: &str) -> AuthProbeStatus {
     // account whose limits these are, so one email in two organizations stays two accounts (v1
     // read the same id from the Claude config, ClaudeDriver.ts:270).
     result.workspace_id = non_empty("orgId").map(str::to_owned);
-    result.label = non_empty("subscriptionType")
+    let subscription_type = non_empty("subscriptionType");
+    result.plan_tier = subscription_type.map(str::to_owned);
+    result.label = subscription_type
         .or_else(|| non_empty("orgName"))
         .map(str::to_owned);
     let api_provider = non_empty("apiProvider");
@@ -143,6 +135,12 @@ pub(super) fn parse_auth_status_with_meta(text: &str) -> AuthProbeStatus {
         && cloud_api_provider_metadata(method_name).is_some()
     {
         apply_cloud_api_provider(&mut result, method_name);
+    } else if result.status == ServerProviderAuthStatus::Authenticated {
+        result.source = Some(if external_key_source || third_party_or_key_method {
+            goat2_contracts::ProviderAuthSource::ByokApiKey
+        } else {
+            goat2_contracts::ProviderAuthSource::SubscriptionOauth
+        });
     }
     let supports_rate_limits = result.status == ServerProviderAuthStatus::Authenticated
         && first_party_provider

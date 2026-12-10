@@ -1,10 +1,2 @@
-export class ThemeCssResourceError extends Error {
-  override readonly name = "ThemeCssResourceError";
-  constructor() {
-    super("Images in theme CSS are not supported. Use the background setting instead.");
-  }
-}
-
-export function isThemeCssResourceError(error: unknown): boolean {
-  return error instanceof Error && error.name === "ThemeCssResourceError";
-}
+// Moved to @goat2/client (Cut 3E): shared logic lives there; v1 callers keep this path.
+export * from "@goat2/client/theme-css-errors";

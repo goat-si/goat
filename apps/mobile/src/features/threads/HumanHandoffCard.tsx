@@ -36,6 +36,7 @@ import {
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Linking, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { ProtectedSecretValue } from "../../components/ui/ProtectedSecretValue";
 import { useEnvironmentScope } from "../../state/session";
 import { serverEnvironment, sshHost } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -369,9 +370,12 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
                 />
               ) : null}
               {human.userCode ? (
-                <Text selectable className="font-mono text-base text-foreground">
-                  {gt("Code: {code}", { code: human.userCode })}
-                </Text>
+                <ProtectedSecretValue
+                  value={human.userCode}
+                  label={gt("Verification code")}
+                  allowCopy
+                  editable={!busy && !offline}
+                />
               ) : null}
               {human.command ? (
                 <>

@@ -25,6 +25,12 @@ class GoatSecretInputModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("GoatSecretInput")
 
+    // Authoritative synchronous window-focus snapshot so JS cold-starts that boot while
+    // unfocused (e.g. notification shade or split-screen) start unarmed until focus returns.
+    Function("hasWindowFocus") {
+      appContext.currentActivity?.hasWindowFocus() ?: false
+    }
+
     View(GoatSecretInputView::class) {
       Prop("value") { view: GoatSecretInputView, value: String -> view.setValue(value) }
       Prop("placeholder") { view: GoatSecretInputView, value: String ->
@@ -44,7 +50,7 @@ class GoatSecretInputModule : Module() {
       }
       Prop("editable") { view: GoatSecretInputView, value: Boolean -> view.input.isEnabled = value }
       Prop("revealed") { view: GoatSecretInputView, value: Boolean -> view.setRevealed(value) }
-      Events("onChangeText", "onSubmit", "onInputFocus")
+      Events("onChangeText", "onSubmit", "onInputFocus", "onInputBlur")
     }
   }
 }
@@ -66,6 +72,7 @@ class GoatSecretInputView(context: Context, appContext: AppContext) : ExpoView(c
   private val onChangeText by EventDispatcher()
   private val onSubmit by EventDispatcher()
   private val onInputFocus by EventDispatcher()
+  private val onInputBlur by EventDispatcher()
   private var applyingValue = false
 
   // Values sent to JS that its state has not echoed back yet. An echo of an older value would
@@ -105,7 +112,10 @@ class GoatSecretInputView(context: Context, appContext: AppContext) : ExpoView(c
         }
       }
     )
-    input.setOnFocusChangeListener { _, hasFocus -> if (hasFocus) onInputFocus(mapOf<String, Any>()) }
+    input.setOnFocusChangeListener { _, hasFocus ->
+      if (hasFocus) onInputFocus(mapOf<String, Any>())
+      else onInputBlur(mapOf<String, Any>())
+    }
     input.setOnEditorActionListener { _, actionId, event ->
       if (actionId == EditorInfo.IME_ACTION_DONE || event?.keyCode == KeyEvent.KEYCODE_ENTER) {
         // Hardware Enter reports IME_NULL on Android 13 and earlier, and both key down and key up.

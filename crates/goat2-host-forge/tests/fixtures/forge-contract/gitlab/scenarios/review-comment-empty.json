@@ -1,0 +1,15 @@
+{
+  "name": "review-comment-empty",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "verdict": "comment",
+      "body": "",
+      "comments": []
+    }
+  },
+  "exchanges": []
+}

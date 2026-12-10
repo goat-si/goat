@@ -7,6 +7,7 @@ import { createContext, use, useDeferredValue, useEffect, useMemo, useState, typ
 import { Platform, TurboModuleRegistry, View, type TurboModule } from "react-native";
 
 import { mobilePreferencesAtom } from "../state/preferences";
+import { loadLocaleTranslations } from "./localeCatalogs";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
 import {
   FormattingLocaleContext,
@@ -15,14 +16,6 @@ import {
   useSafeGT,
   type SafeGTFn,
 } from "./safeGT";
-import de from "./translations/de.json";
-import es from "./translations/es.json";
-import fr from "./translations/fr.json";
-import ja from "./translations/ja.json";
-import ko from "./translations/ko.json";
-import ptBR from "./translations/pt-BR.json";
-import ru from "./translations/ru.json";
-import zh from "./translations/zh.json";
 
 // Screens import GT from here so the polyfills above always load first.
 export { useGTBase as useGT, useFormattingLocale, useSafeGT, type SafeGTFn };
@@ -60,22 +53,10 @@ function SafeGTBridge(props: {
   );
 }
 
-// Committed catalogs, so forks and offline installs never reach GT's CDN. English is the source.
-const TRANSLATIONS: Readonly<Record<string, Record<string, string>>> = {
-  es,
-  zh,
-  "pt-BR": ptBR,
-  fr,
-  de,
-  ja,
-  ko,
-  ru,
-};
-
 initializeGT({
   defaultLocale: DEFAULT_LOCALE,
   locales: [...SUPPORTED_LOCALES],
-  loadTranslations: async (locale: string) => TRANSLATIONS[locale] ?? {},
+  loadTranslations: loadLocaleTranslations,
 });
 
 // Read the device languages from gt-react-native's own native module: GT's getLocale() prefers

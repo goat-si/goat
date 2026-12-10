@@ -175,6 +175,10 @@ fn low(s: &str) -> bool {
 fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
+pub(crate) fn word_boundaries(text: &str, start: usize, end: usize) -> bool {
+    !text[..start].chars().next_back().is_some_and(word)
+        && !text[end..].chars().next().is_some_and(word)
+}
 fn matches_at(text: &str, pos: usize, needle: &str) -> bool {
     let Some(part) = text.get(pos..pos + needle.len()) else {
         return false;
@@ -217,12 +221,13 @@ impl DynamicSecretRedactor {
         };
         for raw in &snapshot.sensitive_values {
             let trimmed = raw.trim();
-            if low(trimmed) {
+            // Any non-blank value counts, however short; a blank one would only mask spacing.
+            if trimmed.is_empty() {
                 continue;
             }
             let short = trimmed.len() < 4 || short_digits(trimmed);
             for form in forms(raw) {
-                if form.len() >= 3 {
+                if !form.is_empty() {
                     let w = short || form.len() < 4 || short_digits(&form);
                     add(form, w);
                 }
@@ -232,7 +237,7 @@ impl DynamicSecretRedactor {
                 .all(|c| c.is_ascii_digit() || c.is_whitespace() || "+().-".contains(c))
             {
                 let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
-                if digits.len() >= 3
+                if !digits.is_empty()
                     && let Ok(v) = digits.parse::<f64>()
                 {
                     numbers.insert(v.to_bits());
@@ -271,11 +276,7 @@ impl DynamicSecretRedactor {
         while i < text.len() {
             let mut found = None;
             for (s, w) in &self.needles {
-                if matches_at(text, i, s)
-                    && (!*w
-                        || (!text[..i].chars().next_back().is_some_and(word)
-                            && !text[i + s.len()..].chars().next().is_some_and(word)))
-                {
+                if matches_at(text, i, s) && (!*w || word_boundaries(text, i, i + s.len())) {
                     found = Some(s.len());
                     break;
                 }

@@ -280,6 +280,15 @@ fn summary_of(
     if let Some(Some(reason)) = &tab.kept {
         summary["keptReason"] = Value::String(reason.clone());
     }
+    if let Some(popup) = &tab.popup {
+        // Popup URLs lose query and fragment (tabHandle.ts scrubPopupUrl for popups).
+        summary["url"] = Value::String(super::popup::scrub_popup_url(url));
+        summary["isPopup"] = Value::Bool(true);
+        summary["adopted"] = Value::Bool(popup.adopted);
+        if let Some(opener) = &popup.opener {
+            summary["openerTabId"] = Value::String(opener.clone());
+        }
+    }
     summary
 }
 
@@ -404,16 +413,28 @@ pub(crate) async fn select_tab(
                 tab.tab_ref(),
                 tab.url.clone(),
                 tab.title.clone(),
+                tab.popup.is_some(),
             )
         })
     };
-    let Some((tab_id, tab_ref, raw_url, raw_title)) = picked else {
+    let Some((tab_id, tab_ref, raw_url, raw_title, is_popup)) = picked else {
         return refused("tab_closed");
     };
     let Some(handle) = read_handle(browser, &tab_id, deadline) else {
         return refused("tab_closed");
     };
     let (url, title) = safe_page_text(&handle, &raw_url, &raw_title).await;
+    let url = if is_popup {
+        // Selecting a popup adopts it (the agent now drives it).
+        browser.with_tab(&tab_id, |t| {
+            if let Some(popup) = &mut t.popup {
+                popup.adopted = true;
+            }
+        });
+        super::popup::scrub_popup_url(&url)
+    } else {
+        url
+    };
     json!({
         "kind": "ok",
         "tabRef": tab_ref,

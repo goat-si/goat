@@ -129,17 +129,38 @@ impl AcpSession {
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
+        self.start_turn_stoppable(inputs, settings, gate, None)
+            .await
+    }
+
+    /// [AcpSession::start_turn_with] for a start handed over by a wrapper (the sign-in session)
+    /// that records the host's stop during the start in `stop`. It is read when this start marks
+    /// itself in flight, under the state lock: a stop recorded before then stops it here, and a
+    /// later one reaches it through [EngineSession::interrupt].
+    pub(super) async fn start_turn_stoppable(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+        stop: Option<&AtomicBool>,
+    ) -> TurnStartResult {
         let shared = &self.shared;
         if shared.exited.load(Ordering::SeqCst) || shared.closing.load(Ordering::SeqCst) {
             return TurnStartResult::Declined {
                 reason: "the agent process has ended".into(),
             };
         }
-        if shared.state.lock().expect("state").turn.is_some() {
-            return TurnStartResult::Declined {
-                reason: "a turn is already running".into(),
-            };
+        {
+            let mut state = shared.state.lock().expect("state");
+            if state.turn.is_some() || state.starting {
+                return TurnStartResult::Declined {
+                    reason: "a turn is already running".into(),
+                };
+            }
+            state.starting = true;
+            state.starting_stopped = stop.is_some_and(|stop| stop.load(Ordering::SeqCst));
         }
+        let _starting = StartInFlight(shared);
         if let Err(reason) = shared.apply_settings(settings).await {
             return TurnStartResult::Declined { reason };
         }
@@ -176,6 +197,11 @@ impl AcpSession {
             if state.turn.is_some() {
                 return TurnStartResult::Declined {
                     reason: "a turn is already running".into(),
+                };
+            }
+            if state.starting_stopped {
+                return TurnStartResult::Declined {
+                    reason: "GOAT stopped this turn before its prompt was sent".into(),
                 };
             }
             state.turn_counter += 1;
@@ -244,7 +270,13 @@ impl AcpSession {
             (turn_id, state.prompt_counter, turn_before)
         };
         match shared
-            .send_prompt(turn_id.clone(), prompt_seq, blocks, gate)
+            .send_prompt(
+                turn_id.clone(),
+                prompt_seq,
+                blocks,
+                gate,
+                settings.run_id.clone(),
+            )
             .await
         {
             Ok(()) => {
@@ -279,5 +311,20 @@ impl AcpSession {
                 }
             }
         }
+    }
+}
+
+/// Clears [State::starting] when the start ends, whichever way it ends.
+struct StartInFlight<'a>(&'a Shared);
+
+impl Drop for StartInFlight<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.starting = false;
+        state.starting_stopped = false;
     }
 }

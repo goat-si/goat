@@ -48,6 +48,13 @@ pub(crate) struct PendingDialog {
     pub(crate) message: String,
 }
 
+/// What makes a tab a popup: the root agent tab that opened it, and whether the agent selected it.
+#[derive(Clone, Debug)]
+pub(crate) struct PopupOf {
+    pub(crate) opener: Option<String>,
+    pub(crate) adopted: bool,
+}
+
 /// One open agent tab.
 pub(crate) struct TabEntry {
     pub(crate) tab_id: String,
@@ -64,6 +71,21 @@ pub(crate) struct TabEntry {
     pub(crate) surface_generation: u64,
     pub(crate) doc_generation: u64,
     pub(crate) controller: Controller,
+    /// A paired person's live-view hold on the tab (ops_live.rs).
+    pub(crate) live: super::ops_live::LiveState,
+    /// Console messages, exceptions and failed requests, redacted when read (ops_logs.rs).
+    pub(crate) logs: super::ops_logs::LogBuffer,
+    /// Private copies of uploaded files the page may still read, removed with the tab (ops_upload.rs).
+    pub(crate) uploads: super::ops_upload::TabUploads,
+    /// Set when a page opened this tab (popup.rs).
+    pub(crate) popup: Option<PopupOf>,
+    /// Every sensitive field value seen on this tab while it lived (ops.rs field_secrets), so log
+    /// text recorded while a value was present stays masked after the page clears it.
+    pub(crate) seen_secrets: Vec<String>,
+    /// More distinct values than are kept were seen: reads that depend on the set refuse.
+    pub(crate) seen_overflow: bool,
+    /// A background sweep runs (ops_logs.rs), and whether another was asked for meanwhile.
+    pub(crate) sweep: (bool, bool),
     pub(crate) needs_fresh_observe: bool,
     pub(crate) unknown_effect: bool,
     pub(crate) kept: Option<Option<String>>,

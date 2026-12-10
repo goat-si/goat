@@ -85,19 +85,19 @@ export function UsageDailyChart({ days, daily, metric, height }: UsageDailyChart
         <View style={{ height }} className="w-11 justify-between py-0.5">
           <Text
             numberOfLines={1}
-            className="text-right text-[10px] tabular-nums text-foreground-tertiary"
+            className="text-right text-3xs tabular-nums text-foreground-tertiary"
           >
             {formatCompact(scaleMax, metric)}
           </Text>
           <Text
             numberOfLines={1}
-            className="text-right text-[10px] tabular-nums text-foreground-tertiary"
+            className="text-right text-3xs tabular-nums text-foreground-tertiary"
           >
             {scaleMax > 0 ? formatCompact(scaleMax / 2, metric) : ""}
           </Text>
           <Text
             numberOfLines={1}
-            className="text-right text-[10px] tabular-nums text-foreground-tertiary"
+            className="text-right text-3xs tabular-nums text-foreground-tertiary"
           >
             0
           </Text>

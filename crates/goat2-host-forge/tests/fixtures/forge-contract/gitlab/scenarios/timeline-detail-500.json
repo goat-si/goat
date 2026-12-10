@@ -1,0 +1,229 @@
+{
+  "name": "timeline-detail-500",
+  "rpc": {
+    "method": "pr.timeline",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7/notes?per_page=100&page=1&order_by=created_at&sort=asc"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 10,
+            "body": "Please fix",
+            "created_at": "2026-01-01T00:00:00Z",
+            "author": {
+              "username": "bot-user",
+              "name": "Bot"
+            },
+            "type": "DiffNote",
+            "position": {
+              "new_path": "src/main.rs"
+            }
+          },
+          {
+            "id": 11,
+            "body": "Overview",
+            "created_at": "2026-01-02T00:00:00Z",
+            "author": {
+              "username": "alice"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7/commits?per_page=100&with_stats=true"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": "abcdef1",
+            "title": "Change",
+            "committed_date": "2026-01-03T00:00:00Z",
+            "author_name": "Alice",
+            "stats": {
+              "additions": 4,
+              "deletions": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7/discussions?per_page=100&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": "thread-1",
+            "notes": [
+              {
+                "id": 10,
+                "body": "Please fix",
+                "created_at": "2026-01-01T00:00:00Z",
+                "author": {
+                  "username": "bot-user",
+                  "name": "Bot"
+                },
+                "resolvable": true,
+                "resolved": false,
+                "position": {
+                  "position_type": "text",
+                  "new_path": "src/main.rs",
+                  "new_line": 42,
+                  "base_sha": "old",
+                  "start_sha": "old",
+                  "head_sha": "old"
+                }
+              }
+            ]
+          },
+          {
+            "id": "thread-2",
+            "notes": [
+              {
+                "id": 11,
+                "body": "Overview",
+                "created_at": "2026-01-02T00:00:00Z",
+                "author": {
+                  "username": "alice"
+                },
+                "resolvable": true,
+                "resolved": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iid: String!, $cursor: String) {\n  currentUser { username }\n  project(fullPath: $fullPath) {\n    mergeRequest(iid: $iid) {\n      awardEmoji { nodes { name user { username } } }\n      notes(first: 100, after: $cursor) {\n        pageInfo { hasNextPage endCursor }\n        nodes { id author { username bot } lastEditedAt lastEditedBy { username } resolved awardEmoji { nodes { name user { username } } } }\n      }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iid": "7",
+            "cursor": null
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "currentUser": {
+              "username": "alice"
+            },
+            "project": {
+              "mergeRequest": {
+                "awardEmoji": {
+                  "nodes": [
+                    {
+                      "name": "thumbsup",
+                      "user": {
+                        "username": "alice"
+                      }
+                    }
+                  ]
+                },
+                "notes": {
+                  "nodes": [
+                    {
+                      "id": "gid://gitlab/Note/10",
+                      "author": {
+                        "username": "bot-user",
+                        "bot": true
+                      },
+                      "lastEditedAt": "2026-01-04T00:00:00Z",
+                      "lastEditedBy": {
+                        "username": "alice"
+                      },
+                      "resolved": false,
+                      "awardEmoji": {
+                        "nodes": [
+                          {
+                            "name": "heart",
+                            "user": {
+                              "username": "alice"
+                            }
+                          },
+                          {
+                            "name": "heart",
+                            "user": {
+                              "username": "bob"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "pageInfo": {
+                    "hasNextPage": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7?include_diverged_commits_count=true"
+      },
+      "response": {
+        "status": 500,
+        "json": {
+          "message": "synthetic failure"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iid: String!) {\n  project(fullPath: $fullPath) {\n    mergeRequest(iid: $iid) {\n      userPermissions { adminMergeRequest }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iid": "7"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "project": {
+              "mergeRequest": {
+                "userPermissions": {
+                  "adminMergeRequest": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "optional": true
+    }
+  ]
+}

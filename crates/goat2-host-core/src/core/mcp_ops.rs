@@ -64,7 +64,8 @@ mod workspace_files;
 pub(crate) use self::child_start::*;
 #[cfg(test)]
 use self::inbox_watch::*;
-use self::screen_run::*;
+#[cfg(test)]
+use self::screen_run::image_size;
 use self::summaries::*;
 use self::thread_list::*;
 use self::workspace::*;
@@ -333,6 +334,12 @@ impl McpHost for Host {
     }
     fn artifacts_enabled(&self) -> bool {
         self.artifact_store().is_some()
+    }
+    fn asset_service(&self) -> Option<std::sync::Arc<crate::assets::AssetService>> {
+        Some(self.inner.files.assets().clone())
+    }
+    async fn media_caller_context(&self, c: &Caller) -> Option<crate::api::MediaCallerContext> {
+        crate::api::WsHost::thread_media_context(self, &c.thread_id).await
     }
     fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
         let rt = crate::channels::slack_runtime::runtime(self);

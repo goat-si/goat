@@ -12,7 +12,7 @@ const MAX_UPLOAD_FILE_BYTES: u64 = 100 * 1024 * 1024;
 
 /// RAII handle for a private (`0700` on Unix) upload staging directory.
 /// Automatically removes the staged file(s) when the owning tab closes or drops.
-pub(super) struct StagedUploadDir(PathBuf);
+pub(crate) struct StagedUploadDir(PathBuf);
 
 impl Drop for StagedUploadDir {
     fn drop(&mut self) {
@@ -22,10 +22,10 @@ impl Drop for StagedUploadDir {
 
 /// A verified upload file copied directly from its `O_NOFOLLOW`-opened file descriptor into a
 /// private host-owned staging directory so Chromium cannot observe a workspace TOCTOU swap.
-pub(super) struct StagedUpload {
-    pub(super) dir: StagedUploadDir,
-    pub(super) root: PathBuf,
-    pub(super) path: PathBuf,
+pub(crate) struct StagedUpload {
+    pub(crate) dir: StagedUploadDir,
+    pub(crate) root: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 fn sanitize_basename(name: &std::ffi::OsStr) -> String {
@@ -113,7 +113,7 @@ fn stage_from_open_file(
 /// Validates a single upload file path against `allowed_roots`, opens it symlink-free with
 /// `O_NOFOLLOW`, and stages its verified bytes from the open descriptor into a private `0700`
 /// directory so downstream browser consumption is immune to workspace TOCTOU swaps.
-pub(super) fn stage_upload_file_path(
+pub(crate) fn stage_upload_file_path(
     raw: &str,
     allowed_roots: &[PathBuf],
 ) -> Result<StagedUpload, &'static str> {

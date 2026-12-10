@@ -1,0 +1,59 @@
+{
+  "name": "contents-new",
+  "rpc": {
+    "method": "pr.diff_file_contents",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "changeType": "new",
+      "oldPath": "src/file",
+      "newPath": "src/file"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "old_path": "src/file",
+            "new_path": "src/file",
+            "diff": "@@ -1 +1 @@\n-old\n+new\n",
+            "new_file": true
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "diff_refs": {
+            "base_sha": "abc",
+            "head_sha": "def",
+            "start_sha": "abc"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/repository/files/src%2Ffile/raw?ref=def"
+      },
+      "response": {
+        "status": 200,
+        "body": "new\n"
+      }
+    }
+  ]
+}

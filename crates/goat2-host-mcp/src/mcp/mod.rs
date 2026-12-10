@@ -37,6 +37,7 @@ pub mod device_dispatch;
 // `host_status`) stay in goat2-host (PART_HOT Wave 2 W2-mcp).
 use goat2_host_ports::mcp::{docs, environment};
 pub mod extra_dispatch;
+pub mod media_gen;
 pub(crate) use goat2_host_ports::mcp::outbound;
 pub mod part5_ops;
 pub mod pending_request;
@@ -75,9 +76,9 @@ use listen_sessions::{
 };
 #[cfg(test)]
 use listen_sessions::{MAX_LISTEN_SESSIONS_HOST, MAX_LISTEN_SESSIONS_PER_CALLER};
-use listing::listed_tools;
 #[cfg(test)]
 use listing::{CORE_SIGNATURE_PATHS, core_signatures};
+use listing::{always_load_meta, listed_tools};
 pub(crate) use outside_client::{
     OUTSIDE_CLIENT_THREAD_REQUIRED_REASON, check_outside_client_policy,
 };

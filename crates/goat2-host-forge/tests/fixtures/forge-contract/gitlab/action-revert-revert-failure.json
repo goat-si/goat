@@ -1,0 +1,70 @@
+{
+  "name": "action-revert-revert-failure",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "revert"
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "title": "Test",
+          "state": "merged",
+          "target_branch": "main",
+          "merge_commit_sha": "abcdef1234567890abcdef1234567890abcdef12"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/v4/projects/team%2Frepo/repository/branches",
+        "json": {
+          "branch": "revert-abcdef12",
+          "ref": "main"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/v4/projects/team%2Frepo/repository/commits/abcdef1234567890abcdef1234567890abcdef12/revert",
+        "json": {
+          "branch": "revert-abcdef12"
+        }
+      },
+      "response": {
+        "status": 500,
+        "json": {
+          "message": "failure"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "DELETE",
+        "path": "/api/v4/projects/team%2Frepo/repository/branches/revert-abcdef12"
+      },
+      "response": {
+        "status": 204,
+        "body": ""
+      }
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "name": "action-revert-commits-several",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "revert"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "title": "Test",
+          "state": "merged",
+          "target_branch": "main"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7/commits?per_page=2"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b"
+          }
+        ]
+      }
+    }
+  ]
+}

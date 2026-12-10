@@ -126,6 +126,27 @@ fn key_lists_match_the_structs() {
         title: Some("Report".into()),
         extra: BTreeMap::new(),
     };
+    let media_gen = crate::media_gen::CompactMediaGenRef {
+        job_id: Some("job-1".into()),
+        kind: crate::media_gen::MediaKind::Video,
+        operation: Some(crate::media_gen::MediaOperation::GenerateVideo),
+        provider: Some("xai".into()),
+        model: Some("grok-imagine-video-1.5".into()),
+        attachment_id: Some("media-1".into()),
+        saved_path: Some("assets/clip.mp4".into()),
+        mime_type: Some("video/mp4".into()),
+        width: Some(1280.into()),
+        height: Some(720.into()),
+        duration_ms: Some(8000.into()),
+        sha256: Some("0".repeat(64)),
+        prompt: Some("A slow aerial shot".into()),
+        revised_prompt: Some("A slow aerial shot over pine trees".into()),
+        aspect_ratio: Some("16:9".into()),
+        reference_count: Some(2.into()),
+        keyframe_count: Some(1.into()),
+        status: Some("completed".into()),
+        extra: BTreeMap::new(),
+    };
     let top = CompactToolOutput {
         is_error: Some(true),
         thread_id: Some("t".into()),
@@ -146,10 +167,12 @@ fn key_lists_match_the_structs() {
         inner_calls_total: Some(1.into()),
         screen_run: Some(screen_run.clone()),
         artifact: Some(artifact.clone()),
+        media_gen: Some(media_gen.clone()),
         extra: BTreeMap::new(),
     };
     assert_eq!(names(&top), sorted(keys::TOP));
     assert_eq!(names(&artifact), sorted(keys::ARTIFACT));
+    assert_eq!(names(&media_gen), sorted(keys::MEDIA_GEN));
     assert_eq!(names(&html), sorted(keys::HTML));
     assert_eq!(names(&app), sorted(keys::APP));
     assert_eq!(names(&csp), sorted(keys::CSP));

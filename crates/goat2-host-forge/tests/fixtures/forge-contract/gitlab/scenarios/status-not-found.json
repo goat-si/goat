@@ -1,0 +1,21 @@
+{
+  "name": "status-not-found",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "user"
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "message": "Not found"
+        }
+      }
+    }
+  ]
+}

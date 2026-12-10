@@ -1,0 +1,44 @@
+{
+  "name": "review-stale",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "verdict": "comment",
+      "body": "",
+      "expectedHeadSha": "old",
+      "comments": [
+        {
+          "path": "a.rs",
+          "position": {
+            "kind": "added",
+            "newLine": 5
+          },
+          "body": "line comment"
+        }
+      ]
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "diff_refs": {
+            "base_sha": "base",
+            "head_sha": "head",
+            "start_sha": "start"
+          }
+        }
+      }
+    }
+  ]
+}
