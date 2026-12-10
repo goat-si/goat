@@ -11,7 +11,7 @@ fn closed_hosts_are_found_through_frames_and_open_roots() {
             {"nodeType": 1, "backendNodeId": 5, "shadowRoots": [{"shadowRootType": "closed"}]},
         ]}},
     ]});
-    assert_eq!(closed_shadow_hosts(&root), Some(vec![2, 5]));
+    assert_eq!(closed_root_nodes(&root), Some(vec![2, 5]));
 }
 
 #[test]
@@ -28,7 +28,7 @@ fn strings_include_attributes_text_and_pseudo_ids() {
     for _ in 0..600 {
         deep = json!({"nodeType": 1, "children": [deep]});
     }
-    assert!(closed_shadow_hosts(&deep).is_none());
+    assert!(closed_root_nodes(&deep).is_none());
 }
 
 #[test]
@@ -40,4 +40,25 @@ fn css_content_values_decode_to_the_printed_text() {
     assert_eq!(css_content_text(r#""a\31 b" 'c'"#), "a1bc");
     assert_eq!(css_content_text("counter(page)"), "counter(page)");
     assert_eq!(css_content_text("none"), "none");
+}
+
+#[test]
+fn closed_root_nodes_cover_hosts_and_everything_inside() {
+    let root = json!({"nodeType": 9, "children": [
+        {"nodeType": 1, "backendNodeId": 1, "shadowRoots": [{"shadowRootType": "closed", "children": [
+            {"nodeType": 1, "backendNodeId": 2, "children": [{"nodeType": 3, "backendNodeId": 3}]},
+            {"nodeType": 8, "backendNodeId": 4},
+        ]}]},
+        {"nodeType": 1, "backendNodeId": 5, "shadowRoots": [{"shadowRootType": "open", "children": [
+            {"nodeType": 1, "backendNodeId": 6},
+        ]}]},
+    ]});
+    assert_eq!(closed_root_nodes(&root), Some(vec![1, 2, 3]));
+    let many: Vec<Value> = (0..2_100)
+        .map(|i| json!({"nodeType": 1, "backendNodeId": 10 + i}))
+        .collect();
+    let big = json!({"nodeType": 1, "backendNodeId": 1, "shadowRoots": [{"shadowRootType": "closed", "children": many}]});
+    assert!(closed_root_nodes(&big).is_none());
+    assert!(quad_rect(&[0.0, 0.0, 10.0, 0.0, 10.0, 5.0, 0.0, 5.0]).is_some());
+    assert!(quad_rect(&[0.0, f64::NAN, 10.0, 0.0, 10.0, 5.0, 0.0, 5.0]).is_none());
 }

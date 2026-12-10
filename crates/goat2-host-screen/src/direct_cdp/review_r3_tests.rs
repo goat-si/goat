@@ -74,3 +74,36 @@ async fn pdf_refuses_secrets_in_generated_content_and_beforeprint_handlers_never
     );
     port.shutdown().await;
 }
+
+#[tokio::test]
+async fn screenshots_mask_closed_root_content_that_overflows_or_has_no_host_box() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|_| {
+        (
+            "text/html".to_owned(),
+            Vec::new(),
+            r#"<html><body style="margin:0;background:#fff">
+<div id="tiny" style="position:absolute;left:10px;top:10px;width:4px;height:4px;overflow:visible"></div>
+<div id="contents" style="display:contents"></div>
+<script>
+const put = (host, left, top) => { const r = host.attachShadow({mode: 'closed'}); const i = document.createElement('input'); i.type = 'password'; i.value = 'Overfl0wSecret'; i.style.cssText = 'position:absolute;left:' + left + 'px;top:' + top + 'px;width:300px;height:40px;border:0;background:#fff'; r.appendChild(i); };
+put(document.getElementById('tiny'), 400, 200);
+put(document.getElementById('contents'), 30, 500);
+document.title = 'built';
+</script></body></html>"#.to_owned(),
+        )
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    assert!(titled(&port, &tab, "built").await);
+    let (_, shot) = ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(shot.unwrap()["base64"].as_str().unwrap())
+        .unwrap();
+    let image = image::load_from_memory(&png).unwrap().to_rgba8();
+    // The overflowing field (host at 10,10; field at +400,+200) and the display:contents one.
+    assert_eq!(image.get_pixel(560, 230).0, [128, 128, 128, 255]);
+    assert_eq!(image.get_pixel(180, 520).0, [128, 128, 128, 255]);
+    assert_eq!(image.get_pixel(1000, 800).0, [255, 255, 255, 255]);
+    port.shutdown().await;
+}

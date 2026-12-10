@@ -42,64 +42,80 @@ pub(crate) fn walk(node: &Value, depth: usize, visit: &mut dyn FnMut(&Value) -> 
     true
 }
 
-/// Backend ids of every element hosting a closed shadow root.
-pub(crate) fn closed_shadow_hosts(root: &Value) -> Option<Vec<u64>> {
-    let mut hosts = Vec::new();
+/// Most nodes inside closed shadow roots a screenshot masks one by one before it refuses instead.
+pub(crate) const MAX_CLOSED_NODES: usize = 2_000;
+
+/// Backend ids of every node that can paint for a closed shadow root: each host, and every element
+/// and text node inside a closed root (nested roots and frames included). None past
+/// [MAX_CLOSED_NODES] or when the tree is too deep.
+pub(crate) fn closed_root_nodes(root: &Value) -> Option<Vec<u64>> {
+    let mut ids = Vec::new();
+    let mut ok = true;
     let complete = walk(root, 0, &mut |node| {
-        let closed = node["shadowRoots"]
-            .as_array()
-            .is_some_and(|roots| roots.iter().any(|r| r["shadowRootType"] == "closed"));
-        if closed && let Some(id) = node["backendNodeId"].as_u64() {
-            hosts.push(id);
+        for shadow in node["shadowRoots"].as_array().into_iter().flatten() {
+            if shadow["shadowRootType"] != "closed" {
+                continue;
+            }
+            ids.extend(node["backendNodeId"].as_u64());
+            ok &= walk(shadow, 0, &mut |inner| {
+                if matches!(inner["nodeType"].as_u64(), Some(1 | 3)) {
+                    ids.extend(inner["backendNodeId"].as_u64());
+                }
+                ids.len() <= MAX_CLOSED_NODES
+            });
         }
-        true
+        ok && ids.len() <= MAX_CLOSED_NODES
     });
-    complete.then_some(hosts)
+    (complete && ok).then(|| {
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    })
 }
 
-/// The viewport box of every closed shadow root's host, as opaque masks. A host with no box paints
-/// nothing and is skipped; None when the document cannot be read.
+fn quad_rect(quad: &[f64]) -> Option<RedactionRect> {
+    if quad.len() != 8 || quad.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let xs = [quad[0], quad[2], quad[4], quad[6]];
+    let ys = [quad[1], quad[3], quad[5], quad[7]];
+    let min = |v: [f64; 4]| v.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = |v: [f64; 4]| v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let (left, top) = (min(xs).max(0.0), min(ys).max(0.0));
+    let (right, bottom) = (max(xs), max(ys));
+    Some(RedactionRect {
+        x: left,
+        y: top,
+        width: (right - left).max(0.0),
+        height: (bottom - top).max(0.0),
+    })
+}
+
+/// Opaque masks over everything a closed shadow root paints: the content quads of its host and of
+/// every element and text node inside it, wherever they overflow to. A node without layout paints
+/// nothing (the browser has no quads for it); None when the document or a node cannot be read, or
+/// the roots hold too many nodes to mask (callers refuse).
 pub(crate) async fn closed_root_masks(handle: &TabHandle) -> Option<Vec<RedactionOpaque>> {
     let root = document(handle).await.ok()?;
     let mut masks = Vec::new();
-    for id in closed_shadow_hosts(&root)? {
-        let model = match handle
-            .cdp("DOM.getBoxModel", json!({"backendNodeId": id}))
+    for id in closed_root_nodes(&root)? {
+        let quads = match handle
+            .cdp("DOM.getContentQuads", json!({"backendNodeId": id}))
             .await
         {
-            Ok(model) => model,
+            Ok(quads) => quads,
             Err(OpError::Failed) => continue,
             Err(_) => return None,
         };
-        let quad: Vec<f64> = model["model"]["border"]
-            .as_array()?
-            .iter()
-            .filter_map(Value::as_f64)
-            .collect();
-        if quad.len() != 8 || quad.iter().any(|v| !v.is_finite()) {
-            return None;
-        }
-        let xs = [quad[0], quad[2], quad[4], quad[6]];
-        let ys = [quad[1], quad[3], quad[5], quad[7]];
-        let (x0, x1) = (
-            xs.iter().copied().fold(f64::INFINITY, f64::min),
-            xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        );
-        let (y0, y1) = (
-            ys.iter().copied().fold(f64::INFINITY, f64::min),
-            ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        );
-        let (left, top) = (x0.max(0.0), y0.max(0.0));
-        if x1 > left && y1 > top {
-            masks.push(RedactionOpaque {
-                reason: "closed_shadow".to_owned(),
-                rect: RedactionRect {
-                    x: left,
-                    y: top,
-                    width: x1 - left,
-                    height: y1 - top,
-                },
-            });
+        for quad in quads["quads"].as_array()? {
+            let points: Vec<f64> = quad.as_array()?.iter().filter_map(Value::as_f64).collect();
+            let rect = quad_rect(&points)?;
+            if rect.width > 0.0 && rect.height > 0.0 {
+                masks.push(RedactionOpaque {
+                    reason: "closed_shadow".to_owned(),
+                    rect,
+                });
+            }
         }
     }
     Some(masks)
