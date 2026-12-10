@@ -284,7 +284,7 @@ pub(super) fn build_cua_foreground_approval_request_opened(
         ));
     }
     context.push_str(
-        "\nApprove: this run only (can bring windows to the front and use foreground input). Decline: not in this run.",
+        "\nApprove: this run only (can bring windows to the front and use foreground input); if the run has ended, the run your answer starts. Decline: not in that run.",
     );
     let clamped_context = clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS);
     let now = crate::util::now_rfc3339();

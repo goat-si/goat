@@ -1,0 +1,74 @@
+# FullAccess computer use and approval cards when a report wakes the thread
+
+## Goal
+On a FullAccess thread the person is driving, foreground computer use works even when a remote
+report, a pull request watch update or a child report arrives seconds after the person's message.
+An open "Allow GOAT foreground computer use?" (or app approval) card stays open until the person
+answers it, stops the thread, or it expires; a report waking the thread never dismisses it.
+
+## Baseline & Audit Evidence
+Baseline `origin/goat2` b9b3010414 (2026-12-10).
+
+- Reported (owner, live coordinator, 2026-12-10): FullAccess coordinator got
+  `foreground_not_approved`; a foreground card asked for with a 15 minute expiry showed
+  "Dismissed Allow GOAT foreground computer use? request · GOAT" seconds after a lane report
+  (cc-02 Completed) arrived.
+- Observed (RED on b9b3010414, tests below): bug 1 reproduces: `full_access_run` is false for a
+  person's FullAccess run once a remote report and a host System wake are steered into it. Bug 2
+  reproduces: the card is resolved `cancel` with text "the run ended" when the asking turn ends;
+  the report then starts the next run, which is why the dismissal looked tied to the report.
+- Inferred from code (b9b3010414):
+  - `crates/goat2-host-cua/src/cua/desk_log/log_reads.rs` `inspect_run_inputs_in` returns
+    `Unauthorized` for any run input that is neither person, verified agent nor (when allowed)
+    child wake, so one relayed report poisons the person's run.
+  - `crates/goat2-host-cua/src/cua/desk_log.rs` `DeskEvents::keep` dropped System inputs, so a
+    PR watch update steered into a run looked like an unknown input in the desk's view.
+  - `crates/goat2-host-core/src/core/actor/finish.rs` `finish_run_body` cancels every open
+    `cua_` and grant request of the run at its end, whatever the outcome.
+  - The foreground and app approval ids are per (thread, run) (`desk_log/ids.rs`), so an answer
+    given after the run ended decided nothing for later runs and reached no agent.
+
+## Decisions
+- Host wakes are data. New `is_host_wake_input`: an input with no author, sender, creation source
+  or kind that comes from a child or remote peer (`InputSource::Child`), or is a host System wake
+  keyed `pr-watch:` / `background-wait:`. In a run holding at least one person-authored input,
+  such wakes never make the run untrusted, and their child-wake checks are skipped. Scheduled
+  firings, Slack messages, agent sends from non-ancestors and agent-created inputs imitating a wake
+  key still fail closed. `person_started_in` takes the same rule for a batched start.
+- Boundary kept (#4917): a run with no person input (started only by a report or PR watch wake)
+  is still untrusted remote data: no FullAccess auto-admission, foreground needs the card. Owner
+  rule "never blocked because a wake woke the thread between user turns" is met by bug 2's fix:
+  the card the agent opens in that wake run survives and, once answered, carries to the next run.
+- Person cards (computer_use.request foreground or app approval, `is_person_cua_card`) outlive a
+  run that ends `completed`, `failed` or `unknown`. An `interrupted` end (the person's Stop or
+  stop-and-send) still cancels them. Other desk requests (permissions, resume, Esc stop) and grant
+  requests still close with their run.
+- Expiry: `bot::expiry` also closes a person card whose run is no longer active once its
+  `expiresAt` passed, or 15 minutes after it opened when it names none
+  (`PERSON_CARD_DEFAULT_TTL_MINUTES`). Expired decides nothing.
+- Late answer: answering such a card after its run ended appends the person's follow-up input
+  `answer:<requestId>` (person-attributed: the person clicked) so the agent wakes, and the run that
+  input starts records the same decision under its own request id in its `run.started` append, so
+  the desk and `computer_use.request` read it unchanged. The carry is in memory only: after a host
+  restart the answer still reaches the agent and the agent asks again.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| goat2_fix-fullaccess-cua-wake-dismiss | Fix-FullAccess-CUA-Wake | both bugs | see PR (2026-12-10) |
+
+## Verification Proofs
+- RED on b9b3010414 + tests: `cargo test -p goat2-host-cua --lib desk_log::log_reads` ->
+  `person_run_with_concurrent_host_wakes_stays_authorized` FAILED (left Unauthorized);
+  `cargo test -p goat2-host-core --lib wake_lifecycle` ->
+  `full_access_person_run_keeps_foreground_when_report_and_pr_watch_wakes_steer_in` FAILED,
+  `open_foreground_card_survives_report_wakes_and_turn_end_until_the_person_answers` FAILED
+  (`outcome: Cancel, text: "the run ended"`); boundary tests passed before and after.
+- GREEN: see the PR body for the commands and results on the branch head.
+
+## Open Gaps
+- The late-answer carry does not survive a host restart between the answer and the next run's
+  start (the agent asks again; nothing is granted wrongly).
+- An idle thread's Stop does not close a card left by an ended run; the person dismisses the card
+  itself (Cancel).
+

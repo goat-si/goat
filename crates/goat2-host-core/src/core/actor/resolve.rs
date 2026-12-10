@@ -3,6 +3,42 @@
 use super::*;
 
 impl Actor {
+    /// The decisions a person gave late (a computer use card answered after its run ended, see
+    /// [Actor::resolve_inner]) for the inputs that start `run`: each card's request for `run`,
+    /// opened and resolved with the person's outcome in the same append as `run.started`, so
+    /// every reader of the run's approvals (the desk, `computer_use.request`) sees the decision.
+    pub(super) fn carry_cua_answers(&mut self, run: &RunId, inputs: &[InputId]) -> Vec<LogEvent> {
+        let thread = self.id.clone();
+        let mut carried = std::collections::HashSet::new();
+        let mut events = Vec::new();
+        self.carried_cua_answers.retain(|(input, card, outcome)| {
+            if !inputs.contains(input) {
+                return true;
+            }
+            if let Some(base) = crate::cua::desk::person_card_base_for(&thread, card, run)
+                && carried.insert(base.clone())
+            {
+                let mut opened = card.clone();
+                opened.request_id = base.clone();
+                opened.run_id = Some(run.clone());
+                opened.item = None;
+                opened.item_id = None;
+                opened.opened_at = None;
+                opened.expires_at = None;
+                events.push(LogEvent::RequestOpened(opened));
+                events.push(LogEvent::RequestResolved(RequestResolved {
+                    request_id: base,
+                    outcome: outcome.clone(),
+                    option_id: None,
+                    text: Some(format!("the person's answer to {}", card.request_id)),
+                    answers: None,
+                }));
+            }
+            false
+        });
+        events
+    }
+
     #[inline(never)]
     pub(super) fn resolve(&mut self, r: Resolution) -> BoxFuture<'_, Result<(), Refusal>> {
         Box::pin(self.resolve_inner(r))
@@ -53,10 +89,30 @@ impl Actor {
         }
         // An agent's own ask closes `expired` only once its expiresAt passed (the host's
         // expiry timer, v1 DecisionInbox.expire); nobody answers it that way early.
+        let active_run = match &self.phase {
+            Phase::Running(run) => Some(run.run_id.clone()),
+            _ => None,
+        };
         let expiring = r.outcome == RequestOutcome::Expired
-            && (crate::bot::asks::is_agent_ask(&request)
+            && (((crate::bot::asks::is_agent_ask(&request)
                 || crate::bot::escalation::is_request(&request.request_id))
-            && crate::bot::asks::expired(&request);
+                && crate::bot::asks::expired(&request))
+                || crate::cua::desk::person_card_due(
+                    &self.id,
+                    &request,
+                    active_run.as_ref(),
+                    chrono::Utc::now(),
+                ));
+        // A person answered their computer use card after its run ended (it stays open past a
+        // normal run end: finish.rs). The answer reaches the agent as the person's own follow-up
+        // and the run it starts carries the decision (begin_run.rs), so an Approve is not lost
+        // with the run that asked.
+        let late_card_answer = crate::cua::desk::is_person_cua_card(&self.id, &request)
+            && request.run_id.as_ref() != active_run.as_ref()
+            && matches!(
+                r.outcome,
+                RequestOutcome::Accept | RequestOutcome::AcceptForSession | RequestOutcome::Decline
+            );
         let allowed = expiring
             || match &request.kind {
                 RequestKind::Resend => {
@@ -351,12 +407,43 @@ impl Actor {
                 target_boundary: None,
                 model_override: None,
             })
+        } else if late_card_answer {
+            let decision = match r.outcome {
+                RequestOutcome::Decline => "declined it",
+                RequestOutcome::AcceptForSession => "allowed it for this conversation",
+                _ => "approved it for the run this message starts",
+            };
+            Some(NewInput {
+                caller_run: None,
+                from: InputSource::User,
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                text: format!(
+                    "[GOAT: after your run ended, the person answered your computer use request \"{}\": they {decision}.]",
+                    request.summary
+                ),
+                attachments: Vec::new(),
+                context_records: Vec::new(),
+                mode: Some(InputMode::Followup),
+                client_request_id: format!("answer:{}", r.request_id),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
+                model_override: None,
+            })
         } else {
             None
         };
         if let Some(input) = answer_input {
-            self.accept_with(input, vec![LogEvent::RequestResolved(resolved)], false)
+            let ack = self
+                .accept_with(input, vec![LogEvent::RequestResolved(resolved)], false)
                 .await?;
+            if late_card_answer {
+                self.carried_cua_answers
+                    .push((ack.input_id, request.clone(), r.outcome.clone()));
+            }
         } else {
             // v1 Orchestrator.ts:8333-8347: answering an engine's question ends a snooze (a
             // cancelled or declined question leaves it), decided on the card the batch commits

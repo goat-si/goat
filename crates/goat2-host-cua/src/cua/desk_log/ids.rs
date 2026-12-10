@@ -97,6 +97,44 @@ pub fn is_attempt_of(id: &RequestId, base: &RequestId) -> bool {
     attempt_number(id, base).is_some()
 }
 
+/// The request a person's computer use card stands for in `run`: the run's foreground approval
+/// or its approval of the card's app. `None` when `opened` is no such card (a permissions or
+/// resume request, a code-cell approval, a revoke, anything not engine-origin).
+pub fn person_card_base_for(
+    thread: &ThreadId,
+    opened: &goat2_contracts::RequestOpened,
+    run: &RunId,
+) -> Option<RequestId> {
+    if opened.origin != Some(goat2_contracts::RequestOrigin::Engine)
+        || opened.kind != goat2_contracts::RequestKind::Approval
+        || opened.code_cell_approval.is_some()
+    {
+        return None;
+    }
+    let own_run = opened.run_id.as_ref()?;
+    if is_attempt_of(&opened.request_id, &foreground_request_id(thread, own_run)) {
+        return Some(foreground_request_id(thread, run));
+    }
+    let app = opened.computer_use_app.as_ref()?;
+    is_attempt_of(&opened.request_id, &request_id(thread, own_run, &app.app))
+        .then(|| request_id(thread, run, &app.app))
+}
+
+/// Whether `opened` is a person's computer use card (`computer_use.request` foreground or app
+/// approval, any attempt). Owner 2026-12-10: such a card stays open after its run ends normally
+/// (a report waking the thread or the asking turn ending never dismisses it); only the person's
+/// answer, the person's Stop or its expiry closes it.
+pub fn is_person_cua_card(thread: &ThreadId, opened: &goat2_contracts::RequestOpened) -> bool {
+    opened
+        .run_id
+        .as_ref()
+        .is_some_and(|run| person_card_base_for(thread, opened, run).is_some())
+}
+
+/// How long a person's computer use card that names no `expiresAt` stays open after its run
+/// ended, counted from when it opened.
+pub const PERSON_CARD_DEFAULT_TTL_MINUTES: i64 = 15;
+
 /// The base id of a person's revokes of `app`'s Always allow in `thread`; revoke n is
 /// `<base>_<n>`. A revoke is an engine-origin, runless Approval request opened and resolved
 /// Withdrawn in one append (an audit row in the conversation); only the desk writes

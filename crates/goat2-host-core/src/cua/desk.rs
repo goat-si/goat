@@ -85,8 +85,43 @@ pub use super::desk_log::{
     CuaProvenanceHost, DeskEvents, DispatchedInputRef, RunInputProvenance, always_allowed_apps_in,
     always_allowed_in, answer_of, foreground_request_id, inspect_run_inputs_in, is_desk_request,
     is_dispatched_agent_input, is_full_access_cua_run_with_views, is_full_access_cua_thread,
-    is_top_level_full_access_person_facing_thread, mentioned_app_admitted_in,
-    open_permission_request, permission_request_id, person_facing_thread, person_started_in,
-    request_id, resume_request_id, revoke_request_base, run_inputs_authorized_in,
+    is_host_wake_input, is_person_cua_card, is_top_level_full_access_person_facing_thread,
+    mentioned_app_admitted_in, open_permission_request, permission_request_id,
+    person_card_base_for, person_facing_thread, person_started_in, request_id, resume_request_id,
+    revoke_request_base, run_inputs_authorized_in,
 };
 pub(crate) use approval::is_full_access_cua_run;
+
+/// Whether a person's computer use card ([is_person_cua_card]) left open by a run that has
+/// ended is past its time: its `expiresAt`, else
+/// [super::desk_log::PERSON_CARD_DEFAULT_TTL_MINUTES] after it
+/// opened (`openedAt`, which the fold stamps on every open request from its log line); a card
+/// with neither is due at once, as it was closed with its run before.
+pub(crate) fn person_card_expired(
+    opened: &RequestOpened,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    let parse = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    if let Some(at) = opened.expires_at.as_deref() {
+        return parse(at).is_none_or(|at| at <= now);
+    }
+    match opened.opened_at.as_deref() {
+        Some(at) => parse(at).is_none_or(|at| {
+            at + chrono::Duration::minutes(super::desk_log::PERSON_CARD_DEFAULT_TTL_MINUTES) <= now
+        }),
+        None => true,
+    }
+}
+
+/// Whether `opened` is a person's computer use card left open by a run that is no longer
+/// `active` on `thread`, and past its time ([person_card_expired]): the expiry sweep closes it.
+pub(crate) fn person_card_due(
+    thread: &ThreadId,
+    opened: &RequestOpened,
+    active: Option<&RunId>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    is_person_cua_card(thread, opened)
+        && opened.run_id.as_ref() != active
+        && person_card_expired(opened, now)
+}

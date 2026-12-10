@@ -17,15 +17,17 @@ mod log_reads;
 mod provenance;
 
 pub use ids::{
-    ASK_PREFIX, REVOKED_PREFIX, approval_app, attempt_id, attempt_number, clamp_summary,
-    foreground_request_id, is_attempt_of, open_permission_request, permission_request_id,
-    request_id, resume_request_id, revoke_request_base, revoked_app, valid_computer_use_app,
+    ASK_PREFIX, PERSON_CARD_DEFAULT_TTL_MINUTES, REVOKED_PREFIX, approval_app, attempt_id,
+    attempt_number, clamp_summary, foreground_request_id, is_attempt_of, is_person_cua_card,
+    open_permission_request, permission_request_id, person_card_base_for, request_id,
+    resume_request_id, revoke_request_base, revoked_app, valid_computer_use_app,
 };
 pub use log_reads::{
     ChildWakeRef, DispatchedInputRef, RequestState, RunInputProvenance, active_run_allowed_app,
     always_allowed_apps_in, always_allowed_in, answer_of, inspect_run_inputs_in, is_desk_request,
-    is_dispatched_agent_input, is_person_authored_input, mentioned_app_admitted_in,
-    person_facing_thread, person_started_in, request_state_in, run_inputs_authorized_in,
+    is_dispatched_agent_input, is_host_wake_input, is_person_authored_input,
+    mentioned_app_admitted_in, person_facing_thread, person_started_in, request_state_in,
+    run_inputs_authorized_in,
 };
 pub use provenance::{
     CuaProvenanceHost, DispatchedInputRuns, full_access_cua_ancestry,
@@ -51,6 +53,11 @@ pub struct DeskEvents;
 fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::InputAccepted {
     let mut slim = crate::gate_log::slim_input(input);
     if matches!(input.from, InputSource::Child { .. }) && input.kind.is_none() {
+        slim.client_request_id = input.client_request_id.clone();
+        return slim;
+    }
+    if input.from == InputSource::System && is_host_wake_input(input) {
+        // Only the key's wake prefix matters to the readers (`is_host_wake_input`).
         slim.client_request_id = input.client_request_id.clone();
         return slim;
     }
@@ -88,6 +95,7 @@ impl crate::gate_log::Selector for DeskEvents {
             LogEvent::InputAccepted(input)
                 if input.from == InputSource::User
                     || is_dispatched_agent_input(input)
+                    || is_host_wake_input(input)
                     || (matches!(input.from, InputSource::Child { .. })
                         && input.kind.is_none()) =>
             {
