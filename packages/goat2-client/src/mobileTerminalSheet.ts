@@ -90,3 +90,84 @@ export function homeRelativeCd(path: string): string | null {
 export function isHomeRelative(path: string): boolean {
   return path === HOME_FOLDER || path.startsWith("~/");
 }
+
+// The phone's terminal launcher (New terminal sheet) for people with many machines: a searchable machine list with
+// recent machines pinned on top, each row carrying its platform and whether it can open a terminal now.
+
+/** The launcher shows its machine search from this many machines on; fewer fit on screen without one. */
+export const TERMINAL_MACHINE_SEARCH_MIN = 5;
+/** At most this many machines are pinned under Recent. */
+export const RECENT_MACHINE_LIMIT = 3;
+
+export interface LauncherMachine {
+  readonly id: string;
+  readonly label: string;
+  readonly online: boolean;
+  /** Newest activity on that machine (ms since epoch), or 0 when the phone has seen none. */
+  readonly lastUsedAt: number;
+}
+
+export interface LauncherMachineRow extends LauncherMachine {
+  readonly disabled: boolean;
+}
+
+export interface LauncherMachineList {
+  readonly searchVisible: boolean;
+  /** Pinned recent machines; empty while a search is typed or when there are too few machines to need it. */
+  readonly recent: readonly LauncherMachineRow[];
+  /** Every other machine (or every match while searching): online first, then by name. */
+  readonly others: readonly LauncherMachineRow[];
+}
+
+function searchKey(text: string): string {
+  return text.normalize("NFC").toLowerCase().trim();
+}
+
+function byOnlineThenName(a: LauncherMachine, b: LauncherMachine): number {
+  if (a.online !== b.online) return a.online ? -1 : 1;
+  return a.label.localeCompare(b.label);
+}
+
+function recentOrder(lastPickedId: string | null) {
+  return (a: LauncherMachine, b: LauncherMachine): number => {
+    if (a.id === lastPickedId) return -1;
+    if (b.id === lastPickedId) return 1;
+    return b.lastUsedAt - a.lastUsedAt;
+  };
+}
+
+const toRow = (machine: LauncherMachine): LauncherMachineRow => ({ ...machine, disabled: !machine.online });
+
+export function terminalLauncherMachines(input: {
+  readonly machines: readonly LauncherMachine[];
+  readonly lastPickedId: string | null;
+  readonly query: string;
+}): LauncherMachineList {
+  const searchVisible = input.machines.length >= TERMINAL_MACHINE_SEARCH_MIN;
+  const query = searchVisible ? searchKey(input.query) : "";
+  if (query.length > 0) {
+    const matches = input.machines.filter((machine) => searchKey(machine.label).includes(query));
+    return { searchVisible, recent: [], others: [...matches].sort(byOnlineThenName).map(toRow) };
+  }
+  const recent = searchVisible
+    ? input.machines
+        .filter((machine) => machine.id === input.lastPickedId || machine.lastUsedAt > 0)
+        .sort(recentOrder(input.lastPickedId))
+        .slice(0, RECENT_MACHINE_LIMIT)
+    : [];
+  const pinned = new Set(recent.map((machine) => machine.id));
+  const others = input.machines.filter((machine) => !pinned.has(machine.id)).sort(byOnlineThenName);
+  return { searchVisible, recent: recent.map(toRow), others: others.map(toRow) };
+}
+
+/** The machine the launcher starts on: the last one picked if it is online, else the most recently used online one. */
+export function defaultLauncherMachineId(
+  machines: readonly LauncherMachine[],
+  lastPickedId: string | null,
+): string | null {
+  const online = machines.filter((machine) => machine.online);
+  const picked = online.find((machine) => machine.id === lastPickedId);
+  if (picked !== undefined) return picked.id;
+  const used = online.filter((machine) => machine.lastUsedAt > 0).sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
+  return used?.id ?? [...online].sort(byOnlineThenName)[0]?.id ?? null;
+}
