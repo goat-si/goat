@@ -99,16 +99,14 @@ export interface BrowserDownloadManager {
   readonly dispose: () => void;
 }
 
-const utf8ByteLength = (value: string): number => Buffer.byteLength(value, "utf8");
-
 /** Slices `value` to at most `maxBytes` UTF-8 bytes without splitting multi-byte code points or surrogate pairs. */
 const sliceUtf8Bytes = (value: string, maxBytes: number): string => {
   if (maxBytes <= 0 || value.length === 0) return "";
-  if (utf8ByteLength(value) <= maxBytes) return value;
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
   let bytes = 0;
   let end = 0;
   for (const ch of value) {
-    const chBytes = utf8ByteLength(ch);
+    const chBytes = Buffer.byteLength(ch, "utf8");
     if (bytes + chBytes > maxBytes) break;
     bytes += chBytes;
     end += ch.length;
@@ -159,10 +157,10 @@ export const sanitizeDownloadFilename = (raw: string): string => {
     cleaned = `_${cleaned}`;
   }
 
-  if (utf8ByteLength(cleaned) > MAX_FILENAME_UTF8_BYTES) {
+  if (Buffer.byteLength(cleaned, "utf8") > MAX_FILENAME_UTF8_BYTES) {
     const dot = cleaned.lastIndexOf(".");
     const ext = dot > 0 ? cleaned.slice(dot) : "";
-    const extBytes = utf8ByteLength(ext);
+    const extBytes = Buffer.byteLength(ext, "utf8");
     if (extBytes > 0 && extBytes <= MAX_PRESERVED_EXT_UTF8_BYTES && extBytes < MAX_FILENAME_UTF8_BYTES) {
       const stem = sliceUtf8Bytes(cleaned.slice(0, dot), MAX_FILENAME_UTF8_BYTES - extBytes).replace(
         /[.\s]+$/,

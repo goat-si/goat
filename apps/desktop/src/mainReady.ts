@@ -34,9 +34,8 @@ export function logDesktopStartup(input: {
   readonly engineHelperRuntime: "standalone-node" | "electron-run-as-node" | null;
   readonly forgeHelperEntry: string | null;
   readonly browserHelperEntry: string | null;
-  readonly speechHelperEntry: string | null;
 }): void {
-  const { log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart, engineHelperEntry, engineHelperRuntime, forgeHelperEntry, browserHelperEntry, speechHelperEntry } = input;
+  const { log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart, engineHelperEntry, engineHelperRuntime, forgeHelperEntry, browserHelperEntry } = input;
   log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
   if (hostStart.command !== hostBinary) log(`host starts through ${hostStart.command}`);
   if (hostStart.launcherMissing) {
@@ -49,7 +48,6 @@ export function logDesktopStartup(input: {
   );
   log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
   log(`browser helper: ${browserHelperEntry ?? "none (headless browser helper is unavailable)"}`);
-  log(`speech helper: ${speechHelperEntry ?? "none (local voice input is unavailable)"}`);
   setDesktopAboutPanel(DISPLAY_NAME, versionLabel);
 }
 

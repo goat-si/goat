@@ -68,22 +68,24 @@ export function useProjectScriptRunError(threadId: string | null) {
  * watches the projects feed only for a thread without a folder. */
 export function useThreadTerminalCwd(threadId: string | null, cwd: string | null): string | null {
   const client = useOptionalHostClient();
+  const machine = useRemoteThreadMachine(threadId);
   const state = useSyncExternalStore(client?.subscribe ?? noSubscribe, () => {
     if (client === null || threadId === null) return "none";
     const card = findThreadCard(client.getSnapshot().state.cards, threadId);
     if (isLegacyWorktreeCard(card) || isWorktreeCardNotReady(card)) return "blocked";
     if (cwd) return "cwd";
-    return card?.projectId && !card.machine ? `project:${card.projectId}` : "none";
+    return card?.projectId ? `project:${card.projectId}` : "none";
   });
   const projectId = state.startsWith("project:") ? state.slice("project:".length) : null;
-  const feed = useSyncExternalStore(
-    (onChange) => subscribeProjectFeed(client, projectId, onChange),
+  const localFeed = useSyncExternalStore(
+    (onChange) => subscribeProjectFeed(client, machine ? null : projectId, onChange),
     () => readProjectFeed(client),
     () => NO_PROJECTS,
   );
+  const remoteFeed = useMachineProjects(projectId ? machine : null);
   if (state === "blocked") return null;
   if (cwd) return cwd;
-  return threadProjectScriptsOf(projectId, feed).project?.workspaceRoot || null;
+  return threadProjectScriptsOf(projectId, remoteFeed ?? localFeed).project?.workspaceRoot || null;
 }
 
 const NO_PROJECTS: ProjectsFeed = { projects: [], unavailable: null };

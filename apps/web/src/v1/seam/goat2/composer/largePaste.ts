@@ -1,9 +1,19 @@
+import {
+  buildPastedTextChipMeta,
+  canUnwrapPastedTextInline,
+  classifyComposerPaste,
+  countPastedTextLines,
+  formatComposerByteSize,
+  unwrapPastedTextInline,
+  utf8Length,
+  type ComposerPasteClassification,
+  type UnwrapPastedTextResult,
+} from "@goat2/client";
 import { webT } from "../../../../i18n/index.ts";
-// Large-paste auto-collapse (>= 32KB UTF-8) and Cmd/Ctrl+Shift+V paste-as-plain-text helpers.
-// Adapted from GOAT v1 packages/client-runtime/src/textPaste.ts and apps/web/src/lib/desktopPasteAsText.ts
-// (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 
-export const LARGE_PASTE_THRESHOLD_BYTES = 32 * 1024;
+// Unified long-paste auto-collapse (>= 5 KiB UTF-8 or >= 25 lines) and Cmd/Ctrl+Shift+V paste-as-plain-text helpers.
+// Core thresholds, metadata, smart bypasses, and reverse-state unwrap live in @goat2/client so Web and Mobile stay in parity.
+
 export const DESKTOP_PASTE_AS_TEXT_EVENT = "goat:paste-as-text";
 export const PASTE_AS_TEXT_ARM_WINDOW_MS = 1500;
 
@@ -14,28 +24,23 @@ export interface LargePasteChip {
   readonly lineCount: number;
   readonly createdAt: string;
   readonly label: string;
+  readonly fileName: string;
+  readonly preview: string;
+  readonly estimatedTokens: number;
+  readonly contentHash: string;
+  readonly canInlineUnwrap: boolean;
 }
 
-const textEncoder = new TextEncoder();
-
 export function utf8ByteLength(text: string): number {
-  return textEncoder.encode(text).byteLength;
+  return utf8Length(text);
 }
 
 export function countLines(text: string): number {
-  if (text.length === 0) return 0;
-  let lines = 1;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 10) lines += 1;
-  }
-  return lines;
+  return countPastedTextLines(text);
 }
 
 export function formatPasteByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${Math.round(kb)} KB`;
-  return `${(kb / 1024).toFixed(1)} MB`;
+  return formatComposerByteSize(bytes);
 }
 
 export function formatLargePasteLabel(byteLength: number, lineCount: number): string {
@@ -44,18 +49,27 @@ export function formatLargePasteLabel(byteLength: number, lineCount: number): st
 }
 
 /**
- * Decides whether a pasted plain-text payload should auto-collapse into a compact pill
- * instead of being dumped directly into the editor DOM (v1 textPaste.ts:34-48).
+ * Evaluates a pasted plain-text payload using the shared @goat2/client policy (5 KiB UTF-8 / 25 lines / 120K cap,
+ * smart bypass for manual Shift+Mod+V, single URLs, code blocks, and hidden Unicode character stripping).
  */
-export function shouldCollapseLargePaste(
-  text: string,
-  options?: { readonly bypass?: boolean },
-): boolean {
-  if (options?.bypass || text.length === 0) return false;
-  return (
-    text.length >= LARGE_PASTE_THRESHOLD_BYTES ||
-    utf8ByteLength(text) >= LARGE_PASTE_THRESHOLD_BYTES
-  );
+export function evaluateLargePaste(input: {
+  readonly text: string;
+  readonly canAttach?: boolean | undefined;
+  readonly bypass?: boolean | undefined;
+  readonly inCodeBlock?: boolean | undefined;
+  readonly wouldExceedInputLimit?: boolean | undefined;
+  readonly currentDraftChars?: number | undefined;
+  readonly selectionChars?: number | undefined;
+}): ComposerPasteClassification {
+  return classifyComposerPaste({
+    text: input.text,
+    canAttach: input.canAttach ?? true,
+    bypass: input.bypass,
+    inCodeBlock: input.inCodeBlock,
+    wouldExceedInputLimit: input.wouldExceedInputLimit,
+    currentDraftChars: input.currentDraftChars,
+    selectionChars: input.selectionChars,
+  });
 }
 
 let pasteSeq = 0;
@@ -69,35 +83,125 @@ function nextPasteId(): string {
 
 export function createLargePasteChip(
   text: string,
-  options?: { readonly id?: string; readonly now?: () => Date },
+  options?: {
+    readonly id?: string | undefined;
+    readonly now?: (() => Date) | undefined;
+    readonly existingNames?: ReadonlyArray<string> | undefined;
+  },
 ): LargePasteChip {
-  const byteLength = utf8ByteLength(text);
-  const lineCount = countLines(text);
+  const meta = buildPastedTextChipMeta(text, options?.existingNames);
   return {
     id: options?.id ?? nextPasteId(),
     text,
-    byteLength,
-    lineCount,
+    byteLength: meta.byteLength,
+    lineCount: meta.lineCount,
     createdAt: (options?.now ? options.now() : new Date()).toISOString(),
-    label: formatLargePasteLabel(byteLength, lineCount),
+    label: formatLargePasteLabel(meta.byteLength, meta.lineCount),
+    fileName: meta.fileName,
+    preview: meta.preview,
+    estimatedTokens: meta.estimatedTokens,
+    contentHash: meta.contentHash,
+    canInlineUnwrap: meta.canInlineUnwrap,
   };
 }
 
 /**
- * Expands any collapsed large-paste pills back into the submitted prompt payload in exact
- * insertion order. Returns the plain text unchanged when no collapsed pastes are present.
+ * Hydrates a stored/legacy paste object into a complete LargePasteChip with deterministic metadata.
+ */
+export function hydrateLargePasteChip(raw: {
+  readonly id: string;
+  readonly text: string;
+  readonly byteLength?: number | undefined;
+  readonly lineCount?: number | undefined;
+  readonly createdAt?: string | undefined;
+  readonly label?: string | undefined;
+  readonly fileName?: string | undefined;
+  readonly preview?: string | undefined;
+  readonly estimatedTokens?: number | undefined;
+  readonly contentHash?: string | undefined;
+  readonly canInlineUnwrap?: boolean | undefined;
+}): LargePasteChip {
+  const meta = buildPastedTextChipMeta(raw.text);
+  const byteLength =
+    typeof raw.byteLength === "number" && Number.isFinite(raw.byteLength) && raw.byteLength > 0
+      ? Math.floor(raw.byteLength)
+      : meta.byteLength;
+  const lineCount =
+    typeof raw.lineCount === "number" && Number.isFinite(raw.lineCount) && raw.lineCount > 0
+      ? Math.floor(raw.lineCount)
+      : meta.lineCount;
+  const createdAt =
+    typeof raw.createdAt === "string" && raw.createdAt.length > 0
+      ? raw.createdAt
+      : new Date(0).toISOString();
+  const fileName =
+    typeof raw.fileName === "string" && raw.fileName.length > 0 ? raw.fileName : meta.fileName;
+  const preview =
+    typeof raw.preview === "string" && raw.preview.length > 0 ? raw.preview : meta.preview;
+  const label =
+    typeof raw.label === "string" && raw.label.length > 0
+      ? raw.label
+      : formatLargePasteLabel(byteLength, lineCount);
+  const estimatedTokens =
+    typeof raw.estimatedTokens === "number" &&
+    Number.isFinite(raw.estimatedTokens) &&
+    raw.estimatedTokens > 0
+      ? Math.floor(raw.estimatedTokens)
+      : meta.estimatedTokens;
+  const contentHash =
+    typeof raw.contentHash === "string" && raw.contentHash.length > 0
+      ? raw.contentHash
+      : meta.contentHash;
+  const canInlineUnwrap =
+    typeof raw.canInlineUnwrap === "boolean"
+      ? raw.canInlineUnwrap
+      : canUnwrapPastedTextInline(raw.text);
+  return {
+    id: raw.id,
+    text: raw.text,
+    byteLength,
+    lineCount,
+    createdAt,
+    label,
+    fileName,
+    preview,
+    estimatedTokens,
+    contentHash,
+    canInlineUnwrap,
+  };
+}
+
+/**
+ * Expands any collapsed large-paste pills that are NOT backed by a live ready `.txt` attachment upload
+ * back into the submitted prompt payload in exact insertion order.
  */
 export function expandComposerPayload(
   text: string,
   largePastes: ReadonlyArray<LargePasteChip>,
+  uploadedPasteChipIds?: ReadonlySet<string>,
 ): string {
-  if (largePastes.length === 0) return text;
+  const inlinePastes =
+    uploadedPasteChipIds && uploadedPasteChipIds.size > 0
+      ? largePastes.filter((chip) => !uploadedPasteChipIds.has(chip.id))
+      : largePastes;
+  if (inlinePastes.length === 0) return text;
   const trimmed = text.trim();
-  const pasteBodies = largePastes.map((chip) => chip.text);
+  const pasteBodies = inlinePastes.map((chip) => chip.text);
   if (trimmed.length === 0) {
     return pasteBodies.join("\n\n");
   }
   return [text.trimEnd(), ...pasteBodies].join("\n\n");
+}
+
+/** Size-gated 1-click reverse state: unwraps a chip back into draft text via shared @goat2/client logic. */
+export function unwrapLargePasteIntoText(
+  currentText: string,
+  chip: Pick<LargePasteChip, "text">,
+): UnwrapPastedTextResult {
+  return unwrapPastedTextInline({
+    currentText,
+    pasteText: chip.text,
+  });
 }
 
 /** Non-Latin layouts (Cyrillic, Greek, Korean) report the typed letter; fall back to physical code. */

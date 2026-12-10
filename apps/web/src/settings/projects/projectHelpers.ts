@@ -1,6 +1,7 @@
 import type {
   ClosedModelSelection,
   KnownProjectIcon,
+  MachineRef,
   Project,
   ProjectIconColor,
   ProjectScript,
@@ -50,6 +51,7 @@ export interface CreateProjectDraft {
   readonly workspaceRoot: string;
   readonly title: string;
   readonly createWorkspaceRootIfMissing: boolean;
+  readonly machine?: MachineRef | null;
 }
 
 export type CreateProjectCommandResult =
@@ -59,15 +61,16 @@ export type CreateProjectCommandResult =
 /**
  * Builds the exact host command for creating or opening a project.
  * Enforces real goat2-host constraints:
- * - Title-only `create_project` accepts ONLY `{ title }`.
+ * - Title-only `create_project` accepts ONLY `{ title }` (plus optional `machine`).
  * - Folder `create_project` never includes `defaultModelSelection`.
  * - Opening an existing folder without a custom title or create-if-missing uses `open_project_folder`.
  */
 export function buildCreateProjectCommand(draft: CreateProjectDraft): CreateProjectCommandResult {
+  const machineField = draft.machine ? { machine: draft.machine } : {};
   if (draft.mode === "title") {
     const title = draft.title.trim();
     if (!title) return { ok: false, error: webT("settings.projects.errTitleRequired") };
-    return { ok: true, command: { type: "create_project", title } };
+    return { ok: true, command: { type: "create_project", title, ...machineField } };
   }
 
   const workspaceRoot = draft.workspaceRoot.trim();
@@ -75,7 +78,7 @@ export function buildCreateProjectCommand(draft: CreateProjectDraft): CreateProj
 
   const customTitle = draft.title.trim();
   if (!customTitle && !draft.createWorkspaceRootIfMissing) {
-    return { ok: true, command: { type: "open_project_folder", workspaceRoot } };
+    return { ok: true, command: { type: "open_project_folder", workspaceRoot, ...machineField } };
   }
 
   const inferredTitle = customTitle || inferProjectTitleFromPath(workspaceRoot);
@@ -88,6 +91,7 @@ export function buildCreateProjectCommand(draft: CreateProjectDraft): CreateProj
       title: inferredTitle,
       workspaceRoot,
       ...(draft.createWorkspaceRootIfMissing ? { createWorkspaceRootIfMissing: true } : {}),
+      ...machineField,
     },
   };
 }

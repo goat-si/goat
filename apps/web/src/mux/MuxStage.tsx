@@ -428,11 +428,11 @@ function PaneView({ pane, space, stage, store, hidden }: Omit<NodeViewProps, "no
   };
   const body = entity === null
     ? <div className="goat-mux-placeholder">{t("mux.pane.missing")}</div>
-    : offline
-      ? <div className="goat-mux-placeholder" data-mux-offline=""><strong>{t("mux.pane.offline", { machine: stage.machineName(entity) })}</strong><span>{t("mux.pane.offlineBody")}</span></div>
-      : entity.kind === "chat"
-        ? <div className="goat-mux-chat" data-split-thread-pane="">{stage.renderChat(entity.threadKey, pane.id, hidden)}</div>
-        : stage.renderTerminal(entity, pane.id, hidden);
+    : entity.kind === "terminal"
+      ? stage.renderTerminal(entity, pane.id, hidden)
+      : offline
+        ? <div className="goat-mux-placeholder" data-mux-offline=""><strong>{t("mux.pane.offline", { machine: stage.machineName(entity) })}</strong><span>{t("mux.pane.offlineBody")}</span></div>
+        : <div className="goat-mux-chat" data-split-thread-pane="">{stage.renderChat(entity.threadKey, pane.id, hidden)}</div>;
   return (
     <section
       className="goat-mux-pane"

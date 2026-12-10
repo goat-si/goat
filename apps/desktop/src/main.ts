@@ -45,7 +45,6 @@ import type { StopComputerUseOutcome } from "./tray/stopComputerUse.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv, engineHelperRuntime } from "./backend/engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
-import { applySpeechHelperEnv } from "./backend/speechHelperEnv.ts";
 import { applyBrowserHelperEnv } from "./backend/browserHelperEnv.ts";
 import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
 import { hostLaunch } from "./backend/hostLaunch.ts";
@@ -306,7 +305,6 @@ const engineHelperEntry = applyEngineHelperEnv(hostEnv, helperLocation);
 const engineHelperRuntimeKind = engineHelperRuntime(hostEnv);
 const forgeHelperEntry = applyForgeHelperEnv(hostEnv, helperLocation);
 const browserHelperEntry = applyBrowserHelperEnv(hostEnv, helperLocation);
-const speechHelperEntry = applySpeechHelperEnv(hostEnv, helperLocation);
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;
 
@@ -845,7 +843,7 @@ const boot = () => {
     cuaSafetyBridge.start();
     logDesktopStartup({
       log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart,
-      engineHelperEntry, engineHelperRuntime: engineHelperRuntimeKind, forgeHelperEntry, browserHelperEntry, speechHelperEntry,
+      engineHelperEntry, engineHelperRuntime: engineHelperRuntimeKind, forgeHelperEntry, browserHelperEntry,
     });
     registerDesktopProtocol(scheme, webRoot);
     // Making this app the OS default for its schemes (LaunchServices / registry writes) does not route this run's links

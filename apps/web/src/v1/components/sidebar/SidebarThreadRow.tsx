@@ -75,6 +75,7 @@ import { textDirection } from "~/textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ThreadHistoryArchiveHint } from "../ThreadHistoryArchiveHint";
 import { SidebarOpenSubagent } from "./SidebarOpenSubagent";
+import { useSidebarHoverPreviewOwnsRow } from "./sidebarHoverSurface";
 import { useThreadContextDragHandle } from "./useThreadContextDrag";
 import {
   SidebarEnvironmentConnectionDot,
@@ -564,6 +565,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     };
   };
   const isRegeneratingTitle = thread.titleRegeneration != null;
+  // GOAT 2: while this row's space preview card is open or about to open it is the row's one hover surface.
+  const hoverPreviewOwnsRow = useSidebarHoverPreviewOwnsRow(threadKey);
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
@@ -1057,7 +1060,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {...(fileDropHandlers ?? {})}
         className={cn("list-none", sortable?.isDragging && "relative z-20")}
       >
-        <RowTooltip disabled={isRenaming || sortable?.isDragging} popup={detailsTooltip}>
+        <RowTooltip disabled={isRenaming || sortable?.isDragging || hoverPreviewOwnsRow} popup={detailsTooltip}>
           <TooltipTrigger
             render={
               <div
@@ -1290,7 +1293,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         sortable?.isDragging && "relative z-20",
       )}
     >
-      <RowTooltip disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging} popup={detailsTooltip}>
+      <RowTooltip disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || hoverPreviewOwnsRow} popup={detailsTooltip}>
         <TooltipTrigger
           render={
             <div

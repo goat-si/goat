@@ -208,7 +208,7 @@ function PreviewThumbnailFrame({
   return (
     <div
       data-hover-preview-fallback=""
-      className="flex w-full items-start gap-2.5 rounded-lg bg-muted/45 px-3 py-2.5"
+      className="flex w-full min-w-0 items-start gap-2.5 rounded-lg bg-muted/45 px-3 py-2.5"
     >
       <SpaceFavicon faviconUrl={space.faviconUrl} className="mt-0.5 size-4 shrink-0" />
       <div className="min-w-0 flex-1 space-y-0.5">
@@ -287,28 +287,30 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
       onPointerLeave={onPointerLeave}
       onFocus={onFocus}
       onBlur={onBlur}
-      className="pointer-events-auto rounded-xl bg-popover/95 p-2 text-popover-foreground shadow-lg backdrop-blur-md"
+      className="pointer-events-auto overflow-hidden rounded-xl border border-(--v1-overlay-border) bg-(--v1-overlay-surface-solid) p-2 text-popover-foreground shadow-(--v1-overlay-shadow)"
     >
       {featured ? <ThreadHoverCard
         title={multiple ? `${t("browser.spaces.label")} · ${spaces.length}` : featured.threadTitle}
         footer={
-          <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5 text-xs text-muted-foreground">
-            <span className="min-w-0 truncate">
+          <div className="flex min-w-0 items-center justify-between gap-3 border-t border-border/60 pt-1.5 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">
               {featured.agentLabel
                 ? featured.agentLabel
                 : featured.hostname ?? t("browser.spaces.label")}
             </span>
-            <span className="min-w-0 truncate text-right font-medium text-foreground/80">
+            <span className="min-w-0 max-w-[60%] truncate text-right font-medium text-foreground/80">
               {t("browser.preview.openSpace", { title: featured.threadTitle })}
             </span>
           </div>
         }
       >
+        {/* min-w-0: ThreadHoverCard lays its children out in an auto grid column, which a nowrap title would
+            otherwise widen past the card. */}
         <button
           type="button"
           data-hover-preview-jump={featured.threadId}
           onClick={() => onJump(featured)}
-          className="group flex w-full cursor-pointer flex-col gap-2 rounded-lg text-left transition-opacity focus-visible:outline-2 focus-visible:outline-ring"
+          className="group flex w-full min-w-0 cursor-pointer flex-col gap-2 rounded-lg text-left transition-opacity focus-visible:outline-2 focus-visible:outline-ring"
         >
           <PreviewThumbnailFrame
             key={featured.thumbnailUrl ?? spaceRowKey(featured)}
@@ -317,7 +319,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
             t={t}
           />
           <div className="flex min-w-0 items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
               <SpaceFavicon faviconUrl={featured.faviconUrl} className="size-3.5 shrink-0" />
               <span className="min-w-0 truncate text-xs font-medium text-foreground group-hover:underline">
                 {featured.pageTitle}
@@ -328,7 +330,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
         </button>
 
         {multiple ? (
-          <div className="mt-1 flex max-h-36 flex-col gap-0.5 overflow-y-auto border-t border-border/60 pt-1.5">
+          <div className="mt-1 flex max-h-36 min-w-0 flex-col gap-0.5 overflow-y-auto border-t border-border/60 pt-1.5">
             {spaces.map((space) => {
               const key = spaceRowKey(space);
               const isSelected = key === spaceRowKey(featured);

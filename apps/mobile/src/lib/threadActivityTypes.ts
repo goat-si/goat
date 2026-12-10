@@ -1,10 +1,12 @@
 import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
-import type { WorkLogLineCounts } from "@goat/client-runtime/work-log/line-counts";
 import type {
   ToolGroupSummaryKind,
+  WorkLogLineCounts,
+  WorkLogToolLifecycleStatus,
+} from "@goat2/client/work-log";
+import type {
   ViewedImage,
   WorkLogPresentationEntry,
-  WorkLogToolLifecycleStatus,
 } from "@goat/client-runtime/work-log/presentation";
 import type {
   ChatAttachment,

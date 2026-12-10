@@ -154,6 +154,11 @@ jobs:
       - name: Prepare the lidge slot
         if: ${{ runner.environment == 'self-hosted' }}
         working-directory: ${{ github.workspace }}
+        # GOAT2_BROWSER_HELPER_SANDBOX=0: the lidge box (Ubuntu, kernel.apparmor_restrict_unprivileged_userns=1)
+        # refuses Chromium's sandbox for the Playwright headless shell in the slot's ~/.cache/ms-playwright
+        # ("No usable sandbox!", exit 133), so the direct_cdp real-browser tests take the operator opt-out
+        # documented in apps/browser-helper/PROTOCOL.md, as Playwright's own launches there already do.
+        # Hosted runners keep the sandbox on.
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
@@ -163,6 +168,7 @@ jobs:
             echo VITEST_MAX_WORKERS=6
             echo GOMAXPROCS=8
             echo TMPDIR=/tmp/t
+            echo GOAT2_BROWSER_HELPER_SANDBOX=0
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -694,6 +700,9 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The surface parity gate reads a pull request's diff between the merge commit's parents (HEAD^1..HEAD).
+          fetch-depth: 2
 
       - name: Reject *.dSYM bundles
         shell: bash
@@ -782,6 +791,56 @@ jobs:
       - name: Test the browser and mobile e2e harnesses
         shell: bash
         run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts
+
+      # Surface parity gates across the Rust host, Go Pen 2, Web/Desktop and Mobile (Node built-ins only, about 1 s;
+      # docs/design/devlog/2026-12-11-surface-parity-gates.md): shared-core forks, the ClientFrame/HostFrame capability
+      # manifest, golden vector registry and exhaustive switches on every event; on a pull request also the paired
+      # diff of the merge commit (HEAD^1..HEAD), where a 'Parity-Waiver: <domain>: <reason>' line in a commit message
+      # or the PR description (read at the run; push again or re-run after editing it) excuses a one-sided change.
+      - name: Surface parity gates (scripts/check-surface-parity.ts)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PARITY_PR_BODY: ${{ github.event.pull_request.body }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          set -euo pipefail
+          node --test scripts/check-surface-parity.test.ts
+          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify -q 'HEAD^1' >/dev/null; then
+            # Every PR commit message may carry a waiver: deepen the shallow checkout past the PR's own commits.
+            git fetch --no-tags --quiet --deepen="${PR_COMMITS:-50}" origin "$GITHUB_REF" \
+              || echo "parity: could not deepen the checkout; only the PR description and newest commits are read for waivers"
+            node scripts/check-surface-parity.ts --base 'HEAD^1' --head HEAD
+          else
+            node scripts/check-surface-parity.ts --no-diff
+          fi
+
+      # The Go reader of the golden node id vectors (pen/internal/ident/golden_test.go reads its in-module copy) runs
+      # here when a pull request changes them or Pen's id rules; the Pen (Go) jobs are opt-in or full CI only.
+      - name: Detect golden vector changes for Go
+        id: golden_go
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          changed=false
+          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify -q 'HEAD^1' >/dev/null \
+            && git diff --name-only 'HEAD^1' HEAD -- pen/internal/ident packages/goat2-client/fixtures/golden | grep -q .; then
+            changed=true
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: ${{ steps.golden_go.outputs.changed == 'true' }}
+        with:
+          go-version-file: pen/go.mod
+          cache: false
+
+      - name: Golden wire vectors (Go)
+        if: ${{ steps.golden_go.outputs.changed == 'true' }}
+        working-directory: pen
+        run: go test -count=1 ./internal/ident/
 
       # The release script's local gate "v1-lift-check" (scripts/goat2-release.ts): a lifted v1 file must match GOAT 1
       # or its recorded adaptation hash in scripts/v1-lift.d/*.txt. Nightly .2 was refused at 18f04601874 because
@@ -1099,6 +1158,30 @@ jobs:
           read -r -a cargo_args <<< "${CHECK_ARGS:---workspace}"
           echo "+ cargo check --locked --all-targets ${cargo_args[*]}"
           cargo check --locked --all-targets "${cargo_args[@]}"
+
+      # The Rust reader of the golden wire vectors (packages/goat2-client/fixtures/golden/, scripts/surface-parity.json):
+      # when goat2-contracts or the vectors change, the host's serde rules must still read every vector the way
+      # @goat2/client (Fast TypeScript checks) and Pen (Repo Hygiene) do.
+      - name: Golden wire vectors (Rust)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SELECT_MODE: ${{ steps.select.outputs.mode }}
+          TOUCHED: ${{ steps.select.outputs.touched }}
+        run: |
+          set -euo pipefail
+          run=false
+          case " $TOUCHED " in *" goat2-contracts "*) run=true ;; esac
+          if [ "$SELECT_MODE" = "workspace" ]; then run=true; fi
+          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify -q 'HEAD^1' >/dev/null \
+            && git diff --name-only 'HEAD^1' HEAD -- packages/goat2-client/fixtures/golden | grep -q .; then
+            run=true
+          fi
+          if [ "$run" = true ]; then
+            cargo test --locked -p goat2-contracts --test golden_fixtures
+          else
+            echo "golden (Rust): goat2-contracts and the vectors are unchanged"
+          fi
 
   # Windows twin of Fast Rust check on the same hosted runner (never lidge): cargo xwin check of the affected crates for
   # x86_64-pc-windows-msvc, so #[cfg(windows)] breakage shows up on the pull request instead of in the release build.

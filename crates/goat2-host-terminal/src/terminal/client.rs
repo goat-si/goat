@@ -408,7 +408,8 @@ impl HcClient {
             let mut reader = BufReader::new(read);
             let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
                 "params": {"framed": true, "generation": PROTOCOL_GENERATION}});
-            let mut line = serde_json::to_vec(&hello).expect("json");
+            let mut line =
+                serde_json::to_vec(&hello).map_err(|e| HcError::Protocol(e.to_string()))?;
             line.push(b'\n');
             write
                 .write_all(&line)
@@ -559,7 +560,11 @@ impl HcClient {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {
-            let mut state = self.inner.state.lock().expect("hc state");
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.is_closed() {
                 return Err(HcError::Closed);
             }
@@ -570,18 +575,17 @@ impl HcClient {
             self.inner
                 .state
                 .lock()
-                .expect("hc state")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .pending
                 .remove(&id);
         };
         let exchange = async {
+            let encoded = serde_json::to_vec(&message).map_err(|e| {
+                forget();
+                HcError::Protocol(e.to_string())
+            })?;
             if let Err(e) = self
-                .send_frame_confirmed(
-                    0,
-                    frame::DATA,
-                    &serde_json::to_vec(&message).expect("json"),
-                    None,
-                )
+                .send_frame_confirmed(0, frame::DATA, &encoded, None)
                 .await
             {
                 forget();
@@ -607,7 +611,11 @@ impl HcClient {
     /// Takes the events of a stream channel (from an attach reply), including any that arrived early.
     pub fn open_stream(&self, channel: u32) -> mpsc::UnboundedReceiver<StreamEvent> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut state = self.inner.state.lock().expect("hc state");
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.streams.retain(|_, sender| !sender.is_closed());
         state.dropped_streams.remove(&channel);
         let early = state
@@ -758,7 +766,12 @@ fn dispatch(inner: &Inner, f: frame::Frame) {
         let Some(id) = message.get("id").and_then(Value::as_u64) else {
             return;
         };
-        let reply = inner.state.lock().expect("hc state").pending.remove(&id);
+        let reply = inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending
+            .remove(&id);
         if let Some(reply) = reply {
             let _ = reply.send(rpc_result(&message));
         }
@@ -775,7 +788,10 @@ fn dispatch(inner: &Inner, f: frame::Frame) {
         ),
         _ => return,
     };
-    let mut state = inner.state.lock().expect("hc state");
+    let mut state = inner
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let closing = matches!(event, StreamEvent::Closed(_));
     match state.streams.get(&f.channel) {
         Some(tx) => {
@@ -831,7 +847,10 @@ fn dispatch(inner: &Inner, f: frame::Frame) {
 }
 
 fn shut(inner: &Inner) {
-    let mut state = inner.state.lock().expect("hc state");
+    let mut state = inner
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     inner.closed.store(true, Ordering::Release);
     for (_, reply) in state.pending.drain() {
         let _ = reply.send(Err(HcError::Closed));

@@ -7,6 +7,7 @@ pub mod management;
 pub mod models;
 pub mod relay;
 pub mod settings;
+pub mod worker;
 
 #[cfg(test)]
 mod tests;
@@ -255,13 +256,41 @@ pub struct SpeechService {
     high_water_bytes: AtomicUsize,
 }
 
-/// Resolved launch parameters for the Node-hosted `@goat2/speech-helper` child.
+/// How to start a speech worker process: normally `<goat2-host> --speech-worker`, the engine folder appended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SpeechHelperLaunch {
-    pub node: PathBuf,
-    pub entry: PathBuf,
-    pub run_as_node: bool,
+pub struct WorkerCommand {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
 }
+
+static WORKER_COMMAND: std::sync::OnceLock<WorkerCommand> = std::sync::OnceLock::new();
+
+/// Registers `<current exe> --speech-worker` as this process's speech worker (first call wins);
+/// `goat2-host` calls it before it serves. Without one the speech service has no local engine.
+pub fn install_self_exec_worker() -> bool {
+    match std::env::current_exe() {
+        Ok(program) => WORKER_COMMAND
+            .set(WorkerCommand {
+                program,
+                args: vec![worker::WORKER_FLAG.into()],
+            })
+            .is_ok(),
+        Err(error) => {
+            tracing::warn!(%error, "local speech unavailable: no current executable path");
+            false
+        }
+    }
+}
+
+/// The registered worker command, if any.
+pub fn installed_worker_command() -> Option<&'static WorkerCommand> {
+    WORKER_COMMAND.get()
+}
+
+/// Names the native speech engine folder explicitly (development runs point it at an unpacked engine).
+pub const ENGINE_DIR_ENV: &str = "GOAT2_SPEECH_ENGINE_DIR";
+/// The engine folder beside `goat2-host` (desktop app and server core archive) or under `<data_dir>/tools`.
+pub const ENGINE_DIR_NAME: &str = "speech-engine";
 
 fn is_regular_non_symlink_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path)
@@ -328,99 +357,53 @@ fn is_packaged_host_dir(exe_dir: &Path) -> bool {
     false
 }
 
-fn bundled_speech_node_segments() -> &'static [&'static str] {
-    if cfg!(windows) {
-        &["node", "node.exe"]
-    } else {
-        &["node", "bin", "node"]
-    }
-}
-
-/// Resolves the speech helper entrypoint and Node binary following `engine-helper` / `forge-helper`
-/// / `browser-helper` discovery rules:
-/// 1. Explicit `GOAT2_SPEECH_HELPER_ENTRY` override always wins (preserving `GOAT2_SPEECH_HELPER_NODE`
-///    and `GOAT2_SPEECH_HELPER_RUN_AS_NODE`).
-/// 2. Otherwise, auto-discovers bundled `<exe_dir>/speech-helper/dist/main.js` beside `goat2-host`,
-///    falling back to `<data_dir>/tools/speech-helper/dist/main.js` (Option A capability packs).
-/// 3. Auto-discovered helpers use explicit `GOAT2_SPEECH_HELPER_NODE` if set, otherwise the bundled
-///    Node beside `goat2-host` (`node/bin/node` or `node/node.exe`), falling back to `"node"` only
-///    on unpackaged hosts.
-/// 4. Security invariant: auto-discovered entries and bundled Node binaries must be regular
-///    non-symlink files under non-symlink relative directories; on packaged hosts, explicit
-///    `GOAT2_SPEECH_HELPER_NODE` overrides must also be regular non-symlink files, and symlinked
-///    bundled entries fail closed.
-pub(crate) fn resolve_speech_helper_from(
+/// Resolves the native speech engine folder:
+/// 1. [ENGINE_DIR_ENV], when set, always wins.
+/// 2. Otherwise `<exe_dir>/speech-engine/` beside `goat2-host`, falling back to
+///    `<data_dir>/tools/speech-engine/` (capability packs).
+/// 3. Security invariant: an auto-discovered folder holds a regular, non-symlink contract.json and engine library
+///    under non-symlink folders; on packaged hosts a symlink anywhere along the bundled path fails closed.
+pub(crate) fn resolve_speech_engine_from(
     data_dir: &Path,
     exe_dir: Option<&Path>,
-    entry_env: Option<OsString>,
-    node_env: Option<OsString>,
-    run_as_node_env: Option<OsString>,
-) -> Option<SpeechHelperLaunch> {
-    let run_as_node = run_as_node_env.is_some_and(|value| value == "1");
-    let explicit_node = node_env.filter(|value| !value.is_empty());
-
-    if let Some(entry) = entry_env.filter(|value| !value.is_empty()) {
-        let node = explicit_node.unwrap_or_else(|| "node".into());
-        return Some(SpeechHelperLaunch {
-            node: PathBuf::from(node),
-            entry: PathBuf::from(entry),
-            run_as_node,
-        });
+    dir_env: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(dir) = dir_env.filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir));
     }
-
-    let packaged = exe_dir.is_some_and(is_packaged_host_dir);
-    let entry = if let Some(dir) = exe_dir {
-        if packaged && has_symlink_along_relative(dir, &["speech-helper", "dist", "main.js"]) {
-            return None;
+    let engine_in = |root: &Path| -> Option<PathBuf> {
+        for file in [worker::native::CONTRACT_FILE, worker::native::LIBRARY_FILE] {
+            regular_non_symlink_relative(root, &[ENGINE_DIR_NAME, file])?;
         }
-        regular_non_symlink_relative(dir, &["speech-helper", "dist", "main.js"]).or_else(|| {
-            regular_non_symlink_relative(data_dir, &["tools", "speech-helper", "dist", "main.js"])
-        })?
-    } else {
-        regular_non_symlink_relative(data_dir, &["tools", "speech-helper", "dist", "main.js"])?
+        Some(root.join(ENGINE_DIR_NAME))
     };
-
-    let node = if let Some(explicit) = explicit_node {
-        let explicit_path = PathBuf::from(explicit);
-        if packaged && !is_regular_non_symlink_file(&explicit_path) {
+    let tools = data_dir.join("tools");
+    if let Some(dir) = exe_dir {
+        let packaged = is_packaged_host_dir(dir);
+        let bundled_symlink = [worker::native::CONTRACT_FILE, worker::native::LIBRARY_FILE]
+            .iter()
+            .any(|file| has_symlink_along_relative(dir, &[ENGINE_DIR_NAME, file]));
+        if packaged && bundled_symlink {
             return None;
         }
-        explicit_path
-    } else if let Some(dir) = exe_dir {
-        let node_segments = bundled_speech_node_segments();
-        if packaged && has_symlink_along_relative(dir, node_segments) {
-            return None;
+        if let Some(found) = engine_in(dir) {
+            return Some(found);
         }
-        if let Some(bundled) = regular_non_symlink_relative(dir, node_segments) {
-            bundled
-        } else if !packaged {
-            PathBuf::from("node")
-        } else {
-            return None;
-        }
-    } else if !packaged {
-        PathBuf::from("node")
-    } else {
-        return None;
-    };
-
-    Some(SpeechHelperLaunch {
-        node,
-        entry,
-        run_as_node,
-    })
+    }
+    engine_in(&tools)
 }
 
 impl SpeechService {
     /// Creates a new speech service.
     ///
     /// Resolution order:
-    /// - If `GOAT2_SPEECH_HELPER_ENTRY` is set, attaches [helper::HelperSpeechBackend] with that
-    ///   entry (and `GOAT2_SPEECH_HELPER_NODE` / `GOAT2_SPEECH_HELPER_RUN_AS_NODE`).
+    /// - If [ENGINE_DIR_ENV] is set, attaches [helper::HelperSpeechBackend] for that engine folder.
     /// - Otherwise, if `GOAT2_ENABLE_SPEECH_RELAY=1`, attaches the dev/test [LocalRelaySpeechBackend].
-    /// - Otherwise, auto-discovers bundled `speech-helper/dist/main.js` beside `goat2-host` (or
-    ///   `<data_dir>/tools/speech-helper/dist/main.js`) with the bundled Node runtime.
-    /// - If none are available, fails closed (`backend_attached: false`, HTTP `503`).
+    /// - Otherwise, auto-discovers the bundled `speech-engine/` folder beside `goat2-host` (or
+    ///   `<data_dir>/tools/speech-engine/`).
+    ///
+    /// The engine runs in the registered worker ([install_self_exec_worker]); without a worker command or an
+    /// engine the service fails closed (`backend_attached: false`, HTTP `503`).
     pub fn new(data_dir: PathBuf, ui_token: String) -> Arc<Self> {
         let exe_dir = goat2_engine_api::process::current_exe_dir();
         Self::new_with_env(
@@ -428,9 +411,8 @@ impl SpeechService {
             ui_token,
             exe_dir.as_deref(),
             std::env::var_os("GOAT2_ENABLE_SPEECH_RELAY"),
-            std::env::var_os("GOAT2_SPEECH_HELPER_ENTRY"),
-            std::env::var_os("GOAT2_SPEECH_HELPER_NODE"),
-            std::env::var_os("GOAT2_SPEECH_HELPER_RUN_AS_NODE"),
+            std::env::var_os(ENGINE_DIR_ENV),
+            installed_worker_command(),
         )
     }
 
@@ -439,16 +421,17 @@ impl SpeechService {
         ui_token: String,
         exe_dir: Option<&Path>,
         enable_relay_env: Option<OsString>,
-        entry_env: Option<OsString>,
-        node_env: Option<OsString>,
-        run_as_node_env: Option<OsString>,
+        engine_dir_env: Option<OsString>,
+        worker: Option<&WorkerCommand>,
     ) -> Arc<Self> {
-        let explicit_entry_set = entry_env.as_ref().is_some_and(|value| !value.is_empty());
+        let explicit_dir_set = engine_dir_env
+            .as_ref()
+            .is_some_and(|value| !value.is_empty());
         let relay_backend: Option<Arc<dyn SpeechBackend>> = enable_relay_env
             .filter(|v| v == "1")
             .map(|_| Arc::new(LocalRelaySpeechBackend) as Arc<dyn SpeechBackend>);
-        let helper_launch = if explicit_entry_set || relay_backend.is_none() {
-            resolve_speech_helper_from(&data_dir, exe_dir, entry_env, node_env, run_as_node_env)
+        let engine_dir = if explicit_dir_set || relay_backend.is_none() {
+            resolve_speech_engine_from(&data_dir, exe_dir, engine_dir_env)
         } else {
             None
         };
@@ -462,12 +445,13 @@ impl SpeechService {
         service
             .fallback
             .set_preference(service.settings().acceleration.into());
-        if let Some(launch) = helper_launch {
+        if let (Some(worker), Some(dir)) = (worker, engine_dir) {
+            let mut args = worker.args.clone();
+            args.push(dir.into_os_string());
             service.attach_backend(Arc::new(helper::HelperSpeechBackend::new(
                 &service,
-                launch.node,
-                launch.entry,
-                launch.run_as_node,
+                worker.program.clone(),
+                args,
             )));
         }
         service

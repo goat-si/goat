@@ -482,9 +482,9 @@ export function useCommandPaletteDeleteBranchItem({
   const palettePort = usePalettePort();
   const refsRev = useSyncExternalStore(subscribeGoat2Refs, goat2RefsRevision, () => 0);
   const [refsState, setRefsState] = useState<{
-    readonly cwd: string | null;
+    readonly scope: string | null;
     readonly refs: ReadonlyArray<VcsRef>;
-  }>({ cwd: null, refs: [] });
+  }>({ scope: null, refs: [] });
   const [pendingForce, setPendingForce] = useState<{
     readonly branch: string;
     readonly unmergedCount: number | null;
@@ -492,35 +492,41 @@ export function useCommandPaletteDeleteBranchItem({
   const resolvedCwd = cwd && cwd !== GOAT2_SCRATCH_ROOT ? cwd : (palettePort?.cwd ?? null);
   const effectiveCwd = resolvedCwd && resolvedCwd !== GOAT2_SCRATCH_ROOT ? resolvedCwd : null;
   const effectiveThreadId = threadId ?? palettePort?.activeThreadId ?? null;
+  const effectiveScope = effectiveCwd ? `${effectiveThreadId ?? ""}\u0000${effectiveCwd}` : null;
 
   // ratchet-allow react-effect-hooks -- loads local Git branches while Command Palette is open for the Delete branch submenu
   useEffect(() => {
-    if (!open || !effectiveCwd) {
+    if (!open || !effectiveCwd || !effectiveScope) {
       setPendingForce(null);
       return;
     }
     if (resolveGoat2VcsClient() === null) {
-      setRefsState({ cwd: effectiveCwd, refs: [] });
+      setRefsState({ scope: effectiveScope, refs: [] });
       return;
     }
     let cancelled = false;
-    void listGoat2Refs({ cwd: effectiveCwd, refKind: "local", limit: 100 })
+    void listGoat2Refs({
+      cwd: effectiveCwd,
+      ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
+      refKind: "local",
+      limit: 100,
+    })
       .then((result) => {
         if (!cancelled) {
-          setRefsState({ cwd: effectiveCwd, refs: result.refs });
+          setRefsState({ scope: effectiveScope, refs: result.refs });
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setRefsState({ cwd: effectiveCwd, refs: [] });
+          setRefsState({ scope: effectiveScope, refs: [] });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [open, effectiveCwd, refsRev]);
+  }, [open, effectiveCwd, effectiveThreadId, effectiveScope, refsRev]);
 
-  const activeRefs = refsState.cwd === effectiveCwd ? refsState.refs : [];
+  const activeRefs = refsState.scope === effectiveScope ? refsState.refs : [];
   const currentBranch = activeRefs.find((branch) => branch.current)?.name ?? null;
   const eligibleRefs = activeRefs.filter((ref) => isBranchEligibleForDelete(ref, currentBranch));
 

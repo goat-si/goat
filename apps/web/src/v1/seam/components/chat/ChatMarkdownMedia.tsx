@@ -20,7 +20,14 @@ import type { Element as HastElement } from "hast";
 import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
 import { mediaFileReference, mediaUrlReference } from "../../../../../../../packages/v1/client-runtime/src/mediaReference.ts";
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import {
+  classifyMarkdownImageSource,
+  isAbsoluteMediaPath,
+  markdownImageSourceFragment,
+} from "@goat2/client";
 import { useWebT } from "../../../../i18n/index.ts";
+
+export { classifyMarkdownImageSource, isAbsoluteMediaPath, markdownImageSourceFragment };
 import { RotateCwIcon, TriangleAlertIcon } from "../../../components/solar";
 import { MediaActions, type MediaActionSource } from "../../../components/media/MediaActions.tsx";
 import { MediaVideoPlayer } from "../../../components/media/MediaVideoPlayer.tsx";
@@ -28,6 +35,8 @@ import { OpenMediaLink } from "../../../components/media/OpenMediaLink.tsx";
 import { cn } from "../../../lib/utils";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
+import { MediaRevealFrame } from "../../goat2/motion/index.ts";
+import { observeVisibleAnimation } from "../../lib/visibleAnimation.ts";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery.ts";
 
@@ -87,8 +96,12 @@ const MEDIA_MAX_WIDTH = "max-w-[min(100%,30rem)]";
 const MEDIA_BOUNDS = cn("max-h-[30rem]", MEDIA_MAX_WIDTH);
 const MEDIA_FRAME = "rounded-lg border border-border/40";
 const MEDIA_CLASS = cn("inline-block! h-auto w-auto object-contain", MEDIA_BOUNDS, MEDIA_FRAME);
+const TABLE_CELL_MEDIA_CLASS =
+  "inline-block! h-auto max-h-40 w-auto max-w-[min(100%,14rem)] min-w-[3rem] object-contain rounded-md border border-border/50";
+const TABLE_CELL_LOADING_FRAME_CLASS =
+  "inline-flex! h-20 w-32 items-center justify-center overflow-hidden rounded-md border border-border/50 bg-muted/50 text-xs text-muted-foreground animate-pulse";
 const LOADING_FRAME_CLASS = cn(
-  "inline-flex! aspect-video w-full items-center justify-center overflow-hidden bg-muted/50 text-xs text-muted-foreground animate-pulse",
+  "inline-flex! aspect-video w-full items-center justify-center overflow-hidden bg-muted/50 text-xs text-muted-foreground",
   MEDIA_MAX_WIDTH,
   MEDIA_FRAME,
 );
@@ -100,6 +113,7 @@ function ChatMarkdownImageSlot(props: {
   readonly displayName: string;
   readonly copyMarkdown?: string | undefined;
   readonly standalone: boolean;
+  readonly inTableCell?: boolean | undefined;
   readonly framed: boolean;
   readonly style?: CSSProperties | undefined;
   readonly className?: string | undefined;
@@ -138,28 +152,41 @@ function ChatMarkdownImageSlot(props: {
   };
 
   if (activeSrc === null && !failed) {
-    if (!props.standalone) {
+    if (props.inTableCell) {
       return (
         <span
           role="status"
           aria-label={t("chat.loadingImage")}
           data-markdown-media-state="loading"
           data-markdown-copy={props.copyMarkdown}
-          className="inline-block! h-4 w-16 align-middle rounded bg-muted/60 animate-pulse"
+          className={TABLE_CELL_LOADING_FRAME_CLASS}
+        >
+          <span>{t("chat.loadingImage")}</span>
+        </span>
+      );
+    }
+    if (!props.standalone) {
+      return (
+        <span
+          ref={observeVisibleAnimation}
+          role="status"
+          aria-label={t("chat.loadingImage")}
+          data-markdown-media-state="loading"
+          data-markdown-copy={props.copyMarkdown}
+          className="visible-animate-status-pulse inline-block! h-4 w-16 align-middle rounded bg-muted/60"
         />
       );
     }
     return (
-      <span
-        role="status"
-        aria-label={t("chat.loadingImage")}
+      <MediaRevealFrame
+        phase="loading"
+        aspectRatio={typeof props.style?.aspectRatio === "string" ? props.style.aspectRatio : "16:9"}
+        label={t("chat.loadingImage")}
         data-markdown-media-state="loading"
         data-markdown-copy={props.copyMarkdown}
         className={LOADING_FRAME_CLASS}
         style={props.style}
-      >
-        <span>{t("chat.loadingImage")}</span>
-      </span>
+      />
     );
   }
 
@@ -170,7 +197,8 @@ function ChatMarkdownImageSlot(props: {
         copyMarkdown={props.copyMarkdown}
         kind="image"
         standalone={props.standalone}
-        style={props.style}
+        inTableCell={props.inTableCell}
+        style={props.inTableCell ? undefined : props.style}
         actionsSource={props.actionsSource}
         originalUrl={props.originalUrl}
         onRetry={props.onRetry ? handleRetry : undefined}
@@ -198,11 +226,20 @@ function ChatMarkdownImageSlot(props: {
   };
 
   const combinedClass = cn(
-    props.framed ? MEDIA_CLASS : "inline-block! h-auto w-auto object-contain",
-    !settled && props.standalone && !props.style?.aspectRatio && "min-h-24 bg-muted/40",
+    props.inTableCell
+      ? TABLE_CELL_MEDIA_CLASS
+      : props.framed
+        ? MEDIA_CLASS
+        : "inline-block! h-auto w-auto object-contain",
+    !settled &&
+      !props.inTableCell &&
+      props.standalone &&
+      !props.style?.aspectRatio &&
+      "min-h-24 bg-muted/40",
     props.onImageExpand && "cursor-zoom-in",
     props.className,
   );
+  const imageStyle = props.inTableCell ? undefined : props.style;
 
   const img = (
     <img
@@ -216,7 +253,7 @@ function ChatMarkdownImageSlot(props: {
       draggable={false}
       data-markdown-copy={props.copyMarkdown}
       className={combinedClass}
-      style={props.style}
+      style={imageStyle}
       onLoad={() => {
         setLoadedSrc(activeSrc);
         setFailedSrc(null);
@@ -302,6 +339,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   readonly copyMarkdown?: string;
   readonly srcFragment?: string;
   readonly standalone?: boolean | undefined;
+  readonly inTableCell?: boolean | undefined;
   readonly maxHeightRem?: number | undefined;
   readonly style?: CSSProperties | undefined;
   readonly className?: string | undefined;
@@ -346,7 +384,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   const maxHeightRem = props.maxHeightRem ?? 30;
 
   const dimensionStyle =
-    kind === "image" && knownDimensions
+    kind === "image" && knownDimensions && !props.inTableCell
       ? authoredImageSizeStyle(knownDimensions.width, knownDimensions.height, maxHeightRem)
       : undefined;
   const combinedStyle: CSSProperties | undefined =
@@ -416,7 +454,8 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       alt={props.alt}
       displayName={displayName}
       copyMarkdown={props.copyMarkdown}
-      standalone={props.standalone !== false}
+      standalone={props.standalone !== false && !props.inTableCell}
+      inTableCell={props.inTableCell}
       framed={props.framed !== false}
       style={combinedStyle}
       className={props.className}
@@ -476,6 +515,7 @@ export function authoredImageSizeStyle(
 }
 
 export const MarkdownLinkContext = createContext(false);
+export const MarkdownTableCellContext = createContext(false);
 /** The thread's workspace mutation id, so a host image the agent rewrites gets a fresh URL. */
 export const WorkspaceMutationIdContext = createContext<string | null | undefined>(undefined);
 export const MarkdownEnvironmentContext = createContext<EnvironmentId | null>(null);
@@ -488,6 +528,7 @@ export function ChatMarkdownImageFallback(props: {
   readonly kind?: "image" | "video" | "audio";
   readonly detail?: string | undefined;
   readonly standalone?: boolean | undefined;
+  readonly inTableCell?: boolean | undefined;
   readonly style?: CSSProperties | undefined;
   readonly actionsSource?: MediaActionSource | undefined;
   readonly originalUrl?: string | undefined;
@@ -509,62 +550,68 @@ export function ChatMarkdownImageFallback(props: {
           ? "chat.mediaImageUnavailableAlt"
           : "chat.mediaImageUnavailable";
 
-  const content = props.standalone ? (
-    <span
-      role="alert"
-      data-markdown-media-state="fallback"
-      data-markdown-copy={props.copyMarkdown}
-      className={cn(
-        "inline-flex! min-h-24 w-full flex-col items-center justify-center gap-2 rounded-lg border border-border/50 bg-muted/40 px-4 py-4 text-center text-xs text-muted-foreground",
-        MEDIA_MAX_WIDTH,
-      )}
-      style={props.style}
-    >
-      <span className="inline-flex items-center gap-1.5">
-        <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-        <span>
+  const content =
+    props.standalone && !props.inTableCell ? (
+      <span
+        role="alert"
+        data-markdown-media-state="fallback"
+        data-markdown-copy={props.copyMarkdown}
+        className={cn(
+          "inline-flex! min-h-24 w-full flex-col items-center justify-center gap-2 rounded-lg border border-border/50 bg-muted/40 px-4 py-4 text-center text-xs text-muted-foreground",
+          MEDIA_MAX_WIDTH,
+        )}
+        style={props.style}
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <span>
+            {t(key, { name: props.alt })}
+            {props.detail ? ` (${props.detail})` : null}
+          </span>
+        </span>
+        <span className="flex flex-wrap items-center justify-center gap-2">
+          {props.onRetry ? (
+            <button
+              type="button"
+              disabled={props.retrying}
+              onClick={props.onRetry}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            >
+              <RotateCwIcon aria-hidden="true" className="size-3" />
+              <span>{t(props.retrying ? "search.retrying" : "status.action.retry")}</span>
+            </button>
+          ) : null}
+          {props.originalUrl ? <OpenMediaLink originalUrl={props.originalUrl} /> : null}
+        </span>
+      </span>
+    ) : (
+      <span
+        role="alert"
+        data-markdown-media-state="fallback"
+        data-markdown-copy={props.copyMarkdown}
+        className={cn(
+          "inline-flex! items-center gap-1.5 rounded-md border border-border/50 bg-muted/40 px-2 py-1 text-xs text-muted-foreground",
+          props.inTableCell && "max-w-[min(100%,18rem)] flex-wrap",
+        )}
+      >
+        <TriangleAlertIcon aria-hidden="true" className="size-3 shrink-0" />
+        <span className="min-w-0 break-words">
           {t(key, { name: props.alt })}
           {props.detail ? ` (${props.detail})` : null}
         </span>
-      </span>
-      <span className="flex flex-wrap items-center justify-center gap-2">
         {props.onRetry ? (
           <button
             type="button"
             disabled={props.retrying}
             onClick={props.onRetry}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+            className="inline-flex cursor-pointer items-center gap-1 rounded border border-border/70 bg-background px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
           >
-            <RotateCwIcon aria-hidden="true" className="size-3" />
+            <RotateCwIcon aria-hidden="true" className="size-2.5" />
             <span>{t(props.retrying ? "search.retrying" : "status.action.retry")}</span>
           </button>
         ) : null}
-        {props.originalUrl ? <OpenMediaLink originalUrl={props.originalUrl} /> : null}
       </span>
-    </span>
-  ) : (
-    <span
-      data-markdown-media-state="fallback"
-      data-markdown-copy={props.copyMarkdown}
-      className="inline-block! inline-flex items-center gap-2 rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
-    >
-      <TriangleAlertIcon aria-hidden="true" className="size-3 shrink-0" />
-      <span>
-        {t(key, { name: props.alt })}
-        {props.detail ? ` (${props.detail})` : null}
-      </span>
-      {props.onRetry ? (
-        <button
-          type="button"
-          disabled={props.retrying}
-          onClick={props.onRetry}
-          className="underline hover:text-foreground disabled:opacity-50"
-        >
-          {t(props.retrying ? "search.retrying" : "status.action.retry")}
-        </button>
-      ) : null}
-    </span>
-  );
+    );
 
   return props.actionsSource ? <MediaActions source={props.actionsSource}>{content}</MediaActions> : content;
 }
@@ -576,6 +623,7 @@ export function ChatMarkdownDirectMedia(props: {
   readonly alt: string;
   readonly copyMarkdown: string | undefined;
   readonly standalone: boolean;
+  readonly inTableCell?: boolean | undefined;
   readonly className?: string | undefined;
   readonly style?: CSSProperties | undefined;
   readonly imageProps?: Omit<ComponentProps<"img">, "src" | "alt" | "className" | "style"> | undefined;
@@ -642,7 +690,8 @@ export function ChatMarkdownDirectMedia(props: {
       alt={props.alt}
       displayName={displayName}
       copyMarkdown={props.copyMarkdown}
-      standalone={props.standalone}
+      standalone={props.standalone && !props.inTableCell}
+      inTableCell={props.inTableCell}
       framed
       style={props.style}
       className={props.className}

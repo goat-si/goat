@@ -367,5 +367,23 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
     // Pre-steer final_answer stays visible with NO empty turn-fold; post-steer reasoning folds under its own turn-fold.
     expect(rows).toEqual(["Start the work", "Answer before", "STEER", "turn-fold", "Answer after"]);
   });
+
+  it("keeps contiguous unphased trailing assistant replies visible outside Worked fold while folding explicit commentary", () => {
+    const { transport, el } = setup();
+    startRunningThread(transport);
+    completed(transport, turnItem("rs-1", "reasoning", { text: "Early thought", streaming: false }));
+    completed(transport, turnItem("m-commentary", "assistant_message", { messageId: "m-commentary", text: "Checking deploy status...", streaming: false, phase: "commentary" }));
+    completed(transport, turnItem("m-main", "assistant_message", { messageId: "m-main", text: "Main multi-section report", streaming: false }));
+    completed(transport, turnItem("m-tail", "assistant_message", { messageId: "m-tail", text: "Deploy complete.", streaming: false, phase: "final_answer" }));
+    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" } as ThreadEvent);
+
+    const visibleTexts = [...el.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"]')].map(
+      (row) => row.textContent ?? "",
+    );
+    expect(visibleTexts.some((t) => t.includes("Main multi-section report"))).toBe(true);
+    expect(visibleTexts.some((t) => t.includes("Deploy complete."))).toBe(true);
+    expect(visibleTexts.some((t) => t.includes("Checking deploy status..."))).toBe(false);
+    expect(el.querySelectorAll('[data-timeline-row-kind="turn-fold"]').length).toBe(1);
+  });
 });
 

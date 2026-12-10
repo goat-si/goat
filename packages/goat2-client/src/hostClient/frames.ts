@@ -173,9 +173,16 @@ export abstract class HostClientFrames extends HostClientConnection {
       for (const watch of affected) watch.receive(frame);
       if (notice.overflowed) {
         // The notice above is the one message: a paste it cut short ends without a second one.
-        const queued = this.terminalInput.get(terminalId);
-        if (queued) queued.overflowed = true;
-        this.terminalInput.delete(terminalId);
+        const queueKeys = new Set<string>([terminalId]);
+        for (const watch of affected) {
+          const watchMachine = this.resolveTerminalScope(watch.terminalId, watch.scope).machine;
+          if (watchMachine) queueKeys.add(`${watchMachine.nodeId}\u0000${terminalId}`);
+        }
+        for (const key of queueKeys) {
+          const queued = this.terminalInput.get(key);
+          if (queued) queued.overflowed = true;
+          this.terminalInput.delete(key);
+        }
         // Recover from the last output cursor and latest size without asking the user to reopen the drawer.
         for (const watch of affected) {
           if (this.terminalWatches.has(watch)) this.subscribeTerminal(watch);

@@ -617,6 +617,43 @@ macro_rules! client_frame_machines {
                 tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
                 event: crate::LiveViewInputEvent,
             },
+            /// Open a new browser tab or navigate the active browser tab for a thread from an
+            /// interactive live-view surface (desktop remote browser panel or hosted web; never
+            /// exposed to MCP/agents or paired phones).
+            LiveViewNavigate {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::screen_relay::ScreenRelayTabId")]
+                tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
+                url: crate::screen_relay::ScreenRelayUrl,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                open_new_tab: Option<bool>,
+            },
         }
     };
 }

@@ -7,6 +7,7 @@
     "dev:desktop": "pnpm --filter @goat2/desktop dev",
     "typecheck": "pnpm -r --workspace-concurrency 4 typecheck",
     "check:ratchets": "node scripts/check-ratchets.ts",
+    "check:parity": "node scripts/check-surface-parity.ts",
     "audit:unwired-seams": "node scripts/audit-unwired-seams.ts",
     "check:i18n": "node scripts/check-web-i18n.ts"
   },

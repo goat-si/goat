@@ -82,6 +82,12 @@ impl SlackChannelManager {
         if let Some(bindings) = &req.bot_bindings {
             validate_bot_bindings(bindings)?;
         }
+        let user_token = super::manager_tools::requested_user_token(req.credentials.as_ref())?;
+        let tool_opt_ins = req
+            .tool_opt_ins
+            .clone()
+            .map(super::manager_tools::normalized_opt_ins)
+            .transpose()?;
 
         let clear_credentials = req
             .credentials
@@ -211,6 +217,14 @@ impl SlackChannelManager {
                 self.secret_store
                     .remove(&signing_secret_name(connection_id))?;
             }
+            if creds.clear_credentials || creds.clear_user_token {
+                self.secret_store
+                    .remove(&user_token_secret_name(connection_id))?;
+            }
+            if let Some(token) = &user_token {
+                self.secret_store
+                    .set(&user_token_secret_name(connection_id), token.as_bytes())?;
+            }
             if let Some(token) = creds.app_token.as_deref().map(str::trim)
                 && !token.is_empty()
             {
@@ -231,6 +245,7 @@ impl SlackChannelManager {
             }
         }
 
+        let has_user_token = self.has_secret(&user_token_secret_name(connection_id))?;
         let stored = {
             let mut map = self
                 .connections
@@ -251,6 +266,8 @@ impl SlackChannelManager {
                         status: SlackConnectionStatus::Disabled,
                         last_error: None,
                         last_delivery_error: None,
+                        tool_opt_ins: Default::default(),
+                        has_user_token: false,
                     });
 
             entry.enabled = req.enabled;
@@ -284,6 +301,10 @@ impl SlackChannelManager {
             if let Some(bindings) = req.bot_bindings {
                 entry.bot_bindings = bindings;
             }
+            if let Some(opt_ins) = tool_opt_ins {
+                entry.tool_opt_ins = opt_ins;
+            }
+            entry.has_user_token = has_user_token;
             if !entry.enabled {
                 entry.status = SlackConnectionStatus::Disabled;
             }
@@ -291,6 +312,9 @@ impl SlackChannelManager {
         };
 
         self.persist_connection(&stored)?;
+        // Always: an opt-in saved while this call created the row reached memory before the row
+        // existed, so its targeted write found nothing; writing the current value now keeps it.
+        self.persist_tool_opt_ins(connection_id)?;
         self.build_public_config(&stored, now_ms)
     }
 

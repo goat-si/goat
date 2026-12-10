@@ -205,75 +205,10 @@ fn simplify(path: PathBuf) -> PathBuf {
     }
 }
 
-const SECRET_DIRS: &[&str] = &[
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".kube",
-    ".docker",
-    ".azure",
-    ".password-store",
-    "keychains",
-    "keyrings",
-    ".git",
-];
-const SECRET_CONFIG_DIRS: &[&str] = &["gh", "gcloud", "git"];
-const SECRET_FILES: &[&str] = &[".netrc", ".git-credentials", ".npmrc", ".pypirc"];
-const SECRET_PREFIXES: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-const SECRET_EXTENSIONS: &[&str] = &[
-    "pem",
-    "key",
-    "p12",
-    "pfx",
-    "jks",
-    "keystore",
-    "kdbx",
-    "ppk",
-    "keychain",
-    "keychain-db",
-];
-const ENV_ALLOWED: &[&str] = &[".env.example", ".env.sample", ".env.template"];
-
 /// Whether a path (its components, any order of roots and names) looks like a secret or credential
-/// store. Compared lower-case on every platform (stricter than the file system on Linux).
+/// store. Delegates to the shared canonical policy in [`crate::files::policy::is_secret_path_strict`].
 pub fn is_secret_path(path: &Path) -> bool {
-    let parts: Vec<String> = path
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
-            _ => None,
-        })
-        .collect();
-    let last = parts.len().saturating_sub(1);
-    for (i, part) in parts.iter().enumerate() {
-        if SECRET_DIRS.contains(&part.as_str()) {
-            return true;
-        }
-        if part == ".config"
-            && parts
-                .get(i + 1)
-                .is_some_and(|next| SECRET_CONFIG_DIRS.contains(&next.as_str()))
-        {
-            return true;
-        }
-        if i == last && is_secret_name(part) {
-            return true;
-        }
-    }
-    false
-}
-
-fn is_secret_name(name: &str) -> bool {
-    if (name == ".env" || name.starts_with(".env.")) && !ENV_ALLOWED.contains(&name) {
-        return true;
-    }
-    if SECRET_FILES.contains(&name) || SECRET_PREFIXES.iter().any(|p| name.starts_with(p)) {
-        return true;
-    }
-    Path::new(name)
-        .extension()
-        .and_then(OsStr::to_str)
-        .is_some_and(|ext| SECRET_EXTENSIONS.contains(&ext))
+    crate::files::policy::is_secret_path_strict(path)
 }
 
 /// Entries the host keeps at the top of a thread folder (thread store, assets, checkpoints, uploads,

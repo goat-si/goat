@@ -6,7 +6,7 @@ impl AssetService {
     /// A URL for this source, valid for [TOKEN_TTL]. The source must exist now; it is checked
     /// again when served.
     pub fn mint(&self, source: AssetSource) -> Result<AssetUrl, AssetError> {
-        let (name, mut file, mime) = match &source {
+        let (name, file, mime) = match &source {
             AssetSource::ThreadMediaFile { thread_id, path } => {
                 let (file, mime) = self.open_thread_media_file(thread_id, path)?;
                 let name = Path::new(path)
@@ -39,6 +39,33 @@ impl AssetService {
                     .to_string();
                 (name, file, mime)
             }
+            AssetSource::HostMediaFile {
+                canonical_path,
+                #[cfg(unix)]
+                dev,
+                #[cfg(unix)]
+                ino,
+                mime,
+                thread_id,
+                allowed_network_root,
+            } => {
+                let (file, verified_mime) = self.open_host_media_file(
+                    canonical_path,
+                    #[cfg(unix)]
+                    *dev,
+                    #[cfg(unix)]
+                    *ino,
+                    mime,
+                    thread_id.as_ref(),
+                    allowed_network_root.as_deref(),
+                )?;
+                let name = canonical_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                (name, file, verified_mime)
+            }
             AssetSource::NativeAppIcon { cache_filename } => {
                 if !app_icons::valid_icon_cache_filename(cache_filename) {
                     return Err(AssetError::InvalidId);
@@ -62,6 +89,16 @@ impl AssetService {
                 )
             }
         };
+        self.mint_opened(source, file, name, mime)
+    }
+
+    pub(super) fn mint_opened(
+        &self,
+        source: AssetSource,
+        mut file: std::fs::File,
+        name: String,
+        mime: String,
+    ) -> Result<AssetUrl, AssetError> {
         let (image_dimensions, file_revision) =
             Self::inspect_opened_asset_metadata(&mut file, &mime);
         drop(file);
@@ -69,21 +106,27 @@ impl AssetService {
         let encoded_name = url::form_urlencoded::byte_serialize(name.as_bytes())
             .collect::<String>()
             .replace('+', "%20");
-        // Reuse a still-fresh claim for deterministic cached native app & surface icons so
-        // repeated renders keep a stable URL and never churn MAX_CLAIMS.
-        if matches!(
-            source,
-            AssetSource::NativeAppIcon { .. } | AssetSource::SurfaceIcon { .. }
-        ) {
+        // Reuse a still-fresh claim when the exact source AND strong `file_revision` match
+        // (for deterministic icons, `file_revision` may be None; for mutable files/media,
+        // `file_revision` MUST be Some so any on-disk edit immediately mints a fresh URL).
+        let can_reuse = match &source {
+            AssetSource::NativeAppIcon { .. } | AssetSource::SurfaceIcon { .. } => true,
+            AssetSource::WorkspaceFile { .. }
+            | AssetSource::ThreadMediaFile { .. }
+            | AssetSource::HostMediaFile { .. } => file_revision.is_some(),
+            AssetSource::ThreadBlob { .. } => false,
+        };
+        if can_reuse {
             let min_reuse_expiry = now.saturating_add((TOKEN_TTL.as_millis() as u64) / 2);
             let claims = self
                 .claims
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((existing_token, existing_claim)) = claims
-                .iter()
-                .find(|(_, c)| c.source == source && c.expires_at_ms > min_reuse_expiry)
-            {
+            if let Some((existing_token, existing_claim)) = claims.iter().find(|(_, c)| {
+                c.source == source
+                    && c.file_revision == file_revision
+                    && c.expires_at_ms > min_reuse_expiry
+            }) {
                 return Ok(AssetUrl {
                     relative_url: format!("{ROUTE_PREFIX}/{existing_token}/{encoded_name}"),
                     expires_at: existing_claim.expires_at_ms,
@@ -115,6 +158,7 @@ impl AssetService {
                 token.clone(),
                 Claim {
                     source,
+                    file_revision: file_revision.clone(),
                     expires_at_ms,
                 },
             );
@@ -214,6 +258,28 @@ impl AssetService {
                 )
                 .map_err(|_| AssetError::Outside)?;
                 (file, content_type_for_path(&path).to_string(), true)
+            }
+            AssetSource::HostMediaFile {
+                canonical_path,
+                #[cfg(unix)]
+                dev,
+                #[cfg(unix)]
+                ino,
+                mime,
+                thread_id,
+                allowed_network_root,
+            } => {
+                let (file, verified_mime) = self.open_host_media_file(
+                    &canonical_path,
+                    #[cfg(unix)]
+                    dev,
+                    #[cfg(unix)]
+                    ino,
+                    &mime,
+                    thread_id.as_ref(),
+                    allowed_network_root.as_deref(),
+                )?;
+                (file, verified_mime, true)
             }
             AssetSource::NativeAppIcon { cache_filename } => {
                 if !app_icons::valid_icon_cache_filename(&cache_filename) {

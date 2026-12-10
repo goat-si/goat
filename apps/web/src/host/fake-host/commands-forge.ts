@@ -11,6 +11,14 @@ import { FakeHostThreadCommands } from "./commands-threads.ts";
 
 export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
 
+  /** Demo scene "pr-watch": a pull request already linked to a thread, as link_thread_pull_request leaves it. */
+  linkDemoPullRequest(threadId: string, summary: import("@goat2/contracts-rs").PullRequestSummary): void {
+    const t = this.world.threads[threadId];
+    if (!t) return;
+    this.linkedPullRequests.set(threadId, [summary]);
+    this.projectLinkedPullRequests(t, [summary]);
+  }
+
   /** Like the host's card projection: linked PRs ride on the thread card, and subscribers get card_changed. */
   private projectLinkedPullRequests(
     t: FakeThread,
@@ -312,8 +320,27 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
           },
         });
       }
-      case "watch_thread_pull_request":
-        return this.fail("not_available", "Pull request watch toggle is not enabled yet.");
+      case "watch_thread_pull_request": {
+        // The person's explicit watch: the card's pull request carries watching (execute_10_16.rs WatchThreadPullRequest).
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const same = (pr: { readonly host: string; readonly repository: string; readonly number: number }) =>
+          pr.host.toLowerCase() === frame.pullRequest.host.toLowerCase() &&
+          pr.repository.toLowerCase() === frame.pullRequest.repository.toLowerCase() &&
+          pr.number === frame.pullRequest.number;
+        const current = t.card.pullRequests ?? [];
+        if (!current.some(same)) return this.fail("invalid_request", "That pull request is not linked to this thread.");
+        const pullRequests = current.map((pr) => {
+          if (!same(pr)) return pr;
+          const { watching: _watching, watchStartedAt: _started, ...rest } = pr;
+          return frame.watching ? { ...rest, watching: true, watchStartedAt: now } : rest;
+        });
+        const { pullRequests: _previous, ...card } = t.card;
+        t.card = card;
+        this.touch(t, { pullRequests });
+        const list = this.linkedPullRequests.get(frame.threadId) ?? [];
+        return this.ok({ threadPullRequest: { pullRequest: list[0] ?? null, ...(list.length > 0 ? { pullRequests: list } : {}) } });
+      }
       case "thread_pull_request": {
         if (this.linkedPullRequests.has(frame.threadId)) {
           const list = this.linkedPullRequests.get(frame.threadId) ?? [];

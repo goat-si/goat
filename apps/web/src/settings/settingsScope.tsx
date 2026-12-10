@@ -37,7 +37,6 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/secrets",
   "/settings/permissions",
   "/settings/goat-bot",
-  "/settings/notifications",
 ]);
 
 /** Pages that configure exactly one machine at a time (no "All environments" option; v1 _chat.settings.providers.tsx). */

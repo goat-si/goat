@@ -1,9 +1,8 @@
 // Electron security fuses for the Linux and Windows desktop packages: the same policy macOS applies in
 // scripts/build-dev-app.sh (apps/desktop/scripts/set-electron-fuses.ts, then scripts/verify-electron-fuses.ts),
 // from the one source apps/desktop/scripts/electron-fuses-config.ts. Release builds never take the
-// GOAT2_DEV_INSPECT / GOAT2_ELECTRON_RUN_AS_NODE overrides: Node inspector off, RunAsNode on (Decision B1: the app
-// still runs its forge, browser and speech helpers with its own exe under ELECTRON_RUN_AS_NODE). A fuse-off build
-// passes only when every bundled Node helper starts on the Node shipped in resources/node (verifyHelperRuntimes).
+// GOAT2_DEV_INSPECT / GOAT2_ELECTRON_RUN_AS_NODE overrides: Node inspector and RunAsNode are off.
+// Every bundled Node helper starts on the Node shipped in resources/node (verifyHelperRuntimes).
 //
 // EnableEmbeddedAsarIntegrityValidation: on Windows Electron checks resources\app.asar against the exe's
 // Integrity/ElectronAsar resource, so fuseDesktopExecutable writes that resource first. Linux Electron has no ASAR
@@ -30,7 +29,7 @@ import {
 import { asarIntegrityFromInfoPlist, verifyAsarBundleIntegrity, verifyFuseWireStates, verifyHelperRuntimes } from "../verify-electron-fuses.ts";
 import type { CrossPlatform } from "./release-types.ts";
 
-export const RELEASE_ELECTRON_FUSE_POLICY: ResolvedElectronFusePolicy = resolveElectronFusePolicy({ allowDevInspect: false, runAsNode: true });
+export const RELEASE_ELECTRON_FUSE_POLICY: ResolvedElectronFusePolicy = resolveElectronFusePolicy({ allowDevInspect: false, runAsNode: false });
 
 export interface DesktopFuseReport {
   readonly ok: boolean;
@@ -54,7 +53,7 @@ export async function fuseDesktopExecutable(platform: CrossPlatform, appDir: str
 async function auditReleaseFuseWire(path: string, checks: string[], issues: string[]): Promise<Readonly<Record<number, number>> | undefined> {
   try {
     const wire = await readElectronFuseWire(path);
-    const audit = verifyFuseWireStates(wire, { allowDevInspect: false, expectRunAsNode: "enabled" });
+    const audit = verifyFuseWireStates(wire, { allowDevInspect: false, expectRunAsNode: "disabled" });
     issues.push(...audit.issues.map((issue) => `Electron fuse ${issue}`));
     if (audit.ok) checks.push(`Electron fuses: ${audit.checks.map((c) => `${c.name}=${c.actual}`).join(", ")}`);
     return wire;

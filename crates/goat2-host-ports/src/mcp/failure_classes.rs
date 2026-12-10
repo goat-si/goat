@@ -103,6 +103,8 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "memory_store_full" => before(FailedPrecondition),
         "invalid_request" => before(InvalidRequest),
         "target_required" => before(InvalidRequest),
+        // thread.launch to another host without cwd, projectId or scratch: true.
+        "remote_target_folder_required" => before(InvalidRequest),
         "orchestration_error" => c(Internal),
         // The MCP layer refused the arguments before the tool ran.
         "invalid_params" => before(InvalidRequest),

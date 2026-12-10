@@ -1,6 +1,6 @@
 // What the provider screens say about each driver kind (boards 1PBB-2, 1QAN-2, 2LET-2). Kinds and cloud counterparts
 // come from v1 providerDriverMeta.ts (goat 916b5ccc1b2); presets are v1's local presets, read from the lifted file.
-import { ACP_LOCAL_PRESETS } from "../../../../packages/v1/provider-acp-registry/src/localPresets.ts";
+import { ACP_LOCAL_PRESETS } from "@goat2/client/provider-meta";
 import { webT } from "../i18n/index.ts";
 
 export interface DriverMeta { label: string; blurb: string; cloud?: string }

@@ -597,7 +597,6 @@ dependencies = [
 [[package]]
 name = "cua-driver-contract"
 version = "0.73.1-goat.12"
-source = "git+https://github.com/goat-si/goat-cu?rev=db24d9be468c0eaa6fbcc3c44bb56674a682b422#db24d9be468c0eaa6fbcc3c44bb56674a682b422"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -1283,6 +1282,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-engine-cursor"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-acp",
+ "goat2-engine-api",
+ "goat2-engine-sdk",
+ "goat2-secret-redaction",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-engine-sdk"
 version = "0.0.0"
 dependencies = [
@@ -1457,15 +1477,19 @@ dependencies = [
  "goat2-secret-redaction",
  "rand 0.9.5",
  "regex",
+ "reqwest",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite 0.28.0",
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1693,6 +1717,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-engine-claude",
  "goat2-engine-codex",
+ "goat2-engine-cursor",
  "goat2-engine-sdk",
  "goat2-host-kit",
  "goat2-host-skills",
@@ -1743,6 +1768,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2201,6 +2227,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-host-kit",
  "libc",
+ "libloading",
  "reqwest",
  "serde",
  "serde_json",

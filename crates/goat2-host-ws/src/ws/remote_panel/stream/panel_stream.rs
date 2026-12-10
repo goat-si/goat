@@ -129,7 +129,8 @@ pub(super) fn extract_live_view_req_id(frame: &ClientFrame) -> Option<&str> {
     match frame {
         ClientFrame::LiveViewTakeControl { req_id, .. }
         | ClientFrame::LiveViewReleaseControl { req_id, .. }
-        | ClientFrame::LiveViewInput { req_id, .. } => Some(req_id.as_str()),
+        | ClientFrame::LiveViewInput { req_id, .. }
+        | ClientFrame::LiveViewNavigate { req_id, .. } => Some(req_id.as_str()),
         _ => None,
     }
 }
@@ -151,7 +152,11 @@ fn is_allowed_remote_live_view_value(
 }
 
 pub(super) enum StreamCommands {
-    Terminal(mpsc::Receiver<ClientFrame>),
+    Terminal {
+        queue: mpsc::Receiver<ClientFrame>,
+        pending_resize: Arc<Mutex<Option<ClientFrame>>>,
+        resize_notify: Arc<Notify>,
+    },
     Workspace(watch::Receiver<Option<ClientFrame>>),
     Preview {
         queue: mpsc::Receiver<ClientFrame>,
@@ -163,7 +168,27 @@ pub(super) enum StreamCommands {
 impl StreamCommands {
     pub(super) async fn recv(&mut self) -> Option<ClientFrame> {
         match self {
-            Self::Terminal(rx) => rx.recv().await,
+            Self::Terminal {
+                queue,
+                pending_resize,
+                resize_notify,
+            } => loop {
+                let notified = resize_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Some(frame) = pending_resize
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                {
+                    return Some(frame);
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut notified => continue,
+                    cmd = queue.recv() => return cmd,
+                }
+            },
             Self::Workspace(rx) => loop {
                 if rx.changed().await.is_err() {
                     return None;
@@ -225,9 +250,9 @@ fn drain_failed_live_view_reqs(
     pending_reqs: &mut HashSet<String>,
     commands: &mut Option<StreamCommands>,
     subscribed_thread_id: Option<&ThreadId>,
+    machine: &MachineRef,
     kind: StreamKind,
-    code: &str,
-    message: &str,
+    (code, message): (&str, &str),
 ) {
     if !matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview) {
         return;
@@ -268,6 +293,7 @@ fn drain_failed_live_view_reqs(
                     viewport_width: None,
                     viewport_height: None,
                 },
+                machine: Some(machine.clone()),
             },
         );
     }
@@ -315,9 +341,9 @@ pub(super) async fn forward_panel_stream(
             pending_reqs,
             cmds,
             subscribed_thread_id.as_ref(),
+            &machine,
             kind,
-            code,
-            &message,
+            (code, &message),
         );
         error(&tx.unbounded(), Some(sub_id.clone()), None, code, message);
     };
@@ -340,7 +366,7 @@ pub(super) async fn forward_panel_stream(
         _ => MESH_CAP_UI_REMOTE_PANELS,
     };
     let setup = open_capable(&*dialer, &machine, PEER_PANEL_STREAM_PATH, capability);
-    let (mut socket, panel_hello, peer_supports_live_control) =
+    let (mut socket, panel_hello, peer_supports_live_control, peer_supports_browser_navigate) =
         match tokio::time::timeout(Duration::from_secs(10), setup).await {
             Ok(Ok(opened))
                 if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
@@ -357,7 +383,13 @@ pub(super) async fn forward_panel_stream(
                     .capabilities
                     .iter()
                     .any(|c| c == MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL);
-                (opened.socket, opened.hello, supports_ctrl)
+                let supports_nav = opened
+                    .hello
+                    .hello
+                    .capabilities
+                    .iter()
+                    .any(|c| c == MESH_CAP_UI_REMOTE_BROWSER_NAVIGATE);
+                (opened.socket, opened.hello, supports_ctrl, supports_nav)
             }
             Ok(Ok(_)) | Ok(Err(OpenRefusal::Outdated)) => {
                 let what = match kind {
@@ -425,7 +457,18 @@ pub(super) async fn forward_panel_stream(
                 if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
                     && let Some(req_id) = extract_live_view_req_id(&cmd)
                 {
-                    if !peer_supports_live_control {
+                    let is_navigate = matches!(cmd, ClientFrame::LiveViewNavigate { .. });
+                    let supported = if is_navigate {
+                        peer_supports_browser_navigate
+                    } else {
+                        peer_supports_live_control
+                    };
+                    if !supported {
+                        let what = if is_navigate {
+                            "open or navigate its remote browser"
+                        } else {
+                            "control its live view"
+                        };
                         send(
                             &tx.unbounded(),
                             HostFrame::command_err(
@@ -434,7 +477,7 @@ pub(super) async fn forward_panel_stream(
                                     code: AgentSurfaceErrorCode::Unavailable,
                                     reason: "remote_outdated".into(),
                                     message: format!(
-                                        "{} runs an older GOAT 2; update it to control its live view",
+                                        "{} runs an older GOAT 2; update it to {what}",
                                         machine_label(&machine)
                                     ),
                                     retryable: false,
@@ -570,7 +613,7 @@ pub(super) async fn forward_panel_stream(
                         fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
-                    let HostFrame::LiveViewControlChanged { ref control } = frame else {
+                    let HostFrame::LiveViewControlChanged { control, .. } = frame else {
                         fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
@@ -578,7 +621,13 @@ pub(super) async fn forward_panel_stream(
                         fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     }
-                    send(&tx.unbounded(), frame);
+                    send(
+                        &tx.unbounded(),
+                        HostFrame::LiveViewControlChanged {
+                            control,
+                            machine: Some(panel_hello.machine.clone()),
+                        },
+                    );
                     tx.burst_done();
                     continue;
                 }

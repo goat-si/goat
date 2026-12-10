@@ -5,9 +5,11 @@
 // (TS2308).
 export * from "./exports/cards.ts";
 export * from "./exports/commands.ts";
+export * from "./exports/composer.ts";
 export * from "./exports/computerUse.ts";
 export * from "./exports/connection.ts";
 export * from "./exports/fleet.ts";
+export * from "./exports/media.ts";
 export * from "./exports/memory.ts";
 export * from "./exports/mux.ts";
 export * from "./exports/terminal.ts";
@@ -22,3 +24,5 @@ export * from "./onboarding/index.ts";
 export * from "./videoInput.ts";
 export * from "./mediaGen.ts";
 export * from "./prWatchWake.ts";
+export * from "./exhaustive.ts";
+export * from "./artifactPins.ts";

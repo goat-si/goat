@@ -45,6 +45,9 @@ describe("resolveThreadTarget", () => {
     expect(resolveTerminalScope(cards, "term-a", undefined, recorded, [])).toEqual({ threadId: "t1", machine: studio });
     expect(resolveTerminalScope(cards, "term-b", undefined, recorded, [watch])).toEqual({ threadId: "t1", machine: studio });
     expect(resolveTerminalScope(cards, "term-c", { threadId: "local" }, recorded, [watch])).toEqual({});
+    // Explicit local thread scope never falls through to a remote terminal that shares the same terminalId (e.g. t1).
+    expect(resolveTerminalScope(cards, "term-a", { threadId: "local" }, recorded, [watch])).toEqual({});
+    expect(resolveTerminalScope(cards, "term-b", { threadId: "local" }, recorded, [watch])).toEqual({});
   });
 });
 

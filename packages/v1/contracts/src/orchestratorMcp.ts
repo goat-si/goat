@@ -13,7 +13,6 @@ import {
 } from "./orchestratorMcpThreadRun.ts";
 export * from "./orchestratorMcpThreadRun.ts";
 export * from "./orchestratorMcpThreadLineage.ts";
-export * from "./orchestratorMcpCapabilities.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -1030,11 +1029,6 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;
-
-export {
-  OrchestratorMcpRequestSecretInput,
-  OrchestratorMcpRequestSecretResult,
-} from "./secretRequestTool.ts";
 
 export {
   OrchestratorMcpDeleteScheduledTaskInput,

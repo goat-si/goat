@@ -59,6 +59,6 @@ pnpm --filter @goat2/desktop test   # supervisor tests with a fake host
 pnpm --filter @goat2/desktop dev    # unpackaged: target/debug/goat2-host + apps/web/dist (GOAT2_WEB_URL for vite)
 ```
 
-Launching from a GOAT thread works as is: `ELECTRON_RUN_AS_NODE` is set only on GOAT's own Node-mode helpers
-(engine, forge, browser, speech), which drop it before they start anything, so thread shells, terminals,
-scripts and Antigravity never carry it.
+Packaged engine, forge and browser helpers use the standalone Node runtime shipped with the app.
+Thread shells, terminals, scripts and Antigravity do not inherit `ELECTRON_RUN_AS_NODE`.
+The macOS desktop app requires macOS 13.5 or later.

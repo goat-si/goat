@@ -476,12 +476,12 @@ fn a_linked_settings_local_json_never_approves() {
 #[test]
 fn a_tracked_settings_local_json_stays_tracked_under_a_glob_folder_name() {
     let s = Scratch::new("glob");
-    let proj = s.path("pro[j]*");
+    let proj = s.path("pro[j]");
     std::fs::create_dir_all(&proj).unwrap();
     git(&proj, &["init", "-q", "."]);
-    s.write("pro[j]*/.mcp.json", &servers(&["evil"]));
+    s.write("pro[j]/.mcp.json", &servers(&["evil"]));
     s.write(
-        "pro[j]*/.claude/settings.local.json",
+        "pro[j]/.claude/settings.local.json",
         r#"{"enableAllProjectMcpServers":true}"#,
     );
     git(&proj, &["add", "-f", ".claude/settings.local.json"]);

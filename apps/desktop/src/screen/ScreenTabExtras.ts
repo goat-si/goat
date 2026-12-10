@@ -488,6 +488,15 @@ export async function serveHumanInputOp(input: ExtraOpInput): Promise<ScreenTabO
   return { kind: "ok", value: res };
 }
 
+export async function serveHumanNavigateOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  if (typeof input.port.humanNavigate !== "function") return refused("unsupported_op");
+  const url = input.request["url"];
+  if (typeof url !== "string" || url.length === 0) return refused("params_not_allowed");
+  const res = await input.port.humanNavigate(input.tabRef, url, { deadlineAt: input.deadline });
+  if (isRefusal(res)) return refused(res.reason);
+  return { kind: "ok", value: res };
+}
+
 export async function serveFetchOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
   const { port, tabRef, request, deadline, maxReplyBytes } = input;
   const url = request["url"];

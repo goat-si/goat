@@ -5,7 +5,7 @@
 // thread, registered in the background like a local agent tab. RemoteBrowserLiveView draws it from the machine's
 // live browser frames.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { create } from "zustand";
 
@@ -51,8 +51,40 @@ export const useRemoteBrowserTabLabels = create<{ readonly byTab: Readonly<Recor
   byTab: {},
 }));
 
+/** Last user-submitted URL of each remote/hosted Browser tab, persisted across surface transitions. */
+export const useRemoteBrowserTabUrls = create<{ readonly byTab: Readonly<Record<string, string>> }>()(() => ({
+  byTab: {},
+}));
+
 export function remoteBrowserTabLabelKey(panelThreadKey: string, tabId: string): string {
   return panelThreadKey + "\0" + tabId;
+}
+
+/** Records a user-submitted URL (and its hostname label) for a remote/hosted tab before surface remount. */
+export function noteRemoteBrowserTabUrl(panelThreadKey: string, tabId: string, url: string, label?: string): void {
+  const key = remoteBrowserTabLabelKey(panelThreadKey, tabId);
+  if (useRemoteBrowserTabUrls.getState().byTab[key] !== url) {
+    useRemoteBrowserTabUrls.setState((state) => ({ byTab: { ...state.byTab, [key]: url } }));
+  }
+  if (label && useRemoteBrowserTabLabels.getState().byTab[key] !== label) {
+    useRemoteBrowserTabLabels.setState((state) => ({ byTab: { ...state.byTab, [key]: label } }));
+  }
+}
+
+/**
+ * Replaces `browser:new` or a closed remote browser tab (`oldTabId`) with `newTabId` in place
+ * without leaving zombie surfaces behind in the right panel.
+ */
+export function replaceRemoteBrowserSurface(
+  panelRef: ScopedThreadRef,
+  oldTabId: string | null,
+  newTabId: string,
+): void {
+  const store = useRightPanelStore.getState();
+  if (oldTabId && oldTabId !== newTabId) {
+    store.closeSurface(panelRef, `browser:${oldTabId}`);
+  }
+  store.openBrowser(panelRef, newTabId);
 }
 
 /** The right-panel room of a thread store key (V1ThreadRightPanel rightPanelThreadRef). */

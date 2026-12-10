@@ -14,6 +14,7 @@ import { useSignInAfterInstall } from "./signInAfterInstall.ts";
 import { SignInTranscript, TerminalLineInput } from "./SignInTerminal.tsx";
 import { getWebLocale, useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
+import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
 
@@ -40,6 +41,11 @@ const wireInstance = (e: ServerProviderEntry, patch: Partial<{ enabled: boolean;
 export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted, onSelect }: DetailProps) {
   const tr = useWebT();
   const locale = useWebLocale();
+  const scopeCtx = useSettingsMachineScope();
+  const runsOnLabel =
+    scopeCtx?.scope.kind === "environment" && !scopeCtx.scope.isLocal
+      ? scopeCtx.scope.label
+      : tr("providers.detail.thisMac");
   const call = useProviderCall();
   const entries = useProviderEntries() ?? [];
   const act = useAction();
@@ -135,7 +141,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <ModelsSection key={e.instanceId} e={e} />
       <CodeModeSection e={e} />
       <Section title={tr("providers.detail.runsOn")}>
-        <Row label={tr("providers.detail.thisMac")}>
+        <Row label={runsOnLabel}>
           <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
             <DotMark dot={state.dot === "green" ? "green" : e.probe.installed ? "green" : "grey"} />
             <span>{state.dot === "green" ? tr("providers.detail.online") : e.probe.installed ? (e.probe.version ? tr("providers.detail.installedVersion", { version: e.probe.version }) : tr("providers.badge.installed")) : tr("providers.badge.notInstalled")}</span>

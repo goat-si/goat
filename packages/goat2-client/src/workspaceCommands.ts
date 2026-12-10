@@ -36,7 +36,7 @@ export interface WorkspaceCommandPort extends CommandDispatcher {
   readonly resolveTerminalScope: (terminalId: string, scope?: WorkspaceScope) => ThreadFields;
   readonly recordTerminalScope: (terminalId: string, target: ThreadTarget) => void;
   /** A closed terminal: drop its queued input and recorded scope. */
-  readonly forgetTerminal: (terminalId: string) => void;
+  readonly forgetTerminal: (terminalId: string, machine?: MachineRef) => void;
   readonly vcsTimeoutMs: () => number;
   /** The platform's thread cards by store key. */
   readonly cards: () => Readonly<Record<string, ThreadCard>>;
@@ -179,8 +179,9 @@ export function createWorkspaceCommands(port: WorkspaceCommandPort): WorkspaceCo
     locateThread: async (threadId) =>
       workspaceValueAnswer(await send({ type: "locate_thread", threadId }), "threadLocation", "locate_thread without a location"),
     terminalClose: async (terminalId, scope) => {
-      const result = await send({ type: "terminal_close", terminalId, ...port.resolveTerminalScope(terminalId, scope) });
-      if (result.ok) port.forgetTerminal(terminalId);
+      const resolved = port.resolveTerminalScope(terminalId, scope);
+      const result = await send({ type: "terminal_close", terminalId, ...resolved });
+      if (result.ok) port.forgetTerminal(terminalId, resolved.machine);
       return result;
     },
     terminalClear: (terminalId, scope) => send({ type: "terminal_clear", terminalId, ...port.resolveTerminalScope(terminalId, scope) }),
@@ -233,19 +234,20 @@ export function splitTerminalInput(data: string, chunkUnits: number): string[] {
  * the event loop run every few chunks. A write whose queue was dropped stops (quietly when the queue overflowed).
  */
 export async function writeTerminalInput(port: TerminalInputPort, terminalId: string, data: string, scope: ThreadFields): Promise<void> {
-  const queued = port.queues.get(terminalId);
+  const queueKey = scope.machine ? `${scope.machine.nodeId}\u0000${terminalId}` : terminalId;
+  const queued = port.queues.get(queueKey);
   if (!queued && data.length <= TERMINAL_INPUT_CHUNK_UNITS) {
     port.send({ type: "terminal_input", terminalId, data, ...scope });
     return;
   }
   const queue = queued ?? { tail: Promise.resolve(), pendingUnits: 0 };
   if (queue.pendingUnits + data.length > TERMINAL_INPUT_MAX_QUEUED_UNITS) throw new Error("Too much terminal input is queued.");
-  port.queues.set(terminalId, queue);
+  port.queues.set(queueKey, queue);
   queue.pendingUnits += data.length;
   const chunks = splitTerminalInput(data, TERMINAL_INPUT_CHUNK_UNITS);
   const sent = queue.tail.then(async () => {
     for (let i = 0; i < chunks.length; i++) {
-      if (port.queues.get(terminalId) !== queue) {
+      if (port.queues.get(queueKey) !== queue) {
         if (queue.overflowed) return;
         throw new Error("Terminal input was interrupted.");
       }
@@ -260,7 +262,7 @@ export async function writeTerminalInput(port: TerminalInputPort, terminalId: st
     await sent;
   } finally {
     queue.pendingUnits -= data.length;
-    if (queue.pendingUnits === 0 && port.queues.get(terminalId) === queue) port.queues.delete(terminalId);
+    if (queue.pendingUnits === 0 && port.queues.get(queueKey) === queue) port.queues.delete(queueKey);
   }
 }
 

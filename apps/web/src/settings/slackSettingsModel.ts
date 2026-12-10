@@ -9,6 +9,7 @@ import type {
   SlackConnectionStatus,
   SlackDeliveryError,
   SlackLeaseState,
+  SlackToolOptIns,
 } from "@goat2/contracts-rs";
 import { webT, type WebTranslationKey } from "../i18n/index.ts";
 import type { Dot } from "../providers/view.ts";
@@ -113,6 +114,10 @@ export interface SlackSettingsPageProps {
   readonly onDisconnect?: ((connectionId: string) => Promise<void>) | undefined;
   readonly onGenerateLinkCode?: ((connectionId: string) => Promise<SlackLinkCodeResult>) | undefined;
   readonly onUnlinkUser?: ((connectionId: string, slackUserId: string) => Promise<void>) | undefined;
+  /** Saves the Slack tool opt-ins (`set_tool_opt_ins`, token-free). */
+  readonly onSaveToolOptIns?: ((connectionId: string, optIns: SlackToolOptIns) => Promise<void>) | undefined;
+  /** Saves (a token) or removes (null) the search user token (`configure`, write-only). */
+  readonly onSaveUserToken?: ((connectionId: string, token: string | null) => Promise<void>) | undefined;
   readonly onRetryLoad?: (() => void) | undefined;
 }
 

@@ -20,6 +20,9 @@ import { editorLabelForPlatform } from "../editorLabels";
 import { announce } from "../lib/announce";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useAtomCommand } from "../state/use-atom-command";
+import { threadKeyParts } from "../../host/threadIdentity";
+import { useRemoteThreadMachine } from "./goat2/remote/RemoteSurfaceNotice";
+import { useTimelineThreadId } from "./goat2/timeline/threadContext";
 import { GOAT2_ENVIRONMENT_ID } from "./goat2/environment";
 import { readEnvironmentScope } from "./state/session";
 import {
@@ -90,15 +93,25 @@ function resolveAndPersistPreferredEditor(availableEditors: readonly EditorId[])
   return editor ?? null;
 }
 
+/** True when a scoped thread id refers to a thread running on a remote machine. */
+export function isRemoteThreadKey(threadId: string | null | undefined): boolean {
+  return Boolean(threadId && threadKeyParts(threadId) !== null);
+}
+
 export function useOpenInPreferredEditor(
   environmentId: EnvironmentId | null,
   availableEditors: readonly EditorId[],
   projectRoot?: string,
+  threadId?: string | null,
 ) {
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
     reportFailure: false,
   });
   const desktopEditors = useDesktopAvailableEditors().editors;
+  const timelineThreadId = useTimelineThreadId();
+  const activeThreadId = threadId ?? timelineThreadId;
+  const isRemoteThread =
+    useRemoteThreadMachine(activeThreadId) !== null || isRemoteThreadKey(activeThreadId);
 
   return async (
     targetPath: string,
@@ -111,6 +124,16 @@ export function useOpenInPreferredEditor(
       | EnvironmentAuthorizationError
     >
   > => {
+    if (isRemoteThread) {
+      return AsyncResult.failure(
+        Cause.fail(
+          new EnvironmentAuthorizationError({
+            requiredScope: AuthOrchestrationOperateScope,
+            message: "Cannot open files from a remote machine in a local editor.",
+          }),
+        ),
+      );
+    }
     if (environmentId === null) {
       return AsyncResult.failure(
         Cause.fail(

@@ -1,11 +1,12 @@
 // Settings › Bots & Channels (Agents group): strict 720px single-column vertical stack combining
 // Bots (list + `>` drill-down to all 7 Bot edit cards) and Channels (Slack `>` drill-down + Telegram/Discord).
 import { useState, type ReactNode } from "react";
-import type { BotProfile } from "@goat2/contracts-rs";
+import type { BotProfile, MachineRef } from "@goat2/contracts-rs";
 import { Face } from "../bot-home/Face.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { BotModelCard, BotRuntimeModeCard } from "../providers/BotSettings.tsx";
 import { DEFAULT_SELECTION, useBotModelChange, type Selection } from "../providers/ModelChip.tsx";
@@ -19,19 +20,21 @@ import { IdentityCard, InstructionsCard } from "./bot/editCards.tsx";
 import { ComputersCard, MemoryCard, VisibilityCard } from "./bot/linkCards.tsx";
 import { BORDER, CardCommandsProvider, SUBTLE } from "./bot/ui.tsx";
 import { RemoteBotsScope, useBotsScopeMachine, useRemoteBots } from "./bot/RemoteBotsScope.tsx";
-import { useSettingsMachineScope } from "./settingsScope.tsx";
+import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
 import { SettingsDrilldownRow, SettingsPageShell, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
 import { CARD_STYLE, CardHeader, StatusPill } from "./projects/styles.tsx";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
 
-function BotModelSection({ bot, editable, online }: { readonly bot: BotProfile; readonly editable: boolean; readonly online: boolean }) {
+function BotModelSection({ bot, editable, online, remoteMachine = null }: { readonly bot: BotProfile; readonly editable: boolean; readonly online: boolean; readonly remoteMachine?: MachineRef | null }) {
   const tr = useWebT();
   const client = useClient();
-  const welcome = useWelcomeBotModel(client, bot.botId, bot.role === "main");
-  const cardSelection = useHostSelector((s) => s.state.cards[bot.sessionThreadId]?.engine.modelSelection, Object.is);
+  // Welcome bot preference reads local clientSettingsCommand; never leak it into a remote machine's main bot.
+  const welcome = useWelcomeBotModel(client, bot.botId, bot.role === "main" && !remoteMachine);
+  const sessionKey = remoteMachine ? threadKey(bot.sessionThreadId, remoteMachine) : bot.sessionThreadId;
+  const cardSelection = useHostSelector((s) => s.state.cards[sessionKey]?.engine.modelSelection, Object.is);
   const { change, error, selection, applying } = useBotModelChange(
     bot.botId,
-    bot.sessionThreadId,
+    sessionKey,
     cardSelection ?? bot.defaultModelSelection,
   );
   const lockedNote = !online
@@ -98,6 +101,7 @@ export function BotsChannelsSettingsMain(props: BotsChannelsSettingsMainProps): 
   if (!scoped.openable) {
     return (
       <SettingsPageShell dataPage="bots-channels">
+        <SettingsScopeSentence compact />
         <div role="status" data-bots-remote-unavailable="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
           {tr("settings.bot.remoteUnavailable", { machine })}
         </div>
@@ -194,7 +198,7 @@ function BotsChannelsInner({
               sent={drafts[bot.botId]?.identitySent}
               setSent={updateDraft(bot.botId, "identitySent")}
             />
-            <BotModelSection bot={bot} editable={editable} online={online} />
+            <BotModelSection bot={bot} editable={editable} online={online} remoteMachine={remote?.machine ?? null} />
             <BotRuntimeModeCard bot={bot} editable={editable} />
             <InstructionsCard
               bot={bot}
@@ -236,6 +240,7 @@ function BotsChannelsInner({
           {tr("settings.bot.newBot")}
         </Button>
       </header>
+      <SettingsScopeSentence compact />
 
       {online ? null : (
         <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>

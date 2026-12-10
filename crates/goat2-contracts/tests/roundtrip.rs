@@ -291,6 +291,7 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "slack_lease_state" => roundtrip::<SlackLeaseState>(value),
         "slack_outbox_entry" => roundtrip::<SlackOutboxEntry>(value),
         "slack_outbox_status" => roundtrip::<SlackOutboxStatus>(value),
+        "slack_tool_opt_ins" => roundtrip::<goat2_contracts::SlackToolOptIns>(value),
         "owner_profile" => roundtrip::<OwnerProfile>(value),
         "account_state" => roundtrip::<AccountState>(value),
         "entitlement_snapshot" => roundtrip::<EntitlementSnapshot>(value),
@@ -588,6 +589,7 @@ fn schema(root: &str) -> Value {
         "slack_lease_state" => s!(SlackLeaseState),
         "slack_outbox_entry" => s!(SlackOutboxEntry),
         "slack_outbox_status" => s!(SlackOutboxStatus),
+        "slack_tool_opt_ins" => s!(goat2_contracts::SlackToolOptIns),
         "owner_profile" => s!(OwnerProfile),
         "account_state" => s!(AccountState),
         "entitlement_snapshot" => s!(EntitlementSnapshot),
@@ -1091,12 +1093,19 @@ fn workspace_write_requires_thread_and_closes_machine() {
 #[test]
 fn workspace_file_lengths_schema_counts_code_points_serde_counts_v1_units() {
     let schema = validator("client_frame");
+    let astral_count = limits::WORKSPACE_FILE_PATH_MAX_UTF16 / 2 + 1;
     let read = serde_json::json!({"type":"workspace_read_file", "reqId":"r", "clientRequestId":"c",
-        "cwd":"/w", "relativePath": "😀".repeat(300)});
-    assert!(schema.is_valid(&read), "300 code points <= 512");
+        "cwd":"/w", "relativePath": "😀".repeat(astral_count)});
+    assert!(
+        schema.is_valid(&read),
+        "{astral_count} code points <= {}",
+        limits::WORKSPACE_FILE_PATH_MAX_UTF16
+    );
     assert!(
         serde_json::from_value::<ClientFrame>(read).is_err(),
-        "600 UTF-16 units > 512"
+        "{} UTF-16 units > {}",
+        astral_count * 2,
+        limits::WORKSPACE_FILE_PATH_MAX_UTF16
     );
     let write = serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
         "cwd":"/w", "relativePath":"a.txt", "contents":"x", "expectedVersion": "é".repeat(65)});

@@ -59,6 +59,55 @@ fn peer_terminal_input_gate_stops_on_overflow_and_resumes_only_after_drain() {
         PeerEnqueueOutcome::Enqueued
     );
 }
+
+#[test]
+fn peer_terminal_input_gate_does_not_latch_stopped_or_block_resize_on_overflow() {
+    let (tx, mut rx) = mpsc::channel::<PeerTerminalInput>(1);
+    let mut gate = PeerTerminalInputGate::new(tx);
+
+    // Fill queue with a write, then enqueue a resize: resize must NOT latch stopped.
+    assert_eq!(
+        gate.enqueue(PeerTerminalInput::Write {
+            terminal_id: "t1".into(),
+            data: b"a".to_vec(),
+        }),
+        PeerEnqueueOutcome::Enqueued
+    );
+    assert_eq!(
+        gate.enqueue(PeerTerminalInput::Resize {
+            terminal_id: "t1".into(),
+            cols: 120,
+            rows: 40,
+        }),
+        PeerEnqueueOutcome::Suppressed
+    );
+    let _ = rx.try_recv().unwrap();
+    // Because resize did not latch stopped, writes still succeed immediately.
+    assert_eq!(
+        gate.enqueue(PeerTerminalInput::Write {
+            terminal_id: "t1".into(),
+            data: b"b".to_vec(),
+        }),
+        PeerEnqueueOutcome::Enqueued
+    );
+    // Overflow with a write to latch stopped, free one slot, and verify resize still passes through.
+    assert_eq!(
+        gate.enqueue(PeerTerminalInput::Write {
+            terminal_id: "t1".into(),
+            data: b"c".to_vec(),
+        }),
+        PeerEnqueueOutcome::Overflowed
+    );
+    let _ = rx.try_recv().unwrap();
+    assert_eq!(
+        gate.enqueue(PeerTerminalInput::Resize {
+            terminal_id: "t1".into(),
+            cols: 100,
+            rows: 30,
+        }),
+        PeerEnqueueOutcome::Enqueued
+    );
+}
 #[test]
 fn bad_peer_rpc_diagnostic_identifies_frame_and_never_leaks_secrets() {
     use goat2_host_peer::rpc::PeerRpcRequest;

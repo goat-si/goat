@@ -104,6 +104,7 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, forkFromTimeline, latestRunOf, noop, renderComputerUseHistoryEntry, reportUndecodableItems, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../../components/chat/liveVisualFollowUp.ts";
+import { WebWorkShimmerArbiterProvider } from "../motion/index.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
   readonly onOpenThread: (threadId: string) => void;
@@ -840,7 +841,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
               />
             </div></div>
           ) : null}
-          <TurnThreadContextNode value={threadKeyParts(threadId)?.nodeId ?? card?.machine?.nodeId ?? null}><MessagesTimeline
+          <TurnThreadContextNode value={threadKeyParts(threadId)?.nodeId ?? card?.machine?.nodeId ?? null}><WebWorkShimmerArbiterProvider><MessagesTimeline
             isWorking={isWorking}
             activeTurnInProgress={isWorking}
             activeTurnStartedAt={stopped ? null : (projected.activeRunStartedAt ?? cardRun?.startedAt ?? null)}
@@ -923,7 +924,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
                 </>
               ) : null
             }
-          /></TurnThreadContextNode>
+          /></WebWorkShimmerArbiterProvider></TurnThreadContextNode>
           </ThreadFind>
           {scrollToEndVisible ? (() => {
             const pillHost = scrollToEndDock ?? scrollToEndPlacement.overlayHost;

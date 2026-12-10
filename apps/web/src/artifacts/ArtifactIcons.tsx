@@ -35,3 +35,13 @@ export function ArtifactKindIcon(props: { readonly kind: string; readonly size?:
       return svg(<><path d="m8 7-5 5 5 5M16 7l5 5-5 5" {...STROKE} /></>);
   }
 }
+
+/** A pushpin: the version is held through retention. */
+export function ArtifactPinIcon(props: { readonly size?: number }) {
+  const size = props.size ?? 13;
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false" style={{ flexShrink: 0 }}>
+      <path d="M12 17v5M9 3h6l-1 6 4 4v2H6v-2l4-4Z" {...STROKE} />
+    </svg>
+  );
+}

@@ -2458,6 +2458,31 @@ async fn speech_http_transcribe_oversized_body_returns_clean_413_without_tcp_rst
     server.abort();
 }
 
+/// The Python 3 the fake speech helpers run on: the first of `python3`, `py -3` (the Windows launcher) and
+/// `python` that runs Python 3, resolved to its `sys.executable` so the backend spawns the interpreter itself
+/// (no launcher process in between). Windows installs `python3` and `python` as Microsoft Store stubs that exit
+/// 9009, so trying `python3` alone fails every helper round trip there.
+fn python3() -> std::path::PathBuf {
+    static PYTHON: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PYTHON
+        .get_or_init(|| {
+            let probe = "import sys; assert sys.version_info[0] == 3; print(sys.executable)";
+            [&["python3"][..], &["py", "-3"], &["python"]]
+                .into_iter()
+                .find_map(|command| {
+                    let out = std::process::Command::new(command[0])
+                        .args(&command[1..])
+                        .args(["-c", probe])
+                        .output()
+                        .ok()?;
+                    let path = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+                    (out.status.success() && !path.is_empty()).then(|| path.into())
+                })
+                .expect("the fake speech helpers need Python 3 on PATH (python3, py -3 or python)")
+        })
+        .clone()
+}
+
 #[tokio::test]
 async fn helper_round_trip_retries_cpu_and_cancels() {
     use super::helper::HelperSpeechBackend;
@@ -2497,7 +2522,7 @@ for line in sys.stdin:
         ),
     )
     .unwrap();
-    let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false);
+    let backend = HelperSpeechBackend::new(&service, python3(), vec![script.into()]);
     let config = SpeechSessionConfig {
         sample_rate_hz: 24_000,
         locale: Some("en-US".into()),
@@ -2582,7 +2607,7 @@ for line in sys.stdin:
         ),
     )
     .unwrap();
-    let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false);
+    let backend = HelperSpeechBackend::new(&service, python3(), vec![script.into()]);
     let config = SpeechSessionConfig {
         sample_rate_hz: 24_000,
         locale: Some("en-GB".into()),
@@ -3092,7 +3117,7 @@ for line in sys.stdin:
         ),
     )
     .unwrap();
-    let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false);
+    let backend = HelperSpeechBackend::new(&service, python3(), vec![script.into()]);
     let config = SpeechSessionConfig {
         sample_rate_hz: 16_000,
         locale: Some("en-US".into()),
@@ -3171,7 +3196,7 @@ for line in sys.stdin:
     .unwrap();
     // Arm short request timeout only on feed/begin; load still keeps its 15s startup budget,
     // and chunk #1 completes a full round-trip proving the child is running before chunk #2 hangs.
-    let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false)
+    let backend = HelperSpeechBackend::new(&service, python3(), vec![script.into()])
         .with_request_timeout(Duration::from_millis(350));
     let config = SpeechSessionConfig {
         sample_rate_hz: 16_000,
@@ -3349,27 +3374,35 @@ async fn https_source_enforces_timeouts_and_validates_redirects() {
 }
 
 #[test]
-fn speech_service_auto_discovers_tools_speech_helper_when_env_unset() {
+fn speech_service_auto_discovers_tools_speech_engine_when_env_unset() {
+    use super::worker::native::{CONTRACT_FILE, LIBRARY_FILE};
     let tmp = tempfile::tempdir().expect("tempdir");
-    let entry = tmp
-        .path()
-        .join("tools")
-        .join("speech-helper")
-        .join("dist")
-        .join("main.js");
-    std::fs::create_dir_all(entry.parent().unwrap()).expect("create speech-helper dir");
-    std::fs::write(&entry, "console.log('ok');").expect("write speech-helper entry");
-
-    let service = SpeechService::new(tmp.path().to_path_buf(), "tok-auto".to_owned());
+    let dir = tmp.path().join("tools").join("speech-engine");
+    std::fs::create_dir_all(&dir).expect("create speech-engine dir");
+    std::fs::write(dir.join(CONTRACT_FILE), b"{}").expect("write contract");
+    std::fs::write(dir.join(LIBRARY_FILE), b"lib").expect("write library");
+    let worker = WorkerCommand {
+        program: "goat2-host".into(),
+        args: vec!["--speech-worker".into()],
+    };
+    let service = SpeechService::new_with_env(
+        tmp.path().to_path_buf(),
+        "tok-auto".to_owned(),
+        None,
+        None,
+        None,
+        Some(&worker),
+    );
     assert!(
         service.is_backend_attached(),
-        "SpeechService::new must auto-discover <data_dir>/tools/speech-helper/dist/main.js when env is unset"
+        "the service must auto-discover <data_dir>/tools/speech-engine when the env is unset"
     );
 }
 
 #[test]
-fn speech_helper_discovery_supports_bundled_server_archive_and_honors_env_override_and_symlink_guards()
+fn speech_engine_discovery_supports_bundled_server_archive_and_honors_env_override_and_symlink_guards()
  {
+    use super::worker::native::{CONTRACT_FILE, LIBRARY_FILE};
     let tmp = tempfile::tempdir().expect("tempdir");
     let exe_dir = tmp.path().join("server-archive");
     let data_dir = tmp.path().join("data");
@@ -3377,108 +3410,142 @@ fn speech_helper_discovery_supports_bundled_server_archive_and_honors_env_overri
     std::fs::create_dir_all(&data_dir).expect("create data_dir");
     // Mark as packaged server archive with runtime-manifest.json.
     std::fs::write(exe_dir.join("runtime-manifest.json"), b"{}").expect("write manifest");
-
-    let bundled_entry = exe_dir.join("speech-helper").join("dist").join("main.js");
-    std::fs::create_dir_all(bundled_entry.parent().unwrap()).expect("create speech-helper dir");
-    std::fs::write(&bundled_entry, "console.log('bundled');").expect("write bundled entry");
-
-    let bundled_node = if cfg!(windows) {
-        exe_dir.join("node").join("node.exe")
-    } else {
-        exe_dir.join("node").join("bin").join("node")
+    let engine = |root: &Path| {
+        let dir = root.join("speech-engine");
+        std::fs::create_dir_all(&dir).expect("create engine dir");
+        std::fs::write(dir.join(CONTRACT_FILE), b"{}").expect("write contract");
+        std::fs::write(dir.join(LIBRARY_FILE), b"lib").expect("write library");
+        dir
     };
-    std::fs::create_dir_all(bundled_node.parent().unwrap()).expect("create node dir");
-    std::fs::write(&bundled_node, "fake-node").expect("write bundled node");
+    let bundled = engine(&exe_dir);
+    let worker = WorkerCommand {
+        program: "goat2-host".into(),
+        args: vec!["--speech-worker".into()],
+    };
 
-    // 1. Auto-discovers bundled speech-helper/dist/main.js + bundled node when env vars are unset.
-    let launch = resolve_speech_helper_from(&data_dir, Some(&exe_dir), None, None, None)
-        .expect("expected bundled speech-helper discovery");
-    assert_eq!(launch.entry, bundled_entry);
-    assert_eq!(launch.node, bundled_node);
-    assert!(!launch.run_as_node);
-
+    // 1. Auto-discovers the bundled speech-engine folder beside goat2-host.
+    assert_eq!(
+        resolve_speech_engine_from(&data_dir, Some(&exe_dir), None),
+        Some(bundled.clone())
+    );
     let service = SpeechService::new_with_env(
         data_dir.clone(),
         "tok-bundled".to_owned(),
         Some(&exe_dir),
         None,
         None,
-        None,
-        None,
+        Some(&worker),
     );
     assert!(service.is_backend_attached());
-
-    // 2. Explicit GOAT2_SPEECH_HELPER_ENTRY / NODE / RUN_AS_NODE override still wins over bundled.
-    let override_launch = resolve_speech_helper_from(
-        &data_dir,
-        Some(&exe_dir),
-        Some("/custom/speech-helper/dist/main.js".into()),
-        Some("/custom/Electron".into()),
-        Some("1".into()),
-    )
-    .expect("expected explicit env override");
-    assert_eq!(
-        override_launch.entry,
-        PathBuf::from("/custom/speech-helper/dist/main.js")
-    );
-    assert_eq!(override_launch.node, PathBuf::from("/custom/Electron"));
-    assert!(override_launch.run_as_node);
-
-    // 3. Explicit GOAT2_SPEECH_HELPER_NODE with auto-discovered bundled entry is honored when regular.
-    let custom_node = tmp.path().join("custom-node");
-    std::fs::write(&custom_node, "custom-node").expect("write custom node");
-    let custom_node_launch = resolve_speech_helper_from(
-        &data_dir,
+    // Without a worker command there is no local engine, even with the folder present.
+    let no_worker = SpeechService::new_with_env(
+        data_dir.clone(),
+        "tok-none".to_owned(),
         Some(&exe_dir),
         None,
-        Some(custom_node.clone().into_os_string()),
-        Some("1".into()),
-    )
-    .expect("expected custom node override with bundled entry");
-    assert_eq!(custom_node_launch.entry, bundled_entry);
-    assert_eq!(custom_node_launch.node, custom_node);
-    assert!(custom_node_launch.run_as_node);
+        None,
+        None,
+    );
+    assert!(!no_worker.is_backend_attached());
 
-    // 4. Fallback to <data_dir>/tools/speech-helper/dist/main.js when bundled speech-helper is absent,
-    //    still using bundled node beside goat2-host.
-    std::fs::remove_dir_all(exe_dir.join("speech-helper")).expect("remove bundled speech-helper");
-    let tools_entry = data_dir
-        .join("tools")
-        .join("speech-helper")
-        .join("dist")
-        .join("main.js");
-    std::fs::create_dir_all(tools_entry.parent().unwrap()).expect("create tools speech-helper");
-    std::fs::write(&tools_entry, "console.log('pack');").expect("write pack entry");
-    let pack_launch = resolve_speech_helper_from(&data_dir, Some(&exe_dir), None, None, None)
-        .expect("expected capability-pack fallback");
-    assert_eq!(pack_launch.entry, tools_entry);
-    assert_eq!(pack_launch.node, bundled_node);
+    // 2. An explicit GOAT2_SPEECH_ENGINE_DIR wins over the bundled folder.
+    assert_eq!(
+        resolve_speech_engine_from(&data_dir, Some(&exe_dir), Some("/custom/engine".into())),
+        Some(PathBuf::from("/custom/engine"))
+    );
 
-    // 5. Security invariant on packaged hosts: symlinked bundled entry or symlinked node fails closed.
+    // 3. A folder missing its library is not an engine; the capability pack is used instead.
+    std::fs::remove_file(bundled.join(LIBRARY_FILE)).expect("remove library");
+    assert_eq!(
+        resolve_speech_engine_from(&data_dir, Some(&exe_dir), None),
+        None
+    );
+    let pack = engine(&data_dir.join("tools"));
+    assert_eq!(
+        resolve_speech_engine_from(&data_dir, Some(&exe_dir), None),
+        Some(pack)
+    );
+    std::fs::write(bundled.join(LIBRARY_FILE), b"lib").expect("restore library");
+
+    // 4. Security invariant on packaged hosts: a symlinked bundled library fails closed.
     #[cfg(unix)]
     {
-        let outside = tmp.path().join("outside-helper.js");
+        let outside = tmp.path().join("outside-lib");
         std::fs::write(&outside, "evil").expect("write outside");
-        std::fs::create_dir_all(bundled_entry.parent().unwrap()).expect("recreate dir");
-        std::os::unix::fs::symlink(&outside, &bundled_entry).expect("symlink entry");
+        std::fs::remove_file(bundled.join(LIBRARY_FILE)).expect("remove library");
+        std::os::unix::fs::symlink(&outside, bundled.join(LIBRARY_FILE)).expect("symlink library");
         assert_eq!(
-            resolve_speech_helper_from(&data_dir, Some(&exe_dir), None, None, None),
+            resolve_speech_engine_from(&data_dir, Some(&exe_dir), None),
             None,
-            "symlinked bundled speech-helper entry must fail closed on packaged host"
-        );
-        std::fs::remove_file(&bundled_entry).expect("remove symlink entry");
-        std::fs::write(&bundled_entry, "console.log('ok');").expect("restore regular entry");
-
-        let outside_node = tmp.path().join("outside-node");
-        std::fs::write(&outside_node, "evil-node").expect("write outside node");
-        std::fs::remove_file(&bundled_node).expect("remove regular node");
-        std::os::unix::fs::symlink(&outside_node, &bundled_node).expect("symlink node");
-        assert_eq!(
-            resolve_speech_helper_from(&data_dir, Some(&exe_dir), None, None, None),
-            None,
-            "symlinked bundled node must fail closed on packaged host"
+            "a symlinked bundled engine library must fail closed on a packaged host"
         );
     }
+}
+
+/// The host starts its own binary as the speech worker with the engine folder as the last argument, and
+/// never in Node mode (the Electron RunAsNode fuse can stay off for speech).
+#[cfg(unix)]
+#[tokio::test]
+async fn speech_sessions_start_the_worker_command_with_the_engine_folder_and_no_node_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let report = tmp.path().join("report.json");
+    let script = tmp.path().join("worker.py");
+    let report_json = serde_json::to_string(report.to_str().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            r#"import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['kind'] == 'load':
+        with open({report_json} + '.tmp', 'w') as f:
+            json.dump({{'argv': sys.argv[1:], 'node_mode': 'ELECTRON_RUN_AS_NODE' in os.environ}}, f)
+        os.rename({report_json} + '.tmp', {report_json})
+        print(json.dumps({{'id': req['id'], 'ok': True, 'supportsStreaming': False}}), flush=True)
+    elif req['kind'] == 'transcribe':
+        print(json.dumps({{'id': req['id'], 'ok': True, 'text': 'hi'}}), flush=True)
+"#
+        ),
+    )
+    .unwrap();
+    let worker = WorkerCommand {
+        program: "python3".into(),
+        args: vec![script.clone().into_os_string(), "--speech-worker".into()],
+    };
+    let engine_dir = tmp.path().join("engine");
+    let service = SpeechService::new_with_env(
+        data_dir,
+        "token".into(),
+        None,
+        None,
+        Some(engine_dir.clone().into_os_string()),
+        Some(&worker),
+    );
+    assert!(service.is_backend_attached());
+    let model = service.model(&service.settings().model_id).unwrap();
+    std::fs::create_dir_all(service.models().models_dir()).unwrap();
+    std::fs::File::create(service.models().models_dir().join(&model.filename))
+        .unwrap()
+        .set_len(model.size)
+        .unwrap();
+    let backend = service.current_backend().expect("worker backend attached");
+    let config = SpeechSessionConfig {
+        sample_rate_hz: 16_000,
+        locale: None,
+    };
+    let text = backend
+        .transcribe_oneshot(&config, &[1, 0, 2, 0])
+        .await
+        .expect("one-shot through the worker");
+    assert_eq!(text, "hi");
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(
+        report["argv"],
+        serde_json::json!(["--speech-worker", engine_dir.to_str().unwrap()])
+    );
+    assert_eq!(report["node_mode"], serde_json::json!(false));
 }
 
 /// A session stuck in an engine request never sees host shutdown: once the drain times out the
@@ -3523,8 +3590,7 @@ for line in sys.stdin:
     let backend = Arc::new(HelperSpeechBackend::new(
         &service,
         "python3".into(),
-        script,
-        false,
+        vec![script.into()],
     ));
     service.attach_backend(backend.clone());
     let guard = service

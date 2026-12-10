@@ -19,6 +19,10 @@ async function seedHelpers(resourcesDir: string): Promise<void> {
     await writeFile(join(resourcesDir, helper, "package.json"), "{}");
     await writeFile(join(resourcesDir, helper, "dist", "main.js"), "// helper\n");
   }
+  await mkdir(join(resourcesDir, "bin", "speech-engine"), { recursive: true });
+  for (const name of ["contract.json", "libtranscribe.so", "transcribe.dll"]) {
+    await writeFile(join(resourcesDir, "bin", "speech-engine", name), "{}");
+  }
 }
 
 async function seedLinuxApp(appRoot: string, arch: CrossArch): Promise<void> {

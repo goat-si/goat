@@ -666,6 +666,8 @@ fn plugin_discovery(o: &DiscoveryOptions, settings: &Settings, budget: &mut Budg
                         continue;
                     };
                     let project = resolve(base, Path::new(project));
+                    #[cfg(windows)]
+                    let project = fs::canonicalize(&project).unwrap_or(project);
                     if workspace.as_ref() != Some(&project)
                         && (workspace_repo.is_none()
                             || plugin_repo_root(&project) != workspace_repo)

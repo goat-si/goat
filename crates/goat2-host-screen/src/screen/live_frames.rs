@@ -347,16 +347,57 @@ impl BrowserLiveFramesHub {
         self.wake.notify_one();
     }
 
+    /// Resets `next_due_at` for viewers watching `thread_id` and wakes the capture loop
+    /// immediately (bypassing `NO_TAB_RETRY_MS` after a new tab opens or navigates).
+    pub fn wake_viewers_for_thread(&self, thread_id: &ThreadId) {
+        {
+            let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+            for entry in viewers.values_mut() {
+                if entry.watch.thread_id == *thread_id {
+                    entry.next_due_at = None;
+                }
+            }
+        }
+        self.wake.notify_one();
+    }
+
+    /// Opens a new browser tab or navigates an existing browser tab for `thread_id` from an
+    /// interactive live-view surface (paired human UI / hosted web / authorized peer only;
+    /// never exposed to MCP or agents).
+    pub async fn navigate_tab(
+        self: &Arc<Self>,
+        conn_id: u64,
+        alive: impl Into<ControlAlive>,
+        thread_id: &ThreadId,
+        tab_id: Option<&str>,
+        url: goat2_contracts::screen_relay::ScreenRelayUrl,
+        open_new_tab: bool,
+    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
+        self.control
+            .navigate_tab(
+                self,
+                conn_id,
+                alive.into(),
+                super::live_control::LiveNavigateTabRequest {
+                    thread_id,
+                    tab_id,
+                    url,
+                    open_new_tab,
+                },
+            )
+            .await
+    }
+
     /// Releases a paired-person takeover lease ("Give back"), restoring agent access.
     pub async fn release_control(
-        &self,
+        self: &Arc<Self>,
         conn_id: u64,
         thread_id: &ThreadId,
         tab_id: Option<&str>,
     ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
-        self.control
-            .release_control(self, conn_id, thread_id, tab_id)
-            .await
+        Ok(self
+            .control
+            .release_thread_for_connection(Arc::clone(self), conn_id, thread_id, tab_id))
     }
 
     /// Synchronously clears matching takeover leases held by `conn_id` for `thread_id` (and

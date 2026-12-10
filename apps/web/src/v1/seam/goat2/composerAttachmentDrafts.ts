@@ -16,6 +16,10 @@ export type ComposerAttachmentDraftEntry = {
   error?: string;
   snapShotContext?: DesktopSnapShotContext;
   preparing?: boolean;
+  /** When set, this upload backs a collapsed pasted-text `.txt` chip shown in LargePasteStrip. */
+  pasteChipId?: string;
+  /** Synchronous 53-bit content hash (cyrb53) for duplicate paste / attachment detection. */
+  contentHash?: string;
 };
 
 const EMPTY: ReadonlyArray<ComposerAttachmentDraftEntry> = Object.freeze([]);

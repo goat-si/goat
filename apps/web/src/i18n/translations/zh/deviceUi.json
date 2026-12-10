@@ -50,7 +50,7 @@
   "deviceUi.refreshDevices": "刷新设备",
   "deviceUi.remoteAlsoRunning": "{machine} 上也在运行",
   "deviceUi.remoteDisabled": "{machine} 上的设备支持已关闭。",
-  "deviceUi.remoteIntro": "此线程在 {machine} 上运行。实时画面和控制仍在该机器上；要查看或操作设备，请在 {machine} 上打开此线程。",
+  "deviceUi.remoteIntro": "此线程在 {machine} 上运行。实时画面和触控、按键输入会直接中继到该设备。",
   "deviceUi.remoteKindAndroidDevice": "Android 设备",
   "deviceUi.remoteKindAndroidEmulator": "Android 模拟器",
   "deviceUi.remoteKindIosDevice": "iOS 设备",

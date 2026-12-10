@@ -154,8 +154,9 @@ impl HeldCards {
         }
         self.cards.clear();
         let n = cards.len();
-        if n == 1 {
-            let card = cards.pop().expect("one card");
+        if n == 1
+            && let Some(card) = cards.pop()
+        {
             send(
                 tx,
                 HostFrame::CardChanged {

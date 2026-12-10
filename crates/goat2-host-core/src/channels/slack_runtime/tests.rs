@@ -159,6 +159,7 @@ fn slack(value: CommandValue) -> goat2_contracts::SlackChannelResult {
 
 fn configure(enabled: bool) -> SlackChannelOp {
     SlackChannelOp::Configure {
+        tool_opt_ins: None,
         connection_id: None,
         enabled,
         auth_mode: SlackAuthMode::Linked,
@@ -167,6 +168,8 @@ fn configure(enabled: bool) -> SlackChannelOp {
         allowed_channel_ids: Vec::new(),
         bot_bindings: Vec::new(),
         credentials: Some(SlackCredentialsInput {
+            user_token: None,
+            clear_user_token: false,
             app_token: Some(APP_TOKEN.into()),
             bot_token: Some(BOT_TOKEN.into()),
             signing_secret: None,
@@ -343,7 +346,9 @@ async fn workspace_unlinked_input_is_framed_and_headers_neutralized() {
     let h = harness().await;
     let mut config = configure(true);
     if let SlackChannelOp::Configure {
-        ref mut auth_mode, ..
+        tool_opt_ins: None,
+        ref mut auth_mode,
+        ..
     } = config
     {
         *auth_mode = SlackAuthMode::Workspace;

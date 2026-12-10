@@ -1876,6 +1876,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LiveViewTakeControl { .. }
         | Command::LiveViewReleaseControl { .. }
         | Command::LiveViewInput { .. }
+        | Command::LiveViewNavigate { .. }
         | Command::QueryUsage { .. }
         | Command::ClientSettingsGet { .. }
         | Command::KeybindingsGet { .. }

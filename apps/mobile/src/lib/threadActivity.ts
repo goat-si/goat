@@ -23,8 +23,13 @@ import {
   waitingOnSubagentsLabel,
 } from "@goat/client-runtime/state/subagentRuntime";
 import { extractToolActivityPresentation } from "@goat/client-runtime/work-log/tool-presentation";
-import { providerErrorPresentation } from "@goat/client-runtime/work-log/provider-error";
-import { fileChangeGroupLineCounts } from "@goat/client-runtime/work-log/line-counts";
+import {
+  commandlessCommandLabel,
+  fileChangeGroupLineCounts,
+  liveActivityToolStatus,
+  liveThoughtLine,
+  providerErrorPresentation,
+} from "@goat2/client/work-log";
 import {
   turnItemDetailRevision,
   turnItemHasDetail,
@@ -32,11 +37,8 @@ import {
   turnItemOutputImages,
 } from "@goat/client-runtime/work-log/item-detail";
 import {
-  commandlessCommandLabel,
   contextCompactionLabel,
   formatCommandActionsLabel,
-  liveActivityToolStatus,
-  liveThoughtLine,
   toolItemForDisplay,
   workEntryDisplayIndicatesToolFailure,
   toolGroupAction,

@@ -1,0 +1,932 @@
+{
+  "description": "Surface parity manifest for scripts/check-surface-parity.ts (devlog docs/design/devlog/2026-12-11-surface-parity-gates.md). Each section is one gate; every exception carries its reason.",
+  "sharedCore": {
+    "description": "Symbols with one home in @goat2/client. Apps import them (or wrap the import under the same name); a second declaration fails. owner null: copies that still wait for a shared home, frozen to the baseline below.",
+    "scanRoots": [
+      "apps/web/src/",
+      "apps/desktop/src/",
+      "apps/mobile/src/",
+      "packages/v1/client-runtime/src/",
+      "packages/v1/shared/src/"
+    ],
+    "entries": [
+      {
+        "id": "utf8-byte-length",
+        "owner": "packages/goat2-client/src/utf8.ts",
+        "symbols": [
+          "utf8ByteLength"
+        ]
+      },
+      {
+        "id": "reconnect-backoff",
+        "owner": "packages/goat2-client/src/backoff.ts",
+        "symbols": [
+          "RECONNECT_BASE_DELAY_MS",
+          "RECONNECT_MAX_DELAY_MS",
+          "RECONNECT_HEALTHY_RESET_MS",
+          "PHONE_RECONNECT_POLICY",
+          "backoffCeilingMs",
+          "fullJitterBackoffMs",
+          "createReconnectBackoff"
+        ]
+      },
+      {
+        "id": "wire-frames",
+        "owner": "packages/goat2-client/src/wire.ts",
+        "symbols": [
+          "TERMINAL_INPUT_OVERFLOW",
+          "PHONE_WIRE_PROTOCOL_VERSION",
+          "PHONE_WIRE_MIN_PROTOCOL_VERSION",
+          "CLIENT_FRAME_MAX_BYTES",
+          "HOST_SILENCE_TIMEOUT_MS",
+          "exceedsUtf8ByteLimit",
+          "exceedsHostFrameLimit",
+          "exceedsClientFrameLimit",
+          "HOST_TYPES",
+          "decodePhoneHello"
+        ]
+      },
+      {
+        "id": "inbound-frames",
+        "owner": "packages/goat2-client/src/handshake.ts",
+        "symbols": [
+          "parseInboundFrame",
+          "acceptPhoneHello",
+          "createPhoneHandshake"
+        ]
+      },
+      {
+        "id": "silence-watchdog",
+        "owner": "packages/goat2-client/src/silenceWatchdog.ts",
+        "symbols": [
+          "createSilenceWatchdog"
+        ]
+      },
+      {
+        "id": "live-visual-fence",
+        "owner": "packages/goat2-client/src/liveVisualFence.ts",
+        "symbols": [
+          "parseLiveVisualFenceMeta"
+        ]
+      },
+      {
+        "id": "plan-mode",
+        "owner": "packages/goat2-client/src/planMode.ts",
+        "symbols": [
+          "PLAN_MODE_ENABLED"
+        ]
+      },
+      {
+        "id": "exhaustive",
+        "owner": "packages/goat2-client/src/exhaustive.ts",
+        "symbols": [
+          "assertNever",
+          "exhaustiveDefault"
+        ]
+      },
+      {
+        "id": "artifact-pin-rule",
+        "owner": "packages/goat2-client/src/artifactPins.ts",
+        "symbols": [
+          "ARTIFACT_MAX_PINNED_VERSIONS",
+          "artifactPinToggle",
+          "isArtifactPinLimitReason"
+        ]
+      },
+      {
+        "id": "large-paste-threshold",
+        "owner": null,
+        "pending": "the web composer and the phone runtime each keep the 32 KiB paste threshold until it moves into @goat2/client",
+        "symbols": [
+          "LARGE_PASTE_THRESHOLD_BYTES",
+          "PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES"
+        ]
+      },
+      {
+        "id": "asset-url-resolution",
+        "owner": null,
+        "pending": "the phone runtime and the web's seam copy each resolve asset URLs until the rule moves into @goat2/client",
+        "symbols": [
+          "resolveAssetUrl"
+        ]
+      },
+      {
+        "id": "absolute-path-classification",
+        "owner": "packages/goat2-client/src/shared/path.ts",
+        "symbols": [
+          "isAbsolutePath",
+          "isWindowsAbsolutePath"
+        ]
+      }
+    ],
+    "baseline": [
+      {
+        "entry": "utf8-byte-length",
+        "file": "apps/web/src/v1/seam/goat2/composer/largePaste.ts",
+        "symbol": "utf8ByteLength",
+        "note": "TextEncoder copy beside the web paste chip"
+      },
+      {
+        "entry": "utf8-byte-length",
+        "file": "packages/v1/client-runtime/src/device/stream.ts",
+        "symbol": "utf8ByteLength",
+        "note": "same name, different helper: bytes of one code point"
+      },
+      {
+        "entry": "large-paste-threshold",
+        "file": "apps/web/src/v1/seam/goat2/composer/largePaste.ts",
+        "symbol": "LARGE_PASTE_THRESHOLD_BYTES",
+        "note": "web composer copy of the 32 KiB threshold"
+      },
+      {
+        "entry": "large-paste-threshold",
+        "file": "packages/v1/client-runtime/src/textPaste.ts",
+        "symbol": "PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES",
+        "note": "phone runtime copy of the 32 KiB threshold"
+      },
+      {
+        "entry": "asset-url-resolution",
+        "file": "apps/web/src/v1/seam/packages/client-runtime/src/state/assets.ts",
+        "symbol": "resolveAssetUrl",
+        "note": "web seam: no environment route prefix (the GOAT 2 host serves assets at its own origin)"
+      },
+      {
+        "entry": "asset-url-resolution",
+        "file": "packages/v1/client-runtime/src/state/assets.ts",
+        "symbol": "resolveAssetUrl",
+        "note": "phone runtime: adds the environment route prefix to /api/ paths"
+      }
+    ]
+  },
+  "capabilities": {
+    "description": "Every ClientFrame and HostFrame operation per surface. Evidence: a string literal naming the operation in a surface's own value code (comments and type declarations do not count), or in @goat2/client code the surface reaches (a declaration it names, or one those name in turn). Without evidence a surface needs na:<reason> or tracked:#<issue>; tracked:baseline marks gaps recorded at the baseline and only shrinks.",
+    "contracts": [
+      {
+        "prefix": "client",
+        "file": "packages/contracts-rs/src/generated/ClientFrame.ts",
+        "typeName": "ClientFrame"
+      },
+      {
+        "prefix": "host",
+        "file": "packages/contracts-rs/src/generated/HostFrame.ts",
+        "typeName": "HostFrame"
+      }
+    ],
+    "shared": [
+      "packages/goat2-client/src/"
+    ],
+    "surfaces": {
+      "desktop": [
+        "apps/web/src/",
+        "apps/desktop/src/"
+      ],
+      "web": [
+        "apps/web/src/"
+      ],
+      "hosted": [
+        "apps/web/src/"
+      ],
+      "mobile": [
+        "apps/mobile/src/",
+        "packages/v1/client-runtime/src/"
+      ]
+    },
+    "exclude": [
+      "apps/web/src/host/fake-host/"
+    ],
+    "trackedBaselineMax": 22,
+    "operations": {
+      "client:account_join_answer": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:answer_phone_pairing": {
+        "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
+      },
+      "client:approve_worktree_script": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): approving a setup script or Git hook runs repository code on this computer, so the person reviews the file there"
+      },
+      "client:artifact_create": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
+      },
+      "client:artifact_promote": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
+      },
+      "client:artifact_render_open": {
+        "mobile": "tracked:baseline"
+      },
+      "client:artifact_restore": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
+      },
+      "client:cancel_phone_invite": {
+        "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
+      },
+      "client:clone_project": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): project clones and locating a thread across linked peers run at this computer"
+      },
+      "client:code_join_answer": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:code_join_finish": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:code_join_start": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:create_phone_invite": {
+        "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
+      },
+      "client:create_scheduled_task": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): creating and permanently deleting a scheduled task stay on the desktop (a phone may only switch one on or off)"
+      },
+      "client:delete_scheduled_task": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): creating and permanently deleting a scheduled task stay on the desktop (a phone may only switch one on or off)"
+      },
+      "client:desktop_screen_attach": {
+        "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "mobile": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
+      },
+      "client:dismiss_dev_import_offer": {
+        "mobile": "tracked:baseline"
+      },
+      "client:forget_machine": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:get_machine_new_thread_options": {
+        "mobile": "tracked:baseline"
+      },
+      "client:get_thread_workspace_status": {
+        "mobile": "tracked:baseline"
+      },
+      "client:identity_read": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): the owner name and this machine's name are set at this computer (first run, Settings)"
+      },
+      "client:identity_set": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): the owner name and this machine's name are set at this computer (first run, Settings)"
+      },
+      "client:import_from_dev": {
+        "mobile": "tracked:baseline"
+      },
+      "client:keybindings_get": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): keyboard shortcuts belong to the desktop's Settings > Shortcuts; phones have none"
+      },
+      "client:keybindings_save": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): keyboard shortcuts belong to the desktop's Settings > Shortcuts; phones have none"
+      },
+      "client:lan_lease": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:list_bot_notes": {
+        "desktop": "na: the web reads and edits a bot's notes as its Markdown file bots/<botId>/MEMORY.md (the canonical notes file, crates/goat2-host-memory/src/memory/bot_notes.rs) in Settings > Memory's Bots group (memory_list_files, memory_read_file, memory_write_file; apps/web/src/settings/memory/memoryViewModel.ts); the line-by-line notes reads are the phone runtime's view of the same file",
+        "web": "na: the web reads and edits a bot's notes as its Markdown file bots/<botId>/MEMORY.md (the canonical notes file, crates/goat2-host-memory/src/memory/bot_notes.rs) in Settings > Memory's Bots group (memory_list_files, memory_read_file, memory_write_file; apps/web/src/settings/memory/memoryViewModel.ts); the line-by-line notes reads are the phone runtime's view of the same file",
+        "hosted": "na: the web reads and edits a bot's notes as its Markdown file bots/<botId>/MEMORY.md (the canonical notes file, crates/goat2-host-memory/src/memory/bot_notes.rs) in Settings > Memory's Bots group (memory_list_files, memory_read_file, memory_write_file; apps/web/src/settings/memory/memoryViewModel.ts); the line-by-line notes reads are the phone runtime's view of the same file"
+      },
+      "client:list_bot_proposals": {
+        "desktop": "tracked:baseline",
+        "web": "tracked:baseline",
+        "hosted": "tracked:baseline",
+        "mobile": "tracked:baseline"
+      },
+      "client:list_bot_work": {
+        "desktop": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
+        "web": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
+        "hosted": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
+        "mobile": "tracked:baseline"
+      },
+      "client:list_delete_receipts": {
+        "mobile": "tracked:baseline"
+      },
+      "client:list_worktrees": {
+        "mobile": "tracked:baseline"
+      },
+      "client:locate_thread": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): project clones and locating a thread across linked peers run at this computer"
+      },
+      "client:machine_invite_create": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:machine_join_invite": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:measure_storage": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): storage measurement and worktree cleanup previews are answered at the desktop's Settings > Storage",
+        "hosted": "na: the host refuses it on the hosted web's Pen session (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs); Settings > Storage offers the measurement only on the desktop app and the local web (storageMeasurement.ts)"
+      },
+      "client:memory_approve_pending_l1": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:memory_cancel_dream": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:memory_compact": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:memory_dream_now": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:memory_dream_pending": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:memory_dream_resolve": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:memory_rebuild_index": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:memory_reject_pending_l1": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:memory_semantic_action": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:memory_sync_now": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:permission_guide_reply": {
+        "web": "na: the macOS permission guide is shown by the packaged desktop app only",
+        "hosted": "na: the macOS permission guide is shown by the packaged desktop app only",
+        "mobile": "na: the macOS permission guide is shown by the packaged desktop app only"
+      },
+      "client:pool_primary_set": {
+        "mobile": "tracked:baseline"
+      },
+      "client:purge_delete_receipt": {
+        "mobile": "tracked:baseline"
+      },
+      "client:remove_phones": {
+        "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
+      },
+      "client:resolve_bot_proposal": {
+        "desktop": "tracked:baseline",
+        "web": "tracked:baseline",
+        "hosted": "tracked:baseline",
+        "mobile": "tracked:baseline"
+      },
+      "client:respond_worktree_cleanup_preview": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): storage measurement and worktree cleanup previews are answered at the desktop's Settings > Storage"
+      },
+      "client:restore_deleted_thread": {
+        "mobile": "tracked:baseline"
+      },
+      "client:retry_machine": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:screen_tab_event": {
+        "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "mobile": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
+      },
+      "client:screen_tab_favicon": {
+        "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "mobile": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
+      },
+      "client:screen_tab_reply": {
+        "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "mobile": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
+      },
+      "client:set_machine_enabled": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:set_push": {
+        "desktop": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens",
+        "web": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens",
+        "hosted": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens"
+      },
+      "client:ssh_connect": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:ssh_forget": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:ssh_hosts_list": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:subscribe_fleet_summary": {
+        "desktop": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "web": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "hosted": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot"
+      },
+      "client:tailnet_peers_list": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:trust_machine": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
+      },
+      "client:watch_thread_pull_request": {
+        "mobile": "tracked:baseline"
+      },
+      "client:work_stall_stop": {
+        "mobile": "tracked:baseline"
+      },
+      "client:work_stall_wait": {
+        "mobile": "tracked:baseline"
+      },
+      "client:write_bot_notes": {
+        "desktop": "na: the web reads and edits a bot's notes as its Markdown file bots/<botId>/MEMORY.md (the canonical notes file, crates/goat2-host-memory/src/memory/bot_notes.rs) in Settings > Memory's Bots group (memory_list_files, memory_read_file, memory_write_file; apps/web/src/settings/memory/memoryViewModel.ts); the line-by-line notes reads are the phone runtime's view of the same file",
+        "web": "na: the web reads and edits a bot's notes as its Markdown file bots/<botId>/MEMORY.md (the canonical notes file, crates/goat2-host-memory/src/memory/bot_notes.rs) in Settings > Memory's Bots group (memory_list_files, memory_read_file, memory_write_file; apps/web/src/settings/memory/memoryViewModel.ts); the line-by-line notes reads are the phone runtime's view of the same file",
+        "hosted": "na: the web reads and edits a bot's notes as its Markdown file bots/<botId>/MEMORY.md (the canonical notes file, crates/goat2-host-memory/src/memory/bot_notes.rs) in Settings > Memory's Bots group (memory_list_files, memory_read_file, memory_write_file; apps/web/src/settings/memory/memoryViewModel.ts); the line-by-line notes reads are the phone runtime's view of the same file"
+      },
+      "host:cards_changed": {
+        "desktop": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens",
+        "web": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens",
+        "hosted": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens"
+      },
+      "host:close_permission_guide": {
+        "web": "na: the macOS permission guide is shown by the packaged desktop app only",
+        "hosted": "na: the macOS permission guide is shown by the packaged desktop app only",
+        "mobile": "na: the macOS permission guide is shown by the packaged desktop app only"
+      },
+      "host:fleet_delta": {
+        "desktop": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "web": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "hosted": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot"
+      },
+      "host:fleet_summary": {
+        "desktop": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "web": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "hosted": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot"
+      },
+      "host:mesh_hello": {
+        "desktop": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket",
+        "web": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket",
+        "hosted": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket",
+        "mobile": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket"
+      },
+      "host:screen_browser_policy": {
+        "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "mobile": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
+      },
+      "host:screen_tab_cancel": {
+        "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "mobile": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
+      },
+      "host:screen_tab_request": {
+        "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
+        "mobile": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
+      },
+      "host:show_permission_guide": {
+        "web": "na: the macOS permission guide is shown by the packaged desktop app only",
+        "hosted": "na: the macOS permission guide is shown by the packaged desktop app only",
+        "mobile": "na: the macOS permission guide is shown by the packaged desktop app only"
+      }
+    }
+  },
+  "pairedDomains": [
+    {
+      "id": "wire-frames",
+      "description": "the ClientFrame and HostFrame shapes generated from crates/goat2-contracts",
+      "members": [
+        {
+          "surface": "host",
+          "paths": [
+            "packages/contracts-rs/src/generated/ClientFrame.ts",
+            "packages/contracts-rs/src/generated/HostFrame.ts"
+          ]
+        },
+        {
+          "surface": "shared",
+          "paths": [
+            "packages/goat2-client/src/"
+          ],
+          "trigger": false
+        },
+        {
+          "surface": "web",
+          "paths": [
+            "apps/web/src/"
+          ],
+          "trigger": false
+        },
+        {
+          "surface": "desktop",
+          "paths": [
+            "apps/desktop/src/"
+          ],
+          "trigger": false
+        },
+        {
+          "surface": "mobile",
+          "paths": [
+            "apps/mobile/src/",
+            "packages/v1/client-runtime/src/"
+          ],
+          "trigger": false
+        }
+      ],
+      "checklist": [
+        "Send or read the new shape in @goat2/client (or in each surface that needs it).",
+        "Classify a new operation in capabilities.operations of scripts/surface-parity.json where a surface does not implement it."
+      ]
+    },
+    {
+      "id": "phone-wire-rules",
+      "description": "the phone_hello, phone id and mesh hello rules the host, Pen and the phone each enforce",
+      "members": [
+        {
+          "surface": "host",
+          "paths": [
+            "crates/goat2-contracts/src/phone.rs"
+          ],
+          "scopes": [
+            "MAX_PHONES",
+            "MAX_PHONE_SCOPES",
+            "valid_id26",
+            "valid_name",
+            "valid_platform",
+            "valid_scope",
+            "scopes_ok",
+            "read_opt_trust_level",
+            "PhoneTrustLevel"
+          ]
+        },
+        {
+          "surface": "host",
+          "paths": [
+            "crates/goat2-contracts/src/machine.rs",
+            "crates/goat2-contracts/src/machine/host.rs"
+          ],
+          "scopes": [
+            "MESH_HELLO_MAX_CAPABILITIES",
+            "MeshHello",
+            "clean_mesh_text",
+            "clean",
+            "valid_id"
+          ]
+        },
+        {
+          "surface": "pen",
+          "paths": [
+            "pen/internal/ident/ident.go"
+          ],
+          "scopes": [
+            "ValidNodeID",
+            "ValidName"
+          ]
+        },
+        {
+          "surface": "shared",
+          "paths": [
+            "packages/goat2-client/src/wire.ts"
+          ],
+          "scopes": [
+            "MACHINE_ID",
+            "PHONE_ID",
+            "PHONE_SCOPE",
+            "MAX_PHONE_SCOPES",
+            "MESH_HELLO_MAX_CAPABILITIES",
+            "CONTROL",
+            "cleanText",
+            "cleanMeshText",
+            "u32",
+            "isValidPhoneScope",
+            "decodePhoneHelloPush",
+            "decodePhoneHello"
+          ]
+        },
+        {
+          "surface": "shared",
+          "paths": [
+            "packages/goat2-client/src/handshake.ts"
+          ],
+          "scopes": [
+            "acceptPhoneHello"
+          ]
+        },
+        {
+          "surface": "golden",
+          "paths": [
+            "packages/goat2-client/fixtures/golden/phone-hello.json",
+            "packages/goat2-client/fixtures/golden/pen-node-id.json",
+            "pen/internal/ident/testdata/pen-node-id.json"
+          ],
+          "trigger": false
+        }
+      ],
+      "checklist": [
+        "Mirror the rule on the other side: the host's serde rule, Pen's ident.go, or @goat2/client decodePhoneHello (packages/goat2-client/src/wire.ts).",
+        "Add a vector to packages/goat2-client/fixtures/golden/phone-hello.json or pen-node-id.json (and pen/internal/ident/testdata/) so every runtime proves the rule."
+      ]
+    },
+    {
+      "id": "media-path-rules",
+      "description": "which paths count as absolute media paths",
+      "members": [
+        {
+          "surface": "host",
+          "paths": [
+            "crates/goat2-host-assets/src/assets/thread_media.rs"
+          ],
+          "scopes": [
+            "is_absolute_media_path"
+          ]
+        },
+        {
+          "surface": "shared",
+          "paths": [
+            "packages/goat2-client/src/shared/path.ts"
+          ],
+          "scopes": [
+            "isAbsolutePath",
+            "isWindowsAbsolutePath",
+            "isUncPath",
+            "isWindowsDrivePath"
+          ]
+        }
+      ],
+      "checklist": [
+        "Apply the same rule to the host's is_absolute_media_path and @goat2/client's isAbsolutePath (packages/goat2-client/src/shared/path.ts); the web (pathLinkTarget.ts) and phone (filePath.ts) import it from there."
+      ]
+    },
+    {
+      "id": "large-paste-policy",
+      "description": "when a large paste becomes a chip or an attachment",
+      "members": [
+        {
+          "surface": "web",
+          "paths": [
+            "apps/web/src/v1/seam/goat2/composer/largePaste.ts"
+          ],
+          "scopes": [
+            "LARGE_PASTE_THRESHOLD_BYTES",
+            "shouldCollapseLargePaste",
+            "utf8ByteLength"
+          ]
+        },
+        {
+          "surface": "mobile",
+          "paths": [
+            "packages/v1/client-runtime/src/textPaste.ts"
+          ],
+          "scopes": [
+            "PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES",
+            "pastedTextDisposition",
+            "wouldTextPasteExceedLimit"
+          ]
+        },
+        {
+          "surface": "mobile",
+          "paths": [
+            "apps/mobile/src/native/GoatComposerEditor.ios.tsx",
+            "apps/mobile/src/native/GoatComposerEditor.native.tsx"
+          ],
+          "focus": "textPasteThresholdBytes|PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES"
+        }
+      ],
+      "checklist": [
+        "Change the threshold, the byte rule, the bypass and the input limit on the web composer and the phone together (better: move them into @goat2/client)."
+      ]
+    },
+    {
+      "id": "asset-url-resolution",
+      "description": "how a minted relative asset URL becomes an absolute one",
+      "members": [
+        {
+          "surface": "web",
+          "paths": [
+            "apps/web/src/v1/seam/packages/client-runtime/src/state/assets.ts"
+          ],
+          "scopes": [
+            "resolveAssetUrl"
+          ]
+        },
+        {
+          "surface": "mobile",
+          "paths": [
+            "packages/v1/client-runtime/src/state/assets.ts"
+          ],
+          "scopes": [
+            "resolveAssetUrl",
+            "environmentRoutePrefix"
+          ]
+        }
+      ],
+      "checklist": [
+        "Change resolveAssetUrl on the web seam and the phone runtime together (they differ only in the environment route prefix, which the GOAT 2 host does not use)."
+      ]
+    }
+  ],
+  "golden": {
+    "dirs": [
+      "packages/goat2-client/fixtures/golden/",
+      "pen/protocol/vectors/"
+    ],
+    "sets": {
+      "packages/goat2-client/fixtures/golden/pen-node-id.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/ident/golden_test.go"
+          ],
+          "rust": [
+            "crates/goat2-contracts/tests/golden_fixtures.rs"
+          ],
+          "ts": [
+            "packages/goat2-client/src/goldenFixtures.test.ts"
+          ]
+        },
+        "copies": {
+          "pen/internal/ident/testdata/pen-node-id.json": "identical"
+        }
+      },
+      "packages/goat2-client/fixtures/golden/phone-hello.json": {
+        "consumers": {
+          "rust": [
+            "crates/goat2-contracts/tests/golden_fixtures.rs"
+          ],
+          "ts": [
+            "packages/goat2-client/src/goldenFixtures.test.ts"
+          ]
+        }
+      },
+      "pen/protocol/vectors/http1-malformed.json": {
+        "consumers": {
+          "ts": [
+            "packages/v1/pen-protocol/src/client/corpus.test.ts",
+            "packages/v1/pen-protocol/src/client/fuzz.test.ts"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/http1-malformed.json": "identical"
+        }
+      },
+      "pen/protocol/vectors/http1-rules.json": {
+        "consumers": {
+          "ts": [
+            "packages/v1/pen-protocol/src/client/corpus.test.ts"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/http1-rules.json": "identical"
+        }
+      },
+      "pen/protocol/vectors/identity.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/ident/ident_test.go"
+          ],
+          "ts": [
+            "packages/v1/pen-protocol/src/identity.test.ts"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/identity.json": "identical"
+        }
+      },
+      "pen/protocol/vectors/login.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/login/vectors_test.go"
+          ],
+          "ts": [
+            "packages/v1/pen-protocol/src/login.test.ts"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/login.json": "identical"
+        }
+      },
+      "pen/protocol/vectors/mesh.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/mesh/vectors_test.go"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/mesh.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
+        }
+      },
+      "pen/protocol/vectors/owner.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/mesh/owner_test.go"
+          ]
+        }
+      },
+      "pen/protocol/vectors/relay.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/wire/wire_test.go"
+          ],
+          "ts": [
+            "packages/v1/pen-protocol/src/wire.test.ts"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/relay.json": "identical"
+        }
+      },
+      "pen/protocol/vectors/service.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/daemon/services_vectors_test.go"
+          ],
+          "rust": [
+            "crates/goat2-mesh/src/pen/service_tests.rs"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/service.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
+        }
+      },
+      "pen/protocol/vectors/servicepair.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/session/servicepair_vectors_test.go"
+          ],
+          "rust": [
+            "crates/goat2-mesh/src/pen/invite_tests.rs"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/servicepair.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
+        }
+      },
+      "pen/protocol/vectors/session.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/session/vectors_test.go"
+          ],
+          "ts": [
+            "packages/v1/pen-protocol/src/client/noise.test.ts"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/session.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
+        }
+      },
+      "pen/protocol/vectors/stream.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/stream/stream_vectors_test.go"
+          ],
+          "ts": [
+            "packages/v1/pen-protocol/src/client/stream.test.ts",
+            "packages/v1/pen-protocol/src/servicePair.test.ts"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/stream.json": "identical"
+        }
+      },
+      "pen/protocol/vectors/token.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/mesh/token_test.go"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/token.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
+        }
+      },
+      "pen/protocol/vectors/websocket-malformed.json": {
+        "consumers": {
+          "ts": [
+            "packages/v1/pen-protocol/src/client/corpus.test.ts",
+            "packages/v1/pen-protocol/src/client/fuzz.test.ts"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/websocket-malformed.json": "identical"
+        }
+      },
+      "pen/protocol/vectors/websocket-rules.json": {
+        "consumers": {
+          "ts": [
+            "packages/v1/pen-protocol/src/client/corpus.test.ts"
+          ]
+        },
+        "copies": {
+          "packages/v1/pen-protocol/vectors/websocket-rules.json": "identical"
+        }
+      }
+    },
+    "description": "Vector files that runtimes read in their tests: each is listed with the tests that read it (each must still name the file), goat2-golden/1 files need two runtimes, and copies stay identical or record why they differ."
+  },
+  "exhaustive": {
+    "roots": [
+      "packages/goat2-client/src/",
+      "apps/web/src/",
+      "apps/desktop/src/",
+      "apps/mobile/src/",
+      "packages/v1/client-runtime/src/"
+    ],
+    "sites": [
+      {
+        "file": "packages/goat2-client/src/deriveThread.ts",
+        "union": "TurnItemKnown"
+      },
+      {
+        "file": "packages/goat2-client/src/sendTrace.ts",
+        "union": "SendTraceStage"
+      },
+      {
+        "file": "packages/goat2-client/src/terminalNeedsYou.ts",
+        "union": "NeedsYouSignal"
+      }
+    ]
+  }
+}

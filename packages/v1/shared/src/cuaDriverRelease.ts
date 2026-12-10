@@ -1,6 +1,7 @@
-// GOAT's Cua Driver fork (goat-si/goat-cu): unsigned release archives with build-provenance
-// attestations; GOAT signs the driver inside its helper. The daemon reports this version, and
-// hosts compare it exactly. Bump it with the archive pins and third-party-licenses.config.json.
+// GOAT's Cua Driver fork (goat-si/goat-cu, private): unsigned release archives with build-provenance
+// attestations, mirrored byte for byte to the public goat-si/goat-cu-releases, which every download
+// uses; GOAT signs the driver inside its helper. The daemon reports this version, and hosts compare
+// it exactly. Bump it with the archive pins and third-party-licenses.config.json.
 export const CUA_DRIVER_VERSION = "0.62.0-goat.2";
 
 /** The macOS helper app that owns computer use's TCC identity (Contents/Helpers in GOAT.app). */
@@ -76,7 +77,7 @@ export function cuaDriverRelease(platform: NodeJS.Platform, arch: string): CuaDr
     version: CUA_DRIVER_VERSION,
     ...archive,
     format: platform === "win32" ? "zip" : "tar.gz",
-    url: `https://github.com/goat-si/goat-cu/releases/download/cua-driver-rs-v${CUA_DRIVER_VERSION}/${archive.archiveName}`,
+    url: `https://github.com/goat-si/goat-cu-releases/releases/download/cua-driver-rs-v${CUA_DRIVER_VERSION}/${archive.archiveName}`,
     executable,
     requiredFiles: [
       executable,

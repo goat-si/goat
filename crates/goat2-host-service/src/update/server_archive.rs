@@ -118,15 +118,15 @@ pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
             ["hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES"].map(str::to_owned),
         ),
     }
+    // The native speech engine goat2-host --speech-worker loads; Windows ARM64 has no prebuild.
     if !(windows && arch == "aarch64") {
-        entries.extend(
-            [
-                "speech-helper/package.json",
-                "speech-helper/dist/main.js",
-                "speech-helper/node_modules/",
-            ]
-            .map(str::to_owned),
-        );
+        let library = match target {
+            "windows" => "transcribe.dll",
+            "linux" => "libtranscribe.so",
+            _ => "libtranscribe.dylib",
+        };
+        entries.push("speech-engine/contract.json".to_owned());
+        entries.push(format!("speech-engine/{library}"));
     }
     Some(entries)
 }
@@ -381,9 +381,8 @@ mod tests {
         ];
         let mut linux_expected = linux_expected;
         linux_expected.extend([
-            "speech-helper/package.json",
-            "speech-helper/dist/main.js",
-            "speech-helper/node_modules/",
+            "speech-engine/contract.json",
+            "speech-engine/libtranscribe.so",
         ]);
         for arch in ["x86_64", "aarch64"] {
             assert_eq!(required_entries("linux", arch).unwrap(), linux_expected);
@@ -424,9 +423,8 @@ mod tests {
             let mut expected = windows_expected.clone();
             if arch == "x86_64" {
                 expected.extend([
-                    "speech-helper/package.json",
-                    "speech-helper/dist/main.js",
-                    "speech-helper/node_modules/",
+                    "speech-engine/contract.json",
+                    "speech-engine/transcribe.dll",
                 ]);
             }
             assert_eq!(required_entries("windows", arch).unwrap(), expected);
@@ -459,9 +457,8 @@ mod tests {
         ];
         let mut macos_expected = macos_expected;
         macos_expected.extend([
-            "speech-helper/package.json",
-            "speech-helper/dist/main.js",
-            "speech-helper/node_modules/",
+            "speech-engine/contract.json",
+            "speech-engine/libtranscribe.dylib",
         ]);
         assert_eq!(
             required_entries("macos", "aarch64").unwrap(),

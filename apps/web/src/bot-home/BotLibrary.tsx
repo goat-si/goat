@@ -4,8 +4,9 @@
 // its own entry here so the bot's markdown memory is never mistaken for a file. The parent mounts this only while the
 // Library tab is open, so nothing is projected while Home shows (D6).
 import { useId, useState } from "react";
-import type { ArtifactRecord, LogLine } from "@goat2/contracts-rs";
+import type { ArtifactRecord, LogLine, MachineRef } from "@goat2/contracts-rs";
 import { useHostContext, useHostSelector, useOptionalHostClient, useThreadView } from "../host/HostProvider.tsx";
+import { threadKeyParts } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { ArtifactKindIcon } from "../artifacts/ArtifactIcons.tsx";
 import { matchesArtifactQuery, threadArtifacts } from "../artifacts/artifactGroups.ts";
@@ -178,13 +179,25 @@ const NO_CONVERSATION = { lines: [], hasOlder: false, caughtUp: true } as const;
 const LOCAL_ONLY = [null] as const;
 
 /** The Library tab on the live host: the bot conversation's loaded view, read only while this tab is mounted. */
-export function BotLibrary({ threadId, botName, onOpenMemory }: { readonly threadId: string | null; readonly botName: string; readonly onOpenMemory: () => void }) {
+export function BotLibrary({
+  threadId,
+  machine = null,
+  botName,
+  onOpenMemory,
+}: {
+  readonly threadId: string | null;
+  readonly machine?: MachineRef | null;
+  readonly botName: string;
+  readonly onOpenMemory: () => void;
+}) {
   const loaded = useThreadView(threadId);
   const client = useOptionalHostClient();
-  const feed = useArtifactScopes(client, LOCAL_ONLY);
-  const scope = feed.scopes.local;
+  const feed = useArtifactScopes(client, machine ? [machine] : LOCAL_ONLY);
+  const scopeKey = machine ? machine.nodeId : "local";
+  const scope = feed.scopes[scopeKey];
+  const rawThreadId = threadId === null ? null : (threadKeyParts(threadId)?.threadId ?? threadId);
   const artifacts = feed.known && feed.available
-    ? { items: threadId === null ? [] : threadArtifacts(feed, null, threadId), loading: scope?.status !== "ready" }
+    ? { items: rawThreadId === null ? [] : threadArtifacts(feed, machine, rawThreadId), loading: scope?.status !== "ready" }
     : null;
   const online = useHostSelector((s) => s.connection === "open", Object.is);
   const { now } = useHostContext();
@@ -198,7 +211,7 @@ export function BotLibrary({ threadId, botName, onOpenMemory }: { readonly threa
       now={now()}
       onOpenMemory={onOpenMemory}
       artifacts={artifacts}
-      onOpenArtifact={(artifact) => { openInArtifacts({ artifactId: artifact.artifactId, machine: null, title: artifact.title }); }}
+      onOpenArtifact={(artifact) => { openInArtifacts({ artifactId: artifact.artifactId, machine, title: artifact.title }); }}
     />
   );
 }

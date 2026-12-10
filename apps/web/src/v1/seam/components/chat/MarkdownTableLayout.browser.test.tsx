@@ -140,6 +140,70 @@ describe("Markdown tables in a 672px chat lane", () => {
     expect(bitmap.width).toBeGreaterThanOrEqual(Math.floor(table.getBoundingClientRect().width));
     expect(bitmap.height).toBeGreaterThan(table.getBoundingClientRect().height);
   });
+
+  it("renders high-resolution images inside Markdown table cells without collapsing or overflowing the lane", async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1600;
+    canvas.height = 900;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#27272a";
+    ctx.fillRect(0, 0, 1600, 900);
+    ctx.fillStyle = "#fafafa";
+    ctx.fillRect(120, 120, 1360, 660);
+    const dataUrl = canvas.toDataURL("image/png");
+
+    const tableMd = [
+      "| Target | Preview | Status |",
+      "|---|---|---|",
+      "| Hidden dot-folder | ![Stitched Sheet](/Users/alex/.gestalt/stitched-sheet.png) | Verified |",
+    ].join("\n");
+
+    const host = new FakeHost(demoWorld(), {});
+    const box = document.createElement("div");
+    document.body.append(box);
+    const root = createRoot(box);
+    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
+    client.workspaceAssetUrl = async () => ({
+      ok: true as const,
+      value: {
+        assetUrl: {
+          relativeUrl: dataUrl,
+          expiresAt: Date.now() + 3_600_000,
+          imageDimensions: { width: 1600, height: 900 },
+        },
+      },
+    });
+    cleanups.push(() => {
+      act(() => root.unmount());
+      box.remove();
+    });
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1Boundary style={{ width: 672 }}>
+            <ChatMarkdown
+              text={tableMd}
+              cwd="/Users/alex/repo"
+              threadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "thr-table-img" as never }}
+              environmentId={GOAT2_ENVIRONMENT_ID}
+              isStreaming={false}
+            />
+          </V1Boundary>
+        </HostProvider>,
+      );
+    });
+    await expect.poll(() => box.querySelector("table td img")).not.toBeNull();
+    const table = box.querySelector("table")!;
+    const img = table.querySelector("td img") as HTMLImageElement;
+    await expect.poll(() => img.complete && img.naturalWidth > 0).toBe(true);
+
+    const imgRect = img.getBoundingClientRect();
+    expect(imgRect.width).toBeGreaterThanOrEqual(48);
+    expect(imgRect.width).toBeLessThanOrEqual(290);
+    expect(imgRect.height).toBeGreaterThan(0);
+    expect(imgRect.height).toBeLessThanOrEqual(194);
+    expect(table.getBoundingClientRect().width).toBeLessThanOrEqual(672.5);
+  });
 });
 
 describe("Markdown in a 320px right panel", () => {
@@ -180,4 +244,39 @@ describe("Markdown in a 320px right panel", () => {
     const prHeading = box.querySelector<HTMLElement>('[data-testid="pr-body"] h1')!;
     expect(Number.parseFloat(getComputedStyle(prHeading).fontSize)).toBeLessThan(20);
   });
+});
+
+describe("Markdown comparison table inside a GOAT 2 thread timeline pane", () => {
+  const FOUR_COL_COMPARISON = [
+    "| 비교 항목 | **Platform A** | **Platform B** | **시사점** |",
+    "|---|---|---|---|",
+    "| **VM 기술 & 단가** | 베어메탈 + gVisor 기본 · 평균 `$0.37/월` (유휴 시 메모리 슬립 → 디스크만 유지) · 무료 `$0` (주 10h) | Firecracker microVM (`<1s` 기동 · 메모리 유지 `<1s` Pause/Resume) · 무료 `$0` (4vCPU/8GiB) · `$20/월+초당 과금` | 메모리 스냅샷 슬립으로 스타터 원가를 월 `$0.3~0.5` 수준까지 압축하고 `<1s` Wake-on-Use 달성 |",
+    "| **인증 & 프록시** | Pure BYOS: 영속 볼륨 내 디바이스 인증 · `setup-token` / API 키 env | VM 내 로그인 후 Snapshot 복제 · Org Secrets HTTPS 헤더 치환 프록시 (`GH_TOKEN` 포함) | 전용 VM + E2E Seal + 역방향 프록시로 서버 토큰 0저장 유지 |",
+  ].join("\n");
+
+  for (const width of [760, 900] as const) {
+    it(`wraps all four columns cleanly inside [data-goat2-timeline-root] at ${width}px without right-edge clipping`, async () => {
+      const box = await mount(
+        <V1Boundary style={{ width }}>
+          <div data-goat2-timeline-root="" style={{ width: "100%" }}>
+            <div className="messages-timeline-scroll overflow-x-hidden">
+              <div className="chat-content-lane">
+                <div data-timeline-row-kind="message" data-message-role="assistant">
+                  <div className="px-1">{markdown(FOUR_COL_COMPARISON)}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </V1Boundary>,
+      );
+      const table = box.querySelector("table")!;
+      const viewport = viewportOf(table);
+      const headers = [...table.querySelectorAll<HTMLElement>("thead th")];
+      expect(headers.length).toBe(4);
+      expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
+      expect(headers[3]!.getBoundingClientRect().right).toBeLessThanOrEqual(
+        viewport.getBoundingClientRect().right + 1,
+      );
+    });
+  }
 });

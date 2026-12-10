@@ -1,0 +1,144 @@
+/* GOAT 2 shared web motion primitives: compositor-only (transform, opacity) and grid-template-rows
+   0fr <-> 1fr choreography with 20s idle animation freeze and full reduced-motion compliance. */
+
+:root {
+  --goat-motion-disclosure-ms: 180ms;
+  --goat-motion-reveal-ms: 180ms;
+  --goat-motion-media-ms: 240ms;
+  --goat-motion-ease-expo-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --goat-motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Smooth 0fr <-> 1fr disclosure fold without JS height measurement or layout-thrashing height transitions. */
+[data-goat-disclosure] {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--goat-motion-disclosure-ms) var(--goat-motion-ease-expo-out),
+    opacity var(--goat-motion-disclosure-ms) var(--goat-motion-ease-out);
+}
+
+[data-goat-disclosure="open"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+[data-goat-disclosure][data-goat-disclosure-instant="true"] {
+  transition: none;
+}
+
+[data-goat-disclosure-body] {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Streaming word reveal: one-shot opacity fade on newly appended tokens only (no block opacity replay). */
+@keyframes goat-word-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+[data-goat-reveal-word] {
+  animation: goat-word-reveal var(--goat-motion-reveal-ms) var(--goat-motion-ease-out) both;
+}
+
+/* Media loading shimmer & decode crossfade: aspect-ratio reserved, stepped compositor-only transform. */
+@keyframes goat-media-shimmer-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+[data-goat-media-frame] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+[data-goat-media-shimmer] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(128 128 136 / 10%) 35%,
+    rgb(128 128 136 / 18%) 50%,
+    rgb(128 128 136 / 10%) 65%,
+    transparent 100%
+  );
+  animation: goat-media-shimmer-sweep 1.8s steps(24) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+  will-change: var(--visible-animation-will-change, auto);
+}
+
+[data-goat-media-partial] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.92;
+  filter: blur(8px);
+  pointer-events: none;
+}
+
+[data-goat-media-layer] {
+  transition: opacity var(--goat-motion-media-ms) var(--goat-motion-ease-out);
+}
+
+/* 20s idle freeze: pause all infinite ambient animations and release compositor layers (0% idle GPU). */
+html[data-motion-rest="true"] [data-goat-ambient-motion],
+html[data-motion-rest="true"] [data-goat-media-shimmer],
+html[data-motion-rest="true"] .live-activity-focus,
+html[data-motion-rest="true"] .live-activity-focus-counter,
+html[data-motion-rest="true"] .visible-animate-spin,
+html[data-motion-rest="true"] .visible-animate-status-pulse,
+html[data-motion-rest="true"] [data-spin],
+html[data-motion-rest="true"] .live-tool-shine {
+  animation-play-state: paused !important;
+  will-change: auto !important;
+}
+
+/* Reduced motion: disable motion cleanly under both OS preference and in-app setting. */
+@media (prefers-reduced-motion: reduce) {
+  [data-goat-disclosure],
+  [data-goat-media-layer] {
+    transition: none;
+  }
+
+  [data-goat-reveal-word],
+  [data-goat-media-shimmer] {
+    animation: none;
+    will-change: auto;
+  }
+
+  [data-goat-reveal-word] {
+    opacity: 1;
+  }
+}
+
+html[data-reduced-motion="true"] [data-goat-disclosure],
+html[data-reduced-motion="true"] [data-goat-media-layer] {
+  transition: none !important;
+}
+
+html[data-reduced-motion="true"] [data-goat-reveal-word],
+html[data-reduced-motion="true"] [data-goat-media-shimmer] {
+  animation: none !important;
+  will-change: auto !important;
+}
+
+html[data-reduced-motion="true"] [data-goat-reveal-word] {
+  opacity: 1 !important;
+}

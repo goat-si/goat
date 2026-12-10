@@ -221,3 +221,25 @@ describe("HTML video embeds", () => {
     expect(multiSource).not.toContain("fallback.webm");
   });
 });
+
+describe("empty GFM table cell normalization", () => {
+  const render = (markdown: string) =>
+    markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+
+  it("pads adjacent empty table pipes while leaving inline code and fences intact", () => {
+    const md = [
+      "| Col A | Col B | Preview |",
+      "| --- | --- | --- |",
+      "| Value || ![Shot](/tmp/shot.png) |",
+      "| `a || b` | ok | done |",
+      "",
+      "```ts",
+      "const x = a || b;",
+      "```",
+    ].join("\n");
+    const out = render(md);
+    expect(out).toContain("| Value | | ![Shot](/tmp/shot.png) |");
+    expect(out).toContain("| `a || b` | ok | done |");
+    expect(out).toContain("const x = a || b;");
+  });
+});

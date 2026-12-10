@@ -209,7 +209,8 @@ const isWebCodecsSupported = (): boolean =>
   "VideoDecoder" in globalThis &&
   "EncodedVideoChunk" in globalThis;
 
-function utf8ByteLength(codePoint: number): number {
+// Bytes of one code point (the shared utf8ByteLength in @goat2/client measures a whole string).
+function codePointUtf8ByteLength(codePoint: number): number {
   if (codePoint <= 0x7f) return 1;
   if (codePoint <= 0x7ff) return 2;
   if (codePoint <= 0xffff) return 3;
@@ -2090,7 +2091,7 @@ export function createDeviceStreamClient(
       let chunkBytes = 0;
       let sentChunks = 0;
       for (const character of text) {
-        const characterBytes = utf8ByteLength(character.codePointAt(0)!);
+        const characterBytes = codePointUtf8ByteLength(character.codePointAt(0)!);
         if (chunkBytes + characterBytes > ANDROID_MAX_TEXT_BYTES) {
           send(JSON.stringify({ type: "text", text: chunk }));
           if (++sentChunks >= ANDROID_MAX_TEXT_CHUNKS) return;

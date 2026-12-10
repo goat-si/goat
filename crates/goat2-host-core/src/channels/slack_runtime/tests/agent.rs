@@ -1714,6 +1714,7 @@ async fn workspace_unlinked_user_cannot_stop_full_access_session() {
     handle_command(
         &h.host,
         SlackChannelOp::Configure {
+            tool_opt_ins: None,
             connection_id: None,
             enabled: true,
             auth_mode: SlackAuthMode::Workspace,
@@ -1722,6 +1723,8 @@ async fn workspace_unlinked_user_cannot_stop_full_access_session() {
             allowed_channel_ids: Vec::new(),
             bot_bindings: Vec::new(),
             credentials: Some(SlackCredentialsInput {
+                user_token: None,
+                clear_user_token: false,
                 app_token: Some(APP_TOKEN.into()),
                 bot_token: Some(BOT_TOKEN.into()),
                 signing_secret: None,
@@ -1851,6 +1854,7 @@ async fn existing_conversation_does_not_route_messages_to_archived_bot() {
     handle_command(
         &h.host,
         SlackChannelOp::Configure {
+            tool_opt_ins: None,
             connection_id: None,
             enabled: true,
             auth_mode: SlackAuthMode::Linked,
@@ -1862,6 +1866,8 @@ async fn existing_conversation_does_not_route_messages_to_archived_bot() {
                 bot_id: bot_id.clone(),
             }],
             credentials: Some(SlackCredentialsInput {
+                user_token: None,
+                clear_user_token: false,
                 app_token: Some(APP_TOKEN.into()),
                 bot_token: Some(BOT_TOKEN.into()),
                 signing_secret: None,

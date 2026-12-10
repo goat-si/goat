@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Harness for scripts/fetch-cua-driver.sh + scripts/release/ensure-gh.sh, offline: a fake gh (logs its argv, serves a
-# fake driver archive for "release download", passes "attestation verify" unless told not to) and a fake curl that
-# serves files from a temp dir. Copies of the scripts run in a scratch tree; only the copies' pinned driver sha256 and
-# gh checksum line are rewritten to the fakes' hashes.
+# Harness for scripts/fetch-cua-driver.sh + scripts/release/ensure-gh.sh, offline: a fake gh (logs its argv and whether
+# a token reached it, passes "attestation verify" unless told not to, refuses anything else) and a fake curl that serves
+# the pinned gh archive and the fake driver release (archive, SHA256SUMS, provenance bundle) from temp dirs. Copies of
+# the scripts run in a scratch tree; only the copies' pinned driver sha256 and gh checksum line are rewritten to the
+# fakes' hashes. The driver comes from the public goat-si/goat-cu-releases repo over plain HTTPS, and its provenance is
+# checked offline from the mirrored Sigstore bundle, so neither step may use a GitHub token.
 # usage: scripts/test-fetch-cua-driver.sh
 # Checks read "cond && ok ... || fail ...": ok only echoes, so fail runs exactly when cond is false (SC2015).
 # shellcheck disable=SC2015
@@ -38,7 +40,8 @@ TAG="$(sed -n 's/^TAG="\(.*\)"$/\1/p' "$ROOT/scripts/fetch-cua-driver.sh")"
 VERSION="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$ROOT/scripts/fetch-cua-driver.sh")"
 [[ -n "$TAG" && -n "$VERSION" ]] || { echo "cannot read TAG/VERSION from fetch-cua-driver.sh" >&2; exit 1; }
 
-# Fake driver release: fake gh hands out the archive + SHA256SUMS in $REL/current; use_driver <platform> fills it.
+# Fake driver release: fake curl hands out the archive, SHA256SUMS and the provenance bundle in $REL/current;
+# use_driver <platform> fills it.
 REL="$WORK/release"; mkdir -p "$REL/pkg" "$REL/winpkg"
 printf '#!/bin/sh\necho "cua-driver %s"\n' "$VERSION" > "$REL/pkg/cua-driver"
 chmod +x "$REL/pkg/cua-driver"
@@ -56,20 +59,38 @@ use_driver() {
   esac
   DRIVER_SHA="$(sha256sum "$REL/current/$DRIVER_ARCHIVE" | cut -d' ' -f1)"
   echo "$DRIVER_SHA  $DRIVER_ARCHIVE" > "$REL/current/SHA256SUMS"
+  echo '{"fake":"sigstore bundle"}' > "$REL/current/$BUNDLE"
 }
+BUNDLE="cua-driver-rs-${VERSION}.intoto.jsonl"
+REL_URL="https://github.com/goat-si/goat-cu-releases/releases/download/$TAG"
 use_driver linux-x86_64
 
 cat > "$WORK/fake-gh" <<EOF
 #!/usr/bin/env bash
-echo "\$0|token=\${GH_TOKEN:+set}|\$*" >> "$WORK/gh.log"
+echo "\$0|token=\${GH_TOKEN:+set}\${GITHUB_TOKEN:+set}|\$*" >> "$WORK/gh.log"
 case "\$1 \${2:-}" in
   "--version ") echo "gh version 2.106.1 (fake)" ;;
-  "release download") cp "$REL/current/"* . ;;
-  "attestation verify") exit "\${FAKE_ATTEST_RC:-0}" ;;
+  "attestation verify")
+    [[ "\${3:-}" == --help ]] && {
+      echo "  --bundle string  --source-digest string  --source-ref string  --signer-workflow string"; exit 0; }
+    exit "\${FAKE_ATTEST_RC:-0}" ;;
   *) echo "fake gh: unexpected \$*" >&2; exit 9 ;;
 esac
 EOF
 chmod +x "$WORK/fake-gh"
+# An installed gh older than gh attestation (Ubuntu's 2.45): logs its argv, knows no attestation command.
+mkdir -p "$WORK/oldgh"
+cat > "$WORK/oldgh/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$0|\$*" >> "$WORK/oldgh.log"
+[[ "\$1" == --version ]] && { echo "gh version 2.45.0 (old)"; exit 0; }
+echo "unknown command \"\$1\" for \"gh\"" >&2; exit 1
+EOF
+chmod +x "$WORK/oldgh/gh"
+# An installed gh that verifies bundles but predates --source-ref: same fake, its help without that flag.
+mkdir -p "$WORK/nosrcref"
+sed 's/  --source-ref string//' "$WORK/fake-gh" > "$WORK/nosrcref/gh"
+chmod +x "$WORK/nosrcref/gh"
 
 # Windows stand-ins. uname reports MINGW64/x86_64. cygpath -w adds a WIN: prefix the fakes below strip, so they
 # prove they got the Windows form; cygpath -u maps SYSTEMROOT='D:\WinRoot' to $WORK/win. tar.exe under it plays
@@ -151,7 +172,7 @@ while [[ \$# -gt 0 ]]; do
   case "\$1" in -o) out="\$2"; shift 2 ;; -*) shift ;; *) url="\$1"; shift ;; esac
 done
 echo "\$url" >> "$WORK/curl.log"
-cp "$SERVE/\${url##*/}" "\$out"
+if [[ -f "$REL/current/\${url##*/}" ]]; then cp "$REL/current/\${url##*/}" "\$out"; else cp "$SERVE/\${url##*/}" "\$out"; fi
 EOF
 chmod +x "$WORK/curlbin/curl"
 mkdir -p "$WORK/pathgh"; cp "$WORK/fake-gh" "$WORK/pathgh/gh"
@@ -184,11 +205,19 @@ run() {
   local dest="${RUN_DEST:-$WORK/dest}"
   rm -rf "$WORK/rt" "$dest"; mkdir -p "$WORK/rt" "$WORK/home"
   rc=0
-  env -i HOME="$WORK/home" PATH="$p" RUNNER_TEMP="$WORK/rt" GH_TOKEN=test-token-not-real "$@" \
+  env -i HOME="$WORK/home" PATH="$p" RUNNER_TEMP="$WORK/rt" GH_TOKEN=test-token-not-real \
+    GITHUB_TOKEN=test-token-not-real "$@" \
     bash "$t/scripts/fetch-cua-driver.sh" --platform "$DRIVER_PLATFORM" "$dest" \
     > "$WORK/out" 2> "$WORK/err" || rc=$?
 }
 no_tmp_left() { [[ -z "$(ls -A "$WORK/rt")" ]]; }
+# driver_urls: the three release assets, each fetched once from the public mirror, in this order.
+driver_urls() { printf '%s\n' "$REL_URL/$DRIVER_ARCHIVE" "$REL_URL/SHA256SUMS" "$REL_URL/$BUNDLE"; }
+# verify_line <gh path regex>: the one attestation verify call, offline from the bundle and with no token, pinned
+# to the commit, the release tag's ref and goat-cu's workflow.
+verify_line() {
+  echo "^$1\|token=\|attestation verify $DRIVER_ARCHIVE --bundle $BUNDLE -R goat-si/goat-cu --source-digest [0-9a-f]{40} --source-ref refs/tags/$TAG --signer-workflow goat-si/goat-cu/.github/workflows/goat-ci.yml\$"
+}
 NOGH="$WORK/curlbin:$SYS"
 URL="https://github.com/cli/cli/releases/download/v2.106.1/$GH_ASSET"
 
@@ -208,18 +237,23 @@ run "$T" "$NOGH"
 [[ $rc -ne 0 ]] && ok "exits $rc" || fail "exit 0 without a checksum line"
 [[ ! -s "$WORK/curl.log" && ! -s "$WORK/gh.log" ]] && ok "nothing downloaded, no gh ran" || fail "curl/gh ran"
 
-echo "# 2. no gh on PATH, matching sha256: the downloaded gh runs both release download and attestation verify"
+echo "# 2. no gh on PATH, matching sha256: curl fetches the release from the public mirror, the downloaded gh checks it"
 T=$(tree t2 fake)
 run "$T" "$NOGH"
 [[ $rc -eq 0 ]] && ok "exits 0" || fail "exit $rc: $(cat "$WORK/err")"
 [[ "$(cat "$WORK/out")" == "$WORK/dest/cua-driver" ]] && ok "prints the driver path" || fail "stdout: $(cat "$WORK/out")"
-DL_GH="^$WORK/rt/goat2-gh\.[^/]*/x/$GH_INNER\|token=set\|"
+DL_GH="^$WORK/rt/goat2-gh\.[^/]*/x/$GH_INNER\|token=[a-z]*\|"
 grep -Eq "$DL_GH--version\$" "$WORK/gh.log" && ok "downloaded gh version checked" || fail "no version check"
-grep -Eq "${DL_GH}release download $TAG -R goat-si/goat-cu -p $DRIVER_ARCHIVE -p SHA256SUMS\$" "$WORK/gh.log" \
-  && ok "downloaded gh ran release download (GH_TOKEN passed)" || fail "release download: $(cat "$WORK/gh.log")"
-grep -Eq "${DL_GH}attestation verify $DRIVER_ARCHIVE -R goat-si/goat-cu --source-digest [0-9a-f]{40} --signer-workflow goat-si/goat-cu/.github/workflows/goat-ci.yml\$" "$WORK/gh.log" \
-  && ok "downloaded gh ran attestation verify" || fail "attestation verify: $(cat "$WORK/gh.log")"
-[[ "$(wc -l < "$WORK/gh.log")" -eq 3 ]] && ok "exactly those three gh calls" || fail "gh log: $(cat "$WORK/gh.log")"
+[[ "$(cat "$WORK/curl.log")" == "$(printf '%s\n' "$URL"; driver_urls)" ]] \
+  && ok "curl fetched gh, then archive, SHA256SUMS and bundle from goat-si/goat-cu-releases" \
+  || fail "curl log: $(cat "$WORK/curl.log")"
+grep -Eq "$(verify_line "$WORK/rt/goat2-gh\.[^/]*/x/$GH_INNER")" "$WORK/gh.log" \
+  && ok "downloaded gh verified the provenance offline from the bundle, with no token" \
+  || fail "attestation verify: $(cat "$WORK/gh.log")"
+[[ "$(wc -l < "$WORK/gh.log")" -eq 2 ]] && ok "exactly those two gh calls (no release download)" \
+  || fail "gh log: $(cat "$WORK/gh.log")"
+! grep -q 'github.com/goat-si/goat-cu/' "$WORK/curl.log" && ok "nothing fetched from the private source repo" \
+  || fail "curl log: $(cat "$WORK/curl.log")"
 no_tmp_left && ok "temp dir removed" || fail "left in RUNNER_TEMP: $(ls -A "$WORK/rt")"
 
 echo "# 2b. downloaded gh: a failing attestation still fails the fetch"
@@ -227,17 +261,64 @@ run "$T" "$NOGH" FAKE_ATTEST_RC=1
 [[ $rc -ne 0 ]] && ok "exits $rc" || fail "exit 0 with a failed attestation"
 [[ ! -e "$WORK/dest/cua-driver" ]] && ok "no driver extracted" || fail "driver extracted"
 
-echo "# 3. gh on PATH: used as before, nothing downloaded"
+echo "# 2c. the mirror's SHA256SUMS does not list the pinned hash: fail closed"
+echo "0000000000000000000000000000000000000000000000000000000000000000  $DRIVER_ARCHIVE" > "$REL/current/SHA256SUMS"
+run "$T" "$NOGH"
+[[ $rc -ne 0 ]] && ok "exits $rc" || fail "exit 0 with a SHA256SUMS that does not list the pin"
+grep -q "does not list" "$WORK/err" && ok "says SHA256SUMS does not list the pin" || fail "stderr: $(cat "$WORK/err")"
+[[ ! -e "$WORK/dest/cua-driver" ]] && ok "no driver extracted" || fail "driver extracted"
+
+echo "# 2d. a tampered mirror (other archive, SHA256SUMS rewritten to match it): the committed pin refuses it"
+printf '#!/bin/sh\necho "cua-driver %s"\necho tampered\n' "$VERSION" > "$REL/pkg/cua-driver"
+tar czf "$REL/current/$DRIVER_ARCHIVE" -C "$REL/pkg" cua-driver
+echo "$(sha256sum "$REL/current/$DRIVER_ARCHIVE" | cut -d' ' -f1)  $DRIVER_ARCHIVE" > "$REL/current/SHA256SUMS"
+run "$T" "$NOGH"
+[[ $rc -ne 0 ]] && ok "exits $rc" || fail "exit 0 with a tampered archive"
+[[ ! -e "$WORK/dest/cua-driver" ]] && ok "no driver extracted" || fail "driver extracted"
+! grep -q "attestation verify" "$WORK/gh.log" && ok "refused before the provenance check" \
+  || fail "gh log: $(cat "$WORK/gh.log")"
+printf '#!/bin/sh\necho "cua-driver %s"\n' "$VERSION" > "$REL/pkg/cua-driver"
+use_driver linux-x86_64
+
+echo "# 3. gh on PATH that can verify bundles: used as before, no gh downloaded"
 T=$(tree t3 real)
 run "$T" "$WORK/pathgh:$NOGH"
 [[ $rc -eq 0 ]] && ok "exits 0" || fail "exit $rc: $(cat "$WORK/err")"
-[[ ! -s "$WORK/curl.log" ]] && ok "no download" || fail "curl ran: $(cat "$WORK/curl.log")"
-grep -Eq "^$WORK/pathgh/gh\|token=set\|release download $TAG " "$WORK/gh.log" && \
-  grep -Eq "^$WORK/pathgh/gh\|token=set\|attestation verify $DRIVER_ARCHIVE " "$WORK/gh.log" && \
-  [[ "$(wc -l < "$WORK/gh.log")" -eq 2 ]] && ok "PATH gh ran release download + attestation verify only" \
+[[ "$(cat "$WORK/curl.log")" == "$(driver_urls)" ]] && ok "no gh download, only the three release assets" \
+  || fail "curl log: $(cat "$WORK/curl.log")"
+grep -Eq "^$WORK/pathgh/gh\|token=[a-z]*\|attestation verify --help\$" "$WORK/gh.log" && \
+  grep -Eq "$(verify_line "$WORK/pathgh/gh")" "$WORK/gh.log" && \
+  [[ "$(wc -l < "$WORK/gh.log")" -eq 2 ]] && ok "PATH gh: capability probe, then the offline verify with no token" \
   || fail "gh log: $(cat "$WORK/gh.log")"
 no_tmp_left && ok "nothing in RUNNER_TEMP" || fail "left in RUNNER_TEMP: $(ls -A "$WORK/rt")"
 
+echo "# 3b. an old gh on PATH without gh attestation (Ubuntu's 2.45): the pinned gh is downloaded and does the check"
+T=$(tree t3b fake)
+: > "$WORK/oldgh.log"
+run "$T" "$WORK/oldgh:$NOGH"
+[[ $rc -eq 0 ]] && ok "exits 0" || fail "exit $rc: $(cat "$WORK/err")"
+[[ "$(cat "$WORK/curl.log")" == "$(printf '%s\n' "$URL"; driver_urls)" ]] && ok "fetched the pinned gh, then the release" \
+  || fail "curl log: $(cat "$WORK/curl.log")"
+grep -Eq "$(verify_line "$WORK/rt/goat2-gh\.[^/]*/x/$GH_INNER")" "$WORK/gh.log" \
+  && ok "the downloaded gh ran the offline verify" || fail "gh log: $(cat "$WORK/gh.log")"
+[[ "$(grep -c 'attestation verify' "$WORK/oldgh.log")" -eq 1 ]] && grep -q 'attestation verify --help' "$WORK/oldgh.log" \
+  && ok "the old gh was only probed, never trusted with the check" || fail "old gh log: $(cat "$WORK/oldgh.log")"
+no_tmp_left && ok "temp dir removed" || fail "left in RUNNER_TEMP: $(ls -A "$WORK/rt")"
+
+use_driver windows-x86_64
+
+echo "# 3c. a gh on PATH that verifies bundles but has no --source-ref: the pinned gh does the check"
+use_driver linux-x86_64
+T=$(tree t3c fake)
+run "$T" "$WORK/nosrcref:$NOGH"
+[[ $rc -eq 0 ]] && ok "exits 0" || fail "exit $rc: $(cat "$WORK/err")"
+[[ "$(cat "$WORK/curl.log")" == "$(printf '%s\n' "$URL"; driver_urls)" ]] && ok "fetched the pinned gh, then the release" \
+  || fail "curl log: $(cat "$WORK/curl.log")"
+grep -Eq "$(verify_line "$WORK/rt/goat2-gh\.[^/]*/x/$GH_INNER")" "$WORK/gh.log" \
+  && ok "the downloaded gh ran the verify pinned to the tag ref" || fail "gh log: $(cat "$WORK/gh.log")"
+grep -Eq "^$WORK/nosrcref/gh\|token=[a-z]*\|attestation verify --help\$" "$WORK/gh.log" \
+  && [[ "$(grep -c "^$WORK/nosrcref/gh" "$WORK/gh.log")" -eq 1 ]] \
+  && ok "the PATH gh without --source-ref was only probed" || fail "gh log: $(cat "$WORK/gh.log")"
 use_driver windows-x86_64
 WINPATH="$FAKEWIN/uname:$FAKEWIN/cygpath:$WORK/curlbin"
 
@@ -248,9 +329,9 @@ run "$T" "$WINPATH:$SYS_NOZIP" 'SYSTEMROOT=D:\WinRoot'
 ! grep -q "command not found" "$WORK/err" && ok "no 'command not found'" || fail "stderr: $(cat "$WORK/err")"
 [[ "$(cat "$WORK/out")" == "$WORK/dest/cua-driver.exe" ]] && ok "prints the driver path (its --version matched)" \
   || fail "stdout: $(cat "$WORK/out")"
-[[ "$(cat "$WORK/curl.log")" == "https://github.com/cli/cli/releases/download/v2.106.1/$WIN_GH_ASSET" ]] \
-  && ok "fetched the pinned Windows gh zip" || fail "curl log: $(cat "$WORK/curl.log")"
-grep -Eq "^$WORK/rt/goat2-gh\.[^/]*/x/$WIN_GH_INNER\|token=set\|attestation verify $DRIVER_ARCHIVE " "$WORK/gh.log" \
+[[ "$(cat "$WORK/curl.log")" == "$(printf '%s\n' "https://github.com/cli/cli/releases/download/v2.106.1/$WIN_GH_ASSET"; driver_urls)" ]] \
+  && ok "fetched the pinned Windows gh zip, then the release" || fail "curl log: $(cat "$WORK/curl.log")"
+grep -Eq "$(verify_line "$WORK/rt/goat2-gh\.[^/]*/x/$WIN_GH_INNER")" "$WORK/gh.log" \
   && ok "gh.exe from the extracted zip ran attestation verify" || fail "gh log: $(cat "$WORK/gh.log")"
 grep -Eq "^-xf WIN:$WORK/rt/goat2-gh\.[^ ]*/$WIN_GH_ASSET -C WIN:$WORK/rt/goat2-gh\.[^ ]*/x\$" "$WORK/wintar.log" \
   && grep -Fxq -- "-xf WIN:$DRIVER_ARCHIVE -C WIN:$WORK/dest" "$WORK/wintar.log" \
@@ -266,19 +347,19 @@ run "$T" "$WINPATH:$SYS" 'SYSTEMROOT=D:\WinRoot'
 
 echo "# 4c. no unzip, no tar.exe, no cygpath: PowerShell Expand-Archive, with ' in the path escaped"
 T=$(tree t4c real)
-RUN_DEST="$WORK/it's dest" run "$T" "$FAKEWIN/ps:$WORK/pathgh:$SYS_NOZIP"
+RUN_DEST="$WORK/it's dest" run "$T" "$FAKEWIN/ps:$WORK/pathgh:$WORK/curlbin:$SYS_NOZIP"
 [[ $rc -eq 0 ]] && ok "exits 0" || fail "exit $rc: $(cat "$WORK/err")"
 [[ -f "$WORK/it's dest/cua-driver.exe" ]] && ok "driver extracted" || fail "no driver in $WORK/it's dest"
 grep -Fq "Expand-Archive -Force -LiteralPath '$DRIVER_ARCHIVE' -DestinationPath '$WORK/it''s dest'" "$WORK/ps.log" \
   && ok "powershell.exe got Expand-Archive with '' escaping" || fail "ps log: $(cat "$WORK/ps.log")"
 
 echo "# 4d. no unzip, no tar.exe, no powershell.exe: python3 -m zipfile"
-run "$T" "$WORK/pathgh:$SYS_NOUNZIP"
+run "$T" "$WORK/pathgh:$WORK/curlbin:$SYS_NOUNZIP"
 [[ $rc -eq 0 ]] && ok "exits 0" || fail "exit $rc: $(cat "$WORK/err")"
 [[ -f "$WORK/dest/cua-driver.exe" ]] && ok "driver extracted" || fail "no driver extracted"
 
 echo "# 4e. no zip extractor at all: fails and names what it tried"
-run "$T" "$WORK/pathgh:$SYS_NOZIP"
+run "$T" "$WORK/pathgh:$WORK/curlbin:$SYS_NOZIP"
 [[ $rc -ne 0 ]] && ok "exits $rc" || fail "exit 0 without any extractor"
 grep -q "no zip extractor found" "$WORK/err" && grep -q "unzip (not on PATH)" "$WORK/err" \
   && grep -q "Windows bsdtar (/c/Windows/System32/tar.exe not found)" "$WORK/err" \

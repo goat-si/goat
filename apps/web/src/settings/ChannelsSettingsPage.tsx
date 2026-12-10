@@ -189,6 +189,10 @@ function SlackChannelPage({
           return answer.code;
         }}
         onUnlinkUser={async (connectionId, slackUserId) => apply(await port.unlinkUser(connectionId, slackUserId))}
+        onSaveToolOptIns={async (connectionId, optIns) => apply(await port.saveToolOptIns(connectionId, optIns))}
+        onSaveUserToken={async (_connectionId, token) => {
+          if (state.config !== null) apply(await port.saveUserToken(state.config, token));
+        }}
       />
     </div>
   );
